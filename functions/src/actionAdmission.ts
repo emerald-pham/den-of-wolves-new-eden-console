@@ -1051,7 +1051,6 @@ export const ACTION_ADMISSION = {
       'facilitator-only. Fresh actions need the active phase and an open Coordination Phase.',
     handlerAuthorization: 'Ring sabotage and fleet-group choice are facilitator-only in the domain step; ' +
       'ship, research and shuttle actions are limited to the current ship crew, Scientist or shuttle holder.',
-    ownReceipt: 'Ported with the preserved PC10 candidate (aa9dca78): its request-bound receipt in candidateActionReceipts stores the actor fingerprint and the committed reply, and the Ring passage and Nebula jump results that recovery replays after debrief. Moving it onto the module would change those stored shapes and the retained candidate evidence; migration is a follow-up.',
   },
   extendAirspaceWindow: {
     actor: [['active-player', 'verified-facilitator']],
@@ -2433,7 +2432,6 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision', 'expectedGroupId'],
     callSite: 'Only the verified GM instance, while the session is active; the N/O rules edition locks once ' +
       'any fleet group starts a Ring or Nebula action.',
-    ownReceipt: 'Ported with the preserved PC10 candidate (aa9dca78): its request-bound receipt in candidateActionReceipts stores the actor fingerprint and the committed reply, and the Ring passage and Nebula jump results that recovery replays after debrief. Moving it onto the module would change those stored shapes and the retained candidate evidence; migration is a follow-up.',
   },
   sendFleetGroupMessage: {
     actor: [['active-player']],

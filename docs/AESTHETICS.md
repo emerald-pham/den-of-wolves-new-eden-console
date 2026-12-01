@@ -1116,6 +1116,10 @@ action button text stops at 6vw, so words such as REFUELLING stay whole on a
 dismantling panel's gutter stops at its default-text size and its heading stops
 at 8.5vw, and a ship's capacity warning wraps under its value (an end-column
 warning keeps to the right edge, so its touch area and tooltip stay on screen).
+The escape screen's gutters also stop at their default-text size and its title
+stops at 10vw, and in the AEGIS console the jump drive title, its coordinate
+readout and the Commissar purge action stop growing where their longest word
+still fits a 320px phone.
 A ship or shuttle title shrinks until its longest word fits the identity panel
 (an inline-size container; the title carries that word's letter count as
 `--ship-name-longest-word`), so a name never splits mid-word at load, at
@@ -1139,7 +1143,9 @@ ship console at 390x844 with a 32px root font, select choices, whole words and
 the digit bank at default text on 390px and 320px phones, the refuelling
 controls at 320px with a 32px root, and that a text-size change after load lays
 out the jump drive and refuelling choice as loading at that size does, that
-no console page scrolls sideways at 320px with a 32px root, and that titles and
+no console page scrolls sideways at 320px with a 32px root, that the escape
+screens and the AEGIS Admiral console keep every control inside the viewport at
+320px with a 32px root, and that titles and
 headings keep whole words at 320px both on load and after narrowing from
 844x390 or 1440x900.
 

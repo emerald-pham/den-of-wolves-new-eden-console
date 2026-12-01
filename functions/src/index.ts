@@ -22,7 +22,7 @@ import { advanceMaintenance, chargeableConsoleIds, MAINTENANCE_RULES, emptyMaint
 import { environmentalMaintenanceHazard } from './environmentalMaintenanceHazard';
 import { recordSystemHazard } from './systemHistory';
 import { candidateDiscoveryFromArrival, candidateDiscoveryFromScout } from './candidateDiscovery';
-import { requireCandidateVesselsAvailable } from './candidateAvailability';
+import { requireCandidateCraftNotConsumed, requireCandidateVesselsAvailable } from './candidateAvailability';
 import { recordCandidatePlanCheckpoint } from './candidatePlanCheckpoint';
 import { createCandidateCallables } from './candidatePathsCallable';
 import {
@@ -535,7 +535,8 @@ import {
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
 import {
-  publicShipActionClosures, shipActionClosureRefusal, type ShipActionClosureReason,
+  publicShipActionClosures, shipActionClosureRefusal, shipClosedSinceCycle, shipOutOfPlay,
+  type ShipActionClosureReason,
 } from './shipActionClosures';
 import {
   missionDeckStateFromCards,
@@ -1005,6 +1006,10 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
     if (prior.exists) {
       throw new HttpsError('failed-precondition', 'Mission rewards already have a delivery receipt.');
     }
+    // A pending delivery to a ship that has left the fleet's play (it reached
+    // New Eden) is refused with the reason; the leader may drop off elsewhere.
+    const outOfPlay = shipActionClosureRefusal(session.get('shipActionClosures'), shipId);
+    if (outOfPlay) throw new HttpsError('failed-precondition', outOfPlay);
     const rawInventories = session.get('shipResources');
     if (rawInventories !== undefined && (!isRecord(rawInventories) ||
         (Object.hasOwn(rawInventories, shipId) && !isRecord(rawInventories[shipId])))) {
@@ -2074,6 +2079,16 @@ function requireUsableShip(
       'This ship is in mutiny. A GM must install a new captain before it can be used.', 'conflict');
   }
   const closed = shipActionClosureRefusal(session.get('shipActionClosures'), shipId, exempt);
+  if (closed) throw commandError('failed-precondition', closed, 'conflict');
+}
+
+/**
+ * Refuses an action that would change another ship once that ship is out of
+ * the fleet's play (it reached New Eden, or its record closed it). Unlike
+ * `requireUsableShip` it ignores mutiny, which never shields a ship from others.
+ */
+function requireShipInPlay(session: DocumentSnapshot, shipId: string): void {
+  const closed = shipActionClosureRefusal(session.get('shipActionClosures'), shipId);
   if (closed) throw commandError('failed-precondition', closed, 'conflict');
 }
 
@@ -7219,6 +7234,7 @@ export const transferShuttleControlCommand = onCall<{
         // or facilitator after the phase or recipient presence changes. The
         // committed reply contains no hidden state and must remain transport-safe.
         preconditions: () => {
+          requireCandidateCraftNotConsumed(session, [data.shuttleId]);
           requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
           const activeRoleIds = configuredRoleIds(session);
           const dockings = session.get('shuttleDockings');
@@ -7520,6 +7536,7 @@ export const transferShuttleCargoCommand = onCall<{
     const group = await readCallerFleetGroup(tx, data.sessionId, actor);
     // Everything a new transfer checks before its control-revision compare.
     const cargoState = readOnce(() => {
+      requireCandidateCraftNotConsumed(session, [data.shuttleId]);
       if (!group) throw new HttpsError('permission-denied', 'The shuttle holder has no fleet-group authority.');
       const record = group.snapshot.exists ? fleetGroupRecord(group.snapshot.data()) : undefined;
       const activeVesselIds = session.get('activeVesselIds');
@@ -7775,6 +7792,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
     // Everything a new recharge checks before its compare-and-set over the
     // control and maintenance revisions, in the order it always ran.
     const read = readOnce(() => {
+      requireCandidateCraftNotConsumed(session, [data.shuttleId]);
       if (session.get('phase') !== 'active') {
         throw commandError(
           'failed-precondition',
@@ -8120,6 +8138,7 @@ export const repairConsolesFromBlacksmith = onCall<{
     );
     // Everything a new repair checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
+      requireCandidateCraftNotConsumed(session, ['blacksmith']);
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Blacksmith repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -8408,6 +8427,7 @@ export const repairConsolesFromPhilia = onCall<{
     );
     // Everything a new repair checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
+      requireCandidateCraftNotConsumed(session, ['philia']);
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Philia repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -8634,6 +8654,7 @@ export const repairConsolesFromMacaw = onCall<{
     const assessed = readOnce((): UnstoredStaleAssessment<CoordinationRepairStaleReply<'macaw'>, Readonly<{
       fresh: Exclude<ReturnType<typeof resolveMacawRepair>, { status: 'stale' }>; currentCycle: number;
     }>> => {
+      requireCandidateCraftNotConsumed(session, ['macaw']);
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Macaw repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -9078,6 +9099,7 @@ export const repairConsolesFromChacau = onCall(async request => {
     // Everything a new repair checks before its compare-and-set, in the order it
     // always ran, in stages: the declared Engineer and holder rule runs between them.
     const coordination = readOnce(() => {
+      requireCandidateCraftNotConsumed(session, ['chacau']);
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Chacau repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -9726,6 +9748,7 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
           }
         },
         preconditions: () => {
+          requireCandidateCraftNotConsumed(session, [data.shuttleId]);
           requireActionPhase(session, 'transfer', 'player');
           if (!phase || session.get('phase') !== 'active' ||
               !Number.isSafeInteger(currentCycle) || currentCycle !== data.expectedCycle ||
@@ -9758,6 +9781,8 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
               'conflict',
             );
           }
+          if (typeof sourceShipId === 'string') requireShipInPlay(session, sourceShipId);
+          requireShipInPlay(session, data.destinationShipId);
         },
         revision: {
           current: evacuationLedger?.[data.shuttleId]?.revision ?? 0,
@@ -15472,6 +15497,8 @@ export const transitionCrisis = onCall<{
           if (disease.affectedShipIds.some(id => !activeShips.includes(id) || !isFleetShipId(id))) {
             throw commandError('failed-precondition', 'Every affected ship must be active in this session.', 'conflict');
           }
+          // An outbreak cannot be drafted for, or delivered to, a ship that left the fleet's play.
+          for (const id of disease.affectedShipIds) requireShipInPlay(authority.session, id);
         }
         const revision = currentRevision + 1;
         const result: CrisisTransitionResult = {
@@ -22008,7 +22035,7 @@ export const attemptNebulaJump = onCall<{
           ? { reason: 'lost-in-nebula' as const, cycle,
             populationLost: Number.isSafeInteger(storedSurvivors) ? storedSurvivors as number
               : INITIAL_SHIP_SURVIVORS[shipId] ?? 0 }
-          : { reason: 'reached-new-eden' as const, cycle };
+          : { reason: 'reached-new-eden' as const, via: 'nebula' as const, cycle };
         const arrivalPatch = { [`shipActionClosures.${shipId}`]: closure };
         const closures = isRecord(session.get('shipActionClosures')) ? session.get('shipActionClosures') : {};
         const settlement = nebulaFleetSettlement({ ...state.attempts, [shipId]: attempt }, activeVesselIds,
@@ -25389,7 +25416,10 @@ function wolfAttackActiveVesselIds(session: DocumentSnapshot): readonly string[]
   return [...stored] as string[];
 }
 
-function configuredWolfTargetRingForSession(session: DocumentSnapshot): WolfTargetRing {
+function configuredWolfTargetRingForSession(
+  session: DocumentSnapshot,
+  keepClosed: (shipId: string) => boolean = () => false,
+): WolfTargetRing {
   const activeVesselIds = wolfAttackActiveVesselIds(session);
   const storedPlayerCount = session.get('playerCount');
   const storedExpansion = session.get('expansion');
@@ -25404,7 +25434,10 @@ function configuredWolfTargetRingForSession(session: DocumentSnapshot): WolfTarg
     ? storedExpansion
     : playerCount >= 19 ? 'capybara' : 'base';
   try {
-    return configuredWolfAttackTargetRing(activeVesselIds, { playerCount, expansion });
+    // A ship out of the fleet's play (it reached New Eden) is no Wolf target.
+    const closures = session.get('shipActionClosures');
+    return configuredWolfAttackTargetRing(activeVesselIds, { playerCount, expansion })
+      .filter((shipId) => !shipOutOfPlay(closures, shipId) || keepClosed(shipId));
   } catch (error) {
     throw commandError(
       'failed-precondition',
@@ -25417,8 +25450,9 @@ function configuredWolfTargetRingForSession(session: DocumentSnapshot): WolfTarg
 function configuredWolfTargetRingForGroup(
   session: DocumentSnapshot,
   targetGroupVesselIds: readonly string[],
+  keepClosed?: (shipId: string) => boolean,
 ): WolfTargetRing {
-  const fullRing = configuredWolfTargetRingForSession(session);
+  const fullRing = configuredWolfTargetRingForSession(session, keepClosed);
   const members = new Set(targetGroupVesselIds);
   const ring = fullRing.filter((target) => members.has(target));
   if (ring.length === 0 || ring.length !== new Set(ring).size) {
@@ -25427,15 +25461,37 @@ function configuredWolfTargetRingForGroup(
   return ring;
 }
 
+/** The target ring an attack's stored receipt was declared with, or none when it has no receipt yet. */
+function declaredWolfAttackRing(state: DocumentSnapshot): readonly string[] {
+  const calculation = state.get('calculationReceipt');
+  if (!isRecord(calculation)) return [];
+  const targeting = parseWolfTargetingReceipt(calculation.targeting);
+  if (targeting) return targeting.ring;
+  const ring = calculation.targetRing;
+  return Array.isArray(ring) && ring.every((shipId) => typeof shipId === 'string') ? ring as string[] : [];
+}
+
+/**
+ * The attack's target ring, fixed when it was declared (#594). No ship can
+ * leave play while an attack is unresolved: the Deep Nebula long jump holds
+ * and Ring passage waits for Coordination. A ship that reaches New Eden after
+ * the attack resolved, in the attack's cycle, stays in the ring that attack's
+ * receipts were declared with; it is out of every later attack's ring.
+ */
 function configuredWolfTargetRingForAttack(
   session: DocumentSnapshot,
   state: DocumentSnapshot,
 ): WolfTargetRing {
+  const declared = declaredWolfAttackRing(state);
+  const turn = state.get('turn');
+  const closures = session.get('shipActionClosures');
+  const keepClosed = (shipId: string) => declared.includes(shipId) && Number.isSafeInteger(turn) &&
+    shipClosedSinceCycle(closures, shipId, turn as number);
   const targetGroupVesselIds = state.get('targetGroupVesselIds');
   return Array.isArray(targetGroupVesselIds) && targetGroupVesselIds.length > 0 &&
     targetGroupVesselIds.every((vesselId) => typeof vesselId === 'string')
-    ? configuredWolfTargetRingForGroup(session, targetGroupVesselIds as string[])
-    : configuredWolfTargetRingForSession(session);
+    ? configuredWolfTargetRingForGroup(session, targetGroupVesselIds as string[], keepClosed)
+    : configuredWolfTargetRingForSession(session, keepClosed);
 }
 
 /**
@@ -39728,6 +39784,8 @@ export const scavengeDestroyedShipStores = onCall<{
               'conflict',
             );
           }
+          // Reclaimed stores are never delivered to a ship that left the fleet's play.
+          for (const shipId of Object.keys(change.allocations)) requireShipInPlay(session, shipId);
         },
         revision: {
           current: currentRevision,
@@ -40195,6 +40253,7 @@ export const consentCommissarPurge = onCall<{
         preconditions: () => {
           requireActiveGameplayPhase(session);
           requireTurnOneForGameplay(session);
+          requireShipInPlay(session, consent.shipId);
         },
         revision: {
           current: currentRevision,
@@ -40281,6 +40340,9 @@ export const applyCommissarPurge = onCall<{
           if (!activeVesselIdsForSession(session).includes(purge.shipId)) {
             throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
           }
+          // A consent the captain gave before the ship left play (Ring passage
+          // keeps its vessel revision) no longer lets the purge change it.
+          requireShipInPlay(session, purge.shipId);
         },
         revision: {
           current: currentRevision,
@@ -46507,6 +46569,7 @@ export const recordPresidentialVisit = onCall<{
     if (!activeVesselIdsForSession(session).includes(data.shipId)) {
       throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
     }
+    requireShipInPlay(session, data.shipId);
     if (currentUnrest <= 0) {
       throw commandError('failed-precondition', 'This ship has no unrest to reduce.', 'conflict');
     }
@@ -47796,6 +47859,7 @@ function requireHostMissionMovementAvailable(session: DocumentSnapshot, shipId: 
 }
 
 function requireMissionMovementAvailable(session: DocumentSnapshot, craftIds: readonly string[]): void {
+  requireCandidateCraftNotConsumed(session, craftIds);
   try { requireMissionCraftMovementAvailable(session.get('missionCraftCommitments'), craftIds); }
   catch (cause) {
     throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Mission commitment is unavailable.',

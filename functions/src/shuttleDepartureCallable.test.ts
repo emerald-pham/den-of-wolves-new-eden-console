@@ -344,3 +344,19 @@ it('blocks a mission-committed craft at the ordinary departure endpoint without 
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+it('#582 refuses departure for an Engineering Shuttle the Ring repair consumed, and leaves other craft free', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  mock.documents.set('sessions/s1', { ...session,
+    activeRoleIds: ['wing-commander', 'icebreaker-miner', 'icebreaker-engineer'],
+    shuttleControl: { ...(session.shuttleControl as Fields), blacksmith: { shuttleId: 'blacksmith',
+      ownerRoleId: 'icebreaker-engineer', ownerUid: 'holder', holderUid: 'holder', revision: 0 } },
+    candidateCraftReservations: { blacksmith: { code: 'N', groupId: 'fleet-1', coordinate: '6798',
+      sourceId: 'ring-shuttle', cycle: 2 } } });
+  await expect(requestShuttleDeparture.run(request({ ...command, requestId: 'consumed', shuttleId: 'blacksmith',
+    destinationShipId: 'aegis' }))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'This Engineering Shuttle was used to repair the Ancient Jump Ring and cannot act again.' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  await expect(requestShuttleDeparture.run(request(command))).resolves.toMatchObject({ shuttleId: 'starlight' });
+});

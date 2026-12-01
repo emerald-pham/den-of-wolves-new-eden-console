@@ -73,7 +73,7 @@ describe('R1.3 Ring contribution contention in the Firestore emulator', () => {
     expect(outcomes.find(outcome => outcome.kind === 'rejected')).toMatchObject({ error: { code: 'failed-precondition' } });
     expect(await read('serverState/candidates')).toMatchObject({ revision: 1, sites: { [RING]: { materials: 6 } } });
     expect(((await read(''))!.shipResources as Record<string, Fields>).aegis).toMatchObject({ materials: 4 });
-    expect(await count('candidateActionReceipts')).toBe(1);
+    expect(await count('commandReceipts')).toBe(1);
     expect(await count('candidateCalculationAudits')).toBe(1);
   });
 
@@ -86,7 +86,7 @@ describe('R1.3 Ring contribution contention in the Firestore emulator', () => {
     const site = ((await read('serverState/candidates'))!.sites as Record<string, Fields>)[RING]!;
     expect(new Set(site.researchIds as string[]).size).toBe((site.researchIds as string[]).length);
     expect(site.researchIds).toHaveLength(2);
-    expect(await count('candidateActionReceipts')).toBe(1);
+    expect(await count('commandReceipts')).toBe(1);
   });
 
   it('consumes the Engineering Shuttle once when two requests race to commit it', async () => {
@@ -97,7 +97,7 @@ describe('R1.3 Ring contribution contention in the Firestore emulator', () => {
     const session = (await read(''))!;
     expect(Object.keys(session.candidateCraftReservations as Fields)).toEqual(['philia']);
     expect(session.shuttleDockings).toEqual([{ shuttleId: 'endeavour', shipId: 'shepherd' }]);
-    expect(await count('candidateActionReceipts')).toBe(1);
+    expect(await count('commandReceipts')).toBe(1);
   });
 
   it('answers concurrent duplicates of one request with one committed result and one debit', async () => {
@@ -109,6 +109,38 @@ describe('R1.3 Ring contribution contention in the Firestore emulator', () => {
     expect(statuses).toEqual(['committed', 'replayed', 'replayed']);
     expect(((await read(''))!.shipResources as Record<string, Fields>).aegis).toMatchObject({ materials: 7 });
     expect(await read('serverState/candidates')).toMatchObject({ revision: 1, sites: { [RING]: { materials: 3 } } });
-    expect(await count('candidateActionReceipts')).toBe(1);
+    expect(await count('commandReceipts')).toBe(1);
+  });
+});
+
+describe('Y1 Ring passage recovery under Firestore emulator contention', () => {
+  it('crosses a ship once when its original request and a fresh request race, then recovers that crossing', async () => {
+    await db.doc(`${base()}/serverState/candidates`).set({ revision: 3, edition: 'home', sites: { [RING]: {
+      code: 'N', coordinate: RING, groupId: 'fleet-1', materials: 10, researchIds: TRACKS, shuttleId: 'philia',
+      repairedAt: '2026-10-05T11:00:00.000Z', ships: {}, reactors: {} } } });
+    const original = ringAction('passage-original', 3, { action: 'ring-passage', shipId: 'aegis' });
+    const fresh = ringAction('passage-fresh', 3, { action: 'ring-passage', shipId: 'aegis' });
+
+    const outcomes = await Promise.all([original, original, fresh].map(choice =>
+      settle(handlers.execute(request(choice, 'admiral')))));
+
+    const resolved = outcomes.filter(outcome => outcome.kind === 'resolved')
+      .map(outcome => (outcome as { value: { status: string; requestId: string } }).value);
+    expect(resolved.filter(reply => reply.status === 'committed')).toHaveLength(1);
+    const crossing = resolved.find(reply => reply.status === 'committed')!;
+    // A request that lost the race read the old revision and is refused, never charged.
+    for (const outcome of outcomes.filter(outcome => outcome.kind === 'rejected')) {
+      expect(outcome).toMatchObject({ error: { code: 'failed-precondition' } });
+    }
+    const winner = crossing.requestId === 'passage-original' ? original : fresh;
+    const recoveredLater = ringAction('passage-after-reconnect', 4, { action: 'ring-passage', shipId: 'aegis' });
+    const retries = await Promise.all([winner, recoveredLater].map(choice => handlers.execute(request(choice, 'admiral'))));
+    expect(retries.map(reply => reply.requestId)).toEqual([crossing.requestId, crossing.requestId]);
+    expect(retries.every(reply => reply.status === 'replayed' && reply.fuelSpent === 5 && reply.remainingFuel === 15)).toBe(true);
+    expect(((await read(''))!.shipResources as Record<string, Fields>).aegis).toMatchObject({ fuel: 15 });
+    expect((await read(''))!.candidateVesselOutcomes).toEqual({ aegis: { code: 'N', groupId: 'fleet-1', shipId: 'aegis',
+      sourceId: crossing.requestId, cycle: 6, outcome: 'crossed' } });
+    expect(await read('serverState/candidates')).toMatchObject({ revision: 4 });
+    expect(await count('actionAudits')).toBe(1);
   });
 });

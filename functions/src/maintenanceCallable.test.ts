@@ -27,6 +27,7 @@ const mock = vi.hoisted(() => ({
   pendingTeamAnnouncements: undefined as unknown,
   turnPhase: undefined as unknown, turnState: undefined as unknown, phase: 'active' as string,
   singlePlayerDemo: undefined as unknown,
+  shipActionClosures: undefined as unknown,
   smallShipStates: {} as Record<string, unknown>,
   turnLimit: 6 as 6 | 7 | 8, pressDispatch: undefined as unknown,
   fleetTicker: undefined as unknown,
@@ -539,6 +540,7 @@ beforeEach(() => {
   mock.pursuitEmergencyWindow = undefined;
   mock.phase = 'active';
   mock.singlePlayerDemo = undefined;
+  mock.shipActionClosures = undefined;
   mock.commandReceipts = {};
   mock.retry = false;
   mock.randomInt.mockReset();
@@ -648,6 +650,7 @@ beforeEach(() => {
         : {
           phase: mock.phase,
           singlePlayerDemo: mock.singlePlayerDemo,
+          shipActionClosures: mock.shipActionClosures,
           shipDamage: mock.damage,
           currentTurn: mock.currentTurn,
           turnLimit: mock.turnLimit,
@@ -4493,3 +4496,14 @@ it('E1.2 freezes the final cycle into one immutable completed debrief snapshot',
     }),
   }));
 });
+
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'refuses maintenance, with its unrest check and riot, for a ship that reached New Eden by the %s (#587)',
+  async (_route, via) => {
+    mock.shipActionClosures = { aegis: { reason: 'reached-new-eden', via, cycle: 1 } };
+
+    await expect(runMaintenance.run(request({ ...data, requestId: `maintenance-arrived-${via}` })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect(mock.update).not.toHaveBeenCalled();
+  },
+);

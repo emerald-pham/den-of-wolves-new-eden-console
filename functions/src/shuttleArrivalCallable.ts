@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { requireCandidateCraftNotConsumed } from './candidateAvailability';
 import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
@@ -196,6 +197,7 @@ export function createCompleteShuttleArrivalCallable() {
           }
         },
         preconditions: () => {
+          requireCandidateCraftNotConsumed(session, [data.shuttleId]);
           if (proposedEvent.exists) {
             throw commandError('failed-precondition', 'The shuttle arrival event already exists without its receipt.', 'conflict');
           }

@@ -833,3 +833,29 @@ it('replays a crisis transition receipt as release 0.5.86 stored it', async () =
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.documents).toEqual(stored);
 });
+
+it.each(['ring', 'nebula'] as const)(
+  'refuses an outbreak that names a ship that reached New Eden by the %s, at draft and at delivery (#594)', async (via) => {
+    const diseaseOutbreak = { affectedShipIds: ['aegis'], workRestrictions: 'Limited work.', escalationRisk: 'Further spread.' };
+    const input = { ...baseData, crisisId: 'outbreak-arrived', crisisKind: 'disease-outbreak', diseaseOutbreak };
+    const fleet = { phase: 'active', currentTurn: 2, activeVesselIds: ['aegis', 'icebreaker'] };
+    const arrived = { shipActionClosures: { aegis: { reason: 'reached-new-eden', via, cycle: 2 } } };
+    put('sessions/s1', { ...fleet, ...arrived });
+    await expect(transitionCrisis.run(request(input)))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect(mock.documents.has('sessions/s1/crisisState/current')).toBe(false);
+
+    // Drafted while AEGIS was still in play; it reaches New Eden before delivery.
+    put('sessions/s1', fleet);
+    await expect(transitionCrisis.run(request(input))).resolves.toMatchObject({ state: 'draft' });
+    put('sessions/s1', { ...fleet, ...arrived });
+    const delivery = { ...input, requestId: 'outbreak-delivery', expectedRevision: 1, state: 'delivered' };
+    await expect(transitionCrisis.run(request(delivery)))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect(mock.documents.get('sessions/s1/crisisState/current')).toMatchObject({ state: 'draft' });
+    expect(mock.documents.has('sessions/s1/crisisReports/current')).toBe(false);
+    // An outbreak naming only ships still in play is delivered as before.
+    await expect(transitionCrisis.run(request({ ...delivery, requestId: 'icebreaker-delivery',
+      diseaseOutbreak: { ...diseaseOutbreak, affectedShipIds: ['icebreaker'] } }))).resolves.toMatchObject({ state: 'delivered' });
+  },
+);
