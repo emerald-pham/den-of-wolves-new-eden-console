@@ -40,10 +40,12 @@ This is the closure and closed-read contract later work should rely on.
     `gameOutcome`.
   An identical replay returns `{ committed: false }` with the original snapshot;
   any different terminal result throws (`Conflicting immutable session debrief`).
-  **Ring/Station/Nebula producers should call `commitTerminal` with
-  `source: 'candidate'` inside their own transaction** to get a fully explained
-  debrief; a producer that only writes `phase: 'success'` + `gameOutcome` gets a
-  result-only debrief through `beginSessionDebrief` (follow-up below).
+  The deployed `executeCandidateAction` (Ring N / Nebula O candidate paths,
+  ported by the Ring lane) is now wired to `commitTerminal` and the server
+  survivor ledger, so the settling action freezes the explained debrief in its
+  own transaction. Station P's own Reactor callable writes `phase: 'success'` +
+  `gameOutcome` without an explanation; it reaches debrief through
+  `beginSessionDebrief` as a result-only `success-review` (follow-up below).
 - **Callables** (live GM instance required before any receipt replay; request
   body exactly `{ sessionId, instanceId, requestId }`; actor-bound receipts in
   `sessions/{id}/debriefActions/{requestId}`, client-denied by rules):
@@ -85,10 +87,17 @@ display an unvalidated debrief); RED a1d28160a → GREEN 3e27158cb
 `src/lib/firestore.test.ts`, `src/components/EndgameDialog.debrief.test.tsx` —
 all pass.
 
-**Proof limits.** No candidate producer on this branch calls
-`commitTerminal('candidate')` yet, so the explanation is proven at the domain,
-reader and UI seams with fixtures, not through a played Ring/Station/Nebula
-ending. Accepted Ring explanation and Pursuit debrief observations on the
+**Producer wiring.** After merging the Ring lane, `executeCandidateAction` in
+`functions/src/index.ts` passes `commitTerminal` and `survivorOutcomeForSession`
+(RED 50eeee201 → GREEN b05a3880b). A
+`candidatePathsCallable.test.ts` case runs the real Ring settlement through the
+real `commitTerminal`: phase `debrief`, sanitized `gameOutcome`, member
+projection shows `N-requirements`, the left-behind loss and the recorded
+far-side sabotage call; the foreign group sees no group.
+
+**Proof limits.** The explanation is proven at the domain, producer-contract,
+reader and UI seams; no played Ring/Nebula ending reached debrief on the
+emulator in this lane (V1/V2 own that). Station's ending has no explanation. Accepted Ring explanation and Pursuit debrief observations on the
 preserved candidate are retained there, not re-run here.
 
 **Bundle note.** Projecting the debrief inside the shared `memberSession.ts`
@@ -207,10 +216,14 @@ layout evidence only.
 
 ## Follow-ups (not filed)
 
-- Candidate producers (Station activation, Ring passage, Nebula jump) should
-  commit through `commitTerminal({ source: 'candidate', … })` with the
-  explanation; today Station-style success yields a result-only debrief. Blocks
-  full E1.1 gameplay proof, not this lane's seams.
+- Station P activation (`ancientStationReactorCallable`) should commit through
+  `commitTerminal({ source: 'candidate', … })` with its liberation/Reactor
+  explanation; today it yields a result-only `success-review` debrief. Does not
+  block this lane's seams.
+- The Deep Nebula long-jump path (`attemptNebulaJump`) settles the fleet to
+  `success`/`failure` outside `executeCandidateAction`; it reaches debrief as a
+  result-only `success-review`/`failure-review`. Committing its per-ship rolls
+  through `commitTerminal({ source: 'candidate' })` would give the explanation.
 - `session-runtime` chunk headroom is about 2 KB under the 512,000 B limit;
   parallel lanes adding client code will likely exceed it.
 - `npm run coordination:docs` changelog/ledger mismatch from the integration
