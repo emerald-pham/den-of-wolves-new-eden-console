@@ -2709,3 +2709,30 @@ it('mounts the liberated Station Reactor control on the crew ship console', asyn
   expect(station).toHaveTextContent('Station charge 9 of 18');
   expect(within(station).getByRole('button', { name: 'Cannibalise this ship\'s Reactor (5 charge)' })).toBeEnabled();
 });
+
+it('offers no further Reactor commitment once New Eden Station has ended the game', async () => {
+  // Y3.3: the activating crew member reloads into the committed success ending.
+  const state = useSessionStore.getState();
+  if (!state.session || !state.me) throw new Error('Expected the live fixture.');
+  state.setSession({ ...state.session, phase: 'success', currentTurn: 2,
+    activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'], activeVesselIds: ['aegis'],
+    gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+      cycle: 2, occurredAt: '2026-12-01T12:10:00.000Z' } });
+  state.setMe({ ...state.me, assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  const transport = createInMemoryCommandTransport((callable, payload) => callable === 'getAncientStationReactorView'
+    ? { type: 'ancient-station-reactor-view', sessionId: payload.sessionId, status: 'active', revision: 6,
+      chargeCapacity: 19, requiredCapacity: 18, shipId: 'aegis', shipAtStation: true, shipCommitted: true,
+      shipCapacity: 5 }
+    : { status: 'committed', ...payload });
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter></CommandClientContext.Provider>);
+
+  expect(await screen.findByRole('link', { name: 'View ship consoles' })).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Ancient Space Station Reactor' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Cannibalise|Reactor commitment/ })).not.toBeInTheDocument();
+  expect(transport.calls.filter(({ callable }) => callable === 'contributeAncientStationReactor')).toEqual([]);
+});
