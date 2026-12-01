@@ -77,6 +77,36 @@ callable change. No package.json script was added.
 - Check: console-large-text case "the facilitator secret roll heading keeps
   whole words": failed with `facilitato / r`, passes after.
 
+## R1 Debrief route step numbers clipped with 200% text (lane typofix2)
+
+- Finding (typography recheck at `dc953fb68`): with a 32px root the capped
+  route list inset from F1 left the outside step numbers (`1.`–`7.`) cut by the
+  nested `.endgame-debrief` scroller at 320×844, 390×844 and 1440×900, and
+  hanging over the route section's border at 844×390.
+- Built: `.endgame-debrief__group ol` places its numbers inside each step. Each
+  step hangs its number by the marker's width (`3ch`, snapped up to a layout
+  unit) capped at 25.6px, so default text keeps the number exactly where the
+  outside marker painted it, enlarged text keeps the whole number inside the
+  route border, and wrapped lines keep the full F1 column.
+- Commits: test `cf44b313d`, test measurement refinement `71d4cecf6` (locates
+  each number from the step's first painted character, so it holds for inside
+  or outside markers and any indent), fix `266990f60`.
+- Check: `npm run test:proof-endgame-continue`, new case "with 200% text, each
+  numbered route step shows its whole number inside the debrief and the route
+  border" at 320×844, 390×844, 1440×900 and 844×390: failed before the fix
+  (every step's number started 14.5px outside the route border and was cut
+  13.5px by the debrief scroller), passes after. The F1 whole-words and L1
+  reading-window cases still pass.
+- Default text: before/after screenshots at 320×844 and 1440×900 (debrief open
+  and scrolled to the route) are byte-identical, with real fonts inlined.
+  Before/after 200% screenshots at 320×844, 390×844, 1440×900 and 844×390 show
+  every step number whole and inside the border.
+- Limit: Chromium exposes no box for a list marker, so the test measures the
+  marker string in the marker's computed font; the proof harness keeps font
+  files inert, so it measures the fallback monospace. Screenshots used the real
+  fonts. A path of ten or more steps would shift its first-line text by one
+  character width at default text; current paths have at most seven steps.
+
 ## Validation
 
 Final run after merging the integration tip: see the lane report. Commands:
