@@ -4433,3 +4433,63 @@ it('replays a ship maintenance receipt as the previous release (0.5.87) stored i
   expect(mock.delete).not.toHaveBeenCalled();
   expect(committed).toEqual(before);
 });
+
+it('E1.2 freezes the final cycle into one immutable completed debrief snapshot', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:20:00.000Z'));
+  mock.currentTurn = 6;
+  mock.turnLimit = 6;
+  mock.turnStartAnnouncement = { turn: 6, survivorPopulation: 242_500 };
+  mock.fleetSurvivorPopulationAdjustment = 999_999;
+  mock.turnState = {
+    currentTurn: 6,
+    maxTurn: 6,
+    phase: 'team',
+    phaseRevision: 6,
+    startedAt: '2026-09-06T12:00:00.000Z',
+    endsAt: '2026-09-06T12:05:00.000Z',
+  };
+  mock.maintenanceCycles = {
+    aegis: {
+      step: 0,
+      revision: 8,
+      turn: 6,
+      results: { '7': 'Maintenance cycle complete.' },
+      charges: ['jump-drive'],
+      refuelled: ['starlight'],
+    },
+  };
+  mock.shuttleFuelled = { starlight: true };
+  mock.activeVesselIds = ['aegis'];
+  mock.activeRoleIds = ['admiral'];
+  mock.shuttleDockings = initialShuttleDockingsForRoles(mock.activeRoleIds);
+  mock.legacyPursuitGroups = { fleet: 8 };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+  ];
+  mock.discoveryPlayers = [
+    { id: 'u1', fields: { fleetGroupId: 'fleet-1', assignedRoleId: 'aegis-captain' } },
+  ];
+  mock.turnPhase = {
+    turn: 6,
+    teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+  };
+
+  const terminalRequest = {
+    sessionId: 's1',
+    instanceId: 'bridge',
+    requestId: 'advance-test-final',
+    expectedTurn: 6,
+  };
+  const result = await advanceTurn.run(request(terminalRequest));
+  expect(result).toMatchObject({ currentTurn: 6, phase: 'debrief' });
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    phase: 'debrief',
+    debriefSnapshot: expect.objectContaining({
+      type: 'session-debrief', version: 1, source: 'final-cycle', result: 'completed', cause: 'final-cycle', cycle: 6,
+      survivorOutcome: expect.objectContaining({ type: 'survivor-outcome', cycle: 6, survivingShipIds: ['aegis'] }),
+    }),
+  }));
+});

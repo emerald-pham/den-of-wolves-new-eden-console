@@ -5690,3 +5690,49 @@ it('projects only complete facilitator automatic-procedure receipts from the ser
   stop();
   expect(unsubscribeSpies[0]).toHaveBeenCalledTimes(1);
 });
+
+it('E1.1 keeps the server-projected candidate debrief through the member re-projection', () => {
+  const debriefSnapshot = {
+    type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+    cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+    outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N',
+      cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z' },
+    candidate: { code: 'N', groups: [{
+      requirements: [{ id: 'paid-crossing', status: 'met' }],
+      rolls: [{ id: 'passage', face: 5, result: 'success' }],
+      losses: [{ shipId: 'shepherd', reason: 'left-behind' }],
+      humanCalls: [{ id: 'ring-ruling', cycle: 4 }],
+      path: [{ action: 'ring-passage', result: 'crossed', shipId: 'shepherd', fuelSpent: 2 }],
+    }] },
+  };
+  const value = sessionFrom('scoped-debrief', {
+    phase: 'debrief', activeVesselIds: ['aegis', 'shepherd'], debriefSnapshot,
+    memberSessionScope: { groupId: 'fleet-2', vesselIds: ['shepherd'], craftIds: [] },
+  });
+  expect(value.debriefSnapshot).toEqual(debriefSnapshot);
+});
+
+it('E1.1 keeps facilitator audience markers when the GM reads the raw session document', () => {
+  const value = sessionFrom('gm-debrief', {
+    phase: 'debrief', activeVesselIds: ['aegis'],
+    debriefSnapshot: {
+      type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+      cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+        cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z' },
+      candidate: { code: 'P', groups: [{ groupId: 'fleet-1', requirements: [], rolls: [], losses: [],
+        humanCalls: [{ id: 'station-ruling', cycle: 4, audience: 'gm' }] }] },
+    },
+  });
+  expect(value.debriefSnapshot?.candidate?.groups).toEqual([{ groupId: 'fleet-1', requirements: [], rolls: [], losses: [],
+    humanCalls: [{ id: 'station-ruling', cycle: 4, audience: 'gm' }] }]);
+});
+
+it('E1.2 parses a success-review debrief frozen from a committed candidate success', () => {
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+    cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z' };
+  const value = sessionFrom('success-review', { phase: 'debrief', debriefSnapshot: { type: 'session-debrief', version: 1,
+    source: 'success-review', result: 'success', cause: 'candidate-complete', cycle: 2,
+    occurredAt: outcome.occurredAt, committedAt: '2026-12-01T12:01:00.000Z', outcome } });
+  expect(value.debriefSnapshot).toMatchObject({ source: 'success-review', result: 'success', outcome });
+});
