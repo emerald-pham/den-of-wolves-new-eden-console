@@ -61,6 +61,7 @@ const mock = vi.hoisted(() => ({
   mutinies: {} as Record<string, unknown>,
   wolfAttackState: undefined as Record<string, unknown> | undefined,
   arrivalPressureState: undefined as Record<string, unknown> | undefined,
+  ancientStation: undefined as Record<string, unknown> | undefined,
   groupMessages: undefined as Record<string, unknown> | undefined,
   missionCraftCommitments: {} as Record<string, unknown>,
   smallShipStates: {} as Record<string, unknown>,
@@ -254,6 +255,7 @@ beforeEach(() => {
   mock.mutinies = {};
   mock.wolfAttackState = undefined;
   mock.arrivalPressureState = undefined;
+  mock.ancientStation = undefined;
   mock.groupMessages = undefined;
   mock.missionCraftCommitments = {};
   mock.smallShipStates = {};
@@ -322,6 +324,14 @@ beforeEach(() => {
       return {
         exists: fields !== undefined,
         data: fields === undefined ? undefined : () => fields,
+        get: (key: string) => fields?.[key],
+      };
+    }
+    if (path === 'sessions/s1/serverState/ancientStation') {
+      const fields = mock.ancientStation;
+      return {
+        exists: fields !== undefined, id: 'ancientStation', ref: { path },
+        data: () => fields,
         get: (key: string) => fields?.[key],
       };
     }
@@ -1310,6 +1320,35 @@ it('changes only the moving ship fleet group and uses the full printed destinati
     'sessions/s1/serverState/navigation',
     expect.objectContaining({ pursuitGroups: { 'fleet-1': 2, 'fleet-2': 9 } }),
   );
+});
+
+it('starts no Station arrival attack for a group jumping to a Station another group liberated', async () => {
+  // #577: the liberation record is server-only; movement must read it whichever group liberated it.
+  mock.chartId = 'B';
+  const stationArrivals = () => mock.set.mock.calls.filter(([path]) =>
+    typeof path === 'string' && path.startsWith('sessions/s1/wolfAttackPressure/arrival-'));
+
+  // Control: an unliberated Station still schedules its immediate arrival attack.
+  await expect(moveShipToLocation.run(request({
+    ...data, requestId: 'station-unliberated', destination: '1964',
+  }))).resolves.toMatchObject({ destination: '1964' });
+  expect(stationArrivals()).toHaveLength(1);
+
+  mock.set.mockClear();
+  mock.arrivalPressureState = undefined;
+  mock.ancientStation = {
+    type: 'ancient-station-state', sessionId: 's1', chart: 'B', coordinate: '1964', groupId: 'fleet-2', revision: 1,
+    liberation: { sequenceId: 'wolf-p-station-jump-other', sourceAttackId: 'wolf-attack-other-1',
+      sourceTransitionId: 'jump-other', cycle: 1, liberatedAt: '2026-12-01T12:00:00.000Z' },
+  };
+  await expect(moveShipToLocation.run(request({
+    ...data, requestId: 'station-liberated-elsewhere', destination: '1964',
+  }))).resolves.toMatchObject({ destination: '1964' });
+  expect(stationArrivals()).toEqual([]);
+  const pressure = mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/serverState/wolfArrivalPressure/groups/fleet-1')?.[1] as Record<string, unknown> | undefined;
+  expect((pressure?.entries as Array<Record<string, unknown>> | undefined) ?? [])
+    .not.toContainEqual(expect.objectContaining({ coordinate: '1964', status: 'operational' }));
 });
 
 it('uses the locked chart to preserve pursuit at the Level 5 Planet destination', async () => {
