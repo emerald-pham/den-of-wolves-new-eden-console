@@ -5816,6 +5816,7 @@ body {
 
 /* Role data changes between ships; this frame, paging and instrument grid do not. */
 .console-workspace {
+  container: console-workspace / inline-size;
   margin-top: 1rem;
   overflow: hidden;
   border-color: color-mix(in srgb, var(--ship-accent) 55%, var(--cic-rule));
@@ -6402,6 +6403,21 @@ body {
 @media (min-width: 1400px) {
   .maintenance-systems { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
   .maintenance-systems__cycle .aegis-system-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* A wide screen with enlarged text (ticket 614): the workspace measures itself in
+   root-text units. When its header's two minimum columns (12rem and 20rem, plus
+   gap and inset) no longer fit, the header takes one column and its four
+   readouts sit two by two; narrower screens already take one column by media
+   query, and at default text a workspace under 35rem is never 600px wide. The
+   maintenance cycle and its systems (the jump drive) stack when the systems
+   column would be narrower than the drive's controls; at default text the two
+   columns only appear on workspaces wider than 40rem. */
+@container console-workspace (600px <= width < 35rem) {
+  .console-workspace__header { grid-template-columns: minmax(0, 1fr); }
+  .console-workspace__telemetry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container console-workspace (width < 40rem) {
+  .maintenance-systems { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Enlarged text on phones: nested console gutters and coordinate digits stop
