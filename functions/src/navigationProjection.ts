@@ -249,7 +249,8 @@ export function splitPursuitGroup(
  * `origin` and then at `destination`; `navigation` may hold either fix for it.
  * The first ship into a deeper system moves the score once, ships following it
  * change nothing, and falling back toward 0000 raises it (#626). Arriving at the
- * selected chart's Level 5 Planet never changes it. The bounded score carries
+ * selected chart's Level 5 Planet never reduces it, though a fall back into it
+ * still raises it. The bounded score carries
  * prior cycle rises and modifiers; no other group's authority changes.
  */
 export function adjustPursuitForMovement(
@@ -286,11 +287,14 @@ export function adjustPursuitForMovement(
   const group = matches[0]!;
   const current = navigation.pursuitGroups[group.id];
   if (current === undefined) throw new Error(`Fleet group ${group.id} has no pursuit authority.`);
-  const destinationSite = organiserSitesForChart(chart)[destination];
-  if (destinationSite?.code === 'G') return navigation;
   const groupDistance = (movingShipCoordinate: string): number => Math.max(...group.vesselIds.map((vesselId) =>
     depthFromStart(vesselId === shipId ? movingShipCoordinate : navigation.shipGalacticCoordinates[vesselId] ?? '')));
-  const change = groupDistance(origin) - groupDistance(destination);
+  const distanceChange = groupDistance(origin) - groupDistance(destination);
+  // The Level 5 Planet's jump "does not reduce the Pursuit Track": arriving
+  // there withholds a reduction but still applies a rise, so a round trip
+  // through it never lowers pursuit (b2fix4 finding 4).
+  const change = organiserSitesForChart(chart)[destination]?.code === 'G'
+    ? Math.max(0, distanceChange) : distanceChange;
   const pursuitGroups = {
     ...navigation.pursuitGroups,
     [group.id]: Math.max(0, Math.min(10, current + change)),
