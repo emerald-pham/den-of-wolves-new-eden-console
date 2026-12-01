@@ -4104,6 +4104,28 @@ type ReturningSeat = Readonly<{
 }>;
 
 /**
+ * The one open-seat rule for resume, rejoin by code and the presence heartbeat
+ * (#597, README "Session lifecycle"). A player reclaims a station seat that is
+ * open with no holder only when it is the seat their own seat pointer names
+ * and that pointer binds their console (`ownSeat` is that seat's snapshot): presence expiry opens the seat but keeps the pointer,
+ * while a facilitator release clears it. A replacement awaiting a new role or a
+ * player escaping a destroyed ship never reclaims. A seat anyone holds is never
+ * taken.
+ */
+function reclaimsOpenOwnSeat(
+  player: Pick<DocumentSnapshot, 'get'>,
+  ownSeat: Pick<DocumentSnapshot, 'exists' | 'get'> | undefined,
+): boolean {
+  const seatId = player.get('seatId');
+  return typeof seatId === 'string' && seatId.length > 0 &&
+    player.get('role') === 'player' &&
+    player.get('replacementStatus') == null &&
+    !playerEscapeState(player) &&
+    boundCoreConsoleRole(player.get('assignedRoleId'), seatId) === seatId &&
+    ownSeat?.exists === true && ownSeat.get('status') === 'open' && ownSeat.get('holderUid') === null;
+}
+
+/**
  * A presence lease expires a device, not the player's membership. A returning
  * player reclaims a recorded seat if it is still open, and loses only that
  * pointer if someone else has since taken it.
@@ -4199,7 +4221,7 @@ async function reconcileReturningSeat(
       clearActiveConsoleRole: false, stationSelectionRequired: false,
     };
   }
-  if (seat.exists && seat.get('status') === 'open' && seat.get('holderUid') === null) {
+  if (reclaimsOpenOwnSeat(player, seat)) {
     // Defer this write until the caller has completed every transaction read.
     // Firestore rejects a read after any write in the same transaction, and
     // resumeSession still needs to hydrate the canonical setup after this
@@ -38293,8 +38315,13 @@ export const refreshPresence = onCall<{
       tx.get(db.doc(`sessions/${sessionId}/seats/${seatId}`)),
     ));
     const seatById = new Map([...seatIdsToCheck].map((seatId, index) => [seatId, seatSnapshots[index]]));
+    // The same open-seat rule as resume and rejoin (#597): the member's own
+    // released seat is reclaimed in this transaction, not reported as lost.
+    const reclaimedSeatId = typeof currentSeatId === 'string' &&
+      reclaimsOpenOwnSeat(player, seatById.get(currentSeatId)) ? currentSeatId : undefined;
     const hasSeatAuthority = (seatId: unknown): boolean => {
       if (typeof seatId !== 'string' || seatId.length === 0) return true;
+      if (seatId === reclaimedSeatId) return true;
       const seat = seatById.get(seatId);
       // Older role assignments can exist without a materialized seat. Resume
       // hydrates those records; if a document exists, however, its claim is
@@ -38320,7 +38347,7 @@ export const refreshPresence = onCall<{
       reconciliation.get('lastFullReconciliationAt'),
     );
     const cheapHeartbeat = activeConsoleRoleId === undefined &&
-      !invalidCurrentCoreAuthority &&
+      !invalidCurrentCoreAuthority && reclaimedSeatId === undefined &&
       lastFullReconciliationAt !== undefined &&
       Date.now() - lastFullReconciliationAt < PRESENCE_RECONCILIATION_INTERVAL_MS;
     if (cheapHeartbeat) {
@@ -38344,6 +38371,13 @@ export const refreshPresence = onCall<{
       tx.get(censusRef),
     ]);
     ensureFleetTickerBaseline(tx, sessionRef, session, new Date().toISOString());
+    if (reclaimedSeatId !== undefined) {
+      tx.update(db.doc(`sessions/${sessionId}/seats/${reclaimedSeatId}`), {
+        status: 'claimed',
+        holderUid: uid,
+        claimedAt: FieldValue.serverTimestamp(),
+      });
+    }
     const presenceUpdate: Record<string, unknown> = {
       lastSeenAt: FieldValue.serverTimestamp(),
       ...(invalidCurrentCoreAuthority ? { activeConsoleRoleId: null } : {}),
