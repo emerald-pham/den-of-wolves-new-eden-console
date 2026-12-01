@@ -36,7 +36,7 @@ const mock = vi.hoisted(() => {
     return { docs: [...documents.keys()].filter((path) =>
       path.startsWith(prefix) && !path.slice(prefix.length).includes('/')).sort().map(snapshot) };
   };
-  const randomInt = vi.fn((_min: number, _max: number) => 1);
+  const randomInt = vi.fn<(min: number, max: number) => number>(() => 1);
   const runTransaction = vi.fn(async (callback: (tx: unknown) => unknown) => {
     const pending: Array<() => void> = [];
     let wrote = false;
