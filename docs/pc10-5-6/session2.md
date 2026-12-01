@@ -40,6 +40,16 @@ the age rule is unchanged:
 | Test | Code |
 |---|---|
 | 25d3faa64 (`outboxExpiry.test.ts`, the Wing Commander timeline at the session-service seam) | e999bec45 |
+| 1e9dbd1e2 (`outboxExpiryAfterReload.test.ts`: the action persisted by the previous page, the reloaded page first hears the server through the listener, and the resume comes 13 s later) | 3b2968abd |
+
+The second fix comes from the proof batch on fad905ead. Wing Commander runs 1
+and 4 still failed with 0 replays: the action was queued 15.7 s and 15.5 s
+before the delayed resume, but only 2.7 s before the listener heard the
+server. The reloaded page had recorded no outage, because only a transient
+callable failure started one, and its module state starts empty. Now a
+freshly loaded page, or a newly shown session, starts as "not yet heard from
+the server", so its first server answer is when the connection returned for
+anything queued before it.
 
 Real-browser counts are under "Repeated proof runs".
 
