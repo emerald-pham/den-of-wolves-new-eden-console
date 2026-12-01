@@ -7,6 +7,7 @@ import {
   selectGmAccessAuthenticated,
   useSessionStore,
 } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import {
   disconnectFromSession,
   loginGmAccess,
@@ -300,6 +301,7 @@ export default function AppHeader() {
   const playerUid = useSessionStore((state) => state.me?.uid);
   const playerSessionId = useSessionStore((state) => state.me?.sessionId);
   const fleetGroupId = useSessionStore((state) => state.me?.fleetGroupId);
+  const resumeGeneration = useResumeGeneration();
   const playerRole = useSessionStore((state) => state.me?.role);
   const reconnectDisplayStatus = useConnectionStatusGrace(
     status,
@@ -361,7 +363,7 @@ export default function AppHeader() {
       active = false;
       unsubscribe();
     };
-  }, [fleetGroupId, playerRole, playerSessionId, playerUid, sessionId]);
+  }, [fleetGroupId, playerRole, playerSessionId, playerUid, resumeGeneration, sessionId]);
 
   useEffect(() => subscribeServiceWorkerUpdates(setServiceWorkerUpdate), []);
 

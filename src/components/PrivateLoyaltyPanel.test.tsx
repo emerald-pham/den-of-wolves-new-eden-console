@@ -283,6 +283,35 @@ it('hydrates a prior private investigation without exposing a new action outside
   expect(screen.getByText(/available during active cycles/i)).toBeVisible();
 });
 
+it('reopens the private investigation after an expired member’s listener is denied and shows it after the next accepted resume', async () => {
+  prepareLivePlayer();
+  useSessionStore.getState().setSession({ id: 's1', phase: 'briefing', currentTurn: 2 } as never);
+  useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, connectionGeneration: 2 });
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'intelligence-agent', suspicion: 6 });
+  // A fake listener: a denied read reports no investigation and ends; it delivers nothing more.
+  const listeners: Array<{ onInvestigation: (next: never) => void; ended: boolean }> = [];
+  vi.mocked(subscribeIntelligenceInvestigation).mockImplementation((_sessionId, _uid, onInvestigation) => {
+    const listener = { onInvestigation: onInvestigation as (next: never) => void, ended: false };
+    listeners.push(listener);
+    return () => { listener.ended = true; };
+  });
+  const deliver = (next: unknown) => listeners.filter((listener) => !listener.ended)
+    .forEach((listener) => { listener.onInvestigation(next as never); if (next === null) listener.ended = true; });
+  render(<PrivateLoyaltyPanel />);
+
+  act(() => deliver(null));
+  act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, connectionGeneration: 3 }));
+  act(() => deliver({
+    type: 'intelligence-investigation', sessionId: 's1', requestId: 'investigate-1',
+    cycle: 1, revision: 1, investigatorUid: 'u2', targetUid: 'u3',
+    targetDisplayName: 'Morgan', reportedWolf: false,
+  }));
+
+  expect(screen.getByRole('region', { name: 'Private loyalty card' })).toHaveTextContent(
+    /Cycle 1.*NOT WOLF AGENT/i,
+  );
+});
+
 it('shows a Press holder card with its private partner pointer when present', () => {
   useSessionStore.getState().setPrivateLoyalty({
     kind: 'fleet-loyalist', suspicion: 5, partnerUid: 'press-partner-uid',

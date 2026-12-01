@@ -108,3 +108,36 @@ it('stops retrying once a resume is accepted although the listener flickers as t
   expect(stationLossServer.callsTo('resumeSession')).toHaveLength(acceptedAt!);
   expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
 }, 30_000);
+
+// #461 stories 24-25: a listener stuck on cached data after an accepted resume
+// is paced like any other outstanding reconnect. Each attempt here is accepted
+// by the server, but the live view never turns fresh; retrying every 2 s
+// would spend the member's resume budget until they are rate-limited.
+it('paces resume attempts while the listener stays on cached data after each accepted resume', async () => {
+  let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+  vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
+    handlers = next;
+    return vi.fn();
+  });
+  stationLossServer.reset();
+  stationLossServer.resumeReply = { session: scientistSession, player: returningScientist };
+  const accept = stationLossServer.handlers.resumeSession!;
+  stationLossServer.handlers.resumeSession = (data) => {
+    // The listener answers from its cache as each accepted reply lands.
+    setTimeout(() => handlers?.onSessionFreshness?.(false), 50);
+    return accept(data);
+  };
+  vi.useFakeTimers();
+  render(<App />);
+
+  for (let second = 1; second <= 60; second += 1) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    act(() => handlers?.onSessionFreshness?.(false));
+  }
+
+  // One attempt on mount, then at most one per 6 s outstanding-resume interval.
+  expect(stationLossServer.callsTo('resumeSession').length).toBeGreaterThan(1);
+  expect(stationLossServer.callsTo('resumeSession').length).toBeLessThanOrEqual(11);
+  // Presence renewal keeps the seat while it recovers.
+  expect(heartbeats().length).toBeGreaterThanOrEqual(5);
+}, 30_000);

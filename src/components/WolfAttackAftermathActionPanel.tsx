@@ -8,6 +8,7 @@ import {
   pickupShipDestroyed, retainedFromDestroyedShip, scrapCollectionRoleId, type ScrapCollectionCraftId,
 } from '@/lib/attackScrapCustody';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { WolfAttackMemberView } from '@/types/game';
 
 type Operator = 'doctor' | 'warrior' | Readonly<{ shuttleId: ScrapCollectionCraftId }>;
@@ -39,15 +40,20 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
   const [error, setError] = useState('');
   const commands = useCommandClient();
   const sessionId = session?.id;
+  const resumeGeneration = useResumeGeneration();
 
   useEffect(() => {
     setView(null);
     setSelectedShipIds([]);
     setMessage('');
     setError('');
+  }, [sessionId]);
+
+  // Reopens on each accepted resume: rules end this listener while the member is expired.
+  useEffect(() => {
     if (!sessionId) return;
     return subscribeWolfAttackMemberView(sessionId, setView);
-  }, [sessionId]);
+  }, [sessionId, resumeGeneration]);
 
   const expectedRole = operator === 'doctor' ? 'doctor' : operator === 'warrior' ? 'warrior-captain'
     : scrapCollectionRoleId(operator.shuttleId) ?? 'unconfigured-scrap-collector';

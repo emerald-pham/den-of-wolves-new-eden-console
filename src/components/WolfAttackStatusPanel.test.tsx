@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
+import { useSessionStore } from '@/store/useSessionStore';
 import type { WolfAttackMemberView } from '@/types/game';
-import { WolfAttackStatusView } from './WolfAttackStatusPanel';
+import WolfAttackStatusPanel, { WolfAttackStatusView } from './WolfAttackStatusPanel';
 
 const view: WolfAttackMemberView = {
   type: 'wolf-attack-member-view', schemaVersion: 1, sessionId: 's1', attackId: 'wolf-attack-7',
@@ -35,5 +36,29 @@ describe('Wolf aftermath status presenter', () => {
     expect(screen.getByText(/1 Scrap collected/i)).toBeVisible();
     expect(screen.getByText(/3 remaining hostile ships.*1 returning next attack/i)).toBeVisible();
     expect(screen.queryByText(/damage dice|A♥|fighter-bay-alpha/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('Wolf aftermath status panel', () => {
+  it('reopens after an expired member’s listener is denied and shows the aftermath after the next accepted resume', () => {
+    useSessionStore.getState().reset();
+    useSessionStore.setState({ me: { uid: 'u1', sessionId: 's1', role: 'player', connectionGeneration: 2 } as never });
+    // A fake listener: a denied read reports no view and ends; it delivers nothing more.
+    const listeners: Array<{ publish: (next: WolfAttackMemberView | null) => void; ended: boolean }> = [];
+    const subscribe = (_sessionId: string, publish: (next: WolfAttackMemberView | null) => void) => {
+      const listener = { publish, ended: false };
+      listeners.push(listener);
+      return () => { listener.ended = true; };
+    };
+    const deliver = (next: WolfAttackMemberView | null) => listeners.filter((listener) => !listener.ended)
+      .forEach((listener) => { listener.publish(next); if (next === null) listener.ended = true; });
+    render(<WolfAttackStatusPanel sessionId="s1" subscribe={subscribe} />);
+    act(() => deliver({ ...view, status: 'declared', currentStep: 'boarding', results: [] }));
+
+    act(() => deliver(null));
+    act(() => useSessionStore.setState((state) => ({ me: { ...state.me!, connectionGeneration: 3 } as never })));
+    act(() => deliver(view));
+
+    expect(screen.getByText(/3 damage.*250 population lost/i)).toBeVisible();
   });
 });
