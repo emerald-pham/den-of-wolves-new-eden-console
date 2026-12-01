@@ -160,17 +160,24 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     // #608: Refinery 124 charges its Fighter Bay (10♦/8♦ Fighter Bay) this cycle so the
     // P.D.F. Escort Wing can launch. The facilitator runs it, as for the AEGIS.
     let refineryRevision = (await session.get()).get('maintenanceCycles')?.['refinery-124']?.revision ?? 0;
-    const refineryStores = (await session.get()).get('shipResources')?.['refinery-124'] ?? {};
-    const refineryRations = [3, 2, 1].find((level) => (refineryStores.food ?? 0) >= level * 2 && (refineryStores.water ?? 0) >= level * 2) ?? 0;
     for (const action of ['begin', 'storage', 'rations', 'unrest', 'riot', 'reactor', 'bays', 'end']) {
       await grant('refinery-124');
-      const result = await accepted(gm, 'runMaintenance', {
-        instanceId, shipId: 'refinery-124', action, expectedRevision: refineryRevision, requestId: randomUUID(),
-        ...(action === 'rations' ? { foodLevel: refineryRations, waterLevel: refineryRations } : {}),
-        ...(action === 'reactor' ? { consoles: ['fighter-bay'] } : {}),
-        ...(action === 'bays' ? { refuels: {} } : {}),
-      });
-      refineryRevision = result.cycle.revision;
+      // The richest rations the Refinery's own stores can pay for (a higher level calms unrest).
+      for (const level of action === 'rations' ? [3, 2, 1, 0] : [null]) {
+        const reply = await call(gm, 'runMaintenance', {
+          instanceId, shipId: 'refinery-124', action, expectedRevision: refineryRevision, requestId: randomUUID(),
+          ...(level !== null ? { foodLevel: level, waterLevel: level } : {}),
+          ...(action === 'reactor' ? { consoles: ['fighter-bay'] } : {}),
+          ...(action === 'bays' ? { refuels: {} } : {}),
+        });
+        if (reply.status === 200) {
+          refineryRevision = reply.result.cycle.revision;
+          if (level !== null) evidence.checks.refineryRationLevel = level;
+          break;
+        }
+        assert.ok(level !== null && level > 0 && /Insufficient/i.test(reply.error?.message ?? ''),
+          `Refinery runMaintenance ${action}: ${reply.error?.message}`);
+      }
     }
     evidence.checks.refineryFighterBayCharged = ((await session.get()).get('maintenanceCycles')?.['refinery-124']?.charges ?? [])
       .includes('fighter-bay');
