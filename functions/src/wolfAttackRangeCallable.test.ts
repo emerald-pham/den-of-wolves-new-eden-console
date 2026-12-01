@@ -1058,6 +1058,21 @@ it('still refuses a fighter choice when its own source or another player changed
     .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/stale.*refresh/i) });
 });
 
+it('refuses a fighter choice composed before an automatic record of a real launch (server review 14)', async () => {
+  wingCommanderWithOnlyAlphaCharged();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  // The server's automatic record for Bravo is a recovered real launch, not an unavailable bay.
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  const choices = attack.fighterLaunchChoices as Record<string, Fields>;
+  put('sessions/s1/wolfAttackState/current', { ...attack, fighterLaunchChoices: { ...choices,
+    'fighter-wing-bravo': { ...choices['fighter-wing-bravo'], status: 'launched',
+      reason: 'recovered-authoritative-launch' } } });
+
+  await expect(launchAegisFighterWing.run(request({ sessionId: 's1', requestId: 'alpha-after-auto-launch',
+    expectedTurn: 1, expectedRevision: 4, expectedWingRevision: 0, wingId: 'fighter-wing-alpha' }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/stale.*refresh/i) });
+});
+
 it('locks the selected Short fighter subset with the EO range pass and applies losses once', async () => {
   const session = testState.documents.get('sessions/s1')!;
   put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
