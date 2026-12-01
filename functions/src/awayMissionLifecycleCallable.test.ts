@@ -918,3 +918,34 @@ it('gives the GM no roll before one is committed and refuses missions that have 
   }));
   await expect(dCallables.readAwayMissionSecretRoll(secretRollRequest('gm'))).rejects.toMatchObject({ code: 'failed-precondition' });
 });
+
+it.each(['resolved', 'complete'] as const)('redacts a pre-redaction K pointer of a %s mission once, inside the GM read, and keeps the mission replayable', async (stage) => {
+  const { store, commit, resolution, resolved } = await resolveSecretK(6);
+  const dropOff = commandRequest('alice', {
+    type: 'dropOff', requestId: 'legacy-drop-off', expectedRevision: currentRevision(store), shipId: 'aegis',
+  });
+  if (stage === 'complete') await commit(dropOff);
+  const pointerPaths = [paths().alicePointer, paths().bobPointer];
+  const redactedPointers = pointerPaths.map((path) => structuredClone(store.records.get(path)));
+  seedPreRedactionKPointers(store);
+  const { readAwayMissionSecretRoll } = dependencies(store);
+  const writes = store.committedWrites.length;
+
+  const reply = await readAwayMissionSecretRoll(secretRollRequest('gm'));
+  expect(reply.rolls).toEqual([{ opportunityId: 'K-1', roll: 6, difficulty: 30, criticalThreshold: 40 }]);
+  // Each participant pointer returns to exactly what a post-redaction command would have written.
+  expect(store.committedWrites.slice(writes).map(({ kind, path }) => ({ kind, path })))
+    .toEqual(pointerPaths.map((path) => ({ kind: 'update', path })));
+  expect(pointerPaths.map((path) => store.records.get(path))).toEqual(redactedPointers);
+
+  // An exact repeat has nothing left to rewrite.
+  const cleaned = store.committedWrites.length;
+  await expect(readAwayMissionSecretRoll(secretRollRequest('gm'))).resolves.toEqual(reply);
+  expect(store.committedWrites).toHaveLength(cleaned);
+
+  // The cleaned mission still replays and finishes drop-off.
+  await expect(commit(resolution)).resolves.toEqual({ ...resolved, status: 'replayed' });
+  const delivered = await commit(dropOff);
+  expect(delivered.status).toBe(stage === 'complete' ? 'replayed' : 'committed');
+  expect(JSON.stringify(delivered)).not.toMatch(/"difficulty":30|"criticalThreshold":40/);
+});
