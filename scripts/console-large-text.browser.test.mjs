@@ -1136,3 +1136,17 @@ test('at 320 and 390 px with 200% text, every dialog keeps whole words inside th
   }
   assert.deepEqual(failures, [], `Dialogs at 200% text on phones:\n${failures.join('\n')}`);
 });
+
+// #614 (typography review F3): on a desktop at 200% text the AEGIS jump drive and the
+// console workspace show every control and readout in full.
+const DESKTOP = {width: 1440, height: 900};
+
+test('at 1440x900 with 200% text, the AEGIS jump drive and console workspace clip no control or readout (#614)', async () => {
+  const admiral = ESCAPE_PAGES.find(({name}) => name === 'admiral-ship');
+  let problems = [];
+  await withConsolePage({...admiral, ready: '.console-workspace .jump-drive'}, DESKTOP, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/admiral-ship-1440x900-root32.png`, fullPage: true});
+    problems = [...await measureClipping(page), ...await measureDigitBank(page)];
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `AEGIS console clipping at 1440x900, 32px root:\n${problems.join('\n')}`);
+});
