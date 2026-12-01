@@ -831,3 +831,29 @@ describe('After the ending only a stored receipt replays a Ring crossing (server
     expect([...documents.entries()]).toEqual(closed);
   });
 });
+
+describe('Ring research and shuttle commitments respect the shared ship closure (server review 6)', () => {
+  const reachedByNebula = { reason: 'reached-new-eden', via: 'nebula', cycle: 6 };
+
+  it('refuses research from the Shepherd once it is out of play, changing nothing', async () => {
+    seedRingRepairCrew();
+    put('sessions/s1', { ...documents.get('sessions/s1')!, shipActionClosures: { shepherd: reachedByNebula } });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('closed-research', 0,
+      { action: 'contribute-research', trackIds: FIVE_TRACKS }), 'scientist')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  it('refuses an Engineering Shuttle whose host ship is out of play, changing nothing', async () => {
+    seedRingRepairCrew();
+    put('sessions/s1', { ...documents.get('sessions/s1')!, shipActionClosures: { aegis: reachedByNebula } });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('closed-host-shuttle', 0,
+      { action: 'commit-engineering-shuttle', shuttleId: 'philia' }), 'engineer')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect([...documents.entries()]).toEqual(before);
+  });
+});
