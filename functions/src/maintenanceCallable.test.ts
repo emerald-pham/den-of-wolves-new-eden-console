@@ -1178,6 +1178,86 @@ it('creates the stable pod-capacity catastrophe from a riot destruction', async 
   ]);
 });
 
+it('#611 a riot that destroys the AEGIS parks the craft its departed holder left aboard and keeps the held one', async () => {
+  const exhaustedAegis = [
+    'fighter-bay-alpha', 'fighter-bay-bravo', 'command-and-control',
+    'missile-launchers', 'point-defence-lasers', 'armoured-hull-i',
+    'armoured-hull-ii', 'storage', 'jump-drive', 'reactor',
+    'construction-bay', 'shuttle-bay-zeta', 'shuttle-bay-omega',
+  ];
+  const maintenance: RaceMaintenance = {
+    session: {
+      phase: 'active', currentTurn: 1,
+      activeVesselIds: ['aegis', 'dione'],
+      activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'],
+      maintenanceCycles: { aegis: { step: 4, revision: 4, results: {}, charges: [], refuelled: [] } },
+      shipDamage: { aegis: { damagedSystemIds: exhaustedAegis, destroyed: false },
+        dione: { damagedSystemIds: [], destroyed: false } },
+      shipResources: { aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 } },
+      shipUnrest: { aegis: 7 }, shipSurvivors: { aegis: 2500 },
+      shuttleDockings: [
+        { shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' },
+        { shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' },
+      ],
+      shuttleControl: {
+        starlight: {
+          shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing',
+          holderUid: 'wing', revision: 1,
+        },
+        pallas: {
+          shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo',
+          holderUid: 'xo', revision: 0,
+        },
+      },
+      shuttleVisitLog: [
+        { id: 'initial-starlight', shuttleId: 'starlight', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' },
+        { id: 'initial-pallas', shuttleId: 'pallas', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' },
+      ],
+      retainedShuttles: {}, shuttleCargo: {}, shuttleFuelled: {},
+      unrestAlerts: {}, populationAlerts: {}, capybaraEnabled: true, dioneEnabled: true,
+    } as Record<string, unknown>,
+    receipts: {}, undo: {}, events: {}, damageDraws: {},
+  };
+  mock.race = { attempts: 0, ready: Promise.resolve(), release: () => undefined, version: 0, maintenance };
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['player-1', 'xo'] }];
+  mock.discoveryPlayers = [{
+    id: 'player-1',
+    fields: {
+      role: 'player', connected: true, assignedRoleId: 'admiral',
+      activeConsoleRoleId: 'admiral', seatId: 'admiral',
+    },
+  }, {
+    // The Wing Commander left the session with the Starlight still aboard.
+    id: 'wing',
+    fields: {
+      role: 'player', connected: false, assignedRoleId: 'wing-commander',
+      activeConsoleRoleId: 'wing-commander', seatId: 'wing-commander', kickedAt: '2026-12-01T10:00:00.000Z',
+    },
+  }, {
+    id: 'xo',
+    fields: {
+      role: 'player', connected: true, assignedRoleId: 'executive-officer',
+      activeConsoleRoleId: 'executive-officer', seatId: 'executive-officer',
+    },
+  }];
+  mock.randomInt.mockImplementation((_min: number, max?: number) => max === 7 ? 1 : 0);
+
+  await expect(runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-destroyed',
+  }))).resolves.toMatchObject({ status: 'committed', action: 'riot' });
+
+  expect(maintenance.session.shipDamage).toMatchObject({ aegis: { destroyed: true } });
+  expect(maintenance.session.shuttleDockings).toEqual([
+    expect.objectContaining({ shuttleId: 'starlight', shipId: 'dione' }),
+  ]);
+  expect(maintenance.session.retainedShuttles).toEqual({
+    pallas: expect.objectContaining({ status: 'retained', holderUid: 'xo', destroyedHostShipId: 'aegis' }),
+  });
+  expect((maintenance.session.shuttleVisitLog as Array<Record<string, unknown>>)
+    .filter(({ shuttleId }) => shuttleId === 'starlight')
+    .map(({ action, shipId }) => [action, shipId])).toEqual([['docked', 'aegis'], ['departed', 'aegis'], ['docked', 'dione']]);
+});
+
 it('holds an exhausted Capybara riot draw without maintenance or audit writes', async () => {
   mock.grantShip = 'capybara';
   const damage = { damagedSystemIds: [
