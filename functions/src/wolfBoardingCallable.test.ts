@@ -1172,8 +1172,9 @@ it('tells the facilitator to clear a custody hold with Hand off control, never a
   await holdWithRealPressOfficer();
   const blocker = fields(attackPath).resolutionBlocker as Fields;
   expect(blocker.message).toMatch(/facilitator use Hand off control in Shuttle control/);
-  expect(blocker.message).toMatch(/its owner or a connected player in their fleet group/);
-  expect(blocker.remedy).toMatch(/facilitator uses Hand off control to give it to its printed owner or a connected player in their fleet group/);
+  // b2fix4 finding 1: name exactly whom the handoff may reach and where the craft then docks.
+  expect(blocker.message).toMatch(/give it to a connected player in its printed owner's fleet group\. It docks at that player's ship\./);
+  expect(blocker.remedy).toMatch(/facilitator uses Hand off control to give it to a connected player in its printed owner's fleet group, which is allowed while this hold stands\. The craft docks at that player's ship/);
   expect(`${String(blocker.message)} ${String(blocker.remedy)}`).not.toMatch(/reclaim/i);
 });
 
