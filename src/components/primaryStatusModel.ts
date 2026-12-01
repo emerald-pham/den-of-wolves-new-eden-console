@@ -235,7 +235,9 @@ function failureState(context: PrimaryStatusContext): Pick<PrimaryStatusModel, '
   }
   if (session?.gameOutcome?.result === 'success') {
     return {
-      failureState: `GAME COMPLETE // CANDIDATE ${session.gameOutcome.candidateCode} // CYCLE ${session.gameOutcome.cycle}`,
+      failureState: session.gameOutcome.candidateCode === 'P'
+        ? `GAME COMPLETE // NEW EDEN STATION // CYCLE ${session.gameOutcome.cycle}`
+        : `GAME COMPLETE // CANDIDATE ${session.gameOutcome.candidateCode} // CYCLE ${session.gameOutcome.cycle}`,
       severity: 'normal',
     };
   }

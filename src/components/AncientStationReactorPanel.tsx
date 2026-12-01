@@ -6,7 +6,7 @@ import {
 } from '@/lib/ancientStationReactorService';
 import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { useSessionStore } from '@/store/useSessionStore';
+import { selectHasLiveServerSnapshot, useSessionStore } from '@/store/useSessionStore';
 
 type LiberatedView = Exclude<AncientStationReactorView, Readonly<{ status: 'unavailable' }>>;
 
@@ -19,6 +19,8 @@ export default function AncientStationReactorPanel() {
   const sessionId = useSessionStore((state) => state.session?.id);
   const phase = useSessionStore((state) => state.session?.phase);
   const uid = useSessionStore((state) => state.me?.uid);
+  // A reload renders the cached session first; read again once it is live.
+  const live = useSessionStore(selectHasLiveServerSnapshot);
   const commands = useCommandClient();
   const [view, setView] = useState<LiberatedView | null>(null);
   const [pending, setPending] = useState(false);
@@ -44,7 +46,7 @@ export default function AncientStationReactorPanel() {
     setRetryable(false);
     void refresh();
     return () => { sequence.current += 1; };
-  }, [sessionId, uid, phase, refresh]);
+  }, [sessionId, uid, phase, live, refresh]);
 
   if (!view) return null;
 
@@ -86,6 +88,9 @@ export default function AncientStationReactorPanel() {
     {view.status === 'liberated' && !view.shipAtStation &&
       <p>This ship must be at the Station to commit its Reactor.</p>}
     {view.shipCommitted && <p>This ship&apos;s Reactor is committed to the Station.</p>}
+    {view.shipCommitted && <p>
+      The ship was cannibalised for its Reactor and can no longer move, jump or use its consoles.
+    </p>}
     {view.status === 'liberated' && view.shipAtStation && !view.shipCommitted && view.shipCapacity === 0 &&
       <p>This ship&apos;s Reactor has no charge to give.</p>}
     {(canCommit || retryable) && <div className="console-workspace__actions">

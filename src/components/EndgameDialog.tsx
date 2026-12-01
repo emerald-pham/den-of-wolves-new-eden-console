@@ -12,6 +12,11 @@ function endgameCopy(session: GameSession): string {
     return `Session closed after Cycle ${snapshot.cycle} // The server-frozen result remains available to entitled readers.`;
   }
   const outcome = snapshot?.outcome ?? session.gameOutcome;
+  if (outcome?.cause === 'candidate-complete' && (outcome.candidateCode ?? snapshot?.candidate?.code) === 'P') {
+    return `New Eden Station came online in Cycle ${outcome.cycle} // ${snapshot
+      ? 'Server calculations and the committed route are frozen.'
+      : 'Endgame evaluation active. Gameplay controls are frozen.'}`;
+  }
   if (outcome?.cause === 'candidate-complete' && snapshot) {
     const code = outcome.candidateCode ?? snapshot.candidate?.code;
     return `Candidate ${code ?? 'system'} completed in Cycle ${outcome.cycle} // Server calculations and the committed route are frozen.`;

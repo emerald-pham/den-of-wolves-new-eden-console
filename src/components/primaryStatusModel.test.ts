@@ -149,7 +149,7 @@ it('reports a committed candidate ending as a completed game, never a failure', 
     },
   } as GameSession;
   const model = primaryStatusModel(context({ session }));
-  expect(model.failureState).toBe('GAME COMPLETE // CANDIDATE P // CYCLE 2');
+  expect(model.failureState).toBe('GAME COMPLETE // NEW EDEN STATION // CYCLE 2');
   expect(model.severity).toBe('normal');
 });
 

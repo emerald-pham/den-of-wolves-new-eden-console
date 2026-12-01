@@ -141,6 +141,18 @@ export function wolfPStationRepeatPending(value: unknown): boolean {
   return value.pStationRepeat.status === 'repeat';
 }
 
+/**
+ * The revision a new attack starts at. Combat choices bind only the cycle and
+ * the attack revision, so an attack declared in the same cycle as the resolved
+ * attack it follows (a Station repeat) continues that attack's revision. No
+ * choice composed against the earlier attack can then match the new one.
+ */
+export function wolfAttackDeclarationRevision(previous: unknown, turn: number): number {
+  if (!isRecord(previous) || previous.status !== 'resolved' || previous.turn !== turn ||
+      !Number.isSafeInteger(previous.revision) || (previous.revision as number) < 1) return 1;
+  return (previous.revision as number) + 1;
+}
+
 export interface WolfPStationRepeatPlanRevisions {
   readonly windowRevision: number;
   readonly preparationRevision: number;

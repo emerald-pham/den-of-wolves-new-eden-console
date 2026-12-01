@@ -133,6 +133,45 @@ it('commits a liberated Station Reactor contribution once and replays it after a
   expect(mock.documents.get(stationPath)).toEqual(station);
 });
 
+it('replays the original contribution after the Station and the cycle moved on, without a second charge', async () => {
+  // Y3.2: Dione's acknowledgement is lost; before its console reconnects, the
+  // Icebreaker commits and the fleet reaches the next cycle.
+  const original = await contribute().run(request(command));
+  crew('icebreaker-crew', 'icebreaker-miner');
+  await contribute().run(request({ ...command, requestId: 'reactor-ice', shipId: 'icebreaker', expectedRevision: 2 },
+    'icebreaker-crew'));
+  const session = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, currentTurn: 3, turnPhase: { ...(session.turnPhase as Fields), turn: 3 } });
+  const station = structuredClone(mock.documents.get(stationPath));
+  expect(station).toMatchObject({ revision: 3 });
+
+  mock.set.mockClear();
+  mock.update.mockClear();
+  mock.create.mockClear();
+  await expect(contribute().run(request(command))).resolves.toEqual({ ...original, status: 'replayed' });
+  expect(mock.documents.get(stationPath)).toEqual(station);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.create).not.toHaveBeenCalled();
+
+  // Another crew account cannot read back or reuse Dione's request.
+  crew('dione-second', 'dione-engineer');
+  await expect(contribute().run(request(command, 'dione-second'))).rejects.toBeTruthy();
+  expect(mock.documents.get(stationPath)).toEqual(station);
+});
+
+it('records a contributing ship as cannibalised on the server for its other ship actions', async () => {
+  // #578: from the moment its Reactor is committed, the ship's fleet actions
+  // are closed through the shared per-ship closure record (#580's mechanism).
+  const reply = await contribute().run(request(command));
+  expect(mock.documents.get('sessions/s1')!.shipActionClosures).toEqual({
+    dione: { reason: 'reactor-given-to-station', cycle: 2 } });
+  // The lost acknowledgement's replay records nothing more.
+  const session = structuredClone(mock.documents.get('sessions/s1'));
+  await expect(contribute().run(request(command))).resolves.toEqual({ ...reply, status: 'replayed' });
+  expect(mock.documents.get('sessions/s1')).toEqual(session);
+});
+
 it('counts a damaged Reactor at its reduced printed capacity', async () => {
   crew('icebreaker-crew', 'icebreaker-miner');
   await expect(contribute().run(request({ ...command, requestId: 'reactor-ice', shipId: 'icebreaker' },
@@ -183,12 +222,26 @@ it('activates New Eden Station once when committed Reactor charge reaches the pr
   expect(mock.documents.get(stationPath)).toMatchObject({ revision: 5, activation: {
     requestId: 'reactor-dione-final', actorUid: 'dione-crew', cycle: 2, chargeCapacity: 19,
     activatedAt: expect.any(String) } });
+  // The activation commits the shared, explained terminal debrief in its own
+  // transaction (debrief lane contract: commitTerminal, source 'candidate').
   const session = mock.documents.get('sessions/s1')!;
-  expect(session).toMatchObject({ phase: 'success', gameOutcome: {
-    type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P', cycle: 2,
-    groupId: 'fleet-1', requestId: 'reactor-dione-final', actorUid: 'dione-crew', occurredAt: expect.any(String),
-  } });
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P', cycle: 2,
+    occurredAt: expect.any(String) };
+  expect(session).toMatchObject({ phase: 'debrief', gameOutcome: outcome });
+  expect(session.gameOutcome).not.toHaveProperty('requestId');
   expect(session.survivorOutcome).toMatchObject({ cycle: 2 });
+  const contributed = (shipId: string, capacity: number) =>
+    ({ action: 'contribute-reactor', result: 'completed', shipId, capacity, audience: 'members' });
+  expect(session.debriefSnapshot).toMatchObject({ type: 'session-debrief', version: 1, source: 'candidate',
+    result: 'success', cause: 'candidate-complete', cycle: 2, outcome, candidate: { code: 'P', groups: [{
+      groupId: 'fleet-1',
+      requirements: [{ id: 'P-liberation', status: 'met' }, { id: 'P-reactor-charge-18', status: 'met' }],
+      rolls: [], losses: [], humanCalls: [],
+      path: [{ action: 'station-liberation', result: 'completed', audience: 'members' },
+        contributed('aegis', 5), contributed('icebreaker', 4), contributed('quellon', 3), contributed('shepherd', 3),
+        contributed('dione', 4), { action: 'station-activation', result: 'activated', audience: 'members' }],
+    }] } });
+  expect(session.shipActionClosures).toEqual({ dione: { reason: 'reactor-given-to-station', cycle: 2 } });
 
   // The lost acknowledgement replays the same activation; nothing changes.
   const committedSession = structuredClone(session);
