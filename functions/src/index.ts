@@ -7522,15 +7522,28 @@ function destroyedHostShuttlePatch(
   };
 }
 
-/** #611: the destruction record's account of unheld craft, when there were any. */
-function unheldCraftDestructionRecord(
+/**
+ * #611: the facilitator's account of unheld craft at a destroyed ship, when
+ * there were any. Where they parked names other fleet groups' ships, so it is
+ * kept in the GM-only Shuttle control audit, never on the member-readable
+ * damage draw.
+ */
+function writeUnheldCraftDestructionAudit(
+  writer: { set(ref: DocumentReference, data: Record<string, unknown>): unknown },
+  sessionId: string,
+  shipId: string,
+  eventId: string,
   transition: DestroyedHostShuttleTransition | undefined,
-): Record<string, unknown> {
-  return transition && (transition.unheldParkingDecisions.length > 0 || transition.strandedUnheldShuttleIds.length > 0)
-    ? { unheldCraftAtDestroyedHosts: {
+): void {
+  if (!transition || (transition.unheldParkingDecisions.length === 0 &&
+    transition.strandedUnheldShuttleIds.length === 0)) return;
+  writer.set(db.doc(`sessions/${sessionId}/shuttleControlAudit/${eventId}`), {
+    type: 'unheld-craft-at-destroyed-host', sessionId, shipId, eventId,
+    unheldCraftAtDestroyedHosts: {
       parked: transition.unheldParkingDecisions, stranded: transition.strandedUnheldShuttleIds,
-    } }
-    : {};
+    },
+    createdAt: FieldValue.serverTimestamp(),
+  });
 }
 
 /** Shuttle control refusals keep the wording its players already see. */
@@ -21413,9 +21426,9 @@ async function jumpDamageConsequences(input: {
       writer.set(db.doc(`sessions/${sessionId}/damageDraws/${destruction.eventId}`), {
         type: 'ship-destroyed', shipId,
         podCapacity: destruction.capacity.podCapacity,
-        ...unheldCraftDestructionRecord(retainedShuttleTransition),
         createdAt: FieldValue.serverTimestamp(),
       });
+      writeUnheldCraftDestructionAudit(writer, sessionId, shipId, destruction.eventId, retainedShuttleTransition);
     }
   }
   const terminalPatch = newlyDestroyed
@@ -42207,9 +42220,10 @@ export const addShipDamage = onCall<{
             type: 'ship-destroyed',
             shipId: change.shipId,
             podCapacity: destruction.capacity.podCapacity,
-            ...unheldCraftDestructionRecord(retainedShuttleTransition),
             createdAt: FieldValue.serverTimestamp(),
           });
+          if (destruction.createEvent) writeUnheldCraftDestructionAudit(
+            writes, change.sessionId, change.shipId, destruction.eventId, retainedShuttleTransition);
           const reply = { destroyed: true,
             ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
               identity.requestId, 'add-damage') };
@@ -46356,11 +46370,12 @@ export const runMaintenance = onCall<{
             createdAt: FieldValue.serverTimestamp(),
             ...(draw.destroyed ? {
               type: 'ship-destroyed', podCapacity: destruction?.capacity.podCapacity,
-              ...unheldCraftDestructionRecord(retainedShuttleTransition),
             } : {
               type: 'ship-damage', ...draw.card, recycled: draw.recycled,
             }),
           });
+          if (draw.destroyed) writeUnheldCraftDestructionAudit(
+            writes, data.sessionId, data.shipId, damageDrawEventId, retainedShuttleTransition);
         }
       }
         if (result.damageDraw) damageDrawId = destruction?.eventId ?? eventId;
