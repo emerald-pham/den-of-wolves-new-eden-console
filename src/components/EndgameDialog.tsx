@@ -1,20 +1,134 @@
 import { useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
-import type { GameSession } from '@/types/game';
+import type { CandidateDebriefPathStep, GameSession, SessionDebriefSnapshot } from '@/types/game';
 import FocusDialog from './FocusDialog';
+import './EndgameDialog.css';
 
 function endgameCopy(session: GameSession): string {
-  const outcome = session.gameOutcome;
+  const snapshot = session.debriefSnapshot;
+  const outcome = snapshot?.outcome ?? session.gameOutcome;
+  if (outcome?.cause === 'candidate-complete') {
+    const code = outcome.candidateCode ?? snapshot?.candidate?.code;
+    return `Candidate ${code ?? 'system'} completed in Cycle ${outcome.cycle} // Server calculations and the committed route are frozen.`;
+  }
   if (outcome?.cause === 'pursuit-limit') {
     return `Pursuit reached 10 in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
   }
   if (outcome?.cause === 'total-fleet-loss') {
     return `All full fleet ships lost in Cycle ${outcome.cycle} // Survivors, escape pods, and small craft remain available for endgame evaluation. Gameplay controls are frozen.`;
   }
+  if (snapshot?.source === 'final-cycle') {
+    return `Final cycle complete in Cycle ${snapshot.cycle} // The survivor ledger is frozen for debrief.`;
+  }
   return 'Final cycle complete // Endgame evaluation in progress. Gameplay controls are frozen.';
 }
 
-/** Presents only the current public terminal outcome and never infers a result. */
+function readableId(value: string): string {
+  const phrase = value.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  return phrase ? `${phrase[0]!.toUpperCase()}${phrase.slice(1)}` : phrase;
+}
+
+function readableGroupId(value: string): string {
+  return readableId(value).replace(/\b[a-z]\b/g, letter => letter.toUpperCase());
+}
+
+function gmOnly(entry: { readonly audience?: 'members' | 'gm' }): string {
+  return entry.audience === 'gm' ? ' (GM only)' : '';
+}
+
+const PATH_LABELS: Record<CandidateDebriefPathStep['action'], string> = {
+  'ring-repair': 'Ring repair', 'ring-passage': 'Ring passage', 'sabotage-ring': 'Ring sabotage',
+  'nebula-jump': 'Nebula jump', 'station-liberation': 'Station liberation',
+  'contribute-reactor': 'Reactor contribution', 'station-activation': 'Station activation',
+};
+
+function pathStepCopy(step: CandidateDebriefPathStep): string {
+  const result = step.result.replace('-', ' ');
+  const actor = step.shipId ? ` — ${readableId(step.shipId)}` : '';
+  const fuel = step.fuelSpent === undefined ? '' : ` // fuel spent ${step.fuelSpent}`;
+  const capacity = step.capacity === undefined ? '' : ` // capacity ${step.capacity}`;
+  return `${PATH_LABELS[step.action]} — ${result}${actor}${fuel}${capacity}${gmOnly(step)}`;
+}
+
+function CandidateSummary({ snapshot }: { readonly snapshot: SessionDebriefSnapshot }) {
+  const candidate = snapshot.candidate;
+  if (!candidate) return null;
+  return (
+    <section className="endgame-debrief__candidate" aria-label={`Candidate ${candidate.code} route`}>
+      <p className="cic-overline">CANDIDATE // {candidate.code}</p>
+      <h3>Candidate {candidate.code} route</h3>
+      {candidate.groups.map((group, index) => (
+        <article className="endgame-debrief__group" key={group.groupId ?? `entitled-group-${index}`}>
+          <h4>{group.groupId ? `Group ${readableGroupId(group.groupId)}` : 'Your fleet'}</h4>
+          <section aria-label="Candidate requirements">
+            <h5>Requirements</h5>
+            {group.requirements.length > 0 ? (
+              <ul>{group.requirements.map(item => (
+                <li key={item.id}>{readableId(item.id)}: {item.status}</li>
+              ))}</ul>
+            ) : <p>No requirements were recorded.</p>}
+          </section>
+          {group.path && (
+            <section aria-label="Candidate path">
+              <h5>Path</h5>
+              {group.path.length > 0 ? (
+                <ol>{group.path.map((step, stepIndex) => <li key={`${step.action}-${stepIndex}`}>{pathStepCopy(step)}</li>)}</ol>
+              ) : <p>No route steps were recorded for this fleet.</p>}
+            </section>
+          )}
+          <section aria-label="Server rolls">
+            <h5>Server rolls</h5>
+            {group.rolls.length > 0 ? (
+              <ul>{group.rolls.map((roll, rollIndex) => (
+                <li key={`${roll.id}-${rollIndex}`}>{readableId(roll.id)} — {roll.result}
+                  {roll.face === undefined ? '' : ` // face ${roll.face}`}{gmOnly(roll)}
+                </li>
+              ))}</ul>
+            ) : <p>No rolls were recorded for this fleet.</p>}
+          </section>
+          <section aria-label="Candidate losses">
+            <h5>Losses</h5>
+            {group.losses.length > 0 ? (
+              <ul>{group.losses.map(loss => (
+                <li key={`${loss.shipId}-${loss.reason}`}>{readableId(loss.shipId)} — {readableId(loss.reason)}{gmOnly(loss)}</li>
+              ))}</ul>
+            ) : <p>No losses were recorded for this fleet.</p>}
+          </section>
+          <section aria-label="Recorded GM calls">
+            <h5>Recorded GM calls</h5>
+            {group.humanCalls.length > 0 ? (
+              <ul>{group.humanCalls.map((call, callIndex) => (
+                <li key={`${call.id}-${callIndex}`}>{readableId(call.id)} (Cycle {call.cycle}){gmOnly(call)}</li>
+              ))}</ul>
+            ) : <p>No GM calls were recorded for this fleet.</p>}
+          </section>
+        </article>
+      ))}
+    </section>
+  );
+}
+
+function SurvivorSummary({ snapshot }: { readonly snapshot: SessionDebriefSnapshot }) {
+  const outcome = snapshot.survivorOutcome;
+  if (!outcome) return null;
+  return (
+    <section className="endgame-debrief__survivors" aria-label="Survivor ledger">
+      <p className="cic-overline">SURVIVOR LEDGER // CYCLE {outcome.cycle}</p>
+      <h3>Survivor ledger</h3>
+      <dl>
+        <div><dt>Final survivors</dt><dd>{outcome.finalSurvivors.toLocaleString()}</dd></div>
+        <div><dt>Fleet population</dt><dd>{outcome.fleetShipPopulation.toLocaleString()}</dd></div>
+        <div><dt>Surviving fleet ships</dt><dd>{outcome.survivingShipPopulation.toLocaleString()}</dd></div>
+        <div><dt>Evacuated population</dt><dd>{outcome.evacuatedPopulation.toLocaleString()}</dd></div>
+        <div><dt>Lost population</dt><dd>{outcome.lostPopulation.toLocaleString()}</dd></div>
+        <div><dt>Small craft population</dt><dd>{outcome.smallVesselPopulation.toLocaleString()}</dd></div>
+        <div><dt>Admitted vessel population</dt><dd>{outcome.admittedVesselPopulation.toLocaleString()}</dd></div>
+      </dl>
+    </section>
+  );
+}
+
+/** Presents only the reader's entitled, server-frozen terminal result and never infers one. */
 export default function EndgameDialog() {
   const session = useSessionStore((state) => state.session);
   const reviewRef = useRef<HTMLButtonElement | null>(null);
@@ -24,11 +138,12 @@ export default function EndgameDialog() {
   const outcomeKey = session && terminalPhase
     ? `${session.id}:${session.gameOutcome
       ? `${session.gameOutcome.cause}:${session.gameOutcome.cycle}`
-      : 'final-cycle'}`
+      : `debrief:${session.debriefSnapshot?.committedAt ?? 'final-cycle'}`}`
     : null;
   const open = outcomeKey !== null && dismissedKey !== outcomeKey;
 
   if (!session || !outcomeKey) return null;
+  const snapshot = session.debriefSnapshot;
 
   return (
     <>
@@ -48,7 +163,14 @@ export default function EndgameDialog() {
         restoreRef={reviewRef}
         onClose={() => setDismissedKey(outcomeKey)}
       >
-        <p>{endgameCopy(session)}</p>
+        <div className="endgame-debrief">
+          <p className="endgame-debrief__status">{endgameCopy(session)}</p>
+          {snapshot && <>
+            <p className="endgame-debrief__result">Server result // {readableId(snapshot.result)} // Cycle {snapshot.cycle}</p>
+            <CandidateSummary snapshot={snapshot} />
+            <SurvivorSummary snapshot={snapshot} />
+          </>}
+        </div>
       </FocusDialog>
     </>
   );
