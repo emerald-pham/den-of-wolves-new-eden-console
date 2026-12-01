@@ -117,3 +117,32 @@ describe('Gorgoneion Repair Drones', () => {
     expect(() => resolveGorgoneionRepairDrones({ ...base, ...patch } as never)).toThrow(/malformed/i);
   });
 });
+
+// #522 shares the repair-drone steps with Warrior. Gorgoneion keeps its own
+// wording for each shared step, word for word.
+describe('Gorgoneion Repair Drones wording', () => {
+  const exactly = (message: string) => new RegExp(`^${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+  it.each([
+    ['Team Phase', { turnPhase: { turn: 3, airspace: { state: 'restricted' } } },
+      'Gorgoneion Repair Drones are available only during Coordination.'],
+    ['a malformed craft state', { smallShipState: { ...base.smallShipState, extra: true } },
+      'The Gorgoneion state is malformed.'],
+    ['incomplete maintenance', { smallShipState: { ...base.smallShipState, cycle: { ...base.smallShipState.cycle, step: 4 } } },
+      'Gorgoneion Repair Drones require current completed Team maintenance.'],
+    ['uncharged Repair Drones', { smallShipState: { ...base.smallShipState, cycle: { ...base.smallShipState.cycle, charges: [] } } },
+      'Gorgoneion Repair Drones must be charged.'],
+    ['malformed host resources', { hostResources: { ...base.hostResources, materials: -1 } },
+      'The host resource authority is malformed.'],
+    ['a destroyed host', { hostDamage: { damagedSystemIds: ['reactor'], destroyed: true } },
+      'A destroyed host cannot receive Repair Drones.'],
+    ['a malformed ledger', { state: { cycle: 3, revision: 1, hostShipId: 'aegis', systemId: 'reactor', extra: true } },
+      'The Repair Drones state is malformed.'],
+    ['a stale revision', { expectedRevision: 1 }, 'Repair Drones changed; refresh before repairing.'],
+    ['a same-cycle repeat', { expectedRevision: 1, state: { cycle: 3, revision: 1, hostShipId: 'aegis', systemId: 'storage' } },
+      'Repair Drones may be used only once per cycle.'],
+    ['a ledger ahead of the cycle', { expectedRevision: 1, state: { cycle: 4, revision: 1, hostShipId: 'aegis', systemId: 'storage' } },
+      'Repair Drones state is ahead of the current cycle.'],
+  ] as const)('refuses %s in its own words', (_label, patch, message) => {
+    expect(() => resolveGorgoneionRepairDrones({ ...base, ...patch } as never)).toThrow(exactly(message));
+  });
+});

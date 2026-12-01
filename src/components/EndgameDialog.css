@@ -156,19 +156,10 @@
 }
 
 /*
- * Enlarged text gets the width on phones (typography review F1): the dialog's
- * own gutters, like the insets inside it, stop growing at their default-text
- * size, so the debrief keeps whole words at 200% text on a 320px phone.
+ * Enlarged text gets the width on phones (typography review F1): the shared
+ * focus dialog's gutters (src/index.css, ticket 617), like the insets inside the
+ * debrief, stop growing at their default-text size.
  */
-.focus-dialog-backdrop:has(.endgame-debrief) {
-  padding: max(min(1rem, 16px), env(safe-area-inset-top)) max(min(1rem, 16px), env(safe-area-inset-right))
-    max(min(1rem, 16px), env(safe-area-inset-bottom)) max(min(1rem, 16px), env(safe-area-inset-left));
-}
-
-.focus-dialog:has(.endgame-debrief) {
-  max-height: calc(100dvh - max(min(2rem, 32px), env(safe-area-inset-top) + env(safe-area-inset-bottom)));
-  padding: clamp(min(1rem, 16px), 4vw, min(1.75rem, 28px));
-}
 
 /*
  * Continue stays on screen while the frozen route is read (ticket 600). It

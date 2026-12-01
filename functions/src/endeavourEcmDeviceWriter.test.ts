@@ -323,3 +323,43 @@ it.each([
   await expect(activateEndeavourEcmDevice.run(request(command))).rejects.toMatchObject({ code: 'permission-denied' });
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length + mock.create.mock.calls.length).toBe(writes);
 });
+
+// #522 moves the ECM Device onto the shared Scientist check. Each refusal keeps
+// its code and wording, and a fleet group id outside the fleet-N form stays
+// refused even when a matching group document would admit the Scientist.
+describe('ECM Device Scientist refusals', () => {
+  const scientist = (change: Fields) => Object.assign(mock.documents.get('sessions/s1/players/scientist')!, change);
+  const session = (change: Fields) => Object.assign(mock.documents.get('sessions/s1')!, change);
+  const FLEET_STATE = ['failed-precondition', 'The authoritative Shepherd fleet state is unavailable.'] as const;
+  it.each([
+    ['a replacement role', () => scientist({ replacementRoleId: 'shepherd-scientist' }),
+      'permission-denied', 'Only the current connected Shepherd Scientist may use the ECM Device.'],
+    ['a seat bound to another role', () => scientist({ seatId: 'icebreaker-captain' }),
+      'permission-denied', 'Only the current connected Shepherd Scientist may use the ECM Device.'],
+    ['an escaping Scientist', () => scientist({ escapeState: { status: 'pending' } }),
+      'permission-denied', 'An active Shepherd Scientist aboard a ship is required.'],
+    ['a roster without the Scientist', () => session({ activeRoleIds: ['icebreaker-captain'] }),
+      'permission-denied', 'The Shepherd Scientist role is not active in this session.'],
+    ['a roster with a repeated role', () => session({ activeRoleIds: ['shepherd-scientist', 'shepherd-scientist'] }),
+      'permission-denied', 'The Shepherd Scientist role is not active in this session.'],
+    ['another Endeavour holder', () => session({ shuttleControl: { endeavour: {
+      shuttleId: 'endeavour', ownerRoleId: 'shepherd-scientist', ownerUid: 'scientist', holderUid: 'captain', revision: 4,
+    } } }), 'permission-denied', 'Only the current Endeavour holder may use the ECM Device.'],
+    ['a fleet group id outside the fleet-N form', () => {
+      scientist({ fleetGroupId: 'shepherd-group' });
+      put('sessions/s1/fleetGroups/shepherd-group', {
+        id: 'shepherd-group', vesselIds: ['shepherd', 'aegis'], memberUids: ['scientist'],
+      });
+    }, ...FLEET_STATE],
+    ['a repeated active vessel', () => session({ activeVesselIds: ['shepherd', 'shepherd', 'dione'] }), ...FLEET_STATE],
+    ['a group without the Scientist', () => put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', vesselIds: ['shepherd', 'aegis'], memberUids: [],
+    }), 'permission-denied', 'The Scientist is outside the current Shepherd fleet group.'],
+  ] as const)('refuses %s with its own code and wording on read and activation', async (_label, mutate, code, message) => {
+    mutate();
+    await expect(readEndeavourEcmDeviceWorkspace.run(request({ sessionId: 's1' })))
+      .rejects.toMatchObject({ code, message });
+    await expect(activateEndeavourEcmDevice.run(request(command))).rejects.toMatchObject({ code, message });
+    expect(mock.documents.has('sessions/s1/commandReceipts/ecm-use-1')).toBe(false);
+  });
+});

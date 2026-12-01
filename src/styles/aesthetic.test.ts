@@ -112,6 +112,21 @@ describe('the CIC type system', () => {
     })).toEqual([]);
   });
 
+  // #614: macOS and iOS carry none of SFMono-Regular, Consolas or Liberation
+  // Mono, so the stack fell through to the generic family and painted Courier.
+  // Apple platforms get their own monospace first; Linux and Windows keep the
+  // faces they render today, in the same order, before the generic family.
+  it('names a deliberate Apple monospace before the faces other platforms render', () => {
+    const familiesOf = (stack: string) => stack.split(',').map((family) => family.trim().replace(/^["']|["']$/g, ''));
+    const tokenIn = (name: string) =>
+      SHEETS.find((sheet) => sheet.name === name)?.css.match(/--cic-mono:\s*([^;]+);/)?.[1] ?? '';
+    const families = familiesOf(tokenIn('src/styles/cic.css'));
+
+    expect(families).toEqual(['ui-monospace', 'Menlo', 'SFMono-Regular', 'Consolas', 'Liberation Mono', 'monospace']);
+    // The casting site gate restores the console stack, so it names the same faces.
+    expect(familiesOf(tokenIn('src/casting/siteGate.css'))).toEqual(families);
+  });
+
   it('makes browser-native controls inherit the console family', () => {
     const index = SHEETS.find(({ name }) => name === 'src/index.css')?.css ?? '';
     const controls = index.match(/button,\s*input,\s*select,\s*textarea\s*\{([^}]*)\}/)?.[1] ?? '';
