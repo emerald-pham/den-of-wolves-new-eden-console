@@ -49,6 +49,7 @@ import {
   type Transaction,
   type QuerySnapshot,
 } from 'firebase-admin/firestore';
+import { logger } from 'firebase-functions';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { HttpsError } from 'firebase-functions/v2/https';
 // Every game callable records private security-denial telemetry (P634).
@@ -7658,13 +7659,17 @@ export const transferShuttleControlCommand = onCall<{
   const departureRef = db.doc(
     'sessions/' + data.sessionId + '/shuttleDepartures/' + data.shuttleId,
   );
-  return db.runTransaction(async tx => {
-    const [session, actor, players, instance] = await Promise.all([
+  const wolfAttackRef = db.doc('sessions/' + data.sessionId + '/wolfAttackState/current');
+  let custodyHeldAttack = false;
+  const committed = await db.runTransaction(async tx => {
+    const [session, actor, players, instance, wolfAttack] = await Promise.all([
       tx.get(sessionRef),
       tx.get(actorRef),
       tx.get(playersRef),
       instanceRef ? tx.get(instanceRef) : Promise.resolve(undefined),
+      tx.get(wolfAttackRef),
     ]);
+    custodyHeldAttack = wolfAttackHeldOnCraftCustody(wolfAttack);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const actorIsFacilitator = actor.get('role') === 'gm';
     // The printed owner is decided before the receipt; the manifest and control only for a new command.
@@ -7706,7 +7711,10 @@ export const transferShuttleControlCommand = onCall<{
         // committed reply contains no hidden state and must remain transport-safe.
         preconditions: () => {
           requireCandidateCraftNotConsumed(session, [data.shuttleId]);
-          requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
+          // A Wolf attack held over craft custody runs in Team phase; the
+          // facilitator's transfer is its remedy, so it is admitted then.
+          if (actorIsFacilitator && custodyHeldAttack) requireActiveGameplayPhase(session);
+          else requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
           const activeRoleIds = configuredRoleIds(session);
           const dockings = session.get('shuttleDockings');
           const activeVesselIds = session.get('activeVesselIds');
@@ -7895,7 +7903,31 @@ export const transferShuttleControlCommand = onCall<{
     });
     return reply;
   });
+  // The custody fix writes only the session document, which the attack
+  // lifecycle does not watch: re-check the held attack now.
+  if (custodyHeldAttack) await recheckHeldWolfAttack(data.sessionId);
+  return committed;
 });
+
+/** A Wolf attack whose boarding is currently held because a destroyed ship's craft custody fails closed. */
+function wolfAttackHeldOnCraftCustody(state: DocumentSnapshot): boolean {
+  const blocker = state.exists ? state.get('resolutionBlocker') : undefined;
+  return state.exists === true && state.get('status') === 'declared' && isRecord(blocker) &&
+    blocker.step === 'boarding' && blocker.revision === state.get('revision');
+}
+
+/**
+ * Re-run the attack lifecycle after a remedy made outside the attack document.
+ * The remedy is already committed, so a failure here leaves the hold for the
+ * next attack or player change instead of failing the remedy.
+ */
+async function recheckHeldWolfAttack(sessionId: string): Promise<void> {
+  try {
+    await reconcileWolfAttackProgress(sessionId);
+  } catch (error) {
+    logger.error('Re-checking a held Wolf attack failed.', { sessionId, error });
+  }
+}
 
 /** A stored reply's binding: it committed the revision right after the one its command expected. */
 function committedAfterExpectedRevision(revision: unknown, fingerprint: CommandFingerprint): boolean {
@@ -28663,8 +28695,8 @@ async function reconcileWolfAttackBoarding(
     })).filter(({ transition }) => transition !== undefined);
   } catch (error) {
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
-      remedy: 'Fix the craft custody named above in Shuttle control: its owner reclaims it or hands it to a ' +
-        'player in this session. The attack finishes on its next update.',
+      remedy: 'Fix the craft custody named above in Shuttle control: the facilitator reclaims it for its ' +
+        'printed owner, which is allowed while this hold stands. The attack finishes as soon as that is done.',
       ...(heldFinalization ? {} : {
         keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt } },
       }) });

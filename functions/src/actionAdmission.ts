@@ -2845,8 +2845,10 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Player path is the shuttle\'s printed owner (owner role holder), not necessarily ' +
       'the current holder, and must not send instanceId; the target must be an active player in the ' +
-      'owner\'s fleet group; Coordination phase. In-play refusal: after the quarantine limit (#595), ' +
-      'requireShipInPlay refuses a handoff or reclaim that would dock the shuttle at a ship out of the ' +
+      'owner\'s fleet group; Coordination phase, except that a verified facilitator may transfer in ' +
+      'Team phase while the Wolf attack\'s boarding is held over a destroyed ship\'s craft custody, ' +
+      'its remedy, and the held attack is then re-checked at once. In-play refusal: after the ' +
+      'quarantine limit (#595), requireShipInPlay refuses a handoff or reclaim that would dock the shuttle at a ship out of the ' +
       'fleet\'s play; a shuttle already docked there may still be handed to a ship in play (#598).',
     openQuestion: 'The printed owner role, not the current control holder, is the player who may ' +
       'transfer control.',
