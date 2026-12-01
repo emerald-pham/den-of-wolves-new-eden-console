@@ -1,13 +1,15 @@
 // Mounts real callable-backed panels for the 200% text checks in
 // console-large-text.browser.test.mjs: the candidate discoveries and
 // preparation panel inside a ship's identity panel, and the facilitator away
-// mission workspace with its secret roll. The check's Vite server replaces the
+// mission workspace with its secret roll, and the shared focus dialog with a
+// role brief's facilitator call (#617). The check's Vite server replaces the
 // candidate service with a fixed workspace; GM reads go to an in-memory
 // command transport, so no fleet link is needed.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { HashRouter } from 'react-router-dom';
 import CandidateRevealPanel from '../src/components/CandidateRevealPanel';
+import FocusDialog from '../src/components/FocusDialog';
 import GmAwayMissionLifecycleWorkspace from '../src/components/GmAwayMissionLifecycleWorkspace';
 import { createCommandClient } from '../src/lib/commandClient';
 import { CommandClientContext } from '../src/lib/commandClientContext';
@@ -67,11 +69,32 @@ function gmSecretRollScene(): React.ReactElement {
   return <GmAwayMissionLifecycleWorkspace />;
 }
 
-export function mountLargeTextPanel(host: HTMLElement, scene: 'candidate' | 'gm-secret-roll'): void {
+// The role brief's facilitator call: the shared FocusDialog with its own title,
+// description and a rule call, as a player reads it.
+function focusDialogScene(): React.ReactElement {
+  return (
+    <FocusDialog
+      open
+      title="Facilitator call"
+      description="New guidance for the role assignment on this current player identity."
+      onClose={() => undefined}
+    >
+      <section>
+        <h3>Ration distribution // facilitator ruling</h3>
+        <p>Question // Does a destroyed shuttle still count toward the fleet's crew capacity this cycle?</p>
+        <p>Source // Facilitator interpretation of the maintenance procedure</p>
+        <p>Decision // Crew aboard a destroyed shuttle are removed before rations are distributed.</p>
+      </section>
+    </FocusDialog>
+  );
+}
+
+export function mountLargeTextPanel(host: HTMLElement, scene: 'candidate' | 'gm-secret-roll' | 'focus-dialog'): void {
   const transport = createInMemoryCommandTransport(() => {
     throw Object.assign(new Error('No reply in this harness.'), { code: 'functions/unavailable' });
   });
-  const ui = scene === 'candidate' ? candidateScene() : gmSecretRollScene();
+  const ui = scene === 'candidate' ? candidateScene()
+    : scene === 'focus-dialog' ? focusDialogScene() : gmSecretRollScene();
   createRoot(host).render(
     <HashRouter>
       <CommandClientContext.Provider value={createCommandClient(transport)}>{ui}</CommandClientContext.Provider>

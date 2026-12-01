@@ -144,3 +144,33 @@ describe('Warrior Repair Drones', () => {
     expect(() => resolveWarriorRepairDrones({ ...base, ...patch } as never)).toThrow(/malformed/i);
   });
 });
+
+// #522 shares the repair-drone steps with Gorgoneion. Warrior keeps its own
+// wording for each shared step, word for word.
+describe('Warrior Repair Drones wording', () => {
+  const exactly = (message: string) => new RegExp(`^${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+  const cycle = warriorState.cycle;
+  it.each([
+    ['Team Phase', { turnPhase: { turn: 3, airspace: { state: 'restricted' } } },
+      'Warrior Repair Drones are available only during Coordination.'],
+    ['a malformed craft state', { smallShipStates: { warrior: { ...warriorState, extra: true } } },
+      'The Warrior state is malformed.'],
+    ['incomplete maintenance', { smallShipStates: { warrior: { ...warriorState, cycle: { ...cycle, step: 4 } } } },
+      'Warrior Repair Drones require current completed Team maintenance.'],
+    ['uncharged Repair Drones', { smallShipStates: { warrior: { ...warriorState, cycle: { ...cycle, charges: [] } } } },
+      'Warrior Repair Drones must be charged.'],
+    ['malformed host resources', { hostResources: { ...base.hostResources, materials: -1 } },
+      'The host resource authority is malformed.'],
+    ['a destroyed host', { hostDamage: { damagedSystemIds: ['reactor'], destroyed: true } },
+      'A destroyed host cannot receive Repair Drones.'],
+    ['a malformed ledger', { state: { cycle: 3, revision: 1, hostShipId: 'icebreaker', systemIds: ['reactor'], extra: true } },
+      'The Warrior Repair Drones state is malformed.'],
+    ['a stale revision', { expectedRevision: 1 }, 'Warrior Repair Drones changed; refresh before repairing.'],
+    ['a same-cycle repeat', { expectedRevision: 1, state: { cycle: 3, revision: 1, hostShipId: 'icebreaker', systemIds: ['jump-drive'] } },
+      'Warrior Repair Drones may be used only once per cycle.'],
+    ['a ledger ahead of the cycle', { expectedRevision: 1, state: { cycle: 4, revision: 1, hostShipId: 'icebreaker', systemIds: ['jump-drive'] } },
+      'Warrior Repair Drones state is ahead of the current cycle.'],
+  ] as const)('refuses %s in its own words', (_label, patch, message) => {
+    expect(() => resolveWarriorRepairDrones({ ...base, ...patch } as never)).toThrow(exactly(message));
+  });
+});

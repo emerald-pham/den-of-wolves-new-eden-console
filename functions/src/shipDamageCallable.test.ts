@@ -14,6 +14,8 @@ const mock = vi.hoisted(() => ({
   players: [] as Array<{ id: string; fields: Record<string, unknown> }>,
   sessionFields: {} as Record<string, unknown>,
   fleetGroups: [] as Array<Record<string, unknown>>,
+  /** `serverState/candidates` and `serverState/nebulaJumps`, keyed by document id; absent when unset. */
+  routeRecords: {} as Record<string, Record<string, unknown>>,
   randomInt: vi.fn(() => 3_100_000_000), randomUUID: vi.fn(() => 'damage-event'),
 }));
 vi.mock('node:crypto', async (importOriginal) => ({
@@ -61,6 +63,7 @@ beforeEach(() => {
   mock.players = [];
   mock.sessionFields = {};
   mock.fleetGroups = [];
+  mock.routeRecords = {};
   mock.retry = false;
   mock.randomInt.mockReset();
   mock.randomInt.mockReturnValue(3_100_000_000);
@@ -72,6 +75,10 @@ beforeEach(() => {
   mock.get.mockImplementation(async (path: string) => {
     if (path.includes('/actionAudits/')) return { exists: false, get: () => undefined };
     if (path.includes('/commandReceipts/')) return { exists: false, get: () => undefined };
+    if (path === 'sessions/s1/serverState/candidates' || path === 'sessions/s1/serverState/nebulaJumps') {
+      const fields = mock.routeRecords[path.split('/').at(-1)!];
+      return { exists: fields !== undefined, get: (key: string) => fields?.[key], data: () => fields };
+    }
     if (path === 'sessions/s1/fleetGroups') return {
       docs: mock.fleetGroups.map((fields) => ({ id: fields.id, exists: true, data: () => fields,
         get: (key: string) => fields[key] })),
@@ -1324,4 +1331,35 @@ it('replays an add-damage receipt as release 0.5.86 stored it', async () => {
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.delete).not.toHaveBeenCalled();
   expect([...stored]).toEqual(seeded);
+});
+
+it('shows the facilitator the Nebula die and the crew its result when damage settles the fleet (#613)', async () => {
+  // Fleet 2's Dione reached New Eden by the Nebula on a server die of 4; the AEGIS is the last ship in play.
+  mock.activeVesselIds = ['aegis', 'dione'];
+  mock.damage = {
+    aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId), destroyed: false },
+  };
+  mock.sessionFields = { shipActionClosures: { dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 1 } } };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: [] },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] },
+  ];
+  mock.routeRecords = { nebulaJumps: { revision: 1, attempts: { dione: {
+    shipId: 'dione', groupId: 'fleet-2', coordinate: '0408', requestId: 'nebula-dione', actorUid: 'dione-1', cycle: 1,
+    outcome: 'reached', die: 4, scoutModifier: 5, priorLosses: 0, total: 9, threshold: 9, fuelSpent: 8,
+    remainingFuel: 2, committedAt: '2026-12-01T09:00:00.000Z' } } } };
+
+  await addShipDamage.run(damageRequest({ ...data, requestId: 'last-open-ship' }));
+
+  const terminal = mock.update.mock.calls.find(([path, fields]) =>
+    path === 'sessions/s1' && (fields as Record<string, unknown>).phase !== undefined)?.[1] as Record<string, unknown>;
+  expect(terminal).toMatchObject({ phase: 'debrief' });
+  const { sessionDebriefProjection } = await import('./sessionDebrief');
+  const crew = sessionDebriefProjection(terminal.debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['dione'] });
+  expect(crew).toMatchObject({ candidate: { code: 'O', groups: [{ rolls: [{ id: 'dione', result: 'success' }],
+    path: [{ action: 'nebula-jump', result: 'reached', shipId: 'dione', fuelSpent: 8 }] }] } });
+  expect(JSON.stringify(crew)).not.toMatch(/face/);
+  expect(sessionDebriefProjection(terminal.debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true })).toMatchObject({
+    candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-2',
+      rolls: expect.arrayContaining([{ id: 'dione-die', face: 4, result: 'success', audience: 'gm' }]) })]) } });
 });

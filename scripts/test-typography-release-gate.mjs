@@ -28,6 +28,12 @@ test('exact-SHA Hosting verification always runs both typography gates', () => {
     'CI must validate that the release gate remains wired');
   assert.ok(/const PC01_SHA = '4e8e3876108709f2a620c4f71ea874183d3db4ee'/.test(browserGate),
     'the rendered comparison must use the exact accepted PC01 commit');
+  // #614: the one reviewed family change from PC01 (an Apple monospace first) is pinned here,
+  // so a later stack change needs its own contract update and typography review.
+  assert.ok(browserGate.includes(`const CIC_MONO_STACK = 'ui-monospace, Menlo, "SFMono-Regular", Consolas, "Liberation Mono", monospace';`),
+    'the rendered comparison must pin the reviewed CIC mono stack');
+  assert.ok(browserGate.includes(`const PC01_MONO_STACK = '"SFMono-Regular", Consolas, "Liberation Mono", monospace';`),
+    'the rendered comparison must pin the stack PC01 rendered');
   for (const [width, height] of [[320, 844], [390, 844], [844, 390], [1440, 900]]) {
     assert.ok(browserGate.includes(`width: ${width}, height: ${height}`),
       `the rendered comparison must cover ${width}x${height}`);

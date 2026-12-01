@@ -333,6 +333,10 @@ beforeEach(() => {
         get: (key: string) => fields?.[key],
       };
     }
+    // The route records a settled-fleet ending explains (#609): absent in these cases, as in a fresh session.
+    if (path === 'sessions/s1/serverState/candidates' || path === 'sessions/s1/serverState/nebulaJumps') {
+      return { exists: false, id: path.split('/').at(-1), ref: { path }, data: () => undefined, get: () => undefined };
+    }
     if (path === 'sessions/s1/serverState/ancientStation') {
       const fields = mock.ancientStation;
       return {

@@ -129,6 +129,18 @@ const { requestScout } = await import('@/lib/scoutRequestService');
 // Panels without a test provider send through the default command client; no command reaches a server here.
 const sendCommand = vi.spyOn(defaultCommandClient, 'send').mockResolvedValue({ kind: 'dropped' });
 
+// App opens these route chunks with React.lazy. In a fresh test worker the
+// first import of each transforms a large module graph, and under full-suite
+// load that alone outlasts a 1 s findBy. Load them once while the file is
+// collected so each findBy waits only for the render it asserts. React.lazy
+// still suspends on first render, so every loading state stays visible (#530).
+await Promise.all([
+  import('@/routes/GmConsole'), import('@/routes/RoleBrief'), import('@/routes/SessionMode'),
+  import('@/routes/ShuttleConsole'), import('@/components/AwayMissionDiscardPanel'),
+  import('@/components/FleetGroupWorkspace'), import('@/routes/PresidentOffice'),
+  import('@/routes/ElectionWorkspace'), import('@/components/CrisisReportPanel'), import('@/routes/ShipConsole'),
+]);
+
 describe('App', () => {
   const session: GameSession = {
     id: 's1',
