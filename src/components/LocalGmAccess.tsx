@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { signInAnonymously } from 'firebase/auth';
 import { auth } from '@/lib/firebase';
+import { ensureSignedIn } from '@/lib/anonymousSignIn';
 import { firebaseConfig, useEmulators } from '@/lib/firebaseConfig';
 import { useSessionStore } from '@/store/useSessionStore';
 
@@ -18,7 +18,9 @@ export default function LocalGmAccess() {
     try {
       const localAuth = auth();
       await localAuth.authStateReady();
-      const user = localAuth.currentUser ?? (await signInAnonymously(localAuth)).user;
+      await ensureSignedIn();
+      const user = localAuth.currentUser;
+      if (!user) throw Error('Not signed in');
       const response = await fetch('/__local-gm-access', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken: await user.getIdToken() }),

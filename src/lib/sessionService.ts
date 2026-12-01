@@ -1,7 +1,7 @@
 import { ClientGuardError } from './clientGuardError';
+import { ensureSignedIn } from './anonymousSignIn';
 import type { AegisEnrichedWarheadView, AegisEnrichedWarheadResult } from '@/types/game';
 import { commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
-import { signInAnonymously } from 'firebase/auth';
 import { auth } from './firebase';
 import { causeOutcomeUnknown, CommandFailure } from './commandClient';
 import { callableCommandTransport, type CommandTransport } from './callableCommandTransport';
@@ -1404,17 +1404,6 @@ function applySession(
     }
   }
   return acceptedByAuthority ? 'accepted' : 'stale';
-}
-
-/**
- * Anonymous sign-in: a player at a table should not have to make an account
- * before they can take a seat. The uid is still a real, stable identity that
- * the rules and the callables can check.
- */
-async function ensureSignedIn(): Promise<void> {
-  const instance = auth();
-  if (instance.currentUser) return;
-  await signInAnonymously(instance);
 }
 
 /**
