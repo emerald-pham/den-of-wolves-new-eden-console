@@ -21768,9 +21768,10 @@ export const attemptNebulaJump = onCall<{
   return db.runTransaction(async (tx) => {
     const actor = await readShipCounterCommand(tx, sessionId, uid, shipId, instanceId);
     const { session, player } = actor;
-    const [navigation, groups, stored, markers] = await Promise.all([
+    const [navigation, groups, players, stored, markers] = await Promise.all([
       tx.get(navigationStateRef(sessionId)),
       tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
+      tx.get(db.collection(`sessions/${sessionId}/players`)),
       tx.get(nebulaJumpStateRef(sessionId)),
       tx.get(db.collection(`sessions/${sessionId}/deepNebulaScans`)),
     ]);
@@ -21833,7 +21834,18 @@ export const attemptNebulaJump = onCall<{
         writes.set(nebulaJumpStateRef(sessionId), {
           revision: state.revision + 1, attempts: { ...state.attempts, [shipId]: attempt },
         });
+        const lost = roll.outcome === 'lost';
+        if (lost) {
+          // Lost with all hands: the ship closes and its crew takes the
+          // existing destroyed-ship route back into play.
+          markPlayersForShipEscape(writes, players.docs, shipId, `nebula-loss-${requestId}`, revision);
+        }
+        const lossPatch = lost ? {
+          [`shipDamage.${shipId}`]: { damagedSystemIds: [], ...shipDamage(session.get('shipDamage'))[shipId], destroyed: true },
+          [`shipSurvivors.${shipId}`]: 0,
+        } : {};
         writes.update(db.doc(`sessions/${sessionId}`), {
+          ...lossPatch,
           [`shipResources.${shipId}.fuel`]: remainingFuel,
           [`maintenanceCycles.${shipId}`]: {
             ...currentCycle,
