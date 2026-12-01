@@ -155,3 +155,21 @@ it('keeps a GM\'s unknown-outcome request recoverable when the same GM slot turn
   expect(() => createCandidateAttempt({ ...choice, expectedGroupId: 'fleet-2' })).toThrow(/original/i);
   expect(recoverCandidateAttempt('fleet-1')).toEqual(lost);
 });
+it('drops a GM\'s unknown-outcome request once its fleet group was merged away, so the GM can choose again (#618 item 3)', async () => {
+  const groups = (shipFleetGroupIds: Record<string, string>) => useSessionStore.setState({
+    session: { id: 's1', shipFleetGroupIds } as never,
+    me: { uid: 'u1', role: 'gm', sessionId: 's1', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id: 'slot-a', uid: 'u1', sessionId: 's1', claimedAt: 1 } as never,
+  });
+  groups({ aegis: 'fleet-1', shepherd: 'fleet-2' });
+  const lost = createCandidateAttempt({ ...choice, expectedGroupId: 'fleet-2', shipId: 'shepherd' });
+  transport.call.mockRejectedValueOnce(new Error('network interrupted'));
+  await expect(executeCandidateAttempt(lost)).rejects.toThrow('network interrupted');
+
+  // Fleet 2 merged into fleet 1: no group can recover the fleet 2 request any more.
+  groups({ aegis: 'fleet-1', shepherd: 'fleet-1' });
+  const next = createCandidateAttempt(choice);
+  expect(next).toMatchObject({ expectedGroupId: 'fleet-1', instanceId: 'slot-a' });
+  transport.call.mockResolvedValueOnce({ data: result(next) });
+  await expect(executeCandidateAttempt(next)).resolves.toMatchObject({ status: 'committed', requestId: next.requestId });
+});
