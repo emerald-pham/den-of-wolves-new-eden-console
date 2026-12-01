@@ -229,7 +229,14 @@ Type: `--cic-mono` is the issued-console voice everywhere: body copy, labels,
 controls, readouts, manifest numbers, and headlines. `--cic-display` may carry
 the larger scale and cinematic spacing, but resolves to the same monospace
 family. System monospace fonts only, with no external font dependency or
-office-style sans-serif fallback.
+office-style sans-serif fallback. The stack is
+`ui-monospace, Menlo, "SFMono-Regular", Consolas, "Liberation Mono", monospace`:
+Apple platforms carry none of the last three named faces and would otherwise
+paint Courier, so `ui-monospace` (SF Mono in Safari) and Menlo come first;
+Linux renders Liberation Mono and Windows Consolas, as before. The rendered
+gate runs on Linux, so it compares the Apple path only through this token;
+a change to the stack updates `src/styles/aesthetic.test.ts`, the pinned stacks
+in `scripts/test-typography-browser.mjs` and an independent typography review.
 `--cic-radius` is `0` — nothing in this interface is rounded.
 `--cic-space` for fluid spacing.
 
