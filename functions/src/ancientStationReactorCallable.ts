@@ -5,6 +5,7 @@ import { commandError } from './commandErrors';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult, type CommandWrite } from './commandReceipt';
 import { commitTerminal } from './sessionDebrief';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import {
   ANCIENT_STATION_REQUIRED_CAPACITY,
   ancientStationChargeCapacity,
@@ -123,6 +124,8 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
               throw commandError('failed-precondition', 'Reactor contributions are unavailable outside active gameplay.',
                 'invalid-phase');
             }
+            // A ship gives its Reactor only once the GM's pursuit emergency decision is made (server review 2).
+            requirePursuitEmergencyWindowAbsent(session);
             if (stationSnapshot.exists && !station) {
               throw commandError('failed-precondition', 'The Station authority is malformed.', 'conflict');
             }

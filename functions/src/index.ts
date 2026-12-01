@@ -22923,6 +22923,24 @@ export const advanceTurn = onCall<{
             throw commandError('failed-precondition', 'The pursuit emergency window no longer matches the live groups.', 'stale-revision');
           }
           const occurredAt = transitionServerTime;
+          const clearWindow = () => {
+            const clearedWindow = { pursuitEmergencyWindow: FieldValue.delete() };
+            writes.set(navigationStateRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+            writes.set(gmDiscoveryProjectionRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+          };
+          // Every group the window named has since left play (server review 2, #607):
+          // pursuit threatens no one, so either decision closes the window and play goes on.
+          if (pursuitThreatGroupIds(session, authority.navigation, authority.fleetGroups).length === 0) {
+            const activePhase = turnPhaseState(session.get('turnPhase'));
+            if (!activePhase || activePhase.turn !== existingEmergencyWindow.cycle) {
+              throw commandError('failed-precondition', 'No valid current server phase is available for the emergency decision.', 'invalid-phase');
+            }
+            writes.update(sessionRef, {
+              pursuitEmergencyWindow: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp(),
+            });
+            clearWindow();
+            return committed({ currentTurn: existingEmergencyWindow.cycle, turnPhase: activePhase });
+          }
           const finishAsFailure = (): TurnAdvanceResult => {
             const gameOutcome: PursuitFailureOutcome = {
               type: 'game-outcome', result: 'failure', cause: 'pursuit-limit',
@@ -22941,9 +22959,7 @@ export const advanceTurn = onCall<{
               pursuitEmergencyWindow: FieldValue.delete(),
               updatedAt: FieldValue.serverTimestamp(),
             });
-            const clearedWindow = { pursuitEmergencyWindow: FieldValue.delete() };
-            writes.set(navigationStateRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
-            writes.set(gmDiscoveryProjectionRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+            clearWindow();
             const result: TurnAdvanceResult = {
               currentTurn: existingEmergencyWindow.cycle, phase: 'failure', gameOutcome,
             };
