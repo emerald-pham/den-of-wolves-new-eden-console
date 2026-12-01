@@ -86,7 +86,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
       "EO replay/new-request and both members' denial/positive-control callables via each page's own SDK",
       "Wing Commander's driver commands (Coordination, transit, launch reads) via its page's own SDK",
       'boarding choices offered only to a browser member sent via its page SDK', 'Admin SDK read-only comparisons',
-      'peer denial via Firestore REST with the peer token', 'no scheduled lease-expiry sweep in the emulator'],
+      'peer denial via Firestore REST with the peer token', 'no scheduled lease-expiry sweep in the emulator',
+        'boarding defences commit every available security team'],
     checks: {}, steps: [] };
   let app, browser, f, eo, peer, driver;
   const live = s => s.connection === 'live' && s.freshness === 'server';
