@@ -193,3 +193,32 @@ it('returns an expired queued grievance to its form draft and says so (#461 stor
   expect(useSessionStore.getState().communicationError?.message)
     .toBe('Your queued Civil Unrest grievance expired before the connection returned and was not sent. Its text is back in the grievance form; review the live state and send it again if it is still needed.');
 });
+
+// Client review finding 4: the connection-returned reference only stretches
+// the age limit while the action could still be waiting on that return. Once
+// the connection has been back longer than the window itself, the action's
+// age counts to now again.
+it('expires a queued action held long after the connection returned', async () => {
+  const own = { ...session, id: 'expiry-6' };
+  const ownMember = { ...member, sessionId: 'expiry-6' };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  useSessionStore.getState().enqueueCommand({
+    id: 'grievance-6', kind: 'submitCivilUnrestGrievance',
+    payload: { sessionId: 'expiry-6', requestId: 'req-grievance-6', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+      expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  });
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  // The heartbeat gets through 1 s after queuing; the action then waits 30 s more.
+  vi.advanceTimersByTime(500);
+  server.handlers.refreshPresence = () => ({ sessionId: 'expiry-6' });
+  await refreshPresence(undefined, { resumeOutstanding: true });
+  vi.advanceTimersByTime(30_000);
+  server.handlers.resumeSession = () => ({ session: { ...own, updatedAt: new Date().toISOString() }, player: ownMember });
+  await connectAutomatically();
+
+  expect(grievanceCalls().filter(({ data }) => data.requestId === 'req-grievance-6')).toEqual([]);
+  expect(useSessionStore.getState().pendingCommands).toEqual([]);
+});
