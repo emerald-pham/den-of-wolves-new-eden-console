@@ -729,6 +729,7 @@ import {
   replayWolfRangeTargetSnapshot,
   replayWolfPreRangeMutations,
   wolfCombatRoster,
+  wolfCarriedDamageForTargeting,
   resolveWolfTargeting,
   wolfTargetNumberForRangeSource,
   finalizeWolfAttack,
@@ -14297,7 +14298,7 @@ function pdfFighterAceTargetRoster(
     throw commandError('failed-precondition', 'The current Fighter Ace target ring is stale.', 'conflict');
   }
   const rawRoster = state.get('combatRoster');
-  let roster = rawRoster === undefined ? wolfCombatRoster(receipt) : rawRoster;
+  let roster = rawRoster === undefined ? wolfAttackInitialRoster(state, receipt) : rawRoster;
   if (!Array.isArray(roster) || roster.length !== receipt.rolls.length ||
       roster.some((entry, index) => !isRecord(entry) ||
         entry.instanceId !== `${index}:${receipt.rolls[index]?.shipId}` ||
@@ -25189,6 +25190,7 @@ type WolfAttackDeclarationInputs = Readonly<{
   targetGroupVesselIds: readonly string[];
   pStationSequence?: WolfAttackStageState['pStationSequence'];
   pStationRepeatContext?: PStationRepeatContext;
+  pStationCarriedDamage?: readonly number[];
   commanderCycleAttack?: WolfAttackStageState['commanderCycleAttack'];
 }>;
 
@@ -25614,8 +25616,10 @@ function pStationRepeatPlanFromFinalization(
     'sourceCycle', 'parentAttackId', 'parentAttackNumber', 'parentTurn', 'nextAttackNumber',
   ];
   const attackNumber = stateValue.attackNumber === undefined ? 1 : stateValue.attackNumber;
+  // Plans finalized before survivor damage was carried have no carriedDamage.
+  const planKeys = Object.hasOwn(plan, 'carriedDamage') ? [...repeatKeys, 'carriedDamage'] : repeatKeys;
   if (!sameWolfFinalizationValue(statePlan, plan) ||
-      !hasExactWolfRecordKeys(plan, repeatKeys) || !isRecord(context) ||
+      !hasExactWolfRecordKeys(plan, planKeys) || !isRecord(context) ||
       !hasExactWolfRecordKeys(context, contextKeys) || plan.status !== 'repeat' ||
       context.type !== 'p-station-repeat' || context.stationId !== 'P' ||
       typeof stateValue.attackId !== 'string' || !Number.isSafeInteger(attackNumber) ||
@@ -25638,6 +25642,12 @@ function pStationRepeatPlanMatchesDeclaration(
   currentTurn: number,
 ): boolean {
   const expectedSurvivors = previous.survivingShips.map(({ instanceId, shipId }) => ({ instanceId, shipId }));
+  // The finalizer records each survivor's damage; it must match the finalized
+  // roster. A plan from before damage was carried reads as no damage.
+  const expectedCarriedDamage = previous.survivingShipDamage;
+  const carriedDamageMatches = plan.carriedDamage === undefined
+    ? expectedCarriedDamage.every((damage) => damage === 0)
+    : sameWolfFinalizationValue(plan.carriedDamage, expectedCarriedDamage);
   const expectedWindow = {
     status: 'due', turn: currentTurn, revision: window.revision,
     targetGroupId: previous.repeatContext.groupId, threatSiteCode: 'P',
@@ -25658,7 +25668,7 @@ function pStationRepeatPlanMatchesDeclaration(
     plan.turn === currentTurn && plan.nextAttackNumber === previous.attackNumber + 1 &&
     sameWolfFinalizationValue(plan.sourceInstanceIds,
       previous.survivingShips.map(({ instanceId }) => instanceId)) &&
-    sameWolfFinalizationValue(plan.survivors, expectedSurvivors) &&
+    sameWolfFinalizationValue(plan.survivors, expectedSurvivors) && carriedDamageMatches &&
     isRecord(plan.window) && sameWolfFinalizationValue(plan.window, expectedWindow) &&
     isRecord(plan.preparation) && sameWolfFinalizationValue(plan.preparation, expectedPreparation) &&
     preparation.turn === currentTurn && preparation.revision === plan.preparation.revision &&
@@ -25770,6 +25780,7 @@ function validateWolfAttackDeclaration(
   let carryover: WolfWingCarryoverReceipt | undefined;
   let pStationPrevious: ResolvedPStationRepeat | undefined;
   let pStationRepeatContext: PStationRepeatContext | undefined;
+  let pStationCarriedDamage: readonly number[] | undefined;
   if (stateProjection.exists) {
     if (!finalizationAuditProjection || !archiveProjection) {
       throw commandError(
@@ -25864,6 +25875,7 @@ function validateWolfAttackDeclaration(
         );
       }
       pStationRepeatContext = pStationPrevious!.repeatContext;
+      pStationCarriedDamage = [...pStationPrevious!.survivingShipDamage];
     } else if (currentTurn === previous.turn) {
       throw commandError(
         'failed-precondition',
@@ -25982,6 +25994,7 @@ function validateWolfAttackDeclaration(
     targetGroupVesselIds,
     ...(pStationSequence ? { pStationSequence } : {}),
     ...(pStationRepeatContext ? { pStationRepeatContext } : {}),
+    ...(pStationCarriedDamage ? { pStationCarriedDamage } : {}),
     ...(commanderCycleAttack ? { commanderCycleAttack } : {}),
   };
 }
@@ -26336,6 +26349,7 @@ export const declareWolfAttack = onCall<{
             JSON.stringify(inputs.targetGroupVesselIds) !== JSON.stringify(preflight.targetGroupVesselIds) ||
             JSON.stringify(inputs.carryover) !== JSON.stringify(preflight.carryover) ||
             !sameWolfFinalizationValue(inputs.pStationRepeatContext, preflight.pStationRepeatContext) ||
+            JSON.stringify(inputs.pStationCarriedDamage) !== JSON.stringify(preflight.pStationCarriedDamage) ||
             !sameWolfCommanderCycleAttackMarker(inputs.commanderCycleAttack, preflight.commanderCycleAttack) ||
             wolfAttackPursuitFingerprint(pursuit) !== wolfAttackPursuitFingerprint(preflightPursuit) ||
             JSON.stringify(inputs.parkingDecisions) !== JSON.stringify(preflight.parkingDecisions) ||
@@ -26432,6 +26446,7 @@ export const declareWolfAttack = onCall<{
           ...(inputs.window.threatSiteCode ? { threatSiteCode: inputs.window.threatSiteCode } : {}),
           ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
           ...(inputs.pStationSequence ? { pStationSequence: inputs.pStationSequence } : {}),
+          ...(inputs.pStationCarriedDamage ? { pStationCarriedDamage: [...inputs.pStationCarriedDamage] } : {}),
           ...(inputs.commanderCycleAttack ? { commanderCycleAttack: inputs.commanderCycleAttack } : {}),
           revision: declaredRevision,
           preparationRevision: inputs.preparation.revision,
@@ -27628,7 +27643,10 @@ function wolfAttackDecisionSummary(
     let targetRing: WolfTargetRing;
     try { targetRing = configuredWolfTargetRingForAttack(session, state); } catch { targetRing = targeting.ring as WolfTargetRing; }
     const rawRoster = state.get('combatRoster');
-    const roster = Array.isArray(rawRoster) ? rawRoster as readonly WolfCombatShip[] : wolfCombatRoster(targeting);
+    let roster: readonly WolfCombatShip[];
+    try {
+      roster = Array.isArray(rawRoster) ? rawRoster as readonly WolfCombatShip[] : wolfAttackInitialRoster(state, targeting);
+    } catch { roster = wolfCombatRoster(targeting); }
     const parties = wolfBoardingPartyCounts(roster);
     const choices = isRecord(state.get('boardingDefenceChoices')) ? state.get('boardingDefenceChoices') as Record<string, unknown> : {};
     const targets: Array<Record<string, unknown>> = [];
@@ -27855,6 +27873,8 @@ async function reconcileWolfAttackBoarding(
         ...(fighterAceAction ? { fighterAceAction, ...(fighterAcePermissions ? { fighterAcePermissions } : {}) } : {}),
         ...(commanderRangeAdjustments ? { commanderRangeAdjustments } : {}),
         targeting,
+        ...(state.get('pStationCarriedDamage') !== undefined
+          ? { carriedDamage: state.get('pStationCarriedDamage') as readonly number[] } : {}),
         roster: roster as readonly WolfCombatShip[],
         ranges,
         phase,
@@ -31485,7 +31505,7 @@ function wolfCombatProgressionRoster(
       ace && order.indexOf(`${ace.range}-range` as WolfCombatRange) > currentIndex) {
     throw new Error('The pre-range choices or receipts are outside the current combat progression.');
   }
-  let replay = [...wolfCombatRoster(targeting)];
+  let replay = [...wolfAttackInitialRoster(state, targeting)];
   let newReceiptSeen = false;
   for (let index = 0; index <= currentIndex; index += 1) {
     const atRange = order[index];
@@ -31544,6 +31564,20 @@ function wolfCombatProgressionRoster(
   return replay;
 }
 
+/**
+ * The roster an attack starts from. A P Station repeat restages survivors with
+ * the damage they carried from the attack they survived; every other attack
+ * starts undamaged. Throws when the carried record is malformed.
+ */
+function wolfAttackInitialRoster(state: DocumentSnapshot, targeting: WolfTargetingReceipt): readonly WolfCombatShip[] {
+  let carriedDamage: readonly number[] | undefined;
+  try { carriedDamage = wolfCarriedDamageForTargeting(targeting, state.get('pStationCarriedDamage')); } catch (error) {
+    throw commandError('failed-precondition',
+      error instanceof Error ? error.message : 'The carried Station Wolf damage is malformed.', 'conflict');
+  }
+  return wolfCombatRoster(targeting, carriedDamage);
+}
+
 function sameWolfCombatRoster(actual: readonly WolfCombatShip[], expected: readonly WolfCombatShip[]): boolean {
   return actual.length === expected.length && actual.every((ship, index) => {
     const match = expected[index];
@@ -31595,7 +31629,7 @@ function requireWolfRangeState(
     throw commandError('failed-precondition', 'The active Wolf targeting receipt is malformed or stale.', 'conflict');
   }
   const rawRoster = state.get('combatRoster');
-  const roster = rawRoster === undefined ? wolfCombatRoster(receipt) : rawRoster;
+  const roster = rawRoster === undefined ? wolfAttackInitialRoster(state, receipt) : rawRoster;
   if (!Array.isArray(roster) || roster.length !== receipt.rolls.length ||
       roster.some((ship, index) => !isRecord(ship) ||
         ship.instanceId !== `${index}:${receipt.rolls[index]?.shipId}` ||
@@ -33672,7 +33706,7 @@ function wolfBoardingDefenceInputs(
     }
   }
   const rawRoster = state.get('combatRoster');
-  const roster = rawRoster === undefined ? wolfCombatRoster(receipt) : rawRoster;
+  const roster = rawRoster === undefined ? wolfAttackInitialRoster(state, receipt) : rawRoster;
   if (!Array.isArray(roster) || roster.length !== receipt.rolls.length ||
       roster.some((ship, index) => !isRecord(ship) ||
         ship.instanceId !== `${index}:${receipt.rolls[index]?.shipId}` ||

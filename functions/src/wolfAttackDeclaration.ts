@@ -66,6 +66,8 @@ export interface WolfAttackStageState {
   readonly targetGroupVesselIds?: readonly string[];
   readonly threatSiteCode?: WolfAttackCompositionKind;
   readonly threatSourceId?: string;
+  /** A P Station repeat's survivor damage from the attack it follows, by roster index. */
+  readonly pStationCarriedDamage?: readonly number[];
   readonly pStationSequence?: Readonly<{
     type: 'p-station-sequence';
     sequenceId: string;
@@ -175,6 +177,8 @@ export type WolfPStationRepeatFinalizationPlan = Readonly<{
   nextAttackNumber: number;
   sourceInstanceIds: readonly string[];
   survivors: readonly Readonly<{ instanceId: string; shipId: WolfShipId }>[];
+  /** Damage each survivor carries into the repeat, in survivor order; absent when none is damaged. */
+  carriedDamage?: readonly number[];
   window: Omit<WolfAttackWindow, 'revision'> & Readonly<{ revision: number }>;
   preparation: WolfAttackPreparation;
 }>;
@@ -244,6 +248,20 @@ export function pStationRepeatPlanForFinalization(
     seen.add(rawShip.instanceId);
     survivors.push({ instanceId: rawShip.instanceId, shipId: ship.id });
   }
+  // Surviving Station Wolves attack again until destroyed, so each keeps the
+  // damage it took. Read it from the finalized roster that produced the receipt
+  // (an attack that never persisted a roster recorded no damage).
+  const roster = Array.isArray(stateValue.combatRoster) ? stateValue.combatRoster : undefined;
+  const carriedDamage = roster === undefined ? survivors.map(() => 0) : survivors.map(({ instanceId, shipId }) => {
+    const entry = roster.find((candidate) => isRecord(candidate) && candidate.instanceId === instanceId);
+    const capacity = wolfShipForId(shipId)?.damageCapacity ?? 0;
+    if (!isRecord(entry) || entry.shipId !== shipId || entry.destroyed !== false ||
+        !Number.isSafeInteger(entry.damageTaken) || (entry.damageTaken as number) < 0 ||
+        (entry.damageTaken as number) >= capacity) {
+      throw new Error('The finalized P Station survivor damage is malformed.');
+    }
+    return entry.damageTaken as number;
+  });
 
   const sequenceId = rawSequence.sequenceId;
   const groupId = rawSequence.groupId;
@@ -294,6 +312,6 @@ export function pStationRepeatPlanForFinalization(
   return {
     status: 'repeat', sequenceId, context, targetGroupId: groupId, threatSourceId, turn,
     nextAttackNumber, sourceInstanceIds: survivors.map(({ instanceId }) => instanceId), survivors,
-    window, preparation,
+    ...(carriedDamage.some((damage) => damage > 0) ? { carriedDamage } : {}), window, preparation,
   };
 }
