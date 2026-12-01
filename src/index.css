@@ -3068,7 +3068,8 @@ body {
 
 .fleet-card--aegis {
   --ship-accent: var(--cic-faction-icn);
-  /* The nation line uses the faction's text shade (ticket 612). */
+  /* Its text (the nation line, console status and action arrow) uses the
+     faction's text shade (ticket 612). */
   --ship-accent-text: var(--cic-faction-icn-text);
 }
 .fleet-card--dione { --ship-accent: var(--cic-faction-fas); }
@@ -3154,7 +3155,7 @@ body {
 
 .fleet-card__action::after {
   content: " →";
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
 }
 
 .fleet-card__console-list {
@@ -3193,7 +3194,7 @@ body {
 
 .fleet-card__console-status,
 .role-card__status {
-  color: var(--ship-accent, var(--cic-cyan));
+  color: var(--ship-accent-text, var(--ship-accent, var(--cic-cyan)));
   font: 0.6rem/1.4 var(--cic-mono);
   letter-spacing: 0.1em;
   text-align: right;
