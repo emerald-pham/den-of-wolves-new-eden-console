@@ -12,8 +12,13 @@ import { parseShipActionClosure } from './shipActionClosures';
  */
 export type FleetSettlement = 'open' | 'success' | 'failure';
 
-/** Stored Ring candidate outcomes that mean the ship reached New Eden. */
-const REACHED_OUTCOMES: readonly string[] = ['crossed', 'reached', 'cannibalised', 'settled'];
+/**
+ * Stored candidate outcomes that mean the ship reached New Eden. A
+ * `cannibalised` ship gave its Reactor and is settled, not arrived (follow-up
+ * review 2): only an activated Station ends the game for it, and activation
+ * stores `settled` for every ship of the group.
+ */
+const REACHED_OUTCOMES: readonly string[] = ['crossed', 'reached', 'settled'];
 
 type Fields = Record<string, unknown>;
 const isRecord = (value: unknown): value is Fields =>
