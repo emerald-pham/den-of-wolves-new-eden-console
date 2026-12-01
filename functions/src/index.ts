@@ -3,7 +3,7 @@ import { getAuth as castingAdminAuth } from 'firebase-admin/auth';
 import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
 import { holdTurnAdvancePhase } from './turnInterstitial';
 import { parsedMemberSessionDetails } from './memberSession';
-import { commitTerminal } from './sessionDebrief';
+import { commitTerminal, type CandidateDebriefInput } from './sessionDebrief';
 import { createSessionDebriefCommands } from './sessionDebriefCallable';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
 import { createTurnInterstitialHandler } from './turnInterstitialCallable';
@@ -529,11 +529,14 @@ import { CapybaraDamageDeckExhaustedError, SHIP_DAMAGE_DECKS, drawShipDamage, sh
 import { destructionTransition, escapePodCapacityForShip } from './shipDestruction';
 import { totalFleetLossOutcome } from './totalFleetLoss';
 import {
-  NEBULA_CODE, NEBULA_THRESHOLD, nebulaFleetSettlement, nebulaPriorLosses, nebulaScoutModifier, parseNebulaJumpState,
-  resolveNebulaRoll,
-  type NebulaAttempt, type NebulaJumpState,
+  NEBULA_CODE, NEBULA_EDITION_RULES, nebulaFleetSettlement, nebulaPriorLosses, nebulaScoutModifier,
+  parseNebulaJumpState, resolveNebulaRoll,
+  type NebulaAttempt, type NebulaEdition, type NebulaJumpState,
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
+import {
+  publicShipActionClosures, shipActionClosureRefusal, type ShipActionClosureReason,
+} from './shipActionClosures';
 import {
   missionDeckStateFromCards,
   parseMissionDeckState,
@@ -1935,13 +1938,20 @@ function survivorOutcomeForSession(
   const rawPopulations = isRecord(session.get('shipSurvivors'))
     ? session.get('shipSurvivors') as Readonly<Record<string, unknown>>
     : {};
+  // A ship lost in the Deep Nebula went with all hands: its recorded people
+  // count as lost and it exposes no escape pods.
+  const closures = publicShipActionClosures(session.get('shipActionClosures'), activeFleetShipIds);
+  const lostInNebula = (shipId: string) =>
+    damage[shipId]?.destroyed === true && closures[shipId]?.reason === 'lost-in-nebula';
   const shipPopulations = Object.fromEntries(activeFleetShipIds.map((shipId) => {
+    if (lostInNebula(shipId)) return [shipId, closures[shipId]?.populationLost];
     const stored = rawPopulations[shipId];
     const population = stored === undefined ? INITIAL_SHIP_SURVIVORS[shipId] : stored;
     return [shipId, population];
   })) as Record<string, number>;
   const lostOrDestroyedShipIds = activeFleetShipIds.filter((shipId) => damage[shipId]?.destroyed === true);
   const escapePodCapacities = Object.fromEntries(lostOrDestroyedShipIds.flatMap((shipId) => {
+    if (lostInNebula(shipId)) return [[shipId, 0]];
     const capacity = escapePodCapacityForShip(shipId)?.podCapacity;
     return capacity === undefined ? [] : [[shipId, capacity]];
   }));
@@ -2045,23 +2055,24 @@ function publicShipMutinies(value: unknown, activeVesselIds: readonly string[]) 
   }));
 }
 
-function requireUsableShip(session: DocumentSnapshot, shipId: string): void {
+/**
+ * The per-vessel action admission every ship action shares: a mutinous ship,
+ * or a ship whose fleet actions are closed (`shipActionClosures.ts`), is
+ * refused. `exempt` names closure reasons an action answers itself, such as
+ * the Deep Nebula attempt returning its retained result.
+ */
+function requireUsableShip(
+  session: DocumentSnapshot,
+  shipId: string,
+  exempt: readonly ShipActionClosureReason[] = [],
+): void {
   const unrest = shipUnrest(session.get('shipUnrest'))[shipId] ?? 0;
   if (isShipInMutiny(shipMutinyForSession(session, shipId), unrest)) {
     throw commandError('failed-precondition',
       'This ship is in mutiny. A GM must install a new captain before it can be used.', 'conflict');
   }
-  // A ship cannibalised for a New Eden candidate, in the shared per-vessel
-  // candidate disposition record. A malformed entry for the ship fails closed.
-  const dispositions: unknown = session.get('candidateVesselOutcomes');
-  const disposition = isRecord(dispositions) && Object.hasOwn(dispositions, shipId) ? dispositions[shipId] : undefined;
-  if (disposition !== undefined && (!isRecord(disposition) || disposition.outcome === 'cannibalised')) {
-    throw commandError('failed-precondition', isRecord(disposition) && disposition.code === 'P'
-      ? 'This ship\'s Reactor powers the Ancient Space Station. ' +
-        'A cannibalised ship can no longer move, jump or use its consoles.'
-      : 'This ship was cannibalised for a New Eden candidate and can no longer move, jump or use its consoles.',
-    'conflict');
-  }
+  const closed = shipActionClosureRefusal(session.get('shipActionClosures'), shipId, exempt);
+  if (closed) throw commandError('failed-precondition', closed, 'conflict');
 }
 
 function shipMutinyTransitionPatch(
@@ -21705,6 +21716,45 @@ function groupDiscoveredNebula(navigation: DocumentSnapshot, vesselIds: readonly
   });
 }
 
+/**
+ * The Deep Nebula ending's debrief explanation, one group per fleet group that
+ * attempted: each ship's long jump and committed result for its members, the
+ * server die for the facilitator only, and every ship lost in the Nebula.
+ */
+function nebulaDebriefExplanation(attempts: Readonly<Record<string, NebulaAttempt>>): CandidateDebriefInput {
+  const groups = new Map<string, NebulaAttempt[]>();
+  for (const attempt of Object.values(attempts)) groups.set(attempt.groupId, [...(groups.get(attempt.groupId) ?? []), attempt]);
+  return { code: NEBULA_CODE, groups: [...groups.entries()].map(([groupId, entries]) => ({
+    groupId,
+    requirements: [{ id: `${NEBULA_CODE}-requirements`, status: 'met' as const }],
+    rolls: [
+      ...entries.map((entry) => ({
+        id: entry.shipId, result: entry.outcome === 'reached' ? 'success' as const : 'failure' as const,
+        audience: 'members' as const,
+      })),
+      ...entries.map((entry) => ({
+        id: `${entry.shipId}-die`, face: entry.die,
+        result: entry.outcome === 'reached' ? 'success' as const : 'failure' as const, audience: 'gm' as const,
+      })),
+    ],
+    losses: entries.filter((entry) => entry.outcome === 'lost')
+      .map((entry) => ({ shipId: entry.shipId, reason: 'lost-in-nebula', audience: 'members' as const })),
+    humanCalls: [],
+    path: entries.map((entry) => ({
+      action: 'nebula-jump' as const, result: entry.outcome, shipId: entry.shipId, fuelSpent: entry.fuelSpent,
+      audience: 'members' as const,
+    })),
+  })) };
+}
+
+/** The session's N/O rules edition; Home when none was selected. A malformed record fails closed. */
+function nebulaEditionForSession(candidates: DocumentSnapshot): NebulaEdition {
+  const edition = candidates.exists ? candidates.get('edition') : undefined;
+  if (edition === undefined || edition === 'home') return 'home';
+  if (edition === 'deluxe') return 'deluxe';
+  throw commandError('failed-precondition', 'The N/O rules edition record is malformed.', 'malformed-input');
+}
+
 function parseStoredNebulaJumps(snapshot: DocumentSnapshot): NebulaJumpState {
   try {
     return parseNebulaJumpState(snapshot.exists ? snapshot.data() : undefined);
@@ -21733,7 +21783,7 @@ export const getNebulaJumpWorkspace = onCall<{
   const sessionId = raw.sessionId;
   const instanceId = raw.instanceId as string | undefined;
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, instance, groups, navigation, stored, markers] = await Promise.all([
+    const [session, player, instance, groups, navigation, stored, markers, candidates] = await Promise.all([
       tx.get(db.doc(`sessions/${sessionId}`)),
       tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
       instanceId ? tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)) : Promise.resolve(undefined),
@@ -21741,6 +21791,7 @@ export const getNebulaJumpWorkspace = onCall<{
       tx.get(navigationStateRef(sessionId)),
       tx.get(nebulaJumpStateRef(sessionId)),
       tx.get(db.collection(`sessions/${sessionId}/deepNebulaScans`)),
+      tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const facilitator = player.get('role') === 'gm';
@@ -21758,7 +21809,10 @@ export const getNebulaJumpWorkspace = onCall<{
     const coordinate = nebulaCoordinateForSession(session);
     const activeVesselIds = activeVesselIdsForSession(session);
     const vesselIds = group.vesselIds.filter((shipId) => activeVesselIds.includes(shipId));
-    const base = { type: 'nebula-jump-workspace' as const, sessionId, groupId: group.id, cycle };
+    const edition = nebulaEditionForSession(candidates);
+    const rule = NEBULA_EDITION_RULES[edition];
+    // The edition is public game configuration; the crew panel names its printed threshold.
+    const base = { type: 'nebula-jump-workspace' as const, sessionId, groupId: group.id, cycle, edition };
     if (!groupDiscoveredNebula(navigation, vesselIds, coordinate)) return { ...base, coordinate: null, ships: [] };
     const state = parseStoredNebulaJumps(stored);
     const damage = shipDamage(session.get('shipDamage'));
@@ -21784,8 +21838,8 @@ export const getNebulaJumpWorkspace = onCall<{
       ...(facilitator ? { private: {
         scoutModifier: nebulaScoutModifier(markers.docs.map((marker) => ({ id: marker.id, data: marker.data() })),
           { sessionId, coordinate, cycle }),
-        priorLosses: nebulaPriorLosses(state, coordinate),
-        threshold: NEBULA_THRESHOLD,
+        priorLosses: rule.lossesAdd ? nebulaPriorLosses(state, coordinate) : 0,
+        threshold: rule.threshold,
         attempts: vesselIds.flatMap((shipId) => state.attempts[shipId] ? [state.attempts[shipId]] : []),
       } } : {}),
     };
@@ -21862,12 +21916,13 @@ export const attemptNebulaJump = onCall<{
   return db.runTransaction(async (tx) => {
     const actor = await readShipCounterCommand(tx, sessionId, uid, shipId, instanceId);
     const { session, player } = actor;
-    const [navigation, groups, players, stored, markers] = await Promise.all([
+    const [navigation, groups, players, stored, markers, candidates] = await Promise.all([
       tx.get(navigationStateRef(sessionId)),
       tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
       tx.get(db.collection(`sessions/${sessionId}/players`)),
       tx.get(nebulaJumpStateRef(sessionId)),
       tx.get(db.collection(`sessions/${sessionId}/deepNebulaScans`)),
+      tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)),
     ]);
     const currentRevision = vesselActionRevision(session, shipId);
     const { reply } = await runCommandReceipt(tx, db, {
@@ -21875,12 +21930,13 @@ export const attemptNebulaJump = onCall<{
         action: 'attemptNebulaJump',
         actor: facilitatorAdmissionActor(uid, actor),
         authorizeAfterReceipt: () => requireShipCrewAuthority(tx, sessionId, uid, actor, shipId, {
-          instanceId, scopedGmGrant: true,
+          instanceId, scopedGmGrant: true, exemptClosures: ['reached-new-eden', 'lost-in-nebula'],
         }),
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
           requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
-          requireUsableShip(session, shipId);
+          // An arrived or lost ship hears its retained result from the step below.
+          requireUsableShip(session, shipId, ['reached-new-eden', 'lost-in-nebula']);
         },
         revision: {
           current: currentRevision,
@@ -21923,14 +21979,16 @@ export const attemptNebulaJump = onCall<{
         die ??= randomInt(1, 7);
         const scoutModifier = nebulaScoutModifier(markers.docs.map((marker) => ({ id: marker.id, data: marker.data() })),
           { sessionId, coordinate, cycle });
-        const priorLosses = nebulaPriorLosses(state, coordinate);
-        const roll = resolveNebulaRoll({ die, scoutModifier, priorLosses });
+        // The facilitator's selected edition, read on the server for every attempt.
+        const rule = NEBULA_EDITION_RULES[nebulaEditionForSession(candidates)];
+        const priorLosses = rule.lossesAdd ? nebulaPriorLosses(state, coordinate) : 0;
+        const roll = resolveNebulaRoll({ die, scoutModifier, priorLosses, threshold: rule.threshold });
         const remainingFuel = readiness.fuel - readiness.fuelCost;
         const revision = currentRevision + 1;
         const occurredAt = now.toISOString();
         const attempt: NebulaAttempt = {
           shipId, groupId: group.id, coordinate, requestId, actorUid: uid, cycle, outcome: roll.outcome, die,
-          scoutModifier, priorLosses, total: roll.total, threshold: NEBULA_THRESHOLD,
+          scoutModifier, priorLosses, total: roll.total, threshold: rule.threshold,
           fuelSpent: readiness.fuelCost, remainingFuel, committedAt: occurredAt,
         };
         const cycles = session.get('maintenanceCycles');
@@ -21950,6 +22008,16 @@ export const attemptNebulaJump = onCall<{
           ? { ...priorDamage, [shipId]: { damagedSystemIds: [], ...priorDamage[shipId], destroyed: true } }
           : priorDamage;
         const lossPatch = lost ? { [`shipDamage.${shipId}`]: nextDamage[shipId], [`shipSurvivors.${shipId}`]: 0 } : {};
+        // Either way the ship leaves the fleet's play and its fleet actions
+        // close; a lost ship records the people lost with it.
+        const storedSurvivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors')[shipId] : undefined;
+        const closure = lost
+          ? { reason: 'lost-in-nebula' as const, cycle,
+            populationLost: Number.isSafeInteger(storedSurvivors) ? storedSurvivors as number
+              : INITIAL_SHIP_SURVIVORS[shipId] ?? 0 }
+          : { reason: 'reached-new-eden' as const, cycle };
+        const arrivalPatch = { [`shipActionClosures.${shipId}`]: closure };
+        const closures = isRecord(session.get('shipActionClosures')) ? session.get('shipActionClosures') : {};
         const settlement = nebulaFleetSettlement({ ...state.attempts, [shipId]: attempt }, activeVesselIds,
           (vesselId) => nextDamage[vesselId]?.destroyed === true);
         const gameOutcome = settlement === 'success'
@@ -21961,16 +22029,18 @@ export const attemptNebulaJump = onCall<{
         }
         const survivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors') : {};
         const settledSession = {
-          get: (field: string) => field === 'shipSurvivors' && lost ? { ...survivors, [shipId]: 0 } : session.get(field),
+          exists: true,
+          get: (field: string) => field === 'shipSurvivors' && lost ? { ...survivors, [shipId]: 0 }
+            : field === 'shipActionClosures' ? { ...closures, [shipId]: closure } : session.get(field),
         } as unknown as DocumentSnapshot;
+        // The ending's own clocks close here; the terminal commit below writes
+        // the phase, outcome, survivors and the explained debrief.
         const terminalPatch = gameOutcome ? {
-          phase: settlement,
-          gameOutcome,
-          survivorOutcome: survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt),
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(), turnStartAnnouncement: FieldValue.delete(),
         } : {};
         writes.update(db.doc(`sessions/${sessionId}`), {
           ...lossPatch,
+          ...arrivalPatch,
           [`shipResources.${shipId}.fuel`]: remainingFuel,
           [`maintenanceCycles.${shipId}`]: {
             ...currentCycle,
@@ -21985,6 +22055,13 @@ export const attemptNebulaJump = onCall<{
           ...terminalPatch,
           updatedAt: FieldValue.serverTimestamp(),
         });
+        if (gameOutcome) {
+          commitTerminal(writes, db.doc(`sessions/${sessionId}`), settledSession, {
+            source: 'candidate', outcome: gameOutcome, committedAt: occurredAt,
+            survivorOutcome: survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt),
+            candidate: nebulaDebriefExplanation({ ...state.attempts, [shipId]: attempt }),
+          });
+        }
         const reply = {
           ...(gameOutcome ? { gameOutcome } : {}),
           status: 'committed' as const, sessionId, requestId, shipId, outcome: roll.outcome,
@@ -39877,7 +39954,10 @@ async function requireShipCrewAuthority(
   uid: string,
   command: ShipCounterCommand,
   shipId: string,
-  options: Readonly<{ instanceId?: string; scopedGmGrant: boolean; allowMutinyResolution?: boolean }>,
+  options: Readonly<{
+    instanceId?: string; scopedGmGrant: boolean; allowMutinyResolution?: boolean;
+    exemptClosures?: readonly ShipActionClosureReason[];
+  }>,
 ): Promise<void> {
   const { session, player } = command;
   if (player.get('role') === 'gm') {
@@ -39890,7 +39970,7 @@ async function requireShipCrewAuthority(
     return;
   }
   requirePlayerReplacementSettled(player);
-  if (!options.allowMutinyResolution) requireUsableShip(session, shipId);
+  if (!options.allowMutinyResolution) requireUsableShip(session, shipId, options.exemptClosures);
   const ownRole = player.get('activeConsoleRoleId');
   if (!replacementAuthorityAllowsRole(
     player.get('replacementRoleId'), String(ownRole ?? ''), player.get('replacementStatus'),

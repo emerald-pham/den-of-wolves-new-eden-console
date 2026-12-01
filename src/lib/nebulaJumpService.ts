@@ -13,10 +13,14 @@ export interface NebulaWorkspaceShip {
   readonly result?: Readonly<{ outcome: NebulaOutcome; fuelSpent: number; cycle: number }>;
 }
 
+export type NebulaEdition = 'home' | 'deluxe';
+
 export interface NebulaWorkspace {
   readonly sessionId: string;
   readonly groupId: string;
   readonly cycle: number;
+  /** The facilitator's N/O rules edition; Home when an older server names none. */
+  readonly edition: NebulaEdition;
   readonly coordinate: string | null;
   readonly ships: readonly NebulaWorkspaceShip[];
 }
@@ -59,11 +63,13 @@ export function nebulaJumpWorkspaceRead(): ReadSpec<NebulaWorkspace> {
     parseReply: (data, request) => {
       if (!isRecord(data) || data.type !== 'nebula-jump-workspace' || data.sessionId !== request.sessionId ||
           typeof data.groupId !== 'string' || !count(data.cycle) ||
-          (data.coordinate !== null && typeof data.coordinate !== 'string') || !Array.isArray(data.ships)) return undefined;
+          (data.coordinate !== null && typeof data.coordinate !== 'string') || !Array.isArray(data.ships) ||
+          (data.edition !== undefined && data.edition !== 'home' && data.edition !== 'deluxe')) return undefined;
       const ships = data.ships.map(parseShip);
       if (ships.some((ship) => ship === undefined)) return undefined;
       return {
         sessionId: data.sessionId, groupId: data.groupId, cycle: data.cycle,
+        edition: data.edition === 'deluxe' ? 'deluxe' : 'home',
         coordinate: data.coordinate as string | null, ships: ships as NebulaWorkspaceShip[],
       };
     },

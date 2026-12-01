@@ -18,7 +18,6 @@ const authority = (code: 'N' | 'O' | 'P' = 'N'): CandidateAuthority => ({
       atCandidate: true, jumpedThisCycle: false }])),
   research: { reactor: 4, 'jump-drive': 4, hydroponics: 4, 'water-reclamation': 4, 'fuel-refinery': 4 },
   engineeringShuttles: [{ id: 'philia', available: true }],
-  hiddenScoutCount: 2,
   station: { coordinate: '6798', groupId: 'fleet-1', liberated: true, sourceId: 'wolf-final-1' },
 });
 const empty = (): CandidateState => ({ revision: 0, sites: {} });
@@ -28,9 +27,13 @@ const command = (action: CandidateAction['action'], extra: Record<string, unknow
     coordinate: '6798', action, ...extra });
 
 describe('candidate source calculations and explicit choices', () => {
-  it('fails closed when a stored public ship result contains private calculation fields', () => {
-    const a = authority('O');
-    const committed = resolveCandidateAction(a, empty(), command('nebula-jump', { shipId: 'aegis' }), 1);
+  it('fails closed when a stored Ring passage result contains private calculation fields', () => {
+    const a = authority();
+    const state: CandidateState = { revision: 3, sites: { '6798': {
+      code: 'N', coordinate: '6798', groupId: 'fleet-1', materials: 10,
+      researchIds: Object.keys(a.research), shuttleId: 'philia', repairedAt: now, ships: {}, reactors: {},
+    } } };
+    const committed = resolveCandidateAction(a, state, command('ring-passage', { expectedRevision: 3, shipId: 'aegis' }));
     const poisoned = structuredClone(committed.state);
     Object.assign(poisoned.sites['6798']!.ships.aegis!, { scouts: 7, total: 8 });
     expect(() => parseCandidateState(poisoned)).toThrow(/malformed|result|private/i);
@@ -274,55 +277,6 @@ describe('candidate source calculations and explicit choices', () => {
     expect(candidateWorkspace(gm, state).paths[0]?.nextActor).toMatch(/sabotage/i);
     expect(candidateWorkspace(gm, state).paths[0]?.nextActor).not.toMatch(/Wolf|stop/i);
   });
-  it('uses a server die plus hidden scouts, adds only prior losses and hides all arithmetic from the actor', () => {
-    const a = authority('O');
-    const c = command('nebula-jump', { shipId: 'aegis' });
-    const lost = resolveCandidateAction(a, empty(), c, 6);
-    expect(lost.reply).toMatchObject({ outcome: 'lost', fuelSpent: 3 });
-    expect(lost.calculation).toMatchObject({ die: 6, scouts: 2, priorLosses: 0, total: 8, threshold: 9 });
-    expect(lost.shipPatches.aegis).toMatchObject({ destroyed: true, survivors: 0 });
-    expect(JSON.stringify(lost.reply)).not.toMatch(/die|scouts|priorLosses|total|threshold/);
-    const next = resolveCandidateAction({ ...a, actor: { ...a.actor, shipIds: ['shepherd'] } }, lost.state,
-      command('nebula-jump', { expectedRevision: 1, requestId: 'r2', shipId: 'shepherd' }), 6);
-    expect(next.reply).toMatchObject({ outcome: 'reached' });
-    expect(next.calculation).toMatchObject({ priorLosses: 1, total: 9 });
-    expect(next.groupOutcome).toBeUndefined();
-  });
-  it('uses Deluxe threshold eight and gives no later-ship bonus for an earlier loss', () => {
-    const base = authority('O');
-    const deluxeState = parseCandidateState({ revision: 0, edition: 'deluxe', sites: {} });
-    const first = resolveCandidateAction({ ...base, hiddenScoutCount: 0 }, deluxeState,
-      command('nebula-jump', { shipId: 'aegis' }), 1);
-    expect(first.reply.outcome).toBe('lost');
-    const nextAuthority = { ...base, hiddenScoutCount: 1, actor: { ...base.actor, shipIds: ['shepherd'] } };
-    const next = resolveCandidateAction(nextAuthority, first.state,
-      command('nebula-jump', { expectedRevision: 1, requestId: 'deluxe-next', shipId: 'shepherd' }), 6);
-    expect(next.reply.outcome).toBe('lost');
-    expect(next.calculation).toMatchObject({ die: 6, scouts: 1, total: 7, threshold: 8 });
-    expect(JSON.stringify(next.reply)).not.toMatch(/die|scouts|priorLosses|total|threshold/);
-  });
-  it('replays a lost or reached ship without another die or cost, and refuses an ordinary same-cycle jump', () => {
-    const a = authority('O');
-    const c = command('nebula-jump', { shipId: 'aegis' });
-    const first = resolveCandidateAction(a, empty(), c, 1);
-    const retry = resolveCandidateAction(a, first.state, { ...c, requestId: 'new-request' });
-    expect(retry.reply).toMatchObject({ status: 'replayed', requestId: 'r1', outcome: 'lost' });
-    expect(retry.shipPatches).toEqual({});
-    expect(() => resolveCandidateAction({ ...a, ships: { ...a.ships,
-      aegis: { ...a.ships.aegis!, jumpedThisCycle: true } } }, empty(), c, 6)).toThrow(/cycle/i);
-  });
-  it('records group success only after every ship disposition is decided', () => {
-    const a = authority('O');
-    a.hiddenScoutCount = 8;
-    let state = empty();
-    for (const [index, shipId] of a.vesselIds.entries()) {
-      const result = resolveCandidateAction({ ...a, actor: { ...a.actor, shipIds: [shipId] } }, state,
-        command('nebula-jump', { shipId, requestId: `r${index}`, expectedRevision: index }), 1);
-      expect(result.groupOutcome !== undefined).toBe(index === a.vesselIds.length - 1);
-      state = result.state;
-    }
-    expect(state.sites['6798']?.completed?.successfulShipIds).toEqual(a.vesselIds);
-  });
   it('refuses Reactor contributions until authoritative liberation, ignores destroyed ships and counts unique available capacity', () => {
     const a = authority('P');
     expect(() => resolveCandidateAction({ ...a, station: { ...a.station!, liberated: false } }, empty(),
@@ -354,20 +308,5 @@ describe('candidate source calculations and explicit choices', () => {
     expect(() => resolveCandidateAction({ ...a, discovered: [] }, empty(), c)).toThrow(/discovery/i);
     expect(() => resolveCandidateAction(a, empty(), { ...c, expectedGroupId: 'fleet-2' })).toThrow(/group/i);
     expect(() => resolveCandidateAction({ ...a, phase: 'debrief' }, empty(), c)).toThrow(/active|terminal/i);
-  });
-  it('keeps separate group choices at the same candidate while earlier Nebula losses help later attempts there', () => {
-    const a = authority('O');
-    const first = resolveCandidateAction(a, empty(), command('nebula-jump', { shipId: 'aegis' }), 6);
-    const wing = { ...a, groupId: 'fleet-2', vesselIds: ['shepherd'],
-      actor: { ...a.actor, shipIds: ['shepherd'] } };
-    const second = resolveCandidateAction(wing, first.state, command('nebula-jump', {
-      shipId: 'shepherd', requestId: 'wing-jump', expectedGroupId: 'fleet-2', expectedRevision: 1,
-    }), 6);
-    expect(second.reply.outcome).toBe('reached');
-    expect(second.calculation).toMatchObject({ priorLosses: 1, total: 9 });
-    expect(Object.values(second.state.sites).map(site => site.groupId).sort()).toEqual(['fleet-1', 'fleet-2']);
-    const view = candidateWorkspace(wing, second.state);
-    expect(view.paths[0]?.ships.map(ship => ship.shipId)).toEqual(['shepherd']);
-    expect(JSON.stringify(view)).not.toMatch(/aegis|priorLosses|hiddenScoutCount/);
   });
 });

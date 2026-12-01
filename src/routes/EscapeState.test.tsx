@@ -105,3 +105,29 @@ it('keeps a replacement-role holder on the authoritative flee route', async () =
   expect(fleeDestroyedShip).toHaveBeenCalledTimes(1);
   expect(screen.getByText(/escape recorded/i)).toBeVisible();
 });
+
+it('tells the crew of a ship lost in the Deep Nebula what happened and what happens next (#581)', async () => {
+  const user = userEvent.setup();
+  vi.mocked(fleeDestroyedShip).mockResolvedValue({
+    status: 'committed', sessionId: 's1', requestId: 'flee-nebula', targetUid: 'u1', shipId: 'aegis',
+    setupRevision: 2,
+    escapeState: { ...player.escapeState, status: 'fled', fleeRequestId: 'flee-nebula' },
+  });
+  useSessionStore.getState().setSession({
+    ...session, currentTurn: 4,
+    shipActionClosures: { aegis: { reason: 'lost-in-nebula', cycle: 4, populationLost: 3000 } },
+  });
+  useSessionStore.getState().setMe({
+    ...player, escapeState: { ...player.escapeState, destructionEventId: 'nebula-loss-nebula-aegis-1' },
+  });
+  renderRoute();
+
+  expect(screen.getByRole('heading', { name: /AEGIS lost in the Deep Nebula/i })).toBeVisible();
+  expect(screen.getByText(/lost with all hands in Cycle 4/i)).toBeVisible();
+  expect(screen.getByText(/facilitator will assign your next role/i)).toBeVisible();
+  expect(screen.queryByText(/destroyed/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/flee/i)).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Leave the lost ship’s consoles' }));
+  expect(fleeDestroyedShip).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/awaiting your next role/i)).toBeVisible();
+});

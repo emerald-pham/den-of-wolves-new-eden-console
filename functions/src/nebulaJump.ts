@@ -1,10 +1,11 @@
 /**
  * Deep Nebula (candidate O) long-jump authority.
  *
- * Source: Away Mission booklet v1.1, O — Deep Nebula (Home printing). Each ship
- * performs a long jump and rolls one die, plus one per scouting mission
- * performed at the Nebula, plus one per ship already lost there. A total of
- * nine or more reaches New Eden; otherwise the ship is lost in the Nebula. The
+ * Source: Away Mission booklet v1.1, O — Deep Nebula. Each ship performs a long
+ * jump and rolls one die, plus one per scouting mission performed at the
+ * Nebula. The Home printing adds one per ship already lost there and reaches
+ * New Eden at nine or more; the Deluxe printing adds nothing for earlier losses
+ * and reaches New Eden at eight or more. Otherwise the ship is lost. The
  * facilitator must not tell players the accrued bonus in advance, so the
  * scouting count, the die and the total stay server-private; a player sees
  * only the ship's committed outcome and the fuel it paid.
@@ -12,6 +13,20 @@
 
 export const NEBULA_CODE = 'O' as const;
 export const NEBULA_THRESHOLD = 9;
+
+/** The session's N/O rules edition, selected by the facilitator in `serverState/candidates`. */
+export type NebulaEdition = 'home' | 'deluxe';
+
+export interface NebulaEditionRule {
+  readonly threshold: number;
+  /** Whether each ship already lost at this Nebula adds one to later rolls. */
+  readonly lossesAdd: boolean;
+}
+
+export const NEBULA_EDITION_RULES: Readonly<Record<NebulaEdition, NebulaEditionRule>> = {
+  home: { threshold: NEBULA_THRESHOLD, lossesAdd: true },
+  deluxe: { threshold: 8, lossesAdd: false },
+};
 
 export type NebulaOutcome = 'reached' | 'lost';
 
@@ -111,17 +126,20 @@ export function nebulaPriorLosses(state: NebulaJumpState, coordinate: string): n
 export interface NebulaRollInput {
   readonly die: number;
   readonly scoutModifier: number;
+  /** Earlier losses at this Nebula; already zero when the edition adds none. */
   readonly priorLosses: number;
+  readonly threshold?: number;
 }
 
-/** One ship's server roll against the printed threshold. */
+/** One ship's server roll against the edition's printed threshold (Home when unnamed). */
 export function resolveNebulaRoll(input: NebulaRollInput): Readonly<{ total: number; outcome: NebulaOutcome }> {
+  const threshold = input.threshold ?? NEBULA_THRESHOLD;
   if (!Number.isSafeInteger(input.die) || input.die < 1 || input.die > 6 ||
-      !count(input.scoutModifier) || !count(input.priorLosses)) {
+      !count(input.scoutModifier) || !count(input.priorLosses) || !count(threshold)) {
     throw new Error('An authoritative server die and private modifiers are required.');
   }
   const total = input.die + input.scoutModifier + input.priorLosses;
-  return { total, outcome: total >= NEBULA_THRESHOLD ? 'reached' : 'lost' };
+  return { total, outcome: total >= threshold ? 'reached' : 'lost' };
 }
 
 export type NebulaFleetSettlement = 'open' | 'success' | 'failure';

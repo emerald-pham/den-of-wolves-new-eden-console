@@ -138,4 +138,16 @@ describe('Deep Nebula long-jump panel', () => {
     expect(screen.queryByRole('region', { name: 'Deep Nebula long jump' })).not.toBeInTheDocument();
     expect(transport.calls).toEqual([]);
   });
+
+  it.each([
+    ['home', 'Home rules // one die plus the fleet\u2019s Nebula preparation reaches New Eden on 9 or more. Each ship already lost here adds 1.'],
+    ['deluxe', 'Deluxe rules // one die plus the fleet\u2019s Nebula preparation reaches New Eden on 8 or more. Earlier losses add nothing.'],
+  ])('names the %s edition\'s reach-New-Eden mark to the crew (#586)', async (edition, line) => {
+    workspace = { ...awaitingWorkspace(), edition };
+    render(<NebulaJumpPanel />);
+    const panel = await screen.findByRole('region', { name: 'Deep Nebula long jump' });
+
+    expect(await within(panel).findByText(line)).toBeInTheDocument();
+    expect(panel).not.toHaveTextContent(/scout|modifier|threshold|roll|total/i);
+  });
 });
