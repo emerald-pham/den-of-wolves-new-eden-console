@@ -4187,6 +4187,51 @@ it('lets the live GM close targeting and enter Long Range on the existing attack
   expect(preparation).toHaveTextContent(`Targeting closed // Long Range // deadline ${deadlineAt}`);
 });
 
+it.each([
+  { name: 'shows', blockerRevision: 4, visible: true },
+  { name: 'hides an earlier', blockerRevision: 3, visible: false },
+])('#611 $name server hold on the Wolf attack with its cause and remedy', async ({ blockerRevision, visible }) => {
+  const deadlineAt = '2026-09-24T20:00:00.000Z';
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession, phase: 'active', currentTurn: 1,
+    turnPhase: {
+      turn: 1, teamPhaseEndsAt: '2026-09-24T19:45:00.000Z', openAirspaceEndsAt: deadlineAt,
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    },
+  } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 4, preparationRevision: 2,
+      currentStep: 'targeting', deadlineAt, airspaceLocked: true,
+      parkedCraftIds: [], launchedCraftIds: [],
+      resolutionBlocker: {
+        revision: blockerRevision, turn: 1, step: 'targeting',
+        message: 'The current Dione maintenance authority is missing or malformed.',
+        remedy: 'Use Attack progress recovery to enter Long Range.',
+      },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const preparation = await screen.findByRole('region', { name: 'Private Wolf attack preparation' });
+  const hold = within(preparation).queryByRole('region', { name: 'Wolf attack hold' });
+  if (!visible) {
+    expect(hold).toBeNull();
+    return;
+  }
+  expect(hold).not.toBeNull();
+  expect(hold).toHaveTextContent('Attack held // targeting');
+  expect(hold).toHaveTextContent('The current Dione maintenance authority is missing or malformed.');
+  expect(hold).toHaveTextContent('Use Attack progress recovery to enter Long Range.');
+});
+
 it('ignores a late Long Range receipt after the active GM instance changes', async () => {
   const user = userEvent.setup();
   const deadlineAt = '2026-09-24T20:00:00.000Z';
