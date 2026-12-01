@@ -62,6 +62,17 @@ export function parseCandidateCraftReservations(raw: unknown): CandidateCraftRes
   return parsed;
 }
 
+export const RING_CONSUMED_SHUTTLE_REASON =
+  'This Engineering Shuttle was used to repair the Ancient Jump Ring and cannot act again.';
+/**
+ * #582: a craft action refuses an Engineering Shuttle the Ring repair consumed.
+ * Call it on a fresh command only, so a receipt committed before the repair still replays.
+ */
+export function requireCandidateCraftNotConsumed(session: SessionAuthority, craftIds: readonly string[]): void {
+  const consumed = parseCandidateCraftReservations(session.get('candidateCraftReservations'));
+  if (craftIds.some(craftId => Object.hasOwn(consumed, craftId))) fail(RING_CONSUMED_SHUTTLE_REASON);
+}
+
 /** Only the bound candidate contribution transaction creates this permanent private binding. */
 export function reserveCandidateEngineeringCraft(raw: unknown, craftId: string,
   reservation: CandidateCraftReservation): CandidateCraftReservations {

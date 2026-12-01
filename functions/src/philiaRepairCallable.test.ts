@@ -436,3 +436,14 @@ it('refuses an escaping caller off the Engineer console with the console refusal
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+it('#582 refuses a Philia the Ring repair consumed, telling the crew why, without mutation', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, shuttleDockings: [],
+    candidateCraftReservations: { philia: { code: 'N', groupId: 'fleet-1', coordinate: '6798',
+      sourceId: 'ring-shuttle', cycle: 3 } } });
+  await expect(repairConsolesFromPhilia.run(request({ ...command, requestId: 'consumed' })))
+    .rejects.toMatchObject({ code: 'failed-precondition',
+      message: 'This Engineering Shuttle was used to repair the Ancient Jump Ring and cannot act again.' });
+  expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});

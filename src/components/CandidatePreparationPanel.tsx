@@ -64,7 +64,10 @@ function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, 
   </div>;
 }
 
-export default function CandidatePreparationPanel() {
+/** `planPrompt` is false where the enclosing discovery panel already shows the Cycle 6 prompt (#585). */
+const READ_RETRY_DELAYS_MS = [250, 500, 1000];
+
+export default function CandidatePreparationPanel({ planPrompt = true }: { readonly planPrompt?: boolean } = {}) {
   const sessionId = useSessionStore(state => state.session?.id);
   const me = useSessionStore(state => state.me);
   const gmInstance = useSessionStore(state => state.gmInstance);
@@ -73,10 +76,10 @@ export default function CandidatePreparationPanel() {
   const audience = JSON.stringify([sessionId, me?.sessionId, me?.uid, me?.role, me?.fleetGroupId,
     me?.assignedRoleId, me?.activeConsoleRoleId, gmInstance?.id, gmInstance?.uid, gmInstance?.sessionId,
     gmInstance?.claimedAt, freshness, connection]);
-  return <CandidatePreparationWorkspace key={audience} />;
+  return <CandidatePreparationWorkspace key={audience} planPrompt={planPrompt} />;
 }
 
-function CandidatePreparationWorkspace() {
+function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: boolean }) {
   const session = useSessionStore(state => state.session); const me = useSessionStore(state => state.me);
   const freshness = useSessionStore(state => state.sessionSnapshotFreshness); const connection = useSessionStore(state => state.connection);
   const gmInstance = useSessionStore(state => state.gmInstance);
@@ -103,9 +106,17 @@ function CandidatePreparationWorkspace() {
     let cancelled = false; setWorkspace(undefined);
     if (!ready || !groupId) { setPending(undefined); setMessage(''); return; }
     try { setPending(recoverCandidateAttempt(groupId)); } catch { setPending(undefined); }
-    void readCandidateWorkspace(groupId).then(value => { if (!cancelled) setWorkspace(value); })
-      .catch(cause => { if (!cancelled) setMessage(caughtErrorMessage(cause, 'Candidate operations unavailable.')); });
-    return () => { cancelled = true; };
+    // A read overtaken by a newer accepted snapshot is read again within a small budget.
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const read = (attempt: number) => void readCandidateWorkspace(groupId).then(value => { if (!cancelled) setWorkspace(value); })
+      .catch(cause => {
+        if (cancelled) return;
+        if (cause instanceof Error && cause.name === 'CandidateReadMovedError' && attempt < READ_RETRY_DELAYS_MS.length) {
+          retry = setTimeout(() => read(attempt + 1), READ_RETRY_DELAYS_MS[attempt]);
+        } else setMessage(caughtErrorMessage(cause, 'Candidate operations unavailable.'));
+      });
+    read(0);
+    return () => { cancelled = true; if (retry) clearTimeout(retry); };
   }, [ready, groupId, session?.id, session?.currentTurn, session?.phase, session?.updatedAt,
     me?.uid, me?.role, gmInstance?.id, gmInstance?.uid, gmInstance?.sessionId, gmInstance?.claimedAt, refresh]);
   if (!session || !me || (me.role !== 'gm' && me.role !== 'player')) return null;
@@ -150,7 +161,7 @@ function CandidatePreparationWorkspace() {
       <button className="cic-action-button" type="button" disabled={!ready || busy}
         aria-describedby={!ready || ended ? readinessId : undefined} onClick={() => setRefresh(value => value + 1)}>
         Refresh candidate operations</button></div>
-    {session.currentTurn === 6 && <p>Cycle 6 // agree a New Eden plan with your fleet and identify who acts next.</p>}
+    {planPrompt && session.currentTurn === 6 && <p>Cycle 6 // agree a New Eden plan with your fleet and identify who acts next.</p>}
     {currentWorkspace && <p>Cycle {currentWorkspace.cycle} // candidate revision {currentWorkspace.revision}</p>}
     {currentWorkspace && <div className="candidate-preparation__action" aria-label="N/O rules edition">
       <p>N/O rules // {currentWorkspace.edition === 'home' ? 'Home (default)' : 'Deluxe (alternative)'}</p>

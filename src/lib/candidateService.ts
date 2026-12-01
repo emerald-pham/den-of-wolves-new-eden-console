@@ -36,6 +36,13 @@ export interface CandidateWorkspace {
   edition: CandidateEdition; editionLocked: boolean; paths: CandidatePathView[];
   privateCalculations?: { requestId: string; code: CandidateCode; calculation: Record<string, unknown>; result: string }[];
 }
+/** A workspace read that a newer accepted session snapshot overtook: safe to read again. */
+export class CandidateReadMovedError extends ClientGuardError {
+  constructor() {
+    super('Candidate session authority changed. Refresh the live report.');
+    this.name = 'CandidateReadMovedError';
+  }
+}
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 function context(expectedGroupId: string) {
@@ -150,7 +157,7 @@ export async function readCandidateWorkspace(expectedGroupId: string): Promise<C
   const payload = { sessionId: c.sessionId, expectedGroupId, ...(c.instanceId ? { instanceId: c.instanceId } : {}) };
   const reply = await callableCommandTransport.call('readCandidateWorkspace', payload);
   requireCurrentContext(c, expectedGroupId);
-  if (!isCurrentSessionAuthority(authority)) throw new ClientGuardError('Candidate session authority changed. Refresh the live report.');
+  if (!isCurrentSessionAuthority(authority)) throw new CandidateReadMovedError();
   return workspaceProjection(reply, c, expectedGroupId);
 }
 export async function selectCandidateEdition(expectedGroupId: string, requestedEdition: CandidateEdition,

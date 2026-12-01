@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import type { GameSession, NewEdenCandidateCode, Player } from '@/types/game';
 import CandidatePreparationPanel from './CandidatePreparationPanel';
 
@@ -7,6 +9,32 @@ const preparationRequirements: Record<NewEdenCandidateCode, string> = {
   P: 'Resolve the Station’s combat requirement, then provide at least 18 consoles’ worth of power from Reactor ships.',
 };
 
+function acknowledgementKey(sessionId: string, uid: string, cycle: number): string {
+  return `dow:ring-left-behind:${sessionId}:${uid}:${cycle}`;
+}
+
+/** #583: the player's own left-behind Ring result, shown privately until they acknowledge it. */
+function RingLeftBehindNotice({ sessionId, uid, cycle }: { readonly sessionId: string; readonly uid: string; readonly cycle: number }) {
+  const key = acknowledgementKey(sessionId, uid, cycle);
+  const [acknowledged, setAcknowledged] = useState(() => {
+    try { return localStorage.getItem(key) === 'acknowledged'; } catch { return false; }
+  });
+  if (acknowledged) return null;
+  function acknowledge() {
+    try { localStorage.setItem(key, 'acknowledged'); } catch { /* The notice still closes for this view. */ }
+    setAcknowledged(true);
+  }
+  return (
+    <section className="candidate-reveal-panel cic-frame" aria-label="Left behind at the Ancient Jump Ring">
+      <p className="ship-resources__eyebrow">Left behind at the Ancient Jump Ring</p>
+      <p>Your ship stayed behind when the Ring was sabotaged from the far side. Its New Eden actions are over,
+        and its result stays in the debrief. Ask the GM what your crew does next.</p>
+      <Link className="cic-action-button" to="/roles">Return to Roles</Link>
+      <button className="cic-action-button" type="button" onClick={acknowledge}>Acknowledge</button>
+    </section>
+  );
+}
+
 export default function CandidateRevealPanel({
   session,
   player,
@@ -14,7 +42,8 @@ export default function CandidateRevealPanel({
   observer = false,
 }: {
   readonly session: Pick<GameSession, 'phase' | 'currentTurn' | 'currentGroupCandidateReveals'> | null;
-  readonly player: Pick<Player, 'role' | 'fleetGroupId'> | null;
+  readonly player: Pick<Player, 'role' | 'fleetGroupId'> &
+    Partial<Pick<Player, 'uid' | 'sessionId' | 'candidateDisposition'>> | null;
   readonly sessionSnapshotFreshness: 'unknown' | 'cache' | 'server';
   readonly observer?: boolean;
 }) {
@@ -26,10 +55,14 @@ export default function CandidateRevealPanel({
     ? candidateReveals.candidateReveals
     : [];
   const showCycleSixEncouragement = session.currentTurn === 6;
-  if (entitledReveals.length === 0 && !showCycleSixEncouragement) return null;
+  const disposition = player.candidateDisposition;
+  const leftBehind = disposition?.code === 'N' && disposition.outcome === 'left-behind' && player.uid && player.sessionId
+    ? <RingLeftBehindNotice sessionId={player.sessionId} uid={player.uid} cycle={disposition.cycle} /> : null;
+  if (entitledReveals.length === 0 && !showCycleSixEncouragement) return leftBehind;
 
   return (
     <>
+      {leftBehind}
       {entitledReveals.length > 0 && (
         <section className="candidate-reveal-panel cic-frame" aria-label="Candidate discoveries">
           <p className="ship-resources__eyebrow">Candidate discoveries</p>
@@ -49,7 +82,7 @@ export default function CandidateRevealPanel({
               ))}
             </ul>
           </section>
-          <CandidatePreparationPanel />
+          <CandidatePreparationPanel planPrompt={!showCycleSixEncouragement} />
         </section>
       )}
       {showCycleSixEncouragement && (

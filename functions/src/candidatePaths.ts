@@ -14,6 +14,8 @@ export interface CandidateShipAuthority {
   fuel: number; materials: number; reactorCapacity: number; destroyed: boolean;
   jumpCharged: boolean; jumpDamaged: boolean; longJumpCost: number;
   atCandidate: boolean; jumpedThisCycle: boolean; coordinate?: string;
+  /** The ship's committed candidate result, when it has one (#585). */
+  settledOutcome?: string;
 }
 export interface CandidateAuthority {
   sessionId: string; cycle: number; phase: string; coordination: boolean; now: string;
@@ -125,6 +127,7 @@ function ownShip(a: CandidateAuthority, command: CandidateAction): CandidateShip
   const shipId = command.shipId!;
   const ship = a.ships[shipId];
   if (!a.vesselIds.includes(shipId) || (!a.actor.gm && !a.actor.shipIds.includes(shipId))) return fail('Current ship authority is required.');
+  if (ship?.settledOutcome === 'crossed') return fail('This ship has already crossed the Ring. Its original result is retained.');
   if (!ship || ship.destroyed) return fail('A lost or destroyed ship cannot contribute or act.');
   if (!ship.atCandidate) return fail('The ship must be at this discovered candidate.');
   return ship;
