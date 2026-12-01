@@ -531,7 +531,9 @@ import {
   type NebulaAttempt, type NebulaJumpState,
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
-import { shipActionClosureRefusal, type ShipActionClosureReason } from './shipActionClosures';
+import {
+  publicShipActionClosures, shipActionClosureRefusal, type ShipActionClosureReason,
+} from './shipActionClosures';
 import {
   missionDeckStateFromCards,
   parseMissionDeckState,
@@ -1914,13 +1916,20 @@ function survivorOutcomeForSession(
   const rawPopulations = isRecord(session.get('shipSurvivors'))
     ? session.get('shipSurvivors') as Readonly<Record<string, unknown>>
     : {};
+  // A ship lost in the Deep Nebula went with all hands: its recorded people
+  // count as lost and it exposes no escape pods.
+  const closures = publicShipActionClosures(session.get('shipActionClosures'), activeFleetShipIds);
+  const lostInNebula = (shipId: string) =>
+    damage[shipId]?.destroyed === true && closures[shipId]?.reason === 'lost-in-nebula';
   const shipPopulations = Object.fromEntries(activeFleetShipIds.map((shipId) => {
+    if (lostInNebula(shipId)) return [shipId, closures[shipId]?.populationLost];
     const stored = rawPopulations[shipId];
     const population = stored === undefined ? INITIAL_SHIP_SURVIVORS[shipId] : stored;
     return [shipId, population];
   })) as Record<string, number>;
   const lostOrDestroyedShipIds = activeFleetShipIds.filter((shipId) => damage[shipId]?.destroyed === true);
   const escapePodCapacities = Object.fromEntries(lostOrDestroyedShipIds.flatMap((shipId) => {
+    if (lostInNebula(shipId)) return [[shipId, 0]];
     const capacity = escapePodCapacityForShip(shipId)?.podCapacity;
     return capacity === undefined ? [] : [[shipId, capacity]];
   }));
@@ -21816,13 +21825,13 @@ export const attemptNebulaJump = onCall<{
         action: 'attemptNebulaJump',
         actor: facilitatorAdmissionActor(uid, actor),
         authorizeAfterReceipt: () => requireShipCrewAuthority(tx, sessionId, uid, actor, shipId, {
-          instanceId, scopedGmGrant: true, exemptClosures: ['reached-new-eden'],
+          instanceId, scopedGmGrant: true, exemptClosures: ['reached-new-eden', 'lost-in-nebula'],
         }),
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
           requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
-          // An arrived ship hears its retained result from the step below.
-          requireUsableShip(session, shipId, ['reached-new-eden']);
+          // An arrived or lost ship hears its retained result from the step below.
+          requireUsableShip(session, shipId, ['reached-new-eden', 'lost-in-nebula']);
         },
         revision: {
           current: currentRevision,
@@ -21892,10 +21901,16 @@ export const attemptNebulaJump = onCall<{
           ? { ...priorDamage, [shipId]: { damagedSystemIds: [], ...priorDamage[shipId], destroyed: true } }
           : priorDamage;
         const lossPatch = lost ? { [`shipDamage.${shipId}`]: nextDamage[shipId], [`shipSurvivors.${shipId}`]: 0 } : {};
-        // An arrived ship leaves the fleet's play: its fleet actions close.
-        const arrivalPatch = lost ? {} : {
-          [`shipActionClosures.${shipId}`]: { reason: 'reached-new-eden' as const, cycle },
-        };
+        // Either way the ship leaves the fleet's play and its fleet actions
+        // close; a lost ship records the people lost with it.
+        const storedSurvivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors')[shipId] : undefined;
+        const closure = lost
+          ? { reason: 'lost-in-nebula' as const, cycle,
+            populationLost: Number.isSafeInteger(storedSurvivors) ? storedSurvivors as number
+              : INITIAL_SHIP_SURVIVORS[shipId] ?? 0 }
+          : { reason: 'reached-new-eden' as const, cycle };
+        const arrivalPatch = { [`shipActionClosures.${shipId}`]: closure };
+        const closures = isRecord(session.get('shipActionClosures')) ? session.get('shipActionClosures') : {};
         const settlement = nebulaFleetSettlement({ ...state.attempts, [shipId]: attempt }, activeVesselIds,
           (vesselId) => nextDamage[vesselId]?.destroyed === true);
         const gameOutcome = settlement === 'success'
@@ -21907,7 +21922,8 @@ export const attemptNebulaJump = onCall<{
         }
         const survivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors') : {};
         const settledSession = {
-          get: (field: string) => field === 'shipSurvivors' && lost ? { ...survivors, [shipId]: 0 } : session.get(field),
+          get: (field: string) => field === 'shipSurvivors' && lost ? { ...survivors, [shipId]: 0 }
+            : field === 'shipActionClosures' ? { ...closures, [shipId]: closure } : session.get(field),
         } as unknown as DocumentSnapshot;
         const terminalPatch = gameOutcome ? {
           phase: settlement,

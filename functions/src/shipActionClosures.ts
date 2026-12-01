@@ -14,6 +14,9 @@ export const SHIP_ACTION_CLOSURE_REASONS = {
   'reached-new-eden': {
     refusal: 'This ship has reached New Eden. Its fleet actions are closed while the rest of the fleet plays on.',
   },
+  'lost-in-nebula': {
+    refusal: 'This ship was lost in the Deep Nebula. Its fleet actions are closed.',
+  },
 } as const;
 
 export type ShipActionClosureReason = keyof typeof SHIP_ACTION_CLOSURE_REASONS;
@@ -21,6 +24,11 @@ export type ShipActionClosureReason = keyof typeof SHIP_ACTION_CLOSURE_REASONS;
 export type ShipActionClosure = Readonly<{
   reason: ShipActionClosureReason;
   cycle: number;
+  /**
+   * `lost-in-nebula` only: the people aboard when the ship was lost with all
+   * hands. The survivor outcome counts them as lost, with no escape pods.
+   */
+  populationLost?: number;
 }>;
 
 type Fields = Record<string, unknown>;
@@ -35,9 +43,13 @@ function isReason(value: unknown): value is ShipActionClosureReason {
 
 /** One stored closure, or undefined when it is not a well-formed closure. */
 export function parseShipActionClosure(raw: unknown): ShipActionClosure | undefined {
-  if (!isRecord(raw) || !isReason(raw.reason) || !count(raw.cycle) ||
-      Object.keys(raw).some((key) => key !== 'reason' && key !== 'cycle')) return undefined;
-  return { reason: raw.reason, cycle: raw.cycle };
+  if (!isRecord(raw) || !isReason(raw.reason) || !count(raw.cycle)) return undefined;
+  const lost = raw.reason === 'lost-in-nebula';
+  const keys = lost ? ['reason', 'cycle', 'populationLost'] : ['reason', 'cycle'];
+  if (Object.keys(raw).some((key) => !keys.includes(key)) || (lost && !count(raw.populationLost))) return undefined;
+  return lost
+    ? { reason: raw.reason, cycle: raw.cycle, populationLost: raw.populationLost as number }
+    : { reason: raw.reason, cycle: raw.cycle };
 }
 
 /** Every well-formed closure for the named ships; anything malformed is left out. */
