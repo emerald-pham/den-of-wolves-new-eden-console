@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+import {inflateSync} from 'node:zlib';
 import {join, resolve} from 'node:path';
 import test, {after, before} from 'node:test';
 import {createServer, preview} from 'vite';
@@ -1149,4 +1150,117 @@ test('at 1440x900 with 200% text, the AEGIS jump drive and console workspace cli
     problems = [...await measureClipping(page), ...await measureDigitBank(page)];
   }, {rootFontSize: '32px'});
   assert.deepEqual(problems, [], `AEGIS console clipping at 1440x900, 32px root:\n${problems.join('\n')}`);
+});
+
+// #612: the Roles screen's fleet-card nation line ("ICN // BATTLESHIP") reads against its
+// panel. Pixels come from a screenshot of the panel inset beside the line, so the
+// flag art and panel tint behind it count; 4.5:1 is the metadata contrast the
+// typography gate holds (scripts/test-typography-browser.mjs).
+const MIN_TEXT_CONTRAST = 4.5;
+
+// RGBA pixels of an 8-bit RGB or RGBA, non-interlaced PNG.
+function decodePng(png) {
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  const channels = {2: 3, 6: 4}[png[25]];
+  assert.ok(png[24] === 8 && channels && png[28] === 0, 'an 8-bit RGB or RGBA, non-interlaced screenshot');
+  const chunks = [];
+  for (let at = 8; at < png.length;) {
+    const length = png.readUInt32BE(at);
+    if (png.toString('ascii', at + 4, at + 8) === 'IDAT') chunks.push(png.subarray(at + 8, at + 8 + length));
+    at += length + 12;
+  }
+  const raw = inflateSync(Buffer.concat(chunks));
+  const stride = width * channels;
+  const rows = [];
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)];
+    const line = Buffer.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+    const above = rows[y - 1] ?? Buffer.alloc(stride);
+    for (let x = 0; x < stride; x += 1) {
+      const a = x >= channels ? line[x - channels] : 0;
+      const b = above[x];
+      const c = x >= channels ? above[x - channels] : 0;
+      const p = a + b - c;
+      const paeth = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a
+        : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+      line[x] = (line[x] + [0, a, b, Math.floor((a + b) / 2), paeth][filter]) & 255;
+    }
+    rows.push(line);
+  }
+  const pixels = [];
+  for (const line of rows) {
+    for (let x = 0; x < stride; x += channels) pixels.push([line[x], line[x + 1], line[x + 2]]);
+  }
+  return pixels;
+}
+
+const luminance = ([r, g, b]) => [r, g, b]
+  .map((value) => value / 255)
+  .map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
+  .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+const contrast = (one, two) => {
+  const [light, dark] = [luminance(one), luminance(two)].sort((a, b) => b - a);
+  return (light + 0.05) / (dark + 0.05);
+};
+
+test('the Roles screen fleet-card nation lines have readable contrast against their panels (#612)', async () => {
+  const failures = [];
+  let checked = 0;
+  await withConsolePage(ROLES_PAGE, DESKTOP, async (page) => {
+    await page.locator('.fleet-card__nation').first().waitFor({state: 'visible', timeout: 15_000});
+    await page.screenshot({path: `${EVIDENCE}/roles-nation-lines-1440x900-root16.png`, fullPage: true});
+    const lines = await page.evaluate(() => [...document.querySelectorAll('.fleet-card__nation')]
+      .filter((line) => line.getBoundingClientRect().width > 2)
+      .map((line, index) => {
+        line.dataset.contrastProbe = String(index);
+        const text = line.getBoundingClientRect();
+        const panel = line.closest('.fleet-card__content');
+        const box = panel.getBoundingClientRect();
+        const style = getComputedStyle(panel);
+        const insetLeft = box.left + parseFloat(style.borderLeftWidth) + 1;
+        return {text: line.textContent.trim(), color: getComputedStyle(line).color,
+          strip: {x: insetLeft, y: text.top + 1, width: Math.max(1, text.left - insetLeft - 1), height: Math.max(1, text.height - 2)}};
+      }));
+    for (const line of lines) {
+      checked += 1;
+      const [r, g, b] = line.color.match(/[\d.]+/g).map(Number);
+      const strip = await page.screenshot({clip: line.strip, fullPage: true});
+      const lowest = Math.min(...decodePng(strip).map((pixel) => contrast([r, g, b], pixel)));
+      if (lowest < MIN_TEXT_CONTRAST) {
+        failures.push(`"${line.text}" in ${line.color} reaches only ${lowest.toFixed(2)}:1 against its panel`);
+      }
+    }
+  });
+  assert.ok(checked > 0, 'the Roles screen shows fleet-card nation lines');
+  assert.deepEqual(failures, [], `Nation lines below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
+});
+
+// #612: at 320 px with 200% text the station search shows its whole hint.
+test('at 320x844 with 200% text, the Roles screen search hint reads in full (#612)', async () => {
+  let hint;
+  await withConsolePage(ROLES_PAGE, NARROW_PHONE, async (page) => {
+    await page.locator('.fleet-roster input[type="search"]').screenshot({path: `${EVIDENCE}/roles-search-320x844-root32.png`});
+    hint = await page.evaluate(() => {
+      const input = document.querySelector('.fleet-roster input[type="search"]');
+      const style = getComputedStyle(input, '::placeholder');
+      const probe = document.createElement('span');
+      probe.textContent = input.placeholder;
+      for (const property of ['font-family', 'font-size', 'font-weight', 'font-style', 'letter-spacing', 'text-transform', 'word-spacing']) {
+        probe.style.setProperty(property, style.getPropertyValue(property));
+      }
+      Object.assign(probe.style, {position: 'absolute', whiteSpace: 'pre', left: '0', top: '0'});
+      document.body.append(probe);
+      const needed = probe.getBoundingClientRect().width;
+      probe.remove();
+      const own = getComputedStyle(input);
+      const shown = input.clientWidth - parseFloat(own.paddingLeft) - parseFloat(own.paddingRight);
+      return {text: input.placeholder, needed: Math.ceil(needed), shown: Math.floor(shown),
+        scroll: document.documentElement.scrollWidth - innerWidth};
+    });
+  }, {rootFontSize: '32px'});
+  assert.equal(hint.text, 'Search ship or console');
+  assert.equal(hint.scroll, 0, 'the Roles screen does not scroll sideways');
+  assert.ok(hint.needed <= hint.shown,
+    `the hint "${hint.text}" needs ${hint.needed}px and the search shows ${hint.shown}px`);
 });
