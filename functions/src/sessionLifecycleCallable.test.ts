@@ -2115,3 +2115,91 @@ it('serializes two participant reconnects to one resume without duplicating time
   expect(second.session.turnPhase).toEqual(first.session.turnPhase);
   expect([...mock.documents.values()].filter(value => value.type === 'timer-pause' && value.action === 'resumed')).toHaveLength(1);
 });
+
+// #597: resume, rejoin by code and the presence heartbeat apply one server
+// rule to a station seat that is open while its member was away. The README
+// contract: a returning member reclaims a seat that their own seat pointer
+// still names when it is open with no holder; a seat another player took is
+// never reclaimed and sends the member to station select.
+describe('#597 one open-seat rule for resume and the heartbeat', () => {
+  function memberWithOpenOwnSeat(fields: StoredDocument = {}) {
+    session({ phase: 'active', activeRoleIds: ['admiral'] });
+    player({ assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral', ...fields });
+    put('sessions/s1/seats/admiral', { roleId: 'admiral', status: 'open', holderUid: null, claimedAt: null });
+  }
+
+  it('resume reclaims an open seat that the member still points to and keeps the console', async () => {
+    memberWithOpenOwnSeat({ connected: false });
+
+    const resumed = await resumeSession.run(request({ sessionId: 's1' }));
+
+    expect(resumed).not.toHaveProperty('stationSelectionRequired');
+    expect(resumed.player).toMatchObject({ seatId: 'admiral', activeConsoleRoleId: 'admiral' });
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'claimed', holderUid: 'u1' });
+  });
+
+  it('the heartbeat applies the same rule: it reclaims that open seat and keeps the console', async () => {
+    memberWithOpenOwnSeat();
+
+    await expect(refreshPresence.run(request({ sessionId: 's1' }))).resolves.toEqual({ sessionId: 's1' });
+
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'claimed', holderUid: 'u1' });
+    expect(read('sessions/s1/players/u1')).toMatchObject({ seatId: 'admiral', activeConsoleRoleId: 'admiral' });
+  });
+
+  it('a station entry through the heartbeat reclaims that open seat as resume would', async () => {
+    memberWithOpenOwnSeat({ activeConsoleRoleId: null });
+
+    await expect(refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'admiral' })))
+      .resolves.toEqual({ sessionId: 's1' });
+
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'claimed', holderUid: 'u1' });
+    expect(read('sessions/s1/players/u1')).toMatchObject({ seatId: 'admiral', activeConsoleRoleId: 'admiral' });
+  });
+
+  it('neither path reclaims a seat another player took', async () => {
+    memberWithOpenOwnSeat();
+    livePlayer('u2');
+    put('sessions/s1/seats/admiral', { roleId: 'admiral', status: 'claimed', holderUid: 'u2' });
+
+    await expect(refreshPresence.run(request({ sessionId: 's1' })))
+      .resolves.toEqual({ sessionId: 's1', stationSelectionRequired: true });
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'claimed', holderUid: 'u2' });
+
+    put('sessions/s1/players/u1', { ...read('sessions/s1/players/u1'), connected: false });
+    const resumed = await resumeSession.run(request({ sessionId: 's1' }));
+    expect(resumed).toMatchObject({ stationSelectionRequired: true, player: { seatId: null, activeConsoleRoleId: null } });
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'claimed', holderUid: 'u2' });
+  });
+
+  it('neither path reclaims an open seat the facilitator released, which cleared the pointer', async () => {
+    memberWithOpenOwnSeat({ seatId: null });
+
+    await expect(refreshPresence.run(request({ sessionId: 's1' })))
+      .resolves.toEqual({ sessionId: 's1', stationSelectionRequired: true });
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'open', holderUid: null });
+
+    put('sessions/s1/players/u1', { ...read('sessions/s1/players/u1'), activeConsoleRoleId: 'admiral', connected: false });
+    const resumed = await resumeSession.run(request({ sessionId: 's1' }));
+    expect(resumed).toMatchObject({ stationSelectionRequired: true, player: { seatId: null, activeConsoleRoleId: null } });
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'open', holderUid: null });
+  });
+
+  it('neither path reclaims for a member whose presence lapsed until resume restores it', async () => {
+    memberWithOpenOwnSeat({ lastSeenAt: mock.Timestamp.fromMillis(NOW.getTime() - PRESENCE_LEASE_MS) });
+
+    await expect(refreshPresence.run(request({ sessionId: 's1' }))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'open', holderUid: null });
+  });
+
+  it('a pending escape or a replacement awaiting re-role never reclaims an open seat on either path', async () => {
+    memberWithOpenOwnSeat({ replacementStatus: 'awaiting-re-role' });
+
+    await refreshPresence.run(request({ sessionId: 's1' })).catch(() => undefined);
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'open', holderUid: null });
+
+    put('sessions/s1/players/u1', { ...read('sessions/s1/players/u1'), connected: false });
+    await resumeSession.run(request({ sessionId: 's1' }));
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'open', holderUid: null });
+  });
+});
