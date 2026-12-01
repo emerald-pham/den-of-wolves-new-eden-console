@@ -1061,13 +1061,12 @@ async function fixCustodyWithSurvivingDice(): Promise<void> {
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 }
 
-it('keeps the held destroying draw when a ship outside the attack changes its own stores during the hold', async () => {
+it('keeps the held destroying draw when another ship changes its own stores during the hold', async () => {
   await holdOnDestroyingDraw();
-  // Maintenance is admitted during a Wolf attack; Dione is not a ring target.
+  // Maintenance is admitted during a Wolf attack. Stores are not a draw input
+  // (every active ship is in this fixture's ring, so population would be).
   const resources = fields(sessionPath).shipResources as Record<string, Fields>;
-  const survivors = fields(sessionPath).shipSurvivors as Record<string, number> | undefined;
-  patch(sessionPath, { shipResources: { ...resources, dione: { fuel: 3 } },
-    shipSurvivors: { ...(survivors ?? {}), dione: 9000 } });
+  patch(sessionPath, { shipResources: { ...resources, dione: { fuel: 3 } } });
   await fixCustodyWithSurvivingDice();
   expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
