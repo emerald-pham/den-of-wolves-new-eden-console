@@ -177,10 +177,10 @@ const shownSplit = ({tag, label, word, breaks}) =>
 
 // Width a select needs to show an option as its current choice: the same control,
 // sized to that one option, measured by the engine outside the page layout.
-async function measureSelectChoices(page, {allOptions}) {
-  return page.evaluate((allOptions) => {
+async function measureSelectChoices(page, {allOptions, selects = '.console-workspace select'}) {
+  return page.evaluate(({allOptions, selects}) => {
     const results = [];
-    for (const select of document.querySelectorAll('.console-workspace select')) {
+    for (const select of document.querySelectorAll(selects)) {
       const box = select.getBoundingClientRect();
       if (getComputedStyle(select).display === 'none' || box.width <= 2) continue;
       const style = getComputedStyle(select);
@@ -202,7 +202,7 @@ async function measureSelectChoices(page, {allOptions}) {
       }
     }
     return results;
-  }, allOptions);
+  }, {allOptions, selects});
 }
 
 const truncatedChoices = (choices) => choices.filter(({needed, shown}) => needed > shown + 0.5)
@@ -1026,4 +1026,14 @@ test('at 320x844 with 200% text, the facilitator secret roll heading keeps whole
     split = unhyphenatedSplits(await measureWordBreaks(page, 'h2, h3, h4', '.away-mission-lifecycle-workspace'));
   }, {rootFontSize: '32px'});
   assert.deepEqual(split.map(shownSplit), [], 'Facilitator workspace headings split at 320x844, 32px root');
+});
+
+test('at 320x844 with 200% text, the Commissar target select shows each ship choice in full', async () => {
+  let cut = [];
+  await withConsolePage(COMMISSAR_TARGET_PAGE, NARROW_PHONE, async (page) => {
+    const choices = await measureSelectChoices(page, {allOptions: true, selects: '.commissar-purge select'});
+    assert.ok(choices.length > 1, 'the target select offers ship choices');
+    cut = truncatedChoices(choices);
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(cut, [], `Commissar target select cuts choices at 320x844, 32px root:\n${cut.join('\n')}`);
 });
