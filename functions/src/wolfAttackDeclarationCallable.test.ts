@@ -56,7 +56,7 @@ const mock = vi.hoisted(() => {
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({
   getFirestore: () => mock.db,
-  FieldValue: { serverTimestamp: () => 'server-time' },
+  FieldValue: { serverTimestamp: () => 'server-time', delete: () => 'field-delete' },
   Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
 }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
@@ -2902,3 +2902,67 @@ it.each((['pdf-escort-fighter-wing', 'maliades'] as const).flatMap(sourceId =>
     expect([...mock.documents]).toEqual(saved);
     expect(mock.update).not.toHaveBeenCalled(); expect(mock.set).not.toHaveBeenCalled();
   });
+
+describe('Ancient Space Station repeat hold', () => {
+  // A1.2: surviving Station Wolves attack again immediately, in the arrival
+  // cycle. Between the finalized attack and its server-restaged repeat the
+  // attack state reads resolved, so the cycle must still not advance.
+  const sequence = {
+    type: 'p-station-sequence', sequenceId: 'wolf-p-station-jump-station', groupId: 'fleet-1',
+    chart: 'B', coordinate: '1964', stationId: 'P', sourceTransitionId: 'jump-station',
+    sourceCycle: 1, attackNumber: 1,
+  };
+  function stationPrior(status: 'repeat' | 'stopped'): void {
+    const pStationRepeat = status === 'stopped'
+      ? { status, sequenceId: sequence.sequenceId, groupId: 'fleet-1', attackId: 'wolf-attack-prior',
+        attackNumber: 1, turn: 1 }
+      : { status, sequenceId: sequence.sequenceId, targetGroupId: 'fleet-1',
+        threatSourceId: 'arrival-jump-station', turn: 1, nextAttackNumber: 2,
+        sourceInstanceIds: ['2:wolf-fighter-wing'], survivors: [{ instanceId: '2:wolf-fighter-wing',
+          shipId: 'wolf-fighter-wing' }] };
+    resolvedPriorAttack({ state: { targetGroupId: 'fleet-1', threatSiteCode: 'P',
+      threatSourceId: 'arrival-jump-station', pStationSequence: sequence, pStationRepeat } });
+    put('sessions/s1/wolfAttackWindow/current', status === 'repeat'
+      ? { status: 'due', turn: 1, revision: 6, targetGroupId: 'fleet-1', threatSiteCode: 'P',
+        threatSourceId: 'arrival-jump-station' }
+      : { status: 'resolved', turn: 1, revision: 5, targetGroupId: 'fleet-1', threatSiteCode: 'P',
+        threatSourceId: 'arrival-jump-station' });
+  }
+  const advance = (requestId: string) => advanceTurn.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId, expectedTurn: 1,
+    overridePhaseTimer: true, skipTurnStartAnnouncement: true,
+  }));
+
+  it('keeps the arrival cycle open while surviving Station Wolves must attack again', async () => {
+    session({ chartSelectionLocked: true, chartId: 'B' });
+    gm();
+    navigation();
+    fleetGroup();
+    stationPrior('repeat');
+    const before = structuredClone(mock.documents.get('sessions/s1'));
+    mock.update.mockClear();
+    mock.set.mockClear();
+
+    await expect(advance('advance-during-station-repeat')).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/Station/i),
+    });
+    // A retry of the same request is refused the same way, without a receipt.
+    await expect(advance('advance-during-station-repeat')).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/Station/i),
+    });
+    expect(mock.documents.get('sessions/s1')).toEqual(before);
+    expect(mock.documents.has('sessions/s1/commandReceipts/advance-during-station-repeat')).toBe(false);
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('lets the cycle advance once the Station sequence has stopped', async () => {
+    session({ chartSelectionLocked: true, chartId: 'B' });
+    gm();
+    navigation();
+    fleetGroup();
+    stationPrior('stopped');
+
+    await expect(advance('advance-after-station-sequence')).resolves.toMatchObject({ currentTurn: 2 });
+  });
+});
