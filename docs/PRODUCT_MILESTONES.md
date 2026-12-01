@@ -1323,3 +1323,12 @@ changes no completion status, acceptance, checkpoint membership or the
 751-prompt endpoint, and grants no 0.9.x/1.0.0 version authorization. The
 PC10.5 and PC10.6 release gates are unchanged and apply to the combined
 candidate.
+
+### Owner pause: offline local play — 2026-12-01
+
+During the PC10.5 + PC10.6 batch the owner said: "let's pause the offline
+local play ticket please." The offline local play family (OFF1–OFF12, briefs
+#162–#173 and children #394–#420) stays held and inactive. Do not release its
+hold, activate it or build it, even after its recorded trigger is met, until
+the owner lifts this pause. Every other held future brief keeps its existing
+hold and trigger.
