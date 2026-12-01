@@ -22558,10 +22558,23 @@ export const attemptNebulaJump = onCall<{
           revision: state.revision + 1, attempts: { ...state.attempts, [shipId]: attempt },
         });
         const lost = roll.outcome === 'lost';
+        // A craft docked at the lost ship takes the destroyed-host route every
+        // destroyed ship's craft takes (#611): a held craft stays with its
+        // holder, an unheld one parks on a living ship of the group.
+        const lostCraft = lost
+          ? retainedShuttleTransitionForDestruction(session, players.docs, shipId, occurredAt,
+            livingFleetGroupHostIds(groups.docs, shipId, shipDamage(session.get('shipDamage')),
+              session.get('shipActionClosures')))
+          : undefined;
         if (lost) {
           // Lost with all hands: the ship closes and its crew takes the
           // existing destroyed-ship route back into play.
           markPlayersForShipEscape(writes, players.docs, shipId, `nebula-loss-${requestId}`, revision);
+          for (const shuttleId of lostCraft?.retainedShuttleIds ?? []) {
+            writes.delete(db.doc(`sessions/${sessionId}/shuttleDepartures/${shuttleId}`));
+            writes.delete(db.doc(`sessions/${sessionId}/shuttleTransitChains/${shuttleId}`));
+          }
+          writeUnheldCraftDestructionAudit(writes, sessionId, shipId, `nebula-loss-${requestId}`, lostCraft);
         }
         const priorDamage = shipDamage(session.get('shipDamage'));
         const nextDamage = lost
@@ -22613,6 +22626,7 @@ export const attemptNebulaJump = onCall<{
         } : {};
         writes.update(db.doc(`sessions/${sessionId}`), {
           ...lossPatch,
+          ...destroyedHostShuttlePatch(session, lostCraft, `nebula-loss:${requestId}`, occurredAt),
           ...arrivalPatch,
           [`shipResources.${shipId}.fuel`]: remainingFuel,
           [`maintenanceCycles.${shipId}`]: {
