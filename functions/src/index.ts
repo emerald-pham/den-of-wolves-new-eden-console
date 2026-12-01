@@ -2789,9 +2789,10 @@ function movementPursuitNavigation(
   shipId: string,
   destination: string,
   chart: 'A' | 'B' | 'C',
+  origin: string,
 ): NavigationState {
   try {
-    return adjustPursuitForMovement(navigation, fleetGroups, shipId, destination, chart);
+    return adjustPursuitForMovement(navigation, fleetGroups, shipId, destination, chart, origin);
   } catch (cause) {
     throw commandError(
       'failed-precondition',
@@ -21220,6 +21221,7 @@ export const moveShipToLocation = onCall<{
           change.shipId,
           move.destination,
           chart,
+          currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000',
         );
         const arrivalPressureRead = await readWolfArrivalPressureForMovement(
           tx, change.sessionId, pursuitFleetGroups, change.shipId,
@@ -21848,6 +21850,7 @@ export const jumpShip = onCall<{
             const nextNavigation = movementPursuitNavigation(
               withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, transitionId),
               emergencyGroups, change.shipId, move.destination, chart,
+              currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000',
             );
             const emergencyDecision = pursuitEmergencyDecisionAfterMovement(
               session, nextNavigation, emergencyGroups, currentTurn, navigationRevision,
@@ -22175,6 +22178,7 @@ export const jumpShip = onCall<{
           change.shipId,
           move.destination,
           chart,
+          currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000',
         );
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
@@ -22972,6 +22976,7 @@ export const adjudicateFailedJump = onCall<{
         const nextNavigation = movementPursuitNavigation(
           withCandidateArrival(movedNavigation, shipId, move.destination, chart, transitionId),
           pursuitFleetGroups, shipId, move.destination, chart,
+          currentNavigation.shipGalacticCoordinates[shipId] ?? '0000',
         );
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
