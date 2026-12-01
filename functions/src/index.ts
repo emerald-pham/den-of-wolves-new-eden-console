@@ -7466,14 +7466,16 @@ function retainedShuttleTransitionForDestruction(
 type DestroyedHostShuttleTransition = NonNullable<ReturnType<typeof retainedShuttleTransitionForDestruction>>;
 
 /**
- * #611: the living ships of a destroyed ship's fleet group, after `damage`.
- * Facilitator damage and a riot leave the ship where it is, so its group is
- * where its unheld craft can park, as in the Wolf attack (#596).
+ * #611: the living ships of a destroyed ship's fleet group, after `damage`,
+ * that are still in play. Facilitator damage and a riot leave the ship where
+ * it is, so its group is where its unheld craft can park, as in the Wolf
+ * attack (#596); a ship that has left play is no host.
  */
 function livingFleetGroupHostIds(
   fleetGroupSnapshots: readonly DocumentSnapshot[],
   destroyedShipId: string,
   damage: Readonly<Record<string, { readonly destroyed?: boolean } | undefined>>,
+  closures: unknown,
 ): string[] {
   const group = fleetGroupSnapshots.find((snapshot) => {
     const vesselIds = snapshot.get('vesselIds');
@@ -7482,7 +7484,7 @@ function livingFleetGroupHostIds(
   const vesselIds = group?.get('vesselIds');
   return Array.isArray(vesselIds)
     ? vesselIds.filter((shipId): shipId is string => typeof shipId === 'string' &&
-      shipId !== destroyedShipId && damage[shipId]?.destroyed !== true)
+      shipId !== destroyedShipId && damage[shipId]?.destroyed !== true && !shipOutOfPlay(closures, shipId))
     : [];
 }
 
@@ -21444,7 +21446,7 @@ async function jumpDamageConsequences(input: {
   const destinationHostIds = activeVesselIdsForSession(session).filter((candidate) =>
     candidate !== shipId && coordinatesAfterJump[candidate] !== undefined &&
     coordinatesAfterJump[candidate] === coordinatesAfterJump[shipId] &&
-    storedShipDamage[candidate]?.destroyed !== true);
+    storedShipDamage[candidate]?.destroyed !== true && !shipOutOfPlay(session.get('shipActionClosures'), candidate));
   const retainedShuttleTransition = newlyDestroyed
     ? retainedShuttleTransitionForDestruction(session, affectedPlayers, shipId, occurredAt, destinationHostIds)
     : undefined;
@@ -28691,7 +28693,7 @@ async function reconcileWolfAttackBoarding(
     shuttleTransitions = destructionTargets.map((target) => ({
       target,
       transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt,
-        livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage)),
+        livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage, session.get('shipActionClosures'))),
     })).filter(({ transition }) => transition !== undefined);
   } catch (error) {
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
@@ -42240,7 +42242,8 @@ export const addShipDamage = onCall<{
             affectedPlayers?.docs ?? [],
             change.shipId,
             stableOccurredAt,
-            livingFleetGroupHostIds(destroyedShipGroups, change.shipId, storedDamage),
+            livingFleetGroupHostIds(destroyedShipGroups, change.shipId, storedDamage,
+              session.get('shipActionClosures')),
           )
           : undefined;
         if (newlyDestroyed && destruction) {
@@ -46287,7 +46290,8 @@ export const runMaintenance = onCall<{
           affectedPlayers?.docs ?? [],
           data.shipId,
           serverTime,
-          livingFleetGroupHostIds(destroyedShipGroups, data.shipId, shipDamage(snapshot.get('shipDamage'))),
+          livingFleetGroupHostIds(destroyedShipGroups, data.shipId, shipDamage(snapshot.get('shipDamage')),
+            snapshot.get('shipActionClosures')),
         )
         : undefined;
       const populationThreshold = result.population !== population && populationTrackForShip(data.shipId)?.thresholds.includes(result.population);
