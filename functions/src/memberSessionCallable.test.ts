@@ -122,3 +122,60 @@ it('E1.1 reads the committed candidate debrief for the current group only', asyn
   }] } });
   expect(JSON.stringify(response.session.debriefSnapshot)).not.toMatch(/foreign-route|station-ruling|groupId/);
 });
+
+const closedDebrief = {
+  type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+  cycle: 6, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+  outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N',
+    cycle: 6, occurredAt: '2026-10-05T12:00:00.000Z' },
+  candidate: { code: 'N', groups: [
+    { groupId: 'fleet-1', requirements: [{ id: 'foreign-route', status: 'met' }], rolls: [], losses: [], humanCalls: [] },
+    { groupId: 'fleet-2', requirements: [{ id: 'paid-crossing', status: 'met' }],
+      rolls: [{ id: 'passage', face: 3, result: 'success', audience: 'members' }], losses: [],
+      humanCalls: [{ id: 'ring-ruling', cycle: 6, audience: 'members' }, { id: 'private-ruling', cycle: 6, audience: 'gm' }] },
+  ] },
+};
+
+function closeFixture() {
+  Object.assign(records['sessions/s1']!, { phase: 'closed', currentTurn: 6, turnLimit: 6, playerCount: 8,
+    gameOutcome: closedDebrief.outcome, debriefSnapshot: closedDebrief, joinCode: '482109' });
+  records['sessions/s1/players/u1'] = { ...records['sessions/s1/players/u1']!, connected: false };
+}
+
+it('E2.2 lets the original disconnected member reload only the closed outcome and own permitted history', async () => {
+  closeFixture();
+  const response = await read(request());
+  expect(projectSession).not.toHaveBeenCalled();
+  expect(response.session).toEqual({
+    id: 's1', name: 'Table', joinCode: '', phase: 'closed', currentTurn: 6, turnLimit: 6, playerCount: 8,
+    gameOutcome: closedDebrief.outcome,
+    debriefSnapshot: { ...closedDebrief, candidate: { code: 'N', groups: [{
+      requirements: [{ id: 'paid-crossing', status: 'met' }], rolls: [{ id: 'passage', face: 3, result: 'success' }],
+      losses: [], humanCalls: [{ id: 'ring-ruling', cycle: 6 }],
+    }] } },
+  });
+  expect(JSON.stringify(response)).not.toMatch(/shipResources|missionCraftCommitments|shuttleDockings|foreign-route|private-ruling|482109/);
+});
+
+it('E2.2 keeps closed history denied to kicked, foreign and never-admitted callers', async () => {
+  closeFixture();
+  await expect(read(request(undefined, 'stranger'))).rejects.toMatchObject({ code: 'permission-denied' });
+  records['sessions/s1/players/u1'] = { ...records['sessions/s1/players/u1']!, kickedAt: 'then' };
+  await expect(read(request())).rejects.toMatchObject({ code: 'permission-denied' });
+  records['sessions/s1/players/u1'] = { connected: false, role: 'observer', fleetGroupId: 'fleet-2' };
+  await expect(read(request())).rejects.toMatchObject({ code: 'permission-denied' });
+});
+
+it('E2.2 gives the original GM the facilitator audit of every group after closure', async () => {
+  closeFixture();
+  records['sessions/s1/players/gm1'] = { connected: false, role: 'gm' };
+  const response = await read(request(undefined, 'gm1'));
+  expect(response.session.debriefSnapshot).toEqual(closedDebrief);
+  expect(response.session).not.toHaveProperty('shipResources');
+});
+
+it('E2.2 does not relax disconnected reads while the session is still live', async () => {
+  records['sessions/s1'] = { ...records['sessions/s1']!, phase: 'debrief', debriefSnapshot: closedDebrief };
+  records['sessions/s1/players/u1'] = { ...records['sessions/s1/players/u1']!, connected: false };
+  await expect(read(request())).rejects.toMatchObject({ code: 'permission-denied' });
+});

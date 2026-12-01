@@ -1,9 +1,10 @@
 // L2.4 (#246): a member who returns after the facilitator ends the final cycle
 // receives the current debrief state, not the cached active game, and cannot
-// regain gameplay actions. Main's resumeSession rejects a closed session;
-// reading closed history belongs to E2 (PC10.5) and is not covered here.
+// regain gameplay actions. E2.1/E2.2 (#237/#238): the facilitator then closes
+// the frozen debrief through the real callable, and the original member's
+// reload returns only the permitted closed history while play stays frozen.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { doc, getDoc, Timestamp, updateDoc, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, Timestamp, writeBatch } from 'firebase/firestore';
 import { subscribeSessionState } from '@/lib/firestore';
 import type { GameSession } from '@/types/game';
 import {
@@ -106,11 +107,32 @@ describe('L2.4 debrief projection reconnect', () => {
     }
   });
 
-  it('rejects resuming a closed session (closed-history reads are E2, not on main)', async () => {
-    await asFixture((firestore) => updateDoc(doc(firestore, path), { phase: 'closed' }));
-    expect(await callAsMember('resumeSession', { sessionId }))
-      .toMatchObject({ ok: false, status: 'FAILED_PRECONDITION', message: expect.stringMatching(/^That session has closed\./) });
+  it('E2: closes the frozen debrief once and reloads only permitted closed history', async () => {
+    const frozen = (await fixtureRead(path))?.debriefSnapshot;
+    expect(frozen).toMatchObject({ type: 'session-debrief', source: 'final-cycle', result: 'completed', cycle: 6 });
+    // Members cannot close; the live GM closes once and an exact retry replays the closure.
+    expect(await callAsMember('closeSession', { sessionId, instanceId: 'gm-browser', requestId: 'member-close' }))
+      .toMatchObject({ ok: false, status: 'PERMISSION_DENIED' });
+    const closed = await callAs(gm, 'closeSession', { sessionId, instanceId: 'gm-browser', requestId: 'gm-close' });
+    expect(closed).toMatchObject({ ok: true, result: { phase: 'closed', committed: true, cycle: 6, result: 'completed' } });
+    expect(await callAs(gm, 'closeSession', { sessionId, instanceId: 'gm-browser', requestId: 'gm-close' })).toEqual(closed);
+    expect(await fixtureRead(path)).toMatchObject({ phase: 'closed', debriefSnapshot: frozen });
+
+    const reloaded = await callAsMember('resumeSession', { sessionId });
+    expect(reloaded).toMatchObject({ ok: true, result: {
+      player: { uid: memberUid, seatId: null, activeConsoleRoleId: null },
+      session: { id: sessionId, phase: 'closed', joinCode: '', currentTurn: 6, debriefSnapshot: frozen },
+    } });
+    const history = (reloaded as { result: { session: Record<string, unknown> } }).result.session;
+    for (const key of ['shipResources', 'shuttleControl', 'shuttleDockings', 'turnPhase', 'activeRoleIds']) {
+      expect(history).not.toHaveProperty(key);
+    }
+    // New play and lifecycle reopening stay refused after closure.
+    expect(await callAsMember('requestScout', scout('member-after-close'))).toMatchObject({ ok: false });
     expect(await callAs(gm, 'setDebriefMode', { sessionId, instanceId: 'gm-browser', active: false }))
       .toMatchObject({ ok: false, status: 'FAILED_PRECONDITION' });
+    expect(await callAs(gm, 'beginSessionDebrief', { sessionId, instanceId: 'gm-browser', requestId: 'late-begin' }))
+      .toMatchObject({ ok: false, status: 'FAILED_PRECONDITION' });
+    expect(await fixtureRead(path)).toMatchObject({ phase: 'closed', debriefSnapshot: frozen });
   });
 });
