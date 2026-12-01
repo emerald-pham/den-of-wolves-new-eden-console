@@ -22581,6 +22581,13 @@ export const attemptNebulaJump = onCall<{
         const coordinates = navigationStateForSession(navigation, session, activeVesselIds).shipGalacticCoordinates;
         const readiness = nebulaShipReadiness(session, coordinates, shipId, coordinate);
         if (readiness.blocker) throw commandError('failed-precondition', readiness.blocker, 'conflict');
+        // A craft docked here would take the destroyed-host route on a loss
+        // (#611). Its custody is checked before the roll on every attempt, so a
+        // refusal never discards a die or reveals a loss; the route is used
+        // only if the ship is lost.
+        const lostCraftRoute = retainedShuttleTransitionForDestruction(session, players.docs, shipId, now.toISOString(),
+          livingFleetGroupHostIds(groups.docs, shipId, shipDamage(session.get('shipDamage')),
+            session.get('shipActionClosures')));
         die ??= randomInt(1, 7);
         const scoutModifier = nebulaScoutModifier(markers.docs.map((marker) => ({ id: marker.id, data: marker.data() })),
           { sessionId, coordinate, cycle });
@@ -22606,11 +22613,7 @@ export const attemptNebulaJump = onCall<{
         // A craft docked at the lost ship takes the destroyed-host route every
         // destroyed ship's craft takes (#611): a held craft stays with its
         // holder, an unheld one parks on a living ship of the group.
-        const lostCraft = lost
-          ? retainedShuttleTransitionForDestruction(session, players.docs, shipId, occurredAt,
-            livingFleetGroupHostIds(groups.docs, shipId, shipDamage(session.get('shipDamage')),
-              session.get('shipActionClosures')))
-          : undefined;
+        const lostCraft = lost ? lostCraftRoute : undefined;
         if (lost) {
           // Lost with all hands: the ship closes and its crew takes the
           // existing destroyed-ship route back into play.
