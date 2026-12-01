@@ -4900,6 +4900,56 @@ it('withholds a cached member group roster until the current session reauthorize
   useSessionStore.getState().reset();
 });
 
+it('keeps the shown roster when the same viewer reopens the listener, until its server snapshot replaces it (#461)', () => {
+  // Every accepted resume reopens the roster listener (a new connection
+  // generation). The viewer's group and role are unchanged, so the last
+  // server roster stays on screen instead of flashing empty.
+  const sessionId = 'roster-reopen';
+  useSessionStore.setState({
+    me: { uid: 'reopen-viewer', sessionId, displayName: 'Player', role: 'player', seatId: null, fleetGroupId: 'fleet-1', joinedAt: '' },
+    gmInstance: null,
+  });
+  const listeners: Array<{ next: (snapshot: unknown) => void; fail: (error: unknown) => void }> = [];
+  vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, next: unknown, fail: unknown) => {
+    listeners.push({ next: next as (snapshot: unknown) => void, fail: fail as (error: unknown) => void });
+    return vi.fn();
+  }) as never);
+  const crew = (...ids: string[]) => ids.map((id) => ({ id, data: () => ({ role: 'player', displayName: id, fleetGroupId: 'fleet-1' }) }));
+  const shown = (onPlayers: ReturnType<typeof vi.fn>) => onPlayers.mock.calls.map(([players]) =>
+    (players as readonly { uid: string }[]).map(({ uid }) => uid));
+
+  const first = vi.fn();
+  const stopFirst = subscribeConnectedPlayers(sessionId, first);
+  listeners.at(-1)!.next({ metadata: { fromCache: false }, docs: crew('ana', 'ben') });
+  stopFirst();
+
+  const reopened = vi.fn();
+  const stopReopened = subscribeConnectedPlayers(sessionId, reopened);
+  expect(shown(reopened)).toEqual([['ana', 'ben']]);
+  listeners.at(-1)!.next({ metadata: { fromCache: false }, docs: crew('ana', 'ben', 'cy') });
+  expect(shown(reopened)).toEqual([['ana', 'ben'], ['ana', 'ben', 'cy']]);
+
+  // A denied listener still clears, and its roster is not offered to the next one.
+  listeners.at(-1)!.fail({ code: 'permission-denied' });
+  stopReopened();
+  const afterDenial = vi.fn();
+  const stopAfterDenial = subscribeConnectedPlayers(sessionId, afterDenial);
+  expect(shown(afterDenial)).toEqual([[]]);
+  stopAfterDenial();
+
+  // Another group never sees the previous group's roster.
+  listeners.length = 0;
+  const regrouped = vi.fn();
+  const stopSeed = subscribeConnectedPlayers(sessionId, vi.fn());
+  listeners.at(-1)!.next({ metadata: { fromCache: false }, docs: crew('ana', 'ben') });
+  stopSeed();
+  useSessionStore.setState({ me: { ...useSessionStore.getState().me!, fleetGroupId: 'fleet-2' } });
+  const stopRegrouped = subscribeConnectedPlayers(sessionId, regrouped);
+  expect(shown(regrouped)).toEqual([[]]);
+  stopRegrouped();
+  useSessionStore.getState().reset();
+});
+
 it('publishes an unchanged connected-player roster after metadata-only server confirmation', () => {
   const sessionId = 'connected-player-metadata-reconnect';
   const uid = 'connected-player-viewer';
