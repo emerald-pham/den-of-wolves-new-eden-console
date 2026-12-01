@@ -1,7 +1,9 @@
 import { FieldValue, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { requireSignedInUid } from './actor';
-import { commitTerminal, sessionDebriefProjection, type SessionDebriefSnapshot } from './sessionDebrief';
+import {
+  closeSessionInTransaction, commitTerminal, sessionDebriefProjection, type SessionDebriefSnapshot,
+} from './sessionDebrief';
 
 interface CallableRequest {
   readonly auth?: { readonly uid: string };
@@ -14,10 +16,10 @@ interface DebriefCommand {
   readonly requestId: string;
 }
 
-export type DebriefLifecycleAction = 'begin';
+export type DebriefLifecycleAction = 'begin' | 'close';
 
 export interface DebriefActionResult {
-  readonly phase: 'debrief';
+  readonly phase: 'debrief' | 'closed';
   readonly committed: boolean;
   readonly cycle: number;
   readonly result: SessionDebriefSnapshot['result'];
@@ -51,10 +53,10 @@ function storedReceiptResult(value: unknown, uid: string, command: DebriefComman
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
   const result = raw?.result && typeof raw.result === 'object' ? raw.result as Record<string, unknown> : undefined;
   if (!raw || raw.actorUid !== uid || raw.instanceId !== command.instanceId || raw.action !== action ||
-      raw.requestId !== command.requestId || !result || result.phase !== 'debrief' ||
+      raw.requestId !== command.requestId || !result || result.phase !== (action === 'begin' ? 'debrief' : 'closed') ||
       typeof result.committed !== 'boolean' || !Number.isSafeInteger(result.cycle) ||
       !['success', 'failure', 'completed'].includes(String(result.result))) return undefined;
-  return { phase: 'debrief', committed: result.committed, cycle: Number(result.cycle),
+  return { phase: action === 'begin' ? 'debrief' : 'closed', committed: result.committed, cycle: Number(result.cycle),
     result: result.result as SessionDebriefSnapshot['result'] };
 }
 
@@ -89,7 +91,14 @@ export function createSessionDebriefCommands({ db, isLiveGmInstance }: {
       }
       let result: DebriefActionResult;
       const phase = session.get('phase');
-      if (phase === 'debrief') {
+      if (action === 'close') {
+        try {
+          const closed = closeSessionInTransaction(tx, sessionRef, session);
+          result = { phase: 'closed', committed: closed.closed, cycle: closed.snapshot.cycle, result: closed.snapshot.result };
+        } catch (error) {
+          throw new HttpsError('failed-precondition', error instanceof Error ? error.message : 'A committed debrief is required.');
+        }
+      } else if (phase === 'debrief') {
         // A competing request lost the race: report the one committed failure
         // debrief rather than freezing a second record.
         const existing = storedSnapshot(session);
@@ -119,5 +128,6 @@ export function createSessionDebriefCommands({ db, isLiveGmInstance }: {
 
   return {
     begin: (request: CallableRequest) => transactCommand(request, 'begin'),
+    close: (request: CallableRequest) => transactCommand(request, 'close'),
   };
 }

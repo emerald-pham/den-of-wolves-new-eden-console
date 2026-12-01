@@ -574,6 +574,15 @@ export const ACTION_ADMISSION = {
     callSite: 'Any active session member of any role may clear the held cycle briefing; the ' +
       'current cycle and hold pausedAt must match.',
   },
+  closeSession: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Requires a live GM instance before any receipt replay; closes only a debrief ' +
+      'whose frozen snapshot validates; an actor-bound request ID replays its original result, ' +
+      'and a competing close after the one commit reports it without writing again.',
+  },
   commitAegisEnrichedWarheadChoice: {
     actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires a declared current-turn Wolf attack at its targeting step ' +

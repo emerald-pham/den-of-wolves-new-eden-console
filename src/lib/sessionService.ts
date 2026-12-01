@@ -4263,6 +4263,16 @@ export async function beginSessionDebrief(): Promise<DebriefLifecycleReply> {
   return debriefLifecycleReply(reply.data, 'debrief');
 }
 
+/** A live GM closes the reviewed debrief; the frozen result stays readable to entitled members. */
+export async function closeSession(): Promise<DebriefLifecycleReply> {
+  const store = useSessionStore.getState();
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before closing the session.');
+  await ensureSignedIn();
+  const call = commandCallable<{ sessionId: string; instanceId: string; requestId: string }, unknown>('closeSession');
+  const reply = await call({ sessionId: store.session.id, instanceId: store.gmInstance.id, requestId: commandId() });
+  return debriefLifecycleReply(reply.data, 'closed');
+}
+
 interface TurnAdvanceReply {
   readonly currentTurn: number;
   readonly status?: 'complete' | 'committed' | 'replayed';

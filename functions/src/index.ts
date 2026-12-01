@@ -19169,6 +19169,8 @@ export const getCurrentMemberSession = onCall(async request => currentMemberSess
 const sessionDebriefCommands = createSessionDebriefCommands({ db, isLiveGmInstance });
 /** A live GM freezes an authoritative failure into the one immutable debrief. */
 export const beginSessionDebrief = onCall(request => sessionDebriefCommands.begin(request));
+/** A live GM moves the committed debrief to closed retention; play stays frozen. */
+export const closeSession = onCall(request => sessionDebriefCommands.close(request));
 
 /** Redeem a legacy four-digit or current six-digit code and register presence. */
 export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(

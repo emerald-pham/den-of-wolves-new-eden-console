@@ -1,12 +1,15 @@
 import { useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { CandidateDebriefPathStep, GameSession, SessionDebriefSnapshot } from '@/types/game';
-import { beginSessionDebrief } from '@/lib/sessionService';
+import { beginSessionDebrief, closeSession } from '@/lib/sessionService';
 import FocusDialog from './FocusDialog';
 import './EndgameDialog.css';
 
 function endgameCopy(session: GameSession): string {
   const snapshot = session.debriefSnapshot;
+  if (session.phase === 'closed' && snapshot) {
+    return `Session closed after Cycle ${snapshot.cycle} // The server-frozen result remains available to entitled readers.`;
+  }
   const outcome = snapshot?.outcome ?? session.gameOutcome;
   if (outcome?.cause === 'candidate-complete') {
     const code = outcome.candidateCode ?? snapshot?.candidate?.code;
@@ -157,14 +160,15 @@ export default function EndgameDialog() {
   const hasLiveGmInstance = me?.role === 'gm' && me.sessionId === session.id &&
     gmInstance?.sessionId === session.id && gmInstance.uid === me.uid;
   const canBegin = hasLiveGmInstance && session.phase === 'failure';
+  const canClose = hasLiveGmInstance && session.phase === 'debrief' && !!snapshot;
 
-  async function runLifecycleAction() {
+  async function runLifecycleAction(action: 'begin' | 'close') {
     setActionPending(true);
     setActionError(null);
     setActionMessage(null);
     try {
-      await beginSessionDebrief();
-      setActionMessage('The failure debrief is frozen.');
+      const result = action === 'begin' ? await beginSessionDebrief() : await closeSession();
+      setActionMessage(result.phase === 'closed' ? 'The frozen debrief is now closed.' : 'The failure debrief is frozen.');
     } catch {
       setActionError(friendlyFailure());
     } finally {
@@ -195,14 +199,21 @@ export default function EndgameDialog() {
           {!hasLiveGmInstance && session.phase === 'failure' && <p>
             Next actor // A live GM freezes the failure into a debrief. Review the retained result while waiting.
           </p>}
+          {!hasLiveGmInstance && session.phase === 'debrief' && <p>
+            Next actor // A live GM closes the session after the committed debrief is reviewed.
+          </p>}
           {snapshot && <>
             <p className="endgame-debrief__result">Server result // {readableId(snapshot.result)} // Cycle {snapshot.cycle}</p>
             <CandidateSummary snapshot={snapshot} />
             <SurvivorSummary snapshot={snapshot} />
           </>}
           {canBegin && <button className="cic-action-button cic-action-button--confirm" type="button"
-            disabled={actionPending} onClick={() => void runLifecycleAction()}>
+            disabled={actionPending} onClick={() => void runLifecycleAction('begin')}>
             {actionPending ? 'Freezing debrief…' : 'Freeze failure into debrief'}
+          </button>}
+          {canClose && <button className="cic-action-button" type="button"
+            disabled={actionPending} onClick={() => void runLifecycleAction('close')}>
+            {actionPending ? 'Closing session…' : 'Close session'}
           </button>}
           {actionMessage && <p className="endgame-debrief__message" role="status">{actionMessage}</p>}
           {actionError && <p className="endgame-debrief__error" role="alert">{actionError}</p>}

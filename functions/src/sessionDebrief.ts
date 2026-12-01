@@ -414,6 +414,28 @@ export function commitTerminal(
   return { committed: true, snapshot: next };
 }
 
+export interface CloseSessionResult {
+  readonly closed: boolean;
+  readonly snapshot: SessionDebriefSnapshot;
+}
+
+/** Close only a validated, already frozen debrief; retries preserve its original result byte-for-byte. */
+export function closeSessionInTransaction(
+  tx: TerminalWriter,
+  sessionRef: DocumentReference,
+  sessionSnapshot: DocumentSnapshot,
+): CloseSessionResult {
+  if (!sessionSnapshot.exists) throw new Error('Session does not exist.');
+  const snapshot = storedDebrief(sessionSnapshot.get('debriefSnapshot'));
+  if (!snapshot) throw new Error('A committed debrief is required before closure.');
+  const phase = sessionPhase(sessionSnapshot);
+  if (phase === 'closed') return { closed: false, snapshot };
+  if (phase !== 'debrief') throw new Error('Only a debrief can be closed.');
+  assertLifecycleTransition(phase, 'closed');
+  tx.update(sessionRef, { phase: 'closed', updatedAt: new Date() });
+  return { closed: true, snapshot };
+}
+
 function hasKey(value: unknown, key: string): boolean {
   return Object.hasOwn(record(value) ?? {}, key);
 }
