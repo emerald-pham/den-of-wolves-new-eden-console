@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { causeOutcomeUnknown, caughtErrorMessage } from '@/lib/commandClient';
 import { setGmShipConsoleWriteGrant } from '@/lib/sessionService';
 import { createCandidateAttempt, executeCandidateAttempt, readCandidateWorkspace, recoverCandidateAttempt,
   selectCandidateEdition, type CandidateAttempt, type CandidateEdition, type CandidatePathView, type CandidateWorkspace } from '@/lib/candidateService';
@@ -124,8 +124,11 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
     if (busy) return; setBusy(true); setPending(attempt); setMessage('Transmitting candidate choice…');
     try { const result = await executeCandidateAttempt(attempt); setPending(undefined);
       setMessage(`${result.status === 'replayed' ? 'ORIGINAL RESULT // ' : ''}${result.summary}`); setRefresh(value => value + 1);
-    } catch (cause) { setMessage(caughtErrorMessage(cause, 'Candidate transmission interrupted. Retry the original request.')); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      setMessage(caughtErrorMessage(cause, 'Candidate transmission interrupted. Retry the original request.'));
+      // A definitive refusal committed nothing: release the choices and re-read the current revision.
+      if (!causeOutcomeUnknown(cause)) { setPending(undefined); setRefresh(value => value + 1); }
+    } finally { setBusy(false); }
   }
   function submit(choice: Omit<CandidateAttempt, 'sessionId' | 'requestId' | 'instanceId'>) {
     try { void execute(createCandidateAttempt(choice)); }
