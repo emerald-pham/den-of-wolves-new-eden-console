@@ -4,7 +4,7 @@
 // callables without copying an 18-player script.
 //
 // Usage, inside an emulator row (see the PC07 proof and
-// scripts/test-pc10-5-attack-reconnect.emulator.mjs):
+// scripts/test-pc10-3-attack-reconnect.emulator.mjs):
 //
 //   const f = await createPc07AuthenticatedSession(name, 18, { keepAlive: true });
 //   const driver = createWolfAttackDriver(f);
