@@ -63,6 +63,7 @@ import type {
   ShuttleVisit,
   ShipNavigationLogEntry,
   PlayerDiscoveryProjection,
+  PlayerCandidateDisposition,
   PlayerEscapeState,
   SystemHistory,
   SystemHistoryEntry,
@@ -3683,6 +3684,20 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
   return session;
 }
 
+const CANDIDATE_DISPOSITION_OUTCOMES: readonly string[] =
+  ['crossed', 'reached', 'lost', 'left-behind', 'cannibalised', 'settled'];
+
+/** The player's own server-written candidate result; any other shape is dropped. */
+function candidateDispositionFrom(value: unknown): { candidateDisposition: PlayerCandidateDisposition } | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (Object.keys(raw).length !== 3 || !['N', 'O', 'P'].includes(String(raw.code)) ||
+      !CANDIDATE_DISPOSITION_OUTCOMES.includes(String(raw.outcome)) ||
+      !Number.isSafeInteger(raw.cycle) || (raw.cycle as number) < 1) return undefined;
+  return { candidateDisposition: { code: raw.code as PlayerCandidateDisposition['code'],
+    outcome: raw.outcome as PlayerCandidateDisposition['outcome'], cycle: raw.cycle as number } };
+}
+
 function playerFrom(
   sessionId: string,
   uid: string,
@@ -3751,6 +3766,7 @@ function playerFrom(
     ...(parsedFleetGroupId !== undefined ? { fleetGroupId: parsedFleetGroupId } : {}),
     ...(parsedEscapeState?.shipId && parsedEscapeState.destructionEventId
       ? { escapeState: parsedEscapeState as PlayerEscapeState } : {}),
+    ...(candidateDispositionFrom(data.candidateDisposition) ?? {}),
     ...(typeof data.connected === 'boolean' ? { connected: data.connected } : {}),
     ...(includeLastSeenAt && lastSeenAtPresent
       ? { lastSeenAtValid: parsedLastSeenAtValid }

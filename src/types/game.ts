@@ -2431,7 +2431,15 @@ export interface Player {
   /** Server-owned group identity used to scope the current operational roster; group documents remain private. */
   readonly fleetGroupId?: GroupId | null;
   readonly escapeState?: PlayerEscapeState;
+  /** This player's own committed candidate result, written by the server for their ship's crew. */
+  readonly candidateDisposition?: PlayerCandidateDisposition;
   readonly joinedAt: Timestamp;
+}
+
+export interface PlayerCandidateDisposition {
+  readonly code: NewEdenCandidateCode;
+  readonly outcome: 'crossed' | 'reached' | 'lost' | 'left-behind' | 'cannibalised' | 'settled';
+  readonly cycle: number;
 }
 
 /** Facilitator-only server decision that may be consumed by one replacement assignment. */
