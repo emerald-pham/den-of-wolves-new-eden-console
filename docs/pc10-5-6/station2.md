@@ -49,7 +49,15 @@ Commands: `npx vitest run --project functions` on the `wolf*`, `pdfEscort*`,
 ## Y3.2 #262
 
 **Status: met at the callable and consumer boundary; native proof in the
-native-proof section.** No functional change was needed.
+native-proof section.**
+
+Defect found by native run r2 and fixed: after a cold reload the Station
+panel mounted on the cached session, read the Station while reads were still
+refused as stale, and never read again, so the reloaded crew console never
+showed its committed Reactor.
+- `82cf1b726`: test, RED. The panel never appeared after live authority returned.
+- `970589336`: fix. The panel re-reads when the live server snapshot returns
+  (`selectHasLiveServerSnapshot` in its effect dependencies).
 
 `613c15721` (proof, passed on first run):
 - Callable: Shepherd's contribution is committed, its acknowledgement lost;
@@ -152,6 +160,12 @@ cleared. A replay returns the same activation and writes nothing.
   Endgame evaluation active. Gameplay controls are frozen." and the status
   line "GAME COMPLETE // NEW EDEN STATION // CYCLE N". Other candidates keep
   their copy; the Nebula lane's O copy was kept in the merge.
+
+With the debrief lane merged, the dialog shows "New Eden Station came online
+in Cycle N // Server calculations and the committed route are frozen." above
+the frozen route. `ee1e75719` (test, RED, seen behind the dialog in native run
+r5) then `69e58df55`: the frozen ship console status also names New Eden
+Station instead of "Final cycle complete".
 
 `npm run test:copy-consistency` and `npm run test:proof-endgame-continue`
 pass.
