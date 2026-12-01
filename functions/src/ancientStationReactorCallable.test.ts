@@ -208,3 +208,28 @@ it('does not end the game while committed Reactor charge is below 18', async () 
   expect(mock.documents.get('sessions/s1')).not.toHaveProperty('gameOutcome');
   expect(mock.documents.get(stationPath)).not.toHaveProperty('activation');
 });
+
+const view = () => (functions as unknown as Record<string, Runnable>).getAncientStationReactorView;
+
+it('shows the Station charge and its own ship\'s Reactor only to that ship\'s crew in the liberating group', async () => {
+  await expect(view().run(request({ sessionId: 's1' }))).resolves.toEqual({
+    type: 'ancient-station-reactor-view', sessionId: 's1', status: 'liberated', revision: 1,
+    chargeCapacity: 0, requiredCapacity: 18, shipId: 'dione', shipAtStation: true, shipCommitted: false, shipCapacity: 4,
+  });
+  await contribute().run(request(command));
+  await expect(view().run(request({ sessionId: 's1' }))).resolves.toMatchObject({
+    status: 'liberated', revision: 2, chargeCapacity: 4, shipCommitted: true,
+  });
+
+  // Nothing about the Station reaches anyone else, and nothing before liberation.
+  const unavailable = { type: 'ancient-station-reactor-view', sessionId: 's1', status: 'unavailable' };
+  crew('refinery-crew', 'refinery-124-engineer', { fleetGroupId: 'fleet-2' });
+  put('sessions/s1/players/gm', { uid: 'gm', role: 'gm', connected: true, fleetGroupId: 'fleet-1' });
+  put('sessions/s1/players/no-seat', { uid: 'no-seat', role: 'player', connected: true, fleetGroupId: 'fleet-1' });
+  for (const uid of ['refinery-crew', 'gm', 'no-seat', 'stranger']) {
+    await expect(view().run(request({ sessionId: 's1' }, uid)), uid).resolves.toEqual(unavailable);
+  }
+  mock.documents.delete(stationPath);
+  await expect(view().run(request({ sessionId: 's1' }))).resolves.toEqual(unavailable);
+  await expect(view().run(request({ sessionId: 's1', shipId: 'dione' }))).rejects.toMatchObject({ code: 'invalid-argument' });
+});
