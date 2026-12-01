@@ -1,0 +1,197 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CallableRequest } from 'firebase-functions/v2/https';
+
+type Fields = Record<string, unknown>;
+
+const mock = vi.hoisted(() => {
+  const clone = <T>(value: T): T => value === undefined ? value : structuredClone(value);
+  const documents = new Map<string, Fields>();
+  const setPath = (target: Fields, field: string, value: unknown) => {
+    const parts = field.split('.');
+    let cursor = target;
+    for (const part of parts.slice(0, -1)) {
+      const child = cursor[part];
+      cursor[part] = typeof child === 'object' && child !== null && !Array.isArray(child) ? child : {};
+      cursor = cursor[part] as Fields;
+    }
+    if (value === 'delete-field') delete cursor[parts.at(-1)!];
+    else cursor[parts.at(-1)!] = clone(value);
+  };
+  const snapshot = (path: string) => {
+    const fields = documents.get(path);
+    return {
+      exists: fields !== undefined,
+      id: path.split('/').at(-1) ?? '',
+      ref: { path, id: path.split('/').at(-1) ?? '' },
+      get: (field: string) => field.split('.').reduce<unknown>((value, key) =>
+        typeof value === 'object' && value !== null ? (value as Fields)[key] : undefined, clone(fields)),
+      data: () => clone(fields),
+    };
+  };
+  const ref = (path: string) => ({ path, id: path.split('/').at(-1) ?? '' });
+  const collection = (path: string) => ({ path, id: path.split('/').at(-1) ?? '', collection: true });
+  const read = async (target: { path: string; collection?: boolean }) => {
+    if (!target.collection) return snapshot(target.path);
+    const prefix = `${target.path}/`;
+    return { docs: [...documents.keys()].filter((path) =>
+      path.startsWith(prefix) && !path.slice(prefix.length).includes('/')).sort().map(snapshot) };
+  };
+  const randomInt = vi.fn((_min: number, _max: number) => 1);
+  const runTransaction = vi.fn(async (callback: (tx: unknown) => unknown) => {
+    const pending: Array<() => void> = [];
+    let wrote = false;
+    const tx = {
+      get: async (target: { path: string; collection?: boolean }) => {
+        if (wrote) throw new Error('Firestore transactions require all reads to be executed before all writes.');
+        return read(target);
+      },
+      set: (target: { path: string }, fields: Fields, options?: { merge?: boolean }) => {
+        wrote = true;
+        pending.push(() => {
+          const next = options?.merge ? clone(documents.get(target.path) ?? {}) : {};
+          for (const [field, value] of Object.entries(fields)) setPath(next, field, value);
+          documents.set(target.path, next);
+        });
+        return tx;
+      },
+      update: (target: { path: string }, fields: Fields) => {
+        wrote = true;
+        pending.push(() => {
+          const current = documents.get(target.path);
+          if (!current) throw new Error(`No document to update: ${target.path}`);
+          const next = clone(current);
+          for (const [field, value] of Object.entries(fields)) setPath(next, field, value);
+          documents.set(target.path, next);
+        });
+        return tx;
+      },
+      create: (target: { path: string }, fields: Fields) => {
+        wrote = true;
+        pending.push(() => {
+          if (documents.has(target.path)) throw new Error('already exists');
+          documents.set(target.path, clone(fields));
+        });
+        return tx;
+      },
+      delete: (target: { path: string }) => {
+        wrote = true;
+        pending.push(() => documents.delete(target.path));
+        return tx;
+      },
+    };
+    const result = await callback(tx);
+    for (const apply of pending) apply();
+    return result;
+  });
+  return { documents, randomInt, runTransaction, db: { doc: ref, collection, runTransaction } };
+});
+
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  return { ...actual, randomInt: mock.randomInt };
+});
+vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
+vi.mock('firebase-admin/firestore', () => ({
+  getFirestore: () => mock.db,
+  FieldValue: { delete: () => 'delete-field', serverTimestamp: () => 'server-time' },
+  Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
+}));
+vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
+vi.mock('firebase-functions/v2/https', () => ({
+  HttpsError: class HttpsError extends Error {
+    constructor(readonly code: string, message: string, readonly details?: unknown) { super(message); }
+  },
+  onCall: (handler: (request: unknown) => unknown) => ({ run: handler }),
+}));
+vi.mock('firebase-functions/v2/scheduler', () => ({
+  onSchedule: (_schedule: string, handler: (event: unknown) => unknown) => ({ run: handler }),
+}));
+
+import { getNebulaJumpWorkspace } from './index';
+
+const NEBULA = '0408'; // Chart A Deep Nebula (O).
+
+function call(data: Fields, uid: string) {
+  return { data, auth: { uid } } as CallableRequest<Fields>;
+}
+
+function put(path: string, fields: Fields): void {
+  mock.documents.set(path, structuredClone(fields));
+}
+
+function discovered(): Fields {
+  return { candidateDiscovery: { code: 'O', title: 'Deep Nebula', source: 'arrival', cycle: 3, sourceId: 'jump-1' } };
+}
+
+function provision(): void {
+  const now = new Date();
+  put('sessions/s1', {
+    phase: 'active', currentTurn: 4, chartId: 'A', chartSelectionLocked: true, configurationLocked: true,
+    activeVesselIds: ['aegis', 'dione'], activeRoleIds: ['admiral', 'dione-captain'],
+    turnPhase: { turn: 4, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+    shipResources: {
+      aegis: { ore: 0, fuel: 10, food: 8, water: 6, materials: 1, securityTeams: 9 },
+      dione: { ore: 0, fuel: 10, food: 8, water: 6, materials: 1, securityTeams: 9 },
+    },
+    shipSurvivors: { aegis: 3_000, dione: 90_000 },
+    maintenanceCycles: {
+      aegis: { turn: 4, step: 0, charges: ['jump-drive'], results: {} },
+      dione: { turn: 4, step: 0, charges: ['jump-drive'], results: {} },
+    },
+    shipDamage: {}, shipJumpStates: {}, vesselActionRevisions: { aegis: 2, dione: 5 },
+  });
+  put('sessions/s1/serverState/navigation', {
+    revision: 7,
+    shipGalacticCoordinates: { aegis: NEBULA, dione: NEBULA },
+    shipNavigationLogs: { aegis: [], dione: [] },
+    systemHistory: { aegis: { [NEBULA]: discovered() }, dione: { [NEBULA]: discovered() } },
+    scoutedCoordinatesByShip: {}, pursuitGroups: { 'fleet-1': 3 },
+  });
+  put('sessions/s1/fleetGroups/fleet-1', {
+    id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['admiral-1', 'dione-1'],
+  });
+  put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true, lastSeenAt: now });
+  put('sessions/s1/gmInstances/gm-bridge', { uid: 'gm-1', connected: true, lastSeenAt: now });
+  put('sessions/s1/players/admiral-1', {
+    uid: 'admiral-1', role: 'player', connected: true, lastSeenAt: now, fleetGroupId: 'fleet-1',
+    assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral',
+  });
+  put('sessions/s1/players/dione-1', {
+    uid: 'dione-1', role: 'player', connected: true, lastSeenAt: now, fleetGroupId: 'fleet-1',
+    assignedRoleId: 'dione-captain', seatId: 'dione-captain', activeConsoleRoleId: 'dione-captain',
+  });
+}
+
+function scoutMarker(requestId: string, fields: Fields = {}): void {
+  put(`sessions/s1/deepNebulaScans/${requestId}`, {
+    type: 'deep-nebula-scan', sessionId: 's1', requestId, cycle: 3, shipId: 'shepherd',
+    targetCoordinate: NEBULA, ...fields,
+  });
+}
+
+beforeEach(() => {
+  mock.documents.clear();
+  mock.randomInt.mockReset();
+  mock.randomInt.mockImplementation(() => 1);
+  provision();
+});
+
+describe('Deep Nebula scouting (N1.1)', () => {
+  it('counts each qualifying committed Nebula scout once for the facilitator and never for players', async () => {
+    scoutMarker('scan-1');
+    scoutMarker('scan-2', { targetCoordinate: '1380' });
+    scoutMarker('scan-3', { requestId: 'someone-else' });
+    scoutMarker('scan-4', { cycle: 5 });
+    scoutMarker('scan-5', { sessionId: 'other-session' });
+    scoutMarker('scan-6', { cycle: 4 });
+
+    const gm = await getNebulaJumpWorkspace.run(call(
+      { sessionId: 's1', instanceId: 'gm-bridge', groupId: 'fleet-1' }, 'gm-1'));
+    expect(gm).toMatchObject({ coordinate: NEBULA, private: { scoutModifier: 2, priorLosses: 0, threshold: 9 } });
+
+    const player = await getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'admiral-1'));
+    expect(player).toMatchObject({ type: 'nebula-jump-workspace', coordinate: NEBULA, groupId: 'fleet-1' });
+    expect(player).not.toHaveProperty('private');
+    expect(JSON.stringify(player)).not.toMatch(/scout|modifier|threshold|die|total/i);
+  });
+});
