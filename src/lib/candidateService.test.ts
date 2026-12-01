@@ -59,7 +59,7 @@ it('keeps the receipt pending if the current player changes group before it retu
   useSessionStore.setState({ me: { uid: 'u1', role: 'player', sessionId: 's1', fleetGroupId: 'fleet-1' } as never });
   expect(recoverCandidateAttempt('fleet-1')).toEqual(attempt);
 });
-it('does not overwrite an interrupted original request after the player changes fleet group', async () => {
+it('refuses to send another request over an interrupted original after a fleet-group change, keeping the original recoverable in its group', async () => {
   const attempt = createCandidateAttempt(choice);
   transport.call.mockRejectedValueOnce(new Error('network interrupted'));
   await expect(executeCandidateAttempt(attempt)).rejects.toThrow();
@@ -143,4 +143,15 @@ it('lets a GM in another GM slot choose again after an unknown outcome (follow-u
   // The slot-a request can never be recovered from slot b, so it no longer blocks a new choice.
   transport.call.mockResolvedValueOnce({ data: result(next) });
   await expect(executeCandidateAttempt(next)).resolves.toMatchObject({ status: 'committed' });
+});
+it('keeps a GM\'s unknown-outcome request recoverable when the same GM slot turns to another fleet group (srvfix3 finding 6)', async () => {
+  useSessionStore.setState({ me: { uid: 'u1', role: 'gm', sessionId: 's1', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id: 'slot-a', uid: 'u1', sessionId: 's1', claimedAt: 1 } as never });
+  const lost = createCandidateAttempt(choice);
+  transport.call.mockRejectedValueOnce(new Error('network interrupted'));
+  await expect(executeCandidateAttempt(lost)).rejects.toThrow('network interrupted');
+
+  // The same GM slot can switch back to fleet 1 and recover it, so a fleet 2 choice waits for that.
+  expect(() => createCandidateAttempt({ ...choice, expectedGroupId: 'fleet-2' })).toThrow(/original/i);
+  expect(recoverCandidateAttempt('fleet-1')).toEqual(lost);
 });

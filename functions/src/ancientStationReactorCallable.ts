@@ -1,4 +1,4 @@
-import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { commandError } from './commandErrors';
@@ -90,9 +90,11 @@ type Dependencies = Readonly<{
   /**
    * The shared settled-fleet ending (follow-up review 1): the session fields
    * that end the game when `session` (as this contribution leaves it) has no
-   * ship left in play, or undefined.
+   * ship left in play, or undefined. It reads the fleet-group documents it
+   * explains in `tx`, before any write (srvfix3 finding 1).
    */
-  settledFleetEnding: (session: DocumentSnapshot, cycle: number, occurredAt: string) => Record<string, unknown> | undefined;
+  settledFleetEnding: (tx: Transaction, session: DocumentSnapshot, cycle: number, occurredAt: string) =>
+    Promise<Record<string, unknown> | undefined>;
 }>;
 
 /** Cannibalise one eligible ship Reactor into the liberated Ancient Space Station. */
@@ -170,7 +172,7 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
         createdAt: FieldValue.serverTimestamp(),
         isReply: (value): value is AncientStationReactorReply => isReply(value, command),
         receiptWrite: 'create',
-        step: (): CommandStepResult<AncientStationReactorReply> => {
+        step: async (): Promise<CommandStepResult<AncientStationReactorReply>> => {
           const current = station!;
           const cycle = session.get('currentTurn');
           const phase = turnPhaseState(session.get('turnPhase'));
@@ -225,7 +227,7 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
                 ? { ...(record(storedClosures) ? storedClosures : {}),
                   [command.shipId]: closure[`shipActionClosures.${command.shipId}`] }
                 : session.get(field) } as unknown as DocumentSnapshot;
-            const ending = dependencies.settledFleetEnding(settled, cycle as number, committedAt);
+            const ending = await dependencies.settledFleetEnding(tx, settled, cycle as number, committedAt);
             return { kind: 'commit', reply: committed, writes: [stationWrite, { kind: 'update', reference: sessionRef,
               fields: { ...closure, ...ending, updatedAt: FieldValue.serverTimestamp() } }] };
           }

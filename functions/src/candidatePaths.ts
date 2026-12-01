@@ -51,7 +51,7 @@ export interface CandidateState {
 }
 export interface CandidateResolution {
   state: CandidateState; reply: CandidateActionReply;
-  shipPatches: Record<string, { fuel?: number; materials?: number; destroyed?: true; survivors?: 0; cannibalised?: true }>;
+  shipPatches: Record<string, { fuel?: number; materials?: number; destroyed?: true; survivors?: 0 }>;
   calculation: Record<string, unknown>; groupOutcome?: CandidateGroupOutcome;
 }
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -213,21 +213,9 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
   } else if (command.action === 'nebula-jump') {
     return fail('The Deep Nebula uses its own long-jump path.');
   } else {
-    const ship = ownShip(a, command);
-    if (!a.station?.liberated || a.station.coordinate !== command.coordinate || a.station.groupId !== a.groupId) return fail('The Station must be liberated by authoritative combat before Reactors can be committed.');
-    if (Object.values(state.sites).some(other => Object.hasOwn(other.reactors, command.shipId!))) return fail('A Reactor is already committed and cannot count twice.');
-    if (!counter(ship.reactorCapacity) || ship.reactorCapacity < 1) return fail('This Reactor has no available charge capacity.');
-    site.liberatedSourceId = a.station.sourceId;
-    site.reactors[command.shipId!] = ship.reactorCapacity;
-    shipPatches[command.shipId!] = { cannibalised: true };
-    const capacity = Object.values(site.reactors).reduce((sum, value) => sum + value, 0);
-    calculation.reactorCapacity = ship.reactorCapacity; calculation.totalCapacity = capacity;
-    summary = `${capacity}/18 Station charge capacity committed. This Reactor ship is cannibalised.`;
-    if (capacity >= 18) {
-      site.activatedAt = a.now; outcome = 'activated';
-      groupOutcome = outcomeFor(a, site, command, [...a.vesselIds], []);
-      summary += ' New Eden Station is active; its defences block future Wolf attacks.';
-    }
+    // The Ancient Space Station (P) keeps its own Reactor path (contributeAncientStationReactor); the
+    // candidate path's copy was unreachable and is deleted (srvfix3 finding 5).
+    return fail('The Ancient Space Station takes Reactors on its own Reactor path.');
   }
   if (site.code === 'N' && !site.repairedAt && site.materials === ringMaterialsRequired && site.researchIds.length === 5 && site.shuttleId) {
     site.repairedAt = a.now; summary += ' Ancient Jump Ring repaired; each ship may choose a five-fuel passage.';

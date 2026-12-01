@@ -96,10 +96,15 @@ export function recoverCandidateAttempt(expectedGroupId: string): CandidateAttem
 export function createCandidateAttempt(choice: Omit<CandidateAttempt, 'sessionId' | 'requestId' | 'instanceId'>): CandidateAttempt {
   requireFreshSessionAuthority('Reconnect before choosing a candidate action.');
   const c = context(choice.expectedGroupId);
-  if (recoverCandidateAttempt(choice.expectedGroupId)) throw new ClientGuardError('Recover the original candidate request in its fleet group and GM connection before making a new choice.');
-  // A request saved for another fleet group or GM slot can never be recovered here (follow-up review 5).
-  // Its outcome stays on the server; the stale revision check refuses anything it already changed.
-  if (savedCandidateAttempt(c)) { try { localStorage.removeItem(pendingKey(c.sessionId, c.uid)); } catch { /* Nothing to release. */ } }
+  const saved = savedCandidateAttempt(c);
+  // The same GM slot can switch back to the saved request's fleet group and recover it (srvfix3 finding 6).
+  if (recoverCandidateAttempt(choice.expectedGroupId) || (saved && c.role === 'gm' && saved.instanceId === c.instanceId)) {
+    throw new ClientGuardError('Recover the original candidate request in its fleet group and GM connection before making a new choice.');
+  }
+  // A player's request saved for another fleet group, or one from another GM slot, can never be recovered
+  // here (follow-up review 5). Its outcome stays on the server; the stale revision check refuses anything it
+  // already changed.
+  if (saved) { try { localStorage.removeItem(pendingKey(c.sessionId, c.uid)); } catch { /* Nothing to release. */ } }
   return { ...choice, sessionId: c.sessionId, requestId: crypto.randomUUID(), ...(c.instanceId ? { instanceId: c.instanceId } : {}) };
 }
 const counter = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;

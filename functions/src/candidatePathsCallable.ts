@@ -429,9 +429,9 @@ export function createCandidateCallables(d: Dependencies) {
             if (delta.fuel !== undefined) patch[`shipResources.${shipId}.fuel`] = delta.fuel;
             if (delta.materials !== undefined) patch[`shipResources.${shipId}.materials`] = delta.materials;
             if (delta.destroyed) { patch[`shipDamage.${shipId}`] = { ...shipDamage(world.session.get('shipDamage'))[shipId], destroyed: true }; patch[`shipSurvivors.${shipId}`] = 0; }
-            if (command.action === 'ring-passage' || delta.cannibalised) {
+            if (command.action === 'ring-passage') {
               outcomes[shipId] = { code: command.code, groupId: a.groupId, shipId, sourceId: command.requestId,
-                cycle: a.cycle, outcome: delta.cannibalised ? 'cannibalised' : plan.reply.outcome };
+                cycle: a.cycle, outcome: plan.reply.outcome };
               dispositionShips.add(shipId);
               // A crossed ship reached New Eden: the shared per-ship guard closes it, naming the Ring.
               if (plan.reply.outcome === 'crossed') {
