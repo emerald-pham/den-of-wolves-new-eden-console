@@ -890,9 +890,14 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const damaged = state.shipDamage?.[host]?.damagedSystemIds ?? [];
       // Up to two consoles on one ship, one Scrap each, preferring the systems the fleet needs to move.
       const ordered = [...systemPreference.filter((id) => damaged.includes(id)), ...damaged.filter((id) => !systemPreference.includes(id))];
-      const systemIds = ordered.slice(0, Math.min(maxSystems, state.shipResources.capybara.scrap ?? 0));
+      // At most two consoles per ship per cycle; a dismantled console there this cycle counts.
+      const ledger = state.macawRepairs;
+      const usedHere = ledger?.cycle === state.currentTurn
+        ? ledger.hosts.filter(({ shipId }) => shipId === host).flatMap(({ systemIds }) => systemIds).length : 0;
+      const systemIds = ordered.slice(0, Math.min(maxSystems, 2 - usedHere, state.shipResources.capybara.scrap ?? 0));
       if (!systemIds.length) {
-        entry[label] = { host, skipped: ordered.length ? 'no Capybara Scrap' : 'no damage at the Macaw host' };
+        entry[label] = { host, usedHere, skipped: !ordered.length ? 'no damage at the Macaw host'
+          : usedHere >= 2 ? 'two consoles already used at this ship this cycle' : 'no Capybara Scrap' };
         return;
       }
       const repair = { requestId: randomUUID(), expectedControlRevision: state.shuttleControl.macaw.revision,
@@ -913,6 +918,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       if (docked !== 'capybara' || needed.length === 0) return;
       const entry = {};
       await macawRepair(entry, 'repair', ['reactor', 'jump-drive'], needed.length);
+      if (!entry.repair.systemIds) return;
       firstAid.push({ afterAttack: number, ...entry.repair });
       record('Macaw first aid on the Capybara', entry.repair);
     }
