@@ -725,6 +725,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
         (view) => ['launchDioneMaliades', { requestId: randomUUID(), expectedTurn: view.turn, expectedRevision: view.revision }]);
       const targeting = await waitFor(attackState, (state) => state?.calculationReceipt?.targeting?.rolls?.length > 0 ||
         ['long-range', 'medium-range', 'short-range', 'boarding', 'resolved'].includes(state?.currentStep), `attack ${number} d8 targeting`);
+      // The server receipt names the target ring its die used: the expansion ring adds the Capybara (d8, 8 rerolls).
+      attack.targetRing = targeting.calculationReceipt?.targeting?.ring ?? null;
       attack.targeting = (targeting.calculationReceipt?.targeting?.rolls ?? []).map(({ shipId, initialDie, printedRerolls, finalDie, target }) =>
         ({ wolf: shipId, initialDie, printedRerolls: printedRerolls ?? [], finalDie, target }));
       // Each range: the launched wing, the Boa and the EO make their ordinary choices.
@@ -970,6 +972,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       else Object.assign(stage('C4B.3 #309'), { status: 'partly met', pickup: null,
         reason: 'no attack left a surviving ship with three or more damage' });
     }
+    for (const attack of attacks) assert.deepEqual(attack.targetRing, [...EXPANDED_WOLF_TARGET_RING], 'The receipt used the expansion d8 ring.');
     const rolls = attacks.flatMap(({ targeting }) => targeting);
     assert.ok(rolls.length > 0, 'The server rolled targeting.');
     for (const roll of rolls) {
@@ -978,6 +981,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       assert.equal(roll.target, EXPANDED_WOLF_TARGET_RING[roll.finalDie - 1]);
     }
     Object.assign(stage('C4.1 #311'), { status: 'met', cycles: attacks.map(({ cycle }) => cycle), attacks, dieFaces: 8,
+      targetRing: attacks[0].targetRing,
       eightsRerolled: rolls.reduce((sum, roll) => sum + roll.printedRerolls.length, 0),
       dieValuesSeen: [...new Set(rolls.flatMap((roll) => [roll.initialDie, ...roll.printedRerolls]))].sort(),
       targetsHit: [...new Set(rolls.map((roll) => roll.target))].sort(),
