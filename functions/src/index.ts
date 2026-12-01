@@ -1080,6 +1080,9 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
     },
   },
   serverTimestamp: () => FieldValue.serverTimestamp(),
+  listAwayMissionIds: async (transaction, sessionId) =>
+    (await (transaction as Transaction).get(db.collection(`sessions/${sessionId}/serverState/awayMissions/instances`))).docs
+      .map(({ id }) => id),
   requireActiveGm: async (transaction, sessionId, uid, instanceId) => {
     await requireFacilitatorInstance(transaction as Transaction, sessionId, uid, instanceId);
   },
@@ -1281,6 +1284,9 @@ export const commitAwayMissionLifecycleCommand = onCall((request) =>
 
 export const readAwayMissionSecretRoll = onCall((request) =>
   awayMissionLifecycleCallables.readAwayMissionSecretRoll(request));
+
+export const redactLegacyAwayMissionPointers = onCall((request) =>
+  awayMissionLifecycleCallables.redactLegacyAwayMissionPointers(request));
 
 export const consentToPermissionedDismantling = onCall((request) =>
   permissionedDismantlingCallables.consentToPermissionedDismantling(request));

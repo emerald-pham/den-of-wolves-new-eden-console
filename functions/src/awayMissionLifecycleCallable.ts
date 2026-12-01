@@ -112,6 +112,8 @@ export interface AwayMissionLifecycleCallableDependencies {
   readonly db: AwayMissionLifecycleCallableDatabase;
   readonly commandMarkers: AwayMissionLifecycleCommandMarkerAdapter;
   readonly serverTimestamp: () => unknown;
+  /** Every away-mission id of the session, read inside the transaction. */
+  readonly listAwayMissionIds: (transaction: unknown, sessionId: string) => Promise<readonly string[]>;
   /** Must verify the actor's current connected GM player and matching live instance. */
   readonly requireActiveGm: (
     transaction: unknown,
@@ -166,6 +168,11 @@ export interface AwayMissionSecretRoll {
   readonly roll: number;
   readonly difficulty: number;
   readonly criticalThreshold: number;
+}
+
+export interface LegacyPointerRedactionReply {
+  readonly sessionId: string;
+  readonly redactedPointers: number;
 }
 
 export interface AwayMissionSecretRollReply {
@@ -632,20 +639,8 @@ export function createAwayMissionLifecycleCallables(
         // Pointers written before 0.5.77 still hold the thresholds where their
         // participant can read them. Replace only that exact legacy form with
         // the redacted projection, in this transaction; a repeat finds none.
-        const pointerRefs = p403.handIds.map((handId) =>
-          dependencies.db.doc(`sessions/${sessionId}/awayMissionHandPointers/${handId}`));
-        const pointerSnapshots = await Promise.all(pointerRefs.map((ref) => transaction.get(ref)));
-        pointerSnapshots.forEach((snapshot, index) => {
-          const participantUid = p403.participantSnapshots[index]!.uid;
-          const pointer = snapshot.exists ? snapshot.data() : undefined;
-          const legacy = safeLegacySecretThresholdProjection(record, participantUid);
-          if (!isRecord(pointer) || !legacy || pointer.sessionId !== sessionId || pointer.missionId !== missionId ||
-              pointer.participantUid !== participantUid || pointer.handId !== p403.handIds[index] ||
-              !sameJson(pointer.lifecyclePublicState, legacy)) return;
-          const redacted = safePublicProjection(record, participantUid);
-          if (!redacted) fail('failed-precondition', 'The away-mission projection could not be validated.');
-          transaction.update(pointerRefs[index], { lifecyclePublicState: redacted });
-        });
+        const redactions = await legacyPointerRedactions((path) => dependencies.db.doc(path), transaction, sessionId, missionId, p403, record);
+        redactions.forEach((write) => write());
 
         return {
           sessionId,
@@ -656,7 +651,84 @@ export function createAwayMissionLifecycleCallables(
         };
       });
     },
+
+    /**
+     * The session-wide form of that redaction (#461): one facilitator pass
+     * rewrites every pre-0.5.77 K pointer of the session, so no mission's roll
+     * has to be opened first. Current GM with a live facilitator instance
+     * only; it reveals nothing and a repeat writes nothing.
+     */
+    redactLegacyAwayMissionPointers: async (
+      request: AwayMissionLifecycleCallableRequest,
+    ): Promise<LegacyPointerRedactionReply> => {
+      const actorUid = requirePathSafeActorUid(request.auth);
+      const { sessionId, instanceId } = parseLegacyRedactionRequest(request.data);
+      return dependencies.db.runTransaction(async (rawTransaction) => {
+        const transaction = rawTransaction as LifecycleTransaction;
+        await dependencies.requireActiveGm(rawTransaction, sessionId, actorUid, instanceId);
+        const missionIds = await dependencies.listAwayMissionIds(rawTransaction, sessionId);
+        const writes: Array<() => void> = [];
+        for (const rawMissionId of missionIds) {
+          const missionId = safePathSegment(rawMissionId);
+          if (!missionId) continue;
+          const missionSnapshot = await transaction.get(dependencies.db.doc(
+            missionPaths(sessionId, missionId, 'legacy-redaction', actorUid).mission));
+          const missionData = missionSnapshot.exists ? missionSnapshot.data() : undefined;
+          if (!isRecord(missionData)) continue;
+          const record = missionData.lifecycleRecord as AwayMissionLifecycleRecord | undefined;
+          if (!record || !isRecord(record) || record.sessionId !== sessionId ||
+              record.lifecycle?.missionId !== missionId || record.status === 'active' ||
+              !safePublicProjection(record)) continue;
+          let p403: P403MissionContext;
+          try { p403 = parseP403MissionContext(missionData, missionId); } catch { continue; }
+          writes.push(...await legacyPointerRedactions((path) => dependencies.db.doc(path), transaction, sessionId, missionId, p403, record));
+        }
+        writes.forEach((write) => write());
+        return { sessionId, redactedPointers: writes.length };
+      });
+    },
   };
+}
+
+/**
+ * Reads one mission's participant pointers and returns a write for each that
+ * still holds the exact pre-0.5.77 secret-threshold projection. All reads
+ * happen before the caller applies any write.
+ */
+async function legacyPointerRedactions(
+  doc: (path: string) => unknown,
+  transaction: LifecycleTransaction,
+  sessionId: string,
+  missionId: string,
+  p403: P403MissionContext,
+  record: AwayMissionLifecycleRecord,
+): Promise<Array<() => void>> {
+  const pointerRefs = p403.handIds.map((handId) =>
+    doc(`sessions/${sessionId}/awayMissionHandPointers/${handId}`));
+  const pointerSnapshots = await Promise.all(pointerRefs.map((ref) => transaction.get(ref)));
+  const writes: Array<() => void> = [];
+  pointerSnapshots.forEach((snapshot, index) => {
+    const participantUid = p403.participantSnapshots[index]!.uid;
+    const pointer = snapshot.exists ? snapshot.data() : undefined;
+    const legacy = safeLegacySecretThresholdProjection(record, participantUid);
+    if (!isRecord(pointer) || !legacy || pointer.sessionId !== sessionId || pointer.missionId !== missionId ||
+        pointer.participantUid !== participantUid || pointer.handId !== p403.handIds[index] ||
+        !sameJson(pointer.lifecyclePublicState, legacy)) return;
+    const redacted = safePublicProjection(record, participantUid);
+    if (!redacted) fail('failed-precondition', 'The away-mission projection could not be validated.');
+    writes.push(() => transaction.update(pointerRefs[index]!, { lifecyclePublicState: redacted }));
+  });
+  return writes;
+}
+
+function parseLegacyRedactionRequest(value: unknown): Readonly<{ sessionId: string; instanceId: string }> {
+  if (!isRecord(value) || !hasExactKeys(value, ['sessionId', 'instanceId'])) {
+    fail('invalid-argument', 'Invalid legacy pointer redaction request.');
+  }
+  const sessionId = safePathSegment(value.sessionId);
+  const instanceId = safePathSegment(value.instanceId);
+  if (!sessionId || !instanceId) fail('invalid-argument', 'Invalid legacy pointer redaction request.');
+  return { sessionId, instanceId };
 }
 
 function parseSecretRollRequest(value: unknown): Readonly<{ sessionId: string; missionId: string; instanceId: string }> {
