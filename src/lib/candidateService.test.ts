@@ -77,3 +77,14 @@ it('rejects a mismatched committed request receipt and private derived values', 
   transport.call.mockResolvedValueOnce({ data: { ...result(attempt), scouts: 8 } });
   await expect(executeCandidateAttempt(attempt)).rejects.toThrow(/result|receipt|original/i);
 });
+it('marks a workspace read that a newer accepted session snapshot overtook as retryable, not as a refusal', async () => {
+  const { acceptServerSessionAuthority, sessionSnapshotAuthorityFor } = await import('./sessionSnapshotAuthority');
+  transport.call.mockImplementationOnce(async () => {
+    acceptServerSessionAuthority(sessionSnapshotAuthorityFor('s1', 'u1'), { id: 's1', phase: 'active' } as never,
+      undefined, false, true);
+    return { data: { type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 1, revision: 0,
+      edition: 'home', editionLocked: false, paths: [] } };
+  });
+  await expect(readCandidateWorkspace('fleet-1')).rejects.toMatchObject({ name: 'CandidateReadMovedError',
+    message: 'Candidate session authority changed. Refresh the live report.' });
+});
