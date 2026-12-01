@@ -3551,6 +3551,30 @@ describe('permissioned dismantling target inbox', () => {
       await assertFails(getDoc(doc(as('observer'), capybaraInbox)));
     });
 
+    // C5 authenticated read pair: the expansion Capybara's private ship record
+    // is entitled to its own crew only. The base small-ship "Capybara Captain"
+    // (same display name, replacement role on capybara-small) is denied, and
+    // the expansion crew is denied once the session selects the base variant.
+    it('keeps the expansion Capybara inbox from the same-name base small-ship Captain and from a base session', async () => {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), `${SESSION}/players/baseCapybaraCaptain`), {
+          uid: 'baseCapybaraCaptain', role: 'player', connected: true, assignedRoleId: null,
+          replacementRoleId: 'capybara-small-captain', replacementStatus: null, escapeState: null,
+        });
+      });
+      await assertSucceeds(getDoc(doc(as('recycler'), capybaraInbox)));
+      await assertFails(getDoc(doc(as('baseCapybaraCaptain'), capybaraInbox)));
+
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await updateDoc(doc(ctx.firestore(), SESSION), {
+          expansion: 'base',
+          activeRoleIds: ['dione-captain', 'icebreaker-captain'],
+          activeVesselIds: ['dione', 'icebreaker'],
+        });
+      });
+      await assertFails(getDoc(doc(as('recycler'), capybaraInbox)));
+    });
+
     it.each([
       ['an engineering material gain', { materialGain: 3 }],
       ['a materials balance', { materialsAfter: 5 }],
