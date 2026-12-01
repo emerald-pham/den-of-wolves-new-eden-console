@@ -696,6 +696,7 @@ import {
   type WolfFighterLaunchChoiceSourceId,
   type WolfAttackStageState,
   wolfAttackBlocksNormalMovement,
+  wolfPStationRepeatPending,
   pStationRepeatPlanForFinalization,
 } from './wolfAttackDeclaration';
 import {
@@ -22416,6 +22417,14 @@ export const advanceTurn = onCall<{
             activePhase.airspace.state !== 'lifted'
               ? 'Advance is available only after the current Team Phase opens Coordination.'
               : 'A cycle phase timer is still active. Confirm the override to advance early.',
+            'invalid-phase',
+          );
+        }
+        const stationAttack = await tx.get(db.doc(`sessions/${advance.sessionId}/wolfAttackState/current`));
+        if (stationAttack.exists && wolfPStationRepeatPending(stationAttack.data())) {
+          throw commandError(
+            'failed-precondition',
+            'Surviving Ancient Station Wolves attack again this cycle. Resolve the Station attack before advancing.',
             'invalid-phase',
           );
         }
