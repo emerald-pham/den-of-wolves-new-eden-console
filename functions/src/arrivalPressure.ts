@@ -179,7 +179,9 @@ export function wolfArrivalPressureForMovement(input: ArrivalInput): WolfArrival
   if (isWolfBaseCode(destinationCode)) {
     const existingIndex = entries.findIndex((entry) => entry.coordinate === input.destination);
     const existing = existingIndex >= 0 ? entries[existingIndex] : undefined;
-    if (existing?.status === 'operational' && existing.siteCode === destinationCode) {
+    const liberatedStation = existing?.siteCode === 'P' && existing.status === 'cleared' &&
+      existing.endedBy === 'allWolfForcesDestroyed';
+    if ((existing?.status === 'operational' && existing.siteCode === destinationCode) || liberatedStation) {
       return changed
         ? {
           state: { ...input.current!, revision: nextRevision, entries },
