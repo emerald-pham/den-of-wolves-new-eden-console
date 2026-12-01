@@ -2899,12 +2899,14 @@ function writeTurnPursuitState(
   try {
     if (advance) {
       const closures = authority.sessionSnapshot.get('shipActionClosures');
+      const damage = shipDamage(authority.sessionSnapshot.get('shipDamage'));
       navigation = advancePursuitForCycle(
         authority.navigation,
         authority.fleetGroups,
         authority.chart,
         new Set(authority.fleetGroups
-          .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds))
+          .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds,
+            (shipId) => damage[shipId]?.destroyed === true))
           .map((group) => group.id)),
       );
     }
@@ -4451,8 +4453,9 @@ function pursuitThreatGroupIds(
   fleetGroups: readonly FleetGroupRecord[],
 ): string[] {
   const closures = session.get('shipActionClosures');
+  const damage = shipDamage(session.get('shipDamage'));
   const leftPlay = new Set(fleetGroups
-    .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds))
+    .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds, (shipId) => damage[shipId]?.destroyed === true))
     .map((group) => group.id));
   return pursuitEmergencyGroupIds(navigation, fleetGroups).filter((groupId) => !leftPlay.has(groupId));
 }
