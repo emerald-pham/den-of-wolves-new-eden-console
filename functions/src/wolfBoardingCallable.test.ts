@@ -790,7 +790,8 @@ it('#603 keeps boarding open after the Ring repair consumed a boarding-support s
 
 it('shows the facilitator a malformed carried-damage roster instead of an undamaged one (server review 15)', async () => {
   const statePath = 'sessions/s1/wolfAttackState/current';
-  const { combatRoster: _roster, ...state } = testState.documents.get(statePath)!;
+  const state = structuredClone(testState.documents.get(statePath)!);
+  delete state.combatRoster;
   // A Station repeat whose carried damage does not fit its targeting (one entry per ship is required).
   put(statePath, { ...state, pStationCarriedDamage: [99] });
 
