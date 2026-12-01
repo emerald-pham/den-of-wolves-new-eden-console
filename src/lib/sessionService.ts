@@ -389,7 +389,10 @@ function commandCallable<Payload, Reply = unknown>(
  * already got through does not expire it. The record belongs to the shown
  * session: leaving or switching it forgets the outage.
  */
-let serverUnreachable = false;
+// A freshly loaded page, or a newly shown session, has not heard from the
+// server yet: its first answer is when the connection returned for any
+// action queued before it, such as one persisted by the previous page.
+let serverUnreachable = true;
 let outageEndedAt: number | null = null;
 let outageSessionKey: string | null = null;
 
@@ -407,7 +410,7 @@ useSessionStore.subscribe((state, previous) => {
     if (selectHasLiveServerSnapshot(state) && !selectHasLiveServerSnapshot(previous)) noteServerAnswered();
     return;
   }
-  serverUnreachable = false;
+  serverUnreachable = true;
   outageEndedAt = null;
   outageSessionKey = null;
 });
