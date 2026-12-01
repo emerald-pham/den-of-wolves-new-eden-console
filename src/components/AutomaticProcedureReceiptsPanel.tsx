@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import './AutomaticProcedureReceiptsPanel.css';
 import { subscribeGmActionAuditDetails, type GmActionAuditDetail } from '@/lib/firestore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { ActionAuditDetailValue } from '../../functions/src/actionAudit';
 
 interface Props {
@@ -84,6 +85,8 @@ function Receipt({ detail }: { readonly detail: GmActionAuditDetail }) {
  */
 export default function AutomaticProcedureReceiptsPanel({ sessionId, isGm }: Props) {
   const [details, setDetails] = useState<readonly GmActionAuditDetail[]>([]);
+  // Rules end this listener while the facilitator is expired; it reopens on each accepted resume.
+  const resumeGeneration = useResumeGeneration();
 
   useEffect(() => {
     if (!isGm || !sessionId) return;
@@ -95,7 +98,7 @@ export default function AutomaticProcedureReceiptsPanel({ sessionId, isGm }: Pro
       active = false;
       stop();
     };
-  }, [isGm, sessionId]);
+  }, [isGm, resumeGeneration, sessionId]);
 
   if (!isGm) return null;
   return (
