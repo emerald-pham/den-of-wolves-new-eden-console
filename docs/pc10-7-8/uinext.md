@@ -216,13 +216,22 @@ For the independent typography review, exactly what changed:
 
 ## Validation after merging the integration tip
 
-See the lane report for the final run. Commands: `npm run build`,
-`npm run build --prefix functions`, `node scripts/check-bundle-size.mjs`,
-`node --test scripts/console-large-text.browser.test.mjs`,
-`npm run test:proof-endgame-continue`, `npm run test:typography:browser`,
-`npm run test:font-consistency`, `npm run test:typography:release-gate`,
-`npm run test:ticker:browser`, `npm run lint`, `npm run test:copy-consistency`,
-`git diff --check`.
+Run on the merged tree (integration tip `388f45459`), macOS:
+
+| Command | Result |
+| --- | --- |
+| `npm run build` | Pass |
+| `npm run build --prefix functions` | Pass (no Functions change in this lane) |
+| `node scripts/check-bundle-size.mjs` | Pass |
+| `node --test scripts/console-large-text.browser.test.mjs` | 29/29 |
+| `npm run test:proof-endgame-continue` | 5/5 |
+| `npm run test:typography:browser` | Pass: 56 PC01 cases, 7 surfaces, 8 Voyage renders, 4 viewports, both motion modes |
+| `npm run test:font-consistency` | 64/64 |
+| `npm run test:typography:release-gate` | 14/14 |
+| `npm run lint` | 0 errors, the existing 23 warnings |
+| `npm run test:copy-consistency` | Pass |
+| `git diff --check` | Pass |
+| `npm run test:ticker:browser` | Not proven: failed twice with a Playwright screenshot timeout (2 smoke cases passed, then a timeout inside the failure handler hid the case's own error). The unchanged integration tip, run the same way straight after, failed the same way with 0 smoke cases passed. The machine load average was about 135. Needs a rerun on a quieter machine or CI. |
 
 ## Tests added or changed, and why
 
