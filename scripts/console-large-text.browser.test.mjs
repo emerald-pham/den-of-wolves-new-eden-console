@@ -1242,7 +1242,9 @@ test('the Roles screen fleet-card nation lines have readable contrast against th
       }));
     for (const line of lines) {
       checked += 1;
-      const [r, g, b] = line.color.match(/[\d.]+/g).map(Number);
+      // Computed colours are rgb() channels, or color(srgb …) fractions for a color-mix().
+      const scale = line.color.startsWith('color(srgb') ? 255 : 1;
+      const [r, g, b] = line.color.replace(/^color\(srgb/, '').match(/[\d.]+/g).slice(0, 3).map((value) => Number(value) * scale);
       const strip = await page.screenshot({clip: line.strip, fullPage: true});
       const lowest = Math.min(...decodePng(strip).map((pixel) => contrast([r, g, b], pixel)));
       if (lowest < MIN_TEXT_CONTRAST) {
