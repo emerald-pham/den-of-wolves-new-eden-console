@@ -214,17 +214,27 @@ at the emulators.
 ### Merging a pull request
 
 The repository is public, on the GitHub Free plan, which enforces repository
-rulesets on public repositories. The `main` ruleset requires passing `verify`,
-`closing-keywords` and `deploy-targets` checks. It refuses any push to `main`
-from anyone but the repository administrator, whose role bypasses it.
+rulesets on public repositories. The `main` ruleset requires `verify`,
+`closing-keywords` and `deploy-targets` to pass. It refuses a push to `main`
+unless those checks have already passed on the pushed commit, and the
+repository administrator's role bypasses it. Never add a job-level `if:` to
+those three jobs: GitHub counts a skipped required check as passed.
 
-To land a pull request into `main`, turn on GitHub's native auto-merge with a
-merge commit: run `gh pr merge --auto --merge` with the owner's GitHub login,
-or use the desktop app's auto-merge switch. The ruleset holds the pull request
-until its required checks pass on its head commit, and then GitHub merges it.
-Auto-merge can go on before or after the checks. A failed check leaves the pull
-request waiting until a fix is pushed or the check is re-run. The repository's
-"Allow auto-merge" setting stays on.
+While the repository is public, land a pull request into `main` by turning on
+GitHub's native auto-merge with a merge commit: run `gh pr merge --auto --merge`
+with the owner's GitHub login, or use the desktop app's auto-merge switch. Turn
+it on only for the final reviewed candidate, once any owner step its ticket
+names is done. This overrides any standing instruction to turn auto-merge on
+when a pull request opens. GitHub holds the pull request while a required check
+is outstanding and merges it once they all pass on its head commit; if they
+have already passed, turning on auto-merge merges it immediately. A failed
+check leaves it waiting until a fix is pushed or the check is re-run. Use
+auto-merge or the `automerge` label on a pull request, not both. The
+repository's "Allow auto-merge" setting stays on.
+
+If the repository becomes private again, GitHub Free stops enforcing the
+ruleset and offers no native auto-merge, so `gh pr merge --auto` would merge at
+once with nothing checked. Land with the `automerge` label instead.
 
 Before opening a pull request or editing its text, run `npm run pr:preflight -- --title TEXT --body-file PATH --base origin/BASE`, which applies the `closing-keywords` rules to the title, body file and branch commits.
 While the repository is private, run `npm run ci:minutes` before opening a pull request or rerunning CI, for the Actions minutes left this month.
@@ -235,20 +245,25 @@ request and an agent merges it using the owner's own GitHub login:
 
 - a pull request into any other branch. No ruleset holds it, so auto-merge
   would merge it at once. Retargeting one to `main` keeps the `verify` it ran
-  against the old base, so push a commit or re-run CI after retargeting, before
-  turning on auto-merge;
-- a pull request whose paths do not trigger CI, such as a documentation-only
-  change. It never gets a `verify` check, so auto-merge would wait forever. Only
-  the administrator's bypass merges it: the web UI's bypass option, or
-  `gh pr merge --merge --admin`;
+  against the old base, and a re-run repeats that same test, so push a commit
+  or close and reopen the pull request to test it against `main`;
+- a pull request from a fork, because its CI runs the fork's own copy of the
+  workflows;
+- a pull request whose every changed path is excluded by the `pull_request`
+  paths in `.github/workflows/ci.yml`. It never gets a `verify` check, so
+  auto-merge would wait forever. Some Markdown files, such as CLAUDE.md and
+  this README, are not excluded and do get `verify`. Confirm on the pull
+  request's checks that no `verify` exists for its head commit and that
+  `closing-keywords` and `deploy-targets` passed. Only then may the
+  administrator's bypass merge it, through the web UI's bypass option or
+  `gh pr merge NUMBER --merge --admin --match-head-commit SHA`;
 - a pull request that adds, changes or removes a file under `.github/workflows/`,
-  because a workflow change can change how CI and Deploy run.
+  because its own CI runs the changed workflows, which could weaken `verify`.
 
-On a pull request into `main` that is still missing a required check,
-`gh pr merge --merge` without `--admin` turns on auto-merge instead of merging.
+Without `--auto` or `--admin`, `gh pr merge --merge` refuses a pull request
+into `main` that is still missing a required check.
 
-Never land a change by pushing to `main` directly. The ruleset refuses such a
-push from anyone but the administrator.
+Never land a change by pushing to `main` directly.
 
 Auto-merge merges as the account that turned it on, so its push to `main`
 starts Deploy directly, as an owner's own push does. An ordinary dispatch from
