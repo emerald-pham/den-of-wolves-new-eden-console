@@ -787,3 +787,15 @@ it('#603 keeps boarding open after the Ring repair consumed a boarding-support s
   patch(sessionPath, { shuttleDockings: initial });
   await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).rejects.toMatchObject({ code: 'failed-precondition' });
 });
+
+it('shows the facilitator a malformed carried-damage roster instead of an undamaged one (server review 15)', async () => {
+  const statePath = 'sessions/s1/wolfAttackState/current';
+  const { combatRoster: _roster, ...state } = testState.documents.get(statePath)!;
+  // A Station repeat whose carried damage does not fit its targeting (one entry per ship is required).
+  put(statePath, { ...state, pStationCarriedDamage: [99] });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect((testState.documents.get(statePath)!.decisionSummary as Fields).boarding)
+    .toEqual({ status: 'pending', reason: 'malformed-combat-roster', targets: [] });
+});
