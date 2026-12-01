@@ -375,6 +375,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     await panel.getByText('Station charge 7 of 18').waitFor({ timeout: 60_000 });
     await panel.getByText('This ship\'s Reactor is committed to the Station.').waitFor();
     await panel.getByText(/can no longer move, jump or use its consoles/).waitFor();
+    // #578: the ship console's own status line names the closure.
+    await shepherd.page.getByRole('status').filter({ hasText: /gave its Reactor to the Ancient Space Station in Cycle 1/ })
+      .first().waitFor({ timeout: 30_000 });
     assert.equal(await panel.getByRole('button').count(), 0, 'No second commitment is offered after the reload.');
     const storedAfterReload = await shepherd.page.evaluate((key) => sessionStorage.getItem(key), Object.keys(stored)[0]);
     assert.equal(storedAfterReload, original.requestId);
