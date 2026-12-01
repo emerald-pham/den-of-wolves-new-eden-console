@@ -73,7 +73,7 @@ describe('R1.3 Ring contribution contention in the Firestore emulator', () => {
     expect(outcomes.find(outcome => outcome.kind === 'rejected')).toMatchObject({ error: { code: 'failed-precondition' } });
     expect(await read('serverState/candidates')).toMatchObject({ revision: 1, sites: { [RING]: { materials: 6 } } });
     expect(((await read(''))!.shipResources as Record<string, Fields>).aegis).toMatchObject({ materials: 4 });
-    expect(await count('candidateActionReceipts')).toBe(1);
+    expect(await count('commandReceipts')).toBe(1);
     expect(await count('candidateCalculationAudits')).toBe(1);
   });
 
@@ -86,7 +86,7 @@ describe('R1.3 Ring contribution contention in the Firestore emulator', () => {
     const site = ((await read('serverState/candidates'))!.sites as Record<string, Fields>)[RING]!;
     expect(new Set(site.researchIds as string[]).size).toBe((site.researchIds as string[]).length);
     expect(site.researchIds).toHaveLength(2);
-    expect(await count('candidateActionReceipts')).toBe(1);
+    expect(await count('commandReceipts')).toBe(1);
   });
 
   it('consumes the Engineering Shuttle once when two requests race to commit it', async () => {
@@ -97,7 +97,7 @@ describe('R1.3 Ring contribution contention in the Firestore emulator', () => {
     const session = (await read(''))!;
     expect(Object.keys(session.candidateCraftReservations as Fields)).toEqual(['philia']);
     expect(session.shuttleDockings).toEqual([{ shuttleId: 'endeavour', shipId: 'shepherd' }]);
-    expect(await count('candidateActionReceipts')).toBe(1);
+    expect(await count('commandReceipts')).toBe(1);
   });
 
   it('answers concurrent duplicates of one request with one committed result and one debit', async () => {
@@ -109,6 +109,6 @@ describe('R1.3 Ring contribution contention in the Firestore emulator', () => {
     expect(statuses).toEqual(['committed', 'replayed', 'replayed']);
     expect(((await read(''))!.shipResources as Record<string, Fields>).aegis).toMatchObject({ materials: 7 });
     expect(await read('serverState/candidates')).toMatchObject({ revision: 1, sites: { [RING]: { materials: 3 } } });
-    expect(await count('candidateActionReceipts')).toBe(1);
+    expect(await count('commandReceipts')).toBe(1);
   });
 });

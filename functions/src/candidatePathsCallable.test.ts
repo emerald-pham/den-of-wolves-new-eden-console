@@ -437,6 +437,62 @@ describe('R2.3 facilitator Ring sabotage authority and audiences', () => {
   });
 });
 
+describe('#584 Ring procedures on the shared command receipt with the GM procedure record', () => {
+  const audit = (requestId: string) => documents.get(`sessions/s1/actionAudits/${requestId}`);
+  const detail = (requestId: string) => documents.get(`sessions/s1/actionAuditDetails/${requestId}`);
+
+  it('keeps each Ring repair contribution in the shared command receipt and the private GM procedure record', async () => {
+    seedRingRepairCrew();
+
+    const materials = await handlers.execute(request(ringAction('ring-materials', 0,
+      { action: 'contribute-materials', shipId: 'aegis', amount: 10 })));
+    await handlers.execute(request(ringAction('ring-research', 1,
+      { action: 'contribute-research', trackIds: FIVE_TRACKS }), 'scientist'));
+    await handlers.execute(request(ringAction('ring-shuttle', 2,
+      { action: 'commit-engineering-shuttle', shuttleId: 'philia' }), 'engineer'));
+
+    expect(documents.get('sessions/s1/commandReceipts/ring-materials')).toMatchObject({
+      fingerprint: { action: 'candidate-action', actorUid: 'admiral', requestId: 'ring-materials', expectedRevision: 0 },
+      result: materials });
+    expect(allPaths().filter(path => path.includes('/candidateActionReceipts/'))).toEqual([]);
+    expect(audit('ring-materials')).toEqual({ schemaVersion: 1, sessionId: 's1', actorUid: 'admiral',
+      actorRoleId: 'admiral', action: 'ring-repair-contribution', phase: 'active', requestId: 'ring-materials',
+      revision: 1, outcome: 'committed', resolutionSource: 'server-rules',
+      redactionPolicy: 'action-audit-metadata-only-v1', createdAt: 'server-time' });
+    expect(detail('ring-materials')).toMatchObject({ audience: 'facilitator', action: 'ring-repair-contribution',
+      actorUid: 'admiral', revision: 1, choice: { action: 'contribute-materials', shipId: 'aegis', amount: 10 },
+      result: { summary: '10/10 Ring materials committed.', calculation: { materials: 10 },
+        consequences: { aegis: { materials: 0 } } } });
+    expect(audit('ring-research')).toMatchObject({ action: 'ring-repair-contribution', actorUid: 'scientist',
+      actorRoleId: 'shepherd-scientist', revision: 2 });
+    expect(detail('ring-shuttle')).toMatchObject({ actorUid: 'engineer', revision: 3,
+      choice: { action: 'commit-engineering-shuttle', shuttleId: 'philia' },
+      result: { calculation: { shuttleId: 'philia', craftConsumed: true } } });
+  });
+
+  it('records the paid passage and the facilitator sabotage as their own GM procedures, once each', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    addSecondFleetGroup();
+    const passage = ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' });
+    await handlers.execute(request(passage));
+    await handlers.execute(request(sabotage('far-side-sabotage', 4), 'gm'));
+    const recorded = structuredClone([...documents.entries()]);
+
+    expect(audit('aegis-crossing')).toMatchObject({ action: 'ring-passage', actorUid: 'admiral', revision: 4,
+      resolutionSource: 'server-rules' });
+    expect(detail('aegis-crossing')).toMatchObject({ choice: { action: 'ring-passage', shipId: 'aegis' },
+      result: { outcome: 'crossed', fuelSpent: 5, remainingFuel: 15 } });
+    expect(audit('far-side-sabotage')).toMatchObject({ action: 'ring-sabotage', actorUid: 'gm', actorRoleId: null,
+      revision: 5, resolutionSource: 'facilitator' });
+    expect(detail('far-side-sabotage')).toMatchObject({ choice: { action: 'sabotage-ring' },
+      result: { calculation: { requiredChoice: 'opposite-side-sabotage', leftBehindShipIds: ['shepherd'] } } });
+
+    await handlers.execute(request(passage));
+    await handlers.execute(request(sabotage('far-side-sabotage', 4), 'gm'));
+    expect([...documents.entries()]).toEqual(recorded);
+  });
+});
+
 describe('Station P stays on its own Reactor path', () => {
   it('offers no candidate-path Station view or Reactor contribution, even with a stored liberation marker', async () => {
     const STATION = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'P')![0];
