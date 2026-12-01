@@ -1542,3 +1542,28 @@ test('with Safari\'s SF Mono width at 200% text, each fleet-card ship name stays
   }
   assert.deepEqual(failures, [], `Fleet-card names past their panels with SF Mono's width:\n${failures.join('\n')}`);
 });
+
+// The console page tabs, ship-system conditions (OPERATIONAL) and maintenance choice
+// labels (HYDROPONICS, WATER RECLAMATION, CONSTRUCTION BAY) keep whole words at SF Mono's width.
+const CONSOLE_WORDS = ['.console-workspace__nav button', '.aegis-system__condition dd', '.maintenance-controls label'].join(',');
+const CONSOLE_WORD_CASES = [
+  {viewport: NARROW_PHONE, rootFontSize: '16px'},
+  {viewport: NARROW_PHONE, rootFontSize: '32px'},
+  {viewport: PHONE, rootFontSize: '32px'},
+];
+
+test('with Safari\'s SF Mono width on 320 and 390 px phones, console tabs, system conditions and maintenance labels keep whole words', async () => {
+  const failures = [];
+  for (const target of [AEGIS_CONSOLE, ICEBREAKER_PAGE]) {
+    for (const {viewport, rootFontSize} of CONSOLE_WORD_CASES) {
+      await withConsolePage(target, viewport, async (page) => {
+        const split = unhyphenatedSplits(await measureWordBreaks(page, CONSOLE_WORDS));
+        if (split.length > 0) {
+          await page.screenshot({path: `${EVIDENCE}/sf-mono-words-${target.name}-${viewport.width}x${viewport.height}-${rootFontSize}.png`, fullPage: true});
+          failures.push(`${target.name} ${viewport.width}x${viewport.height} ${rootFontSize}: ${split.map(shownSplit).join(', ')}`);
+        }
+      }, {rootFontSize, sfMonoWidth: true});
+    }
+  }
+  assert.deepEqual(failures, [], `Console words split with SF Mono's width:\n${failures.join('\n')}`);
+});
