@@ -39,6 +39,17 @@ configuration only: no player-facing change, no version or changelog entry.
 The largest chunk is now `session-firestore` at 311,744 B. Static chunk
 import cycles in the build manifest: 0.
 
+After merging integration tip `7f01121a6` (the session lane's work), the tip
+itself, without this split, builds `session-runtime` at 514,683 B, which
+fails `node scripts/check-bundle-size.mjs`. With the split merged in:
+
+| Chunk | Tip `7f01121a6` | Merged lane head | Headroom |
+| --- | ---: | ---: | ---: |
+| `session-runtime` | 514,683 | 203,001 | 308,999 |
+| `session-firestore` | (in session-runtime) | 311,762 | 200,238 |
+| `firebase-firestore` | 497,246 | 300,967 | 211,033 |
+| `firestore-deps` | (in firebase-firestore) | 195,704 | 316,296 |
+
 ### Landing first-render JavaScript (build manifest)
 
 Measured from `vite build --manifest`: the `index.html` entry plus its static
@@ -50,7 +61,10 @@ before first render. The P637 gate's landing measurement agrees.
 | Before (`3f0b80460`) | 29 | 1,769,572 | 476,548 |
 | After (`75871da59`) | 31 | 1,769,516 | 476,959 |
 
-Raw first-render JavaScript is 56 B smaller. No lazy module moved onto the
+| Tip `7f01121a6` | 30 | 1,773,500 | 478,055 |
+| Merged lane head | 32 | 1,773,461 | 478,459 |
+
+Raw first-render JavaScript is 56 B smaller (39 B after the merge). No lazy module moved onto the
 landing path: the two new files are the halves of chunks that were already
 loaded there. Gzip is 411 B (0.09%) larger because the halves compress
 separately; it stays under the P637 landing gzip budget of 491,219 B.
@@ -64,9 +78,18 @@ separately; it stays under the P637 landing gzip budget of 491,219 B.
 - `npm run test:performance:p637`: PASS (landing 1,769,516 B raw, 476,959 B
   gzip, largest chunk 311,744 B; landing startup p95 143.68 ms, route startup
   p95 221.4 ms; all other budgets passed).
+- After merging tip `7f01121a6`: `npm run build`, both bundle checks,
+  `npm run test:performance:p637` (PASS; landing 1,773,461 B raw, 478,459 B
+  gzip, largest chunk 311,762 B; startup p95 127.71 ms and 139.48 ms) and
+  `npm run test:typography:browser` all pass again; `git diff --check` clean.
 - `npm run test:typography:browser`: pass (56 PC01 cases, 7 surfaces, 8 Voyage
   metadata renders, 4 viewports, normal and reduced motion).
-- `npm run test:ticker:browser`: see the report below.
+- `npm run test:ticker:browser`: pass on the second run (24 smoke cases plus the
+  normal and reduced lifecycle proofs). The first run timed out after 5 s in
+  one case (`press/pending/normal/1440x900`) while the host load average was
+  about 48; the same case passed on the rerun. The gate runs against the Vite
+  dev server, where `manualChunks` does not apply, so the chunk split cannot
+  change its result.
 - `npx vitest run --project unit src/config/siteAccessChunk.test.ts src/releasePipeline.test.ts`:
   72 passed (the site-access chunk pin is unchanged).
 - `npm run lint`: 0 errors.
@@ -74,8 +97,9 @@ separately; it stays under the P637 landing gzip budget of 491,219 B.
 ### Gameplay and emulator proof, and limits
 
 None needed: the change moves modules between chunks without changing any
-module. The production build is exercised by the P637, typography and ticker
-browser gates. No emulator row was claimed.
+module. The P637 gate loads the split production build in Chromium (landing
+and cached-session Role Select startup); the ticker gate runs on the dev
+server. No emulator row was claimed.
 
 ### Unresolved acceptance
 
