@@ -199,3 +199,41 @@ describe('current member session privacy', () => {
 });
 
 function recordScope(value: Record<string, unknown>) { return value.memberSessionScope as { vesselIds: string[] }; }
+
+describe('E1.1 entitled candidate debrief projection', () => {
+  const debriefSnapshot = {
+    type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+    cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+    outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N',
+      cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z' },
+    candidate: { code: 'N', groups: [
+      { groupId: 'fleet-1', requirements: [{ id: 'foreign-route', status: 'met' }], rolls: [], losses: [], humanCalls: [] },
+      { groupId: 'fleet-2', requirements: [{ id: 'paid-crossing', status: 'met' }],
+        rolls: [{ id: 'passage', face: 5, result: 'success', audience: 'members' },
+          { id: 'hidden-roll', face: 1, result: 'failure', audience: 'gm' }],
+        losses: [{ shipId: 'shepherd', reason: 'candidate-loss', audience: 'members' }],
+        humanCalls: [{ id: 'ring-ruling', cycle: 4, audience: 'members' }] },
+    ] },
+  };
+
+  it('gives a member only its own group explanation from the committed snapshot', () => {
+    const value = memberSessionProjection({ ...root, phase: 'debrief', debriefSnapshot }, memberSessionScope(player, groups));
+    expect(value.debriefSnapshot).toEqual({
+      type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+      cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+      outcome: debriefSnapshot.outcome,
+      candidate: { code: 'N', groups: [{
+        requirements: [{ id: 'paid-crossing', status: 'met' }],
+        rolls: [{ id: 'passage', face: 5, result: 'success' }],
+        losses: [{ shipId: 'shepherd', reason: 'candidate-loss' }],
+        humanCalls: [{ id: 'ring-ruling', cycle: 4 }],
+      }] },
+    });
+  });
+
+  it('withholds a malformed or tampered snapshot entirely', () => {
+    const value = memberSessionProjection({ ...root, phase: 'debrief',
+      debriefSnapshot: { ...debriefSnapshot, gmNotes: 'loyalty chart' } }, memberSessionScope(player, groups));
+    expect(value).not.toHaveProperty('debriefSnapshot');
+  });
+});
