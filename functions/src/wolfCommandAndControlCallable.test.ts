@@ -586,3 +586,37 @@ it('keeps an explicit C&C pass terminal before the automatic stage trigger runs'
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+it.each([
+  { name: 'never run', dione: undefined },
+  { name: 'last run in an earlier cycle', dione: { turn: 0, step: 0, revision: 4, completedAt: '2026-01-01T00:00:00.000Z',
+    results: { '5': 'Reactor powered up. Charged 1/4 consoles.', '7': 'Maintenance cycle complete.' },
+    charges: ['fighter-bay'], refuelled: [] } },
+  { name: 'begun but not yet past the reactor', dione: { turn: 1, step: 2, revision: 5, results: {},
+    charges: [], refuelled: [] } },
+])('#596 targeting records Maliades unavailable and reaches Long Range when Dione maintenance was $name', async ({ dione }) => {
+  currentGame({ commander: false });
+  makeMaliadesLaunchable();
+  // The Dione Engineer is aboard Dione, so the launch decision has a current owner.
+  const group = mock.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  mock.documents.set('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...(group.memberUids as string[]), 'dione-1'],
+    memberShipIds: { ...(group.memberShipIds as Fields), 'dione-1': 'dione' } });
+  mock.documents.set('sessions/s1/players/dione-1', { ...mock.documents.get('sessions/s1/players/dione-1')!,
+    fleetGroupId: 'fleet-1' });
+  const sessionFields = mock.documents.get('sessions/s1')!;
+  const { dione: _current, ...otherCycles } = sessionFields.maintenanceCycles as Fields;
+  mock.documents.set('sessions/s1', { ...sessionFields,
+    maintenanceCycles: dione === undefined ? otherCycles : { ...otherCycles, dione } });
+  await passAegisCommandAndControl.run(request({
+    sessionId: 's1', requestId: 'pass-cnc-596', expectedTurn: 1, expectedRevision: 1,
+  }));
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    currentStep: 'long-range',
+    fighterLaunchChoices: { maliades: { status: 'unavailable', actorUid: 'server', reason: 'uncharged' } },
+  });
+});
