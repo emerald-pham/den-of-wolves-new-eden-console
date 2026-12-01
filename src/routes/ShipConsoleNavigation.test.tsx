@@ -259,3 +259,19 @@ it('tells the crew of a ship that reached New Eden why its actions closed and ke
   expect(screen.getByRole('button', { name: /begin maintenance/i })).toBeDisabled();
   expect(screen.getByRole('link', { name: 'View ship consoles' })).toHaveAttribute('href', '/ships/aegis/roles');
 });
+
+it.each([
+  ['ring', 'AEGIS reached New Eden through the Ancient Jump Ring in Cycle 4'],
+  ['nebula', 'AEGIS reached New Eden through the Deep Nebula in Cycle 4'],
+] as const)('names how the ship reached New Eden (%s) on the closed console (#587)', (via, line) => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected session.');
+  useSessionStore.getState().setSession({
+    ...session, currentTurn: 4, shipActionClosures: { aegis: { reason: 'reached-new-eden', via, cycle: 4 } },
+  });
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  renderShip();
+
+  expect(screen.getByText(new RegExp(line))).toBeVisible();
+  expect(screen.getByRole('button', { name: /begin maintenance/i })).toBeDisabled();
+});

@@ -10,6 +10,7 @@ const mock = vi.hoisted(() => ({
   escapeState: undefined as unknown,
   phase: 'active', currentTurn: 2, revision: 0,
   shipUnrest: undefined as unknown,
+  shipActionClosures: undefined as unknown,
   vesselActionRevisions: undefined as unknown,
   unrestAlerts: undefined as unknown,
   turnPhase: undefined as unknown,
@@ -53,7 +54,7 @@ beforeEach(() => {
     role: 'player', post: 'dione-president', connected: true, sessionExists: true,
     assignedRole: 'dione-president', seat: 'dione-president', escapeState: undefined,
     phase: 'active', currentTurn: 2, revision: 0, entries: [], rawState: undefined,
-    shipUnrest: undefined,
+    shipUnrest: undefined, shipActionClosures: undefined,
     vesselActionRevisions: undefined, unrestAlerts: undefined,
     turnPhase: undefined, turnState: undefined, activeVesselIds: ['dione'],
     presidentialOffices: undefined,
@@ -119,6 +120,7 @@ beforeEach(() => {
       presidentWorkspace: mock.rawState ?? { revision: mock.revision, entries: mock.entries },
       politicalCapital: mock.capitalState ?? mock.politicalCapital,
       shipUnrest: mock.shipUnrest,
+      shipActionClosures: mock.shipActionClosures,
       vesselActionRevisions: mock.vesselActionRevisions,
       unrestAlerts: mock.unrestAlerts,
       turnPhase: mock.turnPhase,
@@ -538,3 +540,21 @@ it('rejects malformed, stale, and terminal commands before mutation', async () =
   });
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'refuses a Presidential visit to a ship that reached New Eden by the %s without spending capital or changing its unrest (#587)',
+  async (_route, via) => {
+    setCoordinationVisitFixture();
+    mock.activeVesselIds = ['dione', 'aegis'];
+    mock.shipUnrest = { dione: 3, aegis: 4 };
+    mock.vesselActionRevisions = { dione: 5, aegis: 2 };
+    mock.shipActionClosures = { aegis: { reason: 'reached-new-eden', via, cycle: 1 } };
+
+    await expect(recordPresidentialVisit.run(request({
+      sessionId: 's1', requestId: `visit-arrived-${via}`, shipId: 'aegis',
+      expectedCapitalRevision: 2, expectedVesselRevision: 2,
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  },
+);
