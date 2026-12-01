@@ -17,6 +17,7 @@ import { serviceRechargeResourceState, serviceRechargeUpgradeState } from './ser
 import { turnPhaseState } from './turnZero';
 import { admitActor, requireSignedInUid } from './actor';
 import { organiserSitesForChart } from './starChartLookup';
+import { parseNebulaJumpState } from './nebulaJump';
 import { parseCandidateStationLiberations } from './candidateStationLiberation';
 import { CANDIDATE_ENGINEERING_SHUTTLES, parseCandidateCraftReservations,
   reserveCandidateEngineeringCraft } from './candidateAvailability';
@@ -147,13 +148,14 @@ export function createCandidateCallables(d: Dependencies) {
   const db = d.db; const now = d.now ?? (() => new Date());
   async function authority(tx: Transaction, data: ReturnType<typeof validateRead>, uid: string, at: Date) {
     const base = `sessions/${data.sessionId}`;
-    const [session, actor, state, navigation, groups, players, research, attack, scans,
+    const [session, actor, state, navigation, groups, players, research, attack, scans, nebulaJumps,
       instance, audits, liberations] = await Promise.all([
       tx.get(db.doc(base)), tx.get(db.doc(`${base}/players/${uid}`)),
       tx.get(db.doc(`${base}/serverState/candidates`)), tx.get(db.doc(`${base}/serverState/navigation`)),
       tx.get(db.collection(`${base}/fleetGroups`)), tx.get(db.collection(`${base}/players`)),
       tx.get(db.doc(`${base}/serverState/endeavourResearch`)), tx.get(db.doc(`${base}/wolfAttackState/current`)),
       tx.get(db.collection(`${base}/deepNebulaScans`)),
+      tx.get(db.doc(`${base}/serverState/nebulaJumps`)),
       data.instanceId ? tx.get(db.doc(`${base}/gmInstances/${data.instanceId}`)) : undefined,
       tx.get(db.collection(`${base}/candidateCalculationAudits`)),
       tx.get(db.doc(`${base}/serverState/candidateStationLiberations`)),
@@ -273,7 +275,13 @@ export function createCandidateCallables(d: Dependencies) {
         shuttleIds: alive ? Object.values(control).filter(craft => craft.holderUid === uid).map(craft => craft.shuttleId) : [] },
       discovered: [...discovered.values()], ships, research: privateResearch,
       engineeringShuttles: availableEngineering, hiddenScoutCount: 0, ...(station ? { station } : {}) };
-    return { a, session, actor, state: parseCandidateState(state.exists ? state.data() : undefined),
+    // The Deep Nebula follows the N/O rules edition on its own path; a committed
+    // long jump there locks the edition as Ring work does.
+    let nebulaStarted: boolean;
+    try {
+      nebulaStarted = Object.keys(parseNebulaJumpState(nebulaJumps.exists ? nebulaJumps.data() : undefined).attempts).length > 0;
+    } catch { return precondition('The Deep Nebula attempt record is malformed.'); }
+    return { a, session, actor, state: parseCandidateState(state.exists ? state.data() : undefined), nebulaStarted,
       players: players.docs, scans: scans.docs, audits: audits.docs, coordinates, activeIds: activeIds as string[] };
   }
   async function read(request: Request) {
@@ -281,7 +289,7 @@ export function createCandidateCallables(d: Dependencies) {
     const data = validateRead(request.data); const at = now();
     return db.runTransaction(async tx => {
       const world = await authority(tx, data, uid, at);
-      const view = candidateWorkspace(world.a, world.state);
+      const view = candidateWorkspace(world.a, world.state, world.nebulaStarted);
       return { ...view, ...(world.a.actor.gm ? { privateCalculations: world.audits
         .filter(audit => audit.get('groupId') === data.expectedGroupId).map(audit => audit.data()) } : {}) };
     });
@@ -307,8 +315,10 @@ export function createCandidateCallables(d: Dependencies) {
       if (world.a.phase !== 'active') return precondition('The N/O rules edition can be selected only while the game is active.');
       if (world.state.revision !== choice.expectedRevision) return precondition('Candidate revision changed; refresh the live record.');
       const priorEdition = world.state.edition ?? 'home';
-      const locked = Object.values(world.state.sites).some(site => site.code === 'N' || site.code === 'O');
-      if (locked && choice.edition !== priorEdition) return precondition('The N/O rules edition is locked after candidate actions begin in any fleet group.');
+      const locked = world.nebulaStarted || Object.values(world.state.sites).some(site => site.code === 'N' || site.code === 'O');
+      if (locked && choice.edition !== priorEdition) {
+        return precondition('The N/O rules edition is locked after Ring work or a Nebula long jump begins in any fleet group.');
+      }
       const changed = choice.edition !== priorEdition;
       const nextRevision = world.state.revision + (changed ? 1 : 0);
       const nextState = changed ? { ...world.state, edition: choice.edition, revision: nextRevision } : world.state;

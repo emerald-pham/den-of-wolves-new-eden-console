@@ -257,10 +257,11 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
 }
 
 /** Member-safe operational view: private calculations and unrevealed coordinates are absent. */
-export function candidateWorkspace(a: CandidateAuthority, state: CandidateState) {
+export function candidateWorkspace(a: CandidateAuthority, state: CandidateState, nebulaStarted = false) {
   const edition = state.edition ?? 'home';
   const ringMaterialsRequired = edition === 'deluxe' ? 15 : 10;
-  const editionLocked = Object.values(state.sites).some(site => site.code === 'N' || site.code === 'O');
+  // A committed Deep Nebula long jump (its own path) locks the edition as Ring work does.
+  const editionLocked = nebulaStarted || Object.values(state.sites).some(site => site.code === 'N' || site.code === 'O');
   const researchEligible = (track: string) => {
     const view = endeavourResearchTrack(a.research, track as EndeavourResearchTrackId);
     return edition === 'home' ? view.crossedBoxes >= 4 : view.complete;
