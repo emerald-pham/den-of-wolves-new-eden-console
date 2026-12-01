@@ -161,3 +161,21 @@ it('stops retrying when the identity changes after a stale claim', async () => {
   expect(seatClaims().map(({ data }) => data.sessionId)).toEqual(['entry-1']);
   expect(useSessionStore.getState().me?.activeConsoleRoleId).toBeNull();
 });
+
+// Client review finding 5: after its own freshness refusal the entry puts
+// back only what that refusal replaced, never a notice someone else raised
+// while the claim was in flight.
+it('keeps a notice raised elsewhere while the claim was in flight when the entry retries after a freshness refusal', async () => {
+  const expired = { code: 'Wolf Intercepted Request Timeout', message: 'Your queued census note expired before the connection returned and was not sent.' };
+  server.handlers.claimSeat = (data) => {
+    useSessionStore.getState().setCommunicationError(expired);
+    flicker('cache');
+    setTimeout(() => flicker('server'), 20);
+    return { status: 'committed', requestId: data.requestId, setupRevision: 5, seatId: ROLE, holderUid: 'u1' };
+  };
+
+  await enterStation(ROLE);
+
+  expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe(ROLE);
+  expect(useSessionStore.getState().communicationError).toMatchObject(expired);
+});
