@@ -6573,6 +6573,16 @@ body {
   /* The station search shows its whole hint (Search ship or console) at 320px:
      its inset stops at its default-text size and its text at 5.5vw (ticket 612). */
   .fleet-roster__filter input { padding-inline: min(0.8rem, 12.8px); font-size: min(0.8rem, 5.5vw); }
+  /* The facilitator's Wolf attack preparation on a 320px phone at 200% text: its
+     nested gutters stop at their default-text size, the hold notice text stops
+     at 5vw (FACILITATOR) and the Wolf card labels at 4.5vw (STRIKECARRIER), where
+     each word still fits in the widest monospace face (SF Mono). */
+  .gm-console__grid { gap: min(1rem, 16px); padding: min(1rem, 16px); }
+  .gm-console__module { padding: min(1rem, 16px); }
+  .gm-wolf-preparation { padding: min(0.8rem, 12.8px); }
+  .gm-wolf-preparation__fieldset { padding: min(0.7rem, 11.2px); }
+  .gm-event-alert--critical { padding: min(0.75rem, 12px) min(1rem, 16px); font-size: min(0.72rem, 5vw); }
+  .gm-wolf-preparation__field { font-size: min(0.66rem, 4.5vw); }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }
