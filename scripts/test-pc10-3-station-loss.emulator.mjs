@@ -159,7 +159,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
           useSessionStore.subscribe((state, prev) => {
             const pick = st => ({ pending: st.pendingCommands.length, freshness: st.sessionSnapshotFreshness, connection: st.connection,
               notice: st.communicationError?.kind ?? null, queuedFlag: st.communicationError?.queuedCommandNotCompleted ?? null,
-              seat: st.me?.seatId ?? null, updatedAt: st.session?.updatedAt ?? null, setupRevision: st.session?.setupRevision ?? null });
+              seat: st.me?.seatId ?? null, updatedAt: st.session?.updatedAt ?? null, setupRevision: st.session?.setupRevision ?? null,
+              active: st.me?.activeConsoleRoleId ?? null, hash: window.location.hash, seats: (st.seats ?? []).length, gen: st.me?.connectionGeneration ?? null });
             const now = pick(state), was = pick(prev);
             if (JSON.stringify(now) !== JSON.stringify(was)) window.__storeLog.push({ ms: Date.now() - t0, ...now });
           });
@@ -316,6 +317,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
       await page.screenshot({ path: join(evidenceDirectory, `${seatId}-draft-after-reselect.png`), fullPage: true });
       assert.deepEqual(deferred, []);
     } finally {
+      if (process.env.PC10_3_DIAGNOSE) ev.storeLogTail = await page.evaluate(() => window.__storeLog?.slice(-80)).catch(() => null);
       ev.timelineAfterHeal ??= ev.healedAt ? timeline(ev.healedAt) : [];
       ev.resumeReplies = ev.resumeReplies.filter(r => r.at >= (ev.healedAt ?? 0));
       if (ev.reselectAt) ev.timelineAfterReselect = timeline(ev.reselectAt);
