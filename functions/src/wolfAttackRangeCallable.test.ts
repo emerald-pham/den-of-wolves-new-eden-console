@@ -3276,3 +3276,22 @@ it.each(wolfRangeEscapeCases)('%s still refuses an escaping caller holding its c
     });
     expect([...testState.documents]).toEqual(saved);
   });
+
+it.each(['ring', 'nebula'] as const)(
+  'keeps a resolved attack\'s declared target ring readable after a ship reaches New Eden by the %s later that cycle (#594)',
+  async (via) => {
+    const f = admitCurrentAce();
+    const attack = testState.documents.get(f.path)!;
+    put(f.path, { ...attack, status: 'resolved', currentStep: 'resolved', airspaceLocked: false,
+      calculationReceipt: { ...attack.calculationReceipt as Fields, type: 'wolf-combat-calculation', step: 'resolved' } });
+    const session = testState.documents.get('sessions/s1')!;
+    put('sessions/s1', { ...session, turnPhase: { ...session.turnPhase as Fields,
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true } } });
+    const declared = await getPdfFighterAceCombatView.run(request({ sessionId: 's1' }, 'ace-current'));
+
+    // The attack is over and movement reopened: the Shepherd now reaches New Eden in the same cycle.
+    put('sessions/s1', { ...testState.documents.get('sessions/s1')!,
+      shipActionClosures: { shepherd: { reason: 'reached-new-eden', via, cycle: 1 } } });
+    await expect(getPdfFighterAceCombatView.run(request({ sessionId: 's1' }, 'ace-current'))).resolves.toEqual(declared);
+  },
+);
