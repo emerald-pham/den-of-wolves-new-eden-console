@@ -3623,7 +3623,10 @@ body {
 
 .jump-drive__eyebrow { margin: 0; color: var(--ship-accent-text, var(--ship-accent)); }
 .jump-drive__mode { color: var(--cic-cyan-hot); font-size: 0.56rem; text-align: right; }
-.jump-drive__readout { flex: 1 1 7rem; min-width: 6rem; }
+/* The readout is never narrower than its coordinates: when they and the digit
+   bank no longer fit side by side (a desktop at 200% text), the bank moves to
+   the next row instead of sitting over the digits. */
+.jump-drive__readout { flex: 1 1 7rem; min-width: min-content; }
 .jump-drive__label { display: block; }
 
 .jump-drive__value {
@@ -3632,6 +3635,7 @@ body {
   color: var(--cic-amber);
   font: 400 clamp(2rem, 8vw, 3.4rem)/0.9 var(--cic-display);
   letter-spacing: 0.16em;
+  overflow-wrap: normal;
   text-shadow: 0 0 12px color-mix(in srgb, var(--cic-amber) 48%, transparent);
 }
 
