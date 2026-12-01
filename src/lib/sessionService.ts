@@ -1233,6 +1233,43 @@ async function sendOrQueue(
   }
 }
 
+/** What an expired queued action is called in its notice (#461 story 17). */
+const QUEUED_COMMAND_LABELS: Readonly<Record<PendingCommand['kind'], string>> = {
+  claimGmInstance: 'GM claim',
+  kickGmInstance: 'GM device removal',
+  releaseGmInstance: 'GM release',
+  kickPlayer: 'player removal',
+  logoutGmAccess: 'GM access logout',
+  disconnectFromSession: 'disconnect',
+  fleeDestroyedShip: 'escape from a destroyed ship',
+  setCapybaraEnabled: 'Capybara setting',
+  setDioneEnabled: 'Dione setting',
+  setPressEnabled: 'Press setting',
+  setGmControlsLocked: 'GM controls lock',
+  setDebriefMode: 'debrief setting',
+  setActiveRoleEnabled: 'role setting',
+  applyRolePreset: 'role preset',
+  setActiveRoleConfiguration: 'role configuration',
+  confirmSetup: 'setup confirmation',
+  setFacilitatorResponsibility: 'facilitator lane change',
+  setFacilitatorCensusNote: 'census note',
+  deliverWolfCultIntelligence: 'Wolf Cult intelligence',
+  authorArbourVision: 'Arbour vision',
+  authorFacilitatorRuleCall: 'rule call',
+  setCandidatePlanCheckpoint: 'candidate plan checkpoint',
+  transitionCrisis: 'crisis change',
+  setDiseaseQuarantine: 'quarantine change',
+  admitVoyage33: 'Voyage 33 admission',
+  recordZealotryResponse: 'zealotry response',
+  submitCivilUnrestGrievance: 'Civil Unrest grievance',
+  recordCivilUnrestResolution: 'Civil Unrest resolution',
+  claimSeat: 'station claim',
+  releaseSeat: 'station release',
+  assignRole: 'role assignment',
+  releaseRole: 'role release',
+  popShipConfetti: 'celebration',
+};
+
 /**
  * Report a queued command that was not sent or was refused. The reselect
  * instruction drives the station chooser redirect and guards a stale route
@@ -1303,7 +1340,7 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
       store.removeCommand(command.id);
       reportQueuedCommandProblem(() => store.setCommunicationError({
         code: 'Wolf Intercepted Request Timeout',
-        message: 'The queued command expired before the connection returned.',
+        message: `Your queued ${QUEUED_COMMAND_LABELS[command.kind]} expired before the connection returned and was not sent. Review the live state and enter it again if it is still needed.`,
       }));
       continue;
     }
