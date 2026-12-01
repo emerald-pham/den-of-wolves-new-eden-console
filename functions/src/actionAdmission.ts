@@ -1100,6 +1100,16 @@ export const ACTION_ADMISSION = {
       'seat, no pending replacement), Gorgoneion admitted and docked at an active host, before the ' +
       'first mission card is dealt and support unused; writes the caller\'s private view document.',
   },
+  getNebulaJumpWorkspace: {
+    actor: [['active-player', 'player-role'], ['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read-only fleet-group projection: a player reads only their own current fleet group, a ' +
+      'facilitator names a group from a live owned GM instance; readable in every session phase so a ' +
+      'committed Deep Nebula result survives reconnect and the ending. Only the facilitator view carries ' +
+      'the private scouting modifier, earlier losses and calculations.',
+  },
   getPdfEscortWingLaunch: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
     wolfAttack: { exception: 'Returns a waiting view unless the declared attack is at its ' +

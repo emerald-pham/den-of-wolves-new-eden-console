@@ -518,6 +518,10 @@ import {
 import { CapybaraDamageDeckExhaustedError, SHIP_DAMAGE_DECKS, drawShipDamage, shipDamage, type ShipDamageState } from './shipDamage';
 import { destructionTransition, escapePodCapacityForShip } from './shipDestruction';
 import { totalFleetLossOutcome } from './totalFleetLoss';
+import {
+  NEBULA_CODE, NEBULA_THRESHOLD, nebulaPriorLosses, nebulaScoutModifier, parseNebulaJumpState,
+  type NebulaJumpState,
+} from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
 import {
   missionDeckStateFromCards,
@@ -21580,6 +21584,107 @@ export const jumpShip = onCall<{
       },
     });
     return reply;
+  });
+});
+
+function nebulaJumpStateRef(sessionId: string): DocumentReference {
+  return db.doc(`sessions/${sessionId}/serverState/nebulaJumps`);
+}
+
+/** The locked chart's Deep Nebula coordinate. */
+function nebulaCoordinateForSession(session: DocumentSnapshot): string {
+  const site = Object.entries(organiserSitesForChart(lockedNavigationChart(session)))
+    .find(([, entry]) => entry.code === NEBULA_CODE);
+  if (!site) throw commandError('failed-precondition', 'The locked chart has no Deep Nebula.', 'malformed-input');
+  return site[0];
+}
+
+/** A fleet group knows the Nebula once one of its vessels recorded the candidate discovery there. */
+function groupDiscoveredNebula(navigation: DocumentSnapshot, vesselIds: readonly string[], coordinate: string): boolean {
+  const history = navigation.exists ? navigation.get('systemHistory') : undefined;
+  return vesselIds.some((shipId) => {
+    const ship = isRecord(history) ? history[shipId] : undefined;
+    const entry = isRecord(ship) ? ship[coordinate] : undefined;
+    const found = isRecord(entry) ? entry.candidateDiscovery : undefined;
+    return isRecord(found) && found.code === NEBULA_CODE;
+  });
+}
+
+function parseStoredNebulaJumps(snapshot: DocumentSnapshot): NebulaJumpState {
+  try {
+    return parseNebulaJumpState(snapshot.exists ? snapshot.data() : undefined);
+  } catch (cause) {
+    throw commandError('failed-precondition',
+      cause instanceof Error ? cause.message : 'The Deep Nebula attempt record is malformed.', 'malformed-input');
+  }
+}
+
+/**
+ * A fleet group's Deep Nebula workspace. Members of the group read each of its
+ * ships' committed outcome and paid fuel; only a live facilitator instance
+ * also reads the private scouting modifier, earlier losses and calculations.
+ */
+export const getNebulaJumpWorkspace = onCall<{
+  sessionId?: unknown; instanceId?: unknown; groupId?: unknown;
+}>(async (request) => {
+  const uid = requireSignedInUid(request.auth);
+  const raw = request.data;
+  if (!isRecord(raw) || Object.keys(raw).some((key) => !['sessionId', 'instanceId', 'groupId'].includes(key)) ||
+      typeof raw.sessionId !== 'string' || !/^[\w-]{1,128}$/.test(raw.sessionId) ||
+      (raw.instanceId !== undefined && (typeof raw.instanceId !== 'string' || !/^[\w-]{1,128}$/.test(raw.instanceId))) ||
+      (raw.groupId !== undefined && (typeof raw.groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(raw.groupId)))) {
+    throw new HttpsError('invalid-argument', 'Choose a current session to read the Deep Nebula workspace.');
+  }
+  const sessionId = raw.sessionId;
+  const instanceId = raw.instanceId as string | undefined;
+  return db.runTransaction(async (tx: Transaction) => {
+    const [session, player, instance, groups, navigation, stored, markers] = await Promise.all([
+      tx.get(db.doc(`sessions/${sessionId}`)),
+      tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+      instanceId ? tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)) : Promise.resolve(undefined),
+      tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
+      tx.get(navigationStateRef(sessionId)),
+      tx.get(nebulaJumpStateRef(sessionId)),
+      tx.get(db.collection(`sessions/${sessionId}/deepNebulaScans`)),
+    ]);
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const facilitator = player.get('role') === 'gm';
+    if (facilitator ? !instance || !isLiveGmInstance(instance, player, uid)
+      : !playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], player, new Date())) {
+      throw new HttpsError('permission-denied', 'A current fleet member or facilitator instance is required.');
+    }
+    const groupId = facilitator ? raw.groupId : player.get('fleetGroupId');
+    const group = groups.docs.map((snapshot) => fleetGroupRecord(snapshot.data()))
+      .find((entry) => entry?.id === groupId);
+    if (!group || (!facilitator && !group.memberUids.includes(uid))) {
+      throw new HttpsError('permission-denied', 'Deep Nebula results stay within the current fleet group.');
+    }
+    const cycle = sessionTurn(session.get('currentTurn'));
+    const coordinate = nebulaCoordinateForSession(session);
+    const activeVesselIds = activeVesselIdsForSession(session);
+    const vesselIds = group.vesselIds.filter((shipId) => activeVesselIds.includes(shipId));
+    const base = { type: 'nebula-jump-workspace' as const, sessionId, groupId: group.id, cycle };
+    if (!groupDiscoveredNebula(navigation, vesselIds, coordinate)) return { ...base, coordinate: null, ships: [] };
+    const state = parseStoredNebulaJumps(stored);
+    const damage = shipDamage(session.get('shipDamage'));
+    const ships = vesselIds.map((shipId) => {
+      const attempt = state.attempts[shipId];
+      return {
+        shipId,
+        status: attempt?.outcome ?? (damage[shipId]?.destroyed === true ? 'destroyed' : 'awaiting'),
+        ...(attempt ? { result: { outcome: attempt.outcome, fuelSpent: attempt.fuelSpent, cycle: attempt.cycle } } : {}),
+      };
+    });
+    return {
+      ...base, coordinate, ships,
+      ...(facilitator ? { private: {
+        scoutModifier: nebulaScoutModifier(markers.docs.map((marker) => ({ id: marker.id, data: marker.data() })),
+          { sessionId, coordinate, cycle }),
+        priorLosses: nebulaPriorLosses(state, coordinate),
+        threshold: NEBULA_THRESHOLD,
+        attempts: vesselIds.flatMap((shipId) => state.attempts[shipId] ? [state.attempts[shipId]] : []),
+      } } : {}),
+    };
   });
 });
 
