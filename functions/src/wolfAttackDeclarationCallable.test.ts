@@ -785,6 +785,117 @@ it('declares a fourth same-cycle P Station attack from the immutable survivor ro
   expect(mock.documents.get(finalizationAuditPath)).toEqual(auditBeforeDoctor);
 });
 
+it('continues the attack revision for a same-cycle Station repeat and replays a lost declaration once', async () => {
+  // Y3.1: every combat choice binds only (cycle, attack revision). A Station
+  // repeat is declared in the same cycle as the attack it follows, so it must
+  // start above every revision that attack used. Otherwise a choice composed
+  // against the earlier attack, for example from a reconnecting console's stale
+  // view, would land in the repeat.
+  const sequence = {
+    type: 'p-station-sequence', sequenceId: 'wolf-p-station-jump-station', groupId: 'fleet-1',
+    chart: 'B', coordinate: '1964', stationId: 'P', sourceTransitionId: 'jump-station',
+    sourceCycle: 1, attackNumber: 1,
+  };
+  const survivors = [{ instanceId: '0:wolf-battlestation', shipId: 'wolf-battlestation', target: 'aegis' }];
+  const ranges = [
+    { range: 'long-range', targetSnapshot: [], targetShifts: [], destroyedInstanceIds: ['1:wolf-destroyer'] },
+    { range: 'medium-range', targetSnapshot: [], targetShifts: [], destroyedInstanceIds: [] },
+    { range: 'short-range', targetSnapshot: [], targetShifts: [], destroyedInstanceIds: [] },
+  ];
+  const receipt = {
+    type: 'wolf-combat-calculation', version: 1, requestId: 'wolf-final-wolf-attack-station-1',
+    phase: { turn: 1, phase: 'coordination', serverTime: '2026-10-03T20:00:00.000Z',
+      deadlineAt: '2026-10-03T20:10:00.000Z', overrun: false },
+    targeting: { ring: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'], rolls: [] },
+    ranges, boarding: [], fleetDamage: [],
+    forceField: { status: 'unavailable', preventedDamage: 0 },
+    returningInstanceIds: survivors.map(({ instanceId }) => instanceId),
+    survivingWolfShips: survivors,
+  };
+  const pRepeatContext = {
+    type: 'p-station-repeat', sequenceId: sequence.sequenceId, groupId: sequence.groupId,
+    chart: 'B', coordinate: '1964', stationId: 'P', sourceTransitionId: 'jump-station',
+    sourceCycle: 1, parentAttackId: 'wolf-attack-station-1', parentAttackNumber: 1,
+    parentTurn: 1, nextAttackNumber: 2,
+  };
+  const pStationRepeat = {
+    status: 'repeat', sequenceId: sequence.sequenceId, context: pRepeatContext,
+    targetGroupId: 'fleet-1', threatSourceId: 'arrival-jump-station', turn: 1, nextAttackNumber: 2,
+    sourceInstanceIds: survivors.map(({ instanceId }) => instanceId),
+    survivors: survivors.map(({ instanceId, shipId }) => ({ instanceId, shipId })),
+    window: { status: 'due', turn: 1, revision: 5, targetGroupId: 'fleet-1',
+      threatSiteCode: 'P', threatSourceId: 'arrival-jump-station' },
+    preparation: { turn: 1, shipIds: survivors.map(({ shipId }) => shipId), targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '', revision: 3,
+      compositionKind: 'p-station-repeat', targetGroupId: 'fleet-1' },
+  };
+  const prior: Fields = {
+    type: 'wolf-attack-state', status: 'resolved', currentStep: 'resolved',
+    attackId: 'wolf-attack-station-1', announcementId: 'wolf-attack-station-1', turn: 1, attackNumber: 1,
+    revision: 14, finalizationRevision: 14, postFinalizationRevision: 0,
+    airspaceLocked: false, parkingReleaseCondition: 'normal-movement-reopened',
+    resolvedAt: '2026-10-03T20:00:00.000Z', deadlineAt: '2026-10-03T20:10:00.000Z',
+    finalizationRequestId: receipt.requestId, calculationReceipt: receipt,
+    combatRoster: [
+      { ...survivors[0], damageTaken: 0, destroyed: false },
+      { instanceId: '1:wolf-destroyer', shipId: 'wolf-destroyer', target: 'aegis', damageTaken: 2, destroyed: true },
+    ],
+    rangeReceipts: ranges, pStationSequence: sequence, pStationRepeat,
+  };
+  put('sessions/s1/wolfAttackState/current', prior);
+  put('sessions/s1/wolfAttackState/current/audit/wolf-finalized-1', {
+    type: 'wolf-attack-finalization', turn: 1, revision: 14, actorUid: 'server',
+    attackId: prior.attackId, requestId: receipt.requestId, receipt, attackNumber: 1,
+    pStationSequence: sequence, rangeReceipts: ranges, pStationRepeat,
+  });
+  session({ chartSelectionLocked: true, chartId: 'B' });
+  put('sessions/s1/serverState/navigation', { revision: 0, pursuitGroups: { 'fleet-1': 4 } });
+  put('sessions/s1/serverState/wolfArrivalPressure/groups/fleet-1', {
+    type: 'wolf-base-arrival-pressure-state', groupId: 'fleet-1', chart: 'B', revision: 1,
+    entries: [{
+      type: 'wolf-base-arrival-pressure', status: 'operational', groupId: 'fleet-1', chart: 'B',
+      coordinate: '1964', siteCode: 'P', sourceShipId: 'aegis', sourceTransitionId: 'jump-station',
+      cycle: 1, revision: 1, attackStatus: 'scheduled', arrivalTiming: 'immediate',
+      minimumBattleStations: 1, minimumOtherShipDamage: 20,
+      missionAccess: 'blockedWhileWolfForcesRemain', recurringUntil: ['allWolfForcesDestroyed'],
+    }],
+  });
+  put('sessions/s1/wolfAttackPressure/arrival-jump-station', {
+    type: 'wolf-base-arrival-pressure-schedule', status: 'scheduled', sessionId: 's1',
+    groupId: 'fleet-1', chart: 'B', coordinate: '1964', siteCode: 'P', sourceShipId: 'aegis',
+    sourceTransitionId: 'jump-station', sourceCycle: 1, arrivalTiming: 'immediate',
+    minimumBattleStations: 1, minimumOtherShipDamage: 20,
+    recurringUntil: ['allWolfForcesDestroyed'], missionAccess: 'blockedWhileWolfForcesRemain',
+  });
+  dueWindow({ status: 'due', turn: 1, revision: 5, targetGroupId: 'fleet-1',
+    threatSiteCode: 'P', threatSourceId: 'arrival-jump-station' });
+  preparation({ turn: 1, revision: 3, shipIds: ['wolf-battlestation'],
+    compositionKind: 'p-station-repeat', targetGroupId: 'fleet-1', targetAssignments: [], modifiers: [], notes: '' });
+
+  const declared = await declareWolfAttack.run(request({
+    ...baseData, requestId: 'wolf-station-attack-two', expectedRevision: 3,
+  }));
+  const statePath = 'sessions/s1/wolfAttackState/current';
+  const repeat = mock.documents.get(statePath)!;
+  expect(repeat).toMatchObject({ attackNumber: 2, turn: 1, previousAttackId: 'wolf-attack-station-1' });
+  // The repeat starts above every revision the first attack used in Cycle 1.
+  expect(repeat.revision).toBe(15);
+  expect(declared).toMatchObject({ status: 'committed', turn: 1, revision: 15 });
+  expect(mock.documents.get('sessions/s1/wolfAttackAudience/current')).toMatchObject({ turn: 1, revision: 15 });
+
+  // The GM's lost acknowledgement is retried after a reconnect: the same
+  // declaration is returned and no further Station attack is declared.
+  const committed = structuredClone(repeat);
+  mock.update.mockClear();
+  mock.set.mockClear();
+  await expect(declareWolfAttack.run(request({
+    ...baseData, requestId: 'wolf-station-attack-two', expectedRevision: 3,
+  }))).resolves.toEqual(declared);
+  expect(mock.documents.get(statePath)).toEqual(committed);
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('rejects changed finalization and post-finalization revision bindings', () => {
   const prior = resolvedPriorAttack({ state: { revision: 9, finalizationRevision: 8, postFinalizationRevision: 1 } });
   const statePath = 'sessions/s1/wolfAttackState/current';
