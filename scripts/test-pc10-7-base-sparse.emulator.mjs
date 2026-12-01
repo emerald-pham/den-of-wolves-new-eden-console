@@ -1030,6 +1030,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
       assert.equal(advanced.verified.currentTurn, 2, 'The cycle advances exactly once.');
       const replayByWinner = await S.call(advanced.winner, 'advanceTurn', advanced.request.data);
       evidence.races.push({ label: 'advanceTurn (winner exact replay)', status: replayByWinner.status,
+        error: replayByWinner.error?.status ?? null, message: String(replayByWinner.error?.message ?? '').slice(0, 160),
         resultStatus: replayByWinner.result?.status ?? null, currentTurn: (await S.data()).currentTurn });
       assert.equal((await S.data()).currentTurn, 2, 'The winner\'s exact retry does not advance again.');
       await crossReplay(S, 'advanceTurn', advanced.winner, advanced.request);
@@ -1074,7 +1075,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
     assert.ok(zeroFacts.seats.filter((seat) => zero.roster.includes(seat.id)).every((seat) => seat.status === 'open' && seat.holderRole === null));
     const zeroHold = (await zero.data()).turnPhase.timerPause;
     if (zeroHold) {
-      const cleared = await zero.call('gm', 'clearTurnAdvanceInterstitial', { requestId: randomUUID(), expectedCycle: 1, expectedPausedAt: zeroHold.pausedAt });
+      // The briefing clear takes no facilitator instance (its request shape is closed).
+      const cleared = await http(zero.gm, 'clearTurnAdvanceInterstitial', { sessionId: zero.sessionId, requestId: randomUUID(),
+        expectedCycle: 1, expectedPausedAt: zeroHold.pausedAt });
+      actions.push({ at: new Date().toISOString(), session: 'zero', actor: 'gm', via: 'http', name: 'clearTurnAdvanceInterstitial',
+        status: cleared.status, ...(cleared.error ? { error: cleared.error.status, message: String(cleared.error.message).slice(0, 200) } : {}) });
       evidence.checks.g31ZeroBriefing = { status: cleared.status, error: cleared.error?.message ?? null };
     }
     const zeroAdvance = await zero.accepted('gm', 'advanceTurn', { requestId: randomUUID(), expectedTurn: 1, overridePhaseTimer: true });
