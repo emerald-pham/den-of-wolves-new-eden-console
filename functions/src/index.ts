@@ -7533,7 +7533,8 @@ function destroyedHostShuttlePatch(
  * #611: the facilitator's account of unheld craft at a destroyed ship, when
  * there were any. Where they parked names other fleet groups' ships, so it is
  * kept in the GM-only Shuttle control audit, never on the member-readable
- * damage draw.
+ * damage draw. Transfers store their audit there under their request id, so
+ * this record's id has a '.', which no request id can contain.
  */
 function writeUnheldCraftDestructionAudit(
   writer: { set(ref: DocumentReference, data: Record<string, unknown>): unknown },
@@ -7544,7 +7545,7 @@ function writeUnheldCraftDestructionAudit(
 ): void {
   if (!transition || (transition.unheldParkingDecisions.length === 0 &&
     transition.strandedUnheldShuttleIds.length === 0)) return;
-  writer.set(db.doc(`sessions/${sessionId}/shuttleControlAudit/${eventId}`), {
+  writer.set(db.doc(`sessions/${sessionId}/shuttleControlAudit/unheld.${eventId}`), {
     type: 'unheld-craft-at-destroyed-host', sessionId, shipId, eventId,
     unheldCraftAtDestroyedHosts: {
       parked: transition.unheldParkingDecisions, stranded: transition.strandedUnheldShuttleIds,
