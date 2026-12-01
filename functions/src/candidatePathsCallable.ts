@@ -300,8 +300,13 @@ export function createCandidateCallables(d: Dependencies) {
           const reply: CandidateEditionReply = { type: 'candidate-edition-result', status: 'committed',
             sessionId: choice.sessionId, requestId: choice.requestId, revision: nextRevision,
             edition: choice.edition, summary };
+          // #606: a changed edition moves the candidate revision, so the session header moves in the
+          // same commit; open candidate panels re-read on the header change. The header gains only
+          // the timestamp, no candidate content.
           return { kind: 'commit', reply,
-            writes: changed ? [{ kind: 'set', reference: stateRef, fields: nextState }] : NO_DOMAIN_WRITES };
+            writes: changed ? [{ kind: 'set', reference: stateRef, fields: nextState },
+              { kind: 'update', reference: db.doc(`sessions/${choice.sessionId}`), fields: { updatedAt: d.serverTimestamp() } }]
+              : NO_DOMAIN_WRITES };
         },
       });
       return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;

@@ -819,6 +819,36 @@ describe('An open candidate panel learns of another member\'s contribution (#602
   });
 });
 
+describe('An open candidate panel learns of an N/O rules edition change (#606)', () => {
+  const editionChoice = (requestId: string, edition: 'home' | 'deluxe') => request({ sessionId: 's1', requestId,
+    expectedRevision: 0, expectedGroupId: 'fleet-1', instanceId: 'instance1', edition }, 'gm');
+
+  it('moves the session header timestamp in the same commit as the edition change, and nothing else', async () => {
+    put('sessions/s1', { ...documents.get('sessions/s1')!, updatedAt: 'before-edition' });
+    const before = structuredClone(documents.get('sessions/s1')!);
+
+    await expect(handlers.selectEdition(editionChoice('edition-header', 'deluxe')))
+      .resolves.toMatchObject({ status: 'committed', revision: 1, edition: 'deluxe' });
+
+    // The header carries no candidate content, only the fact that the session moved.
+    expect(documents.get('sessions/s1')).toEqual({ ...before, updatedAt: 'server-time' });
+  });
+
+  it('leaves the session header alone when the edition does not change or a retry replays', async () => {
+    put('sessions/s1', { ...documents.get('sessions/s1')!, updatedAt: 'before-edition' });
+
+    await expect(handlers.selectEdition(editionChoice('edition-same', 'home')))
+      .resolves.toMatchObject({ status: 'committed', revision: 0 });
+    expect(documents.get('sessions/s1')!.updatedAt).toBe('before-edition');
+
+    await handlers.selectEdition(editionChoice('edition-change', 'deluxe'));
+    put('sessions/s1', { ...documents.get('sessions/s1')!, updatedAt: 'after-commit' });
+    await expect(handlers.selectEdition(editionChoice('edition-change', 'deluxe')))
+      .resolves.toMatchObject({ status: 'replayed' });
+    expect(documents.get('sessions/s1')!.updatedAt).toBe('after-commit');
+  });
+});
+
 describe('A fleet that reaches New Eden by more than one route settles once (server review 1)', () => {
   it.each([
     // #609: the success names the route of the fleet's earliest arrival, so the earlier Nebula arrival names O.

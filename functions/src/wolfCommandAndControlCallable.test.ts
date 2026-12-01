@@ -621,3 +621,37 @@ it.each([
     fighterLaunchChoices: { maliades: { status: 'unavailable', actorUid: 'server', reason: 'uncharged' } },
   });
 });
+
+it('#611 holds targeting on a malformed Dione maintenance record and tells the facilitator how to continue', async () => {
+  currentGame({ commander: false });
+  makeMaliadesLaunchable();
+  const group = mock.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  mock.documents.set('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...(group.memberUids as string[]), 'dione-1'],
+    memberShipIds: { ...(group.memberShipIds as Fields), 'dione-1': 'dione' } });
+  mock.documents.set('sessions/s1/players/dione-1', { ...mock.documents.get('sessions/s1/players/dione-1')!,
+    fleetGroupId: 'fleet-1' });
+  const sessionFields = mock.documents.get('sessions/s1')!;
+  // A charge ledger that is not a list: genuinely malformed, so it still fails closed.
+  mock.documents.set('sessions/s1', { ...sessionFields, maintenanceCycles: {
+    ...(sessionFields.maintenanceCycles as Fields),
+    dione: { turn: 1, step: 7, revision: 9, results: { '5': 'Reactor powered up.' }, charges: 'fighter-bay', refuelled: [] },
+  } });
+  await passAegisCommandAndControl.run(request({
+    sessionId: 's1', requestId: 'pass-cnc-611', expectedTurn: 1, expectedRevision: 1,
+  }));
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const held = structuredClone(mock.documents.get('sessions/s1/wolfAttackState/current')!);
+  // The hold is recorded once; another trigger run writes nothing new.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toEqual(held);
+  expect(state.currentStep).toBe('targeting');
+  expect(state.resolutionBlocker).toMatchObject({
+    revision: state.revision, turn: 1, step: 'targeting',
+    message: expect.stringMatching(/Dione maintenance/),
+    remedy: expect.stringMatching(/Attack progress recovery/),
+  });
+});
