@@ -88,6 +88,33 @@ it('shows the current session personnel count in the top-right header', async ()
   expect(screen.getByText('4 connected to CIC')).toBeVisible();
 });
 
+it('reopens the personnel count after an expired member’s listener is denied and shows the current count after the next accepted resume', async () => {
+  useSessionStore.getState().setMe({ ...connectedPlayer('u1'), fleetGroupId: 'fleet-1', connectionGeneration: 2 });
+  // A fake listener: a denied read clears its roster and ends; it delivers nothing more.
+  const listeners: Array<{ onPlayers: (players: readonly Player[]) => void; ended: boolean }> = [];
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
+    const listener = { onPlayers, ended: false };
+    listeners.push(listener);
+    return () => { listener.ended = true; };
+  });
+  const open = () => listeners.filter((listener) => !listener.ended);
+  render(<MemoryRouter><AppHeader /></MemoryRouter>);
+  await act(async () => { await Promise.resolve(); });
+  act(() => open().forEach((listener) => listener.onPlayers([connectedPlayer('u1'), connectedPlayer('u2'), connectedPlayer('u3')])));
+  expect(await screen.findByText('3 connected to CIC')).toBeVisible();
+
+  // While every member is away the server expires this member and the rules deny the roster listener.
+  act(() => open().forEach((listener) => { listener.ended = true; listener.onPlayers([]); }));
+  // The accepted resume issues a new connection generation.
+  act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, connectionGeneration: 3 }));
+  await act(async () => { await Promise.resolve(); });
+  act(() => open().forEach((listener) => listener.onPlayers([
+    connectedPlayer('u1'), connectedPlayer('u2'), connectedPlayer('u3'), connectedPlayer('u4'),
+  ])));
+
+  expect(await screen.findByText('4 connected to CIC')).toBeVisible();
+});
+
 it('keeps the detailed status instrument out of player app chrome', async () => {
   useSessionStore.getState().setMe(connectedPlayer('u1'));
   useSessionStore.getState().setSession({
