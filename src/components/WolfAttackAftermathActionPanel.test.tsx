@@ -236,3 +236,24 @@ it('shows normalised copy instead of the server text when the aftermath choice i
     .toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
   expect(within(panel).queryByText(/ledger revision/)).not.toBeInTheDocument();
 });
+
+it('reopens after an expired member’s listener is denied and offers the aftermath after the next accepted resume', () => {
+  // A fake listener: a denied read reports no view and ends; it delivers nothing more.
+  const listeners: Array<{ publish: (next: WolfAttackMemberView | null) => void; ended: boolean }> = [];
+  mocks.subscribe.mockReset().mockImplementation((_sessionId, publish) => {
+    const listener = { publish, ended: false };
+    listeners.push(listener);
+    return () => { listener.ended = true; };
+  });
+  const deliver = (next: WolfAttackMemberView | null) => listeners.filter((listener) => !listener.ended)
+    .forEach((listener) => { listener.publish(next); if (next === null) listener.ended = true; });
+  act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, connectionGeneration: 2 }));
+  renderPanel('doctor');
+
+  act(() => deliver(null));
+  act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, connectionGeneration: 3 }));
+  act(() => deliver(member));
+
+  const panel = screen.getByRole('region', { name: 'Doctor Medical Aid' });
+  expect(within(panel).getByRole('checkbox', { name: /AEGIS.*500 population loss/i })).toBeInTheDocument();
+});

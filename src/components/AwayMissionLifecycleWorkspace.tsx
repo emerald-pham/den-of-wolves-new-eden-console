@@ -1,4 +1,5 @@
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { missionOverrunForCurrentPhase } from '@/lib/awayMissionPresentation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import AwayMissionLifecyclePanel from './AwayMissionLifecyclePanel';
@@ -221,10 +222,18 @@ export default function AwayMissionLifecycleWorkspace({
     projectionMissing: false,
   });
 
+  const resumeGeneration = useResumeGeneration();
+
   useEffect(() => {
     setFeed({ status: 'loading', missions: [], projectionMissing: false });
-    return subscribeToOwnAwayMissionLifecycles(sessionId, actorUid, setFeed);
   }, [sessionId, actorUid]);
+
+  // Reopens on each accepted resume: rules end this listener while the member
+  // is expired. Missions already shown stay mounted while it loads again.
+  useEffect(() => subscribeToOwnAwayMissionLifecycles(sessionId, actorUid, (next) => {
+    setFeed((previous) => next.status === 'loading' && next.missions.length === 0 &&
+      previous.missions.length > 0 ? previous : next);
+  }), [sessionId, actorUid, resumeGeneration]);
 
   if (feed.status === 'loading' && feed.missions.length === 0) return null;
   if (feed.status === 'ready' && feed.missions.length === 0 && !feed.projectionMissing) return null;

@@ -758,3 +758,17 @@ describe('A ship that reached New Eden by the Ring or the Nebula is out of play 
     expect([...documents.entries()]).toEqual(before);
   });
 });
+
+describe('No ship leaves play while a Wolf attack is unresolved (#594)', () => {
+  it('refuses Ring passage during a declared attack, so the ship stays in that attack\'s target ring', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    put('sessions/s1/wolfAttackState/current', { type: 'wolf-attack-state', status: 'declared',
+      currentStep: 'targeting', airspaceLocked: true, turn: 6, revision: 1, attackId: 'wolf-attack-594' });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('aegis-during-attack', 3,
+      { action: 'ring-passage', shipId: 'aegis' })))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...documents.entries()]).toEqual(before);
+    expect(documents.get('sessions/s1')!.shipActionClosures).toBeUndefined();
+  });
+});

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { IntelligenceInvestigation, Player, PrivateLoyalty } from '@/types/game';
 import FocusDialog from './FocusDialog';
 import { findConsoleRole } from '@/data/roles';
@@ -63,6 +64,7 @@ export default function PrivateLoyaltyPanel() {
   const endgameEvaluation = useSessionStore((state) =>
     isEndgameEvaluationPhase(state.session?.phase));
   const me = useSessionStore((state) => state.me);
+  const resumeGeneration = useResumeGeneration();
   const identity = JSON.stringify([
     sessionId, me?.uid, me?.role, me?.activeConsoleRoleId, me?.replacementRoleId,
     me?.replacementStatus, me?.fleetGroupId,
@@ -119,6 +121,11 @@ export default function PrivateLoyaltyPanel() {
     setInvestigation(null);
     setInvestigationPending(false);
     setInvestigationError('');
+  }, [loyalty?.kind, me?.fleetGroupId, me?.replacementStatus, me?.role, me?.sessionId, me?.uid, sessionId]);
+  // Reopens on each accepted resume: rules end these listeners while the
+  // member is expired. A chosen target and pending result reset only on an
+  // identity change.
+  useEffect(() => {
     if (loyalty?.kind !== 'intelligence-agent' || !sessionId || !me?.uid ||
         me.role !== 'player' || me.sessionId !== sessionId || me.replacementStatus != null) return;
     const stopInvestigation = subscribeIntelligenceInvestigation(
@@ -136,7 +143,8 @@ export default function PrivateLoyaltyPanel() {
       stopTargets();
       stopInvestigation();
     };
-  }, [loyalty?.kind, me?.fleetGroupId, me?.replacementStatus, me?.role, me?.sessionId, me?.uid, sessionId]);
+  }, [loyalty?.kind, me?.fleetGroupId, me?.replacementStatus, me?.role, me?.sessionId, me?.uid, resumeGeneration,
+    sessionId]);
   if (!loyalty || !privateReader) return null;
 
   const discloseAndroidProof = async () => {
