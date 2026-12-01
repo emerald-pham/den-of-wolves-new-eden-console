@@ -535,7 +535,8 @@ import {
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
 import {
-  publicShipActionClosures, shipActionClosureRefusal, shipOutOfPlay, type ShipActionClosureReason,
+  publicShipActionClosures, shipActionClosureRefusal, shipClosedSinceCycle, shipOutOfPlay,
+  type ShipActionClosureReason,
 } from './shipActionClosures';
 import {
   missionDeckStateFromCards,
@@ -1005,6 +1006,10 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
     if (prior.exists) {
       throw new HttpsError('failed-precondition', 'Mission rewards already have a delivery receipt.');
     }
+    // A pending delivery to a ship that has left the fleet's play (it reached
+    // New Eden) is refused with the reason; the leader may drop off elsewhere.
+    const outOfPlay = shipActionClosureRefusal(session.get('shipActionClosures'), shipId);
+    if (outOfPlay) throw new HttpsError('failed-precondition', outOfPlay);
     const rawInventories = session.get('shipResources');
     if (rawInventories !== undefined && (!isRecord(rawInventories) ||
         (Object.hasOwn(rawInventories, shipId) && !isRecord(rawInventories[shipId])))) {
@@ -15499,6 +15504,8 @@ export const transitionCrisis = onCall<{
           if (disease.affectedShipIds.some(id => !activeShips.includes(id) || !isFleetShipId(id))) {
             throw commandError('failed-precondition', 'Every affected ship must be active in this session.', 'conflict');
           }
+          // An outbreak cannot be drafted for, or delivered to, a ship that left the fleet's play.
+          for (const id of disease.affectedShipIds) requireShipInPlay(authority.session, id);
         }
         const revision = currentRevision + 1;
         const result: CrisisTransitionResult = {
@@ -25416,7 +25423,10 @@ function wolfAttackActiveVesselIds(session: DocumentSnapshot): readonly string[]
   return [...stored] as string[];
 }
 
-function configuredWolfTargetRingForSession(session: DocumentSnapshot): WolfTargetRing {
+function configuredWolfTargetRingForSession(
+  session: DocumentSnapshot,
+  keepClosed: (shipId: string) => boolean = () => false,
+): WolfTargetRing {
   const activeVesselIds = wolfAttackActiveVesselIds(session);
   const storedPlayerCount = session.get('playerCount');
   const storedExpansion = session.get('expansion');
@@ -25434,7 +25444,7 @@ function configuredWolfTargetRingForSession(session: DocumentSnapshot): WolfTarg
     // A ship out of the fleet's play (it reached New Eden) is no Wolf target.
     const closures = session.get('shipActionClosures');
     return configuredWolfAttackTargetRing(activeVesselIds, { playerCount, expansion })
-      .filter((shipId) => !shipOutOfPlay(closures, shipId));
+      .filter((shipId) => !shipOutOfPlay(closures, shipId) || keepClosed(shipId));
   } catch (error) {
     throw commandError(
       'failed-precondition',
@@ -25447,8 +25457,9 @@ function configuredWolfTargetRingForSession(session: DocumentSnapshot): WolfTarg
 function configuredWolfTargetRingForGroup(
   session: DocumentSnapshot,
   targetGroupVesselIds: readonly string[],
+  keepClosed?: (shipId: string) => boolean,
 ): WolfTargetRing {
-  const fullRing = configuredWolfTargetRingForSession(session);
+  const fullRing = configuredWolfTargetRingForSession(session, keepClosed);
   const members = new Set(targetGroupVesselIds);
   const ring = fullRing.filter((target) => members.has(target));
   if (ring.length === 0 || ring.length !== new Set(ring).size) {
@@ -25457,15 +25468,37 @@ function configuredWolfTargetRingForGroup(
   return ring;
 }
 
+/** The target ring an attack's stored receipt was declared with, or none when it has no receipt yet. */
+function declaredWolfAttackRing(state: DocumentSnapshot): readonly string[] {
+  const calculation = state.get('calculationReceipt');
+  if (!isRecord(calculation)) return [];
+  const targeting = parseWolfTargetingReceipt(calculation.targeting);
+  if (targeting) return targeting.ring;
+  const ring = calculation.targetRing;
+  return Array.isArray(ring) && ring.every((shipId) => typeof shipId === 'string') ? ring as string[] : [];
+}
+
+/**
+ * The attack's target ring, fixed when it was declared (#594). No ship can
+ * leave play while an attack is unresolved: the Deep Nebula long jump holds
+ * and Ring passage waits for Coordination. A ship that reaches New Eden after
+ * the attack resolved, in the attack's cycle, stays in the ring that attack's
+ * receipts were declared with; it is out of every later attack's ring.
+ */
 function configuredWolfTargetRingForAttack(
   session: DocumentSnapshot,
   state: DocumentSnapshot,
 ): WolfTargetRing {
+  const declared = declaredWolfAttackRing(state);
+  const turn = state.get('turn');
+  const closures = session.get('shipActionClosures');
+  const keepClosed = (shipId: string) => declared.includes(shipId) && Number.isSafeInteger(turn) &&
+    shipClosedSinceCycle(closures, shipId, turn as number);
   const targetGroupVesselIds = state.get('targetGroupVesselIds');
   return Array.isArray(targetGroupVesselIds) && targetGroupVesselIds.length > 0 &&
     targetGroupVesselIds.every((vesselId) => typeof vesselId === 'string')
-    ? configuredWolfTargetRingForGroup(session, targetGroupVesselIds as string[])
-    : configuredWolfTargetRingForSession(session);
+    ? configuredWolfTargetRingForGroup(session, targetGroupVesselIds as string[], keepClosed)
+    : configuredWolfTargetRingForSession(session, keepClosed);
 }
 
 /**
@@ -39758,6 +39791,8 @@ export const scavengeDestroyedShipStores = onCall<{
               'conflict',
             );
           }
+          // Reclaimed stores are never delivered to a ship that left the fleet's play.
+          for (const shipId of Object.keys(change.allocations)) requireShipInPlay(session, shipId);
         },
         revision: {
           current: currentRevision,
@@ -40225,6 +40260,7 @@ export const consentCommissarPurge = onCall<{
         preconditions: () => {
           requireActiveGameplayPhase(session);
           requireTurnOneForGameplay(session);
+          requireShipInPlay(session, consent.shipId);
         },
         revision: {
           current: currentRevision,
@@ -40311,6 +40347,9 @@ export const applyCommissarPurge = onCall<{
           if (!activeVesselIdsForSession(session).includes(purge.shipId)) {
             throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
           }
+          // A consent the captain gave before the ship left play (Ring passage
+          // keeps its vessel revision) no longer lets the purge change it.
+          requireShipInPlay(session, purge.shipId);
         },
         revision: {
           current: currentRevision,

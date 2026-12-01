@@ -695,3 +695,16 @@ describe('A ship that reached New Eden by the Nebula is out of play on the share
     expect(session().shipActionClosures).toEqual({ aegis: { reason: 'reached-new-eden', via: 'nebula', cycle: 4 } });
   });
 });
+
+describe('No ship leaves play while a Wolf attack is unresolved (#594)', () => {
+  it('holds the Deep Nebula long jump during a declared attack with no roll, fuel or closure', async () => {
+    put('sessions/s1/wolfAttackState/current', { type: 'wolf-attack-state', status: 'declared',
+      currentStep: 'targeting', airspaceLocked: true, turn: 4, revision: 1, attackId: 'wolf-attack-594' });
+    const before = structuredClone(session());
+
+    await expect(attempt('admiral-1')).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/Wolf attack/) });
+    expect(session()).toEqual(before);
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+});
