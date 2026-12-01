@@ -773,6 +773,15 @@ it('uses the canonical Ace Medium shift for boarding and rejects a stale source 
 });
 
 it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press shuttle no Press Officer holds', async () => {
+  // The first Wolf Fighter Wing rolls 2 (Dione); every other ship rolls 1 (AEGIS).
+  let die = 0;
+  const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
+  const dioneRoster = wolfCombatRoster(dioneTargeting);
+  expect(dioneRoster.filter(({ target }) => target === 'dione')).toHaveLength(1);
+  patch(attackPath, { calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1,
+    step: 'targeting', targeting: dioneTargeting }, combatRoster: dioneRoster,
+    rangeReceipts: (fields(attackPath).rangeReceipts as Fields[]).map((range) => ({ ...range,
+      targetSnapshot: dioneRoster.map(({ instanceId, target }) => ({ instanceId, target })) })) });
   await commitSpecialFixture('commander-ruling');
   // Every Dione damage card is already drawn, so one more combat draw destroys it.
   const dioneDeck = SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId);
@@ -791,12 +800,10 @@ it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press
     ],
   });
   patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
-  const ranges = fields(attackPath).rangeReceipts as Fields[];
-  patch(attackPath, { rangeReceipts: ranges.map((range, index) => index === 0 ? { ...range,
-    destructionDamageByTarget: { ...(range.destructionDamageByTarget as Fields), dione: 1 } } : range) });
 
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
+  expect(fields(attackPath).resolutionBlocker).toBeUndefined();
   expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
   const session = fields(sessionPath);
   expect((session.shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: true });
