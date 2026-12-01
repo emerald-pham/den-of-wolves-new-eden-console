@@ -1314,6 +1314,9 @@ export const commitAwayMissionLifecycleCommand = onCall((request) =>
 
 export const readAwayMissionSecretRoll = onCall((request) =>
   awayMissionLifecycleCallables.readAwayMissionSecretRoll(request));
+/** #620: the ships a facilitator delivery of a resolved mission may target now (current GM only; read-only). */
+export const readFacilitatorDropOffShips = onCall((request) =>
+  awayMissionLifecycleCallables.readFacilitatorDropOffShips(request));
 
 export const redactLegacyAwayMissionPointers = onCall((request) =>
   awayMissionLifecycleCallables.redactLegacyAwayMissionPointers(request));

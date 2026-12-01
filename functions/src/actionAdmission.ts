@@ -1724,6 +1724,15 @@ export const ACTION_ADMISSION = {
       'with a live facilitator instance only; no player path. Its only write replaces an old member ' +
       'pointer that still holds the thresholds with the redacted projection; a repeat writes nothing.',
   },
+  readFacilitatorDropOffShips: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read of the ships a facilitator delivery of a resolved away mission may target now; a current ' +
+      'GM of the session with a live facilitator instance only; no player path. It derives the same context ' +
+      'facilitatorDropOff checks and writes nothing.',
+  },
   redactLegacyAwayMissionPointers: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'allowed',

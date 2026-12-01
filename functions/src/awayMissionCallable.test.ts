@@ -62,6 +62,7 @@ import {
   discardPrivateMissionCard,
   getGorgoneionMissionSupportProjection,
   openPrivateMissionDiscards,
+  readFacilitatorDropOffShips,
 } from './index';
 import { roleOwnedCraftManifestForSetup } from './craftOwnership';
 import { missionDeck, missionDeckStateFromCards } from './missionDeck';
@@ -1639,6 +1640,34 @@ describe('production mission exploration application', () => {
       await expect(commitAwayMissionLifecycleCommand.run(facilitatorDropOff(dropOff, inPlayShipId)))
         .resolves.toMatchObject({ status: 'committed', publicState: { status: 'complete',
           custody: { status: 'dropped-off', holderUid: 'alice', shipId: inPlayShipId } } });
+    });
+
+    // #620: the GM console cannot see the mission's system, so it asks the server
+    // which ships the facilitator delivery may target; the reply is the list the
+    // facilitatorDropOff command would accept, and the read writes nothing.
+    const facilitatorDropOffRead = (uid = 'gm1') => request({
+      sessionId: 's1', missionId: mock.discardMissionId, instanceId: 'bridge' }, uid);
+
+    it('tells the facilitator console it may deliver once the leader\'s drop-off ships have all moved away (#620)', async () => {
+      await resolvedMissionAwaitingDropOff();
+      await expect(readFacilitatorDropOffShips.run(facilitatorDropOffRead())).resolves.toEqual({
+        sessionId: 's1', missionId: mock.discardMissionId, shipIds: [] });
+      // The AEGIS is still in play but has jumped on from the mission's system, 5143.
+      mock.navigationState.shipGalacticCoordinates = { ...mock.navigationState.shipGalacticCoordinates as Record<string, string>,
+        aegis: '6837' };
+      await expect(readFacilitatorDropOffShips.run(facilitatorDropOffRead())).resolves.toEqual({
+        sessionId: 's1', missionId: mock.discardMissionId, shipIds: activeVesselIds });
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalled();
+      expect(mock.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses the facilitator drop-off read to the Mission Leader, who has no active facilitator instance (#620)', async () => {
+      await resolvedMissionAwaitingDropOff();
+      mock.navigationState.shipGalacticCoordinates = { ...mock.navigationState.shipGalacticCoordinates as Record<string, string>,
+        aegis: '6837' };
+      await expect(readFacilitatorDropOffShips.run(facilitatorDropOffRead('alice')))
+        .rejects.toMatchObject({ code: 'permission-denied' });
     });
 
     it('refuses the facilitator delivery to the Mission Leader, who has no active facilitator instance (#598)', async () => {

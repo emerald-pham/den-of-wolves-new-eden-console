@@ -111,3 +111,31 @@ it('lists the mission\'s own fleet group first and chooses its ship by default, 
   fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));
   expect(mocks.deliver).toHaveBeenCalledWith('icebreaker');
 });
+// #620: the leader's frozen drop-off ship (AEGIS) is still in play, so only the
+// server can say whether it has moved away from the mission's system. The console
+// shows the server's list and decides nothing itself.
+it('offers the facilitator delivery the server allows once the leader\'s drop-off ships have all moved away (#620)', async () => {
+  seedResolved({});
+  const transport = createInMemoryCommandTransport((callable, payload) => {
+    if (callable !== 'readFacilitatorDropOffShips') throw new Error(`Unexpected ${callable}`);
+    return { sessionId: payload.sessionId, missionId: payload.missionId, shipIds: ['aegis', 'icebreaker'] };
+  });
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <GmAwayMissionLifecycleWorkspace />
+  </CommandClientContext.Provider>);
+  const choices = await screen.findByRole('combobox', { name: 'Ship in play for the rewards' });
+  expect([...choices.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['AEGIS', 'ICEBREAKER']);
+  expect(transport.calls).toEqual([{ callable: 'readFacilitatorDropOffShips',
+    payload: { sessionId: 's1', missionId: 'mission-1', instanceId: 'bridge' } }]);
+  fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));
+  expect(mocks.deliver).toHaveBeenCalledWith('aegis');
+});
+it('offers no facilitator delivery when the server says the leader\'s route still stands (#620)', async () => {
+  seedResolved({});
+  const transport = createInMemoryCommandTransport(() => ({ sessionId: 's1', missionId: 'mission-1', shipIds: [] }));
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <GmAwayMissionLifecycleWorkspace />
+  </CommandClientContext.Provider>);
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(1));
+  expect(screen.queryByRole('button', { name: 'Deliver mission rewards to selected ship' })).toBeNull();
+});

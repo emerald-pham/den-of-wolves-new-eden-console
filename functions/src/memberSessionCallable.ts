@@ -57,7 +57,13 @@ function closedHistorySession(session: DocumentSnapshot, sessionId: string,
   }) as Record<string, unknown>;
 }
 
-/** A read-only transaction keeps the actor, group and craft entitlement on one current snapshot. */
+/**
+ * A read-only transaction keeps the actor, group and craft entitlement on one
+ * current snapshot. It is declared read-only so Firestore serves it from a
+ * consistent read time without locks: a read-write transaction would hold the
+ * session and player documents, so every concurrent member read made writers
+ * such as `resumeSession` wait and, under load, fail with a lock timeout.
+ */
 export function createCurrentMemberSessionReader({ db, projectSession }: {
   readonly db: Firestore;
   readonly projectSession: (source: DocumentSnapshot, sessionId: string) => Record<string, unknown>;
@@ -127,6 +133,6 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
           presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid })) as Record<string, unknown>,
         scope.groupId),
       };
-    });
+    }, { readOnly: true });
   };
 }
