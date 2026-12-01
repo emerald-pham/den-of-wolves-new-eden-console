@@ -6,7 +6,7 @@ import {
 } from '@/lib/ancientStationReactorService';
 import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { useSessionStore } from '@/store/useSessionStore';
+import { selectHasLiveServerSnapshot, useSessionStore } from '@/store/useSessionStore';
 
 type LiberatedView = Exclude<AncientStationReactorView, Readonly<{ status: 'unavailable' }>>;
 
@@ -19,6 +19,8 @@ export default function AncientStationReactorPanel() {
   const sessionId = useSessionStore((state) => state.session?.id);
   const phase = useSessionStore((state) => state.session?.phase);
   const uid = useSessionStore((state) => state.me?.uid);
+  // A reload renders the cached session first; read again once it is live.
+  const live = useSessionStore(selectHasLiveServerSnapshot);
   const commands = useCommandClient();
   const [view, setView] = useState<LiberatedView | null>(null);
   const [pending, setPending] = useState(false);
@@ -44,7 +46,7 @@ export default function AncientStationReactorPanel() {
     setRetryable(false);
     void refresh();
     return () => { sequence.current += 1; };
-  }, [sessionId, uid, phase, refresh]);
+  }, [sessionId, uid, phase, live, refresh]);
 
   if (!view) return null;
 
