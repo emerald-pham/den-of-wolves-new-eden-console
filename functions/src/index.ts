@@ -21813,6 +21813,17 @@ export const attemptNebulaJump = onCall<{
           throw commandError('failed-precondition', 'This fleet group has not discovered the Deep Nebula.', 'conflict');
         }
         const state = parseStoredNebulaJumps(stored);
+        const original = state.attempts[shipId];
+        if (original) {
+          // One attempt per ship: a reached, lost or same-cycle ship receives
+          // its committed result again, with no roll, loss or fuel payment.
+          return { kind: 'no-op', reply: {
+            status: 'recovered' as const, sessionId, requestId, shipId, outcome: original.outcome,
+            fuelSpent: original.fuelSpent, remainingFuel: original.remainingFuel, cycle: original.cycle,
+            summary: 'Original Deep Nebula result retained. This ship cannot attempt the long jump again.',
+            ...vesselActionEnvelope(session, player, uid, shipId, currentRevision, requestId, 'nebula-jump'),
+          } };
+        }
         const coordinates = navigationStateForSession(navigation, session, activeVesselIds).shipGalacticCoordinates;
         const readiness = nebulaShipReadiness(session, coordinates, shipId, coordinate);
         if (readiness.blocker) throw commandError('failed-precondition', readiness.blocker, 'conflict');
