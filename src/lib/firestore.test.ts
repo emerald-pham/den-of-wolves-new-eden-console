@@ -5710,6 +5710,21 @@ it('reads a ship whose Reactor was given to the Station (#578)', () => {
   expect(value.shipActionClosures).toEqual({ shepherd: { reason: 'reactor-given-to-station', cycle: 1 } });
 });
 
+it('reads how a ship reached New Eden and drops an unknown route (#587)', () => {
+  const value = sessionFrom('closures-via', {
+    ...sessionData(12),
+    shipActionClosures: {
+      aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 4 },
+      dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 5 },
+      shepherd: { reason: 'reached-new-eden', via: 'wormhole', cycle: 5 },
+    },
+  });
+  expect(value.shipActionClosures).toEqual({
+    aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 4 },
+    dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 5 },
+  });
+});
+
 it('reads a ship lost in the Deep Nebula with the people lost aboard it (#581)', () => {
   const value = sessionFrom('lost-closure', {
     ...sessionData(12),
@@ -5762,4 +5777,26 @@ it('E1.2 parses a success-review debrief frozen from a committed candidate succe
     source: 'success-review', result: 'success', cause: 'candidate-complete', cycle: 2,
     occurredAt: outcome.occurredAt, committedAt: '2026-12-01T12:01:00.000Z', outcome } });
   expect(value.debriefSnapshot).toMatchObject({ source: 'success-review', result: 'success', outcome });
+});
+
+it('#583 keeps only a well-formed own candidate disposition from the server player record', () => {
+  const listeners = new Map<string, (snapshot: unknown) => void>();
+  vi.mocked(doc).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
+  vi.mocked(onSnapshot).mockImplementation(((reference: { path?: string }, _options: unknown, callback: (snapshot: unknown) => void) => {
+    if (reference?.path) listeners.set(reference.path, callback); return vi.fn();
+  }) as never);
+  const onPlayer = vi.fn();
+  const stop = subscribeSessionState('s1', 'u1', { onSession: vi.fn(), onPlayer, onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn() });
+  const publish = (data: Record<string, unknown>) => listeners.get('sessions/s1/players/u1')!({ metadata: { fromCache: false },
+    exists: () => true, data: () => data, get: (field: string) => data[field] });
+  const crew = { connected: true, role: 'player', fleetGroupId: 'fleet-1', displayName: 'Crew',
+    joinedAt: '2026-01-01T00:00:00.000Z' };
+
+  publish({ ...crew, candidateDisposition: { code: 'N', outcome: 'left-behind', cycle: 6 } });
+  expect(onPlayer).toHaveBeenLastCalledWith(expect.objectContaining({
+    candidateDisposition: { code: 'N', outcome: 'left-behind', cycle: 6 } }));
+
+  publish({ ...crew, candidateDisposition: { code: 'N', outcome: 'left-behind', cycle: 6, groupId: 'fleet-1' } });
+  expect(onPlayer.mock.lastCall?.[0]).not.toHaveProperty('candidateDisposition');
+  stop();
 });

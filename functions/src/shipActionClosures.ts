@@ -25,9 +25,15 @@ export const SHIP_ACTION_CLOSURE_REASONS = {
 
 export type ShipActionClosureReason = keyof typeof SHIP_ACTION_CLOSURE_REASONS;
 
+/** How a ship reached New Eden: through the Ancient Jump Ring or the Deep Nebula. */
+export const NEW_EDEN_ROUTES = ['ring', 'nebula'] as const;
+export type NewEdenRoute = typeof NEW_EDEN_ROUTES[number];
+
 export type ShipActionClosure = Readonly<{
   reason: ShipActionClosureReason;
   cycle: number;
+  /** `reached-new-eden` only: how the ship arrived, which its crew copy names. */
+  via?: NewEdenRoute;
   /**
    * `lost-in-nebula` only: the people aboard when the ship was lost with all
    * hands. The survivor outcome counts them as lost, with no escape pods.
@@ -49,11 +55,13 @@ function isReason(value: unknown): value is ShipActionClosureReason {
 export function parseShipActionClosure(raw: unknown): ShipActionClosure | undefined {
   if (!isRecord(raw) || !isReason(raw.reason) || !count(raw.cycle)) return undefined;
   const lost = raw.reason === 'lost-in-nebula';
-  const keys = lost ? ['reason', 'cycle', 'populationLost'] : ['reason', 'cycle'];
-  if (Object.keys(raw).some((key) => !keys.includes(key)) || (lost && !count(raw.populationLost))) return undefined;
-  return lost
-    ? { reason: raw.reason, cycle: raw.cycle, populationLost: raw.populationLost as number }
-    : { reason: raw.reason, cycle: raw.cycle };
+  const arrived = raw.reason === 'reached-new-eden';
+  const keys = lost ? ['reason', 'cycle', 'populationLost'] : arrived ? ['reason', 'cycle', 'via'] : ['reason', 'cycle'];
+  if (Object.keys(raw).some((key) => !keys.includes(key)) || (lost && !count(raw.populationLost)) ||
+      (raw.via !== undefined && !(NEW_EDEN_ROUTES as readonly unknown[]).includes(raw.via))) return undefined;
+  if (lost) return { reason: raw.reason, cycle: raw.cycle, populationLost: raw.populationLost as number };
+  return raw.via === undefined ? { reason: raw.reason, cycle: raw.cycle }
+    : { reason: raw.reason, cycle: raw.cycle, via: raw.via as NewEdenRoute };
 }
 
 /** Every well-formed closure for the named ships; anything malformed is left out. */
@@ -66,6 +74,15 @@ export function publicShipActionClosures(
     const closure = parseShipActionClosure(stored[shipId]);
     return closure ? [[shipId, closure]] : [];
   }));
+}
+
+/**
+ * Whether a ship is out of the fleet's play: any stored closure, well-formed or
+ * not (a malformed record fails closed). Wolf targeting and actions that
+ * change another ship (a Presidential visit, a survivor evacuation) leave it out.
+ */
+export function shipOutOfPlay(raw: unknown, shipId: string): boolean {
+  return isRecord(raw) && raw[shipId] !== undefined;
 }
 
 /**

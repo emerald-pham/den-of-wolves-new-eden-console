@@ -55,9 +55,6 @@ function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, 
       <button className="cic-action-button" type="button" disabled={busy}
         onClick={() => submit({ ...base, action: 'sabotage-ring' })}>Sabotage Ring from the far side</button>
     </div>}
-    {path.code === 'O' && ship && <button className="cic-action-button" type="button" disabled={shipBlocked || !!ship.blocker}
-      onClick={() => submit({ ...base, action: 'nebula-jump', shipId: ship.shipId })}>
-      Long jump into Nebula // {ship.shipId} // {ship.fuelCost} fuel</button>}
     {path.code === 'P' && path.liberated && ship && !path.reactorShipIds.includes(ship.shipId) &&
       <div className="candidate-preparation__intervention"><p>Cannibalising this Reactor ends the ship’s vessel actions.
         Its {ship.reactorCapacity} charge capacity will power the Station; survivors settle at the Station.</p>
@@ -67,7 +64,10 @@ function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, 
   </div>;
 }
 
-export default function CandidatePreparationPanel() {
+/** `planPrompt` is false where the enclosing discovery panel already shows the Cycle 6 prompt (#585). */
+const READ_RETRY_DELAYS_MS = [250, 500, 1000];
+
+export default function CandidatePreparationPanel({ planPrompt = true }: { readonly planPrompt?: boolean } = {}) {
   const sessionId = useSessionStore(state => state.session?.id);
   const me = useSessionStore(state => state.me);
   const gmInstance = useSessionStore(state => state.gmInstance);
@@ -76,10 +76,10 @@ export default function CandidatePreparationPanel() {
   const audience = JSON.stringify([sessionId, me?.sessionId, me?.uid, me?.role, me?.fleetGroupId,
     me?.assignedRoleId, me?.activeConsoleRoleId, gmInstance?.id, gmInstance?.uid, gmInstance?.sessionId,
     gmInstance?.claimedAt, freshness, connection]);
-  return <CandidatePreparationWorkspace key={audience} />;
+  return <CandidatePreparationWorkspace key={audience} planPrompt={planPrompt} />;
 }
 
-function CandidatePreparationWorkspace() {
+function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: boolean }) {
   const session = useSessionStore(state => state.session); const me = useSessionStore(state => state.me);
   const freshness = useSessionStore(state => state.sessionSnapshotFreshness); const connection = useSessionStore(state => state.connection);
   const gmInstance = useSessionStore(state => state.gmInstance);
@@ -106,9 +106,17 @@ function CandidatePreparationWorkspace() {
     let cancelled = false; setWorkspace(undefined);
     if (!ready || !groupId) { setPending(undefined); setMessage(''); return; }
     try { setPending(recoverCandidateAttempt(groupId)); } catch { setPending(undefined); }
-    void readCandidateWorkspace(groupId).then(value => { if (!cancelled) setWorkspace(value); })
-      .catch(cause => { if (!cancelled) setMessage(caughtErrorMessage(cause, 'Candidate operations unavailable.')); });
-    return () => { cancelled = true; };
+    // A read overtaken by a newer accepted snapshot is read again within a small budget.
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const read = (attempt: number) => void readCandidateWorkspace(groupId).then(value => { if (!cancelled) setWorkspace(value); })
+      .catch(cause => {
+        if (cancelled) return;
+        if (cause instanceof Error && cause.name === 'CandidateReadMovedError' && attempt < READ_RETRY_DELAYS_MS.length) {
+          retry = setTimeout(() => read(attempt + 1), READ_RETRY_DELAYS_MS[attempt]);
+        } else setMessage(caughtErrorMessage(cause, 'Candidate operations unavailable.'));
+      });
+    read(0);
+    return () => { cancelled = true; if (retry) clearTimeout(retry); };
   }, [ready, groupId, session?.id, session?.currentTurn, session?.phase, session?.updatedAt,
     me?.uid, me?.role, gmInstance?.id, gmInstance?.uid, gmInstance?.sessionId, gmInstance?.claimedAt, refresh]);
   if (!session || !me || (me.role !== 'gm' && me.role !== 'player')) return null;
@@ -153,7 +161,7 @@ function CandidatePreparationWorkspace() {
       <button className="cic-action-button" type="button" disabled={!ready || busy}
         aria-describedby={!ready || ended ? readinessId : undefined} onClick={() => setRefresh(value => value + 1)}>
         Refresh candidate operations</button></div>
-    {session.currentTurn === 6 && <p>Cycle 6 // agree a New Eden plan with your fleet and identify who acts next.</p>}
+    {planPrompt && session.currentTurn === 6 && <p>Cycle 6 // agree a New Eden plan with your fleet and identify who acts next.</p>}
     {currentWorkspace && <p>Cycle {currentWorkspace.cycle} // candidate revision {currentWorkspace.revision}</p>}
     {currentWorkspace && <div className="candidate-preparation__action" aria-label="N/O rules edition">
       <p>N/O rules // {currentWorkspace.edition === 'home' ? 'Home (default)' : 'Deluxe (alternative)'}</p>
@@ -179,15 +187,11 @@ function CandidatePreparationWorkspace() {
             <p>{path.code === 'N' ? currentWorkspace.edition === 'home'
               ? 'Repair: 10 materials, one Engineering Shuttle and five distinct research tracks with at least four crosses. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. In Home, the GM may choose far-side sabotage after a paid crossing to stop Wolf pursuit through the Ring.'
               : 'Repair: 15 materials, one Engineering Shuttle and five distinct fully completed Endeavour technologies. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. The GM may choose far-side sabotage after a paid crossing.' :
-              path.code === 'O' ? currentWorkspace.edition === 'home'
-                ? 'Scout within range, then each ship chooses a long jump. One d6 plus protected scouting reaches New Eden at nine; earlier losses at that coordinate also add to the total. The server resolves the result; scouting totals stay private.'
-                : 'Scout within range, then each ship chooses a long jump. One d6 plus protected scouting reaches New Eden at eight; prior losses do not add a bonus. The server resolves the result; scouting totals stay private.' :
-                'Defeat all Station Wolves, then cannibalise unique Reactors for at least 18 available charge capacity. Station defences activate automatically.'}</p>
+              'Defeat all Station Wolves, then cannibalise unique Reactors for at least 18 available charge capacity. Station defences activate automatically.'}</p>
             <p>{path.code === 'N' ? currentWorkspace.edition === 'home'
               ? `${path.materials}/10 materials // ${path.researchCount}/5 research // Engineering Shuttle ${path.shuttleCommitted ? 'committed' : 'required'} // ${path.repaired ? 'Ring repaired' : 'repair pending'}`
               : `${path.materials}/15 materials // ${path.researchCount}/5 completed technologies // Engineering Shuttle ${path.shuttleCommitted ? 'committed' : 'required'} // ${path.repaired ? 'Ring repaired' : 'repair pending'}` :
-              path.code === 'O' ? 'Each ship retains one committed reached-or-lost result.' :
-                `${path.liberated ? 'Station liberated' : 'Station occupied'} // ${path.chargeCapacity}/18 charge capacity // ${path.activated ? 'defences active' : 'power pending'}`}</p>
+              `${path.liberated ? 'Station liberated' : 'Station occupied'} // ${path.chargeCapacity}/18 charge capacity // ${path.activated ? 'defences active' : 'power pending'}`}</p>
             {path.blockers.length > 0 && <ul aria-label={`${path.title} blockers`}>{path.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul>}
             <p className="candidate-preparation__next">Next actor // {path.nextActor}</p>
             {canMakeChoices && path.code === 'P' && !path.liberated && !path.completed &&

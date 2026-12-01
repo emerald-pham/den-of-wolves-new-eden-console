@@ -3,10 +3,11 @@ import { ClientGuardError } from './clientGuardError';
 import { captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 
-export type CandidateCode = 'N' | 'O' | 'P';
+// The Deep Nebula (O) has its own long-jump panel and callables.
+export type CandidateCode = 'N' | 'P';
 export type CandidateEdition = 'home' | 'deluxe';
 export type CandidateActionName = 'contribute-materials' | 'contribute-research' | 'commit-engineering-shuttle' |
-  'ring-passage' | 'sabotage-ring' | 'nebula-jump' | 'contribute-reactor';
+  'ring-passage' | 'sabotage-ring' | 'contribute-reactor';
 export interface CandidateAttempt {
   sessionId: string; requestId: string; expectedRevision: number; expectedGroupId: string;
   code: CandidateCode; coordinate: string; action: CandidateActionName; instanceId?: string;
@@ -34,6 +35,13 @@ export interface CandidateWorkspace {
   type: 'candidate-workspace'; sessionId: string; groupId: string; cycle: number; revision: number;
   edition: CandidateEdition; editionLocked: boolean; paths: CandidatePathView[];
   privateCalculations?: { requestId: string; code: CandidateCode; calculation: Record<string, unknown>; result: string }[];
+}
+/** A workspace read that a newer accepted session snapshot overtook: safe to read again. */
+export class CandidateReadMovedError extends ClientGuardError {
+  constructor() {
+    super('Candidate session authority changed. Refresh the live report.');
+    this.name = 'CandidateReadMovedError';
+  }
 }
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -91,7 +99,7 @@ export function createCandidateAttempt(choice: Omit<CandidateAttempt, 'sessionId
   return { ...choice, sessionId: c.sessionId, requestId: crypto.randomUUID(), ...(c.instanceId ? { instanceId: c.instanceId } : {}) };
 }
 const counter = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const code = (value: unknown): value is CandidateCode => value === 'N' || value === 'O' || value === 'P';
+const code = (value: unknown): value is CandidateCode => value === 'N' || value === 'P';
 const edition = (value: unknown): value is CandidateEdition => value === 'home' || value === 'deluxe';
 const texts = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string');
 function fields(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
@@ -149,7 +157,7 @@ export async function readCandidateWorkspace(expectedGroupId: string): Promise<C
   const payload = { sessionId: c.sessionId, expectedGroupId, ...(c.instanceId ? { instanceId: c.instanceId } : {}) };
   const reply = await callableCommandTransport.call('readCandidateWorkspace', payload);
   requireCurrentContext(c, expectedGroupId);
-  if (!isCurrentSessionAuthority(authority)) throw new ClientGuardError('Candidate session authority changed. Refresh the live report.');
+  if (!isCurrentSessionAuthority(authority)) throw new CandidateReadMovedError();
   return workspaceProjection(reply, c, expectedGroupId);
 }
 export async function selectCandidateEdition(expectedGroupId: string, requestedEdition: CandidateEdition,

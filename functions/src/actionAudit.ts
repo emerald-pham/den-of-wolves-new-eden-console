@@ -25,6 +25,11 @@ export const ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION = {
   'macaw-repair': 'server-rules',
   'chacau-repair': 'server-rules',
   'ally-repair': 'server-rules',
+  // Ring candidate procedures (#584): contributions and passage apply printed
+  // costs to the actor's explicit choice; far-side sabotage is the GM's call.
+  'ring-repair-contribution': 'server-rules',
+  'ring-passage': 'server-rules',
+  'ring-sabotage': 'facilitator',
 } as const satisfies Readonly<Record<string, ActionAuditResolutionSource>>;
 
 export type ActionAuditAction = keyof typeof ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION;

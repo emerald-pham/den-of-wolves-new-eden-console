@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Navigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { fleeDestroyedShip } from '@/lib/sessionService';
 import { useSessionStore } from '@/store/useSessionStore';
 import { shipActionClosureFor } from '@/lib/shipActionClosures';
@@ -47,6 +47,7 @@ export default function EscapeState() {
   return (
     <main className="session-mode escape-state">
       <section className="session-mode__panel cic-frame" aria-labelledby="escape-state-title">
+        <Link className="session-mode__back cic-text-button" to="/console">Back to role selection</Link>
         <p className="eyebrow">{session.name}</p>
         <h1 className="role-select__title" id="escape-state-title">{nebulaLoss
           ? `${shipName} lost in the Deep Nebula`

@@ -776,3 +776,72 @@ test('at 320x844, titles and headings keep whole words on load and after a rotat
   }
   assert.deepEqual(failures, [], `Titles and headings at 320x844, loaded or narrowed:\n${failures.join('\n')}`);
 });
+
+// #588: the escape screen and a ship console fit a 320 px phone at 200% text.
+const ESCAPE_PAGES = [
+  {
+    name: 'destroyed-ship-escape', route: '/escape',
+    state: (() => {
+      const state = preparedSession('admiral');
+      state.me.escapeState = {status: 'pending', shipId: 'aegis', destructionEventId: 'destroyed-aegis', revision: 1};
+      return state;
+    })(),
+    ready: '.escape-state h1',
+  },
+  {
+    name: 'nebula-lost-escape', route: '/escape',
+    state: (() => {
+      const state = preparedSession('admiral');
+      state.session.shipActionClosures = {aegis: {reason: 'lost-in-nebula', cycle: 3, populationLost: 3100}};
+      state.me.escapeState = {status: 'pending', shipId: 'aegis', destructionEventId: 'nebula-aegis', revision: 1};
+      return state;
+    })(),
+    ready: '.escape-state h1',
+  },
+  {
+    name: 'admiral-ship', route: '/ships/aegis/roles/admiral',
+    state: preparedSession('admiral'),
+    ready: '.console-workspace',
+  },
+];
+
+// Headings, readouts and controls stay inside the viewport and every clipping box around them.
+async function measurePageFit(page) {
+  return page.evaluate((watched) => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().split(/\s+/).join('.')}` : ''} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 48)}"`;
+    if (document.documentElement.scrollWidth > innerWidth) {
+      problems.push(`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`);
+    }
+    for (const element of document.querySelectorAll(`main ${watched.split(',').join(', main ')}`)) {
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      if (style.display === 'none' || style.visibility === 'hidden' || box.width <= 2 || box.height <= 2) continue;
+      if (box.left < -1 || box.right > innerWidth + 1) {
+        problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)} outside the ${innerWidth}px viewport`);
+        continue;
+      }
+      for (let clip = element.parentElement; clip && clip !== document.body; clip = clip.parentElement) {
+        if (getComputedStyle(clip).overflowX === 'visible') continue;
+        const bounds = clip.getBoundingClientRect();
+        if (box.left < bounds.left - 1 || box.right > bounds.right + 1) {
+          problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)} outside clip ${clip.tagName.toLowerCase()}.${String(clip.className).trim().split(/\s+/)[0]} ${Math.round(bounds.left)}-${Math.round(bounds.right)}`);
+          break;
+        }
+      }
+    }
+    return problems;
+  }, WATCHED);
+}
+
+test('at 320x844 with 200% text, escape screens and a ship console have no horizontal overflow or clipped controls (#588)', async () => {
+  const failures = [];
+  for (const target of ESCAPE_PAGES) {
+    await withConsolePage(target, NARROW_PHONE, async (page) => {
+      await page.screenshot({path: `${EVIDENCE}/${target.name}-320x844-root32.png`, fullPage: true});
+      const problems = await measurePageFit(page);
+      if (problems.length > 0) failures.push(`${target.name}:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(failures, [], `Overflow at 320x844, 32px root:\n${failures.join('\n')}`);
+});
