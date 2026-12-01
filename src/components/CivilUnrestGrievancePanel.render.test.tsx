@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import CivilUnrestGrievancePanel from './CivilUnrestGrievancePanel';
 import { useSessionStore } from '@/store/useSessionStore';
 import { ClientGuardError } from '@/lib/clientGuardError';
+import { readSessionDraft, writeSessionDraft } from '@/lib/sessionDraftStorage';
 
 const mocks = vi.hoisted(() => ({
   publicCallbacks: [] as Array<(value: unknown) => void>,
@@ -223,4 +224,16 @@ it('disables editing outside Team Phase and after the crisis resolves', () => {
   render(<CivilUnrestGrievancePanel crisisId="civil-unrest" crisisRevision={4} crisisState="resolved" />);
   expect(screen.getByLabelText("Your team's grievance")).toBeDisabled();
   expect(screen.getByRole('status')).toHaveTextContent('delivered, debated, or escalated');
+});
+
+it('refills the grievance form from an expired queued grievance, without sending it (#461 story 16)', async () => {
+  const scope = { kind: 'civil-unrest-grievance-draft', sessionId: 's1', uid: 'u1', scope: 'civil-unrest:icebreaker' };
+  writeSessionDraft(scope, { text: 'Water rationing first.', visibility: 'public' });
+
+  render(<CivilUnrestGrievancePanel crisisId="civil-unrest" crisisRevision={4} crisisState="delivered" />);
+
+  await waitFor(() => expect(screen.getByLabelText("Your team's grievance")).toHaveValue('Water rationing first.'));
+  expect(screen.getByLabelText('Public — all session members')).toBeChecked();
+  expect(readSessionDraft(scope, (value) => value)).toBeNull();
+  expect(mocks.submit).not.toHaveBeenCalled();
 });

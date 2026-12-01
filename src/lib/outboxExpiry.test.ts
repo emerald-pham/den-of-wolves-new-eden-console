@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { returningScientist, scientistSession } from '@/test/stationLossReconnect';
+import { readSessionDraft } from './sessionDraftStorage';
 
 const server = vi.hoisted(() => ({
   calls: [] as { name: string; data: Record<string, unknown> }[],
@@ -167,4 +168,28 @@ it('counts a live server snapshot as the connection returning when the heartbeat
 
   expect(grievanceCalls().map(({ data }) => data.requestId)).toEqual(['req-grievance-4']);
   expect(useSessionStore.getState().pendingCommands).toEqual([]);
+});
+
+it('returns an expired queued grievance to its form draft and says so (#461 story 16)', async () => {
+  const own = { ...session, id: 'expiry-5' };
+  const ownMember = { ...member, sessionId: 'expiry-5' };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  useSessionStore.getState().enqueueCommand({
+    id: 'grievance-5', kind: 'submitCivilUnrestGrievance',
+    payload: { sessionId: 'expiry-5', requestId: 'req-grievance-5', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+      expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'public', text: 'water first' },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  });
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  vi.advanceTimersByTime(20_000);
+  server.handlers.resumeSession = () => ({ session: { ...own, updatedAt: new Date().toISOString() }, player: ownMember });
+  await connectAutomatically();
+
+  expect(grievanceCalls().filter(({ data }) => data.requestId === 'req-grievance-5')).toEqual([]);
+  expect(readSessionDraft({ kind: 'civil-unrest-grievance-draft', sessionId: 'expiry-5', uid: ownMember.uid,
+    scope: 'unrest-1:shepherd' }, (value) => value)).toEqual({ text: 'water first', visibility: 'public' });
+  expect(useSessionStore.getState().communicationError?.message)
+    .toBe('Your queued Civil Unrest grievance expired before the connection returned and was not sent. Its text is back in the grievance form; review the live state and send it again if it is still needed.');
 });
