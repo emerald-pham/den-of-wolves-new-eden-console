@@ -1,4 +1,4 @@
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { causeOutcomeUnknown, CommandFailure, commandOutcomeUnknown, createCommandClient, expectReply, type ActionSpec, type ReadSpec } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
@@ -352,4 +352,62 @@ it('answers the retry rule the same way for a raw cause and its normalised error
 
   expect(causes.map(causeOutcomeUnknown)).toEqual(causes.map((cause) => commandOutcomeUnknown(normalizeCommandError(cause))));
   expect(causes.map(causeOutcomeUnknown)).toEqual([true, true, false, false, false, false, true, true]);
+});
+
+describe('an action that recovers its unknown outcome across a cold reload', () => {
+  const reactorSpec: ActionSpec<EchoReply> = { ...spec, callable: 'contributeReactor', survivesReload: true };
+  const lostAcknowledgement = () => transport.handle(() => { throw serverError('unavailable', 'connection lost'); });
+  const committed = () => transport.handle((_callable, payload) => ({ status: 'committed', ...payload }));
+  let minted = 0;
+  const mint = () => `minted-${++minted}`;
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    minted = 0;
+  });
+
+  it('replays the original request id from the reloaded console of the same account', async () => {
+    lostAcknowledgement();
+    await createCommandClient(transport, mint).send(reactorSpec);
+    committed();
+
+    const replay = await createCommandClient(transport, mint).send(reactorSpec);
+
+    expect(requestIds(transport)).toEqual(['minted-1', 'minted-1']);
+    expect(replay).toMatchObject({ kind: 'reply', reply: { requestId: 'minted-1' } });
+  });
+
+  it('starts fresh after the replay settles the original request', async () => {
+    lostAcknowledgement();
+    await createCommandClient(transport, mint).send(reactorSpec);
+    committed();
+    await createCommandClient(transport, mint).send(reactorSpec);
+
+    await createCommandClient(transport, mint).send(reactorSpec);
+
+    expect(requestIds(transport)).toEqual(['minted-1', 'minted-1', 'minted-2']);
+  });
+
+  it('never hands the original request id to a different account on the reloaded console', async () => {
+    lostAcknowledgement();
+    await createCommandClient(transport, mint).send(reactorSpec);
+    committed();
+    useSessionStore.getState().setIdentity(useSessionStore.getState().session!, {
+      uid: 'player-2', sessionId: 's1', displayName: 'Other', role: 'player', seatId: null, joinedAt: '',
+    });
+
+    await createCommandClient(transport, mint).send(reactorSpec);
+
+    expect(requestIds(transport)).toEqual(['minted-1', 'minted-2']);
+  });
+
+  it('keeps an ordinary action\'s unknown outcome in the current console only', async () => {
+    lostAcknowledgement();
+    await createCommandClient(transport, mint).send(spec);
+    committed();
+
+    await createCommandClient(transport, mint).send(spec);
+
+    expect(requestIds(transport)).toEqual(['minted-1', 'minted-2']);
+  });
 });

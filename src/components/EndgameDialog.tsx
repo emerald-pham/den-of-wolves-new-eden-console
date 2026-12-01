@@ -11,9 +11,12 @@ function endgameCopy(session: GameSession): string {
     return `Session closed after Cycle ${snapshot.cycle} // The server-frozen result remains available to entitled readers.`;
   }
   const outcome = snapshot?.outcome ?? session.gameOutcome;
-  if (outcome?.cause === 'candidate-complete') {
-    const code = outcome.candidateCode ?? snapshot?.candidate?.code;
+  if (outcome?.cause === 'candidate-complete' && snapshot) {
+    const code = outcome.candidateCode ?? snapshot.candidate?.code;
     return `Candidate ${code ?? 'system'} completed in Cycle ${outcome.cycle} // Server calculations and the committed route are frozen.`;
+  }
+  if (outcome?.cause === 'candidate-complete') {
+    return `Candidate ${outcome.candidateCode} completed in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
   }
   if (outcome?.cause === 'pursuit-limit') {
     return `Pursuit reached 10 in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
