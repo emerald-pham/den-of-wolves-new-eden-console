@@ -421,7 +421,9 @@ import {
   shuttleMovementConflictForCurrentState,
 } from './shuttleMovementConflict';
 import {
+  parkUnheldShuttleFromDestroyedHost,
   resolveWolfAttackShuttleParking,
+  type UnheldShuttleParkingDecision,
   type WolfAttackParkingDecision,
 } from './wolfAttackParking';
 import {
@@ -7105,6 +7107,12 @@ function retainedShuttleTransitionForDestruction(
   players: readonly DocumentSnapshot[],
   destroyedHostShipId: string,
   retainedAt: string,
+  /**
+   * #596: when given (Wolf attack finalization), a craft aboard with no rostered
+   * holder is parked on the nearest living host of these group ships instead of
+   * refusing the destruction. Other destruction paths still refuse it.
+   */
+  unheldParking?: Readonly<{ livingGroupHostIds: readonly string[] }>,
 ) {
   const activeRoleIds = sessionActiveRoleIds(session);
   const rawDockings = session.get('shuttleDockings') ?? initialShuttleDockingsForRoles(activeRoleIds);
@@ -7151,9 +7159,14 @@ function retainedShuttleTransitionForDestruction(
     .filter((craft) => craft.kind === 'shuttle')
     .map((craft) => [craft.id, craft]));
   const rosterByUid = new Map(roster.map((player) => [player.id, player]));
+  const unheldShuttleIds = new Set<string>();
   for (const docking of rawDockings.filter((entry) => entry.shipId === destroyedHostShipId)) {
     const craft = enabledCraft.get(docking.shuttleId);
     const custody = control[docking.shuttleId];
+    if (unheldParking && craft && (!custody || !rosterByUid.has(custody.holderUid))) {
+      unheldShuttleIds.add(docking.shuttleId);
+      continue;
+    }
     const printedOwners = roster.filter((player) =>
       shuttleOwnerRoleForPlayer(player) === craft?.ownerRoleId);
     if (!craft || !custody || custody.ownerRoleId !== craft.ownerRoleId ||
@@ -7166,15 +7179,36 @@ function retainedShuttleTransitionForDestruction(
       );
     }
   }
+  const retention = retainShuttlesFromDestroyedHost({
+    destroyedHostShipId,
+    dockings: rawDockings.filter((docking) => !unheldShuttleIds.has(docking.shuttleId)),
+    control,
+    retained,
+    retainedAt,
+  });
+  const unheldParkingDecisions = [...unheldShuttleIds].flatMap((shuttleId) => {
+    const decision = parkUnheldShuttleFromDestroyedHost({
+      shuttleId, destroyedHostShipId, livingGroupHostIds: unheldParking?.livingGroupHostIds ?? [],
+    });
+    return decision ? [decision] : [];
+  });
+  const parkedHostById = new Map(unheldParkingDecisions.map((decision) =>
+    [decision.shuttleId, decision.hostShipId] as const));
+  // Held craft leave with their holders; parked unheld craft move to their new
+  // host; an unheld craft with no living legal host stays where it was.
+  const dockings = rawDockings.flatMap((docking) => {
+    if (docking.shipId !== destroyedHostShipId) return [docking];
+    if (!unheldShuttleIds.has(docking.shuttleId)) return [];
+    const hostShipId = parkedHostById.get(docking.shuttleId);
+    return [hostShipId ? { shuttleId: docking.shuttleId, shipId: hostShipId, dockedAt: retainedAt } : docking];
+  });
   return {
     control,
-    ...retainShuttlesFromDestroyedHost({
-      destroyedHostShipId,
-      dockings: rawDockings,
-      control,
-      retained,
-      retainedAt,
-    }),
+    dockings,
+    retained: retention.retained,
+    retainedShuttleIds: retention.retainedShuttleIds,
+    unheldParkingDecisions,
+    strandedUnheldShuttleIds: [...unheldShuttleIds].filter((shuttleId) => !parkedHostById.has(shuttleId)),
   };
 }
 
@@ -28183,14 +28217,30 @@ async function reconcileWolfAttackBoarding(
   }
 
   const destroyedPlayers = players;
+  // #596: an unheld craft aboard a destroyed ship parks on the nearest ship of
+  // that ship's fleet group that survives this attack.
+  const livingGroupHostIds = (target: string): string[] => {
+    const group = fleetGroupSnapshots.find((snapshot) => {
+      const vesselIds = snapshot.get('vesselIds');
+      return Array.isArray(vesselIds) && vesselIds.includes(target);
+    });
+    const vesselIds = group?.get('vesselIds');
+    return Array.isArray(vesselIds)
+      ? vesselIds.filter((shipId): shipId is string => typeof shipId === 'string' &&
+        nextShipDamage[shipId]?.destroyed !== true)
+      : [];
+  };
   const shuttleTransitions = destructionTargets.map((target) => ({
     target,
-    transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt),
+    transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt,
+      { livingGroupHostIds: livingGroupHostIds(target) }),
   })).filter(({ transition }) => transition !== undefined);
   let shuttleDockings = session.get('shuttleDockings');
   let shuttleControl = session.get('shuttleControl');
   let retainedShuttles = session.get('retainedShuttles');
   const retainedShuttleIds: string[] = [];
+  const unheldParkingDecisions: UnheldShuttleParkingDecision[] = [];
+  const strandedUnheldShuttleIds: string[] = [];
   for (const { target, transition } of shuttleTransitions) {
     if (!transition) continue;
     const affectedIds = (Array.isArray(session.get('shuttleDockings')) ? session.get('shuttleDockings') as Array<{ shuttleId?: unknown; shipId?: unknown }> : [])
@@ -28207,7 +28257,18 @@ async function reconcileWolfAttackBoarding(
     shuttleControl = { ...(isRecord(shuttleControl) ? shuttleControl : {}), ...transition.control };
     retainedShuttles = { ...(isRecord(retainedShuttles) ? retainedShuttles : {}), ...transition.retained };
     retainedShuttleIds.push(...transition.retainedShuttleIds);
+    unheldParkingDecisions.push(...transition.unheldParkingDecisions);
+    strandedUnheldShuttleIds.push(...transition.strandedUnheldShuttleIds);
   }
+  const storedVisitLog = session.get('shuttleVisitLog');
+  const shuttleVisitLog = Array.isArray(storedVisitLog) && unheldParkingDecisions.length > 0
+    ? [...storedVisitLog, ...unheldParkingDecisions.flatMap((decision) => [
+      { id: `${attackId}-${decision.shuttleId}-unheld-departed`, shuttleId: decision.shuttleId,
+        shipId: decision.fromShipId, action: 'departed', occurredAt: committedAt },
+      { id: `${attackId}-${decision.shuttleId}-unheld-docked`, shuttleId: decision.shuttleId,
+        shipId: decision.hostShipId, action: 'docked', occurredAt: committedAt },
+    ])]
+    : undefined;
 
   const memberResults = Array.isArray(state.get('memberResults')) ? [...state.get('memberResults')] : [];
   for (const boarding of receipt.boarding) {
@@ -28377,6 +28438,7 @@ async function reconcileWolfAttackBoarding(
     sessionPatch.shuttleDockings = shuttleDockings;
     sessionPatch.shuttleControl = shuttleControl;
     sessionPatch.retainedShuttles = retainedShuttles;
+    if (shuttleVisitLog) sessionPatch.shuttleVisitLog = shuttleVisitLog;
   }
   if (terminalOutcome) {
     sessionPatch.phase = 'failure';
@@ -28487,6 +28549,8 @@ async function reconcileWolfAttackBoarding(
       ? { previousAttackId: state.get('previousAttackId') } : {}),
     ...(isRecord(state.get('carryover')) ? { carryover: state.get('carryover') } : {}),
     characterDeaths,
+    ...(unheldParkingDecisions.length > 0 || strandedUnheldShuttleIds.length > 0
+      ? { unheldCraftAtDestroyedHosts: { parked: unheldParkingDecisions, stranded: strandedUnheldShuttleIds } } : {}),
     boardingRerollAvailability: {
       aegis: protocol.rerollChoices.aegis !== undefined ? { status: 'committed' }
         : (protocol.diceCounts.aegis ?? 0) > 0 && protocol.aegisRerollActorUid === undefined
@@ -35193,22 +35257,38 @@ function dioneMaliadesLaunchView(
     };
   }
   const cycles = session.get('maintenanceCycles');
+  if (cycles !== undefined && !isRecord(cycles)) {
+    throw commandError('failed-precondition', 'The current Dione maintenance authority is malformed.', 'conflict');
+  }
   const rawCycle = isRecord(cycles) ? cycles.dione : undefined;
-  const cycle = parseMaintenanceCycle(rawCycle);
+  const cycle = rawCycle === undefined ? undefined : parseMaintenanceCycle(rawCycle);
   const rawCharges = isRecord(rawCycle) ? rawCycle.charges : undefined;
   const rawResults = isRecord(rawCycle) ? rawCycle.results : undefined;
-  if (!cycle || cycle.turn !== currentTurn || !Array.isArray(rawCharges) ||
+  if (rawCycle !== undefined && (!cycle || (cycle.turn as number) > (currentTurn as number) ||
+      !Array.isArray(rawCharges) ||
       rawCharges.some((charge) => typeof charge !== 'string') ||
       new Set(rawCharges).size !== rawCharges.length ||
       rawCharges.some((charge) => !chargeableConsoleIds('dione').includes(charge)) ||
-      !isRecord(rawResults) || Object.values(rawResults).some((result) => typeof result !== 'string') ||
-      typeof rawResults['5'] !== 'string' || !rawResults['5'].startsWith('Reactor powered up.')) {
+      !isRecord(rawResults) || Object.values(rawResults).some((result) => typeof result !== 'string'))) {
     throw commandError(
       'failed-precondition',
-      'The current Dione maintenance authority is missing or malformed.',
+      'The current Dione maintenance authority is malformed.',
       'conflict',
     );
   }
+  // #596: no maintenance this cycle, or none past the reactor yet, means the
+  // 10♦ Fighter Bay was not charged this cycle; the Maliades cannot launch.
+  // A current cycle still holding charges before its reactor step stays malformed.
+  const reactorResult = isRecord(rawResults) ? rawResults['5'] : undefined;
+  if (cycle && cycle.turn === currentTurn && typeof reactorResult !== 'string' && cycle.charges.length > 0) {
+    throw commandError(
+      'failed-precondition',
+      'The current Dione maintenance authority is malformed.',
+      'conflict',
+    );
+  }
+  const chargedThisCycle = cycle !== undefined && cycle.turn === currentTurn &&
+    typeof reactorResult === 'string' && reactorResult.startsWith('Reactor powered up.');
   const damageRoot = session.get('shipDamage');
   const rawDamage = isRecord(damageRoot) ? damageRoot.dione : undefined;
   const knownDamageIds = new Set((SHIP_DAMAGE_DECKS.dione ?? []).map(({ systemId }) => systemId));
@@ -35229,7 +35309,7 @@ function dioneMaliadesLaunchView(
       revision: revision as number, launched: false, eligible: false, reason: 'damaged',
     };
   }
-  if (!cycle.charges.includes('fighter-bay')) {
+  if (!chargedThisCycle || !cycle.charges.includes('fighter-bay')) {
     return {
       type: 'dione-maliades-launch-view', sessionId, turn: turn as number,
       revision: revision as number, launched: false, eligible: false, reason: 'uncharged',
