@@ -70,6 +70,11 @@ runner now waits for the mounted panel and records `ringPanelShownWithoutReload`
   `readFleetGroupNavigation` → "Gameplay actions are unavailable during
   endgame evaluation" (a read after the ending, expected). In run 2 the same
   read got one HTTP 429.
+- **Final run 4** (`ring3-v1-run4`), clean commit `9a6b76333`, after the merge of
+  integration tip `746332b38` (nebula4 #594), session `gWi6mcuDRuNDsb033ZYM`:
+  passed in 75 s. Results match run 3: no reload, no refresh, survivor ledger
+  30,000 final and 92,500 lost, the four left-behind ships listed, and only the
+  same post-ending navigation read refused.
 
 **Cohort (each run):** emulator row 4 (Auth, Functions and Firestore emulators
 with a real Vite app); two Playwright Chromium contexts in one headless
@@ -165,9 +170,9 @@ member browsers showed "Final survivors 30,000" and "Lost population 92,500",
 matching the facilitator record read through Admin. The GM's own browser
 debrief was not rendered (the GM is HTTP-only).
 
-## Checks run at the end (after the merge at `a6e9648bd`)
+## Checks run at the end (after the merges at `a6e9648bd` and `9a6b76333`)
 
-`npm run lint` (0 errors, 23 existing warnings); `npm run build`;
+On `9a6b76333`: `npm run lint` (0 errors, 23 existing warnings); `npm run build`;
 `node scripts/check-bundle-size.mjs`; `npm run build --prefix functions`;
 `npm run typecheck:functions-tests`;
 `git diff --check origin/integration/pc10-5-6-20261201`; the focused unit and
