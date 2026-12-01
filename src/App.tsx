@@ -418,8 +418,14 @@ function AppRuntime() {
     // hammered; listener flicker alone does not schedule another resume.
     let resumeOutstanding = false;
     let lastReconnectAt = 0;
-    const renewPresence = () => refreshPresence(undefined, { resumeOutstanding })
-      .catch(markAuthorityOffline);
+    // A remembered session whose live view has not come back (an outstanding
+    // resume, or a listener stuck on cached data after an accepted one) is
+    // still recovering: presence renewal continues so the seat is kept (#461).
+    const recovering = (state: ReturnType<typeof useSessionStore.getState>) =>
+      resumeOutstanding || (state.session !== null && !selectHasLiveServerSnapshot(state));
+    const renewPresence = () => refreshPresence(undefined, {
+      resumeOutstanding: recovering(useSessionStore.getState()),
+    }).catch(markAuthorityOffline);
     const reconnect = async () => {
       lastReconnectAt = Date.now();
       let resumeAccepted = false;
@@ -450,14 +456,17 @@ function AppRuntime() {
     // server expires this device after 45 s and releases its seat.
     const heartbeat = window.setInterval(() => {
       const state = useSessionStore.getState();
-      if ((state.connection === 'live' || resumeOutstanding) && state.session && state.me) {
+      if ((state.connection === 'live' || recovering(state)) && state.session && state.me) {
         run(renewPresence);
       }
     }, PRESENCE_HEARTBEAT_INTERVAL_MS);
     const retry = window.setInterval(() => {
       const state = useSessionStore.getState();
-      if (resumeOutstanding && state.session) {
-        if (Date.now() - lastReconnectAt >= OUTSTANDING_RESUME_RETRY_MS) run(reconnect);
+      // Every automatic retry for a remembered session uses one pace (#461);
+      // coming back online or to the tab still reconnects at once.
+      if (state.session) {
+        if ((resumeOutstanding || state.connection !== 'live') &&
+            Date.now() - lastReconnectAt >= OUTSTANDING_RESUME_RETRY_MS) run(reconnect);
       } else if (state.connection !== 'live') run(reconnect);
     }, CONNECT_RETRY_INTERVAL_MS);
     const reconcileGm = window.setInterval(() => {
