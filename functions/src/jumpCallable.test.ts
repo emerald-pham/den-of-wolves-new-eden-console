@@ -1921,7 +1921,11 @@ it('applies a charged intact Icebreaker Ram Scoop to a successful emergency FTL 
   );
 });
 
-it('keeps an emergency jump subject to the ship one-jump-per-cycle guard', async () => {
+// b2fix4 finding 3: the emergency jump is once per game per ship, regardless
+// of fuel or charge; the once-per-cycle limit is the ordinary jump's. This test
+// pinned the earlier reading (refused after a same-cycle jump) and now pins the
+// rule: a ship that already jumped this cycle may take the offered emergency jump.
+it('lets a ship that already jumped this cycle take the offered pursuit-10 emergency jump', async () => {
   mock.charges = [];
   mock.fuel = 0;
   mock.pursuitGroups = { 'fleet-1': 10 };
@@ -1933,12 +1937,22 @@ it('keeps an emergency jump subject to the ship one-jump-per-cycle guard', async
 
   await expect(jumpShip.run(request({
     ...data, requestId: 'second-jump-same-cycle', destination: '5143', emergency: true,
+  }))).resolves.toMatchObject({
+    status: 'jumped', emergency: true, shipId: 'aegis', destination: '5143',
+    state: { lastJumpTurn: 1, emergencyJumpUsed: true },
+  });
+});
+
+it('still refuses a second ordinary jump in the same cycle', async () => {
+  mock.jumpStates = { aegis: { lastJumpTurn: 1 } };
+
+  await expect(jumpShip.run(request({
+    ...data, requestId: 'second-ordinary-jump-same-cycle', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
     message: expect.stringMatching(/already jumped this cycle/i),
   });
   expect(mock.update).not.toHaveBeenCalled();
-  expect(mock.randomInt).not.toHaveBeenCalled();
 });
 
 it('requires the active facilitator offer before a pursuit-10 emergency jump', async () => {
@@ -3999,5 +4013,38 @@ describe('pursuit changes once per fleet-group jump, by the distance the group g
     await expect(moveShipToLocation.run(request({ ...data, requestId: 'deeper-move', destination: '9997' })))
       .resolves.toMatchObject({ destination: '9997' });
     expect(navigationPursuit()).toEqual({ 'fleet-1': 4 });
+  });
+});
+
+// b2fix4 finding 3: a mid-cycle movement that raises a group to pursuit 10
+// opens the facilitator's emergency decision whatever order the ships jumped
+// in. A ship that already jumped this cycle, including the one that just
+// moved, can still take its once-per-game emergency jump.
+describe('a movement rise to pursuit 10 offers the emergency decision after other ships jumped (b2fix4 finding 3)', () => {
+  it('opens the decision, not a failure, when every other ship of the group already jumped this cycle', async () => {
+    mock.coordinate = '5143';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.jumpStates = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, { lastJumpTurn: 1 }]));
+
+    const reply = await jumpShip.run(request({ ...data, requestId: 'retreat-to-start', destination: '0000' }));
+
+    expect(reply).toMatchObject({ status: 'jumped', destination: '0000',
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1, groupIds: ['fleet-1'] } });
+    expect(reply).not.toHaveProperty('gameOutcome');
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
+  });
+
+  it('opens the decision when only the ship that just moved has its emergency jump left', async () => {
+    mock.coordinate = '5143';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.jumpStates = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, { emergencyJumpUsed: true }]));
+
+    const reply = await jumpShip.run(request({ ...data, requestId: 'last-emergency-left', destination: '0000' }));
+
+    expect(reply).toMatchObject({ status: 'jumped',
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', groupIds: ['fleet-1'] } });
+    expect(reply).not.toHaveProperty('gameOutcome');
   });
 });
