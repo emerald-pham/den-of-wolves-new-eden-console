@@ -540,3 +540,35 @@ describe('A ship that reached New Eden stops taking fleet actions (#580)', () =>
     await expect(jump('dione', 'dione-1', 5)).resolves.toMatchObject({ status: 'jumped', shipId: 'dione' });
   });
 });
+
+describe('A ship lost in the Nebula is counted truthfully (#581)', () => {
+  it('counts the lost ship\'s people as lost in the survivor outcome, with no escape pods', async () => {
+    scoutMarker('scan-1');
+    scoutMarker('scan-2');
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+    // Die 6 + 2 scouting + 1 earlier loss = 9: DIONE reaches and the game closes.
+    mock.randomInt.mockImplementation(() => 6);
+    await attemptDione();
+
+    expect(session()).toMatchObject({
+      phase: 'success',
+      survivorOutcome: {
+        fleetShipPopulation: 93_000, survivingShipPopulation: 90_000, evacuatedPopulation: 0,
+        escapePodCapacity: 0, lostPopulation: 3_000, finalSurvivors: 90_000,
+        survivingShipIds: ['dione'], lostOrDestroyedShipIds: ['aegis'],
+      },
+    });
+  });
+
+  it('counts every lost ship\'s people when the whole fleet is lost in the Nebula', async () => {
+    mock.randomInt.mockImplementation(() => 1);
+    await attempt('admiral-1');
+    await attemptDione();
+
+    expect(session()).toMatchObject({
+      phase: 'failure',
+      survivorOutcome: { fleetShipPopulation: 93_000, lostPopulation: 93_000, evacuatedPopulation: 0, finalSurvivors: 0 },
+    });
+  });
+});
