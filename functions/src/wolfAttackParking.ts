@@ -149,6 +149,12 @@ export function resolveWolfAttackShuttleParking(input: Readonly<{
   fleetGroups: readonly WolfAttackParkingGroup[];
   cycle: number;
   parkedAt: string;
+  /**
+   * Ships whose fleet actions are closed (they reached New Eden, were lost in
+   * the Nebula or gave their Reactor to the Station). No shuttle parks at one;
+   * a shuttle already docked there stays where it is.
+   */
+  closedHostShipIds?: readonly string[];
   retention?: Readonly<{
     entries: unknown;
     control: unknown;
@@ -157,6 +163,7 @@ export function resolveWolfAttackShuttleParking(input: Readonly<{
   }>;
 }>): WolfAttackParkingResolution {
   const parkedAtMs = Date.parse(input.parkedAt);
+  const closedHosts = new Set(input.closedHostShipIds ?? []);
   if (!Number.isSafeInteger(input.cycle) || input.cycle < 1 || !Number.isFinite(parkedAtMs)) {
     throw new Error('Wolf attack parking cycle or server time is invalid.');
   }
@@ -281,6 +288,7 @@ export function resolveWolfAttackShuttleParking(input: Readonly<{
 
     const selection = nearestWolfAttackHost(position, group.vesselIds
       .filter((shipId) => activeHosts.has(shipId) && !destroyedHosts.has(shipId) &&
+        (!closedHosts.has(shipId) || shipId === docking?.shipId) &&
         shuttleHostIsAllowed(shuttleId, shipId))
       .map((shipId) => {
         const hostPosition = fleetWorldPositionForShip(shipId);

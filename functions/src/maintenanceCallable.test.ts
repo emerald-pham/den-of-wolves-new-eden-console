@@ -43,6 +43,7 @@ const mock = vi.hoisted(() => ({
   shuttleDockings: undefined as readonly unknown[] | undefined,
   shuttleControl: undefined as unknown,
   retainedShuttles: undefined as unknown,
+  candidateCraftReservations: undefined as unknown,
   commandReceipts: {} as Record<string, Record<string, unknown>>,
   race: undefined as {
     attempts: number;
@@ -524,6 +525,7 @@ beforeEach(() => {
   mock.shuttleDockings = undefined;
   mock.shuttleControl = undefined;
   mock.retainedShuttles = undefined;
+  mock.candidateCraftReservations = undefined;
   mock.turnPhase = {
     turn: 1,
     airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
@@ -677,6 +679,7 @@ beforeEach(() => {
           shuttleDockings: mock.shuttleDockings,
           shuttleControl: mock.shuttleControl,
           retainedShuttles: mock.retainedShuttles,
+          candidateCraftReservations: mock.candidateCraftReservations,
           pursuitGroups: mock.legacyPursuitGroups,
         };
     return { exists: true, get: (key: string) => fields[key] };
@@ -2782,6 +2785,26 @@ it.each(['missing-retention', 'live-host', 'wrong-holder', 'stale-control', 'wro
     expect(mock.update).not.toHaveBeenCalled(); expect(mock.set).not.toHaveBeenCalled();
   },
 );
+
+// #591: the Ring repair consumed a standard Engineering Shuttle, which left the
+// docking ledger for good. The next Team Phase still opens.
+it('advances to the next Team Phase after the Ring consumed an Engineering Shuttle, leaving it out of play', async () => {
+  mock.currentTurn = 2;
+  mock.activeRoleIds = recommendedRoleIds(18);
+  const dockings = initialShuttleDockingsForRoles(mock.activeRoleIds);
+  expect(dockings.map(({ shuttleId }) => shuttleId)).toContain('black-sheep');
+  mock.shuttleDockings = dockings.filter(({ shuttleId }) => shuttleId !== 'black-sheep');
+  mock.candidateCraftReservations = { 'black-sheep': {
+    code: 'N', groupId: 'fleet-1', coordinate: '4271', sourceId: 'ring-repair-1', cycle: 2,
+  } };
+  mock.turnPhase = { turn: 2, teamPhaseEndsAt: '2026-09-06T11:55:00.000Z',
+    openAirspaceEndsAt: '2099-09-06T11:59:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false } };
+  const remaining = structuredClone(mock.shuttleDockings);
+  await expect(advanceTurn.run(request({ sessionId: 's1', instanceId: 'bridge', expectedTurn: 2,
+    overridePhaseTimer: true }))).resolves.toMatchObject({ currentTurn: 3 });
+  expect(mock.shuttleDockings).toEqual(remaining);
+});
 
 it('advances a legacy session whose stored role tuple still includes Press', async () => {
   mock.currentTurn = 1;

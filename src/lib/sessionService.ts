@@ -73,6 +73,7 @@ import { resourcesForShip, type ResourceId, type ShipResourceInventory } from '@
 import type { CounterStep } from './counterPreview';
 import type { DiseaseOutbreakDetails, CrisisDeliveryPressure, CrisisKind, CrisisStateName, ZealotryResponseAction, CivilUnrestResolution } from '@/types/crisis';
 import { normalizeShuttleManifest } from '@/data/shuttles';
+import { parseShipActionClosures } from './shipActionClosures';
 import { normalizePressDispatch } from './pressDispatchState';
 import { parseArrestPosseCalculation } from './firestore';
 import {
@@ -1469,6 +1470,7 @@ function applySession(
     ...reply.session,
     shuttleDockings: shuttleManifest.dockings,
     shuttleVisitLog: shuttleManifest.visits,
+    shipActionClosures: parseShipActionClosures(reply.session.shipActionClosures),
     pressEnabled: reply.session.pressEnabled !== false,
     pressClaimed: reply.session.pressClaimed === true,
     pressAvailabilityRevision:

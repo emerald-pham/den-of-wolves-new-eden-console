@@ -88,3 +88,31 @@ it('marks a workspace read that a newer accepted session snapshot overtook as re
   await expect(readCandidateWorkspace('fleet-1')).rejects.toMatchObject({ name: 'CandidateReadMovedError',
     message: 'Candidate session authority changed. Refresh the live report.' });
 });
+it('releases the saved request after a definitive server refusal, so the player can choose again', async () => {
+  // A stale-revision refusal stores no receipt on the server, so retrying the
+  // same request can never succeed; keeping it would lock out every new choice.
+  const attempt = createCandidateAttempt(choice);
+  transport.call.mockRejectedValueOnce(Object.assign(new Error('Candidate revision changed; refresh the live record.'),
+    { code: 'functions/failed-precondition' }));
+  await expect(executeCandidateAttempt(attempt)).rejects.toThrow('Candidate revision changed');
+  expect(recoverCandidateAttempt('fleet-1')).toBeUndefined();
+  expect(createCandidateAttempt({ ...choice, expectedRevision: 1 })).toMatchObject({ expectedRevision: 1 });
+});
+it('releases the saved request on a permission refusal but keeps it when the outcome is unknown', async () => {
+  const refused = createCandidateAttempt(choice);
+  transport.call.mockRejectedValueOnce(Object.assign(new Error('This ship is not yours to command.'),
+    { code: 'functions/permission-denied' }));
+  await expect(executeCandidateAttempt(refused)).rejects.toThrow();
+  expect(recoverCandidateAttempt('fleet-1')).toBeUndefined();
+  const lost = createCandidateAttempt(choice);
+  transport.call.mockRejectedValueOnce(Object.assign(new Error('deadline exceeded'), { code: 'functions/deadline-exceeded' }));
+  await expect(executeCandidateAttempt(lost)).rejects.toThrow();
+  expect(recoverCandidateAttempt('fleet-1')).toEqual(lost);
+});
+it('still sends the choice when the browser refuses to save the recovery copy', async () => {
+  const attempt = createCandidateAttempt(choice);
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError'); });
+  transport.call.mockResolvedValueOnce({ data: result(attempt) });
+  try { await expect(executeCandidateAttempt(attempt)).resolves.toMatchObject({ status: 'committed' }); }
+  finally { setItem.mockRestore(); }
+});

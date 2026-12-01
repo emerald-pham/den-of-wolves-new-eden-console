@@ -51,14 +51,20 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
   const gmCall = async (name, data) => f.ok(await f.call(f.gm, name, { sessionId: f.sessionId, instanceId: f.instanceId, ...data }), name);
   const panel = member => member.page.getByRole('region', { name: 'Candidate preparation and actions' });
   const ringArticle = member => panel(member).locator('article').filter({ has: member.page.getByRole('heading', { name: 'Ancient Jump Ring' }) });
-  // The live discovery projection reaches the store, but the mounted panel shows the
-  // Ring only after an ordinary reload (recorded per member as a finding).
+  // #590: the live discovery reaches the already open page; there is no reload step.
   const showRing = async member => {
-    try { await ringArticle(member).waitFor({ timeout: 45_000 }); return; } catch { /* recorded below */ }
-    (evidence.checks.ringPanelNeededReload ??= []).push(member.label);
-    await member.reload();
-    await member.until('live after reload', s => live(s) && s.sessionId === f.sessionId);
     await ringArticle(member).waitFor({ timeout: 60_000 });
+    (evidence.checks.ringPanelShownWithoutReload ??= []).push(member.label);
+  };
+  // A crew member acts on the server's current candidate revision, as a player reads it on screen.
+  // #602: every committed candidate action moves the session header, so the open panel re-reads
+  // by itself. There is no Refresh fallback: a panel that does not catch up fails the run.
+  const awaitCurrentRevision = async member => {
+    const revision = (await f.db.doc(`sessions/${f.sessionId}/serverState/candidates`).get()).get('revision');
+    const started = Date.now();
+    await panel(member).getByText(`candidate revision ${revision}`, { exact: false }).waitFor({ timeout: 45_000 });
+    (evidence.checks.panelShownCurrentRevisionWithoutRefresh ??= [])
+      .push({ actor: member.label, revision, waitedMs: Date.now() - started });
   };
   const choose = async (member, label, act, expected) => {
     const status = panel(member).getByRole('status');
@@ -166,6 +172,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
         await ring.getByRole('button', { name: 'Contribute Ring materials' }).click();
       }, '10/10 Ring materials committed.');
 
+      // #602: the Engineer's panel is already open on the materials revision before the research commits.
+      await showRing(engineer);
+      await awaitCurrentRevision(engineer);
       await choose(scientist, 'contribute-research', async () => {
         const research = ringArticle(scientist);
         await research.getByRole('group').first().waitFor();
@@ -173,7 +182,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
         await research.getByRole('button', { name: 'Commit chosen research' }).click();
       }, '5/5 distinct Ring research tracks committed.');
 
-      await showRing(engineer);
+      await awaitCurrentRevision(engineer);
       const engineerRing = ringArticle(engineer);
       await engineerRing.getByRole('button', { name: 'Commit Engineering Shuttle' }).waitFor({ timeout: 60_000 });
       await choose(engineer, 'commit-engineering-shuttle', async () => {
@@ -181,6 +190,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
         await engineerRing.getByRole('button', { name: 'Commit Engineering Shuttle' }).click();
       }, 'Ancient Jump Ring repaired');
 
+      await awaitCurrentRevision(scientist);
       const cross = ringArticle(scientist).getByRole('button', { name: 'Cross Ring // shepherd // five fuel' });
       await cross.waitFor({ timeout: 60_000 });
       await choose(scientist, 'ring-passage', async () => { await cross.click(); }, 'Five fuel spent');
@@ -200,6 +210,13 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
       assert.equal(ended.gameOutcome?.cause, 'candidate-complete');
       evidence.checks.ending = { phase: ended.phase, result: ended.debriefSnapshot?.result, cause: ended.debriefSnapshot?.cause,
         path: ended.debriefSnapshot?.candidate?.groups?.[0]?.path?.map(step => step.action) };
+      // #592: only the crossed ship's people reach New Eden; the ships left behind count as lost.
+      const ledger = ended.debriefSnapshot?.survivorOutcome;
+      evidence.checks.survivorLedger = ledger;
+      assert.deepEqual(ledger?.survivingShipIds, ['shepherd']);
+      assert.equal(ledger?.survivingShipPopulation, ended.shipSurvivors?.shepherd ?? ledger?.survivingShipPopulation);
+      assert.equal(ledger?.lostOrDestroyedShipIds?.length, 4);
+      assert.equal(ledger?.lostPopulation, ledger.fleetShipPopulation - ledger.survivingShipPopulation);
 
       // Both crew browsers display the committed ending and their entitled debrief.
       for (const member of [scientist, engineer]) {
@@ -209,6 +226,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
         const text = (await dialog.textContent()).replace(/\s+/g, ' ');
         evidence.checks[`debrief-${member.label}`] = text.slice(0, 1500);
         assert.match(text, /Server result \/\/ Success/i);
+        // The member debrief shows the same frozen totals the facilitator record holds.
+        assert.ok(text.includes(`Final survivors${ledger.finalSurvivors.toLocaleString('en-US')}`), 'final survivors shown');
+        assert.ok(text.includes(`Lost population${ledger.lostPopulation.toLocaleString('en-US')}`), 'lost population shown');
         await member.page.screenshot({ path: join(evidenceDirectory, `debrief-${member.label}.png`), fullPage: true });
       }
       record('debrief-displayed', { actors: ['shepherd-scientist', 'shepherd-engineer'] });

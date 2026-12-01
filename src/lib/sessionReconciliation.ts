@@ -335,7 +335,10 @@ function applyPendingPlayerDiscovery(draft: Draft): void {
   const withGroupCandidates = candidateProjection
     ? { ...withoutPreviousDiscovery, currentGroupCandidateReveals: candidateProjection }
     : withoutPreviousDiscovery;
-  draft.pendingPlayerDiscovery = undefined;
+  // A member's header is a polled read and can still show the previous phase
+  // when the live discovery arrives. Keep an entitled reveal waiting so the
+  // header that reaches the active phase shows it (#590).
+  draft.pendingPlayerDiscovery = requiresCandidateAuthority && current.phase !== 'active' ? projection : undefined;
   const entitledShipId = effectivePlayerShip(me);
   if (!entitledShipId || projection.shipId !== entitledShipId) {
     draft.session = withGroupCandidates;
@@ -401,6 +404,7 @@ function receiveHeader(draft: Draft, next: GameSession): void {
     ...(candidateProjection ? { currentGroupCandidateReveals: candidateProjection } : {}),
   };
   draft.session = me?.role === 'gm' ? composed : stripGmNavigationProjection(composed);
+  if (draft.pendingPlayerDiscovery && me?.role !== 'gm') applyPendingPlayerDiscovery(draft);
 }
 
 function receivePlayerDiscovery(draft: Draft, projection: PlayerDiscoveryProjection | null): void {

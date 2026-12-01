@@ -1,4 +1,5 @@
 import { callableCommandTransport } from './callableCommandTransport';
+import { causeOutcomeUnknown } from './commandClient';
 import { ClientGuardError } from './clientGuardError';
 import { captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -192,8 +193,17 @@ export async function executeCandidateAttempt(attempt: CandidateAttempt): Promis
   const key = pendingKey(c.sessionId, c.uid);
   const saved = savedCandidateAttempt(c);
   if (saved && attemptIdentity(saved) !== attemptIdentity(attempt)) throw new ClientGuardError('The original candidate request has different choices. Recover it before making another choice.');
-  localStorage.setItem(key, JSON.stringify(attempt));
-  const reply = await callableCommandTransport.call('executeCandidateAction', { ...attempt });
+  // The browser may refuse storage (private mode, quota); the panel still holds
+  // the attempt in memory, so the choice is sent without a reload copy.
+  try { localStorage.setItem(key, JSON.stringify(attempt)); } catch { /* No reload recovery for this attempt. */ }
+  let reply: unknown;
+  try { reply = await callableCommandTransport.call('executeCandidateAction', { ...attempt }); }
+  catch (cause) {
+    // A definitive refusal committed nothing and its request can never succeed
+    // (a stale revision stores no receipt), so it must not lock out new choices.
+    if (!causeOutcomeUnknown(cause)) { try { localStorage.removeItem(key); } catch { /* Nothing to release. */ } }
+    throw cause;
+  }
   const fields = ['type', 'status', 'sessionId', 'requestId', 'revision', 'code', 'action', 'summary', 'outcome', 'fuelSpent', 'remainingFuel'];
   if (!record(reply) || Object.keys(reply).some(field => !fields.includes(field)) ||
       reply.type !== 'candidate-action-result' || !['committed', 'replayed'].includes(String(reply.status)) ||

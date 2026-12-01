@@ -896,6 +896,130 @@ it('continues the attack revision for a same-cycle Station repeat and replays a 
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+function finalizedStationAttackWithDamagedBattlestation(planCarriedDamage: readonly number[]): void {
+  const sequence = {
+    type: 'p-station-sequence', sequenceId: 'wolf-p-station-jump-station', groupId: 'fleet-1',
+    chart: 'B', coordinate: '1964', stationId: 'P', sourceTransitionId: 'jump-station',
+    sourceCycle: 1, attackNumber: 1,
+  };
+  const survivors = [{ instanceId: '0:wolf-battlestation', shipId: 'wolf-battlestation', target: 'aegis' }];
+  const ranges = [
+    { range: 'long-range', targetSnapshot: [], targetShifts: [], destroyedInstanceIds: ['1:wolf-destroyer'] },
+    { range: 'medium-range', targetSnapshot: [], targetShifts: [], destroyedInstanceIds: [] },
+    { range: 'short-range', targetSnapshot: [], targetShifts: [], destroyedInstanceIds: [] },
+  ];
+  const receipt = {
+    type: 'wolf-combat-calculation', version: 1, requestId: 'wolf-final-wolf-attack-station-1',
+    phase: { turn: 1, phase: 'coordination', serverTime: '2026-10-03T20:00:00.000Z',
+      deadlineAt: '2026-10-03T20:10:00.000Z', overrun: false },
+    targeting: { ring: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'], rolls: [] },
+    ranges, boarding: [], fleetDamage: [],
+    forceField: { status: 'unavailable', preventedDamage: 0 },
+    returningInstanceIds: survivors.map(({ instanceId }) => instanceId),
+    survivingWolfShips: survivors,
+  };
+  const pStationRepeat = {
+    status: 'repeat', sequenceId: sequence.sequenceId,
+    context: { type: 'p-station-repeat', sequenceId: sequence.sequenceId, groupId: 'fleet-1',
+      chart: 'B', coordinate: '1964', stationId: 'P', sourceTransitionId: 'jump-station',
+      sourceCycle: 1, parentAttackId: 'wolf-attack-station-1', parentAttackNumber: 1,
+      parentTurn: 1, nextAttackNumber: 2 },
+    targetGroupId: 'fleet-1', threatSourceId: 'arrival-jump-station', turn: 1, nextAttackNumber: 2,
+    sourceInstanceIds: ['0:wolf-battlestation'],
+    survivors: [{ instanceId: '0:wolf-battlestation', shipId: 'wolf-battlestation' }],
+    carriedDamage: planCarriedDamage,
+    window: { status: 'due', turn: 1, revision: 5, targetGroupId: 'fleet-1',
+      threatSiteCode: 'P', threatSourceId: 'arrival-jump-station' },
+    preparation: { turn: 1, shipIds: ['wolf-battlestation'], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '', revision: 3,
+      compositionKind: 'p-station-repeat', targetGroupId: 'fleet-1' },
+  };
+  const prior: Fields = {
+    type: 'wolf-attack-state', status: 'resolved', currentStep: 'resolved',
+    attackId: 'wolf-attack-station-1', announcementId: 'wolf-attack-station-1', turn: 1, attackNumber: 1,
+    revision: 14, finalizationRevision: 14, postFinalizationRevision: 0,
+    airspaceLocked: false, parkingReleaseCondition: 'normal-movement-reopened',
+    resolvedAt: '2026-10-03T20:00:00.000Z', deadlineAt: '2026-10-03T20:10:00.000Z',
+    finalizationRequestId: receipt.requestId, calculationReceipt: receipt,
+    combatRoster: [
+      // The Battlestation survived attack 1 with 4 of its 6 damage.
+      { ...survivors[0], damageTaken: 4, destroyed: false },
+      { instanceId: '1:wolf-destroyer', shipId: 'wolf-destroyer', target: 'aegis', damageTaken: 2, destroyed: true },
+    ],
+    rangeReceipts: ranges, pStationSequence: sequence, pStationRepeat,
+  };
+  put('sessions/s1/wolfAttackState/current', prior);
+  put('sessions/s1/wolfAttackState/current/audit/wolf-finalized-1', {
+    type: 'wolf-attack-finalization', turn: 1, revision: 14, actorUid: 'server',
+    attackId: prior.attackId, requestId: receipt.requestId, receipt, attackNumber: 1,
+    pStationSequence: sequence, rangeReceipts: ranges, pStationRepeat,
+  });
+  session({ chartSelectionLocked: true, chartId: 'B' });
+  put('sessions/s1/serverState/navigation', { revision: 0, pursuitGroups: { 'fleet-1': 4 } });
+  put('sessions/s1/serverState/wolfArrivalPressure/groups/fleet-1', {
+    type: 'wolf-base-arrival-pressure-state', groupId: 'fleet-1', chart: 'B', revision: 1,
+    entries: [{
+      type: 'wolf-base-arrival-pressure', status: 'operational', groupId: 'fleet-1', chart: 'B',
+      coordinate: '1964', siteCode: 'P', sourceShipId: 'aegis', sourceTransitionId: 'jump-station',
+      cycle: 1, revision: 1, attackStatus: 'scheduled', arrivalTiming: 'immediate',
+      minimumBattleStations: 1, minimumOtherShipDamage: 20,
+      missionAccess: 'blockedWhileWolfForcesRemain', recurringUntil: ['allWolfForcesDestroyed'],
+    }],
+  });
+  put('sessions/s1/wolfAttackPressure/arrival-jump-station', {
+    type: 'wolf-base-arrival-pressure-schedule', status: 'scheduled', sessionId: 's1',
+    groupId: 'fleet-1', chart: 'B', coordinate: '1964', siteCode: 'P', sourceShipId: 'aegis',
+    sourceTransitionId: 'jump-station', sourceCycle: 1, arrivalTiming: 'immediate',
+    minimumBattleStations: 1, minimumOtherShipDamage: 20,
+    recurringUntil: ['allWolfForcesDestroyed'], missionAccess: 'blockedWhileWolfForcesRemain',
+  });
+  dueWindow({ status: 'due', turn: 1, revision: 5, targetGroupId: 'fleet-1',
+    threatSiteCode: 'P', threatSourceId: 'arrival-jump-station' });
+  preparation({ turn: 1, revision: 3, shipIds: ['wolf-battlestation'],
+    compositionKind: 'p-station-repeat', targetGroupId: 'fleet-1', targetAssignments: [], modifiers: [], notes: '' });
+}
+
+it('starts a Station repeat with the damage its surviving Wolf ships carried from the prior attack', async () => {
+  // #599: survivors attack again until destroyed, so their damage persists.
+  finalizedStationAttackWithDamagedBattlestation([4]);
+  await expect(declareWolfAttack.run(request({
+    ...baseData, requestId: 'wolf-station-damaged-repeat', expectedRevision: 3,
+  }))).resolves.toMatchObject({ status: 'committed', turn: 1 });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    attackNumber: 2, pStationCarriedDamage: [4],
+  });
+  // The carried damage is private Wolf combat state, never shown to players.
+  expect(mock.documents.get('sessions/s1/wolfAttackAudience/current')).not.toHaveProperty('pStationCarriedDamage');
+});
+
+it('refuses a Station repeat whose recorded carried damage disagrees with the finalized roster', async () => {
+  finalizedStationAttackWithDamagedBattlestation([3]);
+  await expect(declareWolfAttack.run(request({
+    ...baseData, requestId: 'wolf-station-forged-damage', expectedRevision: 3,
+  }))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    attackId: 'wolf-attack-station-1', status: 'resolved',
+  });
+});
+
+it('declares a Station repeat finalized before damage was carried, starting its survivors undamaged (server review 13)', async () => {
+  // A repeat plan finalized by the previous release records no carriedDamage,
+  // although its Battlestation survived with 4 damage.
+  finalizedStationAttackWithDamagedBattlestation([4]);
+  for (const path of ['sessions/s1/wolfAttackState/current', 'sessions/s1/wolfAttackState/current/audit/wolf-finalized-1']) {
+    const stored = structuredClone(mock.documents.get(path)!);
+    delete (stored.pStationRepeat as Fields).carriedDamage;
+    put(path, stored);
+  }
+
+  await expect(declareWolfAttack.run(request({
+    ...baseData, requestId: 'wolf-station-legacy-repeat', expectedRevision: 3,
+  }))).resolves.toMatchObject({ status: 'committed', turn: 1 });
+  const repeat = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(repeat).toMatchObject({ attackNumber: 2 });
+  expect(repeat).not.toHaveProperty('pStationCarriedDamage');
+});
+
 it('rejects changed finalization and post-finalization revision bindings', () => {
   const prior = resolvedPriorAttack({ state: { revision: 9, finalizationRevision: 8, postFinalizationRevision: 1 } });
   const statePath = 'sessions/s1/wolfAttackState/current';
@@ -3076,6 +3200,52 @@ describe('Ancient Space Station repeat hold', () => {
 
     await expect(advance('advance-after-station-sequence')).resolves.toMatchObject({ currentTurn: 2 });
   });
+
+  it('settles a pending repeat whose target group has left play, records why and lets the cycle advance (server review 11)', async () => {
+    const reachedByNebula = { reason: 'reached-new-eden', via: 'nebula', cycle: 1 };
+    session({ chartSelectionLocked: true, chartId: 'B',
+      shipActionClosures: { aegis: reachedByNebula, dione: reachedByNebula } });
+    gm();
+    navigation({ pursuitGroups: { 'fleet-1': 4, 'fleet-2': 4 } });
+    fleetGroup('fleet-1', { vesselIds: ['aegis', 'dione'] });
+    fleetGroup('fleet-2', { vesselIds: ['icebreaker', 'quellon', 'shepherd', 'refinery-124'], memberUids: [] });
+    stationPrior('repeat');
+
+    await expect(advance('advance-after-station-group-left')).resolves.toMatchObject({ currentTurn: 2 });
+    expect(mock.documents.get('sessions/s1/wolfAttackState/current/audit/p-station-repeat-settled-wolf-attack-prior'))
+      .toMatchObject({ type: 'wolf-p-station-repeat-settlement', reason: 'target-group-left-play',
+        attackId: 'wolf-attack-prior', sequenceId: 'wolf-p-station-jump-station', groupId: 'fleet-1', cycle: 1 });
+  });
+});
+
+// #591: repairing the Ring consumes a standard Engineering Shuttle. It leaves
+// the docking ledger and never returns, but its earlier visits stay in the log.
+it('declares in a multi-group game after the Ring consumed an Engineering Shuttle, leaving that shuttle where it is', async () => {
+  const allDockings = initialShuttleDockingsForRoles(activeRoleIds);
+  const dockings = allDockings.filter((docking) => docking.shuttleId !== 'philia');
+  session({
+    shuttleDockings: dockings,
+    shuttleVisitLog: allDockings.map((docking) => ({
+      id: `${docking.shuttleId}-start`, shuttleId: docking.shuttleId, shipId: docking.shipId,
+      action: 'docked', occurredAt: docking.dockedAt,
+    })),
+    candidateCraftReservations: { philia: {
+      code: 'N', groupId: 'fleet-1', coordinate: '4271', sourceId: 'ring-repair-1', cycle: 1,
+    } },
+  });
+  navigation({ revision: 7, pursuitGroups: { 'fleet-1': 6, 'fleet-2': 8 } });
+  splitFleet();
+  dueWindow({ targetGroupId: 'fleet-2' });
+
+  await expect(declareWolfAttack.run(request({ ...baseData, requestId: 'after-ring-repair' })))
+    .resolves.toMatchObject({ status: 'committed', type: 'wolf-attack-declaration' });
+
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.parkedCraftIds).not.toContain('philia');
+  expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
+    .not.toContain('philia');
+  // Every other shuttle parks exactly where it was.
+  expect(mock.documents.get('sessions/s1')!.shuttleDockings).toEqual(dockings);
 });
 
 it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
@@ -3091,5 +3261,27 @@ it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
     expect(targeting.ring).toEqual(expectedRing);
     expect((targeting.rolls as Fields[]).every((roll) => roll.target !== 'shepherd')).toBe(true);
     expect(cryptoMock.randomInt.mock.calls.some(([upperBound]) => upperBound === 5)).toBe(true);
+  },
+);
+
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'parks an in-flight shuttle at the nearest ship in play, never at one that reached New Eden by the %s',
+  async (_route, via) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now());
+    inFlightStarlight();
+    mock.documents.get('sessions/s1')!.shipActionClosures = { aegis: { reason: 'reached-new-eden', via, cycle: 1 } };
+
+    await declareWolfAttack.run(request({ ...baseData, requestId: `park-transit-${via}` }));
+
+    expect(mock.documents.get('sessions/s1')!.shuttleDockings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ shuttleId: 'starlight', shipId: 'dione' }),
+    ]));
+    expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+      parkingDecisions: expect.arrayContaining([expect.objectContaining({
+        craftId: 'starlight', source: 'in-transit', hostShipId: 'dione', tiedHostIds: ['dione'],
+      })]),
+    });
+    vi.useRealTimers();
   },
 );

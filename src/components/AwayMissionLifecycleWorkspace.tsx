@@ -11,6 +11,7 @@ import {
   type AwayMissionLifecycleMission,
 } from '@/lib/awayMissionLifecycleService';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { shipActionClosureDropOffStatus } from '@/lib/shipActionClosureStatus';
 
 interface AwayMissionLifecycleWorkspaceProps {
   readonly sessionId: string;
@@ -204,12 +205,12 @@ function MissionPanel({
   return (
     <>
     {leadsResolvedMission && closedDropOffs.map(({ shipId, closure }) => (
-      <p key={shipId} role="status">
-        {closure.reason === 'lost-in-nebula'
-          ? `${shipId.toUpperCase()} was lost in the Deep Nebula in Cycle ${closure.cycle}`
-          : `${shipId.toUpperCase()} reached New Eden in Cycle ${closure.cycle}`} // It takes no mission drop-off.
-      </p>
+      <p key={shipId} role="status">{shipActionClosureDropOffStatus(closure, shipId.toUpperCase())}</p>
     ))}
+    {leadsResolvedMission && closedDropOffs.length > 0 && presented.legalDropOffShipIds.length === 0 && (
+      // #598: the server lets a facilitator finish the mission at a ship in play.
+      <p role="status">No ship you can reach is still in play // A facilitator delivers these rewards to a ship in play.</p>
+    )}
     <AwayMissionLifecyclePanel
       actorUid={actorUid}
       isGm={false}

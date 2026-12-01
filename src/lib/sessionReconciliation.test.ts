@@ -339,3 +339,59 @@ describe('session reconciliation: freshness and identity rules', () => {
     expect(newer.signals.voyage33Movement).toEqual({ movement: voyagePosition(6).voyage33Movement, fresh: true });
   });
 });
+
+// #590: a member's header comes from a polled read, while its discovery
+// projection is a live listener. In the V1 Ring run the discovery arrived while
+// the shown header still said Casting, and the panel never appeared until a reload.
+describe('session reconciliation: a candidate reveal that overtakes the header', () => {
+  const casting = { ...header, phase: 'casting' } as GameSession;
+  const connectedWhileCasting = () => replay([
+    { type: 'header-snapshot', session: casting },
+    { type: 'session-freshness', fresh: true },
+    { type: 'player', player: scientist },
+    { type: 'player-freshness', fresh: true },
+  ], { state: initialClientSessionState(casting), context: playerContext() });
+
+  it('shows the reveal on the open page once the header catches up, and keeps it across the next player snapshot', () => {
+    const early = replay([{ type: 'player-discovery', projection: discovery }], connectedWhileCasting());
+    expect(early.state.session?.currentGroupCandidateReveals).toBeUndefined();
+
+    const caughtUp = replay([{ type: 'header-snapshot', session: header }], early);
+    expect(caughtUp.state.session?.currentGroupCandidateReveals).toEqual({
+      groupId: 'fleet-1', candidateReveals: [{ code: 'N', title: 'Ancient Jump Ring' }], revision: 1,
+    });
+
+    const { state } = replay([
+      { type: 'player', player: scientist },
+      { type: 'player-freshness', fresh: true },
+    ], caughtUp);
+    expect(state.session?.currentGroupCandidateReveals?.candidateReveals)
+      .toEqual([{ code: 'N', title: 'Ancient Jump Ring' }]);
+  });
+
+  it('shows nothing once the header catches up when the early reveal belongs to another group', () => {
+    const { state } = replay([
+      { type: 'player-discovery', projection: { ...discovery, groupId: 'fleet-2' } },
+      { type: 'header-snapshot', session: header },
+    ], connectedWhileCasting());
+    expect(state.session?.currentGroupCandidateReveals).toBeUndefined();
+  });
+
+  it('shows nothing when the header moves on to the debrief instead', () => {
+    const { state } = replay([
+      { type: 'player-discovery', projection: discovery },
+      { type: 'header-snapshot', session: { ...header, phase: 'debrief' } as GameSession },
+    ], connectedWhileCasting());
+    expect(state.session?.currentGroupCandidateReveals).toBeUndefined();
+  });
+
+  it('shows nothing once the header catches up after server freshness was lost in between', () => {
+    const { state } = replay([
+      { type: 'player-discovery', projection: discovery },
+      { type: 'session-freshness', fresh: false },
+      { type: 'header-snapshot', session: header },
+      { type: 'session-freshness', fresh: true },
+    ], connectedWhileCasting());
+    expect(state.session?.currentGroupCandidateReveals).toBeUndefined();
+  });
+});

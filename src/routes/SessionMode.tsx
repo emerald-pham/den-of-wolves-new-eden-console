@@ -14,6 +14,7 @@ import { isJointEngineeringRoleAvailable } from '@/data/rolePresets';
 import type { GameSession, Player, RoleBrief, Seat, Voyage33Admission } from '@/types/game';
 import { replacementRoleFor } from '@/data/replacementRoles';
 import CandidateRevealPanel from '@/components/CandidateRevealPanel';
+import { shipActionClosureFor } from '@/lib/shipActionClosures';
 
 const MODE_LABELS: Record<ConsoleMode, string> = {
   gm: 'GM',
@@ -46,8 +47,14 @@ export default function SessionMode({ mode }: { mode: ConsoleMode }) {
   }
 
   if (mode === 'console') {
+    const escape = me.role === 'player' ? me.escapeState : undefined;
     return (
       <FleetRoster
+        {...(escape ? { escapeNotice: {
+          shipName: escape.shipId.toUpperCase(),
+          lostInNebula: shipActionClosureFor(session, escape.shipId)?.reason === 'lost-in-nebula',
+          pending: escape.status === 'pending',
+        } } : {})}
         session={session}
         player={me}
         sessionName={session.name}
@@ -119,6 +126,7 @@ export function FleetRoster({
   activeConsoleRoleId,
   replacementRoleId,
   roleBrief = null,
+  escapeNotice,
 }: {
   session: Pick<GameSession, 'phase' | 'currentGroupCandidateReveals'>;
   player: Pick<Player, 'role' | 'fleetGroupId'>;
@@ -139,6 +147,8 @@ export function FleetRoster({
   activeConsoleRoleId: string | null;
   replacementRoleId: string | null;
   roleBrief?: RoleBrief | null;
+  /** An escaping player may read Roles; this points them back to the step that leaves their ship. */
+  escapeNotice?: { shipName: string; lostInNebula: boolean; pending: boolean };
 }) {
   const [query, setQuery] = useState('');
   const active = new Set(activeRoleIds);
@@ -194,6 +204,21 @@ export function FleetRoster({
           />
         </label>
       </header>
+
+      {escapeNotice && (
+        <section className="role-brief-link cic-frame" aria-label="Your ship">
+          <div>
+            <p className="eyebrow">{escapeNotice.lostInNebula ? 'Lost ship' : 'Escape state'}</p>
+            <h2>{escapeNotice.shipName} {escapeNotice.lostInNebula ? 'lost in the Deep Nebula' : 'destroyed'}</h2>
+            <p>{escapeNotice.pending
+              ? escapeNotice.lostInNebula
+                ? 'Leave the lost ship\u2019s consoles from the escape screen.'
+                : 'Flee the destroyed ship from the escape screen.'
+              : 'Awaiting facilitator reassignment.'}</p>
+          </div>
+          <Link className="cic-action-button" to="/escape">Open the escape screen</Link>
+        </section>
+      )}
 
       {roleBrief && (
         <section className="role-brief-link cic-frame" aria-label="Your private casting assignment">

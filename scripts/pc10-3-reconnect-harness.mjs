@@ -206,8 +206,29 @@ export async function openReconnectMember(browser, { uiUrl, label }) {
     });
   }
 
-  /** Call a production callable through this page's own Firebase SDK and Auth. */
+  /**
+   * Call a production callable through this page's own Firebase SDK and Auth.
+   * The SDK reports a request the browser never completed as a bare
+   * 'internal' error. When the browser saw this callable's request fail during
+   * the call (for example a fault route still intercepting it), the reply says
+   * so as code 'network' instead: the server may still have committed it.
+   */
   async function callable(name, data) {
+    const failures = [];
+    const onFailed = (request) => {
+      if (new URL(request.url()).pathname.endsWith(`/${name}`)) failures.push(request.failure()?.errorText ?? 'failed');
+    };
+    page.on('requestfailed', onFailed);
+    let reply;
+    try { reply = await sdkCallable(name, data); } finally { page.off('requestfailed', onFailed); }
+    if (!reply.ok && failures.length > 0) {
+      return { ok: false, code: 'network', message: `The browser's ${name} request failed (${failures.join(', ')}); ` +
+        'the server may have committed it.', sdk: { code: reply.code, message: reply.message } };
+    }
+    return reply;
+  }
+
+  async function sdkCallable(name, data) {
     return page.evaluate(async ({ name, data }) => {
       const source = await (await fetch('/src/lib/firebase.ts')).text();
       const match = source.match(/from\s+["']([^"']*firebase_functions\.js[^"']*)["']/);

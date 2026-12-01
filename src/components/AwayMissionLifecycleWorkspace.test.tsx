@@ -346,6 +346,23 @@ describe('AwayMissionLifecycleWorkspace', () => {
     },
   );
 
+  it('names a ship that gave its Reactor to the Station by that reason in the drop-off status line (#604)', () => {
+    const sessionId = 'drop-off-reactor-given';
+    setAuthorizedActor(sessionId, 'alice', 'wing-commander');
+    useSessionStore.setState({ session: { id: sessionId, phase: 'active',
+      shipActionClosures: { aegis: { reason: 'reactor-given-to-station', cycle: 2 } } } as never });
+    publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never }, {
+      ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+      requestCounts: [], legalDropOffShipIds: ['aegis', 'icebreaker'],
+    } as never);
+    render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
+
+    expect(screen.getByText(
+      'AEGIS gave its Reactor to the Ancient Space Station in Cycle 2 // It takes no mission drop-off.',
+    )).toBeVisible();
+    expect(screen.queryByText(/AEGIS reached New Eden/)).not.toBeInTheDocument();
+  });
+
   it('keeps every in-play ship in the reward drop-off choices (#595)', () => {
     const sessionId = 'drop-off-in-play';
     setAuthorizedActor(sessionId, 'alice', 'wing-commander');
@@ -358,5 +375,22 @@ describe('AwayMissionLifecycleWorkspace', () => {
     const choices = screen.getByRole('combobox', { name: 'Ship for reward drop-off' });
     expect(within(choices).getAllByRole('option').map((option) => option.textContent)).toEqual(['AEGIS', 'ICEBREAKER']);
     expect(screen.queryByText(/takes no mission drop-off/)).not.toBeInTheDocument();
+  });
+
+  it('tells the leader a facilitator delivers when no drop-off ship is left in play (#598)', () => {
+    const sessionId = 'drop-off-stranded';
+    setAuthorizedActor(sessionId, 'alice', 'wing-commander');
+    useSessionStore.setState({ session: { id: sessionId, phase: 'active',
+      shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 3 } } } as never });
+    publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never }, {
+      ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+      requestCounts: [], legalDropOffShipIds: ['aegis'],
+    } as never);
+    render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
+
+    expect(screen.queryByRole('combobox', { name: 'Ship for reward drop-off' })).not.toBeInTheDocument();
+    expect(screen.getByText(
+      'No ship you can reach is still in play // A facilitator delivers these rewards to a ship in play.',
+    )).toBeVisible();
   });
 });

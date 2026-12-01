@@ -134,3 +134,47 @@
 @media (max-width: 520px) {
   .endgame-debrief__survivors dl { grid-template-columns: 1fr; }
 }
+
+/*
+ * Continue stays on screen while the frozen route is read (ticket 600). It
+ * sticks to the bottom of the dialog's scroll area on the opaque panel, and
+ * its two panel bands cover the route scrolling beneath it.
+ */
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--cic-panel);
+}
+
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close::before,
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  background: var(--cic-panel);
+  pointer-events: none;
+}
+
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close::before {
+  bottom: calc(100% + 1px);
+  height: 1.25rem;
+}
+
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close::after {
+  top: calc(100% + 1px);
+  height: 1.75rem;
+}
+
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close:hover:not(:disabled) {
+  background: linear-gradient(color-mix(in srgb, var(--cic-cyan-dim) 18%, transparent) 0 0), var(--cic-panel);
+}
+
+/* On a short screen the dialog is the only scroller; a nested one would hide Continue. */
+@media (max-height: 42rem) {
+  .endgame-debrief {
+    max-height: none;
+    overflow: visible;
+  }
+}

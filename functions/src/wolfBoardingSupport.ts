@@ -22,6 +22,8 @@ export interface WolfBoardingCraftAuthorityInput {
   readonly roleHolders: readonly Readonly<{ uid: string; roleId: string }>[];
   readonly playerUids: readonly string[];
   readonly retainedShuttles: unknown;
+  /** Shuttles the Ring repair consumed (#603): out of play, with earlier visits only and never a dock. */
+  readonly consumedShuttleIds?: readonly string[];
 }
 
 export interface WolfBoardingCraftAuthority {
@@ -49,6 +51,7 @@ function validateSupportVisitHistory(
   visits: WolfBoardingCraftAuthorityInput['visits'],
   activeVesselIds: readonly string[],
   retained: ReturnType<typeof parseRetainedShuttles>,
+  consumed: ReadonlySet<string>,
 ): void {
   if (!Array.isArray(visits)) throw new Error('Shuttle visit history is unavailable.');
   const visitIds = new Set<string>();
@@ -73,6 +76,12 @@ function validateSupportVisitHistory(
     const last = latest.get(shuttleId);
     const retainedShuttle = retained?.[shuttleId];
     const host = dockById.get(shuttleId);
+    if (consumed.has(shuttleId)) {
+      if (!last || host !== undefined || retainedShuttle !== undefined) {
+        throw new Error('A shuttle consumed by the Ring repair cannot have a current boarding location.');
+      }
+      continue;
+    }
     if (!last || (host !== undefined && (retainedShuttle !== undefined || last.action !== 'docked' || last.shipId !== host)) ||
         (host === undefined && retainedShuttle === undefined && last.action !== 'departed') ||
         (host === undefined && retainedShuttle !== undefined &&
@@ -101,7 +110,8 @@ export function deriveWolfBoardingSupportCraft(
   const supportCraft = roleOwnedCraftForRoles(input.activeRoleIds)
     .filter((craft) => craft.kind === 'shuttle' && craft.boardingSupport !== undefined);
   const supportIds = new Set(supportCraft.map(({ id }) => id));
-  validateSupportVisitHistory(supportIds, input.dockings, input.visits, input.activeVesselIds, retained);
+  const consumed = new Set(input.consumedShuttleIds ?? []);
+  validateSupportVisitHistory(supportIds, input.dockings, input.visits, input.activeVesselIds, retained, consumed);
   const dockById = new Map(input.dockings.map((docking) => [docking.shuttleId, docking.shipId]));
   const rawControl = input.control === undefined
     ? initialShuttleControl(supportCraft, input.roleHolders)
@@ -115,7 +125,7 @@ export function deriveWolfBoardingSupportCraft(
   const result: WolfBoardingCraftAuthority[] = [];
   for (const craft of supportCraft) {
     const hostShipId = dockById.get(craft.id);
-    if (!hostShipId || retained[craft.id] || !shuttleHostIsAllowed(craft.id, hostShipId)) continue;
+    if (!hostShipId || consumed.has(craft.id) || retained[craft.id] || !shuttleHostIsAllowed(craft.id, hostShipId)) continue;
     const roleOwners = input.roleHolders.filter(({ roleId }) => roleId === craft.ownerRoleId);
     if (roleOwners.length === 0 || !playerUids.has(roleOwners[0]!.uid)) continue;
     if (roleOwners.length !== 1) {

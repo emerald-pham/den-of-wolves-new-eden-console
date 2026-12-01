@@ -4,6 +4,7 @@ import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { EXPANDED_WOLF_TARGET_RING, resolveWolfTargeting, wolfCombatRoster } from './wolfCombatMath';
 import { SHIP_DAMAGE_DECKS } from './shipDamage';
+import { initialShuttleDockingsForRoles, initialShuttleVisitsForDockings } from './shuttlecraft';
 
 type Fields = Record<string, unknown>;
 const testState = vi.hoisted(() => {
@@ -817,4 +818,33 @@ it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press
   expect(session.retainedShuttles ?? {}).not.toHaveProperty('snn-press-shuttle');
   expect((session.shuttleVisitLog as Fields[]).filter(({ shuttleId }) => shuttleId === 'snn-press-shuttle')
     .map(({ action, shipId }) => [action, shipId])).toEqual([['docked', 'dione'], ['departed', 'dione'], ['docked', 'aegis']]);
+});
+
+it('#603 keeps boarding open after the Ring repair consumed a boarding-support shuttle, and refuses a docked consumed one', async () => {
+  const roles = ['executive-officer', 'shepherd-engineer'];
+  const initial = initialShuttleDockingsForRoles(roles);
+  expect(initial.map(({ shuttleId }) => shuttleId)).toContain('black-sheep');
+  const consumed = { 'black-sheep': { code: 'N', groupId: 'fleet-1', coordinate: '0412', sourceId: 'ring-shuttle', cycle: 1 } };
+  // The Ring commit removes the consumed shuttle's dock and keeps its earlier visits.
+  patch(sessionPath, { activeRoleIds: roles, shuttleVisitLog: initialShuttleVisitsForDockings(initial),
+    shuttleDockings: initial.filter(({ shuttleId }) => shuttleId !== 'black-sheep'), candidateCraftReservations: consumed });
+
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).resolves.toMatchObject({
+    type: 'wolf-boarding-special-choice-view', choice: { kind: 'commander' } });
+
+  patch(sessionPath, { shuttleDockings: initial });
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).rejects.toMatchObject({ code: 'failed-precondition' });
+});
+
+it('shows the facilitator a malformed carried-damage roster instead of an undamaged one (server review 15)', async () => {
+  const statePath = 'sessions/s1/wolfAttackState/current';
+  const state = structuredClone(testState.documents.get(statePath)!);
+  delete state.combatRoster;
+  // A Station repeat whose carried damage does not fit its targeting (one entry per ship is required).
+  put(statePath, { ...state, pStationCarriedDamage: [99] });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect((testState.documents.get(statePath)!.decisionSummary as Fields).boarding)
+    .toEqual({ status: 'pending', reason: 'malformed-combat-roster', targets: [] });
 });

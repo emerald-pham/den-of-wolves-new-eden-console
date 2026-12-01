@@ -3427,3 +3427,247 @@ it('replays a fleet group note receipt as the previous release (0.5.87) stored i
   expect(mock.groupMessages).toEqual(notesByPrevious);
   expect(mock.commandReceiptRecord).toEqual(receipt);
 });
+
+describe('pursuit emergency jump list leaves out ships whose fleet actions are closed', () => {
+  const setup = (shepherdSpent: boolean, closure: Record<string, unknown>) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+    mock.currentTurn = 2;
+    mock.navigationRevision = 8;
+    mock.activeVesselIds = ['aegis', 'shepherd'];
+    mock.activeRoleIds = ['admiral', 'shepherd-captain'];
+    mock.pursuitGroups = { 'fleet-1': 8 };
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['u1', 'u2'] }];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1' } },
+    ];
+    mock.jumpStates = shepherdSpent ? { shepherd: { emergencyJumpUsed: true } } : {};
+    mock.cannibalisations = { aegis: closure };
+  };
+  const closures = [
+    ['reached New Eden through the Ring', { reason: 'reached-new-eden', via: 'ring', cycle: 2 }],
+    ['reached New Eden through the Nebula', { reason: 'reached-new-eden', via: 'nebula', cycle: 2 }],
+    ['was lost in the Nebula', { reason: 'lost-in-nebula', cycle: 2, populationLost: 0 }],
+    ['gave its Reactor to the Station', { reason: 'reactor-given-to-station', cycle: 2 }],
+  ] as const;
+
+  it.each(closures)('offers no emergency jump to a ship that %s, so pursuit 10 is not stranded', async (_label, closure) => {
+    setup(true, closure);
+    const result = await advanceTurn.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'closed-emergency-vessel', expectedTurn: 2,
+      overridePhaseTimer: true,
+    }));
+    expect(result).toMatchObject({ currentTurn: 3, phase: 'failure', gameOutcome: { cause: 'pursuit-limit', cycle: 3 } });
+    expect(result).not.toHaveProperty('pursuitEmergencyWindow');
+  });
+
+  it('still opens the decision for a ship in play beside a closed one', async () => {
+    setup(false, { reason: 'reached-new-eden', via: 'ring', cycle: 2 });
+    const result = await advanceTurn.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'in-play-emergency-vessel', expectedTurn: 2,
+      overridePhaseTimer: true,
+    }));
+    expect(result).toMatchObject({ currentTurn: 3, pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 3 } });
+    expect(result).not.toHaveProperty('phase', 'failure');
+  });
+});
+
+describe('pursuit never threatens a fleet group whose ships have all left play (#604)', () => {
+  // fleet-1 holds only the AEGIS, which has left play; fleet-2 holds the Shepherd, still in play.
+  const twoGroups = (closedScore: number, closure: Record<string, unknown>) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+    mock.currentTurn = 2;
+    mock.navigationRevision = 8;
+    mock.activeVesselIds = ['aegis', 'shepherd'];
+    mock.activeRoleIds = ['admiral', 'shepherd-captain'];
+    mock.pursuitGroups = { 'fleet-1': closedScore, 'fleet-2': 2 };
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.cannibalisations = { aegis: closure };
+  };
+  const advance = (requestId: string) => advanceTurn.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId, expectedTurn: 2, overridePhaseTimer: true,
+  }));
+  const writtenPursuit = () => (mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/serverState/navigation')?.[1] as Record<string, unknown> | undefined)?.pursuitGroups;
+  const closures = [
+    ['reached New Eden through the Ring', { reason: 'reached-new-eden', via: 'ring', cycle: 2 }],
+    ['reached New Eden through the Nebula', { reason: 'reached-new-eden', via: 'nebula', cycle: 2 }],
+    ['was lost in the Nebula', { reason: 'lost-in-nebula', cycle: 2, populationLost: 0 }],
+    ['gave its Reactor to the Station', { reason: 'reactor-given-to-station', cycle: 2 }],
+  ] as const;
+
+  it.each(closures)('holds the pursuit score of a group whose only ship %s, and still advances the group in play',
+    async (_label, closure) => {
+      twoGroups(8, closure);
+      const result = await advance('left-play-group-holds');
+      expect(writtenPursuit()).toEqual({ 'fleet-1': 8, 'fleet-2': 4 });
+      expect(result).toMatchObject({ currentTurn: 3 });
+      expect(result).not.toHaveProperty('phase', 'failure');
+      expect(result).not.toHaveProperty('pursuitEmergencyWindow');
+    });
+
+  it('never ends the game in pursuit failure for a group that left play already at the limit', async () => {
+    twoGroups(10, { reason: 'reactor-given-to-station', cycle: 1 });
+    const result = await advance('left-play-group-at-limit');
+    expect(writtenPursuit()).toEqual({ 'fleet-1': 10, 'fleet-2': 4 });
+    expect(result).not.toHaveProperty('phase', 'failure');
+    expect(result).not.toHaveProperty('gameOutcome');
+    expect(result).not.toHaveProperty('pursuitEmergencyWindow');
+  });
+
+  it('still advances a group with one ship in play beside one that left play', async () => {
+    twoGroups(2, { reason: 'reached-new-eden', via: 'ring', cycle: 2 });
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['u1', 'u2'] }];
+    mock.players = mock.players.map((player) => ({ ...player, fields: { ...player.fields, fleetGroupId: 'fleet-1' } }));
+    mock.pursuitGroups = { 'fleet-1': 8 };
+    mock.jumpStates = { shepherd: { emergencyJumpUsed: true } };
+    const result = await advance('mixed-group-advances');
+    expect(writtenPursuit()).toEqual({ 'fleet-1': 10 });
+    expect(result).toMatchObject({ currentTurn: 3, phase: 'failure', gameOutcome: { cause: 'pursuit-limit', cycle: 3 } });
+  });
+
+  it('gives no relief for a malformed closure record: that group still advances and can fail', async () => {
+    twoGroups(8, { reason: 'reached-new-eden', cycle: 'soon' });
+    const result = await advance('malformed-closure-advances');
+    expect(writtenPursuit()).toEqual({ 'fleet-1': 10, 'fleet-2': 4 });
+    expect(result).toMatchObject({ currentTurn: 3, phase: 'failure', gameOutcome: { cause: 'pursuit-limit', cycle: 3 } });
+  });
+
+  it('ends no game when the only group left at the limit after an emergency jump has left play', async () => {
+    // fleet-1 (the AEGIS, in play) takes its emergency jump; fleet-2 (the Dione) left play at 10.
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.pursuitGroups = { 'fleet-1': 10, 'fleet-2': 10 };
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.cannibalisations = { dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 1 } };
+    mock.charges = [];
+    mock.fuel = 0;
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+      navigationRevision: 0, groupIds: ['fleet-1', 'fleet-2'], openedAt: '2026-09-06T12:10:07.000Z',
+    };
+    const reply = await jumpShip.run(request({
+      ...data, requestId: 'left-play-group-after-emergency', destination: '5143', emergency: true,
+    }));
+    expect(reply).toMatchObject({ status: 'jumped', emergency: true, pursuitEmergencyWindowCleared: true });
+    expect(reply).not.toHaveProperty('phase', 'failure');
+    expect(reply).not.toHaveProperty('gameOutcome');
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
+  });
+});
+
+describe('a pursuit emergency window whose threatened groups have all left play resolves without failure (server review 2, #607)', () => {
+  // fleet-1 (the AEGIS) reached the limit and opened the window; its only ship has since left play.
+  const leftPlayWindow = () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+    mock.currentTurn = 3;
+    mock.navigationRevision = 9;
+    mock.activeVesselIds = ['aegis', 'shepherd'];
+    mock.activeRoleIds = ['admiral', 'shepherd-captain'];
+    mock.pursuitGroups = { 'fleet-1': 10, 'fleet-2': 4 };
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.cannibalisations = { aegis: { reason: 'reached-new-eden', via: 'nebula', cycle: 3 } };
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status: 'awaiting-gm-decision',
+      cycle: 3, navigationRevision: 9, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:00.000Z',
+    };
+  };
+
+  it.each(['offer', 'decline'] as const)('clears the window on a GM %s and keeps the game in play', async (decision) => {
+    leftPlayWindow();
+    const result = await advanceTurn.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: `left-play-${decision}`, expectedTurn: 3,
+      overridePhaseTimer: true, pursuitEmergencyDecision: decision, expectedPursuitNavigationRevision: 9,
+    }));
+    expect(result).toMatchObject({ currentTurn: 3 });
+    expect(result).not.toHaveProperty('phase');
+    expect(result).not.toHaveProperty('gameOutcome');
+    expect(result).not.toHaveProperty('pursuitEmergencyWindow');
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      pursuitEmergencyWindow: 'delete-field' }));
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
+  });
+});
+
+describe('pursuit holds for a fleet group with no ship left in play, counting destroyed ships (server review 3, #607)', () => {
+  // fleet-1 holds the AEGIS and the Quellon; fleet-2 holds the Shepherd, still in play.
+  const groups = (score: number) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+    mock.currentTurn = 2;
+    mock.navigationRevision = 8;
+    mock.activeVesselIds = ['aegis', 'quellon', 'shepherd'];
+    mock.activeRoleIds = ['admiral', 'quellon-captain', 'shepherd-captain'];
+    mock.pursuitGroups = { 'fleet-1': score, 'fleet-2': 2 };
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis', 'quellon'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+  };
+  const advance = (requestId: string) => advanceTurn.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId, expectedTurn: 2, overridePhaseTimer: true,
+  }));
+  const writtenPursuit = () => (mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/serverState/navigation')?.[1] as Record<string, unknown> | undefined)?.pursuitGroups;
+  const destroyedQuellon = { quellon: { damagedSystemIds: [], destroyed: true } };
+
+  it('holds the score of a group whose ships reached New Eden or were destroyed, and never fails on it', async () => {
+    groups(8);
+    mock.cannibalisations = { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 2 } };
+    mock.damage = destroyedQuellon;
+    const result = await advance('mixed-left-play-holds');
+    expect(writtenPursuit()).toEqual({ 'fleet-1': 8, 'fleet-2': 4 });
+    expect(result).not.toHaveProperty('phase', 'failure');
+    expect(result).not.toHaveProperty('pursuitEmergencyWindow');
+  });
+
+  it('never ends the game in pursuit failure for a group whose ships were all destroyed', async () => {
+    groups(10);
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['quellon'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['aegis', 'shepherd'], memberUids: ['u2'] },
+    ];
+    mock.damage = destroyedQuellon;
+    const result = await advance('all-destroyed-at-limit');
+    expect(writtenPursuit()).toEqual({ 'fleet-1': 10, 'fleet-2': 4 });
+    expect(result).not.toHaveProperty('phase', 'failure');
+    expect(result).not.toHaveProperty('gameOutcome');
+    expect(result).not.toHaveProperty('pursuitEmergencyWindow');
+  });
+
+  it('still advances and can fail a group whose destroyed ship sits beside a ship still in play', async () => {
+    groups(8);
+    mock.damage = destroyedQuellon;
+    mock.jumpStates = { aegis: { emergencyJumpUsed: true } };
+    const result = await advance('destroyed-beside-in-play');
+    expect(writtenPursuit()).toEqual({ 'fleet-1': 10, 'fleet-2': 4 });
+    expect(result).toMatchObject({ currentTurn: 3, phase: 'failure', gameOutcome: { cause: 'pursuit-limit', cycle: 3 } });
+  });
+});

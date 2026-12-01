@@ -11,6 +11,8 @@ import { commitTerminal as realCommitTerminal } from './sessionDebrief';
 // candidatePathsCallable.emulator.test.ts.
 type Fields = Record<string, unknown>;
 const documents = new Map<string, Fields>();
+/** Every path a transaction read, in order; cleared before each test. */
+const transactionReads: string[] = [];
 let transactionTail: Promise<void> = Promise.resolve();
 const ref = (path: string) => ({ path, id: path.split('/').at(-1)! });
 const snapshot = (path: string) => ({ ...ref(path), ref: ref(path), exists: documents.has(path),
@@ -37,6 +39,7 @@ const db = { doc: ref, collection: (path: string) => ({ path, collection: true }
       return await handler({
         get: async (target: { path: string; collection?: boolean }) => {
           if (written) throw new Error('Read after write');
+          transactionReads.push(target.path);
           return target.collection ? { docs: [...documents.keys()].filter(p => p.startsWith(`${target.path}/`) &&
             !p.slice(target.path.length + 1).includes('/')).map(snapshot) } : snapshot(target.path);
         },
@@ -69,7 +72,7 @@ function discoverRing(ships: readonly string[]) {
 const ringPath = (workspace: { paths: { code: string }[] }) => workspace.paths.find(path => path.code === 'N') as Fields | undefined;
 
 beforeEach(() => {
-  documents.clear(); requireShipAuthority.mockClear(); commitTerminal.mockClear();
+  documents.clear(); requireShipAuthority.mockClear(); commitTerminal.mockClear(); transactionReads.length = 0;
   put('sessions/s1', { phase: 'active', currentTurn: 6, chartId: 'A', configurationLocked: true,
     activeVesselIds: ['aegis', 'shepherd'], activeRoleIds: ['admiral', 'shepherd-captain'],
     turnPhase: { turn: 6, teamPhaseEndsAt: '2026-10-05T11:00:00.000Z', openAirspaceEndsAt: '2026-10-05T13:00:00.000Z',
@@ -770,5 +773,110 @@ describe('No ship leaves play while a Wolf attack is unresolved (#594)', () => {
       { action: 'ring-passage', shipId: 'aegis' })))).rejects.toMatchObject({ code: 'failed-precondition' });
     expect([...documents.entries()]).toEqual(before);
     expect(documents.get('sessions/s1')!.shipActionClosures).toBeUndefined();
+  });
+});
+
+describe('An open candidate panel learns of another member\'s contribution (#602)', () => {
+  it('moves only the session header timestamp when a research contribution commits, so open panels re-read', async () => {
+    seedRingRepairCrew();
+    put('sessions/s1', { ...documents.get('sessions/s1')!, updatedAt: 'before-research' });
+    const before = structuredClone(documents.get('sessions/s1')!);
+
+    const research = await handlers.execute(request(ringAction('ring-research-header', 0,
+      { action: 'contribute-research', trackIds: FIVE_TRACKS }), 'scientist'));
+
+    expect(research).toMatchObject({ status: 'committed', revision: 1 });
+    // The header carries no candidate content: a member outside the group learns only that the session moved.
+    expect(documents.get('sessions/s1')).toEqual({ ...before, updatedAt: 'server-time' });
+  });
+
+  it('leaves the session header alone when an exact retry replays the original contribution', async () => {
+    seedRingRepairCrew();
+    const choice = ringAction('ring-research-replay', 0, { action: 'contribute-research', trackIds: FIVE_TRACKS });
+    await handlers.execute(request(choice, 'scientist'));
+    put('sessions/s1', { ...documents.get('sessions/s1')!, updatedAt: 'after-commit' });
+
+    await expect(handlers.execute(request(choice, 'scientist'))).resolves.toMatchObject({ status: 'replayed' });
+
+    expect(documents.get('sessions/s1')!.updatedAt).toBe('after-commit');
+  });
+});
+
+describe('A fleet that reaches New Eden by more than one route settles once (server review 1)', () => {
+  it.each([
+    ['reached New Eden by the Nebula', { reason: 'reached-new-eden', via: 'nebula', cycle: 5 }],
+    ['gave its Reactor to the Station', { reason: 'reactor-given-to-station', cycle: 5 }],
+  ])('ends the game in success when the other group\'s only ship %s before the Ring group settles', async (_label, closure) => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    addSecondFleetGroup();
+    put('sessions/s1', { ...documents.get('sessions/s1')!, shipActionClosures: { gemini: closure } });
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    await handlers.execute(request(sabotage('far-side-sabotage', 4), 'gm'));
+
+    expect(commitTerminal).toHaveBeenCalledTimes(1);
+    expect(commitTerminal.mock.calls[0]![3]).toMatchObject({ source: 'candidate',
+      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 6 } });
+  });
+});
+
+describe('After the ending only a stored receipt replays a Ring crossing (server review 5)', () => {
+  it('refuses a fresh request for a crossed ship once the game has ended, writing no new receipt', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const original = await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    put('sessions/s1', { ...documents.get('sessions/s1')!, phase: 'debrief' });
+    const closed = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' }))))
+      .resolves.toEqual({ ...original, status: 'replayed' });
+    await expect(handlers.execute(request(ringAction('aegis-after-ending', 4, { action: 'ring-passage', shipId: 'aegis' }))))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...documents.entries()]).toEqual(closed);
+  });
+});
+
+describe('Ring research and shuttle commitments respect the shared ship closure (server review 6)', () => {
+  const reachedByNebula = { reason: 'reached-new-eden', via: 'nebula', cycle: 6 };
+
+  it('refuses research from the Shepherd once it is out of play, changing nothing', async () => {
+    seedRingRepairCrew();
+    put('sessions/s1', { ...documents.get('sessions/s1')!, shipActionClosures: { shepherd: reachedByNebula } });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('closed-research', 0,
+      { action: 'contribute-research', trackIds: FIVE_TRACKS }), 'scientist')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  it('refuses an Engineering Shuttle whose host ship is out of play, changing nothing', async () => {
+    seedRingRepairCrew();
+    put('sessions/s1', { ...documents.get('sessions/s1')!, shipActionClosures: { aegis: reachedByNebula } });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('closed-host-shuttle', 0,
+      { action: 'commit-engineering-shuttle', shuttleId: 'philia' }), 'engineer')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect([...documents.entries()]).toEqual(before);
+  });
+});
+
+describe('Only the facilitator read loads the private calculation audits (server review 9)', () => {
+  const AUDITS = 'sessions/s1/candidateCalculationAudits';
+
+  it('reads no calculation audits for a member workspace read or a candidate action', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    expect(transactionReads).not.toContain(AUDITS);
+  });
+
+  it('still gives the facilitator its group\'s private calculations', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
+
+    expect(gm.privateCalculations).toEqual([expect.objectContaining({ requestId: 'aegis-crossing' })]);
   });
 });

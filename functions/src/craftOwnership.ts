@@ -207,18 +207,26 @@ export function shuttleDockingsAreParked(
   });
 }
 
-/** Require one current docking row for every enabled role-owned shuttle. */
+/**
+ * Require one current docking row for every enabled role-owned shuttle.
+ * `consumedShuttleIds` are shuttles the Ring repair consumed (#591): they are
+ * no longer in play, so they must have no docking row and none is expected.
+ */
 export function shuttleDockingsMatchRoleOwnedCraft(
   activeRoleIds: readonly string[],
   shuttleDockings: readonly { shuttleId: string; shipId: string }[],
+  consumedShuttleIds: readonly string[] = [],
 ): boolean {
   if (!shuttleDockingsAreKnownAndUnique(shuttleDockings)) return false;
   if (shuttleDockings.some((docking) =>
     !shuttleHostIsAllowed(docking.shuttleId, docking.shipId))) return false;
   const seen = new Set(shuttleDockings.map((docking) => docking.shuttleId));
+  const consumed = new Set(consumedShuttleIds);
+  if (shuttleDockings.some((docking) => consumed.has(docking.shuttleId))) return false;
   const expected = new Set(roleOwnedCraftForRoles(activeRoleIds)
     .filter((craft) => craft.kind === 'shuttle')
     .filter((craft) => craft.enabledMode === 'standard' || seen.has(craft.id))
+    .filter((craft) => !consumed.has(craft.id))
     .map((craft) => craft.id));
   return seen.size === expected.size && [...expected].every((craftId) => seen.has(craftId));
 }
