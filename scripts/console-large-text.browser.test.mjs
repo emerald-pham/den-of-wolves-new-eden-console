@@ -1630,3 +1630,41 @@ test('at 1440x900 with 200% text, the AEGIS jump drive coordinate readout stays 
   }
   assert.deepEqual(problems, [], `AEGIS coordinate readout at 1440x900, 32px root:\n${problems.join('\n')}`);
 });
+
+// Typography review 0.5.90, finding 4: on a phone at 200% text the facilitator's Wolf
+// attack preparation keeps a readable width, so its hold notice and Wolf card labels keep
+// whole words. The hold notice comes from the live facilitator feed, which a prepared
+// offline session cannot reach, so the check places the markup GmConsole renders for it
+// (class names, label and three paragraphs, with the boarding hold's server copy) where
+// GmConsole renders it: after the Declare Wolf attack actions.
+const WOLF_ATTACK_HOLD = '<section class="gm-event-alert gm-event-alert--critical" aria-label="Wolf attack hold">' +
+  '<p>Attack held // boarding</p>' +
+  '<p>Craft fighter-wing-alpha has no eligible holder in fleet group fleet-1 after AEGIS was destroyed.</p>' +
+  '<p>Fix the craft custody named above: in Shuttle control, the facilitator uses Hand off control to give it ' +
+  'to its printed owner or a connected player in their fleet group, which is allowed while this hold stands. ' +
+  'The attack finishes as soon as that is done.</p></section>';
+const GM_WOLF_PREPARATION = {name: 'gm-wolf-preparation', route: '/gm', state: gmPreparedSession(), ready: '.gm-wolf-preparation'};
+
+test('on 320 and 390 px phones with 200% text, the Wolf attack hold notice and Wolf card labels keep whole words', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(GM_WOLF_PREPARATION, viewport, async (page) => {
+      const placed = await page.evaluate((markup) => {
+        const actions = [...document.querySelectorAll('.gm-wolf-preparation button')]
+          .find((button) => /Declare Wolf attack/.test(button.textContent))?.closest('.gm-turn-control__actions');
+        actions?.insertAdjacentHTML('afterend', markup);
+        return Boolean(actions);
+      }, WOLF_ATTACK_HOLD);
+      assert.ok(placed, 'the Wolf attack preparation shows its Declare Wolf attack actions');
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const hold = page.locator('[aria-label="Wolf attack hold"]');
+      await hold.scrollIntoViewIfNeeded();
+      await page.screenshot({path: `${EVIDENCE}/gm-wolf-hold-${viewport.width}x${viewport.height}-root32.png`});
+      const split = unhyphenatedSplits(await measureWordBreaks(page,
+        '[aria-label="Wolf attack hold"] p, .gm-wolf-preparation__cards label', '.gm-wolf-preparation'));
+      const width = Math.round((await hold.boundingBox()).width);
+      if (split.length > 0) failures.push(`${viewport.width}px (hold notice ${width}px wide): ${split.map(shownSplit).join(', ')}`);
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `Wolf attack preparation words split at 200% text:\n${failures.join('\n')}`);
+});
