@@ -1246,3 +1246,12 @@ it('lets the new holder relocate a support craft at boarding after an ordinary C
   expect(visitsOf('pallas')).toEqual([['docked', 'aegis'], ['departed', 'aegis'], ['docked', 'shepherd'],
     ['departed', 'shepherd'], ['docked', 'dione']]);
 });
+
+// b2fix4 finding 7: only the destruction paths outside a Wolf attack name the
+// Coordination Phase; a custody hold admits the facilitator's handoff now.
+it('does not send the facilitator to the Coordination Phase to clear a Wolf custody hold', async () => {
+  await holdWithRealPressOfficer();
+  const blocker = fields(attackPath).resolutionBlocker as Fields;
+  expect(`${String(blocker.message)} ${String(blocker.remedy)}`).not.toMatch(/Coordination Phase/);
+  expect(blocker.message).toMatch(/Have the facilitator use Hand off control in Shuttle control/);
+});
