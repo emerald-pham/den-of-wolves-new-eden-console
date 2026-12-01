@@ -4598,7 +4598,9 @@ function pursuitEmergencyDecisionAfterMovement(
  * A Station repeat waits for its target group (A1.2), but a group with no ship
  * left in play can never be attacked again: its target ring is empty and the
  * declaration would refuse every cycle. Such a repeat is settled, and why is
- * recorded once in the attack's GM audit (server review 11). Returns
+ * recorded once in the attack's GM audit (server review 11). The recorded
+ * settlement is final: it is read first, so a group that later takes a ship in
+ * play back (a merge) does not reopen the repeat (follow-up review 3). Returns
  * 'refused' while the target group still has a ship in play or its record is
  * unavailable, undefined when the settlement is already recorded, or the
  * record to write.
@@ -4615,13 +4617,14 @@ async function settlePStationRepeatForLeftPlayGroup(
   const attackId = stationAttack.get('attackId');
   if (!isRecord(repeat) || typeof repeat.targetGroupId !== 'string' || !/^fleet-[1-9]\d*$/.test(repeat.targetGroupId) ||
       typeof attackId !== 'string' || !/^[\w.:-]{1,160}$/.test(attackId)) return 'refused';
+  // A recorded settlement is final, whatever the group holds now (follow-up review 3).
+  const reference = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/p-station-repeat-settled-${attackId}`);
+  if ((await tx.get(reference)).exists) return undefined;
   const groupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${repeat.targetGroupId}`));
   const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
   const damage = shipDamage(session.get('shipDamage'));
   if (!group || group.id !== repeat.targetGroupId || !fleetGroupLeftPlay(session.get('shipActionClosures'),
     group.vesselIds, (shipId) => damage[shipId]?.destroyed === true)) return 'refused';
-  const reference = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/p-station-repeat-settled-${attackId}`);
-  if ((await tx.get(reference)).exists) return undefined;
   return { reference, fields: {
     type: 'wolf-p-station-repeat-settlement', reason: 'target-group-left-play', attackId,
     sequenceId: repeat.sequenceId, groupId: group.id, vesselIds: [...group.vesselIds], cycle, recordedAt,
