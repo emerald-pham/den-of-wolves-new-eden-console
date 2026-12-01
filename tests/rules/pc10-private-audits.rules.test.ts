@@ -19,7 +19,7 @@ beforeAll(async () => {
     for (const path of [
       'serverState/missionDeck', 'deepNebulaScans/scan-1', 'scoutResults/scout-1',
       'playerDiscoveryNotes/alice/notes/note-1', 'intelligenceInvestigationAudits/investigation-1',
-      'serverState/awayMission-1', 'wolfActionState/alice',
+      'serverState/awayMission-1', 'wolfActionState/alice', 'serverState/nebulaJumps',
     ]) await setDoc(doc(db, `${session}/${path}`), { private: 'HIDDEN-ROLL-BONUS-NOTE-DECK' });
     await setDoc(doc(db, `${session}/secrets/loyalty-alice`), { visibleToUids: ['alice'], payload: { type: 'loyalty', kind: 'wolf-agent' } });
     await setDoc(doc(db, `${session}/secrets/wolf-assignment`), { visibleToUids: ['gm'], payload: { private: 'WOLF-IDENTITY' } });
@@ -56,7 +56,8 @@ describe('PC10 complete private audience denial matrix', () => {
     for (const uid of ['alice', 'bob', 'press', 'gm', 'outsider']) {
       const db = env.authenticatedContext(uid).firestore();
       for (const path of ['serverState/missionDeck', 'deepNebulaScans/scan-1', 'scoutResults/scout-1',
-        'playerDiscoveryNotes/alice/notes/note-1', 'intelligenceInvestigationAudits/investigation-1', 'serverState/awayMission-1', 'wolfActionState/alice']) {
+        'playerDiscoveryNotes/alice/notes/note-1', 'intelligenceInvestigationAudits/investigation-1', 'serverState/awayMission-1', 'wolfActionState/alice',
+        'serverState/nebulaJumps']) {
         await assertFails(getDoc(doc(db, `${session}/${path}`)));
         await assertFails(setDoc(doc(db, `${session}/${path}`), { forged: true }));
       }
