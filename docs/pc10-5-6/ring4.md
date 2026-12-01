@@ -60,7 +60,12 @@ exists.
   92,500 lost, four ships left behind). No page errors, no heartbeat failures.
   One callable was refused: `readFleetGroupNavigation` after the ending
   ("Gameplay actions are unavailable during endgame evaluation"), as in ring3.
-- RUN2
+- **Accepted run 2** (`ring4-v1-run2`), clean commit `3d7cfff48` (after the #603
+  change and the merge of `b07e26d09`), session `GBVtxwuR3iTBEYavcHY8`: passed
+  in 51 s. Engineer revision 1 after 3.8 s, Engineer revision 2 after 4.8 s
+  (the research contribution), Scientist revision 3 after 2.8 s. No reload, no
+  Refresh, the same ending and survivor ledger as run 1. No page errors, no
+  refused callables and no heartbeat failures.
 
 **Cohort (each run):** emulator row 3 (Auth, Functions and Firestore emulators
 with a real Vite app); two Playwright Chromium contexts in one headless browser
@@ -133,7 +138,18 @@ Ring repair.
 
 ## Checks run at the end
 
-CHECKS
+On the merged head (`4230fcc56` code, `3d7cfff48` with this file):
+
+- `npx vitest run --project functions`: 305 files, 5811 pass.
+- `npx vitest run --project unit` on the two `CandidatePreparationPanel` suites
+  (re-read on a header change, read retry): 24 pass. No client code changed.
+- `npm run lint` (0 errors, 23 existing warnings); `npm run build`;
+  `npm run build --prefix functions`; `npm run typecheck:functions-tests`;
+  `git diff --check origin/integration/pc10-5-6-20261201`.
+- The V1 native runner, runs 1 and 2 above.
+- Not run: `npm run test:ticker:browser` (no app chrome, joined route, session
+  projection shape or global style changed; the server writes an existing
+  header field more often) and `npm run test:copy-consistency` (no copy changed).
 
 ## Assumptions
 
