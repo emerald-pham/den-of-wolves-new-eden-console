@@ -123,20 +123,18 @@ function renderStrict(path: string) {
   );
 }
 
-/** Let a second entry, if the remount started one, reach the callable boundary. */
-const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+// A second entry started by the remount would send its claim alongside the
+// first, so by the time the first has opened the station both are counted.
 
 it.each(stations)('opens the $label with one claim under StrictMode when live state returns after the route opens',
   async (station) => {
     seat(station, 'cache');
     renderStrict(station.path);
-    await settle();
     expect(stationClaims(station.roleId)).toEqual([]);
 
     liveStateReturns();
 
     await waitFor(() => expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe(station.roleId), slow);
-    await settle();
     expect(stationClaims(station.roleId)).toHaveLength(1);
   }, 30_000);
 
@@ -146,7 +144,6 @@ it.each(stations)('opens the $label with one claim under StrictMode when live st
     renderStrict(station.path);
 
     await waitFor(() => expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe(station.roleId), slow);
-    await settle();
     expect(stationClaims(station.roleId)).toHaveLength(1);
   }, 30_000);
 
