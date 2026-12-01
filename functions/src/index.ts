@@ -25734,11 +25734,10 @@ function pStationRepeatPlanMatchesDeclaration(
 ): boolean {
   const expectedSurvivors = previous.survivingShips.map(({ instanceId, shipId }) => ({ instanceId, shipId }));
   // The finalizer records each survivor's damage; it must match the finalized
-  // roster. A plan from before damage was carried reads as no damage.
-  const expectedCarriedDamage = previous.survivingShipDamage;
-  const carriedDamageMatches = plan.carriedDamage === undefined
-    ? expectedCarriedDamage.every((damage) => damage === 0)
-    : sameWolfFinalizationValue(plan.carriedDamage, expectedCarriedDamage);
+  // roster. A plan from before damage was carried carries none: its repeat
+  // starts its survivors undamaged rather than blocking the cycle (server review 13).
+  const carriedDamageMatches = plan.carriedDamage === undefined ||
+    sameWolfFinalizationValue(plan.carriedDamage, previous.survivingShipDamage);
   const expectedWindow = {
     status: 'due', turn: currentTurn, revision: window.revision,
     targetGroupId: previous.repeatContext.groupId, threatSiteCode: 'P',
@@ -25966,7 +25965,8 @@ function validateWolfAttackDeclaration(
         );
       }
       pStationRepeatContext = pStationPrevious!.repeatContext;
-      pStationCarriedDamage = [...pStationPrevious!.survivingShipDamage];
+      pStationCarriedDamage = finalizedPRepeat!.plan.carriedDamage === undefined
+        ? undefined : [...pStationPrevious!.survivingShipDamage];
     } else if (currentTurn === previous.turn) {
       throw commandError(
         'failed-precondition',
