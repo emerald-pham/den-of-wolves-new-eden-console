@@ -1,0 +1,144 @@
+// PT2C.4 (#300) and the PT2C.3 (#299) presentation: the real, compiled
+// EndgameDialog Continue control reaches the legal next screen in Chromium.
+// Evidence class: compiled browser consumer with an inert session-store port.
+// It is not emulator, deployed or native Station gameplay evidence.
+import assert from 'node:assert/strict';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { build, stop } from 'esbuild';
+import { chromium } from 'playwright';
+import { withProofBrowserCleanup } from './proof-tooling-browser-lifecycle.mjs';
+import { endgameContinueBundle } from './pc10-endgame-continue-consumer.proof-bundle.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+// Optional absolute path to an already-installed Chromium when Playwright's pinned build is absent.
+const browserOverride = process.env.PROOF_BROWSER_EXECUTABLE?.trim();
+
+const stationEnding = {
+  type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+  cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z',
+};
+const ENDING_COPY = 'Candidate P completed in Cycle 2 // Endgame evaluation active. Gameplay controls are frozen.';
+const VIEWPORTS = [
+  { name: 'narrow phone', width: 360, height: 740 },
+  { name: 'wide desktop', width: 1440, height: 900 },
+  { name: 'short landscape', width: 740, height: 360 },
+];
+
+async function componentScript() {
+  const result = await build(await endgameContinueBundle());
+  return result.outputFiles[0].text;
+}
+
+/** The application stylesheet exactly as main.tsx loads it, with font files left inert. */
+async function applicationStylesheet() {
+  const result = await build({
+    entryPoints: [resolve(root, 'src/index.css')],
+    bundle: true,
+    write: false,
+    loader: { '.woff': 'empty', '.woff2': 'empty', '.ttf': 'empty', '.otf': 'empty', '.svg': 'empty', '.png': 'empty' },
+    external: ['http:*', 'https:*', 'data:*'],
+  });
+  return result.outputFiles[0].text;
+}
+
+/** A fresh document: the cold reload a returning member makes. */
+async function mount(page, script, stylesheet) {
+  await page.setContent('<div id="root"></div>');
+  await page.evaluate(() => {
+    const listeners = new Set();
+    window.__proofStore = {
+      state: { session: null },
+      subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+      publish: session => { window.__proofStore.state = { session }; listeners.forEach(listener => listener()); },
+    };
+  });
+  await page.addStyleTag({ content: stylesheet });
+  await page.addScriptTag({ content: script });
+}
+
+const publish = (page, session) => page.evaluate(value => window.__proofStore.publish(value), session);
+
+async function pointerReaches(locator) {
+  try {
+    await locator.click({ trial: true, timeout: 400 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('the compiled endgame Continue reaches the Roles return route and stays dismissed for late snapshots', async () => {
+  await withProofBrowserCleanup(async resources => {
+    const [script, stylesheet] = await Promise.all([componentScript(), applicationStylesheet()]);
+    if (browserOverride) assert.ok(isAbsolute(browserOverride), 'PROOF_BROWSER_EXECUTABLE must be an absolute path.');
+    resources.browserServer = await chromium.launchServer({
+      headless: true, ...(browserOverride ? { executablePath: browserOverride } : {}),
+    });
+    resources.browser = await chromium.connect(resources.browserServer.wsEndpoint());
+    resources.context = await resources.browser.newContext({ locale: 'en-US', reducedMotion: 'reduce' });
+    await resources.context.route('**/*', route => route.abort());
+    const page = await resources.context.newPage();
+    page.setDefaultTimeout(5000);
+
+    for (const viewport of VIEWPORTS) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await mount(page, script, stylesheet);
+      const dialog = page.getByRole('dialog', { name: 'Endgame evaluation', exact: true });
+      const continueButton = dialog.getByRole('button', { name: 'Continue', exact: true });
+      const review = page.getByRole('button', { name: 'Review endgame evaluation', exact: true });
+      const rolesReturn = page.getByRole('link', { name: 'Return to Roles', exact: true });
+
+      // Delayed negative: an outcome delivered before the terminal phase announces nothing.
+      await publish(page, { id: 'station-session', phase: 'active', currentTurn: 2, gameOutcome: stationEnding });
+      assert.equal(await dialog.count(), 0, `${viewport.name}: no ending before the terminal phase.`);
+      assert.equal(await review.count(), 0, `${viewport.name}: no review control before the terminal phase.`);
+
+      await publish(page, { id: 'station-session', phase: 'success', currentTurn: 2, gameOutcome: stationEnding });
+      await dialog.waitFor();
+      assert.match((await dialog.innerText()).replace(/\s+/g, ' '), new RegExp(ENDING_COPY.replace(/[/.]/g, '\\$&'), 'i'),
+        `${viewport.name}: the dialog states the committed candidate ending.`);
+      assert.equal(await pointerReaches(rolesReturn), false,
+        `${viewport.name}: the endgame backdrop intercepts the underlying route until Continue.`);
+      assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'H2',
+        `${viewport.name}: focus starts on the dialog heading.`);
+
+      // Keyboard route: Tab reaches Continue, Enter dismisses, focus returns to the review control.
+      await page.keyboard.press('Tab');
+      assert.equal(await continueButton.evaluate(element => element === document.activeElement), true,
+        `${viewport.name}: Continue is the next keyboard stop.`);
+      assert.equal(await continueButton.isVisible(), true);
+      await page.keyboard.press('Enter');
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await review.evaluate(element => element === document.activeElement), true,
+        `${viewport.name}: focus returns to Review endgame evaluation.`);
+
+      // Late negatives: a repeated or later-phase snapshot of the same ending never reopens it.
+      await publish(page, { id: 'station-session', phase: 'success', currentTurn: 2,
+        gameOutcome: { ...stationEnding }, updatedAt: '2026-12-01T12:00:05.000Z' });
+      await publish(page, { id: 'station-session', phase: 'closed', currentTurn: 2, gameOutcome: { ...stationEnding } });
+      await page.waitForTimeout(100);
+      assert.equal(await dialog.count(), 0, `${viewport.name}: a late snapshot of the same ending stays dismissed.`);
+
+      // The legal next screen: the ordinary Roles return route is now operable.
+      assert.equal(await pointerReaches(rolesReturn), true, `${viewport.name}: Continue releases the Roles route.`);
+      await rolesReturn.click();
+      assert.equal(await page.evaluate(() => window.location.hash), '#/roles');
+
+      // The review control reopens the same committed ending; a pointer Continue dismisses it again.
+      await review.click();
+      await dialog.waitFor();
+      await continueButton.click();
+      await dialog.waitFor({ state: 'detached' });
+
+      // A cold reload reopens the ending once, and its ordinary Continue dismisses it.
+      await mount(page, script, stylesheet);
+      await publish(page, { id: 'station-session', phase: 'success', currentTurn: 2, gameOutcome: stationEnding });
+      await dialog.waitFor();
+      await continueButton.click();
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await pointerReaches(rolesReturn), true, `${viewport.name}: the reloaded route is released.`);
+    }
+  }, { stopBuild: stop, timeoutMs: 30_000 });
+});
