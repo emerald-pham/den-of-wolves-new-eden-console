@@ -856,7 +856,7 @@ it('#611 holds a boarding whose destroyed ship carries a craft with a forged cus
   expect(held.resolutionBlocker).toMatchObject({
     revision: held.revision, turn: 1, step: 'boarding',
     message: expect.stringMatching(/SNN Press Shuttle/),
-    remedy: expect.stringMatching(/reclaim/i),
+    remedy: expect.stringMatching(/Hand off control/),
   });
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: false });
 });
@@ -942,7 +942,7 @@ it('finishes a custody-held boarding as soon as the facilitator reclaims the cra
   // A Wolf attack runs in Team phase, when players cannot transfer craft: the
   // remedy names the one who can.
   expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding',
-    remedy: expect.stringMatching(/facilitator reclaims it for its printed owner/) } });
+    remedy: expect.stringMatching(/facilitator uses Hand off control/) } });
 
   await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-reclaim-press',
     instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'reclaim', expectedRevision: 2 }, 'gm-1'));
@@ -1163,4 +1163,16 @@ it('lets the facilitator clear the hold by handing the held craft to its printed
     expectedRevision: 2 }, 'gm-1'));
   expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
+});
+
+// b2fix3 finding 4: Shuttle control hides Reclaim control while the holder is
+// the stored owner, and in Team phase only the facilitator may transfer, so
+// the hold names the facilitator's Hand off control and whom it may reach.
+it('tells the facilitator to clear a custody hold with Hand off control, never an owner reclaim', async () => {
+  await holdWithRealPressOfficer();
+  const blocker = fields(attackPath).resolutionBlocker as Fields;
+  expect(blocker.message).toMatch(/facilitator use Hand off control in Shuttle control/);
+  expect(blocker.message).toMatch(/its owner or a connected player in their fleet group/);
+  expect(blocker.remedy).toMatch(/facilitator uses Hand off control to give it to its printed owner or a connected player in their fleet group/);
+  expect(`${String(blocker.message)} ${String(blocker.remedy)}`).not.toMatch(/reclaim/i);
 });
