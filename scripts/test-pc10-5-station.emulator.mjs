@@ -91,6 +91,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     // The browser account's own Auth token over the callable HTTP protocol (the
     // r4 attempt's in-page SDK call returned an undecodable 'internal' reply).
     async function asBrowser(member, name, data) {
+      // After a reload, wait for the page's own Auth session to be restored.
+      await member.until('Auth restored', (state) => Boolean(state.uid));
       const reply = await f.call(await member.token(), name, data);
       calls.push({ name, status: reply.status, actor: member.label, ...(reply.error ? { error: reply.error.status } : {}) });
       return reply.status === 200 ? { ok: true, result: reply.result }
