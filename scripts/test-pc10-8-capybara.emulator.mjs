@@ -1508,10 +1508,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const closed = await now();
       assert.equal(closed.phase, 'closed', 'The debriefed session closes.');
       assert.deepEqual(closed.debriefSnapshot, snapshot, 'Closing never rewrites the frozen debrief.');
-      assert.ok(replies.some((reply) => reply.status === 200), 'One facilitator closed the session.');
+      assert.deepEqual(replies.map((reply) => reply.result?.committed).sort(), [false, true],
+        'Exactly one facilitator\'s close committed; the other read the same closure.');
       races.push({ race: 'closeSession', phaseAfter: closed.phase, debriefUnchanged: true,
         replies: replies.map((reply, index) => ({ actor: index === 0 ? 'gm' : 'additional-gm', http: reply.status,
-          status: reply.result?.status ?? reply.result?.phase ?? null, error: reply.error?.message ?? null })) });
+          phase: reply.result?.phase ?? null, committed: reply.result?.committed ?? null, error: reply.error?.message ?? null })) });
       // The closed-history read: the facilitator's audit carries the die faces; a crew member's never does.
       const gmClosed = await accepted(gm, 'getCurrentMemberSession', {});
       const crewClosed = await accepted(eo, 'getCurrentMemberSession', {});
