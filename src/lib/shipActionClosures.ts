@@ -1,18 +1,12 @@
 import type { GameSession, ShipActionClosure, ShipActionClosureReason } from '@/types/game';
 
 /**
- * Crew status line for each server closure reason in
- * `functions/src/shipActionClosures.ts`. A new reason is one more row here,
- * beside its server refusal.
+ * Session parsing for the server's `shipActionClosures` (see
+ * `functions/src/shipActionClosures.ts`). This module sits in the session
+ * runtime chunk, so the crew copy for each reason lives in the lazily loaded
+ * `shipActionClosureStatus.ts`; a new reason is one more entry in each.
  */
-const CREW_STATUS: Readonly<Record<ShipActionClosureReason, (shipName: string, cycle: number) => string>> = {
-  'reached-new-eden': (shipName, cycle) =>
-    `${shipName} reached New Eden in Cycle ${cycle} // Its fleet actions are closed while the rest of the fleet plays on.`,
-  'lost-in-nebula': (shipName, cycle) =>
-    `${shipName} was lost in the Deep Nebula in Cycle ${cycle} // Its fleet actions are closed.`,
-};
-
-const REASONS = Object.keys(CREW_STATUS) as ShipActionClosureReason[];
+const REASONS: readonly ShipActionClosureReason[] = ['reached-new-eden', 'lost-in-nebula'];
 
 const count = (value: unknown): boolean => Number.isSafeInteger(value) && (value as number) >= 0;
 
@@ -41,9 +35,4 @@ export function shipActionClosureFor(
   shipId: string,
 ): ShipActionClosure | undefined {
   return session?.shipActionClosures?.[shipId];
-}
-
-/** The plain player-facing reason a ship's fleet actions closed. */
-export function shipActionClosureStatus(closure: ShipActionClosure, shipName: string): string {
-  return CREW_STATUS[closure.reason](shipName, closure.cycle);
 }

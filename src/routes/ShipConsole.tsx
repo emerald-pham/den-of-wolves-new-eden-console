@@ -17,7 +17,8 @@ import { findShip, SHIP_ORIGIN_LABELS } from '@/data/ships';
 import { RESOURCE_DEFINITIONS } from '@/data/resources';
 import { activeFleetShipIds, findConsoleRole } from '@/data/roles';
 import { replacementRoleFor } from '@/data/replacementRoles';
-import { shipActionClosureFor, shipActionClosureStatus } from '@/lib/shipActionClosures';
+import { shipActionClosureFor } from '@/lib/shipActionClosures';
+import { shipActionClosureStatus } from '@/lib/shipActionClosureStatus';
 import { DEFAULT_ACTIVE_ROLE_IDS } from '@/data/roles';
 import { shuttlebayForShip } from '@/data/shuttles';
 import {
