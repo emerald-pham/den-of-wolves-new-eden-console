@@ -7667,6 +7667,7 @@ export const transferShuttleControlCommand = onCall<{
   );
   const wolfAttackRef = db.doc('sessions/' + data.sessionId + '/wolfAttackState/current');
   let custodyHeldAttack = false;
+  let heldDestroyedShipIds: ReadonlySet<string> = new Set();
   const committed = await db.runTransaction(async tx => {
     const [session, actor, players, instance, wolfAttack] = await Promise.all([
       tx.get(sessionRef),
@@ -7676,6 +7677,7 @@ export const transferShuttleControlCommand = onCall<{
       tx.get(wolfAttackRef),
     ]);
     custodyHeldAttack = wolfAttackHeldOnCraftCustody(wolfAttack);
+    heldDestroyedShipIds = custodyHeldAttack ? shipsDestroyedByHeldWolfDraw(wolfAttack) : new Set();
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const actorIsFacilitator = actor.get('role') === 'gm';
     // The printed owner is decided before the receipt; the manifest and control only for a new command.
@@ -7718,11 +7720,15 @@ export const transferShuttleControlCommand = onCall<{
         preconditions: () => {
           requireCandidateCraftNotConsumed(session, [data.shuttleId]);
           // A Wolf attack held over craft custody runs in Team phase; the
-          // facilitator's transfer is its remedy, so it is admitted then.
-          if (actorIsFacilitator && custodyHeldAttack) requireActiveGameplayPhase(session);
+          // facilitator's transfer is its remedy, so it is admitted then, but
+          // only for a craft aboard a ship the held draw destroys.
+          const dockings = session.get('shuttleDockings');
+          const remedyTransfer = actorIsFacilitator && Array.isArray(dockings) && dockings.some((docking) =>
+            isRecord(docking) && docking.shuttleId === data.shuttleId &&
+            typeof docking.shipId === 'string' && heldDestroyedShipIds.has(docking.shipId));
+          if (remedyTransfer) requireActiveGameplayPhase(session);
           else requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
           const activeRoleIds = configuredRoleIds(session);
-          const dockings = session.get('shuttleDockings');
           const activeVesselIds = session.get('activeVesselIds');
           if (!Array.isArray(dockings) ||
               !Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
@@ -7920,6 +7926,17 @@ function wolfAttackHeldOnCraftCustody(state: DocumentSnapshot): boolean {
   const blocker = state.exists ? state.get('resolutionBlocker') : undefined;
   return state.exists === true && state.get('status') === 'declared' && isRecord(blocker) &&
     blocker.step === 'boarding' && blocker.revision === state.get('revision');
+}
+
+/** The ships the draw kept by a custody-held boarding destroys; empty when none is kept. */
+function shipsDestroyedByHeldWolfDraw(state: DocumentSnapshot): ReadonlySet<string> {
+  const held = state.get('heldFinalization');
+  const fleetDamage = isRecord(held) && held.attackId === state.get('attackId') && isRecord(held.receipt)
+    ? held.receipt.fleetDamage : undefined;
+  if (!Array.isArray(fleetDamage)) return new Set();
+  return new Set(fleetDamage.flatMap((result: unknown) =>
+    isRecord(result) && typeof result.target === 'string' && isRecord(result.state) &&
+      result.state.destroyed === true ? [result.target] : []));
 }
 
 /**
