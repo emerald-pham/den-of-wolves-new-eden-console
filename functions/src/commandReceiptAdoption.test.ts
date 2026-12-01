@@ -235,10 +235,14 @@ const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
   createSession: undefined,
   declinePermissionedDismantling: 'permissionedDismantlingCallable.ts',
   dockVoyage33: 'voyage33MovementCallable.ts',
+  // Ring/Nebula/Station candidate paths (PC10.6 R1/R2): ported with the
+  // preserved candidate's own request-bound receipt collection.
+  executeCandidateAction: 'candidatePathsCallable.ts',
   jumpVoyage33: 'voyage33MovementCallable.ts',
   proposePermissionedDismantling: 'permissionedDismantlingCallable.ts',
   releaseGmInstance: undefined,
   revokePermissionedDismantlingConsent: 'permissionedDismantlingCallable.ts',
+  selectCandidateEdition: 'candidatePathsCallable.ts',
 };
 
 /**

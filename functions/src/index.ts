@@ -22,6 +22,7 @@ import { recordSystemHazard } from './systemHistory';
 import { candidateDiscoveryFromArrival, candidateDiscoveryFromScout } from './candidateDiscovery';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
 import { recordCandidatePlanCheckpoint } from './candidatePlanCheckpoint';
+import { createCandidateCallables } from './candidatePathsCallable';
 import {
   candidateRevealProjectionForCurrentFleetMember,
   type CandidateReveal,
@@ -1300,6 +1301,22 @@ export const getSmallShipJumpWorkspace = onCall((request) =>
 
 export const jumpSmallShip = onCall((request) =>
   smallShipJumpCallables.jumpSmallShip(request));
+
+// Candidate paths (Ring N, Nebula O, Station P) ported from the preserved PC10
+// candidate. The ending transaction is not wired here: the debrief family
+// supplies `commitTerminal`. Until then the action that would settle every
+// active vessel fails closed and keeps its choices for an exact retry.
+const candidateCallables = createCandidateCallables({
+  db, serverTimestamp: () => FieldValue.serverTimestamp(),
+  requireShipAuthority: (tx, sessionId, uid, shipId, instanceId) =>
+    requireShipCounterAuthority(tx, sessionId, uid, shipId, instanceId, false, true),
+});
+
+export const readCandidateWorkspace = onCall((request) => candidateCallables.read(request));
+
+export const executeCandidateAction = onCall((request) => candidateCallables.execute(request));
+
+export const selectCandidateEdition = onCall((request) => candidateCallables.selectEdition(request));
 
 export const getBoardingSecurityTeamLocations = onCall((request) =>
   getBoardingSecurityTeamLocationsCallable(request));
