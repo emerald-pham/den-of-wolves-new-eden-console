@@ -294,7 +294,7 @@ import {
   type WolfArrivalPressure,
   type WolfArrivalPressureState,
 } from './arrivalPressure';
-import { liberateAncientStation, type AncientStationState } from './ancientStation';
+import { liberateAncientStation, parseAncientStationState, type AncientStationState } from './ancientStation';
 import {
   firstArrivalMissionOpportunity,
   laterCycleMissionOpportunityIds,
@@ -719,6 +719,7 @@ import {
   type WolfAttackStageState,
   wolfAttackBlocksNormalMovement,
   wolfPStationRepeatPending,
+  wolfAttackDeclarationRevision,
   pStationRepeatPlanForFinalization,
 } from './wolfAttackDeclaration';
 import {
@@ -2600,6 +2601,8 @@ function movementPursuitNavigation(
 interface WolfArrivalPressureMovementRead {
   readonly ref: DocumentReference;
   readonly snapshot: DocumentSnapshot;
+  /** The server-only Station record, read in the same transaction. */
+  readonly station: DocumentSnapshot;
 }
 
 async function readWolfArrivalPressureForMovement(
@@ -2610,7 +2613,10 @@ async function readWolfArrivalPressureForMovement(
 ): Promise<WolfArrivalPressureMovementRead> {
   const group = movementFleetGroup(groups, shipId);
   const ref = wolfArrivalPressureStateRef(sessionId, group.id);
-  return { ref, snapshot: await tx.get(ref) };
+  const [snapshot, station] = await Promise.all([
+    tx.get(ref), tx.get(db.doc(`sessions/${sessionId}/serverState/ancientStation`)),
+  ]);
+  return { ref, snapshot, station };
 }
 
 function writeWolfArrivalPressureForMovement(
@@ -2644,6 +2650,9 @@ function writeWolfArrivalPressureForMovement(
       'malformed-input',
     );
   }
+  // Only a valid liberation record suppresses a Station arrival; anything else
+  // leaves the ordinary arrival rule in place.
+  const station = stored.station.exists ? parseAncientStationState(stored.station.data(), sessionId) : undefined;
   let transition;
   try {
     transition = wolfArrivalPressureForMovement({
@@ -2655,6 +2664,7 @@ function writeWolfArrivalPressureForMovement(
       sourceTransitionId,
       cycle,
       ...(current ? { current } : {}),
+      ...(station ? { liberatedStation: { chart: station.chart, coordinate: station.coordinate } } : {}),
     });
   } catch (cause) {
     throw commandError(
@@ -26257,9 +26267,13 @@ export const declareWolfAttack = onCall<{
     requireWolfCommanderCycleDialForPursuit(preflight.commanderCycleAttack, preflightPursuit);
     requireCurrentAssignedWolfCommander(preflight.commanderCycleAttack, preflightPlayers);
   }
+  // A same-cycle repeat continues the resolved attack's revision.
+  const declaredRevision = wolfAttackDeclarationRevision(
+    preflightState.exists ? preflightState.data() : undefined, preflight.phase.turn,
+  );
   const preflightForceFieldChoice = wolfForceFieldChoiceAtDeclaration(
     preflightSession, preflightPlayers, preflightFleetGroups, preflight.targetRing,
-    preflight.phase.turn, 1, declaredAt,
+    preflight.phase.turn, declaredRevision, declaredAt,
   );
   const calculationReceipt = preflightForceFieldChoice.status === 'pending'
     ? wolfForceFieldPreTargetStageReceipt(
@@ -26275,7 +26289,7 @@ export const declareWolfAttack = onCall<{
     sessionId: declaration.sessionId,
     requestId: declaration.requestId,
     turn: preflight.phase.turn,
-    revision: 1,
+    revision: declaredRevision,
     currentStep: WOLF_ATTACK_DECLARATION_STEP,
     deadlineAt: preflight.phase.openAirspaceEndsAt,
     airspaceLocked: true,
@@ -26342,9 +26356,11 @@ export const declareWolfAttack = onCall<{
           requireCurrentAssignedWolfCommander(inputs.commanderCycleAttack, players);
         }
         const forceFieldChoice = wolfForceFieldChoiceAtDeclaration(
-          session, players, fleetGroups, inputs.targetRing, inputs.phase.turn, 1, declaredAt,
+          session, players, fleetGroups, inputs.targetRing, inputs.phase.turn, declaredRevision, declaredAt,
         );
         if (inputs.phase.turn !== preflight.phase.turn ||
+            wolfAttackDeclarationRevision(state.exists ? state.data() : undefined, inputs.phase.turn) !==
+              declaredRevision ||
             inputs.phase.openAirspaceEndsAt !== preflight.phase.openAirspaceEndsAt ||
             inputs.window.revision !== preflight.window.revision ||
             inputs.preparation.revision !== preflight.preparation.revision ||
@@ -26451,7 +26467,7 @@ export const declareWolfAttack = onCall<{
           ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
           ...(inputs.pStationSequence ? { pStationSequence: inputs.pStationSequence } : {}),
           ...(inputs.commanderCycleAttack ? { commanderCycleAttack: inputs.commanderCycleAttack } : {}),
-          revision: 1,
+          revision: declaredRevision,
           preparationRevision: inputs.preparation.revision,
           currentStep: WOLF_ATTACK_DECLARATION_STEP,
           deadlineAt: inputs.phase.openAirspaceEndsAt,
@@ -39863,6 +39879,16 @@ export const scavengeDestroyedShipStores = onCall<{
               'This destroyed ship has already had its stores reconciled.',
               'conflict',
             );
+          }
+          // A ship lost in the Deep Nebula went with all hands and its stores, so
+          // nothing is left to scavenge; any other closure on the source fails closed (#595).
+          const closures = session.get('shipActionClosures');
+          const sourceClosed = shipActionClosureRefusal(closures, change.sourceShipId);
+          if (sourceClosed) {
+            const source = isRecord(closures) ? closures[change.sourceShipId] : undefined;
+            const lost = isRecord(source) && source.reason === 'lost-in-nebula';
+            throw commandError('failed-precondition', lost
+              ? 'This ship was lost in the Deep Nebula. Its stores were lost with it.' : sourceClosed, 'conflict');
           }
           // Reclaimed stores are never delivered to a ship that left the fleet's play.
           for (const shipId of Object.keys(change.allocations)) requireShipInPlay(session, shipId);

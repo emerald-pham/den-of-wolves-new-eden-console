@@ -490,3 +490,27 @@ it('replays a shuttle control handoff from its own receipt document as the previ
   expect(mock.remove).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
 });
+
+it.each(['ring', 'nebula'] as const)(
+  'keeps a quarantine delivered before a %s arrival binding the arrived ship\'s docking (#595)', async (via) => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.shipActionClosures = { icebreaker: { reason: 'reached-new-eden', via, cycle: 2 } };
+    session.quarantineDocking = {
+      type: 'quarantine-docking', status: 'active', crisisId: 'outbreak-1',
+      crisisRevision: 2, revision: 2, affectedShipIds: ['icebreaker'], communications: 'allowed',
+      acceptedByShip: {
+        icebreaker: {
+          shipId: 'icebreaker', shuttleId: 'highwall', cycle: 2,
+          requestId: 'prior-dock', acceptedAt: '2026-09-21T12:00:00.000Z',
+        },
+      },
+    };
+    await expect(transferShuttleControlCommand.run(request({
+      ...command, requestId: 'arrived-quarantine-dock',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/already accepted one shuttle this cycle/i),
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  },
+);

@@ -17,6 +17,10 @@ export const SHIP_ACTION_CLOSURE_REASONS = {
   'lost-in-nebula': {
     refusal: 'This ship was lost in the Deep Nebula. Its fleet actions are closed.',
   },
+  'reactor-given-to-station': {
+    refusal: 'This ship\'s Reactor powers the Ancient Space Station. ' +
+      'A cannibalised ship can no longer move, jump or use its consoles.',
+  },
 } as const;
 
 export type ShipActionClosureReason = keyof typeof SHIP_ACTION_CLOSURE_REASONS;
