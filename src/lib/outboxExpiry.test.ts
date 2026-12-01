@@ -95,3 +95,37 @@ it('still expires a queued action when the connection only returned after the ag
   expect(grievanceCalls()).toEqual([]);
   expect(useSessionStore.getState().pendingCommands).toEqual([]);
 });
+
+it('keeps the connection-returned moment when a resume sent before it fails afterwards', async () => {
+  useSessionStore.getState().enqueueCommand({
+    id: 'grievance-3', kind: 'submitCivilUnrestGrievance',
+    payload: { sessionId: 'expiry-1', requestId: 'req-grievance-3', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+      expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  });
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  // A resume leaves while the backend is away and is held in the network.
+  vi.advanceTimersByTime(1_000);
+  let dropHeldResume!: () => void;
+  server.handlers.resumeSession = () => new Promise((_resolve, reject) => {
+    dropHeldResume = () => reject(Object.assign(new Error('connection reset'), { code: 'functions/unavailable' }));
+  });
+  const heldReconnect = connectAutomatically();
+
+  // The heartbeat reaches the server; then the held resume is dropped.
+  vi.advanceTimersByTime(4_000);
+  server.handlers.refreshPresence = () => ({ sessionId: 'expiry-1' });
+  await refreshPresence(undefined, { resumeOutstanding: true });
+  vi.advanceTimersByTime(1_000);
+  dropHeldResume();
+  await heldReconnect;
+
+  // The next resume answers 16.5 s after the action was queued.
+  vi.advanceTimersByTime(10_000);
+  server.handlers.resumeSession = () => ({ session: { ...session, updatedAt: new Date().toISOString() }, player: member });
+  await connectAutomatically();
+
+  expect(grievanceCalls().map(({ data }) => data.requestId)).toEqual(['req-grievance-3']);
+});
