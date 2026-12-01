@@ -39786,7 +39786,10 @@ export const releaseSeat = onCall<{
             reply: committed,
             writes: [
               { kind: 'update', reference: seatRef, fields: { status: 'open', holderUid: null, claimedAt: null } },
-              ...(!staleHolder && shouldClearSeatPointer(holder.get('seatId'), seatId)
+              // A release clears the holder's pointer to this seat whether or not
+              // their presence lapsed: under the #597 rule a kept pointer to an
+              // open seat is reclaimed on return, undoing the release (#615).
+              ...(holder.exists && shouldClearSeatPointer(holder.get('seatId'), seatId)
                 ? [{ kind: 'update' as const, reference: holderRef, fields: { seatId: null } }]
                 : []),
               { kind: 'update', reference: sessionRef, fields: {
