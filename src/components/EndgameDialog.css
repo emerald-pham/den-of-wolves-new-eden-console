@@ -161,6 +161,8 @@
   position: sticky;
   bottom: 0;
   z-index: 1;
+  /* Its insets stop at their default-text size, leaving room to read at enlarged text. */
+  padding-block: min(0.65rem, 10.4px);
   background: var(--cic-panel);
 }
 
@@ -176,12 +178,12 @@
 
 .focus-dialog:has(.endgame-debrief) .focus-dialog__close::before {
   bottom: calc(100% + 1px);
-  height: 1.25rem;
+  height: min(1.25rem, 20px);
 }
 
 .focus-dialog:has(.endgame-debrief) .focus-dialog__close::after {
   top: calc(100% + 1px);
-  height: 1.75rem;
+  height: min(1.75rem, 28px);
 }
 
 .focus-dialog:has(.endgame-debrief) .focus-dialog__close:hover:not(:disabled) {
