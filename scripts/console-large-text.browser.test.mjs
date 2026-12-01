@@ -845,3 +845,19 @@ test('at 320x844 with 200% text, escape screens and a ship console have no horiz
   }
   assert.deepEqual(failures, [], `Overflow at 320x844, 32px root:\n${failures.join('\n')}`);
 });
+
+// The Roles screen (/console): its station search and fleet cards fit a 320 px phone at 200% text.
+const ROLES_PAGE = {
+  name: 'roles', route: '/console', state: preparedSession('admiral'), ready: '.fleet-roster input[type="search"]',
+};
+
+test('at 320x844 with 200% text, the Roles screen search and fleet cards have no horizontal overflow or clipped controls', async () => {
+  let problems = [];
+  await withConsolePage(ROLES_PAGE, NARROW_PHONE, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/${ROLES_PAGE.name}-320x844-root32.png`, fullPage: true});
+    problems = await measurePageFit(page);
+    const {scroll, reaching} = await measurePageScroll(page);
+    if (scroll > 0) problems.push(`scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Roles screen overflow at 320x844, 32px root:\n${problems.join('\n')}`);
+});
