@@ -1,9 +1,28 @@
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { render, screen, within } from '@testing-library/react';
 import { useSessionStore } from '@/store/useSessionStore';
 import EndgameDialog from './EndgameDialog';
 
-beforeEach(() => useSessionStore.getState().reset());
+const lifecycle = vi.hoisted(() => ({ begin: vi.fn(), close: vi.fn() }));
+vi.mock('@/lib/sessionService', () => ({ beginSessionDebrief: lifecycle.begin, closeSession: lifecycle.close }));
+
+beforeEach(() => {
+  useSessionStore.getState().reset();
+  lifecycle.begin.mockReset();
+  lifecycle.close.mockReset();
+});
+
+const pursuitFailure = {
+  type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 4,
+  navigationRevision: 12, occurredAt: '2026-09-23T12:00:00.000Z',
+};
+
+function seatLiveGm(session: Record<string, unknown>) {
+  const store = useSessionStore.getState();
+  store.setIdentity({ id: 's1', ...session } as never, { uid: 'gm-1', sessionId: 's1', role: 'gm' } as never);
+  store.setGmInstance({ id: 'bridge', sessionId: 's1', uid: 'gm-1', name: 'Bridge', deviceLabel: 'Laptop' } as never);
+}
 
 const candidateDebrief = {
   type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
@@ -44,4 +63,38 @@ it('E1.1 shows a result without inventing a route when the reader has no entitle
   const dialog = screen.getByRole('dialog', { name: 'Endgame evaluation' });
   expect(dialog).toHaveTextContent('Server result // Success // Cycle 5');
   expect(within(dialog).queryByRole('region', { name: /route/ })).not.toBeInTheDocument();
+});
+
+it('E1.2 lets a live GM freeze the server failure into debrief once and reports the committed result', async () => {
+  const user = userEvent.setup();
+  lifecycle.begin.mockResolvedValue({ phase: 'debrief', committed: false, cycle: 4, result: 'failure' });
+  seatLiveGm({ phase: 'failure', gameOutcome: pursuitFailure });
+  render(<main><EndgameDialog /></main>);
+
+  const freeze = screen.getByRole('button', { name: 'Freeze failure into debrief' });
+  await user.click(freeze);
+  expect(lifecycle.begin).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole('status')).toHaveTextContent('The failure debrief is frozen.');
+});
+
+it('E1.2 tells a member who acts next and offers no lifecycle control', () => {
+  const store = useSessionStore.getState();
+  store.setIdentity({ id: 's1', phase: 'failure', gameOutcome: pursuitFailure } as never,
+    { uid: 'crew', sessionId: 's1', role: 'player' } as never);
+  render(<main><EndgameDialog /></main>);
+
+  expect(screen.getByRole('dialog', { name: 'Endgame evaluation' }))
+    .toHaveTextContent('Next actor // A live GM freezes the failure into a debrief.');
+  expect(screen.queryByRole('button', { name: /Freeze failure|Close session/ })).not.toBeInTheDocument();
+});
+
+it('E1.2 keeps the control available and explains a refused lifecycle request', async () => {
+  const user = userEvent.setup();
+  lifecycle.begin.mockRejectedValue(new Error('permission-denied'));
+  seatLiveGm({ phase: 'failure', gameOutcome: pursuitFailure });
+  render(<main><EndgameDialog /></main>);
+
+  await user.click(screen.getByRole('button', { name: 'Freeze failure into debrief' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('The server did not commit this debrief action.');
+  expect(screen.getByRole('button', { name: 'Freeze failure into debrief' })).toBeEnabled();
 });
