@@ -55,9 +55,6 @@ function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, 
       <button className="cic-action-button" type="button" disabled={busy}
         onClick={() => submit({ ...base, action: 'sabotage-ring' })}>Sabotage Ring from the far side</button>
     </div>}
-    {path.code === 'O' && ship && <button className="cic-action-button" type="button" disabled={shipBlocked || !!ship.blocker}
-      onClick={() => submit({ ...base, action: 'nebula-jump', shipId: ship.shipId })}>
-      Long jump into Nebula // {ship.shipId} // {ship.fuelCost} fuel</button>}
     {path.code === 'P' && path.liberated && ship && !path.reactorShipIds.includes(ship.shipId) &&
       <div className="candidate-preparation__intervention"><p>Cannibalising this Reactor ends the ship’s vessel actions.
         Its {ship.reactorCapacity} charge capacity will power the Station; survivors settle at the Station.</p>
@@ -179,15 +176,11 @@ function CandidatePreparationWorkspace() {
             <p>{path.code === 'N' ? currentWorkspace.edition === 'home'
               ? 'Repair: 10 materials, one Engineering Shuttle and five distinct research tracks with at least four crosses. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. In Home, the GM may choose far-side sabotage after a paid crossing to stop Wolf pursuit through the Ring.'
               : 'Repair: 15 materials, one Engineering Shuttle and five distinct fully completed Endeavour technologies. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. The GM may choose far-side sabotage after a paid crossing.' :
-              path.code === 'O' ? currentWorkspace.edition === 'home'
-                ? 'Scout within range, then each ship chooses a long jump. One d6 plus protected scouting reaches New Eden at nine; earlier losses at that coordinate also add to the total. The server resolves the result; scouting totals stay private.'
-                : 'Scout within range, then each ship chooses a long jump. One d6 plus protected scouting reaches New Eden at eight; prior losses do not add a bonus. The server resolves the result; scouting totals stay private.' :
-                'Defeat all Station Wolves, then cannibalise unique Reactors for at least 18 available charge capacity. Station defences activate automatically.'}</p>
+              'Defeat all Station Wolves, then cannibalise unique Reactors for at least 18 available charge capacity. Station defences activate automatically.'}</p>
             <p>{path.code === 'N' ? currentWorkspace.edition === 'home'
               ? `${path.materials}/10 materials // ${path.researchCount}/5 research // Engineering Shuttle ${path.shuttleCommitted ? 'committed' : 'required'} // ${path.repaired ? 'Ring repaired' : 'repair pending'}`
               : `${path.materials}/15 materials // ${path.researchCount}/5 completed technologies // Engineering Shuttle ${path.shuttleCommitted ? 'committed' : 'required'} // ${path.repaired ? 'Ring repaired' : 'repair pending'}` :
-              path.code === 'O' ? 'Each ship retains one committed reached-or-lost result.' :
-                `${path.liberated ? 'Station liberated' : 'Station occupied'} // ${path.chargeCapacity}/18 charge capacity // ${path.activated ? 'defences active' : 'power pending'}`}</p>
+              `${path.liberated ? 'Station liberated' : 'Station occupied'} // ${path.chargeCapacity}/18 charge capacity // ${path.activated ? 'defences active' : 'power pending'}`}</p>
             {path.blockers.length > 0 && <ul aria-label={`${path.title} blockers`}>{path.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul>}
             <p className="candidate-preparation__next">Next actor // {path.nextActor}</p>
             {canMakeChoices && path.code === 'P' && !path.liberated && !path.completed &&
