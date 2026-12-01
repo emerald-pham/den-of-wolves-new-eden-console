@@ -220,16 +220,26 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
 
       // Targeting: Command and Control and the fighter bays make their ordinary choices.
       await waitForAttack((state) => state?.currentStep !== 'declared', `attack ${number} targeting`);
-      const cnc = await accepted(eo, 'getAegisCommandAndControl', {});
-      if (cnc.eligible) {
-        await accepted(eo, 'passAegisCommandAndControl', { requestId: randomUUID(), expectedTurn: 1,
-          expectedRevision: cnc.revision });
+      // The server's own automatic choices (for example an uncharged PDF wing)
+      // can advance the attack revision between a read and a choice. Like the
+      // console, refresh and choose again when the server answers "stale".
+      async function chooseFresh(actor, readName, readData, choose) {
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          const view = await accepted(actor, readName, readData);
+          if (!view.eligible) return;
+          const reply = await call(actor, ...choose(view));
+          if (reply.status === 200) return;
+          const stale = reply.error?.details?.commandError === 'stale-revision' || /stale/i.test(reply.error?.message ?? '');
+          attack.staleRefreshes = (attack.staleRefreshes ?? 0) + 1;
+          if (!stale || attempt === 3) assert.fail(`${choose(view)[0]}: ${reply.error?.message}`);
+        }
       }
+      await chooseFresh(eo, 'getAegisCommandAndControl', {}, (cnc) => ['passAegisCommandAndControl',
+        { requestId: randomUUID(), expectedTurn: 1, expectedRevision: cnc.revision }]);
       for (const wingId of ['fighter-wing-alpha', 'fighter-wing-bravo']) {
-        const launch = await accepted(wingCommander, 'getAegisFighterWingLaunch', { wingId });
-        if (!launch.eligible) continue;
-        await accepted(wingCommander, 'passWolfFighterLaunchChoice', { requestId: randomUUID(), sourceId: wingId,
-          expectedTurn: launch.turn, expectedRevision: launch.revision, expectedWingRevision: launch.wingRevision });
+        await chooseFresh(wingCommander, 'getAegisFighterWingLaunch', { wingId }, (launch) => ['passWolfFighterLaunchChoice',
+          { requestId: randomUUID(), sourceId: wingId, expectedTurn: launch.turn, expectedRevision: launch.revision,
+            expectedWingRevision: launch.wingRevision }]);
       }
 
       // Each range: the Executive Officer fires every available AEGIS weapon and

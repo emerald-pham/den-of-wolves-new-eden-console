@@ -105,18 +105,41 @@ crew and survivors are not removed.
   test before any code: keep the existing committed line): tests, RED. The
   contribution recorded nothing; a cannibalised AEGIS still jumped and moved;
   the panel did not explain.
-- `b48bd00a2`: fix. The contribution writes
-  `shipCannibalisations.<ship>` (cycle, request id, time) on the GM-only
-  session root in its transaction. `requireUsableShip`, the per-vessel guard
-  every ship action and movement already passes (35 call sites, and through
-  `requireNavigableShip` for movement), refuses that ship: "This ship's
-  Reactor powers the Ancient Space Station. A cannibalised ship can no longer
-  move, jump or use its consoles." The crew's Station panel adds: "The ship
-  was cannibalised for its Reactor and can no longer move, jump or use its
-  consoles."
+- `b48bd00a2`: first fix, a Station-only `shipCannibalisations` field read by
+  `requireUsableShip`.
+- `7cd5f0242` (tests) then `42769c2a8` (fix), after merging the Ring and
+  debrief lanes: there is already a per-vessel disposition record,
+  `candidateVesselOutcomes`, which the Ring path writes with outcome
+  `cannibalised`. Per the orchestrator's direction to reuse one general
+  mechanism, the contribution now records
+  `candidateVesselOutcomes.<ship> = { code: 'P', groupId, shipId, sourceId, cycle,
+  outcome: 'cannibalised' }` in its transaction and the second field is gone.
+  `requireUsableShip`, the per-vessel guard every ship action and movement
+  already passes (35 call sites, and through `requireNavigableShip` for
+  movement), refuses a ship whose disposition is `cannibalised` (or whose
+  entry is malformed): for P, "This ship's Reactor powers the Ancient Space
+  Station. A cannibalised ship can no longer move, jump or use its consoles."
+  Other dispositions (crossed, reached, left behind) are left to #580.
+- The crew's Station panel adds: "The ship was cannibalised for its Reactor
+  and can no longer move, jump or use its consoles."
 
 Players never read the session root (rules allow only the GM), so the record
 is not exposed beyond the facilitator.
+
+## A2.3: Station activation commits the explained debrief
+
+The debrief lane's contract makes `commitTerminal` the one terminal writer.
+`7cd5f0242` (tests, RED: the activation still wrote `phase: 'success'` with no
+explanation; this changes the station lane's existing activation expectation,
+by direction, in a test-only commit) then `42769c2a8`: the activating
+contribution calls `commitTerminal` (source `candidate`) through a buffered
+writer inside its command-receipt transaction. The session enters `debrief`
+with the safe outcome (no group, request or actor binding), the survivor
+ledger, every cannibalised ship's disposition, and the frozen explanation:
+requirements `P-liberation` and `P-reactor-charge-18` met, and the path
+`station-liberation`, one `contribute-reactor` per ship with its capacity in
+commit order, then `station-activation`. The turn phase fields are still
+cleared. A replay returns the same activation and writes nothing.
 
 ## A2.3 polish: the ending names New Eden Station
 
