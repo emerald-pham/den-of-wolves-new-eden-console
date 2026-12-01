@@ -23,16 +23,23 @@ interface PullRequestFixture {
   readonly verify?: { status: string; conclusion: string | null } | null;
   /** `headRef.compare(headRef: "main").aheadBy`: the main commits the head lacks. */
   readonly aheadBy?: number;
+  /**
+   * How the pull request is set to land: the `automerge` label (the default),
+   * GitHub's native auto-merge, or neither.
+   */
+  readonly landing?: 'label' | 'native' | 'none';
 }
 
 /** One open pull request as the status query's GraphQL response returns it. */
-function pullRequest({ number = 504, verify = { status: 'COMPLETED', conclusion: 'SUCCESS' }, aheadBy = 0 }: PullRequestFixture = {}) {
+function pullRequest({ number = 504, verify = { status: 'COMPLETED', conclusion: 'SUCCESS' }, aheadBy = 0, landing = 'label' }: PullRequestFixture = {}) {
   return {
     number,
     title: `Candidate ${number}`,
     url: `https://github.com/emerald-pham/den-of-wolves-new-eden-console/pull/${number}`,
     isDraft: false,
     baseRefName: 'main',
+    labels: { nodes: landing === 'label' ? [{ name: 'documentation' }, { name: 'automerge' }] : [{ name: 'documentation' }] },
+    autoMergeRequest: landing === 'native' ? { enabledAt: '2026-11-30T09:00:00Z' } : null,
     headRefOid: HEAD,
     // `behindBy` is a decoy: the head's own commits, which never make it stale.
     headRef: { compare: { aheadBy, behindBy: 3 } },
@@ -148,6 +155,55 @@ describe('coordination status lists stalled automerge pull requests', () => {
     });
 
     expect(section(stdout)).toMatch(/^- skipped \(--no-github\)$/m);
+  });
+
+  it('lists a pull request waiting on native auto-merge whose latest verify was cancelled or failed', async () => {
+    const report = await coordinationStatusReport({
+      filePath,
+      github: github(
+        pullRequest({ number: 801, landing: 'native', verify: { status: 'COMPLETED', conclusion: 'CANCELLED' } }),
+        pullRequest({ number: 802, landing: 'native', verify: { status: 'COMPLETED', conclusion: 'FAILURE' } }),
+      ),
+    });
+
+    const stalled = section(report);
+    expect(stalled).toMatch(/#801[^\n]*verify concluded cancelled/);
+    expect(stalled).toMatch(/#801[\s\S]*gh run rerun 19500000001\n/);
+    expect(stalled).toMatch(/#802[^\n]*verify concluded failure/);
+    expect(stalled).toMatch(/#802[\s\S]*fix the failing verify step and push/i);
+  });
+
+  it('does not list a native auto-merge pull request only for being behind main, which native auto-merge still merges', async () => {
+    const report = await coordinationStatusReport({
+      filePath,
+      github: github(
+        pullRequest({ number: 811, landing: 'native', aheadBy: 5 }),
+        pullRequest({ number: 812, landing: 'native', aheadBy: 5, verify: { status: 'COMPLETED', conclusion: 'FAILURE' } }),
+      ),
+    });
+
+    const stalled = section(report);
+    expect(stalled).not.toContain('#811');
+    expect(stalled).toMatch(/#812[^\n]*verify concluded failure/);
+    expect(stalled).not.toMatch(/behind main|update-branch/);
+  });
+
+  it('does not list an open pull request that neither carries the label nor has native auto-merge on', async () => {
+    const report = await coordinationStatusReport({
+      filePath,
+      github: github(pullRequest({ number: 821, landing: 'none', aheadBy: 2, verify: { status: 'COMPLETED', conclusion: 'FAILURE' } })),
+    });
+
+    const stalled = section(report);
+    expect(stalled).not.toContain('#821');
+    expect(stalled).toContain('- none');
+  });
+
+  it('asks GitHub for every open pull request into main with its labels and native auto-merge state', () => {
+    expect(STALLED_AUTOMERGE_QUERY).toMatch(/baseRefName:\s*"main"/);
+    expect(STALLED_AUTOMERGE_QUERY).not.toMatch(/labels:\s*\[/);
+    expect(STALLED_AUTOMERGE_QUERY).toMatch(/labels\(first: \d+\)\s*\{\s*nodes\s*\{\s*name\s*\}\s*\}/);
+    expect(STALLED_AUTOMERGE_QUERY).toMatch(/autoMergeRequest\s*\{\s*enabledAt\s*\}/);
   });
 
   it('reads GitHub through a single query operation, never a mutation', () => {
