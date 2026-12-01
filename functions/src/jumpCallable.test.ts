@@ -4080,7 +4080,8 @@ describe('a facilitator move that raises a group to pursuit 10 opens the decisio
 
     const reply = await moveShipToLocation.run(request({ ...data, requestId: 'move-back-no-emergency', destination: '0000' }));
 
-    expect(reply).toMatchObject({ phase: 'failure', gameOutcome: { cause: 'pursuit-limit', cycle: 1 } });
+    // The reply's phase is its action envelope's; the outcome and the session say the game ended.
+    expect(reply).toMatchObject({ gameOutcome: { cause: 'pursuit-limit', cycle: 1 } });
     expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
       phase: 'failure', gameOutcome: expect.objectContaining({ cause: 'pursuit-limit' }),
     }));
