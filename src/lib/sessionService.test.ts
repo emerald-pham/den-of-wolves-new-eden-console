@@ -2760,6 +2760,50 @@ describe('GM instance commands', () => {
     expect(useSessionStore.getState().session?.turnStartAnnouncement).toBeUndefined();
   });
 
+  it('skips the cycle-start transmission even when the reply also clears the pursuit emergency window (#461)', async () => {
+    useSessionStore.getState().setGmInstance({
+      id: 'instance-1', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
+      deviceLabel: 'Test browser', claimedAt: '2026-01-01T00:00:00.000Z',
+    });
+    useSessionStore.getState().setSession({ ...session, currentTurn: 0 });
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({
+      data: {
+        currentTurn: 1,
+        pursuitEmergencyWindowCleared: true,
+        turnStartAnnouncement: { turn: 1, survivorPopulation: 242_500 },
+      },
+    }));
+
+    await advanceTurn({ skipTurnStartAnnouncement: true, requestId: 'advance-skip-cleared-1' });
+
+    expect(useSessionStore.getState().session?.currentTurn).toBe(1);
+    expect(useSessionStore.getState().session?.turnStartAnnouncement).toBeUndefined();
+  });
+
+  it('does not carry the previous cycle entity forward when a phaseless reply clears the pursuit emergency window (#461)', async () => {
+    useSessionStore.getState().setGmInstance({
+      id: 'instance-1', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
+      deviceLabel: 'Test browser', claimedAt: '2026-01-01T00:00:00.000Z',
+    });
+    useSessionStore.getState().setSession({
+      ...session,
+      currentTurn: 1,
+      turnLimit: 7,
+      turnState: {
+        currentTurn: 1, maxTurn: 7, phase: 'team', phaseRevision: 1,
+        startedAt: '2026-01-01T00:00:00.000Z', endsAt: '2026-01-01T00:05:00.000Z',
+      },
+    });
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({
+      data: { currentTurn: 2, pursuitEmergencyWindowCleared: true },
+    }));
+
+    await advanceTurn();
+
+    expect(useSessionStore.getState().session?.currentTurn).toBe(2);
+    expect(useSessionStore.getState().session?.turnState).toBeUndefined();
+  });
+
   it('reconciles a terminal final-turn reply into the player evaluation state', async () => {
     useSessionStore.getState().setGmInstance({
       id: 'instance-1', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
