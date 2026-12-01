@@ -22,6 +22,7 @@ import { admitActor, requireSignedInUid } from './actor';
 import { organiserSitesForChart } from './starChartLookup';
 import { parseNebulaJumpState } from './nebulaJump';
 import { shipActionClosureRefusal } from './shipActionClosures';
+import { fleetSettlement } from './fleetSettlement';
 import { parseCandidateStationLiberations } from './candidateStationLiberation';
 import { CANDIDATE_ENGINEERING_SHUTTLES, parseCandidateCraftReservations,
   reserveCandidateEngineeringCraft } from './candidateAvailability';
@@ -162,14 +163,13 @@ export function createCandidateCallables(d: Dependencies) {
   async function authority(tx: Transaction, data: ReturnType<typeof validateRead>, uid: string, at: Date) {
     const base = `sessions/${data.sessionId}`;
     const [session, actor, state, navigation, groups, players, research, attack, nebulaJumps,
-      instance, audits, liberations] = await Promise.all([
+      instance, liberations] = await Promise.all([
       tx.get(db.doc(base)), tx.get(db.doc(`${base}/players/${uid}`)),
       tx.get(db.doc(`${base}/serverState/candidates`)), tx.get(db.doc(`${base}/serverState/navigation`)),
       tx.get(db.collection(`${base}/fleetGroups`)), tx.get(db.collection(`${base}/players`)),
       tx.get(db.doc(`${base}/serverState/endeavourResearch`)), tx.get(db.doc(`${base}/wolfAttackState/current`)),
       tx.get(db.doc(`${base}/serverState/nebulaJumps`)),
       data.instanceId ? tx.get(db.doc(`${base}/gmInstances/${data.instanceId}`)) : undefined,
-      tx.get(db.collection(`${base}/candidateCalculationAudits`)),
       tx.get(db.doc(`${base}/serverState/candidateStationLiberations`)),
     ]);
     // Admission goes through the shared actor module (#469): a live member,
@@ -296,7 +296,7 @@ export function createCandidateCallables(d: Dependencies) {
       nebulaStarted = Object.keys(parseNebulaJumpState(nebulaJumps.exists ? nebulaJumps.data() : undefined).attempts).length > 0;
     } catch { return precondition('The Deep Nebula attempt record is malformed.'); }
     return { a, session, actor, instance, state: parseCandidateState(state.exists ? state.data() : undefined), nebulaStarted,
-      players: players.docs, audits: audits.docs, coordinates, activeIds: activeIds as string[] };
+      players: players.docs, coordinates, activeIds: activeIds as string[] };
   }
   async function read(request: Request) {
     const uid = requireSignedInUid(request.auth, 'Sign in to read candidate operations.');
@@ -304,7 +304,10 @@ export function createCandidateCallables(d: Dependencies) {
     return db.runTransaction(async tx => {
       const world = await authority(tx, data, uid, at);
       const view = candidateWorkspace(world.a, world.state, world.nebulaStarted);
-      return { ...view, ...(world.a.actor.gm ? { privateCalculations: world.audits
+      // Only the facilitator's read loads the private calculation audits (server review 9).
+      const audits = world.a.actor.gm
+        ? await tx.get(db.collection(`sessions/${data.sessionId}/candidateCalculationAudits`)) : undefined;
+      return { ...view, ...(audits ? { privateCalculations: audits.docs
         .filter(audit => audit.get('groupId') === data.expectedGroupId).map(audit => audit.data()) } : {}) };
     });
   }
@@ -397,8 +400,16 @@ export function createCandidateCallables(d: Dependencies) {
             if (plan.reply.status === 'replayed') return { kind: 'no-op' as const, reply: plan.reply };
             if (world.actor.get('candidateDisposition') != null && !a.actor.gm) return precondition('This vessel already has a committed candidate disposition.');
             // A ship out of the fleet's play (it reached New Eden) takes no candidate action, even through the GM.
-            const closed = command.shipId && shipActionClosureRefusal(world.session.get('shipActionClosures'), command.shipId);
-            if (closed) return precondition(closed);
+            // Research comes from the Shepherd and a shuttle from its host ship, so each checks that ship (server review 6).
+            const dockings = world.session.get('shuttleDockings');
+            const shuttleHost = command.action === 'commit-engineering-shuttle' && Array.isArray(dockings)
+              ? dockings.find(docking => record(docking) && docking.shuttleId === command.shuttleId)?.shipId : undefined;
+            const actingShips = [command.shipId, command.action === 'contribute-research' ? 'shepherd' : undefined,
+              typeof shuttleHost === 'string' ? shuttleHost : undefined];
+            for (const shipId of actingShips) {
+              const closed = shipId && shipActionClosureRefusal(world.session.get('shipActionClosures'), shipId);
+              if (closed) return precondition(closed);
+            }
             if (command.shipId) await d.requireShipAuthority(tx, command.sessionId, uid, command.shipId, command.instanceId, false);
           } catch (error) { if (error instanceof HttpsError) throw error;
             return precondition(error instanceof Error ? error.message : 'Candidate authority could not be resolved.'); }
@@ -433,12 +444,16 @@ export function createCandidateCallables(d: Dependencies) {
           }
           if (dispositionShips.size) patch.candidateVesselOutcomes = outcomes;
           const damage = shipDamage(world.session.get('shipDamage'));
-          const globallySettled = plan.groupOutcome && world.activeIds.every(ship => outcomes[ship] || damage[ship]?.destroyed);
-          if (globallySettled) {
+          const closures = { ...(record(world.session.get('shipActionClosures')) ? world.session.get('shipActionClosures') : {}),
+            ...Object.fromEntries(Object.entries(patch).filter(([path]) => path.startsWith('shipActionClosures.'))
+              .map(([path, closure]) => [path.slice('shipActionClosures.'.length), closure])) };
+          // One settlement rule for every route (server review 1): a ship that reached New Eden by the
+          // Nebula, or gave its Reactor to the Station, is settled here as a Ring outcome is.
+          const settlement = plan.groupOutcome ? fleetSettlement({ activeVesselIds: world.activeIds, closures,
+            candidateOutcomes: outcomes, destroyed: ship => damage[ship]?.destroyed === true }) : 'open';
+          if (settlement !== 'open') {
             if (!d.commitTerminal) return precondition('The ending transaction handler is unavailable; preserve the candidate choices and retry after recovery.');
-            const successfulShipIds = world.activeIds.filter(ship => record(outcomes[ship]) &&
-              ['crossed', 'reached', 'cannibalised', 'settled'].includes(String(outcomes[ship].outcome)));
-            const outcome = successfulShipIds.length ? { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
+            const outcome = settlement === 'success' ? { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
               candidateCode: command.code, cycle: a.cycle, occurredAt: a.now } :
               { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: a.cycle, occurredAt: a.now };
             const committedSession = mergedSession(world.session, patch);

@@ -3434,6 +3434,35 @@ it('strictly parses the private GM decision summary and rejects unknown decision
   expect(onState).toHaveBeenLastCalledWith(null);
 });
 
+it('keeps a malformed boarding roster visible in the private GM decision summary (server review 15)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  const summary = {
+    commander: { status: 'pending', actors: [] },
+    commandAndControl: { status: 'waiting-for-commander', actors: [] },
+    forceField: { status: 'not-needed' },
+    boarding: { status: 'pending', reason: 'malformed-combat-roster', targets: [] },
+  };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'targeting', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-summary', memberResults: [], decisionSummary: summary,
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  }) });
+
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+});
+
 it('does not let a delayed older Wolf timing revision overwrite the newer server marker', () => {
   const { callbacks } = captureSessionListener();
   const onWindow = vi.fn();

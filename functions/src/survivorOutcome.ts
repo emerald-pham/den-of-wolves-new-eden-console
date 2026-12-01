@@ -12,6 +12,11 @@ export interface SurvivorOutcomeInput {
    * reach New Eden (#592): its people count as lost, with no escape pods.
    */
   readonly candidateVesselOutcomes?: unknown;
+  /**
+   * Ships holding a `reached-new-eden` closure. A ship the Ring left behind
+   * that later reached New Eden by the Nebula is not stranded (server review 1).
+   */
+  readonly reachedNewEdenShipIds?: readonly string[];
 }
 
 export interface SurvivorOutcome {
@@ -73,7 +78,9 @@ export function aggregateSurvivorOutcome(input: SurvivorOutcomeInput): SurvivorO
   const leftBehind = leftBehindShipIds(input.candidateVesselOutcomes);
   if (!leftBehind) return undefined;
   const destroyedSet = new Set(destroyed);
-  const strandedSet = new Set(fleet.filter((shipId) => leftBehind.has(shipId) && !destroyedSet.has(shipId)));
+  const reached = new Set(input.reachedNewEdenShipIds ?? []);
+  const strandedSet = new Set(fleet.filter((shipId) =>
+    leftBehind.has(shipId) && !destroyedSet.has(shipId) && !reached.has(shipId)));
   const survivingShipIds = fleet.filter((shipId) => !destroyedSet.has(shipId) && !strandedSet.has(shipId));
   const smallVesselPopulation = sumPopulation(input.smallVesselPopulations);
   const admittedVesselPopulation = sumPopulation(input.admittedVesselPopulations);

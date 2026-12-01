@@ -86,13 +86,23 @@ export function shipOutOfPlay(raw: unknown, shipId: string): boolean {
 }
 
 /**
- * Whether every ship of a fleet group has left play with a well-formed closure.
- * Pursuit neither advances for nor fails on such a group (#604). A malformed
- * record gives no relief, so a group holding one still counts as in play.
+ * Whether no ship of a fleet group is left in play: each holds a well-formed
+ * closure or was destroyed (server review 3, #607). Pursuit neither advances
+ * for nor fails on such a group (#604): the rules end the game when the fleet
+ * is surrounded, and a part with no ship left has nothing to surround. A
+ * malformed record gives no relief, so a group holding one still counts as in
+ * play, even when that ship was destroyed.
  */
-export function fleetGroupLeftPlay(raw: unknown, vesselIds: readonly string[]): boolean {
-  return vesselIds.length > 0 && isRecord(raw) &&
-    vesselIds.every((shipId) => parseShipActionClosure(raw[shipId]) !== undefined);
+export function fleetGroupLeftPlay(
+  raw: unknown,
+  vesselIds: readonly string[],
+  destroyed: (shipId: string) => boolean = () => false,
+): boolean {
+  if (vesselIds.length === 0 || (raw !== undefined && !isRecord(raw))) return false;
+  return vesselIds.every((shipId) => {
+    const stored = isRecord(raw) ? raw[shipId] : undefined;
+    return stored === undefined ? destroyed(shipId) : parseShipActionClosure(stored) !== undefined;
+  });
 }
 
 /**
