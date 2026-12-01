@@ -332,7 +332,9 @@ async function setRootFontSize(page, size) {
 // `rootFontSize` applies a text size from the first layout, as a player's own setting
 // does: Chromium does not re-evaluate a rem container query when only the root font
 // changes later and the container keeps its width.
-async function withConsolePage(target, viewport, check, {rootFontSize} = {}) {
+// `withoutChoices` leaves the named first-visit choices ('waiver', 'motion') unmade,
+// so their gates show.
+async function withConsolePage(target, viewport, check, {rootFontSize, withoutChoices = []} = {}) {
   const context = await browser.newContext({viewport, deviceScaleFactor: 1,
     serviceWorkers: 'block', reducedMotion: 'reduce'});
   try {
@@ -347,14 +349,18 @@ async function withConsolePage(target, viewport, check, {rootFontSize} = {}) {
         }).observe(document, {childList: true});
       }, rootFontSize);
     }
-    await context.addInitScript((state) => {
+    await context.addInitScript(({state, withoutChoices}) => {
       const now = Date.now();
-      localStorage.setItem('dow-new-eden-session-waiver',
-        JSON.stringify({acknowledgedAt: now, termsVersion: 'code-of-conduct-v1'}));
-      localStorage.setItem('dow-new-eden-motion-safety', JSON.stringify({choice: 'reduce', acknowledgedAt: now}));
+      if (!withoutChoices.includes('waiver')) {
+        localStorage.setItem('dow-new-eden-session-waiver',
+          JSON.stringify({acknowledgedAt: now, termsVersion: 'code-of-conduct-v1'}));
+      }
+      if (!withoutChoices.includes('motion')) {
+        localStorage.setItem('dow-new-eden-motion-safety', JSON.stringify({choice: 'reduce', acknowledgedAt: now}));
+      }
       Object.defineProperty(Navigator.prototype, 'onLine', {configurable: true, get: () => false});
       localStorage.setItem('dow-new-eden-session', JSON.stringify({state, version: 1}));
-    }, target.state);
+    }, {state: target.state, withoutChoices});
     await context.route('**/*', (route) => new URL(route.request().url()).origin === origin
       ? route.continue() : route.abort('internetdisconnected'));
     const page = await context.newPage();
@@ -1036,4 +1042,97 @@ test('at 320x844 with 200% text, the Commissar target select shows each ship cho
     cut = truncatedChoices(choices);
   }, {rootFontSize: '32px'});
   assert.deepEqual(cut, [], `Commissar target select cuts choices at 320x844, 32px root:\n${cut.join('\n')}`);
+});
+
+// #617: every dialog a player or facilitator can open keeps whole words and stays
+// inside a 320 or 390 px phone at 200% text. Each dialog family is opened for real
+// in the built app; the shared focus dialog is mounted through the panels harness.
+const gmPreparedSession = (session = {}, seats = []) => {
+  const state = preparedSession('admiral');
+  Object.assign(state.session, {joinCode: 'TEXT', ...session});
+  Object.assign(state.me, {role: 'gm', seatId: null, assignedRoleId: null, activeConsoleRoleId: null});
+  Object.assign(state, {mode: 'gm', seats, gmAccessAuthenticatedAt: Date.now(),
+    gmInstance: {id: 'bridge', sessionId: 'console-text', uid: UID, claimedAt: STAMP}});
+  return state;
+};
+const DIALOGS = [
+  {name: 'session-waiver', route: '/console', state: preparedSession('admiral'), dialog: '.session-waiver',
+    withoutChoices: ['waiver']},
+  {name: 'motion-safety', route: '/console', state: preparedSession('admiral'), dialog: '.motion-safety-dialog',
+    withoutChoices: ['motion']},
+  {name: 'session-settings', route: '/console', dialog: '.settings-dialog', state: (() => {
+    const state = preparedSession('admiral');
+    state.session.joinCode = 'TEXT';
+    return state;
+  })(), open: (page) => page.getByRole('button', {name: 'Settings', exact: true}).click()},
+  {name: 'unrest-alert', route: '/gm', dialog: '.unrest-alert__panel', state: gmPreparedSession({unrestAlerts: {
+    aegis: {shipId: 'aegis', shipName: 'AEGIS', targetGmInstanceIds: ['bridge']}}})},
+  {name: 'population-alert', route: '/gm', dialog: '.unrest-alert__panel', state: gmPreparedSession({populationAlerts: {
+    aegis: {shipId: 'aegis', shipName: 'AEGIS', population: 41250, targetGmInstanceIds: ['bridge']}}})},
+  {name: 'stale-seat-intervention', route: '/roles', dialog: '.role-seat-intervention',
+    state: gmPreparedSession({}, [{id: 'admiral', roleId: 'admiral', label: 'Admiral', status: 'claimed', holderUid: 'another-player'}]),
+    open: (page) => page.getByRole('button', {name: /CLEAR STALE HOLDER/}).first().click()},
+];
+
+// Text inside the open dialog that reaches past it, past the viewport or past a box that clips it,
+// and how far the page scrolls sideways.
+async function measureDialogFit(page, dialog) {
+  return page.evaluate(({dialog, readable}) => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().split(/\s+/)[0]}` : ''} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}"`;
+    const frame = document.querySelector(dialog);
+    if (!frame) return [`no ${dialog}`];
+    const outer = frame.getBoundingClientRect();
+    if (outer.left < -1 || outer.right > innerWidth + 1) {
+      problems.push(`${describe(frame)} spans ${Math.round(outer.left)}-${Math.round(outer.right)} in a ${innerWidth}px viewport`);
+    }
+    for (const element of frame.querySelectorAll(readable)) {
+      const box = element.getBoundingClientRect();
+      if (box.width <= 2 || box.height <= 2 || !element.checkVisibility({visibilityProperty: true})) continue;
+      if (box.left < outer.left - 1 || box.right > outer.right + 1) {
+        problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)} outside the dialog ${Math.round(outer.left)}-${Math.round(outer.right)}`);
+        continue;
+      }
+      for (let clip = element.parentElement; clip && clip !== frame; clip = clip.parentElement) {
+        if (getComputedStyle(clip).overflowX === 'visible') continue;
+        const bounds = clip.getBoundingClientRect();
+        if (box.left < bounds.left - 1 || box.right > bounds.right + 1) {
+          problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)}, cut off by ${describe(clip)} at ${Math.round(bounds.left)}-${Math.round(bounds.right)}`);
+          break;
+        }
+      }
+    }
+    const scroll = document.documentElement.scrollWidth - innerWidth;
+    if (scroll > 0) problems.push(`page scrolls ${scroll}px sideways`);
+    return problems;
+  }, {dialog, readable: READABLE_TEXT});
+}
+
+const dialogProblems = async (page, dialog) => [
+  ...await measureDialogFit(page, dialog),
+  ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, dialog)).map(shownSplit),
+];
+
+test('at 320 and 390 px with 200% text, every dialog keeps whole words inside the phone (#617)', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    for (const target of DIALOGS) {
+      await withConsolePage({...target, ready: target.open ? 'main' : target.dialog}, viewport, async (page) => {
+        if (target.open) {
+          await target.open(page);
+          await page.locator(target.dialog).first().waitFor({state: 'visible', timeout: 15_000});
+        }
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        await page.screenshot({path: `${EVIDENCE}/dialog-${target.name}-${viewport.width}x${viewport.height}-root32.png`});
+        const problems = await dialogProblems(page, target.dialog);
+        if (problems.length > 0) failures.push(`${target.name} ${viewport.width}px:\n  ${problems.join('\n  ')}`);
+      }, {rootFontSize: '32px', withoutChoices: target.withoutChoices});
+    }
+    await withHarnessPanel('focus-dialog', viewport, '.focus-dialog h2', async (page) => {
+      await page.screenshot({path: `${EVIDENCE}/dialog-focus-dialog-${viewport.width}x${viewport.height}-root32.png`});
+      const problems = await dialogProblems(page, '.focus-dialog');
+      if (problems.length > 0) failures.push(`focus-dialog ${viewport.width}px:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(failures, [], `Dialogs at 200% text on phones:\n${failures.join('\n')}`);
 });
