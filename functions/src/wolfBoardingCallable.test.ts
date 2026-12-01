@@ -1103,3 +1103,64 @@ it('draws again when a ring target\'s own damage changes during the hold', async
   expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: false });
 });
+
+// b2fix3 finding 2: the facilitator's Team-phase transfer during a custody
+// hold is the hold's remedy, so it is admitted only for a craft aboard a ship
+// the held draw destroys. Any other craft keeps the Coordination-only rule.
+async function holdWithRealPressOfficer(withEndeavour = false): Promise<void> {
+  await commitSpecialFixture('commander-ruling');
+  // Optionally the Shepherd Scientist's Endeavour, a park-only craft with no
+  // boarding role, docked at Shepherd, which this attack does not destroy.
+  if (withEndeavour) put(`${sessionPath}/players/sci-1`, { uid: 'sci-1', role: 'player', connected: true,
+    assignedRoleId: 'shepherd-scientist', activeConsoleRoleId: 'shepherd-scientist', fleetGroupId: 'fleet-1' });
+  put(`${sessionPath}/players/press-1`, { uid: 'press-1', role: 'player', connected: true,
+    assignedRoleId: 'press-officer', activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1' });
+  const group = fields(`${sessionPath}/fleetGroups/fleet-1`);
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'],
+    memberUids: [...(group.memberUids as string[]), 'press-1', ...(withEndeavour ? ['sci-1'] : [])],
+    memberShipIds: { ...(group.memberShipIds as Fields), 'press-1': 'aegis',
+      ...(withEndeavour ? { 'sci-1': 'dione' } : {}) } });
+  // AEGIS has one Armoured Hull card and Storage left; these dice destroy it.
+  const aegisLeft = new Set(['armoured-hull-i', 'storage']);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, {
+    activeRoleIds: ['executive-officer', 'press-officer', ...(withEndeavour ? ['shepherd-scientist'] : [])],
+    shipDamage: { ...damage, aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => !aegisLeft.has(systemId)), destroyed: false } },
+    shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      ...(withEndeavour ? [{ shuttleId: 'endeavour', shipId: 'shepherd', dockedAt: '2026-10-03T12:00:00.000Z' }] : []),
+    ],
+    // The Press shuttle belongs to the Press Officer, but its custody names the Wolf Commander as owner.
+    shuttleControl: { ...(fields(sessionPath).shuttleControl as Fields), 'snn-press-shuttle': {
+      shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'commander-1',
+      holderUid: 'commander-1', revision: 2 } },
+  });
+  entropy.randomInt.mockImplementation((_min: number, upperBound?: number) => (upperBound ?? 1) - 1);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding' } });
+}
+
+it('refuses the facilitator a Team-phase handoff of a craft that is not aboard a ship the held draw destroys', async () => {
+  await holdWithRealPressOfficer(true);
+  const attackBefore = structuredClone(fields(attackPath));
+  const controlBefore = structuredClone(fields(sessionPath).shuttleControl);
+  const dockingsBefore = structuredClone(fields(sessionPath).shuttleDockings);
+  await expect(transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-handoff-endeavour',
+    instanceId: 'gm-instance', shuttleId: 'endeavour', action: 'handoff', targetUid: 'press-1',
+    expectedRevision: 0 }, 'gm-1')))
+    .rejects.toThrow(/only available during Coordination Phase/);
+  expect(fields(sessionPath).shuttleControl).toEqual(controlBefore);
+  expect(fields(sessionPath).shuttleDockings).toEqual(dockingsBefore);
+  expect(fields(attackPath)).toEqual(attackBefore);
+});
+
+it('lets the facilitator clear the hold by handing the held craft to its printed owner', async () => {
+  await holdWithRealPressOfficer();
+  await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-handoff-press',
+    instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'handoff', targetUid: 'press-1',
+    expectedRevision: 2 }, 'gm-1'));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
+});
