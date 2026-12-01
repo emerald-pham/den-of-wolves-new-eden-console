@@ -4088,6 +4088,39 @@ it('allows a later Wolf declaration from a fresh due window and saved draft afte
   expect(declareWolfAttack).toHaveBeenCalledWith(2);
 });
 
+it('resumes a restaged same-cycle Station repeat after a reload and declares only its survivors', async () => {
+  // Y3.1 consumer: a freshly mounted GM console (as after a reload) reads the
+  // finalizer's restaged survivor draft in the same cycle as the resolved attack.
+  const user = userEvent.setup();
+  prepareLaterWolfAttackFixture('due');
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_id, onState) => {
+    onState({status: 'resolved', turn: 4, revision: 14, preparationRevision: 2, currentStep: 'resolved',
+      deadlineAt: new Date(Date.now() + 300000).toISOString(), airspaceLocked: false,
+      parkedCraftIds: [], launchedCraftIds: [], attackId: 'station-attack-1'});
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackPreparation).mockImplementation((_id, onPreparation) => {
+    onPreparation({turn: 4, revision: 3, shipIds: ['wolf-battlestation', 'wolf-destroyer'],
+      targetMode: 'pre-rolled', targetAssignments: [], modifiers: [], notes: ''});
+    return vi.fn();
+  });
+  vi.mocked(declareWolfAttack).mockResolvedValue({status: 'committed', type: 'wolf-attack-declaration',
+    sessionId: 's1', requestId: 'station-repeat-ui', turn: 4, revision: 15, currentStep: 'targeting',
+    deadlineAt: new Date(Date.now() + 300000).toISOString(), airspaceLocked: true,
+    parkedCraftCount: 0, announcementId: 'station-repeat-ui'});
+  renderConsole();
+
+  const preparation = await screen.findByRole('region', {name: 'Private Wolf attack preparation'});
+  await waitFor(() =>
+    expect(within(preparation).getByRole('spinbutton', {name: 'Battlestation count'})).toHaveValue(1));
+  expect(within(preparation).getByRole('spinbutton', {name: 'Destroyer count'})).toHaveValue(1);
+  const declare = within(preparation).getByRole('button', {name: 'Declare Wolf attack'});
+  expect(declare).toBeEnabled();
+  await user.click(declare);
+  expect(declareWolfAttack).toHaveBeenCalledTimes(1);
+  expect(declareWolfAttack).toHaveBeenCalledWith(3);
+});
+
 it('keeps a later Wolf declaration disabled while the earlier attack remains unresolved', async () => {
   prepareLaterWolfAttackFixture('due', 'declared');
   renderConsole();
