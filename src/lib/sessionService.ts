@@ -364,12 +364,13 @@ function commandCallable<Payload, Reply = unknown>(
   callable: string,
 ): (payload: Payload) => Promise<{ readonly data: Reply }> {
   return async (payload) => {
+    const sentAt = Date.now();
     try {
       const data = await sessionCommandTransport.call(callable, payload as Readonly<Record<string, unknown>>) as Reply;
       noteServerAnswered();
       return { data };
     } catch (cause) {
-      if (isTransientCommandError(cause)) noteServerUnreachable();
+      if (isTransientCommandError(cause)) noteServerUnreachable(sentAt);
       else noteServerAnswered();
       throw cause;
     }
@@ -407,7 +408,9 @@ function noteServerAnswered(): void {
   outageSessionKey = shownSessionKey();
 }
 
-function noteServerUnreachable(): void {
+/** A request sent before the server answered again (a held packet) does not start a new outage. */
+function noteServerUnreachable(sentAt: number): void {
+  if (outageEndedAt !== null && sentAt < outageEndedAt) return;
   serverUnreachable = true;
   outageEndedAt = null;
 }
