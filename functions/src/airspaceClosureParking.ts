@@ -45,6 +45,8 @@ export function resolveAirspaceClosureShuttleParking(input: Readonly<{
   visitLog: unknown;
   /** Shuttles the Ring repair consumed (#591): not parked, left where they are. */
   consumedShuttleIds?: readonly string[];
+  /** Ships whose fleet actions are closed: never a parking host (#598 family). */
+  closedHostShipIds?: readonly string[];
 }>): AirspaceClosureParkingResult {
   const consumedShuttleIds = input.consumedShuttleIds ?? [];
   const consumed = new Set(consumedShuttleIds);
@@ -120,6 +122,7 @@ export function resolveAirspaceClosureShuttleParking(input: Readonly<{
       fleetGroups: fleetGroups.map(({ id, vesselIds }) => ({ id, vesselIds })),
       cycle: input.cycle,
       parkedAt: input.closedAt,
+      ...(input.closedHostShipIds ? { closedHostShipIds: input.closedHostShipIds } : {}),
     });
   } catch (cause) {
     throw new Error(

@@ -3764,6 +3764,8 @@ function requireWolfAttackParking(
       fleetGroups: groups,
       cycle,
       parkedAt,
+      // A ship whose fleet actions are closed takes no parked shuttle; a malformed closure fails closed.
+      closedHostShipIds: activeVesselIds.filter((host) => shipOutOfPlay(session.get('shipActionClosures'), host)),
       retention: { entries: retained, control: session.get('shuttleControl'),
         activeRoleIds, destroyedHostShipIds },
     });
