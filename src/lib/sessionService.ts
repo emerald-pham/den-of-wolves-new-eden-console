@@ -82,6 +82,7 @@ import {
 } from './sessionSnapshotAuthority';
 import {
   captureSessionAuthority,
+  FRESH_SERVER_AUTHORITY_MESSAGE,
   hasFreshSessionAuthority,
   isCurrentSessionAuthority,
   requireFreshSessionAuthority,
@@ -3145,7 +3146,10 @@ export async function refreshPresence(
   }
 }
 
-export async function selectConsoleRole(roleId: string): Promise<void> {
+/** What one station entry has already won, carried across its retries. */
+interface StationEntryProgress { seatWon: boolean }
+
+async function selectConsoleRoleAttempt(roleId: string, progress: StationEntryProgress): Promise<void> {
   const before = useSessionStore.getState();
   const checkpoint = before.session
     ? sessionAuthorityCheckpoint(before.session.id, sessionAuthorityUid(before))
@@ -3169,13 +3173,16 @@ export async function selectConsoleRole(roleId: string): Promise<void> {
     // deliberately rejects GM identities. Only ordinary players need the
     // first-entry seat CAS before presence grants console authority.
     const isGm = before.me?.role === 'gm';
-    if (!isGm && targetSeat?.status === 'open') {
+    // A seat won by an earlier attempt of the same station entry is not
+    // claimed again while the seat listener catches up (#461).
+    if (!isGm && targetSeat?.status === 'open' && !progress.seatWon) {
       const disposition = await claimSeat(targetSeat.id);
       if (disposition !== 'applied') {
         if (disposition === 'stale') requireStationReselection(checkpoint);
         return;
       }
-    } else if (!isGm && (
+      progress.seatWon = true;
+    } else if (!isGm && !progress.seatWon && (
       targetSeat && targetSeat.holderUid !== before.me?.uid
     )) {
       // A claimed or locked seat is already read-only for this browser.  Do
@@ -3200,7 +3207,107 @@ export async function selectConsoleRole(roleId: string): Promise<void> {
   }
 }
 
+/** How long a console route keeps trying to open its station while live state is away (#461). */
+const STATION_ENTRY_BUDGET_MS = 30_000;
+const STATION_ENTRY_MAX_ATTEMPTS = 4;
+/** A newer station entry or release supersedes a waiting one. */
+let stationEntryGeneration = 0;
+export const STATION_ENTRY_INCOMPLETE_MESSAGE =
+  'Your station did not open because the live session has not come back. Choose it again from station select, or ask the facilitator.';
+
+/**
+ * Resolve true once this browser holds server-fresh authority for the same
+ * session and identity, false when the identity changes or the budget ends.
+ */
+function waitForFreshSessionAuthority(sessionId: string, uid: string, budgetMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let unsubscribe = (): void => undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (fresh: boolean): void => {
+      if (settled) return;
+      settled = true;
+      unsubscribe();
+      window.removeEventListener('online', check);
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(fresh);
+    };
+    function check(): void {
+      const state = useSessionStore.getState();
+      if (state.session?.id !== sessionId || state.me?.uid !== uid) settle(false);
+      else if (hasFreshSessionAuthority()) settle(true);
+    }
+    unsubscribe = useSessionStore.subscribe(check);
+    window.addEventListener('online', check);
+    timer = setTimeout(() => settle(false), Math.max(0, budgetMs));
+    check();
+  });
+}
+
+function isFreshnessRefusal(cause: unknown): boolean {
+  return cause instanceof ClientGuardError && cause.message === FRESH_SERVER_AUTHORITY_MESSAGE;
+}
+
+/**
+ * Station entry from a ship, shuttle or union console route (#461). The route
+ * asks once; a brief loss of server-fresh state (a reconnect, a cached
+ * listener snapshot) makes this wait for live state and try again, within a
+ * finite budget, instead of giving up silently. Each attempt is the ordinary
+ * server-authorized claim, so a seat already won is not claimed again. When
+ * the budget ends the player is told the station did not open.
+ */
+export async function selectConsoleRole(roleId: string): Promise<void> {
+  const start = useSessionStore.getState();
+  const sessionId = start.session?.id;
+  const uid = start.me?.uid;
+  if (!sessionId || !uid) return;
+  const generation = ++stationEntryGeneration;
+  const deadline = Date.now() + STATION_ENTRY_BUDGET_MS;
+  const sameIdentity = (): boolean => {
+    const state = useSessionStore.getState();
+    return state.session?.id === sessionId && state.me?.uid === uid;
+  };
+  const reportIncomplete = (): void => {
+    // Never replace the reselect instruction: it already tells the player
+    // what to do, and only a deliberate choice after dismissing it may enter.
+    if (!sameIdentity() ||
+        useSessionStore.getState().communicationError?.kind === 'station-selection-required') return;
+    useSessionStore.getState().setCommunicationError({
+      kind: 'unknown', code: 'station-entry-incomplete', message: STATION_ENTRY_INCOMPLETE_MESSAGE,
+    });
+  };
+  let attempts = 0;
+  const progress: StationEntryProgress = { seatWon: false };
+  for (;;) {
+    if (!hasFreshSessionAuthority() &&
+        !await waitForFreshSessionAuthority(sessionId, uid, deadline - Date.now())) {
+      if (generation === stationEntryGeneration) reportIncomplete();
+      return;
+    }
+    if (generation !== stationEntryGeneration) return;
+    const prior = useSessionStore.getState().communicationError;
+    try {
+      await selectConsoleRoleAttempt(roleId, progress);
+    } catch (cause) {
+      if (!isFreshnessRefusal(cause) || !sameIdentity()) throw cause;
+      // The refusal was this browser's own freshness guard: nothing was sent
+      // for the refused step. Put back the notice it replaced and try again.
+      if (useSessionStore.getState().communicationError !== prior) {
+        useSessionStore.getState().setCommunicationError(prior);
+      }
+      attempts += 1;
+      if (attempts >= STATION_ENTRY_MAX_ATTEMPTS || Date.now() >= deadline) {
+        reportIncomplete();
+        return;
+      }
+      continue;
+    }
+    return;
+  }
+}
+
 export async function releaseConsoleRole(): Promise<void> {
+  stationEntryGeneration += 1;
   const before = useSessionStore.getState();
   const checkpoint = before.session
     ? sessionAuthorityCheckpoint(before.session.id, sessionAuthorityUid(before))
