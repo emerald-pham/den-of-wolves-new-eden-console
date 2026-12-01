@@ -68,6 +68,8 @@ function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, 
 }
 
 /** `planPrompt` is false where the enclosing discovery panel already shows the Cycle 6 prompt (#585). */
+const READ_RETRY_DELAYS_MS = [250, 500, 1000];
+
 export default function CandidatePreparationPanel({ planPrompt = true }: { readonly planPrompt?: boolean } = {}) {
   const sessionId = useSessionStore(state => state.session?.id);
   const me = useSessionStore(state => state.me);
@@ -107,9 +109,17 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
     let cancelled = false; setWorkspace(undefined);
     if (!ready || !groupId) { setPending(undefined); setMessage(''); return; }
     try { setPending(recoverCandidateAttempt(groupId)); } catch { setPending(undefined); }
-    void readCandidateWorkspace(groupId).then(value => { if (!cancelled) setWorkspace(value); })
-      .catch(cause => { if (!cancelled) setMessage(caughtErrorMessage(cause, 'Candidate operations unavailable.')); });
-    return () => { cancelled = true; };
+    // A read overtaken by a newer accepted snapshot is read again within a small budget.
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const read = (attempt: number) => void readCandidateWorkspace(groupId).then(value => { if (!cancelled) setWorkspace(value); })
+      .catch(cause => {
+        if (cancelled) return;
+        if (cause instanceof Error && cause.name === 'CandidateReadMovedError' && attempt < READ_RETRY_DELAYS_MS.length) {
+          retry = setTimeout(() => read(attempt + 1), READ_RETRY_DELAYS_MS[attempt]);
+        } else setMessage(caughtErrorMessage(cause, 'Candidate operations unavailable.'));
+      });
+    read(0);
+    return () => { cancelled = true; if (retry) clearTimeout(retry); };
   }, [ready, groupId, session?.id, session?.currentTurn, session?.phase, session?.updatedAt,
     me?.uid, me?.role, gmInstance?.id, gmInstance?.uid, gmInstance?.sessionId, gmInstance?.claimedAt, refresh]);
   if (!session || !me || (me.role !== 'gm' && me.role !== 'player')) return null;
