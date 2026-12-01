@@ -147,19 +147,92 @@ retained." (`settledOutcome` on the ship authority).
 
 **Commits:** `a032de607` (RED), `1b9e50b5b`. `npm run test:copy-consistency` passes.
 
+## V1 finding repaired: the candidate panel re-reads by itself
+
+The first native runs left the Ring panel on "Candidate session authority
+changed. Refresh the live report." A newer accepted session snapshot overtook the
+workspace read, and nothing retried it until the player pressed Refresh.
+
+**Built:** `readCandidateWorkspace` now raises a retryable `CandidateReadMovedError`
+for that case. The panel reads again after 250, 500 and 1000 ms, then shows the
+reason and its Refresh control. Other refusals are not repeated, and leaving the
+panel cancels a pending retry. **Commits:** `f7b9cc156` (RED: the panel stayed on
+the reason, and the service gave a plain refusal), `66d0a1981`.
+
 ## V1 #116 Ring end-to-debrief native proof
 
-Pending in this file until the run is recorded below.
+**Runner:** `scripts/test-pc10-6-ring-v1.emulator.mjs`, committed in `f4717570b`
+and run with `node scripts/test-pc10-6-ring-v1.emulator.mjs` on emulator row 2.
 
-## Lane-wide validation
+**Accepted run:** run 8, on clean commit `2668a3768`. The tree was clean, and
+the run included the integration merge `cf8606804`. Session `7JAo3DEKuYcwEbcSMhOX`,
+1 test passed, 155 s. Evidence JSON and screenshots are in the session scratchpad,
+`ring-v1-run8/`.
 
-- `npm test` after the last code commit: 713 files; 10004 pass, 5 fail, all in
-  `src/config/implementationProgress.test.ts` (catalog versus changelog totals).
-  This lane changes no catalog, changelog or tracker file; the same failure is
-  recorded on the integration branch in `ring.md`.
-- `npm run build` and `node scripts/check-bundle-size.mjs` pass; `session-runtime`
-  is 510,505 B against 512,000 B (+513 B from #583's notice and parser).
-- Ticker browser gate: see below.
+**Cohort:**
+
+- Two real Playwright Chromium contexts in one headless browser: the Shepherd
+  Scientist and the Shepherd Engineer. Both joined through the ordinary landing
+  page and code of conduct.
+- An authenticated HTTP GM with the local GM access grant.
+- Seven HTTP crew for the rest of the 9-player printed roster.
+- A real Vite app, and compiled Functions on the Auth, Functions and Firestore emulators.
+
+**Ordered actions:**
+
+1. Coordination opens through `beginOpenAirspacePhase` (Wing Commander).
+2. The GM grants ship control and moves Shepherd to the Ring with
+   `moveShipToLocation`. The server records Shepherd's own `arrival` discovery
+   of the Ring.
+3. The GM's ordinary one-step `adjustShipResource` raises Shepherd to 10
+   materials (10 steps) and 5 fuel (1 step).
+4. In the Scientist's browser panel: 10 materials ("10/10 Ring materials
+   committed."), then five research tracks ("5/5 distinct Ring research tracks committed.").
+5. In the Engineer's browser panel: Black Sheep is committed ("Engineering
+   Shuttle permanently consumed … Ancient Jump Ring repaired …").
+6. In the Scientist's panel: Cross Ring // shepherd // five fuel. Fuel goes
+   from 5 to 0, the outcome is `crossed`, and the session is still `active`.
+7. The GM's far-side sabotage through `executeCandidateAction` commits. The
+   session moves to `debrief` with result success, cause `candidate-complete`
+   and path ring-repair, ring-passage, sabotage-ring.
+8. Both crew browsers show the Endgame evaluation dialog. Each shows
+   "Server result // Success // Cycle 1", the Ring path, the four left-behind
+   ships, the recorded GM call and the survivor ledger.
+
+Neither browser recorded a page error or a failed callable, and there were no
+heartbeat failures.
+
+**Prepared inputs (labelled):** two Admin writes. One is the disposable Team
+Phase deadline, as in the PC10.3 proofs. The other sets five Endeavour research
+tracks at four crosses each, because crosses advance at most once per cycle.
+Everything else, including the discovery, ran through ordinary authenticated
+callables or the mounted UI.
+
+**Failed attempts, kept failed (runs 1–7):**
+
+- Run 1: the move was refused outside Coordination. Script order was fixed.
+- Run 2: `adjustShipResource` accepts only ±1. The script switched to one-step counters.
+- Run 3: the Ring panel never appeared.
+- Run 4: diagnostics. The `playerDiscoveries` projection held the reveal, but the
+  store's `currentGroupCandidateReveals` stayed null. Shepherd needed one fuel.
+- Run 5: after an ordinary reload the store held the reveal, but the panel showed
+  the authority-changed reason. That led to the repair above.
+- Run 6: materials and research committed. The Engineer's panel also needed a reload.
+- Run 7: passed on a dirty tree, before the final merge.
+
+**Limits and finding:**
+
+- In every run, each crew browser showed the Ring panel only after one ordinary
+  page reload. The live `playerDiscoveries` update did not reach
+  `currentGroupCandidateReveals` while the page stayed mounted (follow-up). The
+  runner records this as `ringPanelNeededReload`.
+- The GM acted over HTTP, not in a browser. The GM's debrief view and Close
+  session were not exercised.
+- This was not deployed or production gameplay, it was not a full multi-cycle
+  game, and the research is a prepared input.
+- Observation for the debrief owner: the survivor ledger counts every ship's
+  population as final survivors (122,500), including the four ships the Ring
+  left behind.
 
 ## Unresolved acceptance and limits
 
