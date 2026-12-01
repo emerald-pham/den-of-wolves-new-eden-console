@@ -3719,3 +3719,49 @@ describe('a failed-jump adjudication that settles the fleet keeps its frozen end
     });
   });
 });
+
+describe('a settled-fleet ledger counts the destroyed ship at its population after the damage (srvfix3 finding 4)', () => {
+  it('counts the AEGIS after the casualty its adjudicated damage took before it was destroyed', async () => {
+    // Fleet 2's Dione crossed the Ring; the AEGIS, the last ship in play, has one undamaged system left.
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral', 'dione-captain'];
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.pursuitGroups = { 'fleet-1': 2, 'fleet-2': 2 };
+    mock.cannibalisations = { dione: { reason: 'reached-new-eden', via: 'ring', cycle: 1 } };
+    mock.survivors = { aegis: 2_500, dione: 90_000 };
+    mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage'), destroyed: false } };
+    mock.fuel = 1;
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'ledger-failure' } };
+    mock.jumpFailures = {
+      'ledger-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'ledger-failure', shipId: 'aegis', origin: '0000', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+    mock.randomInt.mockReturnValue(6);
+
+    await adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'ledger-adjudication',
+      expectedRevision: 0, failureRequestId: 'ledger-failure', destination: '9997', consequence: 'full-d6-damage',
+    }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    // The Storage hit moved the AEGIS from 2,500 to 2,000 people; then the next card destroyed it.
+    expect(session).toMatchObject({
+      'shipSurvivors.aegis': 2_000,
+      'shipDamage.aegis': expect.objectContaining({ destroyed: true }),
+      phase: 'debrief',
+      survivorOutcome: expect.objectContaining({ fleetShipPopulation: 92_000, finalSurvivors: 92_000,
+        survivingShipIds: ['dione'], lostOrDestroyedShipIds: ['aegis'] }),
+    });
+  });
+});
