@@ -80,10 +80,13 @@ empty reservation does not prove that another task is safe to stop. Never infer
 stale ownership or safety from age alone.
 
 `coordination:status` ends with a "Stalled automerge pull requests" section:
-open, non-draft PRs into `main` labelled `automerge` whose latest `verify`
-finished without success (cancelled, timed out or failed), or whose head is
-behind `main`, each with the command that unblocks it. It makes one read-only
-GitHub GraphQL query and prints a one-line warning if GitHub cannot be read.
+open, non-draft PRs into `main` labelled `automerge` or with native auto-merge
+on, whose latest `verify` finished without success (cancelled, timed out or
+failed), each with the command that unblocks it. A labelled PR whose head is
+behind `main` is listed too, because the label workflow waits for an
+up-to-date head; a native auto-merge PR is not, because the `main` ruleset
+does not require one. It makes one read-only GitHub GraphQL query and prints a
+one-line warning if GitHub cannot be read.
 `npm run coordination:status -- --no-github` skips that read, for offline work.
 
 `--scope` is advisory context. Use `--resources` (or the supported singular
