@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-01T18:47:53.495Z",
+  "generatedAt": "2026-12-01T20:34:14.798Z",
   "originSourceSha256": "8536b573f44cde0e480b12cf427c3bb5668f33d6564f393572964f1679086f3f",
   "catalogSha256": "04cb1e15969bbf67a6bbcd960e4f3a6f4c6dd651781e05dcb4f9259cecd24617",
   "issueStates": [
@@ -1174,8 +1174,8 @@
     {
       "migrationId": "DOW-BRIEF-16-R1",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1187,14 +1187,17 @@
       "blockedByMigrationIds": [
         "DOW-BRIEF-14-D1"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc106-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-17-R2",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1206,14 +1209,17 @@
       "blockedByMigrationIds": [
         "DOW-BRIEF-16-R1"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc106-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-18-N1",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1221,14 +1227,17 @@
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc106-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-19-N2",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1240,14 +1249,17 @@
       "blockedByMigrationIds": [
         "DOW-BRIEF-18-N1"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc106-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-20-A1",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1255,14 +1267,17 @@
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc105-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-21-A2",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1274,14 +1289,17 @@
       "blockedByMigrationIds": [
         "DOW-BRIEF-20-A1"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc105-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-22-E1",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1293,14 +1311,17 @@
       "blockedByMigrationIds": [
         "DOW-BRIEF-14-D1"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc105-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-23-E2",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1312,8 +1333,11 @@
       "blockedByMigrationIds": [
         "DOW-BRIEF-22-E1"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc105-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-24-L1",
@@ -1413,8 +1437,8 @@
     {
       "migrationId": "DOW-BRIEF-29-Y1",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1430,14 +1454,17 @@
         "DOW-BRIEF-14-D1",
         "DOW-BRIEF-17-R2"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc106-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-30-Y2",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1453,14 +1480,17 @@
         "DOW-BRIEF-14-D1",
         "DOW-BRIEF-19-N2"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc106-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-31-Y3",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1476,8 +1506,11 @@
         "DOW-BRIEF-14-D1",
         "DOW-BRIEF-21-A2"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc105-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-32-Q1",
@@ -1649,8 +1682,8 @@
     {
       "migrationId": "DOW-BRIEF-41-V1",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1670,8 +1703,11 @@
         "DOW-BRIEF-23-E2",
         "DOW-BRIEF-29-Y1"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/pc10-5-6/ring2.md#v1-116-ring-end-to-debrief-native-proof",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc106-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-50-H1",
@@ -1753,8 +1789,8 @@
     {
       "migrationId": "DOW-BRIEF-43-V3",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1772,14 +1808,17 @@
         "DOW-BRIEF-23-E2",
         "DOW-BRIEF-31-Y3"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/pc10-5-6/station3.md#v3-118-station-arrival-to-debrief-proof-and-the-harness-callable",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc105-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-44-F1",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1793,14 +1832,17 @@
       "blockedByMigrationIds": [
         "DOW-BRIEF-23-E2"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/pc10-5-6/terminal.md#f11-119",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc106-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-46-F3",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1814,14 +1856,17 @@
       "blockedByMigrationIds": [
         "DOW-BRIEF-23-E2"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc106-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-46A-F3A",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1831,8 +1876,11 @@
       ],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/pc10-5-6/terminal.md#f3a-121",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc106-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-56A-PT2A",
@@ -2162,8 +2210,8 @@
     {
       "migrationId": "DOW-BRIEF-56C-PT2C",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -2171,8 +2219,11 @@
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/PC10_5_6_EXECUTION_RECORD.md#pc105-children"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-56-PT2",
