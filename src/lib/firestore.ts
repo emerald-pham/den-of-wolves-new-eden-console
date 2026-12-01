@@ -3423,6 +3423,10 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     }
     : undefined;
   const gameOutcome = pursuitFailureOutcome ?? totalFleetLossOutcome ?? candidateSuccessOutcome;
+  // The endgame dialog validates the frozen debrief before rendering it (see
+  // sessionDebriefParser); keeping that parser out of this chunk holds the
+  // session-runtime bundle budget.
+  const debriefSnapshot = recordValue(data.debriefSnapshot) as GameSession['debriefSnapshot'] | undefined;
   const rawSurvivors = data.survivorOutcome;
   const survivorKeys = [
     'type', 'cycle', 'occurredAt', 'fleetShipPopulation', 'survivingShipPopulation',
@@ -3576,6 +3580,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     ...(emergencyWindow ? { pursuitEmergencyWindow: emergencyWindow } : {}),
     ...(gameOutcome ? { gameOutcome } : {}),
     ...(survivorOutcome ? { survivorOutcome } : {}),
+    ...(debriefSnapshot ? { debriefSnapshot } : {}),
     capybaraEnabled: data.capybaraEnabled !== false,
     dioneEnabled: data.dioneEnabled !== false,
     universalArbourEnabled: data.universalArbourEnabled === true,
@@ -3664,6 +3669,8 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
       throw new ClientGuardError('The current member session scope is malformed.');
     }
     const projected = memberSessionProjection(session, { groupId: scope.groupId, vesselIds, craftIds });
+    // The server already audience-filtered the debrief for this reader.
+    if (session.debriefSnapshot) projected.debriefSnapshot = session.debriefSnapshot;
     // The server already bound this independent craft to the current Press
     // actor. Keep its validated docking/history through the second local
     // projection without giving Press any vessel operational maps.

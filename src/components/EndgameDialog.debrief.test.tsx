@@ -1,0 +1,156 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { render, screen, within } from '@testing-library/react';
+import { useSessionStore } from '@/store/useSessionStore';
+import EndgameDialog from './EndgameDialog';
+
+const lifecycle = vi.hoisted(() => ({ begin: vi.fn(), close: vi.fn() }));
+vi.mock('@/lib/sessionService', () => ({ beginSessionDebrief: lifecycle.begin, closeSession: lifecycle.close }));
+
+beforeEach(() => {
+  useSessionStore.getState().reset();
+  lifecycle.begin.mockReset();
+  lifecycle.close.mockReset();
+});
+
+const pursuitFailure = {
+  type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 4,
+  navigationRevision: 12, occurredAt: '2026-09-23T12:00:00.000Z',
+};
+
+function seatLiveGm(session: Record<string, unknown>) {
+  const store = useSessionStore.getState();
+  store.setIdentity({ id: 's1', ...session } as never, { uid: 'gm-1', sessionId: 's1', role: 'gm' } as never);
+  store.setGmInstance({ id: 'bridge', sessionId: 's1', uid: 'gm-1', name: 'Bridge', deviceLabel: 'Laptop' } as never);
+}
+
+const candidateDebrief = {
+  type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+  cycle: 5, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+  outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N',
+    cycle: 5, occurredAt: '2026-10-05T12:00:00.000Z' },
+  candidate: { code: 'N', groups: [{
+    requirements: [{ id: 'paid-crossing', status: 'met' }, { id: 'ring-repaired', status: 'unmet' }],
+    rolls: [{ id: 'passage', face: 4, result: 'success' }],
+    losses: [{ shipId: 'dione', reason: 'left-behind' }],
+    humanCalls: [{ id: 'ring-sabotage-ruling', cycle: 5 }],
+    path: [{ action: 'ring-passage', result: 'crossed', shipId: 'aegis', fuelSpent: 2 }],
+  }] },
+};
+
+it('E1.1 explains the committed candidate path, prerequisites, rolls, losses and recorded GM calls', () => {
+  useSessionStore.getState().setSession({ id: 's1', phase: 'debrief', debriefSnapshot: candidateDebrief } as never);
+  render(<main><EndgameDialog /></main>);
+
+  const dialog = screen.getByRole('dialog', { name: 'Endgame evaluation' });
+  expect(dialog).toHaveTextContent('Candidate N completed in Cycle 5');
+  const route = within(dialog).getByRole('region', { name: 'Candidate N route' });
+  expect(within(route).getByRole('heading', { name: 'Your fleet' })).toBeVisible();
+  expect(within(route).getByRole('region', { name: 'Candidate requirements' })).toHaveTextContent('Paid crossing: met');
+  expect(within(route).getByRole('region', { name: 'Candidate requirements' })).toHaveTextContent('Ring repaired: unmet');
+  expect(within(route).getByRole('region', { name: 'Candidate path' })).toHaveTextContent('Ring passage — crossed — Aegis // fuel spent 2');
+  expect(within(route).getByRole('region', { name: 'Server rolls' })).toHaveTextContent('Passage — success // face 4');
+  expect(within(route).getByRole('region', { name: 'Candidate losses' })).toHaveTextContent('Dione — Left behind');
+  expect(within(route).getByRole('region', { name: 'Recorded GM calls' })).toHaveTextContent('Ring sabotage ruling (Cycle 5)');
+});
+
+it('E1.1 shows a result without inventing a route when the reader has no entitled candidate detail', () => {
+  const { candidate: _candidate, ...publicOnly } = candidateDebrief;
+  void _candidate;
+  useSessionStore.getState().setSession({ id: 's1', phase: 'debrief', debriefSnapshot: publicOnly } as never);
+  render(<main><EndgameDialog /></main>);
+
+  const dialog = screen.getByRole('dialog', { name: 'Endgame evaluation' });
+  expect(dialog).toHaveTextContent('Server result // Success // Cycle 5');
+  expect(within(dialog).queryByRole('region', { name: /route/ })).not.toBeInTheDocument();
+});
+
+it('E1.2 lets a live GM freeze the server failure into debrief once and reports the committed result', async () => {
+  const user = userEvent.setup();
+  lifecycle.begin.mockResolvedValue({ phase: 'debrief', committed: false, cycle: 4, result: 'failure' });
+  seatLiveGm({ phase: 'failure', gameOutcome: pursuitFailure });
+  render(<main><EndgameDialog /></main>);
+
+  const freeze = screen.getByRole('button', { name: 'Freeze failure into debrief' });
+  await user.click(freeze);
+  expect(lifecycle.begin).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole('status')).toHaveTextContent('The failure debrief is frozen.');
+});
+
+it('E1.2 tells a member who acts next and offers no lifecycle control', () => {
+  const store = useSessionStore.getState();
+  store.setIdentity({ id: 's1', phase: 'failure', gameOutcome: pursuitFailure } as never,
+    { uid: 'crew', sessionId: 's1', role: 'player' } as never);
+  render(<main><EndgameDialog /></main>);
+
+  expect(screen.getByRole('dialog', { name: 'Endgame evaluation' }))
+    .toHaveTextContent('Next actor // A live GM freezes the failure into a debrief.');
+  expect(screen.queryByRole('button', { name: /Freeze failure|Close session/ })).not.toBeInTheDocument();
+});
+
+it('E1.2 keeps the control available and explains a refused lifecycle request', async () => {
+  const user = userEvent.setup();
+  lifecycle.begin.mockRejectedValue(new Error('permission-denied'));
+  seatLiveGm({ phase: 'failure', gameOutcome: pursuitFailure });
+  render(<main><EndgameDialog /></main>);
+
+  await user.click(screen.getByRole('button', { name: 'Freeze failure into debrief' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('The server did not commit this debrief action.');
+  expect(screen.getByRole('button', { name: 'Freeze failure into debrief' })).toBeEnabled();
+});
+
+const finalCycleDebrief = {
+  type: 'session-debrief', version: 1, source: 'final-cycle', result: 'completed', cause: 'final-cycle',
+  cycle: 6, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+};
+
+it('E2.1 lets a live GM close the reviewed debrief and reports the server closure', async () => {
+  const user = userEvent.setup();
+  lifecycle.close.mockResolvedValue({ phase: 'closed', committed: true, cycle: 6, result: 'completed' });
+  seatLiveGm({ phase: 'debrief', debriefSnapshot: finalCycleDebrief });
+  render(<main><EndgameDialog /></main>);
+
+  await user.click(screen.getByRole('button', { name: 'Close session' }));
+  expect(lifecycle.close).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole('status')).toHaveTextContent('The frozen debrief is now closed.');
+});
+
+it('E2.1 offers members no close control and shows the retained result after closure', () => {
+  const store = useSessionStore.getState();
+  store.setIdentity({ id: 's1', phase: 'debrief', debriefSnapshot: finalCycleDebrief } as never,
+    { uid: 'crew', sessionId: 's1', role: 'player' } as never);
+  const { unmount } = render(<main><EndgameDialog /></main>);
+  expect(screen.getByRole('dialog', { name: 'Endgame evaluation' }))
+    .toHaveTextContent('Next actor // A live GM closes the session after the committed debrief is reviewed.');
+  expect(screen.queryByRole('button', { name: 'Close session' })).not.toBeInTheDocument();
+  unmount();
+
+  store.setSession({ id: 's1', phase: 'closed', debriefSnapshot: finalCycleDebrief } as never);
+  render(<main><EndgameDialog /></main>);
+  const dialog = screen.getByRole('dialog', { name: 'Endgame evaluation' });
+  expect(dialog).toHaveTextContent('Session closed after Cycle 6 // The server-frozen result remains available to entitled readers.');
+  expect(dialog).toHaveTextContent('Server result // Completed // Cycle 6');
+  expect(screen.queryByRole('button', { name: /Close session|Freeze failure/ })).not.toBeInTheDocument();
+});
+
+it('E1.2 lets a live GM freeze a committed candidate success into debrief', async () => {
+  const user = userEvent.setup();
+  lifecycle.begin.mockResolvedValue({ phase: 'debrief', committed: true, cycle: 2, result: 'success' });
+  seatLiveGm({ phase: 'success', gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
+    candidateCode: 'P', cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z' } });
+  render(<main><EndgameDialog /></main>);
+
+  await user.click(screen.getByRole('button', { name: 'Freeze ending into debrief' }));
+  expect(lifecycle.begin).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole('status')).toHaveTextContent('The ending debrief is frozen.');
+});
+
+it('E1.1 withholds a tampered or malformed debrief from every reader', () => {
+  useSessionStore.getState().setSession({ id: 's1', phase: 'debrief',
+    debriefSnapshot: { ...candidateDebrief, gmNotes: 'private loyalty chart' } } as never);
+  render(<main><EndgameDialog /></main>);
+
+  const dialog = screen.getByRole('dialog', { name: 'Endgame evaluation' });
+  expect(dialog).not.toHaveTextContent('Server result');
+  expect(within(dialog).queryByRole('region', { name: /route/ })).not.toBeInTheDocument();
+});

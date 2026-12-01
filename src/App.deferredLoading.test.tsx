@@ -189,3 +189,21 @@ describe('PC09 deferred module failure containment', () => {
     assertIdentityRetained();
   });
 });
+
+describe('E2.2 closed history', () => {
+  it('renders the retained closed debrief without starting live session listeners', async () => {
+    const { subscribeSessionState } = await import('@/lib/firestore');
+    vi.mocked(subscribeSessionState).mockClear();
+    const closed = { ...session, phase: 'closed', joinCode: '', debriefSnapshot: {
+      type: 'session-debrief', version: 1, source: 'final-cycle', result: 'completed', cause: 'final-cycle',
+      cycle: 3, occurredAt: stamp, committedAt: stamp } } as GameSession;
+    useSessionStore.getState().setIdentity(closed, { ...player, seatId: null, activeConsoleRoleId: null });
+    render(<ObserveEscapedFailure><App /></ObserveEscapedFailure>);
+
+    expect(await screen.findByRole('dialog', { name: 'Endgame evaluation' }))
+      .toHaveTextContent('Session closed after Cycle 3 // The server-frozen result remains available to entitled readers.');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(subscribeSessionState).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().session?.phase).toBe('closed');
+  });
+});
