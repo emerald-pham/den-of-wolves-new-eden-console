@@ -717,8 +717,13 @@ it('#611 destroys Dione carrying the SNN Press shuttle nobody holds and parks it
   expect((session.shuttleVisitLog as Array<Record<string, unknown>>)
     .filter(({ shuttleId }) => shuttleId === 'snn-press-shuttle')
     .map(({ action, shipId }) => [action, shipId])).toEqual([['docked', 'dione'], ['departed', 'dione'], ['docked', 'aegis']]);
-  expect(mock.set).toHaveBeenCalledWith('sessions/s1/damageDraws/damage-destroyed-dione', expect.objectContaining({
-    type: 'ship-destroyed', shipId: 'dione',
+  // Every member can read damage draws, so where an unheld craft went (foreign
+  // fleet composition) is recorded only in the facilitator-only Shuttle control audit.
+  const draw = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/damageDraws/damage-destroyed-dione')?.[1];
+  expect(draw).toMatchObject({ type: 'ship-destroyed', shipId: 'dione' });
+  expect(draw).not.toHaveProperty('unheldCraftAtDestroyedHosts');
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/damage-destroyed-dione', expect.objectContaining({
+    type: 'unheld-craft-at-destroyed-host', shipId: 'dione', eventId: 'damage-destroyed-dione',
     unheldCraftAtDestroyedHosts: {
       parked: [expect.objectContaining({ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis' })],
       stranded: [],
