@@ -2192,6 +2192,18 @@ describe('#597 one open-seat rule for resume and the heartbeat', () => {
     expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'open', holderUid: null });
   });
 
+  it('the heartbeat cannot claim an open seat the member is not bound to by asking for its console', async () => {
+    session({ phase: 'active', activeRoleIds: ['admiral', 'dione-captain'] });
+    player({ assignedRoleId: null, seatId: null, activeConsoleRoleId: null });
+    put('sessions/s1/seats/admiral', { roleId: 'admiral', status: 'open', holderUid: null, claimedAt: null });
+
+    await expect(refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'admiral' })))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'open', holderUid: null });
+    expect(read('sessions/s1/players/u1')).toMatchObject({ seatId: null, activeConsoleRoleId: null });
+  });
+
   it('a pending escape or a replacement awaiting re-role never reclaims an open seat on either path', async () => {
     memberWithOpenOwnSeat({ replacementStatus: 'awaiting-re-role' });
 
