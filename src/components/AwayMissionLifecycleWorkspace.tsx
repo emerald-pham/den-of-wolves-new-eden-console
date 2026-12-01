@@ -177,7 +177,17 @@ function MissionPanel({
   hasFreshStationAuthority: boolean;
 }>) {
   const presentationSession = useSessionStore(state => state.connection === 'live' && state.sessionSnapshotFreshness === 'server' ? state.session : null);
-  const presented = missionOverrunForCurrentPhase(mission.publicState, mission.sourceCycle, presentationSession);
+  const overrun = missionOverrunForCurrentPhase(mission.publicState, mission.sourceCycle, presentationSession);
+  // A ship that left the fleet's play takes no drop-off; the server refuses one (#594, #595).
+  const closures = useSessionStore(state => state.session?.id === sessionId ? state.session.shipActionClosures : undefined);
+  const closedDropOffs = overrun.legalDropOffShipIds.flatMap((shipId) => {
+    const closure = closures?.[shipId];
+    return closure ? [{ shipId, closure }] : [];
+  });
+  const presented = closedDropOffs.length === 0 ? overrun : {
+    ...overrun,
+    legalDropOffShipIds: overrun.legalDropOffShipIds.filter((shipId) => !closures?.[shipId]),
+  };
   const currentMission = useRef(mission.publicState);
   currentMission.current = mission.publicState;
   const { transport } = useCommandClient();
@@ -189,7 +199,16 @@ function MissionPanel({
     : {});
   const assignmentPhase = isAssignmentPhase(mission);
 
+  const leadsResolvedMission = presented.status === 'resolved' && presented.missionLeaderUid === actorUid;
   return (
+    <>
+    {leadsResolvedMission && closedDropOffs.map(({ shipId, closure }) => (
+      <p key={shipId} role="status">
+        {closure.reason === 'lost-in-nebula'
+          ? `${shipId.toUpperCase()} was lost in the Deep Nebula in Cycle ${closure.cycle}`
+          : `${shipId.toUpperCase()} reached New Eden in Cycle ${closure.cycle}`} // It takes no mission drop-off.
+      </p>
+    ))}
     <AwayMissionLifecyclePanel
       actorUid={actorUid}
       isGm={false}
@@ -204,6 +223,7 @@ function MissionPanel({
           saveAssignmentDraft(sessionId, actorUid, actorRoleId, mission, placements),
       } : {})}
     />
+    </>
   );
 }
 

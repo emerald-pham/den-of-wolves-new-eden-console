@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { applyCommissarPurge, consentCommissarPurge, refreshCommissarPurgeAuthority } from '@/lib/sessionService';
 import { findShip } from '@/data/ships';
+import { shipActionClosureFor } from '@/lib/shipActionClosures';
+import { shipActionClosureStatus } from '@/lib/shipActionClosureStatus';
 import { useSessionStore } from '@/store/useSessionStore';
 
 function captainRoleForShip(shipId: string): string {
@@ -50,11 +52,15 @@ export default function CommissarPurgePanel({ shipId }: { readonly shipId: strin
     ? authority.ledger?.[target]?.turn === currentTurn
     : authority?.role === 'captain' && authority.shipId === shipId && authority.usedThisTurn === true;
   const gameplayFrozen = ['debrief', 'success', 'failure', 'closed'].includes(session?.phase ?? '');
+  // A ship out of the fleet's play takes no consent or purge; the server refuses both (#594).
+  const targetClosure = shipActionClosureFor(session, target);
+  const closedReason = targetClosure ? shipActionClosureStatus(targetClosure, targetName) : null;
+  const closed = closedReason !== null;
 
   if (!session || !me || (!captain && !commissar)) return null;
 
   async function consentToPurge(): Promise<void> {
-    if (pending || gameplayFrozen || currentTurn < 1 || consented || usedThisTurn) return;
+    if (pending || gameplayFrozen || closed || currentTurn < 1 || consented || usedThisTurn) return;
     setPending(true);
     setMessage(null);
     try {
@@ -68,7 +74,7 @@ export default function CommissarPurgePanel({ shipId }: { readonly shipId: strin
   }
 
   async function purge(): Promise<void> {
-    if (pending || gameplayFrozen || currentTurn < 1 || !consented || usedThisTurn) return;
+    if (pending || gameplayFrozen || closed || currentTurn < 1 || !consented || usedThisTurn) return;
     setPending(true);
     setMessage(null);
     try {
@@ -110,17 +116,21 @@ export default function CommissarPurgePanel({ shipId }: { readonly shipId: strin
       <p className="commissar-purge__status" role="status">
         {currentTurn < 1
           ? 'Awaiting Cycle 1.'
-          : usedThisTurn
-            ? `${targetName} has already used its purge this cycle.`
-            : consented
-              ? `Consent recorded for ${targetName} at vessel revision ${revision}.`
-              : `Waiting for ${targetName} captain consent.`}
+          : closedReason
+            ? consented
+              ? `Consent for ${targetName} can no longer be used // ${closedReason}`
+              : `${targetName} can no longer ${captain ? 'consent to' : 'receive'} a purge // ${closedReason}`
+            : usedThisTurn
+              ? `${targetName} has already used its purge this cycle.`
+              : consented
+                ? `Consent recorded for ${targetName} at vessel revision ${revision}.`
+                : `Waiting for ${targetName} captain consent.`}
       </p>
       {captain ? (
         <button
           className="cic-action-button"
           type="button"
-          disabled={pending || gameplayFrozen || currentTurn < 1 || consented || usedThisTurn}
+          disabled={pending || gameplayFrozen || closed || currentTurn < 1 || consented || usedThisTurn}
           onClick={() => void consentToPurge()}
         >
           {pending ? 'Recording consent…' : consented ? 'Consent recorded' : 'Consent to Commissar purge'}
@@ -129,7 +139,7 @@ export default function CommissarPurgePanel({ shipId }: { readonly shipId: strin
         <button
           className="cic-action-button cic-action-button--confirm"
           type="button"
-          disabled={pending || gameplayFrozen || currentTurn < 1 || !consented || usedThisTurn}
+          disabled={pending || gameplayFrozen || closed || currentTurn < 1 || !consented || usedThisTurn}
           onClick={() => void purge()}
         >
           {pending ? 'Resolving purge…' : 'Purge survivors and reduce unrest'}

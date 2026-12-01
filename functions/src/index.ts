@@ -39781,6 +39781,16 @@ export const scavengeDestroyedShipStores = onCall<{
               'conflict',
             );
           }
+          // A ship lost in the Deep Nebula went with all hands and its stores, so
+          // nothing is left to scavenge; any other closure on the source fails closed (#595).
+          const closures = session.get('shipActionClosures');
+          const sourceClosed = shipActionClosureRefusal(closures, change.sourceShipId);
+          if (sourceClosed) {
+            const source = isRecord(closures) ? closures[change.sourceShipId] : undefined;
+            const lost = isRecord(source) && source.reason === 'lost-in-nebula';
+            throw commandError('failed-precondition', lost
+              ? 'This ship was lost in the Deep Nebula. Its stores were lost with it.' : sourceClosed, 'conflict');
+          }
           // Reclaimed stores are never delivered to a ship that left the fleet's play.
           for (const shipId of Object.keys(change.allocations)) requireShipInPlay(session, shipId);
         },
