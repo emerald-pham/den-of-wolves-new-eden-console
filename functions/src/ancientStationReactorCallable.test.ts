@@ -133,6 +133,33 @@ it('commits a liberated Station Reactor contribution once and replays it after a
   expect(mock.documents.get(stationPath)).toEqual(station);
 });
 
+it('replays the original contribution after the Station and the cycle moved on, without a second charge', async () => {
+  // Y3.2: Dione's acknowledgement is lost; before its console reconnects, the
+  // Icebreaker commits and the fleet reaches the next cycle.
+  const original = await contribute().run(request(command));
+  crew('icebreaker-crew', 'icebreaker-miner');
+  await contribute().run(request({ ...command, requestId: 'reactor-ice', shipId: 'icebreaker', expectedRevision: 2 },
+    'icebreaker-crew'));
+  const session = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, currentTurn: 3, turnPhase: { ...(session.turnPhase as Fields), turn: 3 } });
+  const station = structuredClone(mock.documents.get(stationPath));
+  expect(station).toMatchObject({ revision: 3 });
+
+  mock.set.mockClear();
+  mock.update.mockClear();
+  mock.create.mockClear();
+  await expect(contribute().run(request(command))).resolves.toEqual({ ...original, status: 'replayed' });
+  expect(mock.documents.get(stationPath)).toEqual(station);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.create).not.toHaveBeenCalled();
+
+  // Another crew account cannot read back or reuse Dione's request.
+  crew('dione-second', 'dione-engineer');
+  await expect(contribute().run(request(command, 'dione-second'))).rejects.toBeTruthy();
+  expect(mock.documents.get(stationPath)).toEqual(station);
+});
+
 it('counts a damaged Reactor at its reduced printed capacity', async () => {
   crew('icebreaker-crew', 'icebreaker-miner');
   await expect(contribute().run(request({ ...command, requestId: 'reactor-ice', shipId: 'icebreaker' },
