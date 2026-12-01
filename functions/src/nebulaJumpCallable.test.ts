@@ -772,3 +772,17 @@ describe('A fleet that reaches New Eden by more than one route settles once (ser
       survivingShipIds: ['aegis', 'dione'], lostOrDestroyedShipIds: [], lostPopulation: 0, finalSurvivors: 93_000 } });
   });
 });
+
+describe('No ship leaves play while a pursuit emergency decision is open (server review 2, #607)', () => {
+  it('refuses the Deep Nebula long jump with no roll, fuel or closure while the window is open', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    patchSession({ pursuitEmergencyWindow: { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision',
+      cycle: 4, openedAt: '2026-12-01T12:00:00.000Z' } });
+    const before = structuredClone(session());
+
+    await expect(attempt('admiral-1')).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/decides whether to offer an emergency jump/) });
+    expect(session()).toEqual(before);
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+});

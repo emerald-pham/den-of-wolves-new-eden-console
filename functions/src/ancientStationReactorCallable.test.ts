@@ -286,3 +286,13 @@ it('shows the Station charge and its own ship\'s Reactor only to that ship\'s cr
   await expect(view().run(request({ sessionId: 's1' }))).resolves.toEqual(unavailable);
   await expect(view().run(request({ sessionId: 's1', shipId: 'dione' }))).rejects.toMatchObject({ code: 'invalid-argument' });
 });
+
+it('refuses a Reactor contribution while a pursuit emergency decision is open, changing nothing (server review 2, #607)', async () => {
+  put('sessions/s1', { ...mock.documents.get('sessions/s1')!, pursuitEmergencyWindow: {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2, openedAt: '2026-12-01T12:00:00.000Z' } });
+  const before = structuredClone([...mock.documents.entries()]);
+
+  await expect(contribute().run(request(command))).rejects.toMatchObject({
+    code: 'failed-precondition', message: expect.stringMatching(/decides whether to offer an emergency jump/) });
+  expect([...mock.documents.entries()]).toEqual(before);
+});

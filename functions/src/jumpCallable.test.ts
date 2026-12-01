@@ -3570,3 +3570,44 @@ describe('pursuit never threatens a fleet group whose ships have all left play (
     expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
   });
 });
+
+describe('a pursuit emergency window whose threatened groups have all left play resolves without failure (server review 2, #607)', () => {
+  // fleet-1 (the AEGIS) reached the limit and opened the window; its only ship has since left play.
+  const leftPlayWindow = () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+    mock.currentTurn = 3;
+    mock.navigationRevision = 9;
+    mock.activeVesselIds = ['aegis', 'shepherd'];
+    mock.activeRoleIds = ['admiral', 'shepherd-captain'];
+    mock.pursuitGroups = { 'fleet-1': 10, 'fleet-2': 4 };
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.cannibalisations = { aegis: { reason: 'reached-new-eden', via: 'nebula', cycle: 3 } };
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status: 'awaiting-gm-decision',
+      cycle: 3, navigationRevision: 9, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:00.000Z',
+    };
+  };
+
+  it.each(['offer', 'decline'] as const)('clears the window on a GM %s and keeps the game in play', async (decision) => {
+    leftPlayWindow();
+    const result = await advanceTurn.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: `left-play-${decision}`, expectedTurn: 3,
+      overridePhaseTimer: true, pursuitEmergencyDecision: decision, expectedPursuitNavigationRevision: 9,
+    }));
+    expect(result).toMatchObject({ currentTurn: 3 });
+    expect(result).not.toHaveProperty('phase');
+    expect(result).not.toHaveProperty('gameOutcome');
+    expect(result).not.toHaveProperty('pursuitEmergencyWindow');
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      pursuitEmergencyWindow: 'delete-field' }));
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
+  });
+});
