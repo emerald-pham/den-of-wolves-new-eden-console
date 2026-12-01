@@ -3,9 +3,13 @@ import { randomInt } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { candidateWorkspace, parseCandidateAction, parseCandidateState, resolveCandidateAction,
-  isCandidateEdition, type CandidateAction, type CandidateActionReply, type CandidateAuthority, type CandidateCode,
-  type CandidateEdition, type CandidateSiteState } from './candidatePaths';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+  isCandidateEdition, type CandidateAction, type CandidateActionName, type CandidateActionReply, type CandidateAuthority,
+  type CandidateCode, type CandidateEdition, type CandidateSiteState } from './candidatePaths';
+import type { CommandFingerprint } from './commandIdempotency';
+import { commandCallerUid, NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt,
+  type CommandReplayAudit, type CommandWrite } from './commandReceipt';
+import { receiptBoundReplayAudit } from './commandReceiptAdapters';
+import { actionAuditActorRoleId, type ActionAuditAction } from './actionAudit';
 import { fleetGroupRecord } from './fleetGroups';
 import { shipForRole } from './crewAccess';
 import { boundCoreConsoleRole } from './consoleRolePolicy';
@@ -101,16 +105,14 @@ function editionFingerprint(choice: CandidateEditionSelection, uid: string): Com
     requestId: choice.requestId, instanceId: choice.instanceId, expectedRevision: choice.expectedRevision,
     payload: { groupId: choice.expectedGroupId, edition: choice.edition } };
 }
-function safeEditionReply(raw: unknown, sessionId: string) {
+type CandidateEditionReply = { type: 'candidate-edition-result'; status: 'committed' | 'replayed'; sessionId: string;
+  requestId: string; revision: number; edition: CandidateEdition; summary: string };
+function isEditionReply(raw: unknown, choice: CandidateEditionSelection): raw is CandidateEditionReply {
   const fields = ['type', 'status', 'sessionId', 'requestId', 'revision', 'edition', 'summary'];
-  if (!record(raw) || Object.keys(raw).some(key => !fields.includes(key)) ||
-      raw.type !== 'candidate-edition-result' || raw.status !== 'committed' || raw.sessionId !== sessionId ||
-      !id(raw.requestId) || !Number.isSafeInteger(raw.revision) || (raw.revision as number) < 0 ||
-      !isCandidateEdition(raw.edition) || typeof raw.summary !== 'string' || raw.summary.length > 1000) {
-    return precondition('The original candidate edition receipt needs recovery.');
-  }
-  return raw as { type: 'candidate-edition-result'; status: 'committed' | 'replayed'; sessionId: string;
-    requestId: string; revision: number; edition: CandidateEdition; summary: string };
+  return record(raw) && !Object.keys(raw).some(key => !fields.includes(key)) &&
+    raw.type === 'candidate-edition-result' && raw.status === 'committed' && raw.sessionId === choice.sessionId &&
+    raw.requestId === choice.requestId && Number.isSafeInteger(raw.revision) && (raw.revision as number) >= 0 &&
+    isCandidateEdition(raw.edition) && typeof raw.summary === 'string' && raw.summary.length <= 1000;
 }
 function fingerprint(command: CandidateAction, uid: string): CommandFingerprint {
   return { action: 'candidate-action', actorUid: uid, sessionId: command.sessionId,
@@ -119,15 +121,28 @@ function fingerprint(command: CandidateAction, uid: string): CommandFingerprint 
       action: command.action, shipId: command.shipId ?? null, amount: command.amount ?? null,
       trackIds: command.trackIds ?? [], shuttleId: command.shuttleId ?? null } };
 }
-function safeReply(raw: unknown, sessionId: string): CandidateActionReply {
+/**
+ * A stored candidate reply: the command's own committed result, or, for a
+ * fresh request naming a ship whose crossing is already committed, that
+ * original crossing, recovered and stored as a no-op (Y1.3).
+ */
+function isCandidateReply(raw: unknown, command: CandidateAction): raw is CandidateActionReply {
   const fields = ['type', 'status', 'sessionId', 'requestId', 'revision', 'code', 'action', 'summary',
     'outcome', 'fuelSpent', 'remainingFuel'];
-  if (!record(raw) || Object.keys(raw).some(k => !fields.includes(k)) || raw.type !== 'candidate-action-result' ||
-      raw.status !== 'committed' || raw.sessionId !== sessionId || !id(raw.requestId) ||
-      !Number.isSafeInteger(raw.revision) || typeof raw.summary !== 'string' || raw.summary.length > 1000 ||
-      !['N', 'O', 'P'].includes(String(raw.code))) return precondition('The original candidate receipt needs recovery.');
-  return raw as unknown as CandidateActionReply;
+  return record(raw) && !Object.keys(raw).some(k => !fields.includes(k)) && raw.type === 'candidate-action-result' &&
+    (raw.status === 'committed' || raw.status === 'replayed') && raw.sessionId === command.sessionId && id(raw.requestId) &&
+    (raw.status === 'replayed' || raw.requestId === command.requestId) &&
+    Number.isSafeInteger(raw.revision) && typeof raw.summary === 'string' && raw.summary.length <= 1000 &&
+    raw.code === command.code && raw.action === command.action;
 }
+/** The standard private GM procedure record of each Ring action (#584). */
+const RING_PROCEDURE_AUDIT: Partial<Record<CandidateActionName, ActionAuditAction>> = {
+  'contribute-materials': 'ring-repair-contribution', 'contribute-research': 'ring-repair-contribution',
+  'commit-engineering-shuttle': 'ring-repair-contribution', 'ring-passage': 'ring-passage',
+  'sabotage-ring': 'ring-sabotage',
+};
+/** A facilitator detail keeps plain JSON only; an absent optional field is omitted. */
+const detailJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
 function valueAt(fields: Fields, path: string): unknown {
   return path.split('.').reduce<unknown>((value, key) => record(value) ? value[key] : undefined, fields);
 }
@@ -273,7 +288,7 @@ export function createCandidateCallables(d: Dependencies) {
         shuttleIds: alive ? Object.values(control).filter(craft => craft.holderUid === uid).map(craft => craft.shuttleId) : [] },
       discovered: [...discovered.values()], ships, research: privateResearch,
       engineeringShuttles: availableEngineering, hiddenScoutCount: 0, ...(station ? { station } : {}) };
-    return { a, session, actor, state: parseCandidateState(state.exists ? state.data() : undefined),
+    return { a, session, actor, instance, state: parseCandidateState(state.exists ? state.data() : undefined),
       players: players.docs, scans: scans.docs, audits: audits.docs, coordinates, activeIds: activeIds as string[] };
   }
   async function read(request: Request) {
@@ -286,150 +301,182 @@ export function createCandidateCallables(d: Dependencies) {
         .filter(audit => audit.get('groupId') === data.expectedGroupId).map(audit => audit.data()) } : {}) };
     });
   }
+  /** A stored stale reply would hide the current revision, so a moved revision is refused as before. */
+  const staleRevision = (): never => precondition('Candidate revision changed; refresh the live record.');
   async function selectEdition(request: Request) {
-    const uid = requireSignedInUid(request.auth, 'Sign in before selecting an N/O rules edition.');
+    const uid = commandCallerUid(request.auth, 'Sign in before selecting an N/O rules edition.');
     const choice = validateEditionSelection(request.data); const at = now(); const fingerprintValue = editionFingerprint(choice, uid);
-    const base = `sessions/${choice.sessionId}`;
-    const stateRef = db.doc(`${base}/serverState/candidates`);
-    const receiptRef = db.doc(`${base}/candidateActionReceipts/${choice.requestId}`);
+    const stateRef = db.doc(`sessions/${choice.sessionId}/serverState/candidates`);
     return db.runTransaction(async tx => {
-      const [world, receipt] = await Promise.all([
-        authority(tx, { sessionId: choice.sessionId, expectedGroupId: choice.expectedGroupId,
-          instanceId: choice.instanceId }, uid, at), tx.get(receiptRef),
-      ]);
+      const world = await authority(tx, { sessionId: choice.sessionId, expectedGroupId: choice.expectedGroupId,
+        instanceId: choice.instanceId }, uid, at);
       if (world.actor.get('role') !== 'gm') throw new HttpsError('permission-denied', 'Only the current GM may select the N/O rules edition.');
-      if (receipt.exists) {
-        const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprintValue);
-        if (disposition.kind !== 'replay') throw new HttpsError(disposition.kind === 'foreign-actor' ? 'permission-denied' : 'failed-precondition',
-          'This candidate edition request is bound to its original GM and choice.');
-        return { ...safeEditionReply(receipt.get('result'), choice.sessionId), status: 'replayed' as const };
-      }
-      if (world.a.phase !== 'active') return precondition('The N/O rules edition can be selected only while the game is active.');
-      if (world.state.revision !== choice.expectedRevision) return precondition('Candidate revision changed; refresh the live record.');
-      const priorEdition = world.state.edition ?? 'home';
-      const locked = Object.values(world.state.sites).some(site => site.code === 'N' || site.code === 'O');
-      if (locked && choice.edition !== priorEdition) return precondition('The N/O rules edition is locked after candidate actions begin in any fleet group.');
-      const changed = choice.edition !== priorEdition;
-      const nextRevision = world.state.revision + (changed ? 1 : 0);
-      const nextState = changed ? { ...world.state, edition: choice.edition, revision: nextRevision } : world.state;
-      const summary = changed ? `N/O rules edition set to ${choice.edition === 'home' ? 'Home' : 'Deluxe'}.` :
-        `N/O rules edition remains ${choice.edition === 'home' ? 'Home' : 'Deluxe'}.`;
-      const result = { type: 'candidate-edition-result' as const, status: 'committed' as const,
-        sessionId: choice.sessionId, requestId: choice.requestId, revision: nextRevision,
-        edition: choice.edition, summary };
-      if (changed) tx.set(stateRef, nextState);
-      tx.set(receiptRef, { fingerprint: fingerprintValue, result, createdAt: d.serverTimestamp() });
-      return result;
+      const outcome = await runCommandReceipt<CandidateEditionReply>(tx, db, {
+        admission: {
+          action: 'selectCandidateEdition',
+          actor: { uid, player: world.actor, facilitatorInstance: world.instance, now: at },
+          preconditions: () => {
+            if (world.a.phase !== 'active') precondition('The N/O rules edition can be selected only while the game is active.');
+          },
+          revision: { current: world.state.revision, stale: staleRevision },
+        },
+        fingerprint: fingerprintValue,
+        label: 'candidate edition',
+        createdAt: d.serverTimestamp(),
+        isReply: (value): value is CandidateEditionReply => isEditionReply(value, choice),
+        legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
+        step: () => {
+          const priorEdition = world.state.edition ?? 'home';
+          const locked = Object.values(world.state.sites).some(site => site.code === 'N' || site.code === 'O');
+          if (locked && choice.edition !== priorEdition) return precondition('The N/O rules edition is locked after candidate actions begin in any fleet group.');
+          const changed = choice.edition !== priorEdition;
+          const nextRevision = world.state.revision + (changed ? 1 : 0);
+          const nextState = changed ? { ...world.state, edition: choice.edition, revision: nextRevision } : world.state;
+          const summary = changed ? `N/O rules edition set to ${choice.edition === 'home' ? 'Home' : 'Deluxe'}.` :
+            `N/O rules edition remains ${choice.edition === 'home' ? 'Home' : 'Deluxe'}.`;
+          const reply: CandidateEditionReply = { type: 'candidate-edition-result', status: 'committed',
+            sessionId: choice.sessionId, requestId: choice.requestId, revision: nextRevision,
+            edition: choice.edition, summary };
+          return { kind: 'commit', reply,
+            writes: changed ? [{ kind: 'set', reference: stateRef, fields: nextState }] : NO_DOMAIN_WRITES };
+        },
+      });
+      return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
     });
   }
   async function execute(request: Request) {
-    const uid = requireSignedInUid(request.auth, 'Sign in before choosing a candidate action.');
+    const uid = commandCallerUid(request.auth, 'Sign in before choosing a candidate action.');
     let command: CandidateAction;
     try { command = parseCandidateAction(request.data); } catch (error) {
       throw new HttpsError('invalid-argument', error instanceof Error ? error.message : 'Invalid candidate choices.');
     }
     const at = now(); const f = fingerprint(command, uid);
-    const base = `sessions/${command.sessionId}`; const receiptRef = db.doc(`${base}/candidateActionReceipts/${command.requestId}`);
+    const base = `sessions/${command.sessionId}`;
+    const auditAction = RING_PROCEDURE_AUDIT[command.action];
     let stableDie: number | undefined;
     return db.runTransaction(async tx => {
-      const [world, receipt] = await Promise.all([authority(tx, command, uid, at), tx.get(receiptRef)]);
-      if (receipt.exists) {
-        const disposition = commandReceiptDisposition(receipt.get('fingerprint'), f);
-        if (disposition.kind !== 'replay') throw new HttpsError(disposition.kind === 'foreign-actor' ? 'permission-denied' : 'failed-precondition',
-          'This candidate request is bound to its original actor and choices.');
-        return { ...safeReply(receipt.get('result'), command.sessionId), status: 'replayed' as const };
-      }
-      const a = world.a;
-      if (command.shipId && a.ships[command.shipId]) a.ships[command.shipId]!.atCandidate =
-        record(world.coordinates) && world.coordinates[command.shipId] === command.coordinate;
-      a.hiddenScoutCount = world.scans.filter(scan => scan.get('type') === 'deep-nebula-scan' &&
-        scan.get('sessionId') === command.sessionId && scan.get('requestId') === scan.id &&
-        scan.get('targetCoordinate') === command.coordinate && Number.isSafeInteger(scan.get('cycle')) &&
-        scan.get('cycle') <= a.cycle).length;
-      let plan;
-      try {
-        plan = resolveCandidateAction(a, world.state, command, command.action === 'nebula-jump' ? 1 : undefined);
-        if (plan.reply.status === 'replayed') return plan.reply;
-        if (world.actor.get('candidateDisposition') != null && !a.actor.gm) return precondition('This vessel already has a committed candidate disposition.');
-        if (command.shipId) await d.requireShipAuthority(tx, command.sessionId, uid, command.shipId, command.instanceId, false);
-        if (command.action === 'nebula-jump') {
-          stableDie ??= (d.die ?? (() => randomInt(1, 7)))();
-          plan = resolveCandidateAction(a, world.state, command, stableDie);
-        }
-      } catch (error) { if (error instanceof HttpsError) throw error;
-        return precondition(error instanceof Error ? error.message : 'Candidate authority could not be resolved.'); }
-      const patch: Fields = {}; const outcomes: Fields = { ...(record(world.session.get('candidateVesselOutcomes')) ? world.session.get('candidateVesselOutcomes') : {}) };
-      if (command.action === 'commit-engineering-shuttle') {
-        patch.candidateCraftReservations = reserveCandidateEngineeringCraft(world.session.get('candidateCraftReservations'),
-          command.shuttleId!, { code: 'N', groupId: a.groupId, coordinate: command.coordinate,
-            sourceId: command.requestId, cycle: a.cycle });
-        const dockings = world.session.get('shuttleDockings');
-        if (!Array.isArray(dockings)) return precondition('The consumed Engineering Shuttle docking is unavailable.');
-        patch.shuttleDockings = dockings.filter(docking => record(docking) && docking.shuttleId !== command.shuttleId);
-      }
-      const dispositionShips = new Set<string>();
-      for (const [shipId, delta] of Object.entries(plan.shipPatches)) {
-        if (delta.fuel !== undefined) patch[`shipResources.${shipId}.fuel`] = delta.fuel;
-        if (delta.materials !== undefined) patch[`shipResources.${shipId}.materials`] = delta.materials;
-        if (delta.destroyed) { patch[`shipDamage.${shipId}`] = { ...shipDamage(world.session.get('shipDamage'))[shipId], destroyed: true }; patch[`shipSurvivors.${shipId}`] = 0; }
-        if (command.action === 'ring-passage' || command.action === 'nebula-jump' || delta.cannibalised) {
-          outcomes[shipId] = { code: command.code, groupId: a.groupId, shipId, sourceId: command.requestId,
-            cycle: a.cycle, outcome: delta.cannibalised ? 'cannibalised' : plan.reply.outcome };
-          dispositionShips.add(shipId);
-        }
-        if (command.action === 'nebula-jump') patch[`shipJumpStates.${shipId}.lastJumpTurn`] = a.cycle;
-      }
-      if (plan.groupOutcome) for (const shipId of a.vesselIds) {
-        outcomes[shipId] ??= { code: command.code, groupId: a.groupId, shipId, sourceId: command.requestId,
-          cycle: a.cycle, outcome: plan.groupOutcome.successfulShipIds.includes(shipId) ? 'settled' : 'left-behind' };
-        dispositionShips.add(shipId);
-      }
-      if (dispositionShips.size) patch.candidateVesselOutcomes = outcomes;
-      const damage = shipDamage(world.session.get('shipDamage'));
-      const globallySettled = plan.groupOutcome && world.activeIds.every(ship => outcomes[ship] || damage[ship]?.destroyed);
-      if (globallySettled) {
-        if (!d.commitTerminal) return precondition('The ending transaction handler is unavailable; preserve the candidate choices and retry after recovery.');
-        const successfulShipIds = world.activeIds.filter(ship => record(outcomes[ship]) &&
-          ['crossed', 'reached', 'cannibalised', 'settled'].includes(String(outcomes[ship].outcome)));
-        const outcome = successfulShipIds.length ? { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
-          candidateCode: command.code, cycle: a.cycle, occurredAt: a.now } :
-          { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: a.cycle, occurredAt: a.now };
-        const committedSession = mergedSession(world.session, patch);
-        await d.commitTerminal(tx, db.doc(base), committedSession, {
-          source: 'candidate', outcome, committedAt: a.now,
-          ...(d.survivorOutcome ? { survivorOutcome: d.survivorOutcome(committedSession, a.cycle, a.now) } : {}),
-          sessionPatch: { candidateVesselOutcomes: outcomes }, candidate: { code: command.code,
-            groups: Object.values(plan.state.sites).filter(site => site.completed).map(site => ({
-              groupId: site.groupId, path: candidateDebriefPath(site), requirements: [{ id: `${site.code}-requirements`, status: 'met' as const }],
-              rolls: Object.entries(site.ships).map(([ship, result]) => ({ id: ship,
-                result: result.outcome === 'lost' ? 'failure' as const : 'success' as const, audience: 'members' as const })),
-              losses: site.completed!.leftBehindShipIds.map(shipId => ({ shipId,
-                reason: site.code === 'O' ? 'lost-in-nebula' : 'left-behind', audience: 'members' as const })),
-              humanCalls: site.sabotagedAt ? [{ id: 'ring-far-side-sabotage', cycle: site.completed!.cycle, audience: 'members' as const }] : [],
-            })) } });
-      }
-      tx.set(db.doc(`${base}/serverState/candidates`), plan.state);
-      if (Object.keys(patch).length) tx.update(db.doc(base), { ...patch, updatedAt: d.serverTimestamp() });
-      for (const player of world.players) {
-        const ship = shipForRole(boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')));
-        if (ship && dispositionShips.has(ship) && player.get('role') === 'player') {
-          const disposition = outcomes[ship] as Fields;
-          tx.update(player.ref, { candidateDisposition: { code: disposition.code, outcome: disposition.outcome, cycle: disposition.cycle },
-            updatedAt: d.serverTimestamp() });
-        }
-      }
-      tx.set(receiptRef, { fingerprint: f, result: plan.reply, createdAt: d.serverTimestamp() });
-      tx.set(db.doc(`${base}/candidateCalculationAudits/${command.requestId}`), {
-        type: 'candidate-calculation-audit', sessionId: command.sessionId, actorUid: uid,
-        groupId: a.groupId, code: command.code, coordinate: command.coordinate,
-        requestId: command.requestId, revision: plan.state.revision, cycle: a.cycle,
-        choices: { action: command.action, ...(command.shipId ? { shipId: command.shipId } : {}),
-          ...(command.trackIds ? { trackIds: command.trackIds } : {}), ...(command.amount ? { amount: command.amount } : {}),
-          ...(command.shuttleId ? { shuttleId: command.shuttleId } : {}) },
-        calculation: plan.calculation, consequences: plan.shipPatches,
-        result: plan.reply.outcome ?? 'contribution-committed', recordedAt: a.now,
+      const [world, procedureAudit] = await Promise.all([authority(tx, command, uid, at),
+        tx.get(db.doc(`${base}/actionAudits/${command.requestId}`))]);
+      const outcome = await runCommandReceipt<CandidateActionReply>(tx, db, {
+        admission: {
+          action: 'executeCandidateAction',
+          actor: { uid, player: world.actor, facilitatorInstance: world.instance, now: at },
+          // The shared authority read has already confined a player to the expected
+          // fleet group and a GM to a verified instance; the domain step limits each
+          // action to its ship crew, Scientist, shuttle holder or facilitator.
+          authorize: () => undefined,
+          wolfAttackException: attack => {
+            if (record(attack) && attack.status !== 'resolved') precondition('New candidate actions require an active Coordination Phase.');
+          },
+          revision: { current: world.state.revision, stale: staleRevision },
+        },
+        fingerprint: f,
+        label: 'candidate',
+        createdAt: d.serverTimestamp(),
+        isReply: (value): value is CandidateActionReply => isCandidateReply(value, command),
+        ...(auditAction ? { audit: { action: auditAction, classifyReplay: (reply: CandidateActionReply): CommandReplayAudit =>
+          reply.status === 'replayed' ? { kind: 'unaudited' } : receiptBoundReplayAudit(procedureAudit, reply.revision) } } : {}),
+        legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
+        unboundRecords: [`${base}/candidateCalculationAudits/${command.requestId}`],
+        step: async () => {
+          const a = world.a;
+          if (command.shipId && a.ships[command.shipId]) a.ships[command.shipId]!.atCandidate =
+            record(world.coordinates) && world.coordinates[command.shipId] === command.coordinate;
+          a.hiddenScoutCount = world.scans.filter(scan => scan.get('type') === 'deep-nebula-scan' &&
+            scan.get('sessionId') === command.sessionId && scan.get('requestId') === scan.id &&
+            scan.get('targetCoordinate') === command.coordinate && Number.isSafeInteger(scan.get('cycle')) &&
+            scan.get('cycle') <= a.cycle).length;
+          let plan;
+          try {
+            plan = resolveCandidateAction(a, world.state, command, command.action === 'nebula-jump' ? 1 : undefined);
+            // A fresh request for a ship whose result is committed recovers that original result.
+            if (plan.reply.status === 'replayed') return { kind: 'no-op' as const, reply: plan.reply };
+            if (world.actor.get('candidateDisposition') != null && !a.actor.gm) return precondition('This vessel already has a committed candidate disposition.');
+            if (command.shipId) await d.requireShipAuthority(tx, command.sessionId, uid, command.shipId, command.instanceId, false);
+            if (command.action === 'nebula-jump') {
+              stableDie ??= (d.die ?? (() => randomInt(1, 7)))();
+              plan = resolveCandidateAction(a, world.state, command, stableDie);
+            }
+          } catch (error) { if (error instanceof HttpsError) throw error;
+            return precondition(error instanceof Error ? error.message : 'Candidate authority could not be resolved.'); }
+          const patch: Fields = {}; const outcomes: Fields = { ...(record(world.session.get('candidateVesselOutcomes')) ? world.session.get('candidateVesselOutcomes') : {}) };
+          if (command.action === 'commit-engineering-shuttle') {
+            patch.candidateCraftReservations = reserveCandidateEngineeringCraft(world.session.get('candidateCraftReservations'),
+              command.shuttleId!, { code: 'N', groupId: a.groupId, coordinate: command.coordinate,
+                sourceId: command.requestId, cycle: a.cycle });
+            const dockings = world.session.get('shuttleDockings');
+            if (!Array.isArray(dockings)) return precondition('The consumed Engineering Shuttle docking is unavailable.');
+            patch.shuttleDockings = dockings.filter(docking => record(docking) && docking.shuttleId !== command.shuttleId);
+          }
+          const dispositionShips = new Set<string>();
+          for (const [shipId, delta] of Object.entries(plan.shipPatches)) {
+            if (delta.fuel !== undefined) patch[`shipResources.${shipId}.fuel`] = delta.fuel;
+            if (delta.materials !== undefined) patch[`shipResources.${shipId}.materials`] = delta.materials;
+            if (delta.destroyed) { patch[`shipDamage.${shipId}`] = { ...shipDamage(world.session.get('shipDamage'))[shipId], destroyed: true }; patch[`shipSurvivors.${shipId}`] = 0; }
+            if (command.action === 'ring-passage' || command.action === 'nebula-jump' || delta.cannibalised) {
+              outcomes[shipId] = { code: command.code, groupId: a.groupId, shipId, sourceId: command.requestId,
+                cycle: a.cycle, outcome: delta.cannibalised ? 'cannibalised' : plan.reply.outcome };
+              dispositionShips.add(shipId);
+            }
+            if (command.action === 'nebula-jump') patch[`shipJumpStates.${shipId}.lastJumpTurn`] = a.cycle;
+          }
+          if (plan.groupOutcome) for (const shipId of a.vesselIds) {
+            outcomes[shipId] ??= { code: command.code, groupId: a.groupId, shipId, sourceId: command.requestId,
+              cycle: a.cycle, outcome: plan.groupOutcome.successfulShipIds.includes(shipId) ? 'settled' : 'left-behind' };
+            dispositionShips.add(shipId);
+          }
+          if (dispositionShips.size) patch.candidateVesselOutcomes = outcomes;
+          const damage = shipDamage(world.session.get('shipDamage'));
+          const globallySettled = plan.groupOutcome && world.activeIds.every(ship => outcomes[ship] || damage[ship]?.destroyed);
+          if (globallySettled) {
+            if (!d.commitTerminal) return precondition('The ending transaction handler is unavailable; preserve the candidate choices and retry after recovery.');
+            const successfulShipIds = world.activeIds.filter(ship => record(outcomes[ship]) &&
+              ['crossed', 'reached', 'cannibalised', 'settled'].includes(String(outcomes[ship].outcome)));
+            const outcome = successfulShipIds.length ? { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
+              candidateCode: command.code, cycle: a.cycle, occurredAt: a.now } :
+              { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: a.cycle, occurredAt: a.now };
+            const committedSession = mergedSession(world.session, patch);
+            // The injected ending handler commits the terminal session in this same transaction.
+            await d.commitTerminal(tx, db.doc(base), committedSession, {
+              source: 'candidate', outcome, committedAt: a.now,
+              ...(d.survivorOutcome ? { survivorOutcome: d.survivorOutcome(committedSession, a.cycle, a.now) } : {}),
+              sessionPatch: { candidateVesselOutcomes: outcomes }, candidate: { code: command.code,
+                groups: Object.values(plan.state.sites).filter(site => site.completed).map(site => ({
+                  groupId: site.groupId, path: candidateDebriefPath(site), requirements: [{ id: `${site.code}-requirements`, status: 'met' as const }],
+                  rolls: Object.entries(site.ships).map(([ship, result]) => ({ id: ship,
+                    result: result.outcome === 'lost' ? 'failure' as const : 'success' as const, audience: 'members' as const })),
+                  losses: site.completed!.leftBehindShipIds.map(shipId => ({ shipId,
+                    reason: site.code === 'O' ? 'lost-in-nebula' : 'left-behind', audience: 'members' as const })),
+                  humanCalls: site.sabotagedAt ? [{ id: 'ring-far-side-sabotage', cycle: site.completed!.cycle, audience: 'members' as const }] : [],
+                })) } });
+          }
+          const writes: CommandWrite[] = [{ kind: 'set', reference: db.doc(`${base}/serverState/candidates`), fields: plan.state }];
+          if (Object.keys(patch).length) writes.push({ kind: 'update', reference: db.doc(base), fields: { ...patch, updatedAt: d.serverTimestamp() } });
+          for (const player of world.players) {
+            const ship = shipForRole(boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')));
+            if (ship && dispositionShips.has(ship) && player.get('role') === 'player') {
+              const disposition = outcomes[ship] as Fields;
+              writes.push({ kind: 'update', reference: player.ref, fields: { candidateDisposition: { code: disposition.code,
+                outcome: disposition.outcome, cycle: disposition.cycle }, updatedAt: d.serverTimestamp() } });
+            }
+          }
+          writes.push({ kind: 'set', reference: db.doc(`${base}/candidateCalculationAudits/${command.requestId}`), fields: {
+            type: 'candidate-calculation-audit', sessionId: command.sessionId, actorUid: uid,
+            groupId: a.groupId, code: command.code, coordinate: command.coordinate,
+            requestId: command.requestId, revision: plan.state.revision, cycle: a.cycle,
+            choices: { action: command.action, ...(command.shipId ? { shipId: command.shipId } : {}),
+              ...(command.trackIds ? { trackIds: command.trackIds } : {}), ...(command.amount ? { amount: command.amount } : {}),
+              ...(command.shuttleId ? { shuttleId: command.shuttleId } : {}) },
+            calculation: plan.calculation, consequences: plan.shipPatches,
+            result: plan.reply.outcome ?? 'contribution-committed', recordedAt: a.now,
+          } });
+          return { kind: 'commit' as const, reply: plan.reply, writes,
+            ...(auditAction ? { audit: { revision: plan.state.revision, actorRoleId: actionAuditActorRoleId(world.actor),
+              phase: 'active', detail: { choice: f.payload, result: detailJson({ ...plan.reply,
+                calculation: plan.calculation, consequences: plan.shipPatches }) } } } : {}) };
+        },
       });
-      return plan.reply;
+      return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
     });
   }
   return { read, execute, selectEdition };
