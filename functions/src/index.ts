@@ -7894,10 +7894,32 @@ export const transferShuttleControlCommand = onCall<{
           ownerUid,
           revision: next.revision,
         };
+        // A handoff that re-docks the craft at its new holder's ship records the
+        // move in the visit history, as every other move does, so the boarding
+        // and arrival reads keep matching the craft's dock. With no stored
+        // history those reads derive it from the current dockings.
+        const storedVisits = session.get('shuttleVisitLog');
+        const moved = docking.hostShipId !== docking.previousHostShipId && Array.isArray(storedVisits);
+        const visitIds = [`shuttle-control-${data.requestId}-departed`, `shuttle-control-${data.requestId}-docked`];
+        if (moved && storedVisits.some((visit) => isRecord(visit) && visitIds.includes(visit.id as string))) {
+          throw commandError(
+            'failed-precondition',
+            'The shuttle visit for this transfer is already present without its command receipt.',
+            'conflict',
+          );
+        }
+        const shuttleVisitLog = moved
+          ? [...storedVisits,
+            { id: visitIds[0], shuttleId: data.shuttleId, shipId: docking.previousHostShipId,
+              action: 'departed', occurredAt },
+            { id: visitIds[1], shuttleId: data.shuttleId, shipId: docking.hostShipId,
+              action: 'docked', occurredAt }]
+          : undefined;
         const writes = recordCommandWrites();
         writes.update(sessionRef, {
           ['shuttleControl.' + data.shuttleId]: next,
           shuttleDockings: docking.dockings,
+          ...(shuttleVisitLog ? { shuttleVisitLog } : {}),
           ...(nextQuarantine !== quarantine ? { quarantineDocking: nextQuarantine } : {}),
         });
         writes.delete(departureRef);
