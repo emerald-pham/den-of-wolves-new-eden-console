@@ -707,6 +707,24 @@ it('denies destroyed ships before movement or jump can change navigation state',
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+// C5.3: this fixture is a base roster with Capybara enabled (no expansion
+// ship in activeVesselIds), so the same-name expansion Capybara has no jump
+// legality, payment or group movement here.
+it('refuses to jump or move the expansion Capybara in a base session, without writes', async () => {
+  mock.grantedShipId = 'capybara';
+  for (const [callable, requestId] of [[jumpShip, 'base-capybara-jump'], [moveShipToLocation, 'base-capybara-move']] as const) {
+    await expect(callable.run(request({
+      ...data, shipId: 'capybara', requestId, destination: '5143',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: expect.stringMatching(/not active in this session/i),
+    });
+  }
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.randomInt).not.toHaveBeenCalled();
+});
+
 it('adjusts protected pursuit from the server chart depth through facilitator movement and ship jumps', async () => {
   await expect(moveShipToLocation.run(request({
     ...data, requestId: 'pursuit-move', destination: '5143',
