@@ -572,3 +572,50 @@ describe('A ship lost in the Nebula is counted truthfully (#581)', () => {
     });
   });
 });
+
+describe('The Deep Nebula follows the selected Deluxe edition (#586)', () => {
+  function deluxe(): void {
+    put('sessions/s1/serverState/candidates', { revision: 1, edition: 'deluxe', sites: {} });
+  }
+
+  it('reaches New Eden at eight under Deluxe, where Home would need nine', async () => {
+    deluxe();
+    scoutMarker('scan-1');
+    scoutMarker('scan-2');
+    mock.randomInt.mockImplementation(() => 6);
+
+    await expect(attempt('admiral-1')).resolves.toMatchObject({ status: 'committed', outcome: 'reached' });
+    expect(mock.documents.get('sessions/s1/serverState/nebulaJumps')).toMatchObject({
+      attempts: { aegis: { die: 6, scoutModifier: 2, priorLosses: 0, total: 8, threshold: 8, outcome: 'reached' } },
+    });
+  });
+
+  it('gives a later ship no bonus for an earlier loss under Deluxe', async () => {
+    deluxe();
+    scoutMarker('scan-1');
+    mock.randomInt.mockImplementation(() => 1);
+    await attempt('admiral-1');
+    mock.randomInt.mockImplementation(() => 6);
+
+    await attemptDione();
+
+    // Die 6 + 1 scouting = 7: an earlier-loss bonus would have made it 8.
+    expect(mock.documents.get('sessions/s1/serverState/nebulaJumps')).toMatchObject({
+      attempts: { dione: { die: 6, scoutModifier: 1, priorLosses: 0, total: 7, threshold: 8, outcome: 'lost' } },
+    });
+  });
+
+  it('tells the crew which edition applies and the facilitator its threshold, without private totals', async () => {
+    deluxe();
+    const player = await getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'admiral-1'));
+    expect(player).toMatchObject({ edition: 'deluxe' });
+    expect(JSON.stringify(player)).not.toMatch(/scout|modifier|threshold|die|total/i);
+    const gm = await getNebulaJumpWorkspace.run(call(
+      { sessionId: 's1', instanceId: 'gm-bridge', groupId: 'fleet-1' }, 'gm-1'));
+    expect(gm).toMatchObject({ edition: 'deluxe', private: { threshold: 8 } });
+  });
+
+  it('keeps the edition a server choice that an attempt cannot carry', async () => {
+    await expect(attempt('admiral-1', { edition: 'deluxe' })).rejects.toMatchObject({ code: 'invalid-argument' });
+  });
+});
