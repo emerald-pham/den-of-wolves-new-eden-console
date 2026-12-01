@@ -93,17 +93,19 @@ describe('candidate source calculations and explicit choices', () => {
     const view = candidateWorkspace(a, deluxeState);
     expect(view.paths[0]?.researchChoices.map(choice => choice.id)).not.toContain('fuel-refinery');
   });
-  it('uses canonical printed crosses and completion for Home, Deluxe, and legacy research in the real planner and workspace', () => {
+  // Main stores Endeavour research as printed crossed boxes (0-5); the preserved
+  // candidate's pre-cross research model is a separate unported family.
+  it('uses main\'s printed crossed boxes and completion for Home and Deluxe research in the real planner and workspace', () => {
     const base = authority();
     const homeState = parseCandidateState({ revision: 0, edition: 'home', sites: {} });
-    const homeBelow = { ...base, research: { ...base.research, reactor: 2 } };
+    const homeBelow = { ...base, research: { ...base.research, reactor: 3 } };
     expect(endeavourResearchTrack(homeBelow.research, 'reactor')).toMatchObject({ crossedBoxes: 3, complete: false });
     expect(candidateWorkspace(homeBelow, homeState).paths[0]?.researchChoices).not.toContainEqual(
       expect.objectContaining({ id: 'reactor' }));
     expect(() => resolveCandidateAction(homeBelow, homeState, command('contribute-research', { trackIds: ['reactor'] })))
       .toThrow(/four/i);
 
-    const homeAtFour = { ...base, research: { ...base.research, reactor: 3 } };
+    const homeAtFour = { ...base, research: { ...base.research, reactor: 4 } };
     expect(endeavourResearchTrack(homeAtFour.research, 'reactor')).toMatchObject({ crossedBoxes: 4, complete: false });
     expect(candidateWorkspace(homeAtFour, homeState).paths[0]?.researchChoices).toContainEqual(
       expect.objectContaining({ id: 'reactor' }));
@@ -111,25 +113,17 @@ describe('candidate source calculations and explicit choices', () => {
       .state.sites['6798']?.researchIds).toEqual(['reactor']);
 
     const deluxeState = parseCandidateState({ revision: 0, edition: 'deluxe', sites: {} });
-    const deluxeBelow = { ...base, research: { ...base.research, reactor: 3 } };
-    expect(endeavourResearchTrack(deluxeBelow.research, 'reactor')).toMatchObject({ crossedBoxes: 4, complete: false });
+    const deluxeBelow = { ...base, research: { ...base.research, reactor: 4 } };
     expect(candidateWorkspace(deluxeBelow, deluxeState).paths[0]?.researchChoices).not.toContainEqual(
       expect.objectContaining({ id: 'reactor' }));
     expect(() => resolveCandidateAction(deluxeBelow, deluxeState,
       command('contribute-research', { trackIds: ['reactor'] }))).toThrow(/complete/i);
 
-    const deluxeComplete = { ...base, research: { ...base.research, reactor: 4 } };
+    const deluxeComplete = { ...base, research: { ...base.research, reactor: 5 } };
     expect(endeavourResearchTrack(deluxeComplete.research, 'reactor')).toMatchObject({ crossedBoxes: 5, complete: true });
     expect(candidateWorkspace(deluxeComplete, deluxeState).paths[0]?.researchChoices).toContainEqual(
       expect.objectContaining({ id: 'reactor' }));
     expect(resolveCandidateAction(deluxeComplete, deluxeState,
-      command('contribute-research', { trackIds: ['reactor'] })).state.sites['6798']?.researchIds).toEqual(['reactor']);
-
-    const legacyComplete = { ...base, research: { ...base.research, reactor: 5 } };
-    expect(endeavourResearchTrack(legacyComplete.research, 'reactor')).toMatchObject({ crossedBoxes: 5, complete: true });
-    expect(candidateWorkspace(legacyComplete, deluxeState).paths[0]?.researchChoices).toContainEqual(
-      expect.objectContaining({ id: 'reactor' }));
-    expect(resolveCandidateAction(legacyComplete, deluxeState,
       command('contribute-research', { trackIds: ['reactor'] })).state.sites['6798']?.researchIds).toEqual(['reactor']);
   });
   it('fails closed on malformed or unknown research progress in contribution and workspace consumers', () => {
