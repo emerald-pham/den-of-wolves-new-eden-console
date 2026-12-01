@@ -1977,6 +1977,7 @@ function survivorOutcomeForSession(
     escapePodCapacities,
     smallVesselPopulations,
     admittedVesselPopulations,
+    candidateVesselOutcomes: session.get('candidateVesselOutcomes'),
   });
   if (!outcome) throw new Error('Authoritative survivor ledgers cannot be aggregated.');
   return outcome;
