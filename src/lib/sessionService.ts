@@ -3222,24 +3222,22 @@ export const STATION_ENTRY_INCOMPLETE_MESSAGE =
 function waitForFreshSessionAuthority(sessionId: string, uid: string, budgetMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
-    let unsubscribe = (): void => undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const settle = (fresh: boolean): void => {
+    const timer = setTimeout(() => settle(false), Math.max(0, budgetMs));
+    const unsubscribe = useSessionStore.subscribe(check);
+    window.addEventListener('online', check);
+    function settle(fresh: boolean): void {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       unsubscribe();
       window.removeEventListener('online', check);
-      if (timer !== undefined) clearTimeout(timer);
       resolve(fresh);
-    };
+    }
     function check(): void {
       const state = useSessionStore.getState();
       if (state.session?.id !== sessionId || state.me?.uid !== uid) settle(false);
       else if (hasFreshSessionAuthority()) settle(true);
     }
-    unsubscribe = useSessionStore.subscribe(check);
-    window.addEventListener('online', check);
-    timer = setTimeout(() => settle(false), Math.max(0, budgetMs));
     check();
   });
 }
