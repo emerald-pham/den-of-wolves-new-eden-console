@@ -151,6 +151,8 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
   const priorShip = command.shipId && priorSite.ships[command.shipId];
   if (priorShip && command.action === 'ring-passage') {
     if (!a.actor.gm && !a.actor.shipIds.includes(command.shipId!)) return fail('Original ship authority is required to recover this result.');
+    // After the ending only an earlier request's stored receipt replays; a fresh request id is refused (server review 5).
+    if (a.phase !== 'active') return fail('Gameplay is complete. Original results remain available.');
     return { state: original, reply: { ...priorShip, status: 'replayed' }, shipPatches: {}, calculation: {} };
   }
   if (a.phase !== 'active' || !a.coordination) return fail('New candidate actions require an active Coordination Phase.');
