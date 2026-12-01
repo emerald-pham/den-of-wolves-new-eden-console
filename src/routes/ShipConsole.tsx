@@ -541,7 +541,9 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
               ? `All full fleet ships lost in Cycle ${session.gameOutcome.cycle} // Survivors, escape pods, and small craft remain available for endgame evaluation. Gameplay controls are frozen.`
               : session?.gameOutcome?.cause === 'candidate-complete' && session.gameOutcome.candidateCode === 'O'
                 ? `New Eden reached through the Deep Nebula in Cycle ${session.gameOutcome.cycle} // Gameplay controls are frozen.`
-                : 'Final cycle complete // Endgame evaluation in progress. Gameplay controls are frozen.'}
+                : session?.gameOutcome?.cause === 'candidate-complete' && session.gameOutcome.candidateCode === 'P'
+                  ? `New Eden Station came online in Cycle ${session.gameOutcome.cycle} // Gameplay controls are frozen.`
+                  : 'Final cycle complete // Endgame evaluation in progress. Gameplay controls are frozen.'}
           </p>
         )}
         <ShipSpecifications shipId={ship.id} shipName={ship.name} population={hideCensus ? undefined : population} />
