@@ -574,3 +574,18 @@ it('replays a shuttle arrival from its own receipt document as the previous rele
   expect(mock.remove).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
 });
+
+it.each(['ring', 'nebula'] as const)(
+  'refuses to dock at a destination that reached New Eden via the %s during transit, leaving the shuttle in transit (#598)',
+  async (via) => {
+    mock.documents.get('sessions/s1')!.shipActionClosures = { icebreaker: { reason: 'reached-new-eden', via, cycle: 2 } };
+    await expect(completeShuttleArrival.run(request())).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'This ship has reached New Eden. Its fleet actions are closed while the rest of the fleet plays on.',
+    });
+    expect(mock.documents.get('sessions/s1')!.shuttleDockings).not.toContainEqual(
+      expect.objectContaining({ shuttleId: 'starlight' }));
+    expect(mock.documents.has('sessions/s1/shuttleDepartures/starlight')).toBe(true);
+    expect(mock.documents.has('sessions/s1/shuttleArrivalReceipts/transit-1')).toBe(false);
+  },
+);

@@ -559,3 +559,35 @@ it('rejects retargeting a transit if current mission authority commits that craf
   expect([...mock.documents]).toEqual(before);
   expect(mock.update).not.toHaveBeenCalled(); expect(mock.set).not.toHaveBeenCalled(); expect(mock.create).not.toHaveBeenCalled();
 });
+
+const ARRIVED_REFUSAL = 'This ship has reached New Eden. Its fleet actions are closed while the rest of the fleet plays on.';
+
+it.each(['ring', 'nebula'] as const)(
+  'refuses to enter transit toward a ship that reached New Eden via the %s after the request (#598)', async (via) => {
+    mock.documents.get('sessions/s1')!.shipActionClosures = { icebreaker: { reason: 'reached-new-eden', via, cycle: 2 } };
+    await expect(beginShuttleTransit.run(request({ ...command, requestId: `arrived-${via}` })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: ARRIVED_REFUSAL });
+    expect(mock.documents.get('sessions/s1')!.shuttleDockings).toContainEqual(
+      { shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' });
+    expect(mock.documents.get('sessions/s1/shuttleDepartures/starlight')).toMatchObject({ status: 'requested' });
+  },
+);
+
+it('refuses to retarget a transit toward a ship that reached New Eden, and still retargets to one in play (#598)', async () => {
+  await beginShuttleTransit.run(request(command));
+  const session = mock.documents.get('sessions/s1')!;
+  session.activeVesselIds = ['aegis', 'icebreaker', 'dione'];
+  mock.documents.get('sessions/s1/fleetGroups/fleet-1')!.vesselIds = ['aegis', 'icebreaker', 'dione'];
+  session.shipActionClosures = { dione: { reason: 'reached-new-eden', via: 'ring', cycle: 2 } };
+  const retarget = {
+    sessionId: 's1', requestId: 'retarget-arrived', shuttleId: 'starlight',
+    transitRequestId: 'transit-1', destinationShipId: 'dione',
+    expectedControlRevision: 0, expectedCycle: 2,
+  };
+  await expect(retargetShuttleTransit.run(request(retarget)))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: ARRIVED_REFUSAL });
+  expect(mock.documents.get('sessions/s1/shuttleDepartures/starlight'))
+    .toMatchObject({ destinationShipId: 'icebreaker', revision: 1 });
+  await expect(retargetShuttleTransit.run(request({ ...retarget, requestId: 'retarget-aegis', destinationShipId: 'aegis' })))
+    .resolves.toMatchObject({ status: 'in-transit', destinationShipId: 'aegis' });
+});

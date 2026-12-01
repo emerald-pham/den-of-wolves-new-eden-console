@@ -360,3 +360,16 @@ it('#582 refuses departure for an Engineering Shuttle the Ring repair consumed, 
   expect(mock.update).not.toHaveBeenCalled();
   await expect(requestShuttleDeparture.run(request(command))).resolves.toMatchObject({ shuttleId: 'starlight' });
 });
+
+it.each(['ring', 'nebula'] as const)(
+  'refuses a departure toward a ship that reached New Eden via the %s, and still allows one in play (#598)', async (via) => {
+    mock.documents.get('sessions/s1')!.shipActionClosures = { icebreaker: { reason: 'reached-new-eden', via, cycle: 2 } };
+    await expect(requestShuttleDeparture.run(request({ ...command, requestId: `arrived-${via}` })))
+      .rejects.toMatchObject({ code: 'failed-precondition',
+        message: 'This ship has reached New Eden. Its fleet actions are closed while the rest of the fleet plays on.' });
+    expect(mock.documents.get('sessions/s1/shuttleDepartures/starlight')).toBeUndefined();
+    mock.documents.get('sessions/s1')!.shipActionClosures = {};
+    await expect(requestShuttleDeparture.run(request({ ...command, requestId: `in-play-${via}` })))
+      .resolves.toMatchObject({ status: 'requested', destinationShipId: 'icebreaker' });
+  },
+);
