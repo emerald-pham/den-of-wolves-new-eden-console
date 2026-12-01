@@ -340,3 +340,99 @@ describe('R2.2 durable Ring passage outcome and its audiences', () => {
     expect([...documents.entries()]).toEqual(closed);
   });
 });
+
+/** Another fleet group keeps flying, so a Ring group outcome does not end the game. */
+function addSecondFleetGroup() {
+  put('sessions/s1', { ...documents.get('sessions/s1')!, activeVesselIds: ['aegis', 'shepherd', 'gemini'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['gemini'], memberUids: ['pilot', 'gm'] });
+  put('sessions/s1/players/pilot', { role: 'player', connected: true, assignedRoleId: 'gemini-captain',
+    seatId: 'gemini-captain', fleetGroupId: 'fleet-2' });
+}
+const crossedAegis = { aegis: { type: 'candidate-action-result', status: 'committed', sessionId: 's1',
+  requestId: 'prior-ring-passage', revision: 4, code: 'N', action: 'ring-passage',
+  summary: 'Ring passage committed. Five fuel spent; the ship reached safety.', outcome: 'crossed', fuelSpent: 5, remainingFuel: 15 } };
+const sabotage = (requestId: string, expectedRevision: number, extra: Fields = { instanceId: 'instance1' }) =>
+  ringAction(requestId, expectedRevision, { action: 'sabotage-ring', ...extra });
+
+describe('R2.3 facilitator Ring sabotage authority and audiences', () => {
+  it('refuses Ring sabotage from an ordinary player and from a GM without a verified live instance', async () => {
+    seedRepairedRing({ aegis: 15, shepherd: 20 }, crossedAegis);
+    put('sessions/s1/serverState/candidates', { ...documents.get('sessions/s1/serverState/candidates')!, revision: 4 });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(sabotage('player-sabotage', 4)))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Opposite-side Ring sabotage is an explicit facilitator choice.' });
+    await expect(handlers.execute(request(sabotage('gm-no-instance', 4, {}), 'gm')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(handlers.execute(request(sabotage('gm-foreign-instance', 4, { instanceId: 'other-instance' }), 'gm')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  it('refuses facilitator sabotage before any paid crossing', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(sabotage('early-sabotage', 3), 'gm'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'At least one paid Ring passage must complete before opposite-side sabotage.' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  it('records the facilitator sabotage once: the blocked pursuit, crossed and left-behind ships and their audiences', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    addSecondFleetGroup();
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    const choice = sabotage('far-side-sabotage', 4);
+
+    const committed = await handlers.execute(request(choice, 'gm'));
+
+    expect(committed).toMatchObject({ status: 'committed', action: 'sabotage-ring', revision: 5,
+      summary: 'Ring sabotaged from the far side. Wolf pursuit through the Ring is blocked; recorded ships remain behind.' });
+    expect(documents.get('sessions/s1/serverState/candidates')).toMatchObject({ revision: 5, sites: { [RING]: {
+      sabotagedAt: '2026-10-05T12:00:00.000Z', completed: { type: 'candidate-group-outcome', result: 'success',
+        candidateCode: 'N', groupId: 'fleet-1', cycle: 6, sourceId: 'far-side-sabotage',
+        successfulShipIds: ['aegis'], leftBehindShipIds: ['shepherd'] } } } });
+    expect(documents.get('sessions/s1')!.candidateVesselOutcomes).toEqual({
+      aegis: { code: 'N', groupId: 'fleet-1', shipId: 'aegis', sourceId: 'aegis-crossing', cycle: 6, outcome: 'crossed' },
+      shepherd: { code: 'N', groupId: 'fleet-1', shipId: 'shepherd', sourceId: 'far-side-sabotage', cycle: 6, outcome: 'left-behind' },
+    });
+    expect(documents.get('sessions/s1/players/admiral')!.candidateDisposition).toEqual({ code: 'N', outcome: 'crossed', cycle: 6 });
+    expect(documents.get('sessions/s1/players/captain')!.candidateDisposition).toEqual({ code: 'N', outcome: 'left-behind', cycle: 6 });
+    expect(documents.get('sessions/s1/candidateCalculationAudits/far-side-sabotage')).toMatchObject({ actorUid: 'gm',
+      calculation: { requiredChoice: 'opposite-side-sabotage', leftBehindShipIds: ['shepherd'] } });
+    expect(commitTerminal).not.toHaveBeenCalled();
+
+    const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    expect(ringPath(member)).toMatchObject({ sabotaged: true, completed: true, canSabotage: false, nextActor: 'Outcome committed.' });
+    expect(member).not.toHaveProperty('privateCalculations');
+    const foreign = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-2' }, 'pilot'));
+    expect(JSON.stringify(foreign)).not.toMatch(/sabotag|left-behind/);
+
+    const recorded = structuredClone([...documents.entries()]);
+    await expect(handlers.execute(request(choice, 'gm'))).resolves.toEqual({ ...committed, status: 'replayed' });
+    await expect(handlers.execute(request(sabotage('second-sabotage', 5), 'gm'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'This candidate outcome is already committed.' });
+    await expect(handlers.execute(request(choice, 'admiral'))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect([...documents.entries()]).toEqual(recorded);
+  });
+
+  it('hands the last-group sabotage to the ending handler once, and fails closed with no writes when none is wired', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    const unwired = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
+      requireShipAuthority, serverTimestamp: () => 'server-time' });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(unwired.execute(request(sabotage('unwired-sabotage', 4), 'gm'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/ending transaction handler is unavailable/) });
+    expect([...documents.entries()]).toEqual(before);
+
+    await handlers.execute(request(sabotage('final-sabotage', 4), 'gm'));
+    expect(commitTerminal).toHaveBeenCalledTimes(1);
+    expect(commitTerminal.mock.calls[0]![3]).toMatchObject({ source: 'candidate',
+      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 6 },
+      candidate: { code: 'N', groups: [{ groupId: 'fleet-1',
+        humanCalls: [{ id: 'ring-far-side-sabotage', cycle: 6, audience: 'members' }],
+        losses: [{ shipId: 'shepherd', reason: 'left-behind', audience: 'members' }] }] } });
+  });
+});

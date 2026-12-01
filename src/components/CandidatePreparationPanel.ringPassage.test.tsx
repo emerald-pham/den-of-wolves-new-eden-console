@@ -62,3 +62,31 @@ it('sends a fuelled ship\'s own passage choice and shows the committed result', 
     code: 'N', coordinate: '6798', expectedRevision: 4, expectedGroupId: 'fleet-1' }));
   expect(await screen.findByRole('status')).toHaveTextContent('Ring passage committed. Five fuel spent; the ship reached safety.');
 });
+
+it('offers the GM the far-side sabotage choice naming the ships that remain behind, and never to a player', async () => {
+  const crossedAndWaiting: CandidatePathView['ships'] = [
+    { shipId: 'aegis', result: 'crossed', summary: 'Ring passage committed. Five fuel spent; the ship reached safety.',
+      fuelSpent: 5, fuelCost: 5, reactorCapacity: 0, canAct: false, blocker: 'Original result retained.' },
+    { shipId: 'shepherd', result: 'awaiting-choice', fuelCost: 5, reactorCapacity: 0, canAct: true, blocker: '' },
+  ];
+  // A player's projected workspace always carries canSabotage false
+  // (candidateWorkspaceAuthority.test.ts); the server sets it only for a GM.
+  service.read.mockResolvedValueOnce(workspace(crossedAndWaiting));
+  const player = render(<CandidatePreparationPanel />);
+  await screen.findByRole('heading', { name: 'Ancient Jump Ring' });
+  expect(screen.queryByRole('button', { name: 'Sabotage Ring from the far side' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/Opposite-side GM choice/)).not.toBeInTheDocument();
+  player.unmount();
+  service.read.mockResolvedValue({ ...workspace(crossedAndWaiting),
+    paths: [{ ...repairedRing(crossedAndWaiting), canSabotage: true }] });
+
+  useSessionStore.setState({ session: { id: 's1', phase: 'active', currentTurn: 6, shipFleetGroupIds: { aegis: 'fleet-1', shepherd: 'fleet-1' } } as never,
+    me: { uid: 'gm', sessionId: 's1', role: 'gm', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id: 'instance1', uid: 'gm', sessionId: 's1', claimedAt: '2026-10-05T12:00:00.000Z' } as never });
+  const user = userEvent.setup();
+  render(<CandidatePreparationPanel />);
+
+  expect(await screen.findByText(/Opposite-side GM choice\. Ships still awaiting passage will remain behind: shepherd\./)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Sabotage Ring from the far side' }));
+  expect(service.execute).toHaveBeenCalledWith(expect.objectContaining({ action: 'sabotage-ring', code: 'N', expectedRevision: 4 }));
+});
