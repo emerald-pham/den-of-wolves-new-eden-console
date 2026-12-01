@@ -519,7 +519,8 @@ import { CapybaraDamageDeckExhaustedError, SHIP_DAMAGE_DECKS, drawShipDamage, sh
 import { destructionTransition, escapePodCapacityForShip } from './shipDestruction';
 import { totalFleetLossOutcome } from './totalFleetLoss';
 import {
-  NEBULA_CODE, NEBULA_THRESHOLD, nebulaPriorLosses, nebulaScoutModifier, parseNebulaJumpState, resolveNebulaRoll,
+  NEBULA_CODE, NEBULA_THRESHOLD, nebulaFleetSettlement, nebulaPriorLosses, nebulaScoutModifier, parseNebulaJumpState,
+  resolveNebulaRoll,
   type NebulaAttempt, type NebulaJumpState,
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
@@ -21840,9 +21841,29 @@ export const attemptNebulaJump = onCall<{
           // existing destroyed-ship route back into play.
           markPlayersForShipEscape(writes, players.docs, shipId, `nebula-loss-${requestId}`, revision);
         }
-        const lossPatch = lost ? {
-          [`shipDamage.${shipId}`]: { damagedSystemIds: [], ...shipDamage(session.get('shipDamage'))[shipId], destroyed: true },
-          [`shipSurvivors.${shipId}`]: 0,
+        const priorDamage = shipDamage(session.get('shipDamage'));
+        const nextDamage = lost
+          ? { ...priorDamage, [shipId]: { damagedSystemIds: [], ...priorDamage[shipId], destroyed: true } }
+          : priorDamage;
+        const lossPatch = lost ? { [`shipDamage.${shipId}`]: nextDamage[shipId], [`shipSurvivors.${shipId}`]: 0 } : {};
+        const settlement = nebulaFleetSettlement({ ...state.attempts, [shipId]: attempt }, activeVesselIds,
+          (vesselId) => nextDamage[vesselId]?.destroyed === true);
+        const gameOutcome = settlement === 'success'
+          ? { type: 'game-outcome' as const, result: 'success' as const, cause: 'candidate-complete' as const,
+            candidateCode: NEBULA_CODE, cycle, occurredAt }
+          : settlement === 'failure' ? totalFleetLossOutcome(activeVesselIds, nextDamage, cycle, occurredAt) : undefined;
+        if (settlement === 'failure' && !gameOutcome) {
+          throw commandError('failed-precondition', 'The fleet loss could not be settled; retry after refresh.', 'conflict');
+        }
+        const survivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors') : {};
+        const settledSession = {
+          get: (field: string) => field === 'shipSurvivors' && lost ? { ...survivors, [shipId]: 0 } : session.get(field),
+        } as unknown as DocumentSnapshot;
+        const terminalPatch = gameOutcome ? {
+          phase: settlement,
+          gameOutcome,
+          survivorOutcome: survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt),
+          turnPhase: FieldValue.delete(), turnState: FieldValue.delete(), turnStartAnnouncement: FieldValue.delete(),
         } : {};
         writes.update(db.doc(`sessions/${sessionId}`), {
           ...lossPatch,
@@ -21857,9 +21878,11 @@ export const attemptNebulaJump = onCall<{
           },
           [`shipJumpStates.${shipId}`]: { ...shipJumpStates(session.get('shipJumpStates'))[shipId], lastJumpTurn: cycle },
           ...vesselActionRevisionPatch(shipId, revision),
+          ...terminalPatch,
           updatedAt: FieldValue.serverTimestamp(),
         });
         const reply = {
+          ...(gameOutcome ? { gameOutcome } : {}),
           status: 'committed' as const, sessionId, requestId, shipId, outcome: roll.outcome,
           fuelSpent: readiness.fuelCost, remainingFuel, cycle,
           summary: roll.outcome === 'reached'
