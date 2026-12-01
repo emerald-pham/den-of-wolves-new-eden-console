@@ -223,8 +223,11 @@ export function fleetDebriefExplanation(input: FleetDebriefExplanationInput) {
         loss(shipId, 'lost-in-nebula');
       }
     } else if (closure?.reason === 'reactor-given-to-station') {
-      // The Station took this Reactor but never activated.
+      // The Station took this Reactor but never activated: the ship cannot move and its people are stranded.
+      target.requirements.set('P-liberation', 'met');
+      target.requirements.set('P-reactor-charge-18', 'unmet');
       target.path.push({ action: 'contribute-reactor', result: 'completed', shipId, audience: 'members' });
+      if (!input.destroyed(shipId)) loss(shipId, 'reactor-given-to-station');
     }
     if (closure?.reason !== 'lost-in-nebula' && input.destroyed(shipId)) {
       loss(shipId, 'destroyed');

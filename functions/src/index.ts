@@ -1966,6 +1966,7 @@ function survivorOutcomeForSession(
   damage: ReturnType<typeof shipDamage>,
   cycle: number,
   occurredAt: string,
+  options: Readonly<{ stationActivated?: boolean }> = {},
 ): SurvivorOutcome {
   const activeFleetShipIds = activeVesselIdsForSession(session);
   const rawPopulations = isRecord(session.get('shipSurvivors'))
@@ -2013,6 +2014,10 @@ function survivorOutcomeForSession(
     admittedVesselPopulations,
     candidateVesselOutcomes: session.get('candidateVesselOutcomes'),
     reachedNewEdenShipIds: activeFleetShipIds.filter((shipId) => closures[shipId]?.reason === 'reached-new-eden'),
+    // #609 (fail closed; the rules are silent): a ship whose Reactor powers a Station that never activated
+    // cannot move, so its people are stranded. Only the Station's own activation counts them as surviving.
+    strandedShipIds: options.stationActivated ? [] : activeFleetShipIds
+      .filter((shipId) => closures[shipId]?.reason === 'reactor-given-to-station'),
   });
   if (!outcome) throw new Error('Authoritative survivor ledgers cannot be aggregated.');
   return outcome;
@@ -10922,8 +10927,10 @@ export const completeShuttleArrival = createCompleteShuttleArrivalCallable();
 
 /** Cannibalise one eligible ship Reactor into the liberated Ancient Space Station. */
 export const contributeAncientStationReactor = createContributeAncientStationReactorCallable({
+  // The Station's activation is the one ending where its Reactor ships' people survive (#609).
   survivorOutcome: (session, cycle, occurredAt) =>
-    survivorOutcomeForSession(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt),
+    survivorOutcomeForSession(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt,
+      { stationActivated: true }),
   requireUsableShip,
   settledFleetEnding: async (tx, session, cycle, occurredAt) => {
     const damage = shipDamage(session.get('shipDamage'));
@@ -22419,8 +22426,9 @@ export const attemptNebulaJump = onCall<{
         } else if (gameOutcome) {
           const survivorOutcome = survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt);
           if (gameOutcome.result === 'failure' && survivorOutcome.survivingShipIds.length > 0) {
-            // People are still aboard a ship that gave its Reactor to the Station, so this is no candidate O
-            // fleet loss: it is the ordinary total fleet loss, which the facilitator freezes (follow-up review 1).
+            // People are still aboard a settled ship (only a legacy stored `cannibalised` outcome now; a Reactor
+            // closure is stranded, #609), so this is no candidate O fleet loss: it is the ordinary total fleet
+            // loss, which the facilitator freezes (follow-up review 1).
             writes.update(db.doc(`sessions/${sessionId}`), { phase: 'failure', gameOutcome, survivorOutcome });
           } else {
             commitTerminal(writes, db.doc(`sessions/${sessionId}`), settledSession, {
