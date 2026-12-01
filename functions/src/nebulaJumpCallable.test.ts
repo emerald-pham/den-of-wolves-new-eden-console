@@ -663,3 +663,24 @@ describe('A Nebula ending freezes the explained debrief (E1 consumer)', () => {
       ] }] } } });
   });
 });
+
+describe('Deep Nebula losses across fleet groups (retained from the candidate planner)', () => {
+  it('lets an earlier loss from another fleet group help a later ship there, without showing that group\'s ship', async () => {
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['dione'], memberUids: ['dione-1'] });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['admiral-1'] });
+    put('sessions/s1/players/admiral-1', { ...mock.documents.get('sessions/s1/players/admiral-1'), fleetGroupId: 'fleet-2' });
+    scoutMarker('scan-1');
+    scoutMarker('scan-2');
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+    mock.randomInt.mockImplementation(() => 6);
+
+    // Die 6 + 2 scouting + 1 loss from the other group = 9.
+    await expect(attemptDione()).resolves.toMatchObject({ outcome: 'reached' });
+    expect(mock.documents.get('sessions/s1/serverState/nebulaJumps')).toMatchObject({
+      attempts: { aegis: { groupId: 'fleet-2' }, dione: { groupId: 'fleet-1', priorLosses: 1, total: 9 } },
+    });
+    const view = await getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'dione-1'));
+    expect(JSON.stringify(view)).not.toMatch(/aegis|priorLoss|scout/i);
+  });
+});

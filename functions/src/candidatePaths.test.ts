@@ -35,6 +35,17 @@ describe('candidate source calculations and explicit choices', () => {
     Object.assign(poisoned.sites['6798']!.ships.aegis!, { scouts: 7, total: 8 });
     expect(() => parseCandidateState(poisoned)).toThrow(/malformed|result|private/i);
   });
+  it('fails closed when a stored Ring passage result contains private calculation fields', () => {
+    const a = authority();
+    const state: CandidateState = { revision: 3, sites: { '6798': {
+      code: 'N', coordinate: '6798', groupId: 'fleet-1', materials: 10,
+      researchIds: Object.keys(a.research), shuttleId: 'philia', repairedAt: now, ships: {}, reactors: {},
+    } } };
+    const committed = resolveCandidateAction(a, state, command('ring-passage', { expectedRevision: 3, shipId: 'aegis' }));
+    const poisoned = structuredClone(committed.state);
+    Object.assign(poisoned.sites['6798']!.ships.aegis!, { scouts: 7, total: 8 });
+    expect(() => parseCandidateState(poisoned)).toThrow(/malformed|result|private/i);
+  });
   it('reports each distinct Ring blocker without exposing other candidate locations', () => {
     const view = candidateWorkspace(authority(), empty());
     expect(view.paths[0]).toMatchObject({ code: 'N', materials: 0, materialsRequired: 10,
