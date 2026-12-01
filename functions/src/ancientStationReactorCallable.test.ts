@@ -62,7 +62,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({
 import * as functions from './index';
 
 type Runnable = { run: (request: CallableRequest<Fields>) => Promise<Fields> };
-const contribute = () => (functions as unknown as Record<string, Runnable>).contributeAncientStationReactor;
+const contribute = (): Runnable => (functions as unknown as Record<string, Runnable>).contributeAncientStationReactor!;
 
 const stationPath = 'sessions/s1/serverState/ancientStation';
 const liberatedStation = {
@@ -209,7 +209,7 @@ it('does not end the game while committed Reactor charge is below 18', async () 
   expect(mock.documents.get(stationPath)).not.toHaveProperty('activation');
 });
 
-const view = () => (functions as unknown as Record<string, Runnable>).getAncientStationReactorView;
+const view = (): Runnable => (functions as unknown as Record<string, Runnable>).getAncientStationReactorView!;
 
 it('shows the Station charge and its own ship\'s Reactor only to that ship\'s crew in the liberating group', async () => {
   await expect(view().run(request({ sessionId: 's1' }))).resolves.toEqual({

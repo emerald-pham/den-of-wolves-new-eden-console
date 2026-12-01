@@ -184,17 +184,18 @@ responsive and native proof are missing.
   view is unavailable.
 - `64ee96393`, then `2e88ec296`: mounted on the crew ship console for a
   non-observer in active gameplay.
+- `d25018c1e`, after merging lane `station-recovery`: a test
+  (RED: a fresh client after an unknown outcome minted `reactor-request-2`),
+  then `c8341e111`, which opts the action into `survivesReload: true`. A
+  reloaded console resends the exact request id, and the receipt replays the
+  original result.
 
 Commands: `functions/src/ancientStationReactorCallable.test.ts` (7),
-`src/components/AncientStationReactorPanel.test.tsx` (5), `src/routes/ShipConsole.test.tsx` (123) and
+`src/components/AncientStationReactorPanel.test.tsx` (6), `src/routes/ShipConsole.test.tsx` (123) and
 `actionAdmission.test.ts` pass. `npm run test:copy-consistency` and
 `npm run security:threat-model` pass.
 
 Unresolved:
-- Lane `station-recovery`'s `survivesReload: true` command-client opt-in is not
-  on this branch. Reconciliation should add `survivesReload: true` to
-  `contributeAncientStationReactorAction`, so a cold reload replays the same
-  id. Today an in-tab retry reuses it.
 - Rendered inspection at phone, desktop and short-landscape sizes, the ticker
   browser smoke and native or emulator lost-ack/reload proof were not run. The
   panel reuses existing `console-workspace__section`/`cic-action-button`
