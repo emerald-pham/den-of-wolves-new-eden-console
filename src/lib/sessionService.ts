@@ -11,6 +11,7 @@ import {
 import type { PendingCommand } from '@/store/useSessionStore';
 import { dispatchSessionEvent, dispatchSessionPatch } from '@/lib/sessionDispatch';
 import { deliberateStationChoicePending } from './stationReselect';
+import { beginStationEntry, stationEntryIsCurrent, supersedeStationEntry } from './stationEntryGeneration';
 import { writeSessionDraft } from './sessionDraftStorage';
 import { civilUnrestGrievanceDraft } from './civilUnrestGrievanceDraft';
 import type {
@@ -3350,8 +3351,7 @@ async function selectConsoleRoleAttempt(
 /** How long a console route keeps trying to open its station while live state is away (#461). */
 const STATION_ENTRY_BUDGET_MS = 30_000;
 const STATION_ENTRY_MAX_ATTEMPTS = 4;
-/** A newer station entry or release supersedes a waiting one. */
-let stationEntryGeneration = 0;
+
 export const STATION_ENTRY_INCOMPLETE_MESSAGE =
   'Your station did not open because the live session has not come back. Choose it again from station select, or ask the facilitator.';
 
@@ -3399,7 +3399,7 @@ export async function selectConsoleRole(roleId: string): Promise<void> {
   const sessionId = start.session?.id;
   const uid = start.me?.uid;
   if (!sessionId || !uid) return;
-  const generation = ++stationEntryGeneration;
+  const generation = beginStationEntry(roleId);
   const deadline = Date.now() + STATION_ENTRY_BUDGET_MS;
   const sameIdentity = (): boolean => {
     const state = useSessionStore.getState();
@@ -3417,12 +3417,13 @@ export async function selectConsoleRole(roleId: string): Promise<void> {
   let attempts = 0;
   const progress: StationEntryProgress = { seatWon: false };
   for (;;) {
+    if (!stationEntryIsCurrent(generation) || !sameIdentity()) return;
     if (!hasFreshSessionAuthority() &&
         !await waitForFreshSessionAuthority(sessionId, uid, deadline - Date.now())) {
-      if (generation === stationEntryGeneration) reportIncomplete();
+      if (stationEntryIsCurrent(generation)) reportIncomplete();
       return;
     }
-    if (generation !== stationEntryGeneration) return;
+    if (!stationEntryIsCurrent(generation)) return;
     const prior = useSessionStore.getState().communicationError;
     try {
       if (await selectConsoleRoleAttempt(roleId, progress) === 'retry') {
@@ -3451,8 +3452,10 @@ export async function selectConsoleRole(roleId: string): Promise<void> {
   }
 }
 
+export { cancelStationEntry } from './stationEntryGeneration';
+
 export async function releaseConsoleRole(): Promise<void> {
-  stationEntryGeneration += 1;
+  supersedeStationEntry();
   const before = useSessionStore.getState();
   const checkpoint = before.session
     ? sessionAuthorityCheckpoint(before.session.id, sessionAuthorityUid(before))

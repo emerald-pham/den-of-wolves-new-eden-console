@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { cancelStationEntry } from '@/lib/stationEntryGeneration';
 import { createPortal } from 'react-dom';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import ShipSpecifications from '@/components/ShipSpecifications';
@@ -203,6 +204,11 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
   } | null>(null);
   const [awaitingSecondOfficer, setAwaitingSecondOfficer] = useState(false);
   const consoleEntryAttemptRef = useRef<string | null>(null);
+  // Leaving this console ends the station entry it started (client review finding 3).
+  const enteredRoleRef = useRef<string | null>(null);
+  useEffect(() => () => {
+    if (enteredRoleRef.current) cancelStationEntry(enteredRoleRef.current);
+  }, []);
   const [damageDraws, setDamageDraws] = useState<readonly DamageDraw[]>([]);
   const jumpTransition = shipState?.jumpTransition;
   const [jumpFlashId, setJumpFlashId] = useState<string | null>(null);
@@ -275,6 +281,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
       !current.seats.some((seat) => (seat.roleId ?? seat.id) === consoleRole.id)
     ) return;
     consoleEntryAttemptRef.current = entryKey;
+    enteredRoleRef.current = consoleRole.id;
     void Promise.resolve(selectConsoleRole(consoleRole.id)).catch(() => undefined);
   }, [canClaimConsoleRole, consoleRole, observer, session?.id, seats, visiting]);
 
