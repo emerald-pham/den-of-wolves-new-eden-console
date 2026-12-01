@@ -3,6 +3,7 @@ import type { CallableRequest } from 'firebase-functions/v2/https';
 import * as jumpCallables from './index';
 import { jumpFuelCost, jumpLengthBetween } from './jumpDrive';
 import { populationChange } from './shipPopulation';
+import { SHIP_DAMAGE_DECKS } from './shipDamage';
 import { emptySmallShipState } from './smallShip';
 import { VOYAGE_33_COMMITMENTS, VOYAGE_33_ID } from './voyageAdmission';
 import { emptyVoyage33MovementState } from './voyage33Movement';
@@ -3669,5 +3670,52 @@ describe('pursuit holds for a fleet group with no ship left in play, counting de
     const result = await advance('destroyed-beside-in-play');
     expect(writtenPursuit()).toEqual({ 'fleet-1': 10, 'fleet-2': 4 });
     expect(result).toMatchObject({ currentTurn: 3, phase: 'failure', gameOutcome: { cause: 'pursuit-limit', cycle: 3 } });
+  });
+});
+
+describe('a failed-jump adjudication that settles the fleet keeps its frozen ending (srvfix3 finding 3)', () => {
+  it('does not write a pursuit failure over the success its damage committed', async () => {
+    // Fleet 2's Dione crossed the Ring. Fleet 1's AEGIS, at pursuit 10 with no emergency jump left, is the
+    // last ship in play; its adjudicated damage destroys it on arrival at the Level 5 Survivable Planet,
+    // where pursuit does not fall.
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral', 'dione-captain'];
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.pursuitGroups = { 'fleet-1': 10, 'fleet-2': 2 };
+    mock.cannibalisations = { dione: { reason: 'reached-new-eden', via: 'ring', cycle: 1 } };
+    mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId), destroyed: false } };
+    mock.coordinate = '4454';
+    mock.fuel = 1;
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'settling-failure', emergencyJumpUsed: true } };
+    mock.jumpFailures = {
+      'settling-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'settling-failure', shipId: 'aegis', origin: '4454', destination: '6964',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+    mock.randomInt.mockReturnValue(6);
+
+    const reply = await adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'settling-adjudication',
+      expectedRevision: 0, failureRequestId: 'settling-failure', destination: '6964', consequence: 'full-d6-damage',
+    }));
+
+    expect(reply).not.toHaveProperty('gameOutcome');
+    expect(reply).not.toHaveProperty('pursuitEmergencyWindow');
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({
+      'shipDamage.aegis': expect.objectContaining({ destroyed: true }),
+      phase: 'debrief',
+      gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 1 },
+      debriefSnapshot: expect.objectContaining({ result: 'success', outcome: expect.objectContaining({ candidateCode: 'N' }) }),
+    });
   });
 });
