@@ -1264,3 +1264,28 @@ test('at 320x844 with 200% text, the Roles screen search hint reads in full (#61
   assert.ok(hint.needed <= hint.shown,
     `the hint "${hint.text}" needs ${hint.needed}px and the search shows ${hint.shown}px`);
 });
+
+// #617: the Icebreaker ship route (its 1,200,000-tonne specification is the
+// longest value a ship identity panel holds) fits a 390 px phone at 200% text.
+const ICEBREAKER_PAGE = {
+  name: 'icebreaker-captain-ship', route: '/ships/icebreaker/roles/icebreaker-captain',
+  state: (() => {
+    const state = preparedSession('icebreaker-captain');
+    state.session.activeVesselIds.push('icebreaker');
+    state.session.activeRoleIds.push('icebreaker-captain');
+    return state;
+  })(),
+  ready: '.console-workspace',
+};
+
+test('at 390x844 with 200% text, the Icebreaker ship route has no horizontal overflow, clipping or split title (#617)', async () => {
+  let problems = [];
+  await withConsolePage(ICEBREAKER_PAGE, PHONE, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/${ICEBREAKER_PAGE.name}-390x844-root32.png`, fullPage: true});
+    const {scroll, reaching} = await measurePageScroll(page);
+    if (scroll > 0) problems.push(`scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+    problems.push(...await measurePageFit(page), ...await measureClipping(page),
+      ...(await splitTitleWords(page)).map(shownSplit));
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Icebreaker ship route at 390x844, 32px root:\n${problems.join('\n')}`);
+});
