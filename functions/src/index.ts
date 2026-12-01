@@ -38807,6 +38807,14 @@ export const refreshPresence = onCall<{
       throw new HttpsError('permission-denied', 'Reconnect to the session first.');
     }
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    if (session.get('phase') === 'closed') {
+      // Retained history (#615): an older client's heartbeat renews nothing,
+      // and no station is granted on it.
+      if (activeConsoleRoleId !== undefined) {
+        throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+      }
+      return false;
+    }
     if (instanceId && (!instance || !isLiveGmInstance(instance, player, uid))) {
       throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
     }
