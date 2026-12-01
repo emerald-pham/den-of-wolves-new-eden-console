@@ -2,7 +2,8 @@
 
 Lane branch `lane/ring3-20261201`, cut from `integration/pc10-5-6-20261201` at
 `26f9edfa3`. The integration tip `3f0b80460` (nebula3: #587, #588, #589) was
-merged at `a6e9648bd`. Tickets: #590, #591 and #592, the three follow-ups from
+merged at `a6e9648bd`. Later tips were merged at `9a6b76333`, `7b5fe6bb7` and
+`60fed9ee1` (integration `e6d85b596`, which includes station2 and the bundle split). Tickets: #590, #591 and #592, the three follow-ups from
 `ring2.md`.
 
 Seams tested: the pure client reconciliation (`reconcileSession` as an ordered
@@ -51,7 +52,9 @@ about 1 s under the full parallel load and passed when run alone.
 **fails**: `session-runtime` is 514,755 B. The integration tip alone, without
 this lane's client change, builds it at 514,683 B, so it is already over the
 limit before this lane. This lane adds 72 B. Not fixed here; the integration
-owner needs to resolve it.
+owner needs to resolve it. After the merge of `e6d85b596`, which includes the
+bundle lane's split (#593), the check passes again: `session-runtime` is
+203,073 B on `60fed9ee1`.
 
 **Native V1 rerun with no reload step.** The `showRing` reload is removed. The
 runner now waits for the mounted panel and records `ringPanelShownWithoutReload`.
@@ -88,6 +91,11 @@ runner now waits for the mounted panel and records `ringPanelShownWithoutReload`
   refused as stale ("Navigation changed; refresh before reading the fleet
   plot.") around the facilitator move. Those were stale-read refusals, and the
   run went on.
+- **Final run 6** (`ring3-v1-run6`), clean commit `60fed9ee1`, after the merge of
+  integration tip `e6d85b596` (station2, nebula5 and the bundle lane #593), session
+  `ykqzJkFLX1knGWRJ4PYo`: passed in 56 s. No reload, no refresh, and the same
+  survivor ledger. One `readFleetGroupNavigation` got HTTP 429 (a rate limit
+  on a read). There were no page errors and no heartbeat failures.
 
 **Cohort (each run):** emulator row 4 (Auth, Functions and Firestore emulators
 with a real Vite app); two Playwright Chromium contexts in one headless
@@ -183,14 +191,14 @@ member browsers showed "Final survivors 30,000" and "Lost population 92,500",
 matching the facilitator record read through Admin. The GM's own browser
 debrief was not rendered (the GM is HTTP-only).
 
-## Checks run at the end (after the merges at `a6e9648bd`, `9a6b76333` and `7b5fe6bb7`)
+## Checks run at the end (final head `60fed9ee1`)
 
-On `7b5fe6bb7`: `npm run lint` (0 errors, 23 existing warnings); `npm run build`;
-`node scripts/check-bundle-size.mjs` (fails, already over the limit at the tip: see #590); `npm run build --prefix functions`;
+On `60fed9ee1`: `npm run lint` (0 errors, 23 existing warnings); `npm run build`;
+`node scripts/check-bundle-size.mjs` (passes); `npm run build --prefix functions`;
 `npm run typecheck:functions-tests`;
 `git diff --check origin/integration/pc10-5-6-20261201`; the focused unit and
-Functions suites above; the V1 native runner (runs 3, 4 and 5; run 5 on `7b5fe6bb7`);
-`npm run test:ticker:browser` passed on `a6e9648bd` and again on `7b5fe6bb7` (session projection changed): every smoke viewport, the lifecycle proof and the reduced-motion lifecycle proof.
+Functions suites above; the V1 native runner (runs 3 to 6; run 6 on `60fed9ee1`);
+`npm run test:ticker:browser` passed on `a6e9648bd` and again on `7b5fe6bb7` (session projection changed; not rerun after the last merge, which changed no file this lane touches on the client): every smoke viewport, the lifecycle proof and the reduced-motion lifecycle proof.
 
 ## Assumptions
 
