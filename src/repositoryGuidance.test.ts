@@ -140,7 +140,7 @@ describe('repository guidance', () => {
       ['docs/CONSOLE_ARCHITECTURE.md', 'docs/CONSOLE_ARCHITECTURE.md', 'never accidental SNN defaults'],
       ['docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing', 'docs/PRODUCT_MILESTONE_ASSUMPTIONS.md', 'Printed component sheets control their named ship'],
       ['docs/AGENT_EXECUTION_POLICY.md#test-economy-and-retirement', 'docs/AGENT_EXECUTION_POLICY.md', 'Deliberate retirement is separate from removing an existing test to make a failure pass.'],
-      ['docs/AGENT_EXECUTION_POLICY.md#closeout-after-the-automerge-label', 'docs/AGENT_EXECUTION_POLICY.md', 'schedule one wake-up of this session for the expected CI plus deploy time'],
+      ['docs/AGENT_EXECUTION_POLICY.md#closeout-after-turning-on-auto-merge', 'docs/AGENT_EXECUTION_POLICY.md', 'schedule one wake-up of this session for the expected CI plus deploy time'],
     ] as const) {
       expect(claude, `CLAUDE.md must point to ${pointer}`).toContain(pointer);
       expect(normalize(surface), `${surface} must hold the moved rule`).toContain(rule);
