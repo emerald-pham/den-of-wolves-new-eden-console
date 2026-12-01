@@ -92,13 +92,54 @@ only, so no product test-first pair.
   `uncharged`, attack at Long Range). The existing "prior-cycle retained charge"
   launch refusal is unchanged.
 - Full Functions project after merging the integration tip `e6d85b596`:
-  305 files, 5779 tests passed.
-- `npm run lint`: 0 errors. `npm run build`: passed. Functions `tsc --noEmit`:
-  passed. `git diff --check`: clean.
+  305 files, 5779 tests passed. Again after merging `2107b2cdf` (one test-file
+  conflict with the #603 boarding test, both kept): 305 files, 5856 passed.
+- Final: `npm run lint` 0 errors; `npm run build` and
+  `npm run build --prefix functions` passed; `git diff --check` clean;
+  `src/repositoryGuidance.test.ts` 44 passed.
 
 ### Emulator proof
 
-PENDING
+Row 2, compiled production callables, native Firestore emulator.
+
+- `scripts/test-pc10-5-attack-unheld-craft.emulator.mjs` (new). An ordinary
+  18-player session with no Press Officer; the facilitator draws Dione's eight
+  damage cards with `addShipDamage` before the attack; then the full driver
+  attack.
+  - Base Functions (the integration tip's `index.ts` and
+    `wolfAttackParking.ts`, with this lane's driver): **red**. The emulator log
+    shows "The authoritative shuttle custody state cannot preserve craft during
+    destruction." from `retainedShuttleTransitionForDestruction`, and the driver
+    stops with "Boarding made no progress" (attack `declared` at `boarding`).
+  - Fixed head: **green** on the first attempt. Dione and Shepherd were
+    destroyed, the attack resolved, the Press shuttle was docked at AEGIS with no
+    custody, and the audit recorded
+    `parked: [{ snn-press-shuttle, dione -> aegis }]`.
+  - Merged head (`a050e331f`): **green** on the first attempt. Dione,
+    Icebreaker and Shepherd were destroyed; the Press shuttle parked on AEGIS
+    without custody.
+- 10-run counts (each a full proof run, sequential, on the fixed head):
+  - `test-pc10-3-attack-reconnect.emulator.mjs`, series 1: 8 pass, 2 fail.
+    Series 2 (after the legend wait): 9 pass, 1 fail. **No stall in any of the
+    20 runs**: no custody refusal, no "Boarding made no progress", no
+    "Automatic attack did not reach". All three failures are the same L2.2
+    story 42 assertion: after the EO's reconnect the range panel shows "Dice are
+    already locked by the server." but no hit-slot legends (`[]` instead of
+    `['Missile launchers // 1 hits']`). Series 2 waited 30 s for them, so it is
+    not a render race. It is a reconnect projection defect, not an attack stall
+    (follow-up).
+  - `test-pc10-3-station-loss.emulator.mjs`: 7 pass, 3 fail. This proof runs
+    in the casting window and has no Wolf attack, so it cannot stall at boarding
+    or targeting. Run 1 passed all three subtests, then hung for 13 minutes in
+    teardown (`db.recursiveDelete` of the session); I stopped it, and its orphan
+    Vite on port 5175 made run 2 fail to claim the row. Run 7 failed the T2.1
+    heartbeat-first case: the queued command was not replayed (requests 0).
+- The targeting stall has no separate emulator run: the driver always runs
+  Dione maintenance. Its proof is the trigger-level test above.
+
+Limits: authentication and the GM grant are local fixtures; dice are not seeded
+(Dione was hit on the first attempt each time, but an unhit attempt is retried
+on a fresh session); no browser was used in the unheld-craft proof.
 
 ### Assumptions
 
@@ -118,4 +159,21 @@ PENDING
 
 ### Unresolved acceptance and limits
 
-PENDING
+- Criteria 1 and 2 (boarding completes with a recorded reading; missing
+  maintenance no longer silently stops targeting): met at the trigger seam and,
+  for boarding, natively.
+- Criterion 3 (both proofs pass with no stall in 10 consecutive runs): **no
+  stall in any run**, but neither proof reached 10 consecutive clean passes,
+  for the unrelated defects above.
+- Only the Wolf attack finalization parks unheld craft. The facilitator's
+  `addShipDamage`, maintenance riot destruction and jump damage still refuse to
+  destroy a ship carrying an unheld craft. That is a visible callable refusal,
+  not a stall, but the facilitator cannot destroy Dione in an 18-player game
+  without a Press Officer (follow-up).
+- A craft whose printed owner left while another rostered player holds it still
+  refuses destruction (the existing owner-integrity check).
+- A malformed (not missing) launch-host maintenance record still holds
+  targeting without telling the facilitator: the continuation swallows the
+  error, and no console reads `resolutionBlocker`.
+- No facilitator message was added: boarding now completes, and the parking
+  is recorded in the finalization audit.
