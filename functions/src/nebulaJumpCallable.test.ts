@@ -346,6 +346,32 @@ describe('A ship lost in the Nebula hands its docked craft to the destroyed-host
   });
 });
 
+// b2fix4 finding 2: the craft custody check ran after the die, so a lost roll
+// that hit a custody refusal was thrown away, leaked the hidden loss and was
+// rolled again. The check now runs before any roll, whatever the die would be.
+describe('A ship whose docked craft has a broken custody record is refused before the Nebula roll', () => {
+  for (const [die, outcome] of [[2, 'lost'], [5, 'reached']] as const) {
+    it(`refuses without rolling when the die would have ${outcome}`, async () => {
+      for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5']) scoutMarker(id);
+      patchSession({
+        activeRoleIds: ['admiral', 'executive-officer', 'dione-captain'],
+        shuttleDockings: [{ shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' }],
+        shuttleControl: {
+          pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'ghost', holderUid: 'ghost', revision: 3 },
+        },
+      });
+      mock.randomInt.mockImplementation(() => die);
+      const before = structuredClone(session());
+
+      await expect(attempt('admiral-1')).rejects.toThrow(/Pallas custody record does not match/);
+
+      expect(mock.randomInt).not.toHaveBeenCalled();
+      expect(session()).toEqual(before);
+      expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
+    });
+  }
+});
+
 function attemptDione(fields: Fields = {}) {
   return attemptNebulaJump.run(call({
     sessionId: 's1', shipId: 'dione', requestId: 'nebula-dione-1', expectedRevision: 5, ...fields,
