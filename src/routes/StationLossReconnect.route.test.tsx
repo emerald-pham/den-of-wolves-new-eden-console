@@ -253,3 +253,27 @@ it('still resumes after the listeners reconnect first, so a member who lost the 
     vi.useRealTimers();
   }
 }, 60_000);
+
+// #461 story 8: the reselect notice stays until the station is actually
+// active. A deliberate choice from the chooser goes ahead while it is shown;
+// the notice clears only once that station's console is live.
+it('enters a deliberately reselected station without dismissing the notice, which stays until the station is active', async () => {
+  const user = userEvent.setup();
+  await typeDraftThenLeave(user);
+  stationLossServer.resumeReply = stationLostResumeReply();
+  await reloadTab();
+  window.location.hash = '#/';
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: 'Stations and consoles' }, slow)).toBeInTheDocument();
+  expect(await screen.findByRole('alert')).toHaveTextContent(STATION_LOSS_NOTICE);
+
+  await user.click(screen.getByRole('link', { name: /shepherd \/\/ scientist/i }));
+
+  expect(await screen.findByRole('heading', { name: 'Shepherd' }, slow)).toBeInTheDocument();
+  await waitFor(() => expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe('shepherd-scientist'));
+  await waitFor(() => expect(screen.queryByText(STATION_LOSS_NOTICE)).not.toBeInTheDocument());
+  expect(window.location.hash).toBe('#/ships/shepherd/roles/shepherd-scientist');
+  expect(stationLossServer.callsTo('refreshPresence')).toEqual([
+    expect.objectContaining({ data: expect.objectContaining({ activeConsoleRoleId: 'shepherd-scientist' }) }),
+  ]);
+}, 60_000);
