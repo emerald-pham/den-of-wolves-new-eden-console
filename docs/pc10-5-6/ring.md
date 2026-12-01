@@ -131,9 +131,9 @@ No `firestore.rules` change was needed.
 ## Lane-wide validation
 
 - `npm test` (unit + functions) at `5e97cba52`: 9876 pass, 3 fail. Those three were the transport and error-copy checks, fixed in `bb779c1f0` and rerun green.
-- Final focused and full rerun after merging the integration tip: recorded in the handback.
+- After merging integration tip `8cdf3e49e` (docs only): focused Ring and governance tests pass (functions 150, unit 68). The final `npm test` passes: 702 files, 9892 tests.
 - `npm run lint`: 0 errors. `npm run build` and `npm run build --prefix functions` pass, and `node scripts/check-bundle-size.mjs` passes. `npm run test:copy-consistency` and `test:font-consistency` (63) pass. `git diff --check` is clean.
-- `npm run test:ticker:browser`: see the handback.
+- `npm run test:ticker:browser`: the first run timed out at `press/ready/normal/1440x900`, with the Press view showing offline. That run overlapped other local test runs on this host. The rerun with nothing else running passed: 47/47 node checks, 24 smoke cases and both lifecycle proofs.
 
 Rendered inspection used a throwaway Vite harness: the real panel and CSS with
 a stubbed service, removed afterwards. Chromium ran headless through the locked
