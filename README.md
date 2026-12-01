@@ -169,8 +169,13 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   claim on it.
 - A console route's station entry ends when the route is left, but not on a
   React StrictMode remount (the dev server and browser proofs), which keeps
-  the entry the first mount started. While a station-loss notice is up, only a
-  station link chosen on the chooser for that notice is a deliberate reselect.
+  the entry the first mount started; leaving ends only that route's own entry,
+  never one a newly mounted console for the same role started. While a
+  station-loss notice is up, only a station link chosen on the chooser for that
+  notice is a deliberate reselect, and any other station route is sent back to
+  the chooser; screens that are not stations (Roles, Brief, GM, Escape) open
+  under the notice. A stale seat claim puts back the notice it replaced only
+  for the same session and member.
 - GM and Console are device modes, not freely selectable Firestore roles. Only
   a server-authorized `gm` may enter GM mode; Console is available to session
   members; GM Observer is read-only until its explicit write control is used.

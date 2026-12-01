@@ -655,3 +655,24 @@ it('#611 holds targeting on a malformed Dione maintenance record and tells the f
     remedy: expect.stringMatching(/Attack progress recovery/),
   });
 });
+
+it.each([
+  ['uncharged', { maintenanceCycles: { aegis: {
+    turn: 1, step: 7, revision: 2, results: { '5': 'Reactor powered up.' }, charges: [], refuelled: [],
+  } } }],
+  ['damaged', { shipDamage: { aegis: { damagedSystemIds: ['command-and-control'], destroyed: false } } }],
+] as const)('#627 after targeting, the facilitator summary says C&C was %s while the Executive Officer is aboard',
+  async (reason, sessionFields) => {
+    currentGame({ commander: false });
+    session({ ...sessionFields, turnPhase: {
+      turn: 1, teamPhaseEndsAt: '2026-01-01T00:00:00.000Z', openAirspaceEndsAt: '2026-01-01T00:10:00.000Z',
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    } });
+    for (let run = 0; run < 3; run += 1) await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+    expect(state.currentStep).not.toBe('targeting');
+    expect((state.decisionSummary as Fields | undefined)?.commandAndControl).toMatchObject({
+      status: 'unavailable', reason,
+    });
+  });

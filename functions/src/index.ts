@@ -2789,9 +2789,10 @@ function movementPursuitNavigation(
   shipId: string,
   destination: string,
   chart: 'A' | 'B' | 'C',
+  origin: string,
 ): NavigationState {
   try {
-    return adjustPursuitForMovement(navigation, fleetGroups, shipId, destination, chart);
+    return adjustPursuitForMovement(navigation, fleetGroups, shipId, destination, chart, origin);
   } catch (cause) {
     throw commandError(
       'failed-precondition',
@@ -21226,6 +21227,7 @@ export const moveShipToLocation = onCall<{
           change.shipId,
           move.destination,
           chart,
+          currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000',
         );
         const arrivalPressureRead = await readWolfArrivalPressureForMovement(
           tx, change.sessionId, pursuitFleetGroups, change.shipId,
@@ -21854,6 +21856,7 @@ export const jumpShip = onCall<{
             const nextNavigation = movementPursuitNavigation(
               withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, transitionId),
               emergencyGroups, change.shipId, move.destination, chart,
+              currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000',
             );
             const emergencyDecision = pursuitEmergencyDecisionAfterMovement(
               session, nextNavigation, emergencyGroups, currentTurn, navigationRevision,
@@ -22181,6 +22184,7 @@ export const jumpShip = onCall<{
           change.shipId,
           move.destination,
           chart,
+          currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000',
         );
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
@@ -22992,6 +22996,7 @@ export const adjudicateFailedJump = onCall<{
         const nextNavigation = movementPursuitNavigation(
           withCandidateArrival(movedNavigation, shipId, move.destination, chart, transitionId),
           pursuitFleetGroups, shipId, move.destination, chart,
+          currentNavigation.shipGalacticCoordinates[shipId] ?? '0000',
         );
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
@@ -28220,13 +28225,20 @@ function wolfAttackDecisionSummary(
     commandAndControl = { status: 'passed', actors: executiveOfficers.map(actor) };
   } else if (currentStep !== WOLF_ATTACK_DECLARATION_STEP) {
     const completion = state.get('targetingCompletion');
-    const recorded = isRecord(completion) && completion.turn === turn ? completion.commandAndControl : undefined;
-    const status = recorded === 'redirected' || recorded === 'passed' || recorded === 'unavailable'
-      ? recorded : 'unavailable';
+    const current = isRecord(completion) && completion.turn === turn ? completion : undefined;
+    const recorded = current?.commandAndControl;
+    // The targeting completion records a reason only for a missing Executive
+    // Officer, so an `unavailable` record without one was uncharged, and a
+    // `damaged` record names the damage state (#627).
+    const recordedReason = current?.reason === 'no-configured-executive-officer' ||
+      current?.reason === 'no-current-executive-officer' ? current.reason : undefined;
+    const status = recorded === 'redirected' || recorded === 'passed' ? recorded : 'unavailable';
+    const reason = recorded === 'damaged' ? 'damaged'
+      : recorded === 'unavailable' ? recordedReason ?? 'uncharged'
+        : !executiveOfficerRoleConfigured ? 'no-configured-executive-officer' : 'no-current-executive-officer';
     commandAndControl = {
       status, actors: executiveOfficers.map(actor),
-      ...(status === 'unavailable' ? { reason: !executiveOfficerRoleConfigured
-        ? 'no-configured-executive-officer' : 'no-current-executive-officer' } : {}),
+      ...(status === 'unavailable' ? { reason } : {}),
     };
   } else if (!targeting) {
     commandAndControl = { status: 'waiting-for-force-field', actors: [], reason: 'waiting-for-force-field' };

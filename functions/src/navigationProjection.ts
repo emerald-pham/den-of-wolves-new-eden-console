@@ -242,10 +242,15 @@ export function splitPursuitGroup(
 }
 
 /**
- * Reduce the moving ship's group by the destination's server-owned printed
- * shortest-path depth from 0000, except at the selected chart's Level 5
- * Planet. The existing bounded score carries prior cycle rises and modifiers;
- * movement never increases it and cannot change another group's authority.
+ * Recalculate the moving ship's group after a jump (Player's Guide, Pursuit
+ * Track): the score is 2 per turn minus the group's shortest-path distance from
+ * 0000, so a jump changes it by the distance the group gained or lost. The
+ * group's distance is its furthest ship's, read with the moving ship at
+ * `origin` and then at `destination`; `navigation` may hold either fix for it.
+ * The first ship into a deeper system moves the score once, ships following it
+ * change nothing, and falling back toward 0000 raises it (#626). Arriving at the
+ * selected chart's Level 5 Planet never changes it. The bounded score carries
+ * prior cycle rises and modifiers; no other group's authority changes.
  */
 export function adjustPursuitForMovement(
   navigation: NavigationState,
@@ -253,9 +258,14 @@ export function adjustPursuitForMovement(
   shipId: string,
   destination: string,
   chart: ChartId,
+  origin: string,
 ): NavigationState {
-  const destinationDepth = jumpDistanceBetween('0000', destination);
-  if (destinationDepth === null) {
+  const depthFromStart = (coordinate: string): number => {
+    const depth = jumpDistanceBetween('0000', coordinate);
+    if (depth === null) throw new Error('A movement pursuit fleet-group position is an unprinted coordinate.');
+    return depth;
+  };
+  if (jumpDistanceBetween('0000', destination) === null) {
     throw new Error('Movement pursuit destination contains an unprinted coordinate.');
   }
   const matches = fleetGroups.filter((group) => group.vesselIds.includes(shipId));
@@ -273,14 +283,17 @@ export function adjustPursuitForMovement(
   for (const groupId of Object.keys(navigation.pursuitGroups)) {
     if (!groupsById.has(groupId)) throw new Error(`Pursuit group ${groupId} has no fleet-group authority.`);
   }
-  const groupId = matches[0]!.id;
-  const current = navigation.pursuitGroups[groupId];
-  if (current === undefined) throw new Error(`Fleet group ${groupId} has no pursuit authority.`);
+  const group = matches[0]!;
+  const current = navigation.pursuitGroups[group.id];
+  if (current === undefined) throw new Error(`Fleet group ${group.id} has no pursuit authority.`);
   const destinationSite = organiserSitesForChart(chart)[destination];
-  const reduction = destinationSite?.code === 'G' ? 0 : destinationDepth;
+  if (destinationSite?.code === 'G') return navigation;
+  const groupDistance = (movingShipCoordinate: string): number => Math.max(...group.vesselIds.map((vesselId) =>
+    depthFromStart(vesselId === shipId ? movingShipCoordinate : navigation.shipGalacticCoordinates[vesselId] ?? '')));
+  const change = groupDistance(origin) - groupDistance(destination);
   const pursuitGroups = {
     ...navigation.pursuitGroups,
-    [groupId]: Math.max(0, Math.min(10, current - reduction)),
+    [group.id]: Math.max(0, Math.min(10, current + change)),
   };
   return { ...navigation, pursuitGroups };
 }
