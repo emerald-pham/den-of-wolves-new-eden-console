@@ -2686,3 +2686,26 @@ it.each(['player', 'foreign-role', 'gm-observer'] as const)(
     }
   },
 );
+
+it('mounts the liberated Station Reactor control on the crew ship console', async () => {
+  const state = useSessionStore.getState();
+  if (!state.session || !state.me) throw new Error('Expected the live fixture.');
+  state.setSession({ ...state.session, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'], activeVesselIds: ['aegis'] });
+  state.setMe({ ...state.me, assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  const transport = createInMemoryCommandTransport((callable, payload) => callable === 'getAncientStationReactorView'
+    ? { type: 'ancient-station-reactor-view', sessionId: payload.sessionId, status: 'liberated', revision: 2,
+      chargeCapacity: 9, requiredCapacity: 18, shipId: 'aegis', shipAtStation: true, shipCommitted: false,
+      shipCapacity: 5 }
+    : { status: 'committed', ...payload });
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter></CommandClientContext.Provider>);
+
+  const station = await screen.findByRole('region', { name: 'Ancient Space Station Reactor' });
+  expect(station).toHaveTextContent('Station charge 9 of 18');
+  expect(within(station).getByRole('button', { name: 'Cannibalise this ship\'s Reactor (5 charge)' })).toBeEnabled();
+});

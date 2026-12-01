@@ -1342,7 +1342,64 @@ export interface TotalFleetLossOutcome {
   readonly occurredAt: Timestamp;
 }
 
-export type GameOutcome = PursuitFailureOutcome | TotalFleetLossOutcome;
+/** Member-safe committed candidate ending, such as an activated New Eden Station. */
+export interface CandidateSuccessOutcome {
+  readonly type: 'game-outcome';
+  readonly result: 'success';
+  readonly cause: 'candidate-complete';
+  readonly candidateCode: NewEdenCandidateCode;
+  readonly cycle: number;
+  readonly occurredAt: Timestamp;
+}
+
+export type GameOutcome = PursuitFailureOutcome | TotalFleetLossOutcome | CandidateSuccessOutcome;
+
+/** A committed candidate route step in the immutable debrief explanation. */
+export interface CandidateDebriefPathStep {
+  readonly action: 'ring-repair' | 'ring-passage' | 'sabotage-ring' | 'nebula-jump' |
+    'station-liberation' | 'contribute-reactor' | 'station-activation';
+  readonly result: 'completed' | 'crossed' | 'reached' | 'lost' | 'left-behind' | 'activated';
+  readonly shipId?: VesselId;
+  readonly fuelSpent?: number;
+  readonly capacity?: number;
+  /** Present only in a facilitator view; marks a GM-only audit entry. */
+  readonly audience?: 'members' | 'gm';
+}
+
+/** Entitled, immutable explanation frozen by the server at the one terminal transition. */
+export interface SessionDebriefSnapshot {
+  readonly type: 'session-debrief';
+  readonly version: 1;
+  readonly source: 'candidate' | 'final-cycle' | 'failure-review' | 'success-review';
+  readonly result: 'success' | 'failure' | 'completed';
+  readonly cause: 'candidate-complete' | 'pursuit-limit' | 'total-fleet-loss' | 'final-cycle';
+  readonly cycle: number;
+  readonly occurredAt: Timestamp;
+  readonly committedAt: Timestamp;
+  readonly outcome?: {
+    readonly type: 'game-outcome';
+    readonly result: 'success' | 'failure';
+    readonly cause: 'candidate-complete' | 'pursuit-limit' | 'total-fleet-loss';
+    readonly candidateCode?: 'N' | 'O' | 'P';
+    readonly navigationRevision?: number;
+    readonly cycle: number;
+    readonly occurredAt: Timestamp;
+  };
+  readonly survivorOutcome?: SurvivorOutcome;
+  readonly candidate?: {
+    readonly code: 'N' | 'O' | 'P';
+    readonly groups: readonly {
+      /** Present only in a facilitator view. */
+      readonly groupId?: string;
+      readonly requirements: readonly { readonly id: string; readonly status: 'met' | 'unmet' }[];
+      readonly rolls: readonly { readonly id: string; readonly face?: number; readonly result: 'success' | 'failure';
+        readonly audience?: 'members' | 'gm' }[];
+      readonly losses: readonly { readonly shipId: VesselId; readonly reason: string; readonly audience?: 'members' | 'gm' }[];
+      readonly humanCalls: readonly { readonly id: string; readonly cycle: number; readonly audience?: 'members' | 'gm' }[];
+      readonly path?: readonly CandidateDebriefPathStep[];
+    }[];
+  };
+}
 
 /** Public server-owned custody of a printed shuttle. */
 export interface ShuttleControlEntry {
@@ -1634,6 +1691,8 @@ export interface GameSession {
   };
   readonly gameOutcome?: GameOutcome;
   readonly survivorOutcome?: SurvivorOutcome;
+  /** Server-frozen, audience-filtered debrief explanation. */
+  readonly debriefSnapshot?: SessionDebriefSnapshot;
   readonly pressDispatch?: PressDispatchState;
   readonly fleetTicker?: FleetTickerState;
   readonly maintenanceCycles?: Readonly<Record<string, MaintenanceCycle>>;

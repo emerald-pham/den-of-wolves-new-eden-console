@@ -2329,6 +2329,8 @@ it('automatically opens and restages the exact surviving P Station force in the 
   expect(testState.documents.get('sessions/s1/wolfAttackPreparation/current/audit/p-station-repeat-wolf-attack-test-1'))
     .toMatchObject({ action: 'p-station-survivors-restaged', sourceAttackId: 'wolf-attack-test-1',
       sourceInstanceIds: [roster.at(-1)!.instanceId], actorUid: 'server' });
+  // Surviving Wolves keep the Station occupied: no liberation is recorded.
+  expect(testState.documents.has('sessions/s1/serverState/ancientStation')).toBe(false);
 });
 
 it('stops the P Station repeat without opening a due window when no Wolf ships survive', async () => {
@@ -2383,6 +2385,81 @@ it('stops the P Station repeat without opening a due window when no Wolf ships s
   });
   expect(testState.documents.has('sessions/s1/wolfAttackPreparation/current/audit/p-station-repeat-wolf-attack-test-1'))
     .toBe(false);
+});
+
+it('liberates the Ancient Space Station exactly once when its last Wolf force is destroyed', async () => {
+  const composition = wolfThreatComposition('P', ['wolf-battlestation', ...firstTurnWolfAttackComposition().shipIds]);
+  const pTargeting = resolveWolfTargeting(composition, {}, EXPANDED_WOLF_TARGET_RING, () => 0);
+  openBoardingFixture(pTargeting);
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, chartSelectionLocked: true, chartId: 'B', expansion: 'capybara',
+    capybaraEnabled: true, playerCount: 19, activeVesselIds: [...session.activeVesselIds as string[], 'capybara'] });
+  const statePath = 'sessions/s1/wolfAttackState/current';
+  const state = testState.documents.get(statePath)!;
+  const roster = state.combatRoster as WolfCombatShip[];
+  const snapshot = roster.map(({ instanceId, target }) => ({ instanceId, target }));
+  const emptyRange = (range: 'medium-range' | 'short-range') => ({ range, targetSnapshot: snapshot, targetShifts: [],
+    dice: [], assignments: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
+    destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])) });
+  const targetIds = roster.map(({ instanceId }) => instanceId);
+  const longAction = { actionId: 'long-destroy-all', sourceId: 'test-long-action', range: 'long-range' as const,
+    dice: { count: targetIds.length, sides: 6, successAt: 1, damagePerSuccess: 99 }, maxTargets: targetIds.length };
+  const long = resolveLockedWolfRange({ range: 'long-range', actions: [longAction], roster,
+    locked: { range: 'long-range', dice: [{ actionId: longAction.actionId, sourceId: longAction.sourceId,
+      range: 'long-range', rolls: Array.from({ length: targetIds.length }, () => 1), successes: targetIds.length,
+      damage: targetIds.length * 99, damagePerHit: 99 }] },
+    assignments: [{ actionId: longAction.actionId, targetInstanceIds: targetIds }] });
+  const marker = { type: 'p-station-sequence', sequenceId: 'wolf-p-station-transition-1', groupId: 'fleet-1',
+    chart: 'B', coordinate: '1964', stationId: 'P', sourceTransitionId: 'transition-1', sourceCycle: 1, attackNumber: 1 };
+  put(statePath, { ...state, announcementId: state.attackId, attackNumber: 1,
+    preparationRevision: 2, preparation: { ...(state.preparation as Fields), revision: 2,
+      shipIds: composition.shipIds, compositionKind: 'P', targetGroupId: 'fleet-1' },
+    targetGroupId: 'fleet-1', threatSiteCode: 'P', threatSourceId: 'arrival-transition-1', pStationSequence: marker,
+    combatRoster: long.roster, rangeReceipts: [long.receipt, emptyRange('medium-range'), emptyRange('short-range')] });
+  put('sessions/s1/wolfAttackWindow/current', { status: 'resolved', turn: 1, revision: 5,
+    targetGroupId: 'fleet-1', threatSiteCode: 'P', threatSourceId: 'arrival-transition-1' });
+  put('sessions/s1/wolfAttackPreparation/current', { turn: 1, revision: 2,
+    shipIds: composition.shipIds, targetMode: 'pre-rolled', targetAssignments: [], modifiers: [], notes: '',
+    compositionKind: 'P', targetGroupId: 'fleet-1' });
+  const pressureEntry = {
+    type: 'wolf-base-arrival-pressure', status: 'operational', groupId: 'fleet-1', chart: 'B',
+    coordinate: '1964', siteCode: 'P', sourceShipId: 'aegis', sourceTransitionId: 'transition-1',
+    cycle: 1, revision: 1, attackStatus: 'scheduled', arrivalTiming: 'immediate',
+    minimumBattleStations: 1, minimumOtherShipDamage: 20,
+    missionAccess: 'blockedWhileWolfForcesRemain', recurringUntil: ['allWolfForcesDestroyed'],
+  };
+  const pressurePath = 'sessions/s1/serverState/wolfArrivalPressure/groups/fleet-1';
+  put(pressurePath, { type: 'wolf-base-arrival-pressure-state', groupId: 'fleet-1', chart: 'B', revision: 1,
+    entries: [pressureEntry] });
+  const schedulePath = 'sessions/s1/wolfAttackPressure/arrival-transition-1';
+  put(schedulePath, { type: 'wolf-base-arrival-pressure-schedule', status: 'scheduled', sessionId: 's1',
+    groupId: 'fleet-1', chart: 'B', coordinate: '1964', siteCode: 'P', sourceShipId: 'aegis',
+    sourceTransitionId: 'transition-1', sourceCycle: 1, arrivalTiming: 'immediate',
+    minimumBattleStations: 1, minimumOtherShipDamage: 20,
+    recurringUntil: ['allWolfForcesDestroyed'], missionAccess: 'blockedWhileWolfForcesRemain' });
+  entropy.randomInt.mockReturnValue(0);
+
+  await finishBoardingNormally('p-liberation');
+
+  const stationPath = 'sessions/s1/serverState/ancientStation';
+  const liberated = testState.documents.get(stationPath);
+  expect(liberated).toMatchObject({
+    type: 'ancient-station-state', sessionId: 's1', chart: 'B', coordinate: '1964', groupId: 'fleet-1',
+    liberation: { sequenceId: marker.sequenceId, sourceAttackId: state.attackId,
+      sourceTransitionId: 'transition-1', cycle: 1, liberatedAt: expect.any(String) },
+  });
+  // The arrival's Wolf forces are gone: its source can no longer start an attack
+  // and missions at the Station are no longer blocked.
+  expect(testState.documents.get(pressurePath)).toMatchObject({ revision: 2, entries: [
+    { ...pressureEntry, status: 'cleared', endedBy: 'allWolfForcesDestroyed', revision: 2 },
+  ] });
+  expect(testState.documents.get(schedulePath)).toMatchObject({ status: 'cleared' });
+
+  // Rerunning the lifecycle after finalization records no second liberation.
+  const pressureAfter = structuredClone(testState.documents.get(pressurePath));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get(stationPath)).toEqual(liberated);
+  expect(testState.documents.get(pressurePath)).toEqual(pressureAfter);
 });
 
 it('rechecks the current support holder before returning an exact replay', async () => {

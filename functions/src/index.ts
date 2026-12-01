@@ -3,6 +3,8 @@ import { getAuth as castingAdminAuth } from 'firebase-admin/auth';
 import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
 import { holdTurnAdvancePhase } from './turnInterstitial';
 import { parsedMemberSessionDetails } from './memberSession';
+import { commitTerminal } from './sessionDebrief';
+import { createSessionDebriefCommands } from './sessionDebriefCallable';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
 import { createTurnInterstitialHandler } from './turnInterstitialCallable';
 import { createUnionCraftStartingHostHandler } from './unionCraftSetupCallable';
@@ -22,6 +24,7 @@ import { recordSystemHazard } from './systemHistory';
 import { candidateDiscoveryFromArrival, candidateDiscoveryFromScout } from './candidateDiscovery';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
 import { recordCandidatePlanCheckpoint } from './candidatePlanCheckpoint';
+import { createCandidateCallables } from './candidatePathsCallable';
 import {
   candidateRevealProjectionForCurrentFleetMember,
   type CandidateReveal,
@@ -284,11 +287,14 @@ import {
 } from './jumpDrive';
 import { deriveRoutineWolfAssignment } from './wolfAssignment';
 import {
+  clearAncientStationArrivalPressure,
   parseWolfArrivalPressureState,
   wolfArrivalPressureBlocksMissions,
   wolfArrivalPressureForMovement,
   type WolfArrivalPressure,
+  type WolfArrivalPressureState,
 } from './arrivalPressure';
+import { liberateAncientStation, type AncientStationState } from './ancientStation';
 import {
   firstArrivalMissionOpportunity,
   laterCycleMissionOpportunityIds,
@@ -407,6 +413,10 @@ import {
 } from './shuttleTransit';
 import { createCompleteShuttleArrivalCallable } from './shuttleArrivalCallable';
 import {
+  createContributeAncientStationReactorCallable,
+  createReadAncientStationReactorViewCallable,
+} from './ancientStationReactorCallable';
+import {
   shuttleMovementConflictDetails,
   shuttleMovementConflictForCurrentState,
 } from './shuttleMovementConflict';
@@ -518,6 +528,11 @@ import {
 import { CapybaraDamageDeckExhaustedError, SHIP_DAMAGE_DECKS, drawShipDamage, shipDamage, type ShipDamageState } from './shipDamage';
 import { destructionTransition, escapePodCapacityForShip } from './shipDestruction';
 import { totalFleetLossOutcome } from './totalFleetLoss';
+import {
+  NEBULA_CODE, NEBULA_THRESHOLD, nebulaFleetSettlement, nebulaPriorLosses, nebulaScoutModifier, parseNebulaJumpState,
+  resolveNebulaRoll,
+  type NebulaAttempt, type NebulaJumpState,
+} from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
 import {
   missionDeckStateFromCards,
@@ -604,6 +619,7 @@ import {
 import {
   ACTION_METADATA,
   decideActionAuthorization,
+  phaseFromTurnPhase,
   type ActionId,
   type ActorScope,
 } from './actionMetadata';
@@ -696,6 +712,7 @@ import {
   type WolfFighterLaunchChoiceSourceId,
   type WolfAttackStageState,
   wolfAttackBlocksNormalMovement,
+  wolfPStationRepeatPending,
   pStationRepeatPlanForFinalization,
 } from './wolfAttackDeclaration';
 import {
@@ -1286,6 +1303,24 @@ export const getSmallShipJumpWorkspace = onCall((request) =>
 
 export const jumpSmallShip = onCall((request) =>
   smallShipJumpCallables.jumpSmallShip(request));
+
+// Candidate paths (Ring N, Nebula O, Station P) ported from the preserved PC10
+// candidate. The action that settles every active vessel freezes the one
+// explained debrief through the shared terminal commit, in the same transaction.
+const candidateCallables = createCandidateCallables({
+  db, serverTimestamp: () => FieldValue.serverTimestamp(),
+  requireShipAuthority: (tx, sessionId, uid, shipId, instanceId) =>
+    requireShipCounterAuthority(tx, sessionId, uid, shipId, instanceId, false, true),
+  commitTerminal,
+  survivorOutcome: (session, cycle, occurredAt) => survivorOutcomeForSession(session.id, session,
+    shipDamage(session.get('shipDamage')), cycle, occurredAt),
+});
+
+export const readCandidateWorkspace = onCall((request) => candidateCallables.read(request));
+
+export const executeCandidateAction = onCall((request) => candidateCallables.execute(request));
+
+export const selectCandidateEdition = onCall((request) => candidateCallables.selectEdition(request));
 
 export const getBoardingSecurityTeamLocations = onCall((request) =>
   getBoardingSecurityTeamLocationsCallable(request));
@@ -2103,6 +2138,10 @@ function gmDiscoveryProjectionRef(sessionId: string) {
 
 function playerDiscoveryProjectionRef(sessionId: string, uid: string) {
   return db.doc(`sessions/${sessionId}/playerDiscoveries/${uid}`);
+}
+
+function ancientStationStateRef(sessionId: string) {
+  return db.doc(`sessions/${sessionId}/serverState/ancientStation`);
 }
 
 function wolfArrivalPressureStateRef(sessionId: string, groupId: string) {
@@ -4578,14 +4617,11 @@ function advanceTurnInTransaction(
     if (pursuitAuthority?.legacyMigration) {
       writeTurnPursuitState(tx, sessionId, pursuitAuthority, false);
     }
-    tx.update(sessionRef, {
-      currentTurn: maxTurn,
-      phase: 'debrief',
-      turnPhase: FieldValue.delete(),
-      turnState: FieldValue.delete(),
-      turnStartAnnouncement: FieldValue.delete(),
-      pendingTeamAnnouncements: FieldValue.delete(),
-      fleetTicker,
+    // The final cycle enters debrief through the same one-shot terminal
+    // commit as every other ending, freezing the survivor ledger it reports.
+    commitTerminal(tx, sessionRef, session, {
+      source: 'final-cycle',
+      committedAt: tickerTime,
       survivorOutcome: survivorOutcomeForSession(
         sessionId,
         session,
@@ -4593,17 +4629,24 @@ function advanceTurnInTransaction(
         maxTurn,
         tickerTime,
       ),
-      ...(expiredTurnResources
-        ? {
-          maintenanceCycles: expiredTurnResources.maintenanceCycles,
-          shuttleFuelled: expiredTurnResources.shuttleFuelled,
-        }
-        : {}),
-      ...additionalFields,
-      ...(pursuitAuthority?.legacyHeaderPresent
-        ? { pursuitGroups: removeLegacyNavigationField() }
-        : {}),
-      updatedAt: FieldValue.serverTimestamp(),
+      sessionPatch: {
+        currentTurn: maxTurn,
+        turnPhase: FieldValue.delete(),
+        turnState: FieldValue.delete(),
+        turnStartAnnouncement: FieldValue.delete(),
+        pendingTeamAnnouncements: FieldValue.delete(),
+        fleetTicker,
+        ...(expiredTurnResources
+          ? {
+            maintenanceCycles: expiredTurnResources.maintenanceCycles,
+            shuttleFuelled: expiredTurnResources.shuttleFuelled,
+          }
+          : {}),
+        ...additionalFields,
+        ...(pursuitAuthority?.legacyHeaderPresent
+          ? { pursuitGroups: removeLegacyNavigationField() }
+          : {}),
+      },
     });
     return {
       currentTurn: maxTurn,
@@ -10488,6 +10531,15 @@ export const retargetShuttleTransit = onCall<{
 });
 
 export const completeShuttleArrival = createCompleteShuttleArrivalCallable();
+
+/** Cannibalise one eligible ship Reactor into the liberated Ancient Space Station. */
+export const contributeAncientStationReactor = createContributeAncientStationReactorCallable({
+  survivorOutcome: (session, cycle, occurredAt) =>
+    survivorOutcomeForSession(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt),
+});
+
+/** The caller's own ship Reactor and the liberated Station charge, for that ship's crew. */
+export const getAncientStationReactorView = createReadAncientStationReactorViewCallable();
 
 type AwayMissionDealReply = Readonly<{
   status: 'committed' | 'replayed' | 'stale';
@@ -19160,6 +19212,11 @@ function publicMemberSessionSource(sessionSnap: DocumentSnapshot, sessionId: str
 
 const currentMemberSessionReader = createCurrentMemberSessionReader({ db, projectSession: publicMemberSessionSource });
 export const getCurrentMemberSession = onCall(async request => currentMemberSessionReader(request));
+const sessionDebriefCommands = createSessionDebriefCommands({ db, isLiveGmInstance });
+/** A live GM freezes an authoritative failure into the one immutable debrief. */
+export const beginSessionDebrief = onCall(request => sessionDebriefCommands.begin(request));
+/** A live GM moves the committed debrief to closed retention; play stays frozen. */
+export const closeSession = onCall(request => sessionDebriefCommands.close(request));
 
 /** Redeem a legacy four-digit or current six-digit code and register presence. */
 export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
@@ -19443,7 +19500,28 @@ export const resumeSession = onCall<{ sessionId?: string }>(async (request) => {
     );
   }
   if (sessionSnap.get('phase') === 'closed') {
-    throw commandError('failed-precondition', 'That session has closed.', 'terminal-session');
+    // Closed history is a read-only reload for the original member. The
+    // current-member reader rechecks identity, role, group and kick status in
+    // its own read transaction; this branch restores no presence, seat,
+    // station or active membership, so no new play can follow.
+    const historical = await currentMemberSessionReader({ auth: { uid }, data: { sessionId } });
+    await enforceExpensiveCallableRateLimit(db, { callableName: 'resumeSession', sessionId, uid });
+    const role = playerSnap.get('role') === 'gm' ? 'gm' : 'player';
+    const generation = playerSnap.get('connectionGeneration');
+    return {
+      player: {
+        uid,
+        sessionId,
+        displayName: cleanName(playerSnap.get('displayName'), 'Player', 40),
+        role,
+        seatId: null,
+        ...(role === 'player' ? { fleetGroupId: historical.groupId } : {}),
+        activeConsoleRoleId: null,
+        connectionGeneration: Number.isSafeInteger(generation) && Number(generation) >= 1 ? Number(generation) : 1,
+        joinedAt: isoOf(playerSnap.get('joinedAt')),
+      },
+      session: historical.session,
+    };
   }
 
   await enforceExpensiveCallableRateLimit(db, { callableName: 'resumeSession', sessionId, uid });
@@ -21583,6 +21661,325 @@ export const jumpShip = onCall<{
   });
 });
 
+function nebulaJumpStateRef(sessionId: string): DocumentReference {
+  return db.doc(`sessions/${sessionId}/serverState/nebulaJumps`);
+}
+
+/** The locked chart's Deep Nebula coordinate. */
+function nebulaCoordinateForSession(session: DocumentSnapshot): string {
+  const site = Object.entries(organiserSitesForChart(lockedNavigationChart(session)))
+    .find(([, entry]) => entry.code === NEBULA_CODE);
+  if (!site) throw commandError('failed-precondition', 'The locked chart has no Deep Nebula.', 'malformed-input');
+  return site[0];
+}
+
+/** A fleet group knows the Nebula once one of its vessels recorded the candidate discovery there. */
+function groupDiscoveredNebula(navigation: DocumentSnapshot, vesselIds: readonly string[], coordinate: string): boolean {
+  const history = navigation.exists ? navigation.get('systemHistory') : undefined;
+  return vesselIds.some((shipId) => {
+    const ship = isRecord(history) ? history[shipId] : undefined;
+    const entry = isRecord(ship) ? ship[coordinate] : undefined;
+    const found = isRecord(entry) ? entry.candidateDiscovery : undefined;
+    return isRecord(found) && found.code === NEBULA_CODE;
+  });
+}
+
+function parseStoredNebulaJumps(snapshot: DocumentSnapshot): NebulaJumpState {
+  try {
+    return parseNebulaJumpState(snapshot.exists ? snapshot.data() : undefined);
+  } catch (cause) {
+    throw commandError('failed-precondition',
+      cause instanceof Error ? cause.message : 'The Deep Nebula attempt record is malformed.', 'malformed-input');
+  }
+}
+
+/**
+ * A fleet group's Deep Nebula workspace. Members of the group read each of its
+ * ships' committed outcome and paid fuel; only a live facilitator instance
+ * also reads the private scouting modifier, earlier losses and calculations.
+ */
+export const getNebulaJumpWorkspace = onCall<{
+  sessionId?: unknown; instanceId?: unknown; groupId?: unknown;
+}>(async (request) => {
+  const uid = requireSignedInUid(request.auth);
+  const raw = request.data;
+  if (!isRecord(raw) || Object.keys(raw).some((key) => !['sessionId', 'instanceId', 'groupId'].includes(key)) ||
+      typeof raw.sessionId !== 'string' || !/^[\w-]{1,128}$/.test(raw.sessionId) ||
+      (raw.instanceId !== undefined && (typeof raw.instanceId !== 'string' || !/^[\w-]{1,128}$/.test(raw.instanceId))) ||
+      (raw.groupId !== undefined && (typeof raw.groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(raw.groupId)))) {
+    throw new HttpsError('invalid-argument', 'Choose a current session to read the Deep Nebula workspace.');
+  }
+  const sessionId = raw.sessionId;
+  const instanceId = raw.instanceId as string | undefined;
+  return db.runTransaction(async (tx: Transaction) => {
+    const [session, player, instance, groups, navigation, stored, markers] = await Promise.all([
+      tx.get(db.doc(`sessions/${sessionId}`)),
+      tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+      instanceId ? tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)) : Promise.resolve(undefined),
+      tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
+      tx.get(navigationStateRef(sessionId)),
+      tx.get(nebulaJumpStateRef(sessionId)),
+      tx.get(db.collection(`sessions/${sessionId}/deepNebulaScans`)),
+    ]);
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const facilitator = player.get('role') === 'gm';
+    if (facilitator ? !instance || !isLiveGmInstance(instance, player, uid)
+      : !playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], player, new Date())) {
+      throw new HttpsError('permission-denied', 'A current fleet member or facilitator instance is required.');
+    }
+    const groupId = facilitator ? raw.groupId : player.get('fleetGroupId');
+    const group = groups.docs.map((snapshot) => fleetGroupRecord(snapshot.data()))
+      .find((entry) => entry?.id === groupId);
+    if (!group || (!facilitator && !group.memberUids.includes(uid))) {
+      throw new HttpsError('permission-denied', 'Deep Nebula results stay within the current fleet group.');
+    }
+    const cycle = sessionTurn(session.get('currentTurn'));
+    const coordinate = nebulaCoordinateForSession(session);
+    const activeVesselIds = activeVesselIdsForSession(session);
+    const vesselIds = group.vesselIds.filter((shipId) => activeVesselIds.includes(shipId));
+    const base = { type: 'nebula-jump-workspace' as const, sessionId, groupId: group.id, cycle };
+    if (!groupDiscoveredNebula(navigation, vesselIds, coordinate)) return { ...base, coordinate: null, ships: [] };
+    const state = parseStoredNebulaJumps(stored);
+    const damage = shipDamage(session.get('shipDamage'));
+    const coordinates = navigationStateForSession(navigation, session, activeVesselIds).shipGalacticCoordinates;
+    const open = session.get('phase') === 'active' && !session.get('pursuitEmergencyWindow') &&
+      phaseFromTurnPhase(session.get('turnPhase')) === 'coordination';
+    const ships = vesselIds.map((shipId) => {
+      const attempt = state.attempts[shipId];
+      if (attempt) {
+        return { shipId, status: attempt.outcome, canAttempt: false, blocker: 'Original result retained.',
+          result: { outcome: attempt.outcome, fuelSpent: attempt.fuelSpent, cycle: attempt.cycle } };
+      }
+      const readiness = nebulaShipReadiness(session, coordinates, shipId, coordinate);
+      const blocker = readiness.blocker ?? (open ? undefined : 'Long jumps open during Coordination Phase.');
+      return {
+        shipId, status: damage[shipId]?.destroyed === true ? 'destroyed' : 'awaiting',
+        canAttempt: blocker === undefined, fuelCost: readiness.fuelCost,
+        revision: vesselActionRevision(session, shipId), ...(blocker ? { blocker } : {}),
+      };
+    });
+    return {
+      ...base, coordinate, ships,
+      ...(facilitator ? { private: {
+        scoutModifier: nebulaScoutModifier(markers.docs.map((marker) => ({ id: marker.id, data: marker.data() })),
+          { sessionId, coordinate, cycle }),
+        priorLosses: nebulaPriorLosses(state, coordinate),
+        threshold: NEBULA_THRESHOLD,
+        attempts: vesselIds.flatMap((shipId) => state.attempts[shipId] ? [state.attempts[shipId]] : []),
+      } } : {}),
+    };
+  });
+});
+
+/** One ship's current Deep Nebula long-jump requirements, shared by the workspace and the attempt. */
+function nebulaShipReadiness(
+  session: DocumentSnapshot,
+  coordinates: Readonly<Record<string, string>>,
+  shipId: string,
+  coordinate: string,
+): Readonly<{ fuelCost: number; fuel: number; blocker?: string }> {
+  const cycle = sessionTurn(session.get('currentTurn'));
+  const damage = shipDamage(session.get('shipDamage'))[shipId];
+  const upgrades = isRecord(session.get('shipUpgrades')) ? session.get('shipUpgrades')[shipId] : undefined;
+  const upgraded = Array.isArray(upgrades) && upgrades.includes('jump-drive');
+  let fuelCost: number;
+  try {
+    fuelCost = jumpFuelCost(shipId, 'long', upgraded);
+  } catch {
+    return { fuelCost: 0, fuel: 0, blocker: 'This ship has no long-jump drive.' };
+  }
+  const fuel = shipResources(session.get('shipResources'))[shipId]?.fuel ?? 0;
+  const cycles = session.get('maintenanceCycles');
+  const current = isRecord(cycles) && isRecord(cycles[shipId]) ? cycles[shipId] as Record<string, unknown> : {};
+  const charged = current.turn === cycle && Array.isArray(current.charges) && current.charges.includes('jump-drive');
+  const blocker = damage?.destroyed === true ? 'Lost or destroyed ship.'
+    : coordinates[shipId] !== coordinate ? 'Arrive at the Deep Nebula first.'
+      : shipJumpStates(session.get('shipJumpStates'))[shipId]?.lastJumpTurn === cycle ? 'This ship already jumped this cycle.'
+        : damage?.damagedSystemIds.includes('jump-drive') === true ? 'Repair the Jump Drive before the long jump.'
+          : !charged ? 'Charge the Jump Drive in Team Phase before the long jump.'
+            : fuel < fuelCost ? `This ship needs ${fuelCost} fuel for its long jump.` : undefined;
+  return { fuelCost, fuel, ...(blocker ? { blocker } : {}) };
+}
+
+function requireNebulaJumpRequest(raw: unknown): {
+  sessionId: string; shipId: string; requestId: string; expectedRevision: number; instanceId?: string;
+} {
+  const keys = ['sessionId', 'shipId', 'requestId', 'expectedRevision', 'instanceId'];
+  if (!isRecord(raw) || Object.keys(raw).some((key) => !keys.includes(key)) ||
+      typeof raw.sessionId !== 'string' || !/^[\w-]{1,128}$/.test(raw.sessionId) ||
+      typeof raw.shipId !== 'string' || !/^[\w-]{1,64}$/.test(raw.shipId) ||
+      typeof raw.requestId !== 'string' || !/^[\w-]{1,128}$/.test(raw.requestId) ||
+      !Number.isSafeInteger(raw.expectedRevision) || (raw.expectedRevision as number) < 0 ||
+      (raw.instanceId !== undefined && (typeof raw.instanceId !== 'string' || !/^[\w-]{1,128}$/.test(raw.instanceId)))) {
+    throw new HttpsError('invalid-argument', 'Choose one current ship for the Deep Nebula long jump.');
+  }
+  return raw as { sessionId: string; shipId: string; requestId: string; expectedRevision: number; instanceId?: string };
+}
+
+function isNebulaJumpReply(value: unknown): value is Record<string, unknown> {
+  return isVesselActionResult(value) &&
+    (value.status === 'stale' || ((value.status === 'committed' || value.status === 'recovered') &&
+      (value.outcome === 'reached' || value.outcome === 'lost')));
+}
+
+/**
+ * One ship's Deep Nebula long jump. The server rolls one die and adds the
+ * private scouting modifier and earlier losses at this Nebula; the crew sees
+ * only the committed outcome and the fuel it paid.
+ */
+export const attemptNebulaJump = onCall<{
+  sessionId?: unknown; shipId?: unknown; requestId?: unknown; expectedRevision?: unknown; instanceId?: unknown;
+}>(async (request) => {
+  const uid = commandCallerUid(request.auth);
+  const command = requireNebulaJumpRequest(request.data);
+  const { sessionId, shipId, requestId, instanceId } = command;
+  const fingerprint = vesselActionFingerprint('nebula-jump', sessionId, requestId, uid, instanceId ?? null,
+    command.expectedRevision, { shipId });
+  const now = new Date();
+  // Firestore may retry the transaction callback: keep the one server die.
+  let die: number | undefined;
+  return db.runTransaction(async (tx) => {
+    const actor = await readShipCounterCommand(tx, sessionId, uid, shipId, instanceId);
+    const { session, player } = actor;
+    const [navigation, groups, players, stored, markers] = await Promise.all([
+      tx.get(navigationStateRef(sessionId)),
+      tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
+      tx.get(db.collection(`sessions/${sessionId}/players`)),
+      tx.get(nebulaJumpStateRef(sessionId)),
+      tx.get(db.collection(`sessions/${sessionId}/deepNebulaScans`)),
+    ]);
+    const currentRevision = vesselActionRevision(session, shipId);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'attemptNebulaJump',
+        actor: facilitatorAdmissionActor(uid, actor),
+        authorizeAfterReceipt: () => requireShipCrewAuthority(tx, sessionId, uid, actor, shipId, {
+          instanceId, scopedGmGrant: true,
+        }),
+        denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
+        preconditions: () => {
+          requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          requireUsableShip(session, shipId);
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, sessionId, requestId, shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, shipId, currentRevision, requestId, 'nebula-jump'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'Deep Nebula jump',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isNebulaJumpReply,
+      replayed: replayedCommittedVesselAction,
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
+        const cycle = sessionTurn(session.get('currentTurn'));
+        const coordinate = nebulaCoordinateForSession(session);
+        const activeVesselIds = activeVesselIdsForSession(session);
+        const group = groups.docs.map((snapshot) => fleetGroupRecord(snapshot.data()))
+          .find((entry) => entry?.vesselIds.includes(shipId));
+        if (!group || !groupDiscoveredNebula(navigation, group.vesselIds, coordinate)) {
+          throw commandError('failed-precondition', 'This fleet group has not discovered the Deep Nebula.', 'conflict');
+        }
+        const state = parseStoredNebulaJumps(stored);
+        const original = state.attempts[shipId];
+        if (original) {
+          // One attempt per ship: a reached, lost or same-cycle ship receives
+          // its committed result again, with no roll, loss or fuel payment.
+          return { kind: 'no-op', reply: {
+            status: 'recovered' as const, sessionId, requestId, shipId, outcome: original.outcome,
+            fuelSpent: original.fuelSpent, remainingFuel: original.remainingFuel, cycle: original.cycle,
+            summary: 'Original Deep Nebula result retained. This ship cannot attempt the long jump again.',
+            ...vesselActionEnvelope(session, player, uid, shipId, currentRevision, requestId, 'nebula-jump'),
+          } };
+        }
+        const coordinates = navigationStateForSession(navigation, session, activeVesselIds).shipGalacticCoordinates;
+        const readiness = nebulaShipReadiness(session, coordinates, shipId, coordinate);
+        if (readiness.blocker) throw commandError('failed-precondition', readiness.blocker, 'conflict');
+        die ??= randomInt(1, 7);
+        const scoutModifier = nebulaScoutModifier(markers.docs.map((marker) => ({ id: marker.id, data: marker.data() })),
+          { sessionId, coordinate, cycle });
+        const priorLosses = nebulaPriorLosses(state, coordinate);
+        const roll = resolveNebulaRoll({ die, scoutModifier, priorLosses });
+        const remainingFuel = readiness.fuel - readiness.fuelCost;
+        const revision = currentRevision + 1;
+        const occurredAt = now.toISOString();
+        const attempt: NebulaAttempt = {
+          shipId, groupId: group.id, coordinate, requestId, actorUid: uid, cycle, outcome: roll.outcome, die,
+          scoutModifier, priorLosses, total: roll.total, threshold: NEBULA_THRESHOLD,
+          fuelSpent: readiness.fuelCost, remainingFuel, committedAt: occurredAt,
+        };
+        const cycles = session.get('maintenanceCycles');
+        const currentCycle = isRecord(cycles) && isRecord(cycles[shipId]) ? cycles[shipId] as Record<string, unknown> : {};
+        const charges = Array.isArray(currentCycle.charges) ? currentCycle.charges : [];
+        writes.set(nebulaJumpStateRef(sessionId), {
+          revision: state.revision + 1, attempts: { ...state.attempts, [shipId]: attempt },
+        });
+        const lost = roll.outcome === 'lost';
+        if (lost) {
+          // Lost with all hands: the ship closes and its crew takes the
+          // existing destroyed-ship route back into play.
+          markPlayersForShipEscape(writes, players.docs, shipId, `nebula-loss-${requestId}`, revision);
+        }
+        const priorDamage = shipDamage(session.get('shipDamage'));
+        const nextDamage = lost
+          ? { ...priorDamage, [shipId]: { damagedSystemIds: [], ...priorDamage[shipId], destroyed: true } }
+          : priorDamage;
+        const lossPatch = lost ? { [`shipDamage.${shipId}`]: nextDamage[shipId], [`shipSurvivors.${shipId}`]: 0 } : {};
+        const settlement = nebulaFleetSettlement({ ...state.attempts, [shipId]: attempt }, activeVesselIds,
+          (vesselId) => nextDamage[vesselId]?.destroyed === true);
+        const gameOutcome = settlement === 'success'
+          ? { type: 'game-outcome' as const, result: 'success' as const, cause: 'candidate-complete' as const,
+            candidateCode: NEBULA_CODE, cycle, occurredAt }
+          : settlement === 'failure' ? totalFleetLossOutcome(activeVesselIds, nextDamage, cycle, occurredAt) : undefined;
+        if (settlement === 'failure' && !gameOutcome) {
+          throw commandError('failed-precondition', 'The fleet loss could not be settled; retry after refresh.', 'conflict');
+        }
+        const survivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors') : {};
+        const settledSession = {
+          get: (field: string) => field === 'shipSurvivors' && lost ? { ...survivors, [shipId]: 0 } : session.get(field),
+        } as unknown as DocumentSnapshot;
+        const terminalPatch = gameOutcome ? {
+          phase: settlement,
+          gameOutcome,
+          survivorOutcome: survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt),
+          turnPhase: FieldValue.delete(), turnState: FieldValue.delete(), turnStartAnnouncement: FieldValue.delete(),
+        } : {};
+        writes.update(db.doc(`sessions/${sessionId}`), {
+          ...lossPatch,
+          [`shipResources.${shipId}.fuel`]: remainingFuel,
+          [`maintenanceCycles.${shipId}`]: {
+            ...currentCycle,
+            charges: charges.filter((charge) => charge !== 'jump-drive'),
+            results: {
+              ...(isRecord(currentCycle.results) ? currentCycle.results : {}),
+              ftl: `Deep Nebula long jump // ${roll.outcome === 'reached' ? 'reached New Eden' : 'lost in the Nebula'}.`,
+            },
+          },
+          [`shipJumpStates.${shipId}`]: { ...shipJumpStates(session.get('shipJumpStates'))[shipId], lastJumpTurn: cycle },
+          ...vesselActionRevisionPatch(shipId, revision),
+          ...terminalPatch,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        const reply = {
+          ...(gameOutcome ? { gameOutcome } : {}),
+          status: 'committed' as const, sessionId, requestId, shipId, outcome: roll.outcome,
+          fuelSpent: readiness.fuelCost, remainingFuel, cycle,
+          summary: roll.outcome === 'reached'
+            ? 'Long jump committed. The ship reached New Eden within the Deep Nebula.'
+            : 'Long jump committed. The ship was lost within the Deep Nebula.',
+          ...vesselActionEnvelope(session, player, uid, shipId, revision, requestId, 'nebula-jump'),
+        };
+        return { kind: 'commit', reply, writes: writes.writes };
+      },
+    });
+    return reply;
+  });
+});
+
 /** Active-GM view of only still-current, unresolved failed jumps. */
 export const listUnresolvedJumpFailures = onCall<{
   sessionId?: string;
@@ -22416,6 +22813,14 @@ export const advanceTurn = onCall<{
             activePhase.airspace.state !== 'lifted'
               ? 'Advance is available only after the current Team Phase opens Coordination.'
               : 'A cycle phase timer is still active. Confirm the override to advance early.',
+            'invalid-phase',
+          );
+        }
+        const stationAttack = await tx.get(db.doc(`sessions/${advance.sessionId}/wolfAttackState/current`));
+        if (stationAttack.exists && wolfPStationRepeatPending(stationAttack.data())) {
+          throw commandError(
+            'failed-precondition',
+            'Surviving Ancient Station Wolves attack again this cycle. Resolve the Station attack before advancing.',
             'invalid-phase',
           );
         }
@@ -27533,6 +27938,47 @@ async function reconcileWolfAttackBoarding(
     return;
   }
   if (pStationRepeat) resolvedState.pStationRepeat = pStationRepeat;
+  // The last Wolf force of a Station sequence liberates the Station once. Its
+  // arrival source is cleared in the same transaction, so it can no longer
+  // start an attack or block missions there.
+  let stationLiberation: { station: AncientStationState; pressure?: WolfArrivalPressureState;
+    pressureRef: DocumentReference; scheduleRef?: DocumentReference } | undefined;
+  if (pStationRepeat?.status === 'stopped' && pStationSequence) {
+    const sourceTransitionId = String(pStationSequence.sourceTransitionId);
+    const stationRef = ancientStationStateRef(sessionId);
+    const pressureRef = wolfArrivalPressureStateRef(sessionId, String(pStationSequence.groupId));
+    const scheduleRef = db.doc(`sessions/${sessionId}/wolfAttackPressure/arrival-${sourceTransitionId}`);
+    const [stationSnapshot, pressureSnapshot, scheduleSnapshot] = await Promise.all([
+      tx.get(stationRef), tx.get(pressureRef), tx.get(scheduleRef),
+    ]);
+    let transition: ReturnType<typeof liberateAncientStation>;
+    try {
+      transition = liberateAncientStation({
+        sessionId, finalizedState: resolvedState, survivingWolfShips: receipt.survivingWolfShips,
+        stopped: pStationRepeat, current: stationSnapshot.exists ? stationSnapshot.data() : undefined,
+        liberatedAt: committedAt,
+      });
+    } catch {
+      // Malformed Station authority keeps the lifecycle pending for repair.
+      return;
+    }
+    if (transition.status === 'liberated') {
+      // Liberation follows the verified sequence alone. Its operational arrival
+      // source is cleared when present; an absent or already-ended source has
+      // nothing left to start.
+      const pressureState = pressureSnapshot.exists
+        ? parseWolfArrivalPressureState(pressureSnapshot.data(), transition.state.chart) : undefined;
+      const operational = pressureState?.entries.some((entry) =>
+        entry.sourceTransitionId === sourceTransitionId && entry.siteCode === 'P' && entry.status === 'operational');
+      const liveSchedule = scheduleSnapshot.exists && scheduleSnapshot.get('status') === 'scheduled' &&
+        scheduleSnapshot.get('siteCode') === 'P' && scheduleSnapshot.get('sourceTransitionId') === sourceTransitionId;
+      stationLiberation = { station: transition.state, pressureRef };
+      if (pressureState && operational) {
+        stationLiberation.pressure = clearAncientStationArrivalPressure(pressureState, sourceTransitionId);
+      }
+      if (liveSchedule) stationLiberation.scheduleRef = scheduleRef;
+    }
+  }
   const reopenedPhase: ActiveTurnPhase = {
     ...phase, airspace: { ...phase.airspace, state: 'lifted', tickerActive: true },
   };
@@ -27657,6 +28103,18 @@ async function reconcileWolfAttackBoarding(
       sequenceId: pStationRepeat.sequenceId, pStationRepeat,
       sourceInstanceIds: pStationRepeat.sourceInstanceIds, survivors: pStationRepeat.survivors,
       createdAt: FieldValue.serverTimestamp(),
+    });
+  }
+  if (stationLiberation) {
+    tx.set(ancientStationStateRef(sessionId), {
+      ...stationLiberation.station, updatedAt: FieldValue.serverTimestamp(),
+    });
+    if (stationLiberation.pressure) {
+      tx.set(stationLiberation.pressureRef, { ...stationLiberation.pressure, updatedAt: FieldValue.serverTimestamp() });
+    }
+    if (stationLiberation.scheduleRef) tx.update(stationLiberation.scheduleRef, {
+      status: 'cleared', clearedBy: 'allWolfForcesDestroyed', clearedAttackId: attackId,
+      updatedAt: FieldValue.serverTimestamp(),
     });
   }
   tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), resolvedState);

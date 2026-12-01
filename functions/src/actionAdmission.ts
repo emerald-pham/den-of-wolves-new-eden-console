@@ -443,6 +443,27 @@ export const ACTION_ADMISSION = {
     callSite: 'Any active member of any role (no GM or console check); only after the ' +
       'airspace-closed timer ends and while the timer is not paused; idempotent once lifted.',
   },
+  attemptNebulaJump: {
+    actor: [['active-player', 'player-role'], ['active-player', 'verified-facilitator']],
+    wolfAttack: 'holds',
+    revision: 'required',
+    revisionFields: ['expectedRevision'],
+    callSite: 'Coordination Phase in an active session, the named ship usable (not in mutiny) and in a fleet ' +
+      'group that discovered the Deep Nebula; the ship must be at the Nebula, not destroyed, not already ' +
+      'jumped this cycle, with a charged undamaged Jump Drive and its printed long-jump fuel.',
+    actorAfterReceipt: 'An active configured role aboard the named ship (pending or historical replacement ' +
+      'refused), or for a facilitator the scoped GM ship console write grant for that ship; a crew member ' +
+      'who later lost the ship still reads back their own committed attempt.',
+  },
+  beginSessionDebrief: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Requires a live GM instance before any receipt replay; commits only from a committed ' +
+      'failure or candidate success; an actor-bound request ID replays its original result, and a ' +
+      'competing request after the one commit reports it without writing again.',
+  },
   beginShuttleTransit: {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
@@ -564,6 +585,15 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedCycle', 'expectedPausedAt'],
     callSite: 'Any active session member of any role may clear the held cycle briefing; the ' +
       'current cycle and hold pausedAt must match.',
+  },
+  closeSession: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Requires a live GM instance before any receipt replay; closes only a debrief ' +
+      'whose frozen snapshot validates; an actor-bound request ID replays its original result, ' +
+      'and a competing close after the one commit reports it without writing again.',
   },
   commitAegisEnrichedWarheadChoice: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -725,6 +755,17 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: 'Before the receipt: the Gorgoneion path needs the unique current Captain; ' +
       'a shuttle path refuses a pending replacement, then an escape; every path must be aboard the ' +
       'source host in its current fleet group.',
+  },
+  contributeAncientStationReactor: {
+    actor: [['active-player', 'player-role', 'not-escaping']],
+    wolfAttack: 'holds',
+    revision: 'required',
+    revisionFields: ['expectedRevision'],
+    callSite: 'Active gameplay; the Station must be liberated, the caller and ship in its liberating fleet ' +
+      'group, the ship at the Station, not destroyed and not already committed; capacity is derived ' +
+      'server-side from the printed Reactor, upgrade and damage.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller must hold a ' +
+      'core console of the named ship.',
   },
   completeShuttleArrival: {
     actor: [['active-player', 'player-role']],
@@ -994,6 +1035,24 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: 'Before the receipt: a pending replacement, a mutinous AEGIS and the ' +
       'console rules are refused, and a GM needs a scoped GM ship write grant for aegis.',
   },
+  executeCandidateAction: {
+    actor: [
+      ['active-player', 'player-role'],
+      ['active-player', 'verified-facilitator'],
+    ],
+    wolfAttack: { exception: 'A fresh candidate action is refused while the current Wolf attack is ' +
+      'unresolved (Coordination is closed); an exact original receipt still replays.' },
+    revision: 'required',
+    revisionFields: ['expectedRevision', 'expectedGroupId'],
+    callSite: 'A player must belong to the expected current fleet group, which must hold an entitled ' +
+      'arrival or scout discovery of the candidate. Ship actions need the ship counter authority of an ' +
+      'active role aboard that ship, or a GM scoped ship write grant; research needs the current Shepherd ' +
+      'Scientist holding Endeavour; an Engineering Shuttle needs its current holder; Ring sabotage is ' +
+      'facilitator-only. Fresh actions need the active phase and an open Coordination Phase.',
+    handlerAuthorization: 'Ring sabotage and fleet-group choice are facilitator-only in the domain step; ' +
+      'ship, research and shuttle actions are limited to the current ship crew, Scientist or shuttle holder.',
+    ownReceipt: 'Ported with the preserved PC10 candidate (aa9dca78): its request-bound receipt in candidateActionReceipts stores the actor fingerprint and the committed reply, and the Ring passage and Nebula jump results that recovery replays after debrief. Moving it onto the module would change those stored shapes and the retained candidate evidence; migration is a follow-up.',
+  },
   extendAirspaceWindow: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'holds',
@@ -1100,6 +1159,16 @@ export const ACTION_ADMISSION = {
       'seat, no pending replacement), Gorgoneion admitted and docked at an active host, before the ' +
       'first mission card is dealt and support unused; writes the caller\'s private view document.',
   },
+  getNebulaJumpWorkspace: {
+    actor: [['active-player', 'player-role'], ['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read-only fleet-group projection: a player reads only their own current fleet group, a ' +
+      'facilitator names a group from a live owned GM instance; readable in every session phase so a ' +
+      'committed Deep Nebula result survives reconnect and the ending. Only the facilitator view carries ' +
+      'the private scouting modifier, earlier losses and calculations.',
+  },
   getPdfEscortWingLaunch: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
     wolfAttack: { exception: 'Returns a waiting view unless the declared attack is at its ' +
@@ -1162,6 +1231,15 @@ export const ACTION_ADMISSION = {
       'instance verified), the assigned Wolf Commander or the offer\'s current target captain see ' +
       'the offer; everyone else gets offer null.',
     openQuestion: 'The GM visibility branch uses role gm without verifying a live GM instance.',
+  },
+  getAncientStationReactorView: {
+    actor: [['player-role']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read-only: returns the same unavailable view to anyone who is not an unreplaced, non-escaping ' +
+      'core crew member of a ship in the liberated Station\'s fleet group, and before liberation.',
+    handlerAuthorization: 'The caller must hold a core console of a ship in the Station\'s liberating fleet group.',
   },
   getWolfAttackThreatWindowOptions: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1628,6 +1706,18 @@ export const ACTION_ADMISSION = {
       'control, is a member of a current fleet group containing Boa\'s single docked host, with ' +
       'pending replacement and replacement role refused, Capybara expansion enabled, active phase ' +
       'and current cycle; a candidate-disposition player is refused.',
+  },
+  readCandidateWorkspace: {
+    actor: [
+      ['active-player', 'player-role'],
+      ['active-player', 'verified-facilitator'],
+    ],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read-only candidate workspace for the caller\'s current fleet group (a player) or a chosen ' +
+      'group (the GM); only entitled discoveries appear; private calculations reach only a verified GM ' +
+      'instance; it stays readable after the ending so original results remain available.',
   },
   readEndeavourEcmDeviceWorkspace: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -2326,6 +2416,15 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Runs on each session write whose closure schedule changed; enqueues the deadline or ' +
       'pause-watch task and never mutates a session.',
+  },
+  selectCandidateEdition: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'required',
+    revisionFields: ['expectedRevision', 'expectedGroupId'],
+    callSite: 'Only the verified GM instance, while the session is active; the N/O rules edition locks once ' +
+      'any fleet group starts a Ring or Nebula action.',
+    ownReceipt: 'Ported with the preserved PC10 candidate (aa9dca78): its request-bound receipt in candidateActionReceipts stores the actor fingerprint and the committed reply, and the Ring passage and Nebula jump results that recovery replays after debrief. Moving it onto the module would change those stored shapes and the retained candidate evidence; migration is a follow-up.',
   },
   sendFleetGroupMessage: {
     actor: [['active-player']],

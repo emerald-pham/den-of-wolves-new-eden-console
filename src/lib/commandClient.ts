@@ -58,6 +58,16 @@ export interface ActionSpec<Reply> {
    * refusal says nothing about the earlier attempt (the scout taxi courier).
    */
   readonly keepsUnknownRequestOnRefusal?: true;
+  /**
+   * Keep a request id with an unknown outcome in this tab's session storage, so
+   * the same account's reloaded console resends it as an exact retry and the
+   * server's command receipt returns the original committed result. Set it only
+   * for an action on the command-receipt envelope whose lost acknowledgement
+   * must not become a second attempt (a Station Reactor contribution). The
+   * entry is keyed by callable, session, account and retry identity; a reply or
+   * a confirmed rejection removes it.
+   */
+  readonly survivesReload?: true;
 }
 
 export type CommandResult<Reply> =
@@ -157,6 +167,26 @@ const UNBOUND_REPLY_ERROR: NormalizedCommandError = {
   message: commandErrorGuidance('unknown'),
 };
 
+const RELOAD_RECOVERY_PREFIX = 'dow.unknown-command:';
+
+/** This tab's reload-surviving unknown-outcome request ids; storage failures only lose recovery. */
+const reloadRecovery = {
+  read(key: string): string | undefined {
+    try {
+      const value = window.sessionStorage.getItem(RELOAD_RECOVERY_PREFIX + key);
+      return value && /^[\w-]{1,128}$/.test(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  write(key: string, requestId: string): void {
+    try { window.sessionStorage.setItem(RELOAD_RECOVERY_PREFIX + key, requestId); } catch { /* recovery unavailable */ }
+  },
+  remove(key: string): void {
+    try { window.sessionStorage.removeItem(RELOAD_RECOVERY_PREFIX + key); } catch { /* recovery unavailable */ }
+  },
+};
+
 function echoesRequest(data: unknown, requestId: string): boolean {
   return typeof data === 'object' && data !== null && (data as Record<string, unknown>).requestId === requestId;
 }
@@ -187,8 +217,15 @@ export function createCommandClient(
       const sessionId = session.id;
       const key = JSON.stringify([spec.callable, sessionId, me?.uid ?? null, spec.retryIdentity ?? spec.payload]);
       if (inFlight.has(key)) return { kind: 'dropped' };
-      const requestId = unsettled.get(key) ?? mintRequestId();
+      const durable = spec.survivesReload === true;
+      const requestId = unsettled.get(key) ?? (durable ? reloadRecovery.read(key) : undefined) ?? mintRequestId();
       unsettled.set(key, requestId);
+      // Recorded before sending, so a reload while the call is in flight also replays it.
+      if (durable) reloadRecovery.write(key, requestId);
+      const settleSend = () => {
+        settle(key);
+        if (durable) reloadRecovery.remove(key);
+      };
       inFlight.add(key);
       try {
         const sendsRequestId = spec.sendsRequestId !== false;
@@ -201,11 +238,11 @@ export function createCommandClient(
           uncertain.add(key);
           return { kind: 'error', error: UNBOUND_REPLY_ERROR };
         }
-        settle(key);
+        settleSend();
         return { kind: 'reply', reply };
       } catch (cause) {
         if (causeOutcomeUnknown(cause)) uncertain.add(key);
-        else if (!(spec.keepsUnknownRequestOnRefusal && uncertain.has(key))) settle(key);
+        else if (!(spec.keepsUnknownRequestOnRefusal && uncertain.has(key))) settleSend();
         return { kind: 'error', error: normalizeCommandError(cause), cause };
       } finally {
         inFlight.delete(key);
