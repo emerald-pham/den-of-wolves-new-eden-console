@@ -151,9 +151,15 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   them from the server. Transient network failures keep the snapshot offline;
   `not-found`, `permission-denied`, and `failed-precondition` clear stale data.
 - Presence heartbeats refresh every 10 seconds; the server expires a device
-  after 45 seconds and releases only a seat still owned by that stale UID.
-  Reconnect may reclaim an open seat, but must not overwrite a seat another
-  player took.
+  after 45 seconds and releases only a seat still owned by that stale UID,
+  keeping the player's seat pointer.
+- One server rule decides whether an open seat is still a returning player's,
+  for `resumeSession`, `joinSession` (rejoin by code) and `refreshPresence`
+  alike: the seat their own pointer names is reclaimed when it is open with no
+  holder and bound to their console. A seat another player took is never
+  reclaimed, and a seat the facilitator released from a live player (which
+  clears the pointer) is not reclaimed; either sends the player to station
+  select.
 - GM and Console are device modes, not freely selectable Firestore roles. Only
   a server-authorized `gm` may enter GM mode; Console is available to session
   members; GM Observer is read-only until its explicit write control is used.
