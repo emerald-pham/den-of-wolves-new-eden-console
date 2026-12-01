@@ -772,3 +772,29 @@ describe('No ship leaves play while a Wolf attack is unresolved (#594)', () => {
     expect(documents.get('sessions/s1')!.shipActionClosures).toBeUndefined();
   });
 });
+
+describe('An open candidate panel learns of another member\'s contribution (#602)', () => {
+  it('moves only the session header timestamp when a research contribution commits, so open panels re-read', async () => {
+    seedRingRepairCrew();
+    put('sessions/s1', { ...documents.get('sessions/s1')!, updatedAt: 'before-research' });
+    const before = structuredClone(documents.get('sessions/s1')!);
+
+    const research = await handlers.execute(request(ringAction('ring-research-header', 0,
+      { action: 'contribute-research', trackIds: FIVE_TRACKS }), 'scientist'));
+
+    expect(research).toMatchObject({ status: 'committed', revision: 1 });
+    // The header carries no candidate content: a member outside the group learns only that the session moved.
+    expect(documents.get('sessions/s1')).toEqual({ ...before, updatedAt: 'server-time' });
+  });
+
+  it('leaves the session header alone when an exact retry replays the original contribution', async () => {
+    seedRingRepairCrew();
+    const choice = ringAction('ring-research-replay', 0, { action: 'contribute-research', trackIds: FIVE_TRACKS });
+    await handlers.execute(request(choice, 'scientist'));
+    put('sessions/s1', { ...documents.get('sessions/s1')!, updatedAt: 'after-commit' });
+
+    await expect(handlers.execute(request(choice, 'scientist'))).resolves.toMatchObject({ status: 'replayed' });
+
+    expect(documents.get('sessions/s1')!.updatedAt).toBe('after-commit');
+  });
+});

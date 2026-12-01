@@ -3,6 +3,7 @@ import { firestoreEvent } from './testing/requests';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { EXPANDED_WOLF_TARGET_RING, resolveWolfTargeting, wolfCombatRoster } from './wolfCombatMath';
+import { initialShuttleDockingsForRoles, initialShuttleVisitsForDockings } from './shuttlecraft';
 
 type Fields = Record<string, unknown>;
 const testState = vi.hoisted(() => {
@@ -768,5 +769,21 @@ it('uses the canonical Ace Medium shift for boarding and rejects a stale source 
   });
   const live = testState.documents.get(f.path)!;
   put(f.path, { ...live, fighterAcePermissions: { [f.permission.sourceId]: { ...f.permission, attackId: 'old-attack' } } });
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).rejects.toMatchObject({ code: 'failed-precondition' });
+});
+
+it('#603 keeps boarding open after the Ring repair consumed a boarding-support shuttle, and refuses a docked consumed one', async () => {
+  const roles = ['executive-officer', 'shepherd-engineer'];
+  const initial = initialShuttleDockingsForRoles(roles);
+  expect(initial.map(({ shuttleId }) => shuttleId)).toContain('black-sheep');
+  const consumed = { 'black-sheep': { code: 'N', groupId: 'fleet-1', coordinate: '0412', sourceId: 'ring-shuttle', cycle: 1 } };
+  // The Ring commit removes the consumed shuttle's dock and keeps its earlier visits.
+  patch(sessionPath, { activeRoleIds: roles, shuttleVisitLog: initialShuttleVisitsForDockings(initial),
+    shuttleDockings: initial.filter(({ shuttleId }) => shuttleId !== 'black-sheep'), candidateCraftReservations: consumed });
+
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).resolves.toMatchObject({
+    type: 'wolf-boarding-special-choice-view', choice: { kind: 'commander' } });
+
+  patch(sessionPath, { shuttleDockings: initial });
   await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).rejects.toMatchObject({ code: 'failed-precondition' });
 });
