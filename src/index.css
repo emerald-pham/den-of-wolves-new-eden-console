@@ -2912,6 +2912,23 @@ body {
   padding: clamp(1.25rem, 4vw, 2.25rem);
 }
 
+/* Enlarged text gets the width on a phone: the escape screen's gutters stop at
+   their default-text size and its title stops growing at 10vw (its 2rem size on
+   a 320px phone), so a word such as DESTROYED stays whole at 200% text. */
+.escape-state {
+  padding-inline: clamp(min(1rem, 16px), 5vw, 3rem);
+}
+
+.escape-state .session-mode__panel {
+  min-width: 0;
+  padding: clamp(min(1.25rem, 20px), 4vw, 2.25rem);
+}
+
+.escape-state .role-select__title {
+  font-size: min(clamp(2rem, 6vw, 3.5rem), 10vw);
+  overflow-wrap: break-word;
+}
+
 .session-mode__back {
   display: inline-flex;
   align-items: center;
@@ -6457,6 +6474,14 @@ body {
      phone: the button text stops growing at 6vw, above its default size. */
   .maintenance-controls .cic-action-button { font-size: min(0.72rem, 6vw); }
   .aegis-ration-table th { overflow-wrap: normal; }
+  /* In the AEGIS console on a 320px phone at 200% text, the jump drive title
+     (CONTROL), its coordinate readout and the Commissar purge action
+     (COMMISSAR) keep whole words inside their frames. */
+  .jump-drive__header h4 { font-size: min(1.2rem, 6vw); }
+  .jump-drive__readout { min-width: min(6rem, 96px); }
+  .jump-drive__value { font-size: min(clamp(2rem, 8vw, 3.4rem), 10vw); }
+  .commissar-purge { padding: min(0.85rem, 13.6px); }
+  .commissar-purge .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 5vw); }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }
