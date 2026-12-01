@@ -428,7 +428,10 @@ function noteServerUnreachable(sentAt: number): void {
 /** The moment a queued action created at `createdAt` stopped waiting for the connection. */
 function queuedCommandWaitEnd(createdAt: number, now: number): number {
   const key = shownSessionKey();
-  return outageEndedAt !== null && outageEndedAt >= createdAt && key !== null && key === outageSessionKey
+  // Only while the action could still be waiting on that return: once the
+  // connection has been back longer than the window itself, age counts to now.
+  return outageEndedAt !== null && outageEndedAt >= createdAt && key !== null && key === outageSessionKey &&
+    now - outageEndedAt <= COMMAND_RECONNECT_WINDOW_MS
     ? outageEndedAt : now;
 }
 
