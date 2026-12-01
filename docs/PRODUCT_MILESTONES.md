@@ -1332,3 +1332,47 @@ local play ticket please." The offline local play family (OFF1–OFF12, briefs
 hold, activate it or build it, even after its recorded trigger is met, until
 the owner lifts this pause. Every other held future brief keeps its existing
 hold and trigger.
+
+### PC10.5 and PC10.6 release candidate — 2026-12-01
+
+Version 0.5.89 is the combined PC10.5 and PC10.6 release candidate, built as
+one integration branch (`integration/pc10-5-6-20261201`) and reconciled with
+main. It ships:
+
+- Station arrival and repeat combat, in which survivors keep their damage;
+  liberation by combat; Reactor contributions from the ship console, with
+  lost-acknowledgement recovery; and activation that wins the game.
+- Ring repair, contributions, per-ship fuel and passage, and sabotage, now on
+  the shared command receipts and the GM procedure record.
+- The Deep Nebula long jump: losses, the Home or Deluxe threshold, the
+  repeat lock and recovery.
+- One shared settlement rule that commits every ending exactly once, through
+  an explained, closable debrief that original players can reread after
+  closure.
+- Ships that reach New Eden, are lost in the Nebula or give their Reactor
+  leave play: their actions close, Wolves stop targeting them, and pursuit
+  stops threatening a group with nobody left in play.
+- Terminal, arrest and ruling recovery.
+- The returning-player work from candidate #461 and #597.
+- Responsive and 200%-text repairs to the Roles screen, escape screens, the
+  debrief and the candidate panel.
+
+The catalog reads 704/751 (93.74%) after P630 (#63) closed with reviewed
+evidence.
+
+Per-ticket acceptance, the three independent risk reviews and their repairs,
+the independent typography review (passed at 75c1a44f5), native emulator and
+real-browser proofs, recorded assumptions and the owner policy questions are
+in the [PC10.5 + PC10.6 execution record](PC10_5_6_EXECUTION_RECORD.md).
+
+Not met in this candidate:
+
+- L1.4 (#242) and T2.1 (#252) are partly met. Station loss passed 9 of 10
+  runs; the residual stall is attributed to a development-only StrictMode
+  double mount (#618), and #615 tracks the rest.
+- L3.1 (#247) and PT2 (#135) were not worked.
+- V2 (#117) belongs to PC10.8.
+
+Follow-ups #605–#618 are filed for the next batch. Offline local play stays
+paused by the owner. Exact-commit CI, deployment and gameplay on the live
+site are not yet verified.
