@@ -1002,6 +1002,24 @@ it('refuses a Station repeat whose recorded carried damage disagrees with the fi
   });
 });
 
+it('declares a Station repeat finalized before damage was carried, starting its survivors undamaged (server review 13)', async () => {
+  // A repeat plan finalized by the previous release records no carriedDamage,
+  // although its Battlestation survived with 4 damage.
+  finalizedStationAttackWithDamagedBattlestation([4]);
+  for (const path of ['sessions/s1/wolfAttackState/current', 'sessions/s1/wolfAttackState/current/audit/wolf-finalized-1']) {
+    const stored = structuredClone(mock.documents.get(path)!);
+    delete (stored.pStationRepeat as Fields).carriedDamage;
+    put(path, stored);
+  }
+
+  await expect(declareWolfAttack.run(request({
+    ...baseData, requestId: 'wolf-station-legacy-repeat', expectedRevision: 3,
+  }))).resolves.toMatchObject({ status: 'committed', turn: 1 });
+  const repeat = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(repeat).toMatchObject({ attackNumber: 2 });
+  expect(repeat).not.toHaveProperty('pStationCarriedDamage');
+});
+
 it('rejects changed finalization and post-finalization revision bindings', () => {
   const prior = resolvedPriorAttack({ state: { revision: 9, finalizationRevision: 8, postFinalizationRevision: 1 } });
   const statePath = 'sessions/s1/wolfAttackState/current';
