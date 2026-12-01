@@ -162,7 +162,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       joinPressPlayer: joinPress,
     });
     const { db, session, sessionId, gm, instanceId, byRole } = f;
-    const roleOf = (actor) => actor === gm ? 'gm' : f.roles[f.players.indexOf(actor)] ?? (actor === f.press ? 'press-officer' : 'unknown');
+    const roleOf = (actor) => actor === gm ? 'gm' : f.extraGms.some(({ actor: extra }) => extra === actor) ? 'additional-gm' : f.roles[f.players.indexOf(actor)] ?? (actor === f.press ? 'press-officer' : 'unknown');
     const browserOf = (actor) => actor === byRole('capybara-captain') ? members.captain
       : actor === byRole('capybara-recycler') ? members.recycler : undefined;
     evidence.sessionIdHash = hash(sessionId);
