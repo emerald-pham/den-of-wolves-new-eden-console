@@ -3440,8 +3440,10 @@ export async function selectConsoleRole(roleId: string): Promise<void> {
     } catch (cause) {
       if (!isFreshnessRefusal(cause) || !sameIdentity()) throw cause;
       // The refusal was this browser's own freshness guard: nothing was sent
-      // for the refused step. Put back the notice it replaced and try again.
-      if (useSessionStore.getState().communicationError !== prior) {
+      // for the refused step. Put back the notice it replaced, only if the
+      // notice now shown is that refusal's own, and try again.
+      const shown = useSessionStore.getState().communicationError;
+      if (shown !== prior && shown?.message === interception(cause).message) {
         useSessionStore.getState().setCommunicationError(prior);
       }
       attempts += 1;
