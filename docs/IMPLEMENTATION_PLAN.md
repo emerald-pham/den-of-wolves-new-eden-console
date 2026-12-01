@@ -2717,16 +2717,16 @@ read-only dependency query may inform a numbered task but creates no receipt.
 - [ ] Prompt 547
 - [ ] Prompt 548
 - [ ] Prompt 549
-- [ ] Prompt 550
-- [ ] Prompt 551
-- [ ] Prompt 552
-- [ ] Prompt 553
-- [ ] Prompt 554
-- [ ] Prompt 555
-- [ ] Prompt 556
-- [ ] Prompt 557
-- [ ] Prompt 558
-- [ ] Prompt 559
+- [x] Prompt 550
+- [x] Prompt 551
+- [x] Prompt 552
+- [x] Prompt 553
+- [x] Prompt 554
+- [x] Prompt 555
+- [x] Prompt 556
+- [x] Prompt 557
+- [x] Prompt 558
+- [x] Prompt 559
 - [x] Prompt 560
 - [x] Prompt 561
 - [x] Prompt 562

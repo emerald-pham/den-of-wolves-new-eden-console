@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-01T20:34:14.798Z",
+  "generatedAt": "2026-12-01T23:36:56.529Z",
   "originSourceSha256": "8536b573f44cde0e480b12cf427c3bb5668f33d6564f393572964f1679086f3f",
-  "catalogSha256": "04cb1e15969bbf67a6bbcd960e4f3a6f4c6dd651781e05dcb4f9259cecd24617",
+  "catalogSha256": "98bbffe87783fe1717a19d9511f7cfc58d0f81fb15b85a4ce8baf50d8b35a9ff",
   "issueStates": [
     {
       "migrationId": "DOW-PROMPT-181",
@@ -236,24 +236,27 @@
     {
       "migrationId": "DOW-PROMPT-550",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/pc10-5-6/nebula.md#n11-224"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-551",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -264,15 +267,18 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-550"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/pc10-5-6/nebula.md#n12-225"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-552",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -283,15 +289,18 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-551"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/pc10-5-6/nebula.md#n13-226"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-553",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -304,15 +313,18 @@
         "DOW-PROMPT-551",
         "DOW-PROMPT-552"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/pc10-5-6/nebula.md#n21-227"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-554",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -325,30 +337,36 @@
         "DOW-PROMPT-551",
         "DOW-PROMPT-553"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/pc10-5-6/nebula.md#n22-228"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-555",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/pc10-5-6/station.md#a11-230"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-556",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -359,15 +377,18 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-555"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/pc10-5-6/station.md#a12-231"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-557",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -378,15 +399,18 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-556"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/pc10-5-6/station.md#a21-232"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-558",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -397,15 +421,18 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-557"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/pc10-5-6/station.md#a22-233"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-559",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -416,8 +443,12 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-558"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_5_6_EXECUTION_RECORD.md#parent-briefs-and-prompts",
+        "docs/pc10-5-6/station.md#a23-234",
+        "docs/pc10-5-6/station2.md#a23-station-activation-commits-the-explained-debrief"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-563",

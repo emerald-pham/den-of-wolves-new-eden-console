@@ -17,9 +17,9 @@ session can resume at the first unresolved acceptance.
 <!-- Generated from the saved docs/implementation-prompts.json snapshot; after tracker state changes, run npm run prompt-tracker -- export. -->
 ## Progress
 
-**704 / 751 prompts complete (93.74%)**
+**714 / 751 prompts complete (95.07%)**
 
-Status breakdown: **704 done · 11 partial · 36 missing**.
+Status breakdown: **714 done · 11 partial · 26 missing**.
 
 Active prompt: **none**
 
@@ -1019,16 +1019,16 @@ release classification and evidence.
 | 547 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
 | 548 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
 | 549 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
-| 550 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
-| 551 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
-| 552 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
-| 553 | missing | non-feature | — | Planned [DECISION] prompt; no accepted gameplay proof has been recorded yet. |
-| 554 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
-| 555 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
-| 556 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
-| 557 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
-| 558 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
-| 559 | missing | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
+| 550 | done | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
+| 551 | done | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
+| 552 | done | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
+| 553 | done | non-feature | — | Planned [DECISION] prompt; no accepted gameplay proof has been recorded yet. |
+| 554 | done | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
+| 555 | done | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
+| 556 | done | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
+| 557 | done | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
+| 558 | done | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
+| 559 | done | non-feature | — | Planned [NEW] prompt; no accepted gameplay proof has been recorded yet. |
 | 560 | done | non-feature | 0.4.38 | Version 0.4.38 completes the pursuit-failure freeze across normal gameplay callables. The server now applies one shared terminal-phase guard to the previously uncovered facilitator notes, private calls, Android disclosure, cycle transmission, clock, and airspace mutations, while lifecycle, setup, read-only authority, and debrief infrastructure remain explicitly classified. Runtime zero-write tests cover failure, success, and debrief states; a source-level policy gate requires every current and future callable to be terminal-guarded or deliberately exempt, and the GM console disables the affected facilitator controls during endgame evaluation. |
 | 561 | done | non-feature | 0.4.39 | Version 0.4.39 adds a distinct server-authoritative total-fleet-loss outcome. Both direct damage and maintenance catastrophe transactions evaluate the canonical active full-ship roster after the pending destruction, freeze active play atomically when no usable full ship remains, and preserve survivor, escape-pod, shuttle, small-craft, and audit ledgers for endgame evaluation. Public hydration accepts only the privacy-safe outcome shape; GM and ship consoles explain the retained evaluation path, and affected players see a read-only retained escape record instead of a terminally rejected action. |
 | 562 | done | non-feature | — | Terminal debrief, pursuit failure, and total-fleet-loss transactions now persist a privacy-safe survivor outcome from authoritative full-ship population tracks, destroyed-ship state, printed pod capacities, stored small-vessel populations, and admitted Voyage 33-0 population. The result separates surviving ship population, pod evacuations, pod capacity, losses, admitted-vessel population, destroyed ship identities, and final survivors. The pure authority does not accept announcement population or its theatrical adjustment, while strict public hydration rejects inconsistent arithmetic, overlapping vessel lists, and extra fields. Future cargo-shuttle evacuation transfers remain owned by Prompts 140a-140c and will feed the same reconciled ship population tracks. |
