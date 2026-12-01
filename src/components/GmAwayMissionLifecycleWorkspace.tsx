@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import AwayMissionLifecyclePanel from './AwayMissionLifecyclePanel';
 import { createCurrentAwayMissionLifecycleActions, type AwayMissionPublicState } from '@/lib/awayMissionLifecycleService';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
@@ -6,6 +6,7 @@ import { AWAY_MISSION_LIFECYCLE_WORKSPACE_STYLES } from './AwayMissionLifecycleW
 import { missionOverrunForCurrentPhase } from '@/lib/awayMissionPresentation';
 import { useCommandClient } from '@/lib/commandClientContext';
 import type { GameSession, AwayMissionHandPointer } from '@/types/game';
+import { awayMissionSecretRollRead, hasCommittedSecretRoll, type AwayMissionSecretRoll } from '@/lib/awayMissionSecretRoll';
 
 function currentMissions(pointers: readonly AwayMissionHandPointer[], session: GameSession | null): readonly AwayMissionPublicState[] {
   const grouped = new Map<string, AwayMissionHandPointer[]>();
@@ -29,7 +30,36 @@ function FacilitatorMission({ state, sessionId, actorUid }: Readonly<{
   const actions = useMemo(() => createCurrentAwayMissionLifecycleActions(() => current.current, sessionId, actorUid, transport),
     [sessionId, actorUid, transport]);
   return <AwayMissionLifecyclePanel actorUid={actorUid} isGm isMissionLeader={false}
-    publicState={state} privateState={null} actions={actions} />;
+    publicState={state} privateState={null} actions={actions}>
+    {hasCommittedSecretRoll(state) && <FacilitatorSecretRoll missionId={state.missionId} />}
+  </AwayMissionLifecyclePanel>;
+}
+/** Card K's committed d6 stays off this console until the facilitator asks for it. */
+function FacilitatorSecretRoll({ missionId }: Readonly<{ missionId: string }>) {
+  const commands = useCommandClient();
+  const instanceId = useSessionStore((s) => s.gmInstance?.id);
+  const [rolls, setRolls] = useState<readonly AwayMissionSecretRoll[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const show = async () => {
+    if (!instanceId || busy) return;
+    setBusy(true);
+    setError(null);
+    const outcome = await commands.read(awayMissionSecretRollRead(missionId, instanceId));
+    setBusy(false);
+    if (outcome.kind === 'reply') setRolls(outcome.reply);
+    else setError(outcome.error.message);
+  };
+  return <section className="away-mission-lifecycle__result" aria-label="Facilitator secret roll">
+    <h3>Secret roll // facilitator only</h3>
+    {rolls === null
+      ? <button type="button" onClick={() => void show()} disabled={busy || !instanceId}>Show secret roll</button>
+      : <p role="status">{rolls.length === 0
+        ? 'No secret roll was committed: no card reached this opportunity.'
+        : rolls.map(({ opportunityId, roll, difficulty, criticalThreshold }) =>
+          `${opportunityId} // d6 roll ${roll} // difficulty ${difficulty} // critical ${criticalThreshold}`).join(' | ')}</p>}
+    {error && <p className="gm-console__status" role="alert">{error}</p>}
+  </section>;
 }
 export default function GmAwayMissionLifecycleWorkspace() {
   const isGm = useSessionStore(selectIsGm);
