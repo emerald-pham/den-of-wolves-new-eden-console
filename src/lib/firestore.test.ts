@@ -5690,3 +5690,14 @@ it('projects only complete facilitator automatic-procedure receipts from the ser
   stop();
   expect(unsubscribeSpies[0]).toHaveBeenCalledTimes(1);
 });
+
+it('reads which ships reached New Eden and drops a malformed closure (#580)', () => {
+  const value = sessionFrom('closures', {
+    ...sessionData(12),
+    shipActionClosures: {
+      aegis: { reason: 'reached-new-eden', cycle: 4 },
+      dione: { reason: 'went-home', cycle: 4 },
+    },
+  });
+  expect(value.shipActionClosures).toEqual({ aegis: { reason: 'reached-new-eden', cycle: 4 } });
+});

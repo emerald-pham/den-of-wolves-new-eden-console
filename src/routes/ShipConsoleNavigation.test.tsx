@@ -244,3 +244,18 @@ it('mounts the Deep Nebula long jump for a crew whose fleet group discovered the
   expect(await screen.findByRole('button', { name: 'Attempt AEGIS long jump // 6 fuel' })).toBeVisible();
   expect(panel).toHaveTextContent('AEGIS // awaiting long jump.');
 });
+
+it('tells the crew of a ship that reached New Eden why its actions closed and keeps the way back (#580)', () => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected session.');
+  useSessionStore.getState().setSession({
+    ...session, currentTurn: 4, shipActionClosures: { aegis: { reason: 'reached-new-eden', cycle: 4 } },
+  });
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  renderShip();
+
+  expect(screen.getByText(/AEGIS reached New Eden in Cycle 4/)).toBeVisible();
+  expect(screen.getByText(/fleet actions are closed/i)).toBeVisible();
+  expect(screen.getByRole('button', { name: /begin maintenance/i })).toBeDisabled();
+  expect(screen.getByRole('link', { name: 'View ship consoles' })).toHaveAttribute('href', '/ships/aegis/roles');
+});
