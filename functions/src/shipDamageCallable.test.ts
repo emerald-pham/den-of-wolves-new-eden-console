@@ -731,6 +731,29 @@ it('#611 destroys Dione carrying the SNN Press shuttle nobody holds and parks it
   }));
 });
 
+// b2srvfix finding 7: a ship that has left play (here, crossed the Ring to New
+// Eden) is no host for a craft parked off a wreck.
+it('does not park an unheld craft on a ship of the group that has left play', async () => {
+  mock.grantShip = 'dione';
+  mock.damage = {
+    dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(card => card.systemId), destroyed: false },
+  };
+  mock.shuttleDockings = [{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }];
+  mock.shuttleControl = {};
+  mock.players = [];
+  mock.sessionFields = { shipActionClosures: { aegis: { reason: 'reached-new-eden', cycle: 1, via: 'ring' } } };
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'] }];
+
+  await expect(addShipDamage.run(damageRequest({ ...data, shipId: 'dione' })))
+    .resolves.toMatchObject({ destroyed: true });
+
+  const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+  expect(session.shuttleDockings).toEqual([{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }]);
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/damage-destroyed-dione', expect.objectContaining({
+    unheldCraftAtDestroyedHosts: { parked: [], stranded: ['snn-press-shuttle'] },
+  }));
+});
+
 it('#611 keeps an orphaned craft with its rostered holder when its owner has left', async () => {
   mock.damage = {
     aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId), destroyed: false },

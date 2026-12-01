@@ -3854,6 +3854,41 @@ describe('a pursuit-limit failure ledger counts the ship at its population after
 });
 
 describe('#611 jump damage handles a craft nobody holds as the Wolf attack does', () => {
+  // b2srvfix finding 7: a ship that has left play is no host, even at the destination.
+  it('leaves the Press shuttle at the wreck when the only ship at the destination has left play', async () => {
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] }];
+    mock.grantedShipId = 'dione';
+    mock.coordinate = '9997';
+    mock.damage = { dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage'), destroyed: false } };
+    mock.dioneFuel = 1;
+    mock.jumpStates = { dione: { lastFailureRequestId: 'press-failure' } };
+    mock.jumpFailures = {
+      'press-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'press-failure', shipId: 'dione', origin: '0000', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+    mock.cannibalisations = { aegis: { reason: 'reached-new-eden', cycle: 1, via: 'ring' } };
+    mock.shuttleFields = {
+      shuttleDockings: [{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }],
+      shuttleControl: {},
+    };
+    mock.randomInt.mockReturnValue(6);
+
+    await jumpCallables.adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'press-adjudication-closed',
+      expectedRevision: 0, failureRequestId: 'press-failure', destination: '9997', consequence: 'full-d6-damage',
+    }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({ 'shipDamage.dione': expect.objectContaining({ destroyed: true }) });
+    expect(session.shuttleDockings).toEqual([{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }]);
+  });
+
   it('parks the SNN Press shuttle on a living ship at the destination when jump damage destroys Dione', async () => {
     // An 18-player roster without the optional Press Officer: the Press shuttle
     // starts at Dione and nobody holds it. The AEGIS already waits at 9997.
