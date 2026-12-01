@@ -28,6 +28,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { stopProcessGroup } from './proof-teardown.mjs';
 
 export const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const RECONNECT_PROJECT_ID = 'demo-dow-pc10-3-reconnect';
@@ -82,12 +83,8 @@ export async function startEmulatorApp() {
   assert.ok((await fetch(url)).ok, `The app did not start on ${url}: ${output}`);
   return {
     url,
-    async stop() {
-      if (child.exitCode !== null) return;
-      const exited = new Promise(resolveExit => child.once('exit', resolveExit));
-      try { process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGTERM'); } catch { /* gone */ }
-      await Promise.race([exited, delay(5_000)]);
-    },
+    // #610: SIGTERM, then SIGKILL, so no orphan Vite keeps the row's port.
+    stop: () => stopProcessGroup(child),
   };
 }
 
