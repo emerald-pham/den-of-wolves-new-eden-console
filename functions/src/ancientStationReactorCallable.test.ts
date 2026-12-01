@@ -162,11 +162,12 @@ it('replays the original contribution after the Station and the cycle moved on, 
 
 it('records a contributing ship as cannibalised on the server for its other ship actions', async () => {
   // #578: from the moment its Reactor is committed, the ship is cannibalised.
-  // The record is server-owned on the GM-only session root, beside its damage.
+  // It is recorded in the shared per-vessel candidate disposition record on the
+  // GM-only session root, the same record the Ring path writes.
   const reply = await contribute().run(request(command));
-  expect(mock.documents.get('sessions/s1')).toMatchObject({ shipCannibalisations: {
-    dione: { cycle: 2, requestId: 'reactor-dione-1', committedAt: expect.any(String) } } });
-  expect(mock.documents.get('sessions/s1')!.shipCannibalisations).not.toHaveProperty('aegis');
+  expect(mock.documents.get('sessions/s1')!.candidateVesselOutcomes).toEqual({
+    dione: { code: 'P', groupId: 'fleet-1', shipId: 'dione', sourceId: 'reactor-dione-1', cycle: 2,
+      outcome: 'cannibalised' } });
   // The lost acknowledgement's replay records nothing more.
   const session = structuredClone(mock.documents.get('sessions/s1'));
   await expect(contribute().run(request(command))).resolves.toEqual({ ...reply, status: 'replayed' });
@@ -223,12 +224,27 @@ it('activates New Eden Station once when committed Reactor charge reaches the pr
   expect(mock.documents.get(stationPath)).toMatchObject({ revision: 5, activation: {
     requestId: 'reactor-dione-final', actorUid: 'dione-crew', cycle: 2, chargeCapacity: 19,
     activatedAt: expect.any(String) } });
+  // The activation commits the shared, explained terminal debrief in its own
+  // transaction (debrief lane contract: commitTerminal, source 'candidate').
   const session = mock.documents.get('sessions/s1')!;
-  expect(session).toMatchObject({ phase: 'success', gameOutcome: {
-    type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P', cycle: 2,
-    groupId: 'fleet-1', requestId: 'reactor-dione-final', actorUid: 'dione-crew', occurredAt: expect.any(String),
-  } });
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P', cycle: 2,
+    occurredAt: expect.any(String) };
+  expect(session).toMatchObject({ phase: 'debrief', gameOutcome: outcome });
+  expect(session.gameOutcome).not.toHaveProperty('requestId');
   expect(session.survivorOutcome).toMatchObject({ cycle: 2 });
+  const contributed = (shipId: string, capacity: number) =>
+    ({ action: 'contribute-reactor', result: 'completed', shipId, capacity, audience: 'members' });
+  expect(session.debriefSnapshot).toMatchObject({ type: 'session-debrief', version: 1, source: 'candidate',
+    result: 'success', cause: 'candidate-complete', cycle: 2, outcome, candidate: { code: 'P', groups: [{
+      groupId: 'fleet-1',
+      requirements: [{ id: 'P-liberation', status: 'met' }, { id: 'P-reactor-charge-18', status: 'met' }],
+      rolls: [], losses: [], humanCalls: [],
+      path: [{ action: 'station-liberation', result: 'completed', audience: 'members' },
+        contributed('aegis', 5), contributed('icebreaker', 4), contributed('quellon', 3), contributed('shepherd', 3),
+        contributed('dione', 4), { action: 'station-activation', result: 'activated', audience: 'members' }],
+    }] } });
+  expect(Object.keys(session.candidateVesselOutcomes as Fields).sort())
+    .toEqual(['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd']);
 
   // The lost acknowledgement replays the same activation; nothing changes.
   const committedSession = structuredClone(session);

@@ -461,7 +461,7 @@ beforeEach(() => {
           },
           shipUnrest: mock.unrest,
           shipMutinies: mock.mutinies,
-          ...(mock.cannibalisations === undefined ? {} : { shipCannibalisations: mock.cannibalisations }),
+          ...(mock.cannibalisations === undefined ? {} : { candidateVesselOutcomes: mock.cannibalisations }),
           shipResources: {
             aegis: { ore: 0, fuel: mock.fuel, food: 8, water: 6, materials: 1, securityTeams: 9 },
             dione: { ore: 0, fuel: mock.dioneFuel, food: 8, water: 6, materials: 1, securityTeams: 9 },
@@ -1356,7 +1356,8 @@ it('starts no Station arrival attack for a group jumping to a Station another gr
 
 it('refuses to move or jump a ship whose Reactor was cannibalised for the Station', async () => {
   // #578: the server refuses the cannibalised ship's movement, whatever the client sends.
-  mock.cannibalisations = { aegis: { cycle: 1, requestId: 'reactor-aegis', committedAt: '2026-09-06T12:10:00.000Z' } };
+  mock.cannibalisations = { aegis: { code: 'P', groupId: 'fleet-1', shipId: 'aegis', sourceId: 'reactor-aegis',
+    cycle: 1, outcome: 'cannibalised' } };
   for (const [label, callable] of [['jump', jumpShip], ['move', moveShipToLocation]] as const) {
     mock.set.mockClear();
     mock.update.mockClear();
