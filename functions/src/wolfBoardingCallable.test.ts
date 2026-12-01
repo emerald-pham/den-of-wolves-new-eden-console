@@ -3,6 +3,7 @@ import { firestoreEvent } from './testing/requests';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { EXPANDED_WOLF_TARGET_RING, resolveWolfTargeting, wolfCombatRoster } from './wolfCombatMath';
+import { SHIP_DAMAGE_DECKS } from './shipDamage';
 
 type Fields = Record<string, unknown>;
 const testState = vi.hoisted(() => {
@@ -769,4 +770,44 @@ it('uses the canonical Ace Medium shift for boarding and rejects a stale source 
   const live = testState.documents.get(f.path)!;
   put(f.path, { ...live, fighterAcePermissions: { [f.permission.sourceId]: { ...f.permission, attackId: 'old-attack' } } });
   await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).rejects.toMatchObject({ code: 'failed-precondition' });
+});
+
+it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press shuttle no Press Officer holds', async () => {
+  await commitSpecialFixture('commander-ruling');
+  // Every Dione damage card is already drawn, so one more combat draw destroys it.
+  const dioneDeck = SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, {
+    shipDamage: { ...damage, dione: { damagedSystemIds: dioneDeck, destroyed: false } },
+    // An 18-player roster without the optional Press Officer: the Press shuttle
+    // starts at Dione and nobody holds it.
+    shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    shuttleVisitLog: [
+      { id: 'initial-pallas', shuttleId: 'pallas', shipId: 'aegis', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+      { id: 'initial-snn', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+    ],
+  });
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
+  const ranges = fields(attackPath).rangeReceipts as Fields[];
+  patch(attackPath, { rangeReceipts: ranges.map((range, index) => index === 0 ? { ...range,
+    destructionDamageByTarget: { ...(range.destructionDamageByTarget as Fields), dione: 1 } } : range) });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  const session = fields(sessionPath);
+  expect((session.shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: true });
+  // Nobody can fly the unheld craft out, and nobody gains it: it is parked on the
+  // nearest living ship of Dione's fleet group, with no new custody.
+  expect(session.shuttleDockings).toEqual([
+    { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+    expect.objectContaining({ shuttleId: 'snn-press-shuttle', shipId: 'aegis' }),
+  ]);
+  expect(session.shuttleControl).not.toHaveProperty('snn-press-shuttle');
+  expect(session.retainedShuttles ?? {}).not.toHaveProperty('snn-press-shuttle');
+  expect((session.shuttleVisitLog as Fields[]).filter(({ shuttleId }) => shuttleId === 'snn-press-shuttle')
+    .map(({ action, shipId }) => [action, shipId])).toEqual([['docked', 'dione'], ['departed', 'dione'], ['docked', 'aegis']]);
 });
