@@ -798,3 +798,21 @@ describe('An open candidate panel learns of another member\'s contribution (#602
     expect(documents.get('sessions/s1')!.updatedAt).toBe('after-commit');
   });
 });
+
+describe('A fleet that reaches New Eden by more than one route settles once (server review 1)', () => {
+  it.each([
+    ['reached New Eden by the Nebula', { reason: 'reached-new-eden', via: 'nebula', cycle: 5 }],
+    ['gave its Reactor to the Station', { reason: 'reactor-given-to-station', cycle: 5 }],
+  ])('ends the game in success when the other group\'s only ship %s before the Ring group settles', async (_label, closure) => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    addSecondFleetGroup();
+    put('sessions/s1', { ...documents.get('sessions/s1')!, shipActionClosures: { gemini: closure } });
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    await handlers.execute(request(sabotage('far-side-sabotage', 4), 'gm'));
+
+    expect(commitTerminal).toHaveBeenCalledTimes(1);
+    expect(commitTerminal.mock.calls[0]![3]).toMatchObject({ source: 'candidate',
+      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 6 } });
+  });
+});
