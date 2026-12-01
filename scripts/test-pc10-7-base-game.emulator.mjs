@@ -987,7 +987,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       // The facilitator closes the session; the debrief stays readable to the GM and to members.
       const closed = await gmAccepted('closeSession', { requestId: randomUUID() });
       assert.equal(closed.phase, 'closed');
-      const gmHistory = await accepted('gm', 'getCurrentMemberSession', {});
+      // The member-session read takes no facilitator instance, as the station runner's GM read.
+      const gmReply = await f.call(gm, 'getCurrentMemberSession', { sessionId });
+      actions.push({ at: new Date().toISOString(), actor: 'gm', via: 'http', name: 'getCurrentMemberSession', status: gmReply.status });
+      assert.equal(gmReply.status, 200, `gm getCurrentMemberSession: ${gmReply.error?.message}`);
+      const gmHistory = gmReply.result;
       const gmSnapshot = (gmHistory.session ?? gmHistory).debriefSnapshot;
       const memberHistory = await accepted(readerRole, 'getCurrentMemberSession', {});
       const memberSnapshot = (memberHistory.session ?? memberHistory).debriefSnapshot;
