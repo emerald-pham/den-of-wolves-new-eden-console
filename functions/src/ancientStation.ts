@@ -25,6 +25,15 @@ export interface AncientStationState {
   readonly revision: number;
   readonly liberation: AncientStationLiberation;
   readonly reactors?: Readonly<Record<string, AncientStationReactorContribution>>;
+  readonly activation?: AncientStationActivation;
+}
+
+export interface AncientStationActivation {
+  readonly requestId: string;
+  readonly actorUid: string;
+  readonly cycle: number;
+  readonly chargeCapacity: number;
+  readonly activatedAt: string;
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -62,6 +71,14 @@ export function parseAncientStationState(value: unknown, sessionId: string): Anc
   if (!liberation) return undefined;
   const state = value as unknown as AncientStationState;
   try { ancientStationReactors(state); } catch { return undefined; }
+  const activation: unknown = state.activation;
+  if (activation !== undefined && (!record(activation) ||
+      !exactKeys(activation, ['requestId', 'actorUid', 'cycle', 'chargeCapacity', 'activatedAt']) ||
+      !token(activation.requestId, /^[\w-]{1,128}$/) || !token(activation.actorUid, /^[\w-]{1,128}$/) ||
+      !Number.isSafeInteger(activation.cycle) || (activation.cycle as number) < 1 ||
+      !Number.isSafeInteger(activation.chargeCapacity) ||
+      (activation.chargeCapacity as number) < ANCIENT_STATION_REQUIRED_CAPACITY ||
+      !isoTime(activation.activatedAt))) return undefined;
   return state;
 }
 
@@ -167,6 +184,7 @@ export type AncientStationReactorTransition = Readonly<{
   state: AncientStationState;
   capacity: number;
   chargeCapacity: number;
+  activated: boolean;
 }>;
 
 /** Commit one eligible, unused Reactor to the liberated Station. */
@@ -179,6 +197,9 @@ export function commitAncientStationReactor(input: Readonly<{
   cycle: number;
   committedAt: string;
 }>): AncientStationReactorTransition {
+  if (input.state.activation !== undefined) {
+    throw new Error('New Eden Station is already active.');
+  }
   const reactors = ancientStationReactors(input.state);
   if (Object.hasOwn(reactors, input.shipId)) {
     throw new Error('This ship\'s Reactor is already committed to the Station and cannot count twice.');
@@ -190,9 +211,16 @@ export function commitAncientStationReactor(input: Readonly<{
     capacity: input.capacity, requestId: input.requestId, actorUid: input.actorUid,
     cycle: input.cycle, committedAt: input.committedAt,
   };
-  const state: AncientStationState = {
+  const contributed: AncientStationState = {
     ...input.state, revision: input.state.revision + 1,
     reactors: { ...reactors, [input.shipId]: contribution },
   };
-  return { state, capacity: input.capacity, chargeCapacity: ancientStationChargeCapacity(state) };
+  const chargeCapacity = ancientStationChargeCapacity(contributed);
+  // The contribution that reaches the printed charge powers the Station once.
+  const activated = chargeCapacity >= ANCIENT_STATION_REQUIRED_CAPACITY;
+  const state: AncientStationState = activated
+    ? { ...contributed, activation: { requestId: input.requestId, actorUid: input.actorUid, cycle: input.cycle,
+      chargeCapacity, activatedAt: input.committedAt } }
+    : contributed;
+  return { state, capacity: input.capacity, chargeCapacity, activated };
 }

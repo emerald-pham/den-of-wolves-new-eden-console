@@ -1,4 +1,4 @@
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { commandError } from './commandErrors';
@@ -63,8 +63,25 @@ function isReply(value: unknown, command: Command): value is AncientStationReact
     typeof value.activated === 'boolean';
 }
 
+export type AncientStationCandidateOutcome = Readonly<{
+  type: 'game-outcome';
+  result: 'success';
+  cause: 'candidate-complete';
+  candidateCode: 'P';
+  groupId: string;
+  cycle: number;
+  occurredAt: string;
+  requestId: string;
+  actorUid: string;
+}>;
+
+type Dependencies = Readonly<{
+  /** The session's terminal survivor tally, computed by the same rule as every other ending. */
+  survivorOutcome: (session: DocumentSnapshot, cycle: number, occurredAt: string) => unknown;
+}>;
+
 /** Cannibalise one eligible ship Reactor into the liberated Ancient Space Station. */
-export function createContributeAncientStationReactorCallable() {
+export function createContributeAncientStationReactorCallable(dependencies: Dependencies) {
   return onCall<Record<string, unknown>>(async (request) => {
     const uid = commandCallerUid(request.auth, 'Sign in before committing a Reactor.');
     const command = parseCommand(request.data);
@@ -172,11 +189,25 @@ export function createContributeAncientStationReactorCallable() {
             type: 'ancient-station-reactor-result', status: 'committed', sessionId: command.sessionId,
             requestId: command.requestId, shipId: command.shipId, capacity: transition.capacity,
             chargeCapacity: transition.chargeCapacity, requiredCapacity: ANCIENT_STATION_REQUIRED_CAPACITY,
-            revision: transition.state.revision, activated: false,
+            revision: transition.state.revision, activated: transition.activated,
           };
-          return { kind: 'commit', reply: committed, writes: [
-            { kind: 'set', reference: stationRef, fields: { ...transition.state, updatedAt: FieldValue.serverTimestamp() } },
-          ] };
+          const stationWrite = { kind: 'set' as const, reference: stationRef,
+            fields: { ...transition.state, updatedAt: FieldValue.serverTimestamp() } };
+          if (!transition.activated) return { kind: 'commit', reply: committed, writes: [stationWrite] };
+          // New Eden Station's defences come online: the candidate succeeds.
+          const gameOutcome: AncientStationCandidateOutcome = {
+            type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+            groupId: current.groupId, cycle: cycle as number, occurredAt: committedAt,
+            requestId: command.requestId, actorUid: uid,
+          };
+          return { kind: 'commit', reply: committed, writes: [stationWrite, { kind: 'update', reference: sessionRef,
+            fields: {
+              phase: 'success', gameOutcome,
+              survivorOutcome: dependencies.survivorOutcome(session, gameOutcome.cycle, committedAt),
+              turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
+              turnStartAnnouncement: FieldValue.delete(), pendingTeamAnnouncements: FieldValue.delete(),
+              updatedAt: FieldValue.serverTimestamp(),
+            } }] };
         },
       });
       return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;

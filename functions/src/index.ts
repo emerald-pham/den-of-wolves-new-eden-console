@@ -10499,7 +10499,10 @@ export const retargetShuttleTransit = onCall<{
 export const completeShuttleArrival = createCompleteShuttleArrivalCallable();
 
 /** Cannibalise one eligible ship Reactor into the liberated Ancient Space Station. */
-export const contributeAncientStationReactor = createContributeAncientStationReactorCallable();
+export const contributeAncientStationReactor = createContributeAncientStationReactorCallable({
+  survivorOutcome: (session, cycle, occurredAt) =>
+    survivorOutcomeForSession(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt),
+});
 
 type AwayMissionDealReply = Readonly<{
   status: 'committed' | 'replayed' | 'stale';
