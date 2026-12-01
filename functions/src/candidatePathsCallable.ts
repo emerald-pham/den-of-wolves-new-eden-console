@@ -457,7 +457,9 @@ export function createCandidateCallables(d: Dependencies) {
                 })) } });
           }
           const writes: CommandWrite[] = [{ kind: 'set', reference: db.doc(`${base}/serverState/candidates`), fields: plan.state }];
-          if (Object.keys(patch).length) writes.push({ kind: 'update', reference: db.doc(base), fields: { ...patch, updatedAt: d.serverTimestamp() } });
+          // Always move the header (#602): a member's open panel re-reads when `updatedAt` changes, and a
+          // research contribution changes only serverState/candidates. The timestamp carries no candidate content.
+          writes.push({ kind: 'update', reference: db.doc(base), fields: { ...patch, updatedAt: d.serverTimestamp() } });
           for (const player of world.players) {
             const ship = shipForRole(boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')));
             if (ship && dispositionShips.has(ship) && player.get('role') === 'player') {

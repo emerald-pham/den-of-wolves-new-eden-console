@@ -535,7 +535,7 @@ import {
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
 import {
-  publicShipActionClosures, shipActionClosureRefusal, shipClosedSinceCycle, shipOutOfPlay,
+  fleetGroupLeftPlay, publicShipActionClosures, shipActionClosureRefusal, shipClosedSinceCycle, shipOutOfPlay,
   type ShipActionClosureReason,
 } from './shipActionClosures';
 import {
@@ -729,6 +729,7 @@ import {
   replayWolfRangeTargetSnapshot,
   replayWolfPreRangeMutations,
   wolfCombatRoster,
+  wolfCarriedDamageForTargeting,
   resolveWolfTargeting,
   wolfTargetNumberForRangeSource,
   finalizeWolfAttack,
@@ -2901,10 +2902,14 @@ function writeTurnPursuitState(
   let navigation = authority.navigation;
   try {
     if (advance) {
+      const closures = authority.sessionSnapshot.get('shipActionClosures');
       navigation = advancePursuitForCycle(
         authority.navigation,
         authority.fleetGroups,
         authority.chart,
+        new Set(authority.fleetGroups
+          .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds))
+          .map((group) => group.id)),
       );
     }
   } catch (cause) {
@@ -4461,6 +4466,23 @@ function pursuitEmergencyGroupIds(
     .sort();
 }
 
+/**
+ * The at-limit groups that still threaten the fleet: a group whose ships have
+ * all left play never causes a pursuit failure or an emergency decision (#604).
+ * The emergency window keeps `pursuitEmergencyGroupIds` as its identity.
+ */
+function pursuitThreatGroupIds(
+  session: Pick<DocumentSnapshot, 'get'>,
+  navigation: NavigationState,
+  fleetGroups: readonly FleetGroupRecord[],
+): string[] {
+  const closures = session.get('shipActionClosures');
+  const leftPlay = new Set(fleetGroups
+    .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds))
+    .map((group) => group.id));
+  return pursuitEmergencyGroupIds(navigation, fleetGroups).filter((groupId) => !leftPlay.has(groupId));
+}
+
 function pursuitEmergencyEligibleVessels(
   session: DocumentSnapshot,
   navigation: NavigationState,
@@ -4498,7 +4520,9 @@ function pursuitEmergencyDecisionAfterMovement(
   existingWindow?: PursuitEmergencyWindow,
 ): { readonly window?: PursuitEmergencyWindow; readonly terminal: boolean; readonly cleared: boolean } {
   const groupIds = pursuitEmergencyGroupIds(navigation, fleetGroups);
-  if (groupIds.length === 0) return { terminal: false, cleared: existingWindow !== undefined };
+  if (pursuitThreatGroupIds(session, navigation, fleetGroups).length === 0) {
+    return { terminal: false, cleared: existingWindow !== undefined };
+  }
   const eligible = pursuitEmergencyEligibleVessels(
     session, navigation, fleetGroups, cycle, movedShipId,
   );
@@ -4767,8 +4791,8 @@ function advanceTurnInTransaction(
     };
   }
   const pursuitWrite = writeTurnPursuitState(tx, sessionId, pursuitAuthority, true);
-  const pursuitFailed = pursuitWrite !== undefined &&
-    Object.values(pursuitWrite.navigation.pursuitGroups).some((value) => value >= 10);
+  const pursuitFailed = pursuitWrite !== undefined && pursuitAuthority !== undefined &&
+    pursuitThreatGroupIds(session, pursuitWrite.navigation, pursuitAuthority.fleetGroups).length > 0;
   const atRiskGroupIds = pursuitWrite && pursuitAuthority
     ? pursuitEmergencyGroupIds(pursuitWrite.navigation, pursuitAuthority.fleetGroups)
     : [];
@@ -14362,7 +14386,7 @@ function pdfFighterAceTargetRoster(
     throw commandError('failed-precondition', 'The current Fighter Ace target ring is stale.', 'conflict');
   }
   const rawRoster = state.get('combatRoster');
-  let roster = rawRoster === undefined ? wolfCombatRoster(receipt) : rawRoster;
+  let roster = rawRoster === undefined ? wolfAttackInitialRoster(state, receipt) : rawRoster;
   if (!Array.isArray(roster) || roster.length !== receipt.rolls.length ||
       roster.some((entry, index) => !isRecord(entry) ||
         entry.instanceId !== `${index}:${receipt.rolls[index]?.shipId}` ||
@@ -25254,6 +25278,7 @@ type WolfAttackDeclarationInputs = Readonly<{
   targetGroupVesselIds: readonly string[];
   pStationSequence?: WolfAttackStageState['pStationSequence'];
   pStationRepeatContext?: PStationRepeatContext;
+  pStationCarriedDamage?: readonly number[];
   commanderCycleAttack?: WolfAttackStageState['commanderCycleAttack'];
 }>;
 
@@ -25679,8 +25704,10 @@ function pStationRepeatPlanFromFinalization(
     'sourceCycle', 'parentAttackId', 'parentAttackNumber', 'parentTurn', 'nextAttackNumber',
   ];
   const attackNumber = stateValue.attackNumber === undefined ? 1 : stateValue.attackNumber;
+  // Plans finalized before survivor damage was carried have no carriedDamage.
+  const planKeys = Object.hasOwn(plan, 'carriedDamage') ? [...repeatKeys, 'carriedDamage'] : repeatKeys;
   if (!sameWolfFinalizationValue(statePlan, plan) ||
-      !hasExactWolfRecordKeys(plan, repeatKeys) || !isRecord(context) ||
+      !hasExactWolfRecordKeys(plan, planKeys) || !isRecord(context) ||
       !hasExactWolfRecordKeys(context, contextKeys) || plan.status !== 'repeat' ||
       context.type !== 'p-station-repeat' || context.stationId !== 'P' ||
       typeof stateValue.attackId !== 'string' || !Number.isSafeInteger(attackNumber) ||
@@ -25703,6 +25730,12 @@ function pStationRepeatPlanMatchesDeclaration(
   currentTurn: number,
 ): boolean {
   const expectedSurvivors = previous.survivingShips.map(({ instanceId, shipId }) => ({ instanceId, shipId }));
+  // The finalizer records each survivor's damage; it must match the finalized
+  // roster. A plan from before damage was carried reads as no damage.
+  const expectedCarriedDamage = previous.survivingShipDamage;
+  const carriedDamageMatches = plan.carriedDamage === undefined
+    ? expectedCarriedDamage.every((damage) => damage === 0)
+    : sameWolfFinalizationValue(plan.carriedDamage, expectedCarriedDamage);
   const expectedWindow = {
     status: 'due', turn: currentTurn, revision: window.revision,
     targetGroupId: previous.repeatContext.groupId, threatSiteCode: 'P',
@@ -25723,7 +25756,7 @@ function pStationRepeatPlanMatchesDeclaration(
     plan.turn === currentTurn && plan.nextAttackNumber === previous.attackNumber + 1 &&
     sameWolfFinalizationValue(plan.sourceInstanceIds,
       previous.survivingShips.map(({ instanceId }) => instanceId)) &&
-    sameWolfFinalizationValue(plan.survivors, expectedSurvivors) &&
+    sameWolfFinalizationValue(plan.survivors, expectedSurvivors) && carriedDamageMatches &&
     isRecord(plan.window) && sameWolfFinalizationValue(plan.window, expectedWindow) &&
     isRecord(plan.preparation) && sameWolfFinalizationValue(plan.preparation, expectedPreparation) &&
     preparation.turn === currentTurn && preparation.revision === plan.preparation.revision &&
@@ -25835,6 +25868,7 @@ function validateWolfAttackDeclaration(
   let carryover: WolfWingCarryoverReceipt | undefined;
   let pStationPrevious: ResolvedPStationRepeat | undefined;
   let pStationRepeatContext: PStationRepeatContext | undefined;
+  let pStationCarriedDamage: readonly number[] | undefined;
   if (stateProjection.exists) {
     if (!finalizationAuditProjection || !archiveProjection) {
       throw commandError(
@@ -25929,6 +25963,7 @@ function validateWolfAttackDeclaration(
         );
       }
       pStationRepeatContext = pStationPrevious!.repeatContext;
+      pStationCarriedDamage = [...pStationPrevious!.survivingShipDamage];
     } else if (currentTurn === previous.turn) {
       throw commandError(
         'failed-precondition',
@@ -26047,6 +26082,7 @@ function validateWolfAttackDeclaration(
     targetGroupVesselIds,
     ...(pStationSequence ? { pStationSequence } : {}),
     ...(pStationRepeatContext ? { pStationRepeatContext } : {}),
+    ...(pStationCarriedDamage ? { pStationCarriedDamage } : {}),
     ...(commanderCycleAttack ? { commanderCycleAttack } : {}),
   };
 }
@@ -26401,6 +26437,7 @@ export const declareWolfAttack = onCall<{
             JSON.stringify(inputs.targetGroupVesselIds) !== JSON.stringify(preflight.targetGroupVesselIds) ||
             JSON.stringify(inputs.carryover) !== JSON.stringify(preflight.carryover) ||
             !sameWolfFinalizationValue(inputs.pStationRepeatContext, preflight.pStationRepeatContext) ||
+            JSON.stringify(inputs.pStationCarriedDamage) !== JSON.stringify(preflight.pStationCarriedDamage) ||
             !sameWolfCommanderCycleAttackMarker(inputs.commanderCycleAttack, preflight.commanderCycleAttack) ||
             wolfAttackPursuitFingerprint(pursuit) !== wolfAttackPursuitFingerprint(preflightPursuit) ||
             JSON.stringify(inputs.parkingDecisions) !== JSON.stringify(preflight.parkingDecisions) ||
@@ -26497,6 +26534,7 @@ export const declareWolfAttack = onCall<{
           ...(inputs.window.threatSiteCode ? { threatSiteCode: inputs.window.threatSiteCode } : {}),
           ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
           ...(inputs.pStationSequence ? { pStationSequence: inputs.pStationSequence } : {}),
+          ...(inputs.pStationCarriedDamage ? { pStationCarriedDamage: [...inputs.pStationCarriedDamage] } : {}),
           ...(inputs.commanderCycleAttack ? { commanderCycleAttack: inputs.commanderCycleAttack } : {}),
           revision: declaredRevision,
           preparationRevision: inputs.preparation.revision,
@@ -26730,6 +26768,41 @@ type AutoWolfFighterLaunchDecision = Readonly<{
   actorRoleId: string;
   reason?: string;
 }>;
+
+/**
+ * The server records the launch choice of a source that cannot act (no current
+ * role holder, or an ineligible bay) automatically, and that advances the
+ * attack revision. A choice for a different source, composed against the
+ * revision just before, was made against everything its player could see, so
+ * it is checked against that revision instead. Any other change in between,
+ * including an automatic choice for the same source, keeps it stale (#601).
+ */
+function wolfLaunchRevisionAcrossAutomaticChoices(
+  attack: DocumentSnapshot,
+  sourceId: string,
+  expectedRevision: number,
+  currentRevision: number,
+): number {
+  if (!Number.isSafeInteger(expectedRevision) || !Number.isSafeInteger(currentRevision) ||
+      expectedRevision >= currentRevision) return currentRevision;
+  const raw = attack.get('fighterLaunchChoices');
+  const attackId = attack.get('attackId');
+  if (!isRecord(raw) || typeof attackId !== 'string') return currentRevision;
+  const automaticRevisions = new Set<number>();
+  for (const [id, choice] of Object.entries(raw)) {
+    if (!isRecord(choice) || !Number.isSafeInteger(choice.revision)) continue;
+    const revision = choice.revision as number;
+    if (revision <= expectedRevision || revision > currentRevision) continue;
+    if (id === sourceId || choice.actorUid !== 'server' || choice.sourceId !== id || choice.attackId !== attackId) {
+      return currentRevision;
+    }
+    automaticRevisions.add(revision);
+  }
+  for (let revision = expectedRevision + 1; revision <= currentRevision; revision += 1) {
+    if (!automaticRevisions.has(revision)) return currentRevision;
+  }
+  return expectedRevision;
+}
 
 function wolfFighterLaunchGateState(input: Readonly<{
   session: DocumentSnapshot;
@@ -27693,7 +27766,10 @@ function wolfAttackDecisionSummary(
     let targetRing: WolfTargetRing;
     try { targetRing = configuredWolfTargetRingForAttack(session, state); } catch { targetRing = targeting.ring as WolfTargetRing; }
     const rawRoster = state.get('combatRoster');
-    const roster = Array.isArray(rawRoster) ? rawRoster as readonly WolfCombatShip[] : wolfCombatRoster(targeting);
+    let roster: readonly WolfCombatShip[];
+    try {
+      roster = Array.isArray(rawRoster) ? rawRoster as readonly WolfCombatShip[] : wolfAttackInitialRoster(state, targeting);
+    } catch { roster = wolfCombatRoster(targeting); }
     const parties = wolfBoardingPartyCounts(roster);
     const choices = isRecord(state.get('boardingDefenceChoices')) ? state.get('boardingDefenceChoices') as Record<string, unknown> : {};
     const targets: Array<Record<string, unknown>> = [];
@@ -27920,6 +27996,8 @@ async function reconcileWolfAttackBoarding(
         ...(fighterAceAction ? { fighterAceAction, ...(fighterAcePermissions ? { fighterAcePermissions } : {}) } : {}),
         ...(commanderRangeAdjustments ? { commanderRangeAdjustments } : {}),
         targeting,
+        ...(state.get('pStationCarriedDamage') !== undefined
+          ? { carriedDamage: state.get('pStationCarriedDamage') as readonly number[] } : {}),
         roster: roster as readonly WolfCombatShip[],
         ranges,
         phase,
@@ -31377,7 +31455,8 @@ export const launchAegisFighterWing = onCall<{
         // The view reads the current attack; the step refuses a launch no
         // attack is accepting once the stale-view checks have passed.
         wolfAttackException: () => { launchView(); },
-        revision: attackViewRevision(() => launchView().revision, staleView, {
+        revision: attackViewRevision(() => wolfLaunchRevisionAcrossAutomaticChoices(
+          attack, wingId, expectedRevision, launchView().revision), staleView, {
           expectedWingRevision: { expected: expectedWingRevision, get current() { return launchView().wingRevision; } },
         }),
       },
@@ -31550,7 +31629,7 @@ function wolfCombatProgressionRoster(
       ace && order.indexOf(`${ace.range}-range` as WolfCombatRange) > currentIndex) {
     throw new Error('The pre-range choices or receipts are outside the current combat progression.');
   }
-  let replay = [...wolfCombatRoster(targeting)];
+  let replay = [...wolfAttackInitialRoster(state, targeting)];
   let newReceiptSeen = false;
   for (let index = 0; index <= currentIndex; index += 1) {
     const atRange = order[index];
@@ -31609,6 +31688,20 @@ function wolfCombatProgressionRoster(
   return replay;
 }
 
+/**
+ * The roster an attack starts from. A P Station repeat restages survivors with
+ * the damage they carried from the attack they survived; every other attack
+ * starts undamaged. Throws when the carried record is malformed.
+ */
+function wolfAttackInitialRoster(state: DocumentSnapshot, targeting: WolfTargetingReceipt): readonly WolfCombatShip[] {
+  let carriedDamage: readonly number[] | undefined;
+  try { carriedDamage = wolfCarriedDamageForTargeting(targeting, state.get('pStationCarriedDamage')); } catch (error) {
+    throw commandError('failed-precondition',
+      error instanceof Error ? error.message : 'The carried Station Wolf damage is malformed.', 'conflict');
+  }
+  return wolfCombatRoster(targeting, carriedDamage);
+}
+
 function sameWolfCombatRoster(actual: readonly WolfCombatShip[], expected: readonly WolfCombatShip[]): boolean {
   return actual.length === expected.length && actual.every((ship, index) => {
     const match = expected[index];
@@ -31660,7 +31753,7 @@ function requireWolfRangeState(
     throw commandError('failed-precondition', 'The active Wolf targeting receipt is malformed or stale.', 'conflict');
   }
   const rawRoster = state.get('combatRoster');
-  const roster = rawRoster === undefined ? wolfCombatRoster(receipt) : rawRoster;
+  const roster = rawRoster === undefined ? wolfAttackInitialRoster(state, receipt) : rawRoster;
   if (!Array.isArray(roster) || roster.length !== receipt.rolls.length ||
       roster.some((ship, index) => !isRecord(ship) ||
         ship.instanceId !== `${index}:${receipt.rolls[index]?.shipId}` ||
@@ -33737,7 +33830,7 @@ function wolfBoardingDefenceInputs(
     }
   }
   const rawRoster = state.get('combatRoster');
-  const roster = rawRoster === undefined ? wolfCombatRoster(receipt) : rawRoster;
+  const roster = rawRoster === undefined ? wolfAttackInitialRoster(state, receipt) : rawRoster;
   if (!Array.isArray(roster) || roster.length !== receipt.rolls.length ||
       roster.some((ship, index) => !isRecord(ship) ||
         ship.instanceId !== `${index}:${receipt.rolls[index]?.shipId}` ||
@@ -33929,10 +34022,17 @@ function wolfBoardingCurrentAuthority(
     const roleId = shuttleOwnerRoleForPlayer(player);
     return roleId ? [{ uid: player.id, roleId }] : [];
   });
+  // #603: a shuttle the Ring repair consumed is out of play; a malformed record fails closed.
+  let consumedShuttleIds: readonly string[];
+  try {
+    consumedShuttleIds = Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations')));
+  } catch {
+    throw commandError('failed-precondition', 'The authoritative boarding shuttle support is malformed.', 'conflict');
+  }
   let supportCraft: readonly WolfBoardingCraftAuthority[];
   try {
     supportCraft = deriveWolfBoardingSupportCraft({
-      activeRoleIds, activeVesselIds, dockings,
+      activeRoleIds, activeVesselIds, dockings, consumedShuttleIds,
       visits: supportVisits,
       control: session.get('shuttleControl'), fuelled: session.get('shuttleFuelled'),
       roleHolders, playerUids: players.filter(currentRolePlayer)
@@ -35164,7 +35264,8 @@ export const launchDioneMaliades = onCall<{
         // The view reads the current attack; the step refuses a launch no
         // attack is accepting once the stale-view checks have passed.
         wolfAttackException: () => { launchView(); },
-        revision: attackViewRevision(() => launchView().revision, staleView),
+        revision: attackViewRevision(() => wolfLaunchRevisionAcrossAutomaticChoices(
+          state, 'maliades', expectedRevision, launchView().revision), staleView),
       },
       fingerprint,
       label: 'Maliades launch',
@@ -35485,7 +35586,8 @@ export const launchPdfEscortWing = onCall<{
         // The view reads the current attack; the step refuses a launch no
         // attack is accepting once the stale-view checks have passed.
         wolfAttackException: () => { launchView(); },
-        revision: attackViewRevision(() => launchView().revision, staleView, {
+        revision: attackViewRevision(() => wolfLaunchRevisionAcrossAutomaticChoices(
+          attack, 'pdf-escort-fighter-wing', expectedRevision, launchView().revision), staleView, {
           expectedWingRevision: { expected: expectedWingRevision, get current() { return launchView().wingRevision; } },
         }),
       },
@@ -35698,7 +35800,9 @@ export const passWolfFighterLaunchChoice = onCall<{
           choices = wolfFighterLaunchChoiceMap(attack, expectedTurn, attackId);
         },
         revision: {
-          get current() { return launchView!.revision; },
+          get current() {
+            return wolfLaunchRevisionAcrossAutomaticChoices(attack, sourceId, expectedRevision, launchView!.revision);
+          },
           stale: (): never => { throw staleChoice(); },
           // The wing revision is a further revision field when the client sends one.
           ...(expectedWingRevision === undefined ? {} : {

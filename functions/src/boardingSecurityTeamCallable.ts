@@ -2,6 +2,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import type { Transaction } from 'firebase-admin/firestore';
 import { requireSignedInUid } from './actor';
 import { boardingSecurityTeamAuthority } from './boardingSecurityTeams';
+import { parseCandidateCraftReservations } from './candidateAvailability';
 
 type Data = Record<string, unknown>;
 
@@ -133,8 +134,12 @@ export function createBoardingSecurityTeamCallable(
       }
       const manifest = manifestSnapshot.data() as Data;
       let authority;
+      let consumedShuttleIds: ReadonlySet<string>;
       try {
+        // #603: a shuttle the Ring repair consumed is out of play; a malformed record fails closed.
+        consumedShuttleIds = new Set(Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations'))));
         authority = boardingSecurityTeamAuthority({
+          consumedShuttleIds: [...consumedShuttleIds],
           activeRoleIds: session.get('activeRoleIds'),
           activeVesselIds: session.get('activeVesselIds'),
           vesselMode: manifest.vesselMode,
@@ -175,7 +180,8 @@ export function createBoardingSecurityTeamCallable(
         boardingEligibleTeams: authority.boardingSecurityTeamsByHost[shipId]!,
       }));
       const shuttles = startingCraft.entries.flatMap((entry) => {
-        if (!isRecord(entry) || entry.kind !== 'shuttle' || typeof entry.id !== 'string') return [];
+        if (!isRecord(entry) || entry.kind !== 'shuttle' || typeof entry.id !== 'string' ||
+            consumedShuttleIds.has(entry.id)) return [];
         const currentHostShipId = currentHostByShuttle.get(entry.id) ?? null;
         return [{
           shuttleId: entry.id,

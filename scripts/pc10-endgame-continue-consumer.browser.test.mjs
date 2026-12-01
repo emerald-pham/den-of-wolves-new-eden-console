@@ -31,10 +31,18 @@ async function componentScript() {
   return result.outputFiles[0].text;
 }
 
-/** The application stylesheet exactly as main.tsx loads it, with font files left inert. */
+/**
+ * The application stylesheet exactly as main.tsx loads it, plus the dialog's
+ * own component stylesheet (Vite injects it with the component), with font
+ * files left inert.
+ */
 async function applicationStylesheet() {
   const result = await build({
-    entryPoints: [resolve(root, 'src/index.css')],
+    stdin: {
+      resolveDir: root,
+      loader: 'css',
+      contents: "@import './src/index.css';\n@import './src/components/EndgameDialog.css';",
+    },
     bundle: true,
     write: false,
     loader: { '.woff': 'empty', '.woff2': 'empty', '.ttf': 'empty', '.otf': 'empty', '.svg': 'empty', '.png': 'empty' },
@@ -139,6 +147,90 @@ test('the compiled endgame Continue reaches the Roles return route and stays dis
       await continueButton.click();
       await dialog.waitFor({ state: 'detached' });
       assert.equal(await pointerReaches(rolesReturn), true, `${viewport.name}: the reloaded route is released.`);
+    }
+  }, { stopBuild: stop, timeoutMs: 30_000 });
+});
+
+// #600: the frozen Station debrief, as an entitled member reads it after activation.
+const stationDebrief = {
+  type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+  cycle: 1, occurredAt: '2026-12-01T12:00:00.000Z', committedAt: '2026-12-01T12:00:01.000Z',
+  outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+    cycle: 1, occurredAt: '2026-12-01T12:00:00.000Z' },
+  candidate: { code: 'P', groups: [{
+    requirements: [{ id: 'P-liberation', status: 'met' }, { id: 'P-reactor-charge-18', status: 'met' }],
+    rolls: [], losses: [{ shipId: 'icebreaker', reason: 'reactor-given-to-station' }], humanCalls: [],
+    path: [
+      { action: 'station-liberation', result: 'completed' },
+      { action: 'contribute-reactor', result: 'completed', shipId: 'icebreaker', capacity: 4 },
+      { action: 'contribute-reactor', result: 'completed', shipId: 'shepherd', capacity: 3 },
+      { action: 'contribute-reactor', result: 'completed', shipId: 'quellon', capacity: 3 },
+      { action: 'contribute-reactor', result: 'completed', shipId: 'refinery-124', capacity: 4 },
+      { action: 'contribute-reactor', result: 'completed', shipId: 'aegis', capacity: 5 },
+      { action: 'station-activation', result: 'activated' },
+    ],
+  }] },
+};
+const DEBRIEF_VIEWPORTS = [
+  { name: 'narrow phone', width: 360, height: 740 },
+  { name: 'wide desktop', width: 1440, height: 900 },
+  { name: 'short landscape', width: 740, height: 360 },
+  { name: 'short landscape phone', width: 844, height: 390 },
+];
+
+const inViewport = locator => locator.evaluate(element => {
+  const box = element.getBoundingClientRect();
+  return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight &&
+    box.left >= 0 && box.right <= window.innerWidth;
+});
+
+test('the Station debrief names New Eden Station and keeps Continue in view at every size', async () => {
+  await withProofBrowserCleanup(async resources => {
+    const [script, stylesheet] = await Promise.all([componentScript(), applicationStylesheet()]);
+    if (browserOverride) assert.ok(isAbsolute(browserOverride), 'PROOF_BROWSER_EXECUTABLE must be an absolute path.');
+    resources.browserServer = await chromium.launchServer({
+      headless: true, ...(browserOverride ? { executablePath: browserOverride } : {}),
+    });
+    resources.browser = await chromium.connect(resources.browserServer.wsEndpoint());
+    resources.context = await resources.browser.newContext({ locale: 'en-US', reducedMotion: 'reduce' });
+    await resources.context.route('**/*', route => route.abort());
+    const page = await resources.context.newPage();
+    page.setDefaultTimeout(5000);
+
+    for (const viewport of DEBRIEF_VIEWPORTS) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await mount(page, script, stylesheet);
+      await publish(page, { id: 'station-session', phase: 'debrief', currentTurn: 1,
+        gameOutcome: stationDebrief.outcome, debriefSnapshot: stationDebrief });
+      const dialog = page.getByRole('dialog', { name: 'Endgame evaluation', exact: true });
+      await dialog.waitFor();
+      const continueButton = dialog.getByRole('button', { name: 'Continue', exact: true });
+      const route = dialog.getByRole('region', { name: 'New Eden Station route', exact: true });
+
+      // The route names the Station the fleet brought online, not a candidate letter.
+      assert.equal(await route.count(), 1, `${viewport.name}: the route section names New Eden Station.`);
+      assert.doesNotMatch(await dialog.innerText(), /CANDIDATE \/\/ P|Candidate P route/i,
+        `${viewport.name}: no candidate-letter route heading remains.`);
+      // Continue is on screen as soon as the debrief opens.
+      assert.equal(await inViewport(continueButton), true, `${viewport.name}: Continue is visible when the debrief opens.`);
+
+      // Every recorded route step can be scrolled into view, with Continue still on screen.
+      const lastStep = route.getByText('Station activation — activated', { exact: true });
+      await lastStep.scrollIntoViewIfNeeded();
+      assert.equal(await inViewport(lastStep), true, `${viewport.name}: the last route step scrolls into view.`);
+      assert.equal(await inViewport(continueButton), true, `${viewport.name}: Continue stays visible while reading.`);
+
+      // Keyboard: Tab reaches Continue within a few stops, on screen, and Enter dismisses.
+      await page.getByRole('heading', { name: 'Endgame evaluation', exact: true }).focus();
+      let reached = false;
+      for (let stop = 0; stop < 4 && !reached; stop += 1) {
+        await page.keyboard.press('Tab');
+        reached = await continueButton.evaluate(element => element === document.activeElement);
+      }
+      assert.equal(reached, true, `${viewport.name}: Continue is reachable by keyboard.`);
+      assert.equal(await inViewport(continueButton), true, `${viewport.name}: the focused Continue is on screen.`);
+      await page.keyboard.press('Enter');
+      await dialog.waitFor({ state: 'detached' });
     }
   }, { stopBuild: stop, timeoutMs: 30_000 });
 });

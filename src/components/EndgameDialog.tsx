@@ -66,13 +66,19 @@ function pathStepCopy(step: CandidateDebriefPathStep): string {
   return `${PATH_LABELS[step.action]} — ${result}${actor}${fuel}${capacity}${gmOnly(step)}`;
 }
 
+/** The destination each candidate route reaches, as players know it. */
+const CANDIDATE_DESTINATIONS: Readonly<Record<NonNullable<SessionDebriefSnapshot['candidate']>['code'], string>> = {
+  N: 'Ancient Jump Ring', O: 'Deep Nebula', P: 'New Eden Station',
+};
+
 function CandidateSummary({ snapshot }: { readonly snapshot: SessionDebriefSnapshot }) {
   const candidate = snapshot.candidate;
   if (!candidate) return null;
+  const destination = CANDIDATE_DESTINATIONS[candidate.code];
   return (
-    <section className="endgame-debrief__candidate" aria-label={`Candidate ${candidate.code} route`}>
-      <p className="cic-overline">CANDIDATE // {candidate.code}</p>
-      <h3>Candidate {candidate.code} route</h3>
+    <section className="endgame-debrief__candidate" aria-label={`${destination} route`}>
+      <p className="cic-overline">ROUTE // {destination.toUpperCase()}</p>
+      <h3>{destination} route</h3>
       {candidate.groups.map((group, index) => (
         <article className="endgame-debrief__group" key={group.groupId ?? `entitled-group-${index}`}>
           <h4>{group.groupId ? `Group ${readableGroupId(group.groupId)}` : 'Your fleet'}</h4>

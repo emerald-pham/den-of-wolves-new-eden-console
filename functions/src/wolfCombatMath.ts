@@ -220,12 +220,35 @@ export interface WolfCombatShip {
   readonly destroyed: boolean;
 }
 
-export function wolfCombatRoster(targeting: WolfTargetingReceipt): readonly WolfCombatShip[] {
-  return targeting.rolls.map((roll) => ({
+/**
+ * Validate the damage a P Station repeat's survivors carry from the attack
+ * they survived, indexed by roster position. Ordinary attacks carry none.
+ * Every entry must leave its ship alive: a destroyed ship is never restaged.
+ */
+export function wolfCarriedDamageForTargeting(
+  targeting: WolfTargetingReceipt,
+  value: unknown,
+): readonly number[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length !== targeting.rolls.length || value.some((damage, index) => {
+    const capacity = wolfShipForId(targeting.rolls[index]!.shipId)?.damageCapacity;
+    return capacity === undefined || !Number.isSafeInteger(damage) || (damage as number) < 0 ||
+      (damage as number) >= capacity;
+  })) {
+    throw new Error('The carried Station Wolf damage is malformed.');
+  }
+  return value as number[];
+}
+
+export function wolfCombatRoster(
+  targeting: WolfTargetingReceipt,
+  carriedDamage?: readonly number[],
+): readonly WolfCombatShip[] {
+  return targeting.rolls.map((roll, index) => ({
     instanceId: `${roll.rosterIndex}:${roll.shipId}`,
     shipId: roll.shipId,
     target: roll.target,
-    damageTaken: 0,
+    damageTaken: carriedDamage?.[index] ?? 0,
     destroyed: false,
   }));
 }
@@ -1190,6 +1213,8 @@ export interface WolfAttackFinalizationInput {
   /** The source's current permission receipt, keyed by the committed source ID. */
   readonly fighterAcePermissions?: Readonly<Partial<Record<WolfFighterAceSourceId, WolfFighterAcePermissionReceipt>>>;
   readonly targeting: WolfTargetingReceipt;
+  /** A P Station repeat's survivor damage from the attack it follows, by roster index. */
+  readonly carriedDamage?: readonly number[];
   readonly roster: readonly WolfCombatShip[];
   /** The committed source/dice/target receipts, in printed range order. */
   readonly ranges: readonly WolfRangeReceipt[];
@@ -1598,7 +1623,8 @@ export function finalizeWolfAttack(input: WolfAttackFinalizationInput): WolfCalc
       input.ranges.some((range, index) => range?.range !== rangeOrder[index])) {
     throw new Error('The committed Wolf attack does not contain its ordered targeting and three range receipts.');
   }
-  let replayRoster = [...wolfCombatRoster(input.targeting)];
+  let replayRoster = [...wolfCombatRoster(input.targeting,
+    wolfCarriedDamageForTargeting(input.targeting, input.carriedDamage))];
   if (replayRoster.some((ship) => !targetRing.includes(ship.target))) {
     throw new Error('The targeting receipt contains a target outside its configured ring.');
   }

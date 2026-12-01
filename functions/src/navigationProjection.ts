@@ -166,14 +166,16 @@ export function navigationState(
 
 /**
  * Apply the shared cycle clock to every authoritative fleet group. A group in
- * the Ion Nebula keeps its current score; every other group rises by two,
- * capped at the terminal track value. Missing group authority is rejected
- * instead of silently creating, dropping, or cross-applying pursuit state.
+ * the Ion Nebula keeps its current score, as does a group named in
+ * `leftPlayGroupIds` (every ship of it has left play, #604); every other group
+ * rises by two, capped at the terminal track value. Missing group authority is
+ * rejected instead of silently creating, dropping, or cross-applying pursuit state.
  */
 export function advancePursuitForCycle(
   navigation: NavigationState,
   fleetGroups: readonly PursuitFleetGroup[],
   chart: ChartId,
+  leftPlayGroupIds: ReadonlySet<string> = new Set(),
 ): NavigationState {
   const groupsById = new Map(fleetGroups.map((group) => [group.id, group]));
   const ionNebulaCoordinates = new Set(Object.entries(organiserSitesForChart(chart))
@@ -190,7 +192,7 @@ export function advancePursuitForCycle(
     if (!group) throw new Error(`Pursuit group ${groupId} has no fleet-group authority.`);
     const inIonNebula = group.vesselIds.every((shipId) =>
       ionNebulaCoordinates.has(navigation.shipGalacticCoordinates[shipId] ?? ''));
-    pursuitGroups[groupId] = inIonNebula ? value : Math.min(10, value + 2);
+    pursuitGroups[groupId] = inIonNebula || leftPlayGroupIds.has(groupId) ? value : Math.min(10, value + 2);
   }
   return { ...navigation, pursuitGroups };
 }

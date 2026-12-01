@@ -86,6 +86,16 @@ export function shipOutOfPlay(raw: unknown, shipId: string): boolean {
 }
 
 /**
+ * Whether every ship of a fleet group has left play with a well-formed closure.
+ * Pursuit neither advances for nor fails on such a group (#604). A malformed
+ * record gives no relief, so a group holding one still counts as in play.
+ */
+export function fleetGroupLeftPlay(raw: unknown, vesselIds: readonly string[]): boolean {
+  return vesselIds.length > 0 && isRecord(raw) &&
+    vesselIds.every((shipId) => parseShipActionClosure(raw[shipId]) !== undefined);
+}
+
+/**
  * Whether a ship holds a well-formed closure recorded in `cycle` or later. A
  * Wolf attack declared in that cycle keeps such a ship in its declared ring.
  * A malformed record never qualifies, so the ship stays out of the ring.

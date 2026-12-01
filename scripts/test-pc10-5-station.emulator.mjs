@@ -3,8 +3,9 @@
 // Firestore emulator run of the ordinary app, real installed-Chrome members and
 // authenticated HTTP actors on the production callables.
 //
-// Order: Station arrival attack -> same-cycle repeats against the survivors ->
-// liberation -> Reactor contributions (one lost acknowledgement, reload and
+// Order: Station arrival attack -> same-cycle repeats against the survivors,
+// whose damage carries between attacks (#599), until every Wolf ship is
+// destroyed -> liberation by combat (no prepared step) -> Reactor contributions (one lost acknowledgement, reload and
 // exact replay, a stale and a foreign denial) -> activation -> a crew member
 // reads the private ending -> Continue -> the ship's Roles view.
 //
@@ -37,7 +38,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/test-pc10-5-station.emulator.mjs';
-const MAX_ATTACKS = 2;
+// Survivors keep their damage, so the AEGIS-only cohort wears the 26-capacity
+// force down over several attacks. The bound only stops a run that cannot finish.
+const MAX_ATTACKS = 16;
 const STATION = '4888'; // Chart A, P — Ancient Space Station.
 const FLEET_SHIPS = ['aegis', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
 const P_FORCE = ['wolf-battlestation', ...Array(4).fill('wolf-strikecarrier')];
@@ -240,7 +243,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
           const reply = await call(actor, ...choose(view));
           if (reply.status === 200) return;
           const stale = reply.error?.details?.commandError === 'stale-revision' || /stale/i.test(reply.error?.message ?? '');
-          attack.staleRefreshes = (attack.staleRefreshes ?? 0) + 1;
+          attack.staleRefreshes = [...(attack.staleRefreshes ?? []), choose(view)[0]];
           if (!stale || attempt === 3) assert.fail(`${choose(view)[0]}: ${reply.error?.message}`);
         }
       }
@@ -277,6 +280,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       const resolved = await waitForAttack((state) => state?.status === 'resolved' && state.attackNumber === number,
         `attack ${number} finalized`);
       attack.survivors = resolved.calculationReceipt.survivingWolfShips.map(({ shipId }) => shipId);
+      // #599: the damage each survivor carries into the next attack, and what this attack started with.
+      attack.carriedIn = resolved.pStationCarriedDamage ?? null;
+      attack.carriedOut = resolved.pStationRepeat?.carriedDamage ?? null;
+      attack.wolfDamage = (resolved.combatRoster ?? []).map(({ shipId, damageTaken, destroyed }) =>
+        ({ shipId, damageTaken, destroyed }));
       attack.repeat = resolved.pStationRepeat?.status ?? null;
       attack.finalRevision = resolved.revision;
       evidence.attacks.push(attack);
@@ -287,6 +295,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     let resolved;
     for (let number = 1; number <= MAX_ATTACKS; number += 1) {
       resolved = await runAttack(number);
+      if (number > 1) {
+        // #599: the repeat started from exactly the damage its parent recorded.
+        const parent = evidence.attacks[number - 2];
+        assert.deepEqual(evidence.attacks[number - 1].carriedIn ?? [], parent.carriedOut ?? parent.survivors.map(() => 0),
+          `Attack ${number} starts from the damage attack ${number - 1} recorded.`);
+      }
       if (resolved.pStationRepeat?.status !== 'repeat') break;
       if (number === 1) {
         // A1.2: the survivors are restaged for an immediate same-cycle repeat.
@@ -298,38 +312,15 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       }
     }
 
-    let liberated;
-    if (resolved.pStationRepeat?.status === 'stopped') {
-      // ---- A2.1: liberation is recorded once, server-only, and the source cleared.
-      liberated = await waitFor(async () => (await stationRef.get()).data(), Boolean, 'liberation');
-      evidence.checks.a21LiberatedNatively = true;
-    } else {
-      // Native limit, recorded: Wolf damage resets with each restaged attack, and
-      // the AEGIS can put at most 4 damage on the 6-capacity Battlestation in one
-      // attack, so this cohort cannot destroy it. The rest of the run starts from
-      // a disclosed prepared liberation: the exact record and source clearing the
-      // finalizer writes, bound to the last native attack. The restaged repeat is
-      // left as it was.
-      const sequence = resolved.pStationSequence;
-      const { createRequire } = await import('node:module');
-      const { clearAncientStationArrivalPressure } = createRequire(import.meta.url)('../functions/lib/arrivalPressure.js');
-      const pressureRef = db.doc(`sessions/${sessionId}/serverState/wolfArrivalPressure/groups/fleet-1`);
-      const { updatedAt: _ignored, ...storedPressure } = (await pressureRef.get()).data();
-      void _ignored;
-      await pressureRef.set({ ...clearAncientStationArrivalPressure(storedPressure, sequence.sourceTransitionId),
-        updatedAt: new Date() });
-      await db.doc(`sessions/${sessionId}/wolfAttackPressure/${sourceId}`).update({ status: 'cleared' });
-      await stationRef.set({ type: 'ancient-station-state', sessionId, chart: sequence.chart, coordinate: sequence.coordinate,
-        groupId: sequence.groupId, revision: 1, liberation: { sequenceId: sequence.sequenceId,
-          sourceAttackId: resolved.attackId, sourceTransitionId: sequence.sourceTransitionId, cycle: resolved.turn,
-          liberatedAt: new Date().toISOString() } });
-      liberated = (await stationRef.get()).data();
-      evidence.preparedScene = true;
-      evidence.preparedLiberation = { reason: 'the AEGIS-only cohort cannot destroy the Battlestation: damage resets each restaged attack',
-        attacks: evidence.attacks.length, survivors: resolved.calculationReceipt.survivingWolfShips.map(({ shipId }) => shipId),
-        written: ['serverState/ancientStation', 'serverState/wolfArrivalPressure/groups/fleet-1', `wolfAttackPressure/${sourceId}`] };
-      record('native combat limit reached; prepared liberation written (disclosed)', evidence.preparedLiberation);
-    }
+    // ---- A2.1 / #599: liberation by combat, recorded once, server-only, and the source cleared.
+    assert.equal(resolved.pStationRepeat?.status, 'stopped',
+      `Every Wolf ship must be destroyed within ${MAX_ATTACKS} attacks (last survivors: ${JSON.stringify(
+        resolved.calculationReceipt.survivingWolfShips.map(({ shipId }) => shipId))}).`);
+    const liberated = await waitFor(async () => (await stationRef.get()).data(), Boolean, 'liberation');
+    assert.equal(liberated.liberation.sourceAttackId, resolved.attackId, 'The last native attack liberated the Station.');
+    evidence.checks.a21LiberatedNatively = { attacks: evidence.attacks.length };
+    evidence.checks.issue599DamageCarried = evidence.attacks.slice(1).some(({ carriedIn }) => (carriedIn ?? []).some(Boolean));
+    evidence.checks.issue601NoStaleRefresh = evidence.attacks.every(({ staleRefreshes }) => !staleRefreshes);
     assert.equal(liberated.groupId, 'fleet-1');
     assert.equal(liberated.coordinate, STATION);
     assert.equal(liberated.liberation.cycle, 1);
@@ -363,7 +354,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     await panel.getByText('Station charge 4 of 18').waitFor({ timeout: 30_000 });
     await shepherd.page.screenshot({ path: join(evidenceDirectory, 'shepherd-panel-phone.png'), fullPage: false });
     const lostAck = {};
-    await shepherd.page.route((url) => url.pathname.endsWith('/contributeAncientStationReactor'), async (route) => {
+    // Playwright removes a route only for the same matcher object, so keep it.
+    const reactorRoute = (url) => url.pathname.endsWith('/contributeAncientStationReactor');
+    await shepherd.page.route(reactorRoute, async (route) => {
       const response = await route.fetch();
       lostAck.serverStatus = response.status();
       lostAck.serverBody = await response.json();
@@ -371,7 +364,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     });
     await panel.getByRole('button', { name: 'Cannibalise this ship\'s Reactor (3 charge)' }).click();
     await panel.getByRole('alert').filter({ hasText: /may already be committed/i }).waitFor({ timeout: 30_000 });
-    await shepherd.page.unroute((url) => url.pathname.endsWith('/contributeAncientStationReactor'));
+    await shepherd.page.unroute(reactorRoute);
     assert.equal(lostAck.serverStatus, 200);
     assert.equal(lostAck.serverBody.result.status, 'committed');
     const original = reactorRequests[0];
@@ -391,7 +384,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     assert.equal(await panel.getByRole('button').count(), 0, 'No second commitment is offered after the reload.');
     const storedAfterReload = await shepherd.page.evaluate((key) => sessionStorage.getItem(key), Object.keys(stored)[0]);
     assert.equal(storedAfterReload, original.requestId);
-    const replay = await asBrowser(shepherd, 'contributeAncientStationReactor', { ...original, requestId: storedAfterReload });
+    // The exact replay goes through the reloaded page's own Firebase SDK and Auth.
+    // (r4's 'internal' was the lost-acknowledgement fault route, never removed,
+    // dropping this reply; the harness now reports such a failure as 'network'.)
+    await shepherd.until('Auth restored', (state) => Boolean(state.uid));
+    const replay = await shepherd.callable('contributeAncientStationReactor', { ...original, requestId: storedAfterReload });
     assert.equal(replay.ok, true, replay.message);
     assert.deepEqual(replay.result, { ...lostAck.serverBody.result, status: 'replayed' });
     assert.equal(await stationRevision(), icebreaker.revision + 1, 'The replay spent no second charge.');
@@ -440,10 +437,21 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       'contribute-reactor:refinery-124', 'contribute-reactor:aegis', 'station-activation:']);
     assert.equal(ended.gameOutcome.cause, 'candidate-complete');
     assert.equal(ended.gameOutcome.candidateCode, 'P');
-    for (const [width, height, label] of [[390, 844, 'phone'], [1440, 900, 'desktop'], [740, 360, 'landscape']]) {
+    const admiralContinue = admiralDialog.getByRole('button', { name: 'Continue', exact: true });
+    evidence.checks.issue600ContinueInView = {};
+    for (const [width, height, label] of [[390, 844, 'phone'], [1440, 900, 'desktop'], [740, 360, 'landscape'],
+      [844, 390, 'landscape-phone']]) {
       await admiral.page.setViewportSize({ width, height });
       await admiral.page.screenshot({ path: join(evidenceDirectory, `admiral-ending-${label}.png`) });
+      // #600: Continue is on screen at every size, and the route names New Eden Station.
+      const inView = await admiralContinue.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
+      });
+      assert.equal(inView, true, `Continue is visible at ${width}x${height}.`);
+      evidence.checks.issue600ContinueInView[label] = inView;
     }
+    assert.equal(await admiralDialog.getByRole('region', { name: 'New Eden Station route' }).count(), 1);
     await admiral.page.setViewportSize({ width: 390, height: 844 });
     record('activation committed the success ending');
 
