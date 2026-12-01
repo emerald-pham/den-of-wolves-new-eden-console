@@ -1087,11 +1087,25 @@ async function measureDialogFit(page, dialog) {
     if (outer.left < -1 || outer.right > innerWidth + 1) {
       problems.push(`${describe(frame)} spans ${Math.round(outer.left)}-${Math.round(outer.right)} in a ${innerWidth}px viewport`);
     }
+    // The dialog, or any scroller inside it, scrolling sideways hides part of what it holds.
+    for (const scroller of [frame, ...frame.querySelectorAll('*')]) {
+      const {width, height} = scroller.getBoundingClientRect();
+      // Screen-reader-only text is deliberately clipped to one pixel.
+      if (getComputedStyle(scroller).overflowX === 'visible' || scroller.matches('input, select, textarea') ||
+        width <= 2 || height <= 2) continue;
+      if (scroller.scrollWidth > scroller.clientWidth + 1) {
+        problems.push(`${describe(scroller)} scrolls ${scroller.scrollWidth - scroller.clientWidth}px sideways`);
+      }
+    }
     // Every control, and every element that holds text of its own.
     const ownText = (element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
     for (const element of [...frame.querySelectorAll('*')].filter((element) => element.matches(readable) || ownText(element))) {
       const box = element.getBoundingClientRect();
       if (box.width <= 2 || box.height <= 2 || !element.checkVisibility({visibilityProperty: true})) continue;
+      if (ownText(element) && element.scrollWidth > element.clientWidth + 1) {
+        problems.push(`${describe(element)} is ${element.scrollWidth}px of text in a ${element.clientWidth}px box`);
+        continue;
+      }
       if (box.left < outer.left - 1 || box.right > outer.right + 1) {
         problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)} outside the dialog ${Math.round(outer.left)}-${Math.round(outer.right)}`);
         continue;
