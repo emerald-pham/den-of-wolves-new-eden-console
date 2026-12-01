@@ -708,3 +708,95 @@ describe('No ship leaves play while a Wolf attack is unresolved (#594)', () => {
     expect(mock.randomInt).not.toHaveBeenCalled();
   });
 });
+
+describe('A fleet that reaches New Eden by more than one route settles once (server review 1)', () => {
+  /** A second fleet group whose one ship, ICEBREAKER, already settled elsewhere. */
+  function settledElsewhere(sessionFields: Fields): void {
+    patchSession({ activeVesselIds: ['aegis', 'dione', 'icebreaker'], ...sessionFields });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: [] });
+  }
+  const crossedAtRing = { code: 'N', groupId: 'fleet-2', shipId: 'icebreaker', sourceId: 'ring-icebreaker',
+    cycle: 4, outcome: 'crossed' };
+
+  it('ends in success when the last ships reach New Eden by the Nebula after another group crossed the Ring', async () => {
+    settledElsewhere({
+      candidateVesselOutcomes: { icebreaker: crossedAtRing },
+      shipActionClosures: { icebreaker: { reason: 'reached-new-eden', via: 'ring', cycle: 4 } },
+    });
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 6);
+
+    await attempt('admiral-1');
+    await attemptDione();
+
+    expect(session()).toMatchObject({ phase: 'debrief',
+      gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', cycle: 4 } });
+  });
+
+  it('counts a ship the Station took a Reactor from as settled, so the Nebula arrivals end the game', async () => {
+    settledElsewhere({ shipActionClosures: { icebreaker: { reason: 'reactor-given-to-station', cycle: 3 } } });
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 6);
+
+    await attempt('admiral-1');
+    await attemptDione();
+
+    expect(session()).toMatchObject({ phase: 'debrief', gameOutcome: { result: 'success', cause: 'candidate-complete' } });
+  });
+
+  it('ends as a fleet loss, not an error or an open game, when the Nebula loses every ship the Ring left behind elsewhere', async () => {
+    settledElsewhere({ candidateVesselOutcomes: { icebreaker: { ...crossedAtRing, outcome: 'left-behind' } } });
+    mock.randomInt.mockImplementation(() => 1);
+
+    await attempt('admiral-1');
+    await attemptDione();
+
+    expect(session()).toMatchObject({ phase: 'debrief',
+      gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: 4 } });
+  });
+
+  it('counts a ship the Ring left behind as a survivor once it reaches New Eden by the Nebula', async () => {
+    patchSession({
+      candidateVesselOutcomes: {
+        aegis: { code: 'N', groupId: 'fleet-1', shipId: 'aegis', sourceId: 'ring-aegis', cycle: 3, outcome: 'crossed' },
+        dione: { code: 'N', groupId: 'fleet-1', shipId: 'dione', sourceId: 'ring-sabotage', cycle: 3, outcome: 'left-behind' },
+      },
+      shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 3 } },
+    });
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 6);
+
+    await attemptDione();
+
+    expect(session()).toMatchObject({ phase: 'debrief', survivorOutcome: {
+      survivingShipIds: ['aegis', 'dione'], lostOrDestroyedShipIds: [], lostPopulation: 0, finalSurvivors: 93_000 } });
+  });
+});
+
+describe('No ship leaves play while a pursuit emergency decision is open (server review 2, #607)', () => {
+  it('refuses the Deep Nebula long jump with no roll, fuel or closure while the window is open', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    patchSession({ pursuitEmergencyWindow: { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision',
+      cycle: 4, openedAt: '2026-12-01T12:00:00.000Z' } });
+    const before = structuredClone(session());
+
+    await expect(attempt('admiral-1')).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/decides whether to offer an emergency jump/) });
+    expect(session()).toEqual(before);
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+});
+
+describe('Only a ship\'s own Nebula result answers a closed ship (server review 7)', () => {
+  it('refuses a Ring-crossed ship\'s long jump with no roll, fuel or second closure', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    patchSession({ shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 3 } } });
+    const before = structuredClone(session());
+
+    await expect(attempt('admiral-1')).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect(session()).toEqual(before);
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
+  });
+});

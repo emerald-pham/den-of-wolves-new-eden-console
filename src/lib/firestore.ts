@@ -1690,9 +1690,10 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
 
   let parsedBoarding: WolfAttackDecisionSummary['boarding'];
   if (raw.boarding !== undefined) {
-    const boarding = record(raw.boarding, ['status', 'targets']);
+    const boarding = record(raw.boarding, ['status', 'targets', 'reason']);
     const targetEntries = Array.isArray(boarding?.targets) ? boarding!.targets : null;
-    if (!boarding || (boarding.status !== 'pending' && boarding.status !== 'resolved') || !targetEntries) return null;
+    if (!boarding || (boarding.status !== 'pending' && boarding.status !== 'resolved') || !targetEntries ||
+        (boarding.reason !== undefined && boarding.reason !== 'malformed-combat-roster')) return null;
     const parsedTargets = targetEntries.map((entry) => {
       const target = record(entry, ['targetShipId', 'status', 'actors', 'boardingParties', 'securityTeams', 'reason']);
       const targetActors = target ? actors(target.actors) : null;
@@ -1712,7 +1713,9 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
       };
     });
     if (parsedTargets.some((target) => target === null)) return null;
-    parsedBoarding = { status: boarding.status, targets: parsedTargets as NonNullable<WolfAttackDecisionSummary['boarding']>['targets'] };
+    parsedBoarding = { status: boarding.status,
+      ...(boarding.reason === undefined ? {} : { reason: 'malformed-combat-roster' as const }),
+      targets: parsedTargets as NonNullable<WolfAttackDecisionSummary['boarding']>['targets'] };
   }
 
   return {

@@ -31,7 +31,8 @@ vi.mock('firebase-admin/firestore', () => ({
 }));
 vi.mock('firebase-functions/v2/https', () => ({
   HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string) { super(message); } },
-  onCall: (handler: (request: unknown) => unknown) => ({ run: handler }),
+  // The handler is the last argument whether or not runtime options come first.
+  onCall: (...args: unknown[]) => ({ run: args.at(-1) as (request: unknown) => unknown }),
 }));
 
 import { runWolfAgentDetectorTest } from './index';

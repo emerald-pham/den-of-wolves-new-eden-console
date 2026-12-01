@@ -1002,6 +1002,24 @@ it('refuses a Station repeat whose recorded carried damage disagrees with the fi
   });
 });
 
+it('declares a Station repeat finalized before damage was carried, starting its survivors undamaged (server review 13)', async () => {
+  // A repeat plan finalized by the previous release records no carriedDamage,
+  // although its Battlestation survived with 4 damage.
+  finalizedStationAttackWithDamagedBattlestation([4]);
+  for (const path of ['sessions/s1/wolfAttackState/current', 'sessions/s1/wolfAttackState/current/audit/wolf-finalized-1']) {
+    const stored = structuredClone(mock.documents.get(path)!);
+    delete (stored.pStationRepeat as Fields).carriedDamage;
+    put(path, stored);
+  }
+
+  await expect(declareWolfAttack.run(request({
+    ...baseData, requestId: 'wolf-station-legacy-repeat', expectedRevision: 3,
+  }))).resolves.toMatchObject({ status: 'committed', turn: 1 });
+  const repeat = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(repeat).toMatchObject({ attackNumber: 2 });
+  expect(repeat).not.toHaveProperty('pStationCarriedDamage');
+});
+
 it('rejects changed finalization and post-finalization revision bindings', () => {
   const prior = resolvedPriorAttack({ state: { revision: 9, finalizationRevision: 8, postFinalizationRevision: 1 } });
   const statePath = 'sessions/s1/wolfAttackState/current';
@@ -3181,6 +3199,22 @@ describe('Ancient Space Station repeat hold', () => {
     stationPrior('stopped');
 
     await expect(advance('advance-after-station-sequence')).resolves.toMatchObject({ currentTurn: 2 });
+  });
+
+  it('settles a pending repeat whose target group has left play, records why and lets the cycle advance (server review 11)', async () => {
+    const reachedByNebula = { reason: 'reached-new-eden', via: 'nebula', cycle: 1 };
+    session({ chartSelectionLocked: true, chartId: 'B',
+      shipActionClosures: { aegis: reachedByNebula, dione: reachedByNebula } });
+    gm();
+    navigation({ pursuitGroups: { 'fleet-1': 4, 'fleet-2': 4 } });
+    fleetGroup('fleet-1', { vesselIds: ['aegis', 'dione'] });
+    fleetGroup('fleet-2', { vesselIds: ['icebreaker', 'quellon', 'shepherd', 'refinery-124'], memberUids: [] });
+    stationPrior('repeat');
+
+    await expect(advance('advance-after-station-group-left')).resolves.toMatchObject({ currentTurn: 2 });
+    expect(mock.documents.get('sessions/s1/wolfAttackState/current/audit/p-station-repeat-settled-wolf-attack-prior'))
+      .toMatchObject({ type: 'wolf-p-station-repeat-settlement', reason: 'target-group-left-play',
+        attackId: 'wolf-attack-prior', sequenceId: 'wolf-p-station-jump-station', groupId: 'fleet-1', cycle: 1 });
   });
 });
 

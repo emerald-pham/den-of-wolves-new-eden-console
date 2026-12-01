@@ -3,6 +3,7 @@ import { firestoreEvent } from './testing/requests';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { EXPANDED_WOLF_TARGET_RING, resolveWolfTargeting, wolfCombatRoster } from './wolfCombatMath';
+import { SHIP_DAMAGE_DECKS } from './shipDamage';
 import { initialShuttleDockingsForRoles, initialShuttleVisitsForDockings } from './shuttlecraft';
 
 type Fields = Record<string, unknown>;
@@ -772,6 +773,53 @@ it('uses the canonical Ace Medium shift for boarding and rejects a stale source 
   await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).rejects.toMatchObject({ code: 'failed-precondition' });
 });
 
+it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press shuttle no Press Officer holds', async () => {
+  // The first Wolf Fighter Wing rolls 2 (Dione); every other ship rolls 1 (AEGIS).
+  let die = 0;
+  const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
+  const dioneRoster = wolfCombatRoster(dioneTargeting);
+  expect(dioneRoster.filter(({ target }) => target === 'dione')).toHaveLength(1);
+  patch(attackPath, { calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1,
+    step: 'targeting', targeting: dioneTargeting }, combatRoster: dioneRoster,
+    rangeReceipts: (fields(attackPath).rangeReceipts as Fields[]).map((range) => ({ ...range,
+      targetSnapshot: dioneRoster.map(({ instanceId, target }) => ({ instanceId, target })) })) });
+  await commitSpecialFixture('commander-ruling');
+  // Every Dione damage card is already drawn, so one more combat draw destroys it.
+  const dioneDeck = SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, {
+    shipDamage: { ...damage, dione: { damagedSystemIds: dioneDeck, destroyed: false } },
+    // An 18-player roster without the optional Press Officer: the Press shuttle
+    // starts at Dione and nobody holds it.
+    shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    shuttleVisitLog: [
+      { id: 'initial-pallas', shuttleId: 'pallas', shipId: 'aegis', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+      { id: 'initial-snn', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+    ],
+  });
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath).resolutionBlocker).toBeUndefined();
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  const session = fields(sessionPath);
+  expect((session.shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: true });
+  // Nobody can fly the unheld craft out, and nobody gains it: it is parked on the
+  // nearest living ship of Dione's fleet group, with no new custody.
+  expect(session.shuttleDockings).toEqual([
+    { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+    expect.objectContaining({ shuttleId: 'snn-press-shuttle', shipId: 'aegis' }),
+  ]);
+  expect(session.shuttleControl).not.toHaveProperty('snn-press-shuttle');
+  expect(session.retainedShuttles ?? {}).not.toHaveProperty('snn-press-shuttle');
+  expect((session.shuttleVisitLog as Fields[]).filter(({ shuttleId }) => shuttleId === 'snn-press-shuttle')
+    .map(({ action, shipId }) => [action, shipId])).toEqual([['docked', 'dione'], ['departed', 'dione'], ['docked', 'aegis']]);
+});
+
 it('#603 keeps boarding open after the Ring repair consumed a boarding-support shuttle, and refuses a docked consumed one', async () => {
   const roles = ['executive-officer', 'shepherd-engineer'];
   const initial = initialShuttleDockingsForRoles(roles);
@@ -786,4 +834,17 @@ it('#603 keeps boarding open after the Ring repair consumed a boarding-support s
 
   patch(sessionPath, { shuttleDockings: initial });
   await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).rejects.toMatchObject({ code: 'failed-precondition' });
+});
+
+it('shows the facilitator a malformed carried-damage roster instead of an undamaged one (server review 15)', async () => {
+  const statePath = 'sessions/s1/wolfAttackState/current';
+  const state = structuredClone(testState.documents.get(statePath)!);
+  delete state.combatRoster;
+  // A Station repeat whose carried damage does not fit its targeting (one entry per ship is required).
+  put(statePath, { ...state, pStationCarriedDamage: [99] });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect((testState.documents.get(statePath)!.decisionSummary as Fields).boarding)
+    .toEqual({ status: 'pending', reason: 'malformed-combat-roster', targets: [] });
 });

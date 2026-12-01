@@ -421,7 +421,9 @@ import {
   shuttleMovementConflictForCurrentState,
 } from './shuttleMovementConflict';
 import {
+  parkUnheldShuttleFromDestroyedHost,
   resolveWolfAttackShuttleParking,
+  type UnheldShuttleParkingDecision,
   type WolfAttackParkingDecision,
 } from './wolfAttackParking';
 import {
@@ -529,11 +531,12 @@ import { CapybaraDamageDeckExhaustedError, SHIP_DAMAGE_DECKS, drawShipDamage, sh
 import { destructionTransition, escapePodCapacityForShip } from './shipDestruction';
 import { totalFleetLossOutcome } from './totalFleetLoss';
 import {
-  NEBULA_CODE, NEBULA_EDITION_RULES, nebulaFleetSettlement, nebulaPriorLosses, nebulaScoutModifier,
+  NEBULA_CODE, NEBULA_EDITION_RULES, nebulaPriorLosses, nebulaScoutModifier,
   parseNebulaJumpState, resolveNebulaRoll,
   type NebulaAttempt, type NebulaEdition, type NebulaJumpState,
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
+import { fleetSettlement } from './fleetSettlement';
 import {
   fleetGroupLeftPlay, publicShipActionClosures, shipActionClosureRefusal, shipClosedSinceCycle, shipOutOfPlay,
   type ShipActionClosureReason,
@@ -2008,6 +2011,7 @@ function survivorOutcomeForSession(
     smallVesselPopulations,
     admittedVesselPopulations,
     candidateVesselOutcomes: session.get('candidateVesselOutcomes'),
+    reachedNewEdenShipIds: activeFleetShipIds.filter((shipId) => closures[shipId]?.reason === 'reached-new-eden'),
   });
   if (!outcome) throw new Error('Authoritative survivor ledgers cannot be aggregated.');
   return outcome;
@@ -2903,12 +2907,14 @@ function writeTurnPursuitState(
   try {
     if (advance) {
       const closures = authority.sessionSnapshot.get('shipActionClosures');
+      const damage = shipDamage(authority.sessionSnapshot.get('shipDamage'));
       navigation = advancePursuitForCycle(
         authority.navigation,
         authority.fleetGroups,
         authority.chart,
         new Set(authority.fleetGroups
-          .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds))
+          .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds,
+            (shipId) => damage[shipId]?.destroyed === true))
           .map((group) => group.id)),
       );
     }
@@ -4477,8 +4483,9 @@ function pursuitThreatGroupIds(
   fleetGroups: readonly FleetGroupRecord[],
 ): string[] {
   const closures = session.get('shipActionClosures');
+  const damage = shipDamage(session.get('shipDamage'));
   const leftPlay = new Set(fleetGroups
-    .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds))
+    .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds, (shipId) => damage[shipId]?.destroyed === true))
     .map((group) => group.id));
   return pursuitEmergencyGroupIds(navigation, fleetGroups).filter((groupId) => !leftPlay.has(groupId));
 }
@@ -4539,6 +4546,41 @@ function pursuitEmergencyDecisionAfterMovement(
       openedAt: existingWindow?.openedAt ?? occurredAt,
     },
   };
+}
+
+/**
+ * A Station repeat waits for its target group (A1.2), but a group with no ship
+ * left in play can never be attacked again: its target ring is empty and the
+ * declaration would refuse every cycle. Such a repeat is settled, and why is
+ * recorded once in the attack's GM audit (server review 11). Returns
+ * 'refused' while the target group still has a ship in play or its record is
+ * unavailable, undefined when the settlement is already recorded, or the
+ * record to write.
+ */
+async function settlePStationRepeatForLeftPlayGroup(
+  tx: Transaction,
+  sessionId: string,
+  session: DocumentSnapshot,
+  stationAttack: DocumentSnapshot,
+  cycle: number,
+  recordedAt: string,
+): Promise<'refused' | undefined | { reference: DocumentReference; fields: Record<string, unknown> }> {
+  const repeat = stationAttack.get('pStationRepeat');
+  const attackId = stationAttack.get('attackId');
+  if (!isRecord(repeat) || typeof repeat.targetGroupId !== 'string' || !/^fleet-[1-9]\d*$/.test(repeat.targetGroupId) ||
+      typeof attackId !== 'string' || !/^[\w.:-]{1,160}$/.test(attackId)) return 'refused';
+  const groupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${repeat.targetGroupId}`));
+  const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+  const damage = shipDamage(session.get('shipDamage'));
+  if (!group || group.id !== repeat.targetGroupId || !fleetGroupLeftPlay(session.get('shipActionClosures'),
+    group.vesselIds, (shipId) => damage[shipId]?.destroyed === true)) return 'refused';
+  const reference = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/p-station-repeat-settled-${attackId}`);
+  if ((await tx.get(reference)).exists) return undefined;
+  return { reference, fields: {
+    type: 'wolf-p-station-repeat-settlement', reason: 'target-group-left-play', attackId,
+    sequenceId: repeat.sequenceId, groupId: group.id, vesselIds: [...group.vesselIds], cycle, recordedAt,
+    actorUid: 'server',
+  } };
 }
 
 type TurnAdvanceResult = {
@@ -7093,6 +7135,12 @@ function retainedShuttleTransitionForDestruction(
   players: readonly DocumentSnapshot[],
   destroyedHostShipId: string,
   retainedAt: string,
+  /**
+   * #596: when given (Wolf attack finalization), a craft aboard with no rostered
+   * holder is parked on the nearest living host of these group ships instead of
+   * refusing the destruction. Other destruction paths still refuse it.
+   */
+  unheldParking?: Readonly<{ livingGroupHostIds: readonly string[] }>,
 ) {
   const activeRoleIds = sessionActiveRoleIds(session);
   const rawDockings = session.get('shuttleDockings') ?? initialShuttleDockingsForRoles(activeRoleIds);
@@ -7139,9 +7187,14 @@ function retainedShuttleTransitionForDestruction(
     .filter((craft) => craft.kind === 'shuttle')
     .map((craft) => [craft.id, craft]));
   const rosterByUid = new Map(roster.map((player) => [player.id, player]));
+  const unheldShuttleIds = new Set<string>();
   for (const docking of rawDockings.filter((entry) => entry.shipId === destroyedHostShipId)) {
     const craft = enabledCraft.get(docking.shuttleId);
     const custody = control[docking.shuttleId];
+    if (unheldParking && craft && (!custody || !rosterByUid.has(custody.holderUid))) {
+      unheldShuttleIds.add(docking.shuttleId);
+      continue;
+    }
     const printedOwners = roster.filter((player) =>
       shuttleOwnerRoleForPlayer(player) === craft?.ownerRoleId);
     if (!craft || !custody || custody.ownerRoleId !== craft.ownerRoleId ||
@@ -7154,15 +7207,36 @@ function retainedShuttleTransitionForDestruction(
       );
     }
   }
+  const retention = retainShuttlesFromDestroyedHost({
+    destroyedHostShipId,
+    dockings: rawDockings.filter((docking) => !unheldShuttleIds.has(docking.shuttleId)),
+    control,
+    retained,
+    retainedAt,
+  });
+  const unheldParkingDecisions = [...unheldShuttleIds].flatMap((shuttleId) => {
+    const decision = parkUnheldShuttleFromDestroyedHost({
+      shuttleId, destroyedHostShipId, livingGroupHostIds: unheldParking?.livingGroupHostIds ?? [],
+    });
+    return decision ? [decision] : [];
+  });
+  const parkedHostById = new Map(unheldParkingDecisions.map((decision) =>
+    [decision.shuttleId, decision.hostShipId] as const));
+  // Held craft leave with their holders; parked unheld craft move to their new
+  // host; an unheld craft with no living legal host stays where it was.
+  const dockings = rawDockings.flatMap((docking) => {
+    if (docking.shipId !== destroyedHostShipId) return [docking];
+    if (!unheldShuttleIds.has(docking.shuttleId)) return [];
+    const hostShipId = parkedHostById.get(docking.shuttleId);
+    return [hostShipId ? { shuttleId: docking.shuttleId, shipId: hostShipId, dockedAt: retainedAt } : docking];
+  });
   return {
     control,
-    ...retainShuttlesFromDestroyedHost({
-      destroyedHostShipId,
-      dockings: rawDockings,
-      control,
-      retained,
-      retainedAt,
-    }),
+    dockings,
+    retained: retention.retained,
+    retainedShuttleIds: retention.retainedShuttleIds,
+    unheldParkingDecisions,
+    strandedUnheldShuttleIds: [...unheldShuttleIds].filter((shuttleId) => !parkedHostById.has(shuttleId)),
   };
 }
 
@@ -10685,6 +10759,7 @@ export const completeShuttleArrival = createCompleteShuttleArrivalCallable();
 export const contributeAncientStationReactor = createContributeAncientStationReactorCallable({
   survivorOutcome: (session, cycle, occurredAt) =>
     survivorOutcomeForSession(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt),
+  requireUsableShip,
 });
 
 /** The caller's own ship Reactor and the liberated Station charge, for that ship's crew. */
@@ -19655,8 +19730,9 @@ export const resumeSession = onCall<{ sessionId?: string }>(async (request) => {
     // current-member reader rechecks identity, role, group and kick status in
     // its own read transaction; this branch restores no presence, seat,
     // station or active membership, so no new play can follow.
-    const historical = await currentMemberSessionReader({ auth: { uid }, data: { sessionId } });
+    // Rate-limit first, so a throttled caller costs no member-reader transaction (server review 8).
     await enforceExpensiveCallableRateLimit(db, { callableName: 'resumeSession', sessionId, uid });
+    const historical = await currentMemberSessionReader({ auth: { uid }, data: { sessionId } });
     const role = playerSnap.get('role') === 'gm' ? 'gm' : 'player';
     const generation = playerSnap.get('connectionGeneration');
     return {
@@ -22092,6 +22168,10 @@ export const attemptNebulaJump = onCall<{
             ...vesselActionEnvelope(session, player, uid, shipId, currentRevision, requestId, 'nebula-jump'),
           } };
         }
+        // The exemption above covers only a ship's own retained Nebula result: a
+        // ship closed any other way (it crossed the Ring) is refused (server review 7).
+        const closedRefusal = shipActionClosureRefusal(session.get('shipActionClosures'), shipId);
+        if (closedRefusal) throw commandError('failed-precondition', closedRefusal, 'conflict');
         const coordinates = navigationStateForSession(navigation, session, activeVesselIds).shipGalacticCoordinates;
         const readiness = nebulaShipReadiness(session, coordinates, shipId, coordinate);
         if (readiness.blocker) throw commandError('failed-precondition', readiness.blocker, 'conflict');
@@ -22137,15 +22217,19 @@ export const attemptNebulaJump = onCall<{
           : { reason: 'reached-new-eden' as const, via: 'nebula' as const, cycle };
         const arrivalPatch = { [`shipActionClosures.${shipId}`]: closure };
         const closures = isRecord(session.get('shipActionClosures')) ? session.get('shipActionClosures') : {};
-        const settlement = nebulaFleetSettlement({ ...state.attempts, [shipId]: attempt }, activeVesselIds,
-          (vesselId) => nextDamage[vesselId]?.destroyed === true);
+        // One settlement rule for every route (server review 1): a ship that
+        // crossed the Ring, was left behind by it or gave its Reactor to the
+        // Station is settled here as a Nebula result is.
+        const settlement = fleetSettlement({ activeVesselIds, closures: { ...closures, [shipId]: closure },
+          candidateOutcomes: session.get('candidateVesselOutcomes'),
+          destroyed: (vesselId) => nextDamage[vesselId]?.destroyed === true });
         const gameOutcome = settlement === 'success'
           ? { type: 'game-outcome' as const, result: 'success' as const, cause: 'candidate-complete' as const,
             candidateCode: NEBULA_CODE, cycle, occurredAt }
-          : settlement === 'failure' ? totalFleetLossOutcome(activeVesselIds, nextDamage, cycle, occurredAt) : undefined;
-        if (settlement === 'failure' && !gameOutcome) {
-          throw commandError('failed-precondition', 'The fleet loss could not be settled; retry after refresh.', 'conflict');
-        }
+          : settlement === 'failure'
+            ? { type: 'game-outcome' as const, result: 'failure' as const, cause: 'total-fleet-loss' as const,
+              cycle, occurredAt }
+            : undefined;
         const survivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors') : {};
         const settledSession = {
           exists: true,
@@ -22945,6 +23029,24 @@ export const advanceTurn = onCall<{
             throw commandError('failed-precondition', 'The pursuit emergency window no longer matches the live groups.', 'stale-revision');
           }
           const occurredAt = transitionServerTime;
+          const clearWindow = () => {
+            const clearedWindow = { pursuitEmergencyWindow: FieldValue.delete() };
+            writes.set(navigationStateRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+            writes.set(gmDiscoveryProjectionRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+          };
+          // Every group the window named has since left play (server review 2, #607):
+          // pursuit threatens no one, so either decision closes the window and play goes on.
+          if (pursuitThreatGroupIds(session, authority.navigation, authority.fleetGroups).length === 0) {
+            const activePhase = turnPhaseState(session.get('turnPhase'));
+            if (!activePhase || activePhase.turn !== existingEmergencyWindow.cycle) {
+              throw commandError('failed-precondition', 'No valid current server phase is available for the emergency decision.', 'invalid-phase');
+            }
+            writes.update(sessionRef, {
+              pursuitEmergencyWindow: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp(),
+            });
+            clearWindow();
+            return committed({ currentTurn: existingEmergencyWindow.cycle, turnPhase: activePhase });
+          }
           const finishAsFailure = (): TurnAdvanceResult => {
             const gameOutcome: PursuitFailureOutcome = {
               type: 'game-outcome', result: 'failure', cause: 'pursuit-limit',
@@ -22963,9 +23065,7 @@ export const advanceTurn = onCall<{
               pursuitEmergencyWindow: FieldValue.delete(),
               updatedAt: FieldValue.serverTimestamp(),
             });
-            const clearedWindow = { pursuitEmergencyWindow: FieldValue.delete() };
-            writes.set(navigationStateRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
-            writes.set(gmDiscoveryProjectionRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+            clearWindow();
             const result: TurnAdvanceResult = {
               currentTurn: existingEmergencyWindow.cycle, phase: 'failure', gameOutcome,
             };
@@ -23034,12 +23134,19 @@ export const advanceTurn = onCall<{
           );
         }
         const stationAttack = await tx.get(db.doc(`sessions/${advance.sessionId}/wolfAttackState/current`));
-        if (stationAttack.exists && wolfPStationRepeatPending(stationAttack.data())) {
+        const stationRepeatSettlement = stationAttack.exists && wolfPStationRepeatPending(stationAttack.data())
+          ? await settlePStationRepeatForLeftPlayGroup(tx, advance.sessionId, session, stationAttack,
+            sessionTurn(session.get('currentTurn')), transitionServerTime)
+          : undefined;
+        if (stationRepeatSettlement === 'refused') {
           throw commandError(
             'failed-precondition',
             'Surviving Ancient Station Wolves attack again this cycle. Resolve the Station attack before advancing.',
             'invalid-phase',
           );
+        }
+        if (stationRepeatSettlement) {
+          writes.set(stationRepeatSettlement.reference, stationRepeatSettlement.fields);
         }
         const pursuitAuthority = await readTurnPursuitAuthority(
           tx,
@@ -25731,11 +25838,10 @@ function pStationRepeatPlanMatchesDeclaration(
 ): boolean {
   const expectedSurvivors = previous.survivingShips.map(({ instanceId, shipId }) => ({ instanceId, shipId }));
   // The finalizer records each survivor's damage; it must match the finalized
-  // roster. A plan from before damage was carried reads as no damage.
-  const expectedCarriedDamage = previous.survivingShipDamage;
-  const carriedDamageMatches = plan.carriedDamage === undefined
-    ? expectedCarriedDamage.every((damage) => damage === 0)
-    : sameWolfFinalizationValue(plan.carriedDamage, expectedCarriedDamage);
+  // roster. A plan from before damage was carried carries none: its repeat
+  // starts its survivors undamaged rather than blocking the cycle (server review 13).
+  const carriedDamageMatches = plan.carriedDamage === undefined ||
+    sameWolfFinalizationValue(plan.carriedDamage, previous.survivingShipDamage);
   const expectedWindow = {
     status: 'due', turn: currentTurn, revision: window.revision,
     targetGroupId: previous.repeatContext.groupId, threatSiteCode: 'P',
@@ -25963,7 +26069,8 @@ function validateWolfAttackDeclaration(
         );
       }
       pStationRepeatContext = pStationPrevious!.repeatContext;
-      pStationCarriedDamage = [...pStationPrevious!.survivingShipDamage];
+      pStationCarriedDamage = finalizedPRepeat!.plan.carriedDamage === undefined
+        ? undefined : [...pStationPrevious!.survivingShipDamage];
     } else if (currentTurn === previous.turn) {
       throw commandError(
         'failed-precondition',
@@ -26793,7 +26900,10 @@ function wolfLaunchRevisionAcrossAutomaticChoices(
     if (!isRecord(choice) || !Number.isSafeInteger(choice.revision)) continue;
     const revision = choice.revision as number;
     if (revision <= expectedRevision || revision > currentRevision) continue;
-    if (id === sourceId || choice.actorUid !== 'server' || choice.sourceId !== id || choice.attackId !== attackId) {
+    // Only an automatic 'unavailable' record changed nothing the player saw; an
+    // automatic record of a recovered real launch did (server review 14).
+    if (id === sourceId || choice.actorUid !== 'server' || choice.status !== 'unavailable' ||
+        choice.sourceId !== id || choice.attackId !== attackId) {
       return currentRevision;
     }
     automaticRevisions.add(revision);
@@ -27766,15 +27876,17 @@ function wolfAttackDecisionSummary(
     let targetRing: WolfTargetRing;
     try { targetRing = configuredWolfTargetRingForAttack(session, state); } catch { targetRing = targeting.ring as WolfTargetRing; }
     const rawRoster = state.get('combatRoster');
-    let roster: readonly WolfCombatShip[];
+    let roster: readonly WolfCombatShip[] | undefined;
     try {
       roster = Array.isArray(rawRoster) ? rawRoster as readonly WolfCombatShip[] : wolfAttackInitialRoster(state, targeting);
-    } catch { roster = wolfCombatRoster(targeting); }
-    const parties = wolfBoardingPartyCounts(roster);
+    } catch { roster = undefined; }
+    // A malformed roster (such as carried damage that does not fit) is named, never
+    // replaced by an undamaged one (server review 15).
+    const parties = roster ? wolfBoardingPartyCounts(roster) : undefined;
     const choices = isRecord(state.get('boardingDefenceChoices')) ? state.get('boardingDefenceChoices') as Record<string, unknown> : {};
     const targets: Array<Record<string, unknown>> = [];
-    for (const target of targetRing) {
-      const boardingParties = parties[target];
+    for (const target of parties ? targetRing : []) {
+      const boardingParties = parties![target];
       if (boardingParties < 1) continue;
       const actors = players.filter((player) => player.get('role') === 'player' &&
         player.get('replacementStatus') == null && currentShipByUid.get(player.id) === target).map(actor);
@@ -27788,7 +27900,9 @@ function wolfAttackDecisionSummary(
       targets.push({ targetShipId: target, status: 'pending', actors, boardingParties,
         ...(actors.length === 0 ? { reason: 'no-current-crew-actor' } : {}) });
     }
-    boarding = { status: targets.some((entry) => entry.status === 'pending') ? 'pending' : 'resolved', targets };
+    boarding = parties
+      ? { status: targets.some((entry) => entry.status === 'pending') ? 'pending' : 'resolved', targets }
+      : { status: 'pending', reason: 'malformed-combat-roster', targets: [] };
   }
 
   const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, 'executive-officer', 'aegis');
@@ -28131,14 +28245,30 @@ async function reconcileWolfAttackBoarding(
   }
 
   const destroyedPlayers = players;
+  // #596: an unheld craft aboard a destroyed ship parks on the nearest ship of
+  // that ship's fleet group that survives this attack.
+  const livingGroupHostIds = (target: string): string[] => {
+    const group = fleetGroupSnapshots.find((snapshot) => {
+      const vesselIds = snapshot.get('vesselIds');
+      return Array.isArray(vesselIds) && vesselIds.includes(target);
+    });
+    const vesselIds = group?.get('vesselIds');
+    return Array.isArray(vesselIds)
+      ? vesselIds.filter((shipId): shipId is string => typeof shipId === 'string' &&
+        nextShipDamage[shipId]?.destroyed !== true)
+      : [];
+  };
   const shuttleTransitions = destructionTargets.map((target) => ({
     target,
-    transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt),
+    transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt,
+      { livingGroupHostIds: livingGroupHostIds(target) }),
   })).filter(({ transition }) => transition !== undefined);
   let shuttleDockings = session.get('shuttleDockings');
   let shuttleControl = session.get('shuttleControl');
   let retainedShuttles = session.get('retainedShuttles');
   const retainedShuttleIds: string[] = [];
+  const unheldParkingDecisions: UnheldShuttleParkingDecision[] = [];
+  const strandedUnheldShuttleIds: string[] = [];
   for (const { target, transition } of shuttleTransitions) {
     if (!transition) continue;
     const affectedIds = (Array.isArray(session.get('shuttleDockings')) ? session.get('shuttleDockings') as Array<{ shuttleId?: unknown; shipId?: unknown }> : [])
@@ -28155,7 +28285,18 @@ async function reconcileWolfAttackBoarding(
     shuttleControl = { ...(isRecord(shuttleControl) ? shuttleControl : {}), ...transition.control };
     retainedShuttles = { ...(isRecord(retainedShuttles) ? retainedShuttles : {}), ...transition.retained };
     retainedShuttleIds.push(...transition.retainedShuttleIds);
+    unheldParkingDecisions.push(...transition.unheldParkingDecisions);
+    strandedUnheldShuttleIds.push(...transition.strandedUnheldShuttleIds);
   }
+  const storedVisitLog = session.get('shuttleVisitLog');
+  const shuttleVisitLog = Array.isArray(storedVisitLog) && unheldParkingDecisions.length > 0
+    ? [...storedVisitLog, ...unheldParkingDecisions.flatMap((decision) => [
+      { id: `${attackId}-${decision.shuttleId}-unheld-departed`, shuttleId: decision.shuttleId,
+        shipId: decision.fromShipId, action: 'departed', occurredAt: committedAt },
+      { id: `${attackId}-${decision.shuttleId}-unheld-docked`, shuttleId: decision.shuttleId,
+        shipId: decision.hostShipId, action: 'docked', occurredAt: committedAt },
+    ])]
+    : undefined;
 
   const memberResults = Array.isArray(state.get('memberResults')) ? [...state.get('memberResults')] : [];
   for (const boarding of receipt.boarding) {
@@ -28325,6 +28466,7 @@ async function reconcileWolfAttackBoarding(
     sessionPatch.shuttleDockings = shuttleDockings;
     sessionPatch.shuttleControl = shuttleControl;
     sessionPatch.retainedShuttles = retainedShuttles;
+    if (shuttleVisitLog) sessionPatch.shuttleVisitLog = shuttleVisitLog;
   }
   if (terminalOutcome) {
     sessionPatch.phase = 'failure';
@@ -28435,6 +28577,8 @@ async function reconcileWolfAttackBoarding(
       ? { previousAttackId: state.get('previousAttackId') } : {}),
     ...(isRecord(state.get('carryover')) ? { carryover: state.get('carryover') } : {}),
     characterDeaths,
+    ...(unheldParkingDecisions.length > 0 || strandedUnheldShuttleIds.length > 0
+      ? { unheldCraftAtDestroyedHosts: { parked: unheldParkingDecisions, stranded: strandedUnheldShuttleIds } } : {}),
     boardingRerollAvailability: {
       aegis: protocol.rerollChoices.aegis !== undefined ? { status: 'committed' }
         : (protocol.diceCounts.aegis ?? 0) > 0 && protocol.aegisRerollActorUid === undefined
@@ -35141,22 +35285,38 @@ function dioneMaliadesLaunchView(
     };
   }
   const cycles = session.get('maintenanceCycles');
+  if (cycles !== undefined && !isRecord(cycles)) {
+    throw commandError('failed-precondition', 'The current Dione maintenance authority is malformed.', 'conflict');
+  }
   const rawCycle = isRecord(cycles) ? cycles.dione : undefined;
-  const cycle = parseMaintenanceCycle(rawCycle);
+  const cycle = rawCycle === undefined ? undefined : parseMaintenanceCycle(rawCycle);
   const rawCharges = isRecord(rawCycle) ? rawCycle.charges : undefined;
   const rawResults = isRecord(rawCycle) ? rawCycle.results : undefined;
-  if (!cycle || cycle.turn !== currentTurn || !Array.isArray(rawCharges) ||
+  if (rawCycle !== undefined && (!cycle || (cycle.turn as number) > (currentTurn as number) ||
+      !Array.isArray(rawCharges) ||
       rawCharges.some((charge) => typeof charge !== 'string') ||
       new Set(rawCharges).size !== rawCharges.length ||
       rawCharges.some((charge) => !chargeableConsoleIds('dione').includes(charge)) ||
-      !isRecord(rawResults) || Object.values(rawResults).some((result) => typeof result !== 'string') ||
-      typeof rawResults['5'] !== 'string' || !rawResults['5'].startsWith('Reactor powered up.')) {
+      !isRecord(rawResults) || Object.values(rawResults).some((result) => typeof result !== 'string'))) {
     throw commandError(
       'failed-precondition',
-      'The current Dione maintenance authority is missing or malformed.',
+      'The current Dione maintenance authority is malformed.',
       'conflict',
     );
   }
+  // #596: no maintenance this cycle, or none past the reactor yet, means the
+  // 10♦ Fighter Bay was not charged this cycle; the Maliades cannot launch.
+  // A current cycle still holding charges before its reactor step stays malformed.
+  const reactorResult = isRecord(rawResults) ? rawResults['5'] : undefined;
+  if (cycle && cycle.turn === currentTurn && typeof reactorResult !== 'string' && cycle.charges.length > 0) {
+    throw commandError(
+      'failed-precondition',
+      'The current Dione maintenance authority is malformed.',
+      'conflict',
+    );
+  }
+  const chargedThisCycle = cycle !== undefined && cycle.turn === currentTurn &&
+    typeof reactorResult === 'string' && reactorResult.startsWith('Reactor powered up.');
   const damageRoot = session.get('shipDamage');
   const rawDamage = isRecord(damageRoot) ? damageRoot.dione : undefined;
   const knownDamageIds = new Set((SHIP_DAMAGE_DECKS.dione ?? []).map(({ systemId }) => systemId));
@@ -35177,7 +35337,7 @@ function dioneMaliadesLaunchView(
       revision: revision as number, launched: false, eligible: false, reason: 'damaged',
     };
   }
-  if (!cycle.charges.includes('fighter-bay')) {
+  if (!chargedThisCycle || !cycle.charges.includes('fighter-bay')) {
     return {
       type: 'dione-maliades-launch-view', sessionId, turn: turn as number,
       revision: revision as number, launched: false, eligible: false, reason: 'uncharged',

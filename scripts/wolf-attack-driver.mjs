@@ -139,11 +139,20 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
     // Targeting now waits on the launch hosts' current maintenance authority
     // (added after the PC07 proof was written).
     await launchHostMaintenance(2);
+    // Gorgoneion rations whose levels add up to 4 or more (ration bonus +12 or
+    // more) make every 2d6 unrest total at least 14, so its unrest rises from its
+    // starting 0 by at most 1 and the riot roll (1d6 under unrest) can never skip
+    // charging. Level 1 + 1 (+6) let a random riot leave the Force Field
+    // Projector uncharged (#596). The host AEGIS pays: food 0/3/5/8, water 0/2/3/6.
+    const host = (await session.get()).get('shipResources')?.aegis ?? {};
+    const rations = [[2, 2, 5, 3], [1, 3, 3, 6], [3, 1, 8, 2]]
+      .find(([, , food, water]) => host.food >= food && host.water >= water);
+    assert.ok(rations, `AEGIS cannot fund riot-proof Gorgoneion rations (food ${host.food}, water ${host.water}).`);
     let smallRevision = 0;
     for (const action of ['begin', 'rations', 'unrest', 'riot', 'reactor', 'end']) {
       const result = await command(captain, 'runSmallShipMaintenance', { smallShipId: 'gorgoneion', action,
         requestId: randomUUID(), expectedRevision: smallRevision,
-        ...(action === 'rations' ? { foodLevel: 1, waterLevel: 1 } : {}),
+        ...(action === 'rations' ? { foodLevel: rations[0], waterLevel: rations[1] } : {}),
         ...(action === 'reactor' ? { consoles: ['force-field-projector'] } : {}) });
       smallRevision = result.cycle.revision;
     }

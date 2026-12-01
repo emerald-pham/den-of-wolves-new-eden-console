@@ -1106,6 +1106,25 @@ describe('E2.2 closed history reload', () => {
     expect(mock.delete).not.toHaveBeenCalled();
   });
 
+  it('refuses a rate-limited closed-history reload before reading the member history (server review 8)', async () => {
+    closedSession({ displayName: 'Returning player', role: 'player', connected: false, fleetGroupId: 'fleet-1',
+      connectionGeneration: 3 });
+    const closedRead = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation((reference: { path: string }) => {
+      if (reference.path.startsWith('sessions/s1/serverState/callableRateLimit-')) {
+        const marker = mock.rateLimitMarkers.get(reference.path);
+        return snapshot(marker && typeof marker === 'object' ? marker as Record<string, unknown> : {}, marker !== undefined);
+      }
+      return closedRead(reference);
+    });
+    for (let index = 0; index < 10; index += 1) await resumeSession.run(request('s1'));
+    mock.get.mockClear();
+
+    await expect(resumeSession.run(request('s1'))).rejects.toMatchObject({ code: 'resource-exhausted' });
+    expect(mock.get.mock.calls.map(([reference]) => (reference as { path: string }).path))
+      .not.toContain('sessions/s1/fleetGroups');
+  });
+
   it('still refuses a kicked or unknown browser after closure', async () => {
     closedSession({ displayName: 'Kicked', role: 'player', connected: false, fleetGroupId: 'fleet-1', kickedAt: 'then' });
     await expect(resumeSession.run(request('s1'))).rejects.toMatchObject({ code: 'failed-precondition' });

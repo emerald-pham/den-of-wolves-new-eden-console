@@ -144,7 +144,8 @@
           "file": "functions/src/runtimeOptions.test.ts",
           "contains": [
             "requires App Check on every deployed callable while retaining the bounded instance cap",
-            "does not enforce App Check in the Functions Emulator"
+            "does not enforce App Check in the Functions Emulator",
+            "builds every deployed callable endpoint with the instance cap and App Check enforced"
           ]
         }
       ]
@@ -168,7 +169,8 @@
         {
           "file": "functions/src/runtimeOptions.test.ts",
           "contains": [
-            "requires App Check on every deployed callable while retaining the bounded instance cap"
+            "requires App Check on every deployed callable while retaining the bounded instance cap",
+            "builds every deployed callable endpoint with the instance cap and App Check enforced"
           ]
         }
       ]

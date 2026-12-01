@@ -112,3 +112,11 @@ it('shows the offline EO start-of-attack warhead decision without a facilitator 
   expect(row).toHaveTextContent('Mira // Reconnect pending');
   expect(within(row).queryByRole('button')).toBeNull();
 });
+
+it('says when the boarding roster is malformed instead of listing an undamaged one (server review 15)', () => {
+  render(<GmWolfDecisionSummary summary={{ ...pending,
+    boarding: { status: 'pending', reason: 'malformed-combat-roster', targets: [] },
+  }} currentStep="boarding" players={players} available />);
+  expect(screen.getByRole('group', { name: 'Boarding decisions' }))
+    .toHaveTextContent('The Wolf combat roster is malformed // review the attack record');
+});

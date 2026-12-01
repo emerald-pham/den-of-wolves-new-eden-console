@@ -21,8 +21,11 @@ function facilitatorDropOffShipIds(
   const closures = session?.shipActionClosures ?? {};
   if (state.status !== 'resolved' || leaderChoices.length === 0 ||
       leaderChoices.some((shipId) => !closures[shipId])) return [];
-  return (session?.activeVesselIds ?? []).filter((shipId) =>
+  const inPlay = (session?.activeVesselIds ?? []).filter((shipId) =>
     !closures[shipId] && session?.shipDamage?.[shipId]?.destroyed !== true);
+  // Another group's ship stays allowed (an owner policy question); the mission's own group comes first.
+  const ownGroup = (shipId: string) => session?.shipFleetGroupIds?.[shipId] === state.groupId;
+  return [...inPlay.filter(ownGroup), ...inPlay.filter((shipId) => !ownGroup(shipId))];
 }
 
 function currentMissions(pointers: readonly AwayMissionHandPointer[], session: GameSession | null): readonly FacilitatorMissionView[] {
