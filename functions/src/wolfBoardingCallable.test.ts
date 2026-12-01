@@ -1176,3 +1176,72 @@ it('tells the facilitator to clear a custody hold with Hand off control, never a
   expect(blocker.remedy).toMatch(/facilitator uses Hand off control to give it to its printed owner or a connected player in their fleet group/);
   expect(`${String(blocker.message)} ${String(blocker.remedy)}`).not.toMatch(/reclaim/i);
 });
+
+// b2fix4 finding 1: a handoff that moves a craft to the holder's ship must
+// write the matching departed and docked visits. Without them every boarding
+// read refused the craft's location, so a held attack could never finish.
+function storeVisitLogForCurrentDockings(): void {
+  patch(sessionPath, { shuttleVisitLog: initialShuttleVisitsForDockings(
+    fields(sessionPath).shuttleDockings as Parameters<typeof initialShuttleVisitsForDockings>[0]) });
+}
+function visitsOf(shuttleId: string): string[][] {
+  return (fields(sessionPath).shuttleVisitLog as Fields[])
+    .filter((visit) => visit.shuttleId === shuttleId).map(({ action, shipId }) => [String(action), String(shipId)]);
+}
+
+it('keeps boarding readable after the facilitator moves a support craft off the held ship, and finishes the attack', async () => {
+  await holdWithRealPressOfficer(true);
+  storeVisitLogForCurrentDockings();
+  // The Pallas is aboard AEGIS, which the held draw destroys, so this remedy
+  // handoff is admitted and docks it at the Shepherd Scientist's ship.
+  await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-handoff-pallas',
+    instanceId: 'gm-instance', shuttleId: 'pallas', action: 'handoff', targetUid: 'sci-1',
+    expectedRevision: 0 }, 'gm-1'));
+  expect((fields(sessionPath).shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'pallas'))
+    .toMatchObject({ shipId: 'shepherd' });
+  expect(visitsOf('pallas')).toEqual([['docked', 'aegis'], ['departed', 'aegis'], ['docked', 'shepherd']]);
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'xo-1')))
+    .resolves.toMatchObject({ sessionId: 's1' });
+  await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-handoff-press',
+    instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'handoff', targetUid: 'press-1',
+    expectedRevision: 2 }, 'gm-1'));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
+});
+
+it('lets the new holder relocate a support craft at boarding after an ordinary Coordination-phase handoff', async () => {
+  completeBoardingFixture();
+  put(`${sessionPath}/players/sci-1`, { uid: 'sci-1', role: 'player', connected: true,
+    assignedRoleId: 'shepherd-scientist', activeConsoleRoleId: 'shepherd-scientist', fleetGroupId: 'fleet-1' });
+  const group = fields(`${sessionPath}/fleetGroups/fleet-1`);
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione', 'shepherd'],
+    memberUids: [...(group.memberUids as string[]), 'sci-1'],
+    memberShipIds: { ...(group.memberShipIds as Fields), 'sci-1': 'shepherd' } });
+  patch(sessionPath, { activeRoleIds: ['executive-officer', 'shepherd-scientist'],
+    shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' },
+      { shuttleId: 'endeavour', shipId: 'shepherd', dockedAt: 'SESSION START' },
+    ] });
+  storeVisitLogForCurrentDockings();
+  // Coordination Phase of the same cycle, before the attack: the Executive
+  // Officer hands the Pallas to the Shepherd Scientist.
+  const attack = structuredClone(fields(attackPath));
+  const teamPhase = structuredClone(fields(sessionPath).turnPhase as Fields);
+  testState.documents.delete(attackPath);
+  patch(sessionPath, { turnPhase: { turn: 1, airspace: { state: 'lifted', tickerActive: true, pressAccess: true } } });
+  await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'xo-handoff-pallas',
+    shuttleId: 'pallas', action: 'handoff', targetUid: 'sci-1', expectedRevision: 0 }, 'xo-1'));
+  expect(visitsOf('pallas')).toEqual([['docked', 'aegis'], ['departed', 'aegis'], ['docked', 'shepherd']]);
+  // Team Phase: the Wolf attack reaches boarding.
+  patch(sessionPath, { turnPhase: teamPhase });
+  put(attackPath, attack);
+  await special('commander-1', { kind: 'commander', targetShipId: null }, 'coordination-no-commander');
+  const view = await getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'sci-1'));
+  expect(view).toMatchObject({ type: 'wolf-boarding-special-choice-view',
+    choice: { kind: 'relocation', craftId: 'pallas', currentHostId: 'shepherd', controlRevision: 1 } });
+  const moved = await special('sci-1', { kind: 'relocation', craftId: 'pallas', targetShipId: 'dione',
+    expectedControlRevision: 1 }, 'coordination-pallas-relocation');
+  expect(moved.result).toMatchObject({ status: 'committed', choiceKind: 'relocation' });
+  expect(visitsOf('pallas')).toEqual([['docked', 'aegis'], ['departed', 'aegis'], ['docked', 'shepherd'],
+    ['departed', 'shepherd'], ['docked', 'dione']]);
+});
