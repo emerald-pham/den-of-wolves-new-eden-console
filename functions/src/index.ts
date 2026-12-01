@@ -22308,14 +22308,27 @@ export const attemptNebulaJump = onCall<{
         const settlement = fleetSettlement({ activeVesselIds, closures: { ...closures, [shipId]: closure },
           candidateOutcomes: session.get('candidateVesselOutcomes'),
           destroyed: (vesselId) => nextDamage[vesselId]?.destroyed === true });
-        const gameOutcome = settlement === 'success'
+        const survivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors') : {};
+        // A success that no Nebula arrival earned is no O ending: the fleet's arrivals came by another route,
+        // so it ends as the shared settled-fleet ending, named for that route and explaining every group
+        // (srvfix3 finding 2).
+        const nebulaArrived = Object.values(publicShipActionClosures({ ...closures, [shipId]: closure }, activeVesselIds))
+          .some((stored) => stored?.reason === 'reached-new-eden' && stored.via === 'nebula');
+        const settledEnding = settlement === 'success' && !nebulaArrived
+          ? settledFleetTerminalPatch(sessionId, sessionWithFields(session, {
+            shipActionClosures: { ...closures, [shipId]: closure },
+            shipDamage: nextDamage,
+            ...(lost ? { shipSurvivors: { ...survivors, [shipId]: 0 } } : {}),
+          }), nextDamage, cycle, occurredAt, groups.docs)
+          : undefined;
+        const gameOutcome = settledEnding ? settledEnding.gameOutcome as { type: 'game-outcome'; result: 'success';
+          cause: 'candidate-complete'; candidateCode: 'N' | 'O' | 'P'; cycle: number; occurredAt: string } : settlement === 'success'
           ? { type: 'game-outcome' as const, result: 'success' as const, cause: 'candidate-complete' as const,
             candidateCode: NEBULA_CODE, cycle, occurredAt }
           : settlement === 'failure'
             ? { type: 'game-outcome' as const, result: 'failure' as const, cause: 'total-fleet-loss' as const,
               cycle, occurredAt }
             : undefined;
-        const survivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors') : {};
         const settledSession = {
           exists: true,
           get: (field: string) => field === 'shipSurvivors' && lost ? { ...survivors, [shipId]: 0 }
@@ -22343,7 +22356,9 @@ export const attemptNebulaJump = onCall<{
           ...terminalPatch,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        if (gameOutcome) {
+        if (settledEnding) {
+          writes.update(db.doc(`sessions/${sessionId}`), settledEnding);
+        } else if (gameOutcome) {
           const survivorOutcome = survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt);
           if (gameOutcome.result === 'failure' && survivorOutcome.survivingShipIds.length > 0) {
             // People are still aboard a ship that gave its Reactor to the Station, so this is no candidate O
