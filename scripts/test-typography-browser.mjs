@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -30,10 +30,11 @@ const VOYAGE_TARGETS = [
 const VOYAGE_CAPTION_SIZE_REM = 0.68;
 // The issued CIC mono token. #614 put a deliberate Apple monospace (ui-monospace,
 // then Menlo) before the faces PC01 named, which macOS and iOS do not carry, so
-// they stop falling through to Courier. PC01 rendered PC01_MONO_STACK; the
-// comparison accepts exactly this one reviewed family change. Linux (the CI
-// gate) has neither Apple face, so it renders the same Liberation Mono as PC01
-// and the size, weight, tracking, wrapping and geometry checks still hold.
+// they stop falling through to Courier. PC01's source names PC01_MONO_STACK;
+// the reference is rendered with exactly that one token swapped for the
+// accepted stack, so on every platform the comparison measures layout drift,
+// not the reviewed change of face. On Linux (the CI gate) both stacks paint
+// Liberation Mono, so the swap changes nothing there.
 const CIC_MONO_STACK = 'ui-monospace, Menlo, "SFMono-Regular", Consolas, "Liberation Mono", monospace';
 const PC01_MONO_STACK = '"SFMono-Regular", Consolas, "Liberation Mono", monospace';
 const MIN_METADATA_CONTRAST = 4.5;
@@ -408,6 +409,12 @@ async function preparePc01Reference() {
       maxBuffer: 16 * 1024 * 1024,
     });
     await symlink(resolve(ROOT, 'node_modules'), resolve(root, 'node_modules'), 'dir');
+    // #614: render PC01 with the accepted mono stack (see CIC_MONO_STACK).
+    const pc01Tokens = resolve(root, 'src/styles/cic.css');
+    const tokens = await readFile(pc01Tokens, 'utf8');
+    const pc01Mono = `--cic-mono: ${PC01_MONO_STACK};`;
+    assert.equal(tokens.split(pc01Mono).length, 2, 'PC01 defines its mono token once, as PC01_MONO_STACK.');
+    await writeFile(pc01Tokens, tokens.replace(pc01Mono, `--cic-mono: ${CIC_MONO_STACK};`));
     return root;
   } catch (error) {
     await rm(root, { recursive: true, force: true });
@@ -845,9 +852,8 @@ function comparePc01(candidate, reference) {
           `${targetLabel}: candidate family does not resolve to the CIC mono token.`);
         check(normalizeFamily(baselineTarget.fontFamily) === normalizeFamily(baselineTarget.tokenFamily),
           `${targetLabel}: PC01 reference violates the CIC mono-family contract.`);
-        check(normalizeFamily(baselineTarget.fontFamily) === normalizeFamily(PC01_MONO_STACK) &&
-          normalizeFamily(target.fontFamily) === normalizeFamily(CIC_MONO_STACK),
-          `${targetLabel}: family differs from the accepted PC01 rendering and its reviewed #614 Apple monospace change.`);
+        check(normalizeFamily(target.fontFamily) === normalizeFamily(baselineTarget.fontFamily),
+          `${targetLabel}: family differs from the accepted PC01 rendering.`);
         check(target.fontWeight === baselineTarget.fontWeight,
           `${targetLabel}: weight changed from PC01 ${baselineTarget.fontWeight} to ${target.fontWeight}.`);
         check(target.textTransform === baselineTarget.textTransform,
