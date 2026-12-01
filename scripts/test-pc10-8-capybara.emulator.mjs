@@ -360,6 +360,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
             if (consoleId.startsWith('fuel-refinery')) {
               if ((stock.ore ?? 0) < 1) { extra.productionMode = 'skip'; } else extra.productionOreAmount = Math.min(stock.ore, 10);
             }
+            // Hydroponics spends water first; with too little water the crew skips that console.
+            const waterCost = consoleId.startsWith('advanced-hydroponics') ? 2 : consoleId === 'hydroponics' ? 1 : 0;
+            if ((stock.water ?? 0) < waterCost) extra.productionMode = 'skip';
             if (shipId === 'capybara' && consoleId === 'water-production' && (stock.scrap ?? 0) >= 1) extra.productionScrap = true;
             const production = await step('production', extra);
             (log.production ??= []).push({ consoleId, ...extra, result: production.cycle.results?.['5'] ?? null });
