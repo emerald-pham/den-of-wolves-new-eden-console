@@ -4364,10 +4364,11 @@ async function reconcileReturningSeat(
       stationSelectionRequired: true,
     };
   }
-  if (!seat.exists && canonicalSeatIds.includes(storedSeatId)) {
+  if (!seat.exists && canonicalSeatIds.includes(storedSeatId) && player.get('role') === 'player') {
     // Canonical setup hydration may be repairing this role-keyed seat in the
     // same transaction. Preserve a validated pointer and apply its claim only
-    // after hydration has materialized the missing document.
+    // after hydration has materialized the missing document. Only an ordinary
+    // player reclaims, as in the shared #597 rule (#618 item 4).
     return {
       seatId: storedSeatId, clearPointer: false, claimSeat: true,
       clearActiveConsoleRole: false, stationSelectionRequired: false,
