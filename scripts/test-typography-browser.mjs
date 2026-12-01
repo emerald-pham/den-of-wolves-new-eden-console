@@ -28,6 +28,14 @@ const VOYAGE_TARGETS = [
   ['host-state-label', '.voyage33-movement__readout:nth-child(2) .voyage33-movement__label'],
 ];
 const VOYAGE_CAPTION_SIZE_REM = 0.68;
+// The issued CIC mono token. #614 put a deliberate Apple monospace (ui-monospace,
+// then Menlo) before the faces PC01 named, which macOS and iOS do not carry, so
+// they stop falling through to Courier. PC01 rendered PC01_MONO_STACK; the
+// comparison accepts exactly this one reviewed family change. Linux (the CI
+// gate) has neither Apple face, so it renders the same Liberation Mono as PC01
+// and the size, weight, tracking, wrapping and geometry checks still hold.
+const CIC_MONO_STACK = 'ui-monospace, Menlo, "SFMono-Regular", Consolas, "Liberation Mono", monospace';
+const PC01_MONO_STACK = '"SFMono-Regular", Consolas, "Liberation Mono", monospace';
 const MIN_METADATA_CONTRAST = 4.5;
 
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -770,7 +778,7 @@ function auditVoyageSurface(cases) {
       `${key}: fixture motion mode was ${entry.appMotionMode}.`);
     check(entry.pageGeometry.scrollWidth <= entry.viewport.width + 1,
       `${key}: rendered page overflows horizontally (${entry.pageGeometry.scrollWidth}px).`);
-    check(normalizeFamily(entry.tokens.mono) === normalizeFamily('"SFMono-Regular", Consolas, "Liberation Mono", monospace'),
+    check(normalizeFamily(entry.tokens.mono) === normalizeFamily(CIC_MONO_STACK),
       `${key}: the CIC mono token changed unexpectedly.`);
     for (const target of entry.targets) {
       const label = `${key}/${target.name}`;
@@ -837,8 +845,9 @@ function comparePc01(candidate, reference) {
           `${targetLabel}: candidate family does not resolve to the CIC mono token.`);
         check(normalizeFamily(baselineTarget.fontFamily) === normalizeFamily(baselineTarget.tokenFamily),
           `${targetLabel}: PC01 reference violates the CIC mono-family contract.`);
-        check(normalizeFamily(target.fontFamily) === normalizeFamily(baselineTarget.fontFamily),
-          `${targetLabel}: family differs from the accepted PC01 rendering.`);
+        check(normalizeFamily(baselineTarget.fontFamily) === normalizeFamily(PC01_MONO_STACK) &&
+          normalizeFamily(target.fontFamily) === normalizeFamily(CIC_MONO_STACK),
+          `${targetLabel}: family differs from the accepted PC01 rendering and its reviewed #614 Apple monospace change.`);
         check(target.fontWeight === baselineTarget.fontWeight,
           `${targetLabel}: weight changed from PC01 ${baselineTarget.fontWeight} to ${target.fontWeight}.`);
         check(target.textTransform === baselineTarget.textTransform,
