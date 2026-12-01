@@ -234,3 +234,89 @@ test('the Station debrief names New Eden Station and keeps Continue in view at e
     }
   }, { stopBuild: stop, timeoutMs: 30_000 });
 });
+
+// Typography review of 0.5.89, finding F1: with 200% text (a 32px root from the
+// first layout) the debrief, its route and its survivor ledger keep whole words
+// on narrow phones, and no survivor number is split.
+const ledgerDebrief = {
+  ...stationDebrief,
+  cycle: 6,
+  outcome: { ...stationDebrief.outcome, cycle: 6 },
+  survivorOutcome: { type: 'survivor-outcome', cycle: 6, occurredAt: '2026-12-01T12:00:00.000Z',
+    survivingShipIds: ['aegis', 'dione', 'shepherd'], lostOrDestroyedShipIds: ['icebreaker'],
+    fleetShipPopulation: 41250, survivingShipPopulation: 38900, evacuatedPopulation: 1200, escapePodCapacity: 400,
+    lostPopulation: 2350, smallVesselPopulation: 180, admittedVesselPopulation: 960, finalSurvivors: 40280 },
+  candidate: { code: 'P', groups: [{
+    ...stationDebrief.candidate.groups[0],
+    rolls: [{ id: 'station-defence-check', result: 'success', face: 5 }],
+    humanCalls: [{ id: 'station-liberation-ruling', cycle: 5 }],
+  }] },
+};
+const LARGE_TEXT_PHONES = [
+  { name: '320x844 with 200% text', width: 320, height: 844 },
+  { name: '390x844 with 200% text', width: 390, height: 844 },
+];
+
+/** Each word in the dialog that the layout splits across lines, except after a written hyphen. */
+const splitWords = dialog => dialog.evaluate(root => {
+  const splits = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.parentElement.checkVisibility()) continue;
+    for (const match of node.data.matchAll(/\S+/g)) {
+      let top = null;
+      for (let index = match.index; index < match.index + match[0].length; index += 1) {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        const rect = range.getClientRects()[0];
+        if (!rect || rect.width === 0) continue;
+        if (top !== null && Math.abs(rect.top - top) > 2 && !/[-‐­]/.test(node.data[index - 1])) {
+          splits.push(`${node.parentElement.tagName.toLowerCase()} "${match[0]}"`);
+          break;
+        }
+        top = rect.top;
+      }
+    }
+  }
+  return splits;
+});
+
+test('with 200% text on 320 and 390 px phones, the debrief keeps whole words and whole survivor numbers', async () => {
+  await withProofBrowserCleanup(async resources => {
+    const [script, stylesheet] = await Promise.all([componentScript(), applicationStylesheet()]);
+    if (browserOverride) assert.ok(isAbsolute(browserOverride), 'PROOF_BROWSER_EXECUTABLE must be an absolute path.');
+    resources.browserServer = await chromium.launchServer({
+      headless: true, ...(browserOverride ? { executablePath: browserOverride } : {}),
+    });
+    resources.browser = await chromium.connect(resources.browserServer.wsEndpoint());
+    resources.context = await resources.browser.newContext({ locale: 'en-US', reducedMotion: 'reduce' });
+    await resources.context.route('**/*', route => route.abort());
+    const page = await resources.context.newPage();
+    page.setDefaultTimeout(5000);
+    const failures = [];
+
+    for (const viewport of LARGE_TEXT_PHONES) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await mount(page, script, stylesheet);
+      // The player's text size is in place before the debrief first lays out.
+      await page.evaluate(() => { document.documentElement.style.fontSize = '32px'; });
+      await publish(page, { id: 'station-session', phase: 'debrief', currentTurn: 6,
+        gameOutcome: ledgerDebrief.outcome, debriefSnapshot: ledgerDebrief });
+      const dialog = page.getByRole('dialog', { name: 'Endgame evaluation', exact: true });
+      await dialog.waitFor();
+      assert.equal(await dialog.getByRole('region', { name: 'Survivor ledger', exact: true }).count(), 1,
+        `${viewport.name}: the survivor ledger is shown.`);
+      const splits = await splitWords(dialog);
+      if (splits.length > 0) failures.push(`${viewport.name}: ${splits.join(', ')}`);
+      const numbers = await dialog.locator('.endgame-debrief__survivors dd').evaluateAll(cells => cells.map(cell => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const lines = new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+        return lines > 1 ? `dd "${cell.textContent}" takes ${lines} lines` : null;
+      }).filter(Boolean));
+      if (numbers.length > 0) failures.push(`${viewport.name}: ${numbers.join(', ')}`);
+    }
+    assert.deepEqual(failures, [], `Debrief words or numbers split with 200% text:\n${failures.join('\n')}`);
+  }, { stopBuild: stop, timeoutMs: 30_000 });
+});
