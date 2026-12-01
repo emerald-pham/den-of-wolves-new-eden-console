@@ -1,34 +1,32 @@
-import { phaseFromTurnPhase, type ActorScope } from './actionMetadata';
+import type { ActorScope } from './actionMetadata';
 import { isExtraShipAdmitted } from './extraShipAdmission';
-import { INITIAL_SHIP_RESOURCES, isResourceShipId, type ShipResourceInventory } from './resources';
+import { isResourceShipId, type ShipResourceInventory } from './resources';
 import { replacementRoleFor } from './replacementRoles';
-import { parseSmallShipState, SMALL_SHIP_RULES } from './smallShip';
 import type { ShipDamageState } from './shipDamage';
-import { PUBLIC_SHIP_SYSTEM_IDS } from './publicShipSystems';
+import {
+  exactKeys,
+  repairableConsoleIds,
+  repairDronesRecord as record,
+  requireCanonicalHostInventory,
+  requireCanonicalRepairDronesCraft,
+  requireRepairableHostDamage,
+  requireRepairDronesCharged,
+  requireRepairDronesCoordination,
+  requireRepairDronesUnusedThisCycle,
+} from './repairDrones';
 
 const ROLE_ID = 'warrior-captain' as const;
 const SMALL_SHIP_ID = 'warrior' as const;
-const CONSOLE_ID = 'repair-drones' as const;
 const REPAIR_COST = 6;
+const WORDING = Object.freeze({
+  craft: 'Warrior', drones: 'Warrior Repair Drones', craftDrones: 'Warrior Repair Drones',
+});
 
 export interface WarriorRepairDronesState {
   readonly cycle: number;
   readonly revision: number;
   readonly hostShipId: string;
   readonly systemIds: readonly string[];
-}
-
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown> : undefined;
-
-function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  return JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort());
-}
-
-function repairableConsoleIds(hostShipId: string): ReadonlySet<string> {
-  return new Set((PUBLIC_SHIP_SYSTEM_IDS[hostShipId] ?? [])
-    .filter((systemId) => !systemId.startsWith('armoured-hull')));
 }
 
 export function parseWarriorRepairDronesState(value: unknown): WarriorRepairDronesState | null {
@@ -51,40 +49,6 @@ export function parseWarriorRepairDronesState(value: unknown): WarriorRepairDron
     hostShipId: raw.hostShipId,
     systemIds: Object.freeze([...(raw.systemIds as string[])]),
   });
-}
-
-function requireCanonicalSmallShipState(value: unknown): NonNullable<ReturnType<typeof parseSmallShipState>> {
-  const raw = record(value);
-  const cycle = record(raw?.cycle);
-  const results = record(cycle?.results);
-  if (!raw || !exactKeys(raw, ['cycle', 'dockingRevision', 'hostShipId', 'id', 'population', 'unrest']) ||
-      !cycle || Object.keys(cycle).some((key) => ![
-        'step', 'revision', 'results', 'charges', 'turn', 'rationBonus',
-        'chargingSkipped', 'startedAt', 'completedAt',
-      ].includes(key)) || !results || Object.entries(results).some(([key, result]) =>
-        !/^[1-5]$/.test(key) || typeof result !== 'string') ||
-      !Array.isArray(cycle.charges) || cycle.charges.some((charge) =>
-        typeof charge !== 'string' || charge.length === 0) ||
-      new Set(cycle.charges).size !== cycle.charges.length ||
-      cycle.charges.length > SMALL_SHIP_RULES[SMALL_SHIP_ID].reactorCapacity) {
-    throw new Error('The Warrior state is malformed.');
-  }
-  const parsed = parseSmallShipState(value, SMALL_SHIP_ID);
-  if (!parsed) throw new Error('The Warrior state is malformed.');
-  return parsed;
-}
-
-function requireCanonicalInventory(value: unknown, hostShipId: string): ShipResourceInventory {
-  const raw = record(value);
-  const initial = INITIAL_SHIP_RESOURCES[hostShipId];
-  const keys = initial && 'scrap' in initial
-    ? ['food', 'fuel', 'materials', 'ore', 'scrap', 'securityTeams', 'water']
-    : ['food', 'fuel', 'materials', 'ore', 'securityTeams', 'water'];
-  if (!raw || !initial || !exactKeys(raw, keys) || Object.values(raw).some((amount) =>
-    !Number.isSafeInteger(amount) || (amount as number) < 0)) {
-    throw new Error('The host resource authority is malformed.');
-  }
-  return value as ShipResourceInventory;
 }
 
 /** Resolve Warrior's charged, one-per-cycle repair-drone action without persistence. */
@@ -119,14 +83,7 @@ export function resolveWarriorRepairDrones(input: Readonly<{
       input.activeRoleHolderUid !== input.actorUid) {
     throw new Error('Only the current Warrior Captain may use Repair Drones.');
   }
-  const phase = phaseFromTurnPhase(input.turnPhase);
-  if (phase === 'unknown') throw new Error('The current server phase is unavailable for Repair Drones.');
-  if (phase !== 'coordination') throw new Error('Warrior Repair Drones are available only during Coordination.');
-  const rawPhase = record(input.turnPhase);
-  if (!Number.isSafeInteger(input.currentCycle) || input.currentCycle < 1 ||
-      !rawPhase || rawPhase.turn !== input.currentCycle) {
-    throw new Error('Repair Drones require the current cycle authority.');
-  }
+  requireRepairDronesCoordination(input.turnPhase, input.currentCycle, WORDING);
 
   if (!Array.isArray(input.activeVesselIds) || input.activeVesselIds.length === 0 ||
       input.activeVesselIds.some((id) => typeof id !== 'string' || !isResourceShipId(id)) ||
@@ -135,7 +92,7 @@ export function resolveWarriorRepairDrones(input: Readonly<{
     throw new Error('The active core vessel authority is malformed.');
   }
   const smallShipStates = record(input.smallShipStates);
-  const smallShipState = requireCanonicalSmallShipState(smallShipStates?.[SMALL_SHIP_ID]);
+  const smallShipState = requireCanonicalRepairDronesCraft(smallShipStates?.[SMALL_SHIP_ID], SMALL_SHIP_ID, WORDING);
   const hostShipId = smallShipState.hostShipId;
   if (!hostShipId) throw new Error('Warrior Repair Drones require one docked host.');
   if (!isResourceShipId(hostShipId) || !input.activeVesselIds.includes(hostShipId)) {
@@ -150,34 +107,11 @@ export function resolveWarriorRepairDrones(input: Readonly<{
   })) {
     throw new Error('Repair Drones require Warrior admission from current host docking.');
   }
-  const teamMaintenanceClosed = smallShipState.cycle.step === 0 &&
-    typeof smallShipState.cycle.completedAt === 'string' && smallShipState.cycle.completedAt.length > 0;
-  const teamMaintenanceOpenAtFinalStep = smallShipState.cycle.step === 5 &&
-    smallShipState.cycle.completedAt === undefined;
-  if (smallShipState.cycle.turn !== input.currentCycle ||
-      (!teamMaintenanceClosed && !teamMaintenanceOpenAtFinalStep) ||
-      !exactKeys(smallShipState.cycle.results, ['1', '2', '3', '4']) ||
-      smallShipState.cycle.chargingSkipped !== false ||
-      typeof smallShipState.cycle.startedAt !== 'string' ||
-      smallShipState.cycle.startedAt.length === 0) {
-    throw new Error('Warrior Repair Drones require current completed Team maintenance.');
-  }
-  if (!smallShipState.cycle.charges.includes(CONSOLE_ID)) {
-    throw new Error('Warrior Repair Drones must be charged.');
-  }
-  const hostResources = requireCanonicalInventory(input.hostResources, hostShipId);
+  requireRepairDronesCharged(smallShipState, input.currentCycle, WORDING);
+  const hostResources = requireCanonicalHostInventory(input.hostResources, hostShipId);
 
   const damage = input.hostDamage;
-  const damageRaw = record(damage);
-  const knownSystems = new Set(PUBLIC_SHIP_SYSTEM_IDS[hostShipId] ?? []);
-  const eligibleConsoles = repairableConsoleIds(hostShipId);
-  if (!damageRaw || !exactKeys(damageRaw, ['damagedSystemIds', 'destroyed']) ||
-      typeof damage.destroyed !== 'boolean' || !Array.isArray(damage.damagedSystemIds) ||
-      damage.damagedSystemIds.some((id) => typeof id !== 'string' || !knownSystems.has(id)) ||
-      new Set(damage.damagedSystemIds).size !== damage.damagedSystemIds.length) {
-    throw new Error('The host damage authority is malformed.');
-  }
-  if (damage.destroyed) throw new Error('A destroyed host cannot receive Repair Drones.');
+  const eligibleConsoles = requireRepairableHostDamage(damage, hostShipId);
   if (!Array.isArray(input.systemIds) || input.systemIds.length < 1 || input.systemIds.length > 2 ||
       input.systemIds.some((id) => typeof id !== 'string') ||
       new Set(input.systemIds).size !== input.systemIds.length ||
@@ -189,16 +123,8 @@ export function resolveWarriorRepairDrones(input: Readonly<{
     throw new Error('Warrior Repair Drones require six host materials.');
   }
 
-  const state = parseWarriorRepairDronesState(input.state);
-  if (!state) throw new Error('The Warrior Repair Drones state is malformed.');
-  if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision !== state.revision) {
-    throw new Error('Warrior Repair Drones changed; refresh before repairing.');
-  }
-  if (state.revision >= Number.MAX_SAFE_INTEGER) {
-    throw new Error('Warrior Repair Drones revision cannot advance safely.');
-  }
-  if (state.cycle > input.currentCycle) throw new Error('Warrior Repair Drones state is ahead of the current cycle.');
-  if (state.cycle === input.currentCycle) throw new Error('Warrior Repair Drones may be used only once per cycle.');
+  const state = requireRepairDronesUnusedThisCycle(
+    parseWarriorRepairDronesState(input.state), input.expectedRevision, input.currentCycle, WORDING);
 
   const repairedSystemIds = Object.freeze([...(input.systemIds as string[])]);
   const repairedSet = new Set(repairedSystemIds);
