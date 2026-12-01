@@ -447,7 +447,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const damage = new Set(before.shipDamage?.[targetShipId]?.damagedSystemIds ?? []);
       // Dismantle an undamaged console the rest of this proof does not need.
       const targetConsoleId = ['advanced-hydroponics', 'storage'].find((id) => !damage.has(id));
-      // The target revision follows every session write (#capy-f2), so a proposal can go stale
+      // The target revision follows every session write (a reported follow-up), so a proposal can go stale
       // before consent or apply. The ordinary recovery: the target player declines (or revokes)
       // the stale request and the holder proposes again against the current ship.
       const recoveries = [];
@@ -875,15 +875,89 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       if (pickup && !scrapPickup) scrapPickup = { ...pickup, attackId: resolved.attackId, cycle: resolved.turn };
       await writeEvidence();
     }
+    // ================= C4B.3: the attack Scrap pickup and Macaw repair spend =================
+    // Run in the Coordination window right after the attack that left the pickup, so the
+    // Macaw can first restore the Capybara's own damaged Jump Drive before the next Reactor.
+    async function macawRepair(entry, label, systemPreference) {
+      const state = await now();
+      const host = state.shuttleDockings.find((docking) => docking.shuttleId === 'macaw').shipId;
+      const damaged = state.shipDamage?.[host]?.damagedSystemIds ?? [];
+      const systemId = systemPreference.find((id) => damaged.includes(id)) ?? damaged[0];
+      if (!systemId || (state.shipResources.capybara.scrap ?? 0) < 1) {
+        entry[label] = { host, skipped: systemId ? 'no Capybara Scrap' : 'no damage at the Macaw host' };
+        return;
+      }
+      const repair = { requestId: randomUUID(), expectedControlRevision: state.shuttleControl.macaw.revision,
+        expectedRepairRevision: state.macawRepairs?.revision ?? 0, expectedCycle: state.currentTurn,
+        expectedHostShipId: host, systemIds: [systemId] };
+      const repaired = await exactly(captain, 'repairConsolesFromMacaw', repair);
+      entry[label] = { host, systemIds: repaired.first.systemIds, scrapBefore: state.shipResources.capybara.scrap,
+        scrapRemaining: repaired.first.scrapRemaining, replay: repaired.replay,
+        stillDamaged: (await now()).shipDamage?.[host]?.damagedSystemIds ?? [] };
+    }
+    let deferredRepair = false;
+    async function scrapAndRepair() {
+      const entry = {};
+      // 1. The Capybara's own Jump Drive comes first: without it the Capybara cannot jump again.
+      const docked = (await now()).shuttleDockings.find((docking) => docking.shuttleId === 'macaw').shipId;
+      if (docked === 'capybara' && (await now()).shipDamage?.capybara?.damagedSystemIds?.includes('jump-drive')) {
+        await macawRepair(entry, 'capybaraRepair', ['jump-drive']);
+      }
+      // 2. The Scrap pickup, collected by the Macaw where it docks.
+      const target = scrapPickup.target;
+      entry.pickup = scrapPickup;
+      if ((await now()).shuttleDockings.find((docking) => docking.shuttleId === 'macaw').shipId !== target) {
+        entry.flight = await flyShuttle(captain, 'macaw', target);
+      }
+      const scrapBefore = (await resources()).capybara.scrap;
+      const cargoBefore = (await now()).shuttleCargo?.macaw?.scrap ?? 0;
+      const collect = { attackId: scrapPickup.attackId, requestId: randomUUID(), action: 'collect-scrap',
+        shuttleId: 'macaw', targetShipId: target };
+      const collected = await exactly(captain, 'resolveWolfAttackAftermath', collect);
+      entry.collect = { status: collected.first.status, replay: collected.replay,
+        capybaraScrapBefore: scrapBefore, capybaraScrapAfter: (await resources()).capybara.scrap,
+        macawCargoBefore: cargoBefore, macawCargoAfter: (await now()).shuttleCargo?.macaw?.scrap ?? 0 };
+      entry.secondCollectionDenied = await denied(recycler, 'resolveWolfAttackAftermath',
+        { ...collect, requestId: randomUUID(), shuttleId: 'boa' });
+      // 3. If nothing was repaired yet, the Macaw repairs its current host. A second host in one
+      // cycle needs a fuelled Macaw (the dismantled Capybara is already this cycle's host), so an
+      // unfuelled Macaw repairs at the pickup ship in the next Coordination window instead.
+      const ledger = (await now()).macawRepairs;
+      const host = (await now()).shuttleDockings.find((docking) => docking.shuttleId === 'macaw').shipId;
+      const usedHosts = ledger?.cycle === (await now()).currentTurn ? ledger.hosts.map(({ shipId }) => shipId) : [];
+      if (!entry.capybaraRepair) {
+        if (usedHosts.length === 0 || usedHosts.includes(host) || (await now()).shuttleFuelled?.macaw === true) {
+          await macawRepair(entry, 'repair', ['jump-drive', 'reactor']);
+        } else {
+          entry.repair = { host, deferred: 'a second Macaw host this cycle needs fuel; repaired next cycle', usedHosts };
+          deferredRepair = true;
+        }
+      }
+      Object.assign(stage('C4B.3 #309'), { status: 'met', cycle: (await now()).currentTurn, ...entry });
+      record('C4B.3 Scrap path', stage('C4B.3 #309'));
+      evidence.screens.macawAfterScrap = await screenshotConsole(members.captain, '/shuttles/macaw', 'c4b3-macaw-console');
+      await writeEvidence();
+    }
+
     // The facilitator makes the first Wolf-attack window due in cycle 1, after the mission.
     await combat(1);
+    if (scrapPickup) await scrapAndRepair();
     // ================= Cycle 2: maintenance, then a second attack only if no Scrap pickup yet =================
     await advanceCycle(1);
     const cycleTwoMaintenance = await maintainFleet(2);
     evidence.cycleTwoMaintenance = cycleTwoMaintenance.map(({ shipId, charged, skippedDamaged, production }) =>
       ({ shipId, charged, skippedDamaged, production }));
     await openAirspace(2);
-    if (!scrapPickup) await combat(2);
+    if (deferredRepair) {
+      await macawRepair(stage('C4B.3 #309'), 'repairNextCycle', ['jump-drive', 'reactor']);
+      record('C4B.3 deferred Macaw repair', stage('C4B.3 #309').repairNextCycle);
+    }
+    if (!scrapPickup) {
+      await combat(2);
+      if (scrapPickup) await scrapAndRepair();
+      else Object.assign(stage('C4B.3 #309'), { status: 'partly met', pickup: null,
+        reason: 'no attack left a surviving ship with three or more damage' });
+    }
     const rolls = attacks.flatMap(({ targeting }) => targeting);
     assert.ok(rolls.length > 0, 'The server rolled targeting.');
     for (const roll of rolls) {
@@ -909,49 +983,6 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       : { status: 'partly met', reason: 'no attack offered an eligible AEGIS Fighter Bay launch', views: attacks.map((a) => a.alpha) });
     await writeEvidence();
 
-    // ================= C4B.3: the attack Scrap pickup and Macaw repair spend =================
-    {
-      const entry = {};
-      if (scrapPickup) {
-        const target = scrapPickup.target;
-        entry.pickup = scrapPickup;
-        const macawHost = (await now()).shuttleDockings.find((docking) => docking.shuttleId === 'macaw').shipId;
-        if (macawHost !== target) {
-          await flyShuttle(captain, 'macaw', target);
-          entry.macawMovedTo = target;
-        }
-        const scrapBefore = (await resources()).capybara.scrap;
-        const cargoBefore = (await now()).shuttleCargo?.macaw?.scrap ?? 0;
-        const collect = { attackId: scrapPickup.attackId, requestId: randomUUID(), action: 'collect-scrap',
-          shuttleId: 'macaw', targetShipId: target };
-        const collected = await exactly(captain, 'resolveWolfAttackAftermath', collect);
-        entry.collect = { status: collected.first.status, replay: collected.replay,
-          capybaraScrapBefore: scrapBefore, capybaraScrapAfter: (await resources()).capybara.scrap,
-          macawCargoBefore: cargoBefore, macawCargoAfter: (await now()).shuttleCargo?.macaw?.scrap ?? 0 };
-        const denial = await denied(recycler, 'resolveWolfAttackAftermath', { ...collect, requestId: randomUUID(), shuttleId: 'boa' });
-        entry.secondCollectionDenied = denial;
-      } else {
-        entry.pickup = null;
-        entry.reason = 'no attack left a ship with three or more damage';
-      }
-      // Macaw repair spends Capybara Scrap on its docked host's damage.
-      const state = await now();
-      const host = state.shuttleDockings.find((docking) => docking.shuttleId === 'macaw').shipId;
-      const damaged = state.shipDamage?.[host]?.damagedSystemIds ?? [];
-      if (damaged.length && (state.shipResources.capybara.scrap ?? 0) >= 1) {
-        const repair = { requestId: randomUUID(), expectedControlRevision: state.shuttleControl.macaw.revision,
-          expectedRepairRevision: state.macawRepairs?.revision ?? 0, expectedCycle: state.currentTurn,
-          expectedHostShipId: host, systemIds: [damaged[0]] };
-        const repaired = await exactly(captain, 'repairConsolesFromMacaw', repair);
-        entry.repair = { host, systemIds: repaired.first.systemIds, scrapRemaining: repaired.first.scrapRemaining,
-          scrapBefore: state.shipResources.capybara.scrap, replay: repaired.replay };
-      } else entry.repair = { host, skipped: damaged.length ? 'no Capybara Scrap' : 'no damage at the Macaw host' };
-      Object.assign(stage('C4B.3 #309'), { status: scrapPickup ? 'met' : 'partly met', cycle: (await now()).currentTurn, ...entry });
-      record('C4B.3 Scrap path', stage('C4B.3 #309'));
-      evidence.screens.macawAfterScrap = await screenshotConsole(members.captain, '/shuttles/macaw', 'c4b3-macaw-console');
-    }
-    await writeEvidence();
-
     // ================= C4.2: the paid fleet jump =================
     {
       // Fuel logistics: the Refinery 124 Engineer's Chacau carries refined fuel to the Capybara.
@@ -968,7 +999,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const ships = FLEET.filter((shipId) => blockers[shipId] === null);
       const stayed = FLEET.filter((shipId) => blockers[shipId] !== null)
         .map((shipId) => ({ shipId, reason: blockers[shipId], fuel: stock[shipId].fuel, cost: cost(shipId) }));
-      assert.ok(ships.includes('capybara'), 'The Capybara can pay for the second jump.');
+      assert.ok(ships.includes('capybara'), `The Capybara can make the second jump: ${JSON.stringify(stayed)}`);
       const secondJump = await jumpFleet(SECOND_JUMP, 'cycle 2', ships);
       // Ships that could not jump stay behind; the facilitator confirms the physical partition.
       let partition = null;
@@ -1031,7 +1062,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
     const others = Object.entries(evidence.tickets).filter(([id]) => id !== 'C4.4 #314');
     Object.assign(stage('C4.4 #314'), { status: others.every(([, t]) => t.status === 'met') ? 'met' : 'partly met',
       sameSession: true, finalCycle: final.currentTurn, phase: final.phase,
-      perTicket: Object.fromEntries(Object.entries(evidence.tickets).map(([id, t]) => [id, t.status])),
+      perTicket: Object.fromEntries(others.map(([id, t]) => [id, t.status])),
+      browserCallables: Object.fromEntries(Object.entries(members).map(([name, member]) => [name,
+        member.callableResponses.reduce((summary, { name: callable, httpStatus, error }) => {
+          const key = `${callable}:${httpStatus}${error ? `:${error.status}` : ''}`;
+          summary[key] = (summary[key] ?? 0) + 1; return summary;
+        }, {})])),
       heartbeatFailures: f.heartbeatFailures.length, browserErrors: [...members.captain.errors, ...members.recycler.errors].slice(0, 20) });
     evidence.result = 'passed';
     record('run complete', stage('C4.4 #314'));
