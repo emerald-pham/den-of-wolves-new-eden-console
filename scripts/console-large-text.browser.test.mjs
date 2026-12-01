@@ -889,3 +889,30 @@ test('at 320x844 with 200% text, the Roles screen search and fleet cards have no
   }, {rootFontSize: '32px'});
   assert.deepEqual(problems, [], `Roles screen overflow at 320x844, 32px root:\n${problems.join('\n')}`);
 });
+
+// Typography review of 0.5.89, finding F2: the Commissar's purge on a ship that
+// can no longer receive one (its reactor went to the Station) shows the target
+// ship select, which must keep to a 320 px phone at 200% text.
+const COMMISSAR_TARGET_PAGE = {
+  name: 'commissar-target-ship', route: '/ships/icebreaker/roles/commissar',
+  state: (() => {
+    const state = preparedSession('commissar');
+    state.session.activeVesselIds.push('icebreaker');
+    state.session.shipActionClosures = {icebreaker: {reason: 'reactor-given-to-station', cycle: 3}};
+    Object.assign(state.me, {replacementRoleId: 'commissar', replacementStatus: null, activeConsoleRoleId: null,
+      assignedRoleId: 'icebreaker-captain', fleetGroupId: 'fleet-1'});
+    return state;
+  })(),
+  ready: '.commissar-purge select',
+};
+
+test('at 320x844 with 200% text, the Commissar target-ship choice keeps the page from scrolling sideways', async () => {
+  let problems = [];
+  await withConsolePage(COMMISSAR_TARGET_PAGE, NARROW_PHONE, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/${COMMISSAR_TARGET_PAGE.name}-320x844-root32.png`, fullPage: true});
+    const {scroll, reaching} = await measurePageScroll(page);
+    if (scroll > 0) problems.push(`scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+    problems.push(...await measurePageFit(page));
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Commissar target-ship overflow at 320x844, 32px root:\n${problems.join('\n')}`);
+});
