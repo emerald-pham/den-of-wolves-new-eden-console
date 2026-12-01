@@ -114,7 +114,22 @@ link. No separate wide or landscape inspection: no layout, style or copy
 changed, and the ticker gate covered all three sizes after the routing
 change.
 
-POSTMERGE_PLACEHOLDER
+After merging integration `e9af5d791`, on head `16417f639` (merge plus this
+file; worktree clean in every proof run):
+
+- `npm run lint`: 0 errors, 23 warnings (pre-existing); `npm run build`:
+  passed; the same focused unit run: 2,133 tests passed; `git diff --check`:
+  clean.
+- `npm run test:pc10-3:station-loss`, row 8, load-gated: **3 of 3 passed**,
+  all three cases each run, no browser errors or heartbeat failures; runs
+  took 103-115 s, load 9-26 at every start and end.
+- `npm run test:ticker:browser` was not rerun after this merge: the merge
+  touched none of this lane's files, and the pass above already covers this
+  lane's routing change.
+
+Evidence class: local emulator with real browsers under the dev server, not
+deployed gameplay. Evidence JSON and screenshots are in the session
+scratchpad (`b2clientfix/station-loss-N`, `b2clientfix/postmerge-station-loss-N`).
 
 ## Existing tests changed
 
@@ -145,7 +160,8 @@ anchor, deploy manifest or `package.json` change; no client write to `seats`,
 
 - **A stale seat-claim reply records its generic stale notice in whichever
   session is shown.** `sendOrQueue`'s stale branch calls
-  `recordStaleAuthorityReply()` before any identity check, so in finding 2's
-  scenario session B still shows A's "stale" notice (no longer A's
+  `recordStaleAuthorityReply()` before any identity check, so (by code
+  reading, not observed) in finding 2's scenario session B still shows A's
+  "stale" notice (no longer A's
   station-loss notice). Low likelihood, wording only, no authority. Does not
   block.
