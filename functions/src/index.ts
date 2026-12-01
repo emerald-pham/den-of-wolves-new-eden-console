@@ -2106,13 +2106,16 @@ async function fleetGroupsForSettledEnding(
 
 /**
  * The ending a newly destroyed ship commits: the existing total fleet loss when
- * every ship is destroyed, otherwise the shared settled-fleet ending.
+ * every ship is destroyed, otherwise the shared settled-fleet ending. Its
+ * survivor ledger counts the destroyed ship at `destroyedShipPopulation`, the
+ * population the same write leaves it with (srvfix3 finding 4).
  */
 function fleetEndingTerminalPatch(
   sessionId: string,
   session: DocumentSnapshot,
   destroyedShipId: string,
   destroyedShipState: ReturnType<typeof shipDamage>[string],
+  destroyedShipPopulation: number,
   occurredAt: string,
   fleetGroupSnapshots: readonly DocumentSnapshot[],
 ): Record<string, unknown> {
@@ -2120,6 +2123,11 @@ function fleetEndingTerminalPatch(
     ...shipDamage(session.get('shipDamage')),
     [destroyedShipId]: destroyedShipState,
   };
+  const storedSurvivors = session.get('shipSurvivors');
+  const view = sessionWithFields(session, {
+    shipDamage: nextDamage,
+    shipSurvivors: { ...(isRecord(storedSurvivors) ? storedSurvivors : {}), [destroyedShipId]: destroyedShipPopulation },
+  });
   const gameOutcome = totalFleetLossOutcome(
     activeVesselIdsForSession(session),
     nextDamage,
@@ -2127,7 +2135,7 @@ function fleetEndingTerminalPatch(
     occurredAt,
   );
   if (!gameOutcome) {
-    return settledFleetTerminalPatch(sessionId, sessionWithFields(session, { shipDamage: nextDamage }), nextDamage,
+    return settledFleetTerminalPatch(sessionId, view, nextDamage,
       sessionTurn(session.get('currentTurn')), occurredAt, fleetGroupSnapshots) ?? {};
   }
   return {
@@ -2135,7 +2143,7 @@ function fleetEndingTerminalPatch(
     gameOutcome,
     survivorOutcome: survivorOutcomeForSession(
       sessionId,
-      session,
+      view,
       nextDamage,
       gameOutcome.cycle,
       gameOutcome.occurredAt,
@@ -21188,7 +21196,7 @@ async function jumpDamageConsequences(input: {
     }
   }
   const terminalPatch = newlyDestroyed
-    ? fleetEndingTerminalPatch(sessionId, session, shipId, nextDamage, occurredAt, fleetGroupSnapshots)
+    ? fleetEndingTerminalPatch(sessionId, session, shipId, nextDamage, nextPopulation, occurredAt, fleetGroupSnapshots)
     : {};
   return {
     [`shipDamage.${shipId}`]: nextDamage,
@@ -41906,7 +41914,8 @@ export const addShipDamage = onCall<{
         }
         if (!result.destroyed || newlyDestroyed) {
           const terminalPatch = newlyDestroyed
-            ? fleetEndingTerminalPatch(change.sessionId, session, change.shipId, result.state, stableOccurredAt,
+            ? fleetEndingTerminalPatch(change.sessionId, session, change.shipId, result.state, nextPopulation,
+              stableOccurredAt,
               await fleetGroupsForSettledEnding(tx, change.sessionId, session,
                 { ...storedDamage, [change.shipId]: result.state }))
             : {};
@@ -45969,7 +45978,7 @@ export const runMaintenance = onCall<{
         } : {}),
       };
       const terminalPatch = destruction && !currentDamage.destroyed
-        ? fleetEndingTerminalPatch(data.sessionId, snapshot, data.shipId, result.damage, serverTime,
+        ? fleetEndingTerminalPatch(data.sessionId, snapshot, data.shipId, result.damage, result.population, serverTime,
           await fleetGroupsForSettledEnding(tx, data.sessionId, snapshot,
             { ...shipDamage(snapshot.get('shipDamage')), [data.shipId]: result.damage }))
         : {};
