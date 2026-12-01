@@ -273,4 +273,43 @@ describe('AwayMissionLifecycleWorkspace', () => {
     expect(screen.queryByText('4♦')).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent(/private mission choices are still syncing/i);
   });
+
+  it.each(['ring', 'nebula'] as const)(
+    'leaves a ship that reached New Eden by the %s out of the reward drop-off choices (#595)', async (via) => {
+      const sessionId = `drop-off-arrived-${via}`;
+      setAuthorizedActor(sessionId, 'alice', 'wing-commander');
+      useSessionStore.setState({ session: { id: sessionId, phase: 'active',
+        shipActionClosures: { aegis: { reason: 'reached-new-eden', via, cycle: 3 } } } as never });
+      const resolvedPublic = {
+        ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+        requestCounts: [], legalDropOffShipIds: ['aegis', 'icebreaker'],
+      };
+      publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never },
+        resolvedPublic);
+      const user = userEvent.setup();
+      render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
+
+      const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+      const choices = within(panel).getByRole('combobox', { name: 'Ship for reward drop-off' });
+      expect(within(choices).getAllByRole('option').map((option) => option.textContent)).toEqual(['ICEBREAKER']);
+      expect(screen.getByText(/AEGIS reached New Eden in Cycle 3 \/\/ It takes no mission drop-off\./))
+        .toBeVisible();
+      await user.click(within(panel).getByRole('button', { name: 'Drop mission rewards at selected ship' }));
+      expect(mocks.actions.dropOff).toHaveBeenCalledWith('icebreaker');
+    },
+  );
+
+  it('keeps every in-play ship in the reward drop-off choices (#595)', () => {
+    const sessionId = 'drop-off-in-play';
+    setAuthorizedActor(sessionId, 'alice', 'wing-commander');
+    publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never }, {
+      ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+      requestCounts: [], legalDropOffShipIds: ['aegis', 'icebreaker'],
+    });
+    render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
+
+    const choices = screen.getByRole('combobox', { name: 'Ship for reward drop-off' });
+    expect(within(choices).getAllByRole('option').map((option) => option.textContent)).toEqual(['AEGIS', 'ICEBREAKER']);
+    expect(screen.queryByText(/takes no mission drop-off/)).not.toBeInTheDocument();
+  });
 });

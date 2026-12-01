@@ -215,3 +215,12 @@ it.each(['ring', 'nebula'] as const)(
     expect(mock.stored.has('sessions/s1/shipStoreScavenges/aegis')).toBe(false);
   },
 );
+
+it('refuses to scavenge stores from a ship lost in the Deep Nebula, which went with all hands (#595)', async () => {
+  mock.session.shipActionClosures = { aegis: { reason: 'lost-in-nebula', cycle: 3, populationLost: 9 } };
+  await expect(scavengeDestroyedShipStores.run(request())).rejects.toMatchObject({
+    code: 'failed-precondition', message: expect.stringMatching(/lost in the Deep Nebula.*stores were lost with it/),
+  });
+  expect(mock.updates).toEqual([]);
+  expect(mock.stored.has('sessions/s1/shipStoreScavenges/aegis')).toBe(false);
+});

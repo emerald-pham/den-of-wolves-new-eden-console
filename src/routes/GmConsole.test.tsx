@@ -2313,6 +2313,61 @@ it('transfers every retained store only to a living ship in the same fleet group
     .toBeInTheDocument();
 });
 
+it('offers no store transfer from a ship lost in the Deep Nebula and names why (#595)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession,
+    phase: 'active',
+    activeVesselIds: ['aegis', 'dione'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1' },
+    shipActionClosures: { aegis: { reason: 'lost-in-nebula', cycle: 2, populationLost: 9 } },
+    shipDamage: {
+      aegis: { damagedSystemIds: [], destroyed: true },
+      dione: { damagedSystemIds: [], destroyed: false },
+    },
+    shipResources: {
+      ...INITIAL_SHIP_RESOURCES,
+      aegis: { ore: 2, fuel: 3, food: 0, water: 1, materials: 4, securityTeams: 1 },
+    },
+  });
+  renderConsole();
+
+  const aegis = await screen.findByRole('group', { name: 'AEGIS resource controls' });
+  expect(within(aegis).getByText('Lost in the Deep Nebula // Its stores were lost with it.')).toBeInTheDocument();
+  expect(within(aegis).queryByRole('button', { name: 'Transfer all retained stores' })).not.toBeInTheDocument();
+});
+
+it('leaves a ship that reached New Eden out of the destroyed-ship store recipients (#595)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession,
+    phase: 'active',
+    activeVesselIds: ['aegis', 'dione', 'icebreaker'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', icebreaker: 'fleet-1' },
+    shipActionClosures: { dione: { reason: 'reached-new-eden', via: 'ring', cycle: 2 } },
+    shipDamage: {
+      aegis: { damagedSystemIds: [], destroyed: true },
+      dione: { damagedSystemIds: [], destroyed: false },
+      icebreaker: { damagedSystemIds: [], destroyed: false },
+    },
+    shipResources: {
+      ...INITIAL_SHIP_RESOURCES,
+      aegis: { ore: 2, fuel: 3, food: 0, water: 1, materials: 4, securityTeams: 1 },
+    },
+  });
+  renderConsole();
+
+  const aegis = await screen.findByRole('group', { name: 'AEGIS resource controls' });
+  const recipient = within(aegis).getByRole('combobox', { name: 'AEGIS store recipient' });
+  expect(within(recipient).getAllByRole('option').map((option) => option.textContent)).toEqual(['Icebreaker']);
+});
+
 it('updates a GM counter immediately and sends rapid changes in one ordered batch', async () => {
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);
