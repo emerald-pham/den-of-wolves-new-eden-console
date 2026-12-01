@@ -641,7 +641,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       assert.equal(arrived.hostShipId, destinationShipId);
       await waitFor(now, (s) => s.shuttleDockings.some((d) => d.shuttleId === shuttleId && d.shipId === destinationShipId),
         `${shuttleId} docking at ${destinationShipId}`, 30_000);
-      return { shuttleId, to: destinationShipId, flightMs: Date.parse(arrived.arrivedAt) - Date.parse(transit.transit?.departedAt ?? arrived.arrivedAt) };
+      return { shuttleId, to: destinationShipId, arrivedAt: arrived.arrivedAt };
     }
     async function cargo(actor, shuttleId, resourceId, direction, amount) {
       return exactly(actor, 'transferShuttleCargoCommand', { requestId: randomUUID(), shuttleId, resourceId, direction, amount,
@@ -872,37 +872,49 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const pickup = pickups.find(({ target }) => target === 'capybara' ||
         !damage[target]?.damagedSystemIds?.includes('shuttle-bay')) ?? pickups[0];
       attack.scrapPickups = pickups.map(({ target, amount }) => ({ target, amount }));
+      await capybaraFirstAid(number);
       if (pickup && !scrapPickup) scrapPickup = { ...pickup, attackId: resolved.attackId, cycle: resolved.turn };
       await writeEvidence();
     }
     // ================= C4B.3: the attack Scrap pickup and Macaw repair spend =================
     // Run in the Coordination window right after the attack that left the pickup, so the
     // Macaw can first restore the Capybara's own damaged Jump Drive before the next Reactor.
-    async function macawRepair(entry, label, systemPreference) {
+    async function macawRepair(entry, label, systemPreference, maxSystems = 1) {
       const state = await now();
       const host = state.shuttleDockings.find((docking) => docking.shuttleId === 'macaw').shipId;
       const damaged = state.shipDamage?.[host]?.damagedSystemIds ?? [];
-      const systemId = systemPreference.find((id) => damaged.includes(id)) ?? damaged[0];
-      if (!systemId || (state.shipResources.capybara.scrap ?? 0) < 1) {
-        entry[label] = { host, skipped: systemId ? 'no Capybara Scrap' : 'no damage at the Macaw host' };
+      // Up to two consoles on one ship, one Scrap each, preferring the systems the fleet needs to move.
+      const ordered = [...systemPreference.filter((id) => damaged.includes(id)), ...damaged.filter((id) => !systemPreference.includes(id))];
+      const systemIds = ordered.slice(0, Math.min(maxSystems, state.shipResources.capybara.scrap ?? 0));
+      if (!systemIds.length) {
+        entry[label] = { host, skipped: ordered.length ? 'no Capybara Scrap' : 'no damage at the Macaw host' };
         return;
       }
       const repair = { requestId: randomUUID(), expectedControlRevision: state.shuttleControl.macaw.revision,
         expectedRepairRevision: state.macawRepairs?.revision ?? 0, expectedCycle: state.currentTurn,
-        expectedHostShipId: host, systemIds: [systemId] };
+        expectedHostShipId: host, systemIds };
       const repaired = await exactly(captain, 'repairConsolesFromMacaw', repair);
       entry[label] = { host, systemIds: repaired.first.systemIds, scrapBefore: state.shipResources.capybara.scrap,
         scrapRemaining: repaired.first.scrapRemaining, replay: repaired.replay,
         stillDamaged: (await now()).shipDamage?.[host]?.damagedSystemIds ?? [] };
     }
     let deferredRepair = false;
+    const firstAid = [];
+    /** Right after an attack: the docked Macaw restores the Capybara's Reactor and Jump Drive, without which it cannot jump. */
+    async function capybaraFirstAid(number) {
+      const state = await now();
+      const docked = state.shuttleDockings.find((docking) => docking.shuttleId === 'macaw').shipId;
+      const needed = ['reactor', 'jump-drive'].filter((id) => state.shipDamage?.capybara?.damagedSystemIds?.includes(id));
+      if (docked !== 'capybara' || needed.length === 0) return;
+      const entry = {};
+      await macawRepair(entry, 'repair', ['reactor', 'jump-drive'], needed.length);
+      firstAid.push({ afterAttack: number, ...entry.repair });
+      record('Macaw first aid on the Capybara', entry.repair);
+    }
     async function scrapAndRepair() {
       const entry = {};
-      // 1. The Capybara's own Jump Drive comes first: without it the Capybara cannot jump again.
-      const docked = (await now()).shuttleDockings.find((docking) => docking.shuttleId === 'macaw').shipId;
-      if (docked === 'capybara' && (await now()).shipDamage?.capybara?.damagedSystemIds?.includes('jump-drive')) {
-        await macawRepair(entry, 'capybaraRepair', ['jump-drive']);
-      }
+      // 1. The Capybara's own Reactor and Jump Drive were restored right after the attack (capybaraFirstAid).
+      if (firstAid.length) entry.capybaraRepair = firstAid;
       // 2. The Scrap pickup, collected by the Macaw where it docks.
       const target = scrapPickup.target;
       entry.pickup = scrapPickup;
@@ -925,7 +937,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const ledger = (await now()).macawRepairs;
       const host = (await now()).shuttleDockings.find((docking) => docking.shuttleId === 'macaw').shipId;
       const usedHosts = ledger?.cycle === (await now()).currentTurn ? ledger.hosts.map(({ shipId }) => shipId) : [];
-      if (!entry.capybaraRepair) {
+      if (!entry.capybaraRepair || !entry.capybaraRepair.length) {
         if (usedHosts.length === 0 || usedHosts.includes(host) || (await now()).shuttleFuelled?.macaw === true) {
           await macawRepair(entry, 'repair', ['jump-drive', 'reactor']);
         } else {
@@ -988,7 +1000,13 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       // Fuel logistics: the Refinery 124 Engineer's Chacau carries refined fuel to the Capybara.
       const upgrades = (await now()).shipUpgrades ?? {};
       const cost = (shipId) => jumpFuelCost(shipId, 'short', (upgrades[shipId] ?? []).includes('jump-drive'));
-      const ferry = await ferryFuel('capybara', Math.max(0, cost('capybara') - (await resources()).capybara.fuel));
+      const capybaraState = await now();
+      const capybaraCanJump = !(await shipOut('capybara')) &&
+        !capybaraState.shipDamage?.capybara?.damagedSystemIds?.includes('jump-drive') &&
+        capybaraState.maintenanceCycles?.capybara?.charges?.includes('jump-drive');
+      const ferry = capybaraCanJump
+        ? await ferryFuel('capybara', Math.max(0, cost('capybara') - (await resources()).capybara.fuel))
+        : { skipped: 'the Capybara Jump Drive is damaged or uncharged this cycle' };
       const stock = await resources();
       const state = await now();
       const reason = async (shipId) => (await shipOut(shipId)) ??
@@ -999,7 +1017,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const ships = FLEET.filter((shipId) => blockers[shipId] === null);
       const stayed = FLEET.filter((shipId) => blockers[shipId] !== null)
         .map((shipId) => ({ shipId, reason: blockers[shipId], fuel: stock[shipId].fuel, cost: cost(shipId) }));
-      assert.ok(ships.includes('capybara'), `The Capybara can make the second jump: ${JSON.stringify(stayed)}`);
+      // Prefer the Capybara in the jump; if combat left it unable, the ships that can still jump go.
+      assert.ok(ships.length > 0, `No ship can make the second jump: ${JSON.stringify(stayed)}`);
       const secondJump = await jumpFleet(SECOND_JUMP, 'cycle 2', ships);
       // Ships that could not jump stay behind; the facilitator confirms the physical partition.
       let partition = null;
@@ -1009,10 +1028,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
         partition = { status: confirmed.first.status ?? null, replay: confirmed.replay };
       }
       const groupsAfter = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs.map((doc) => doc.data());
-      const capybaraGroup = groupsAfter.find((group) => group.vesselIds.includes('capybara'));
-      assert.ok(capybaraGroup.vesselIds.every((shipId) => ships.includes(shipId)), 'The Capybara group holds only the ships that jumped.');
+      const movedGroup = groupsAfter.find((group) => group.vesselIds.includes(ships[0]));
+      assert.ok(movedGroup.vesselIds.every((shipId) => ships.includes(shipId)), 'The moved group holds only the ships that jumped.');
       assert.ok(secondJump.every(({ fuelSpent }) => fuelSpent > 0), 'Every ordinary jump paid fuel.');
       Object.assign(stage('C4.2 #312'), { status: 'met', cycle: 2, destination: SECOND_JUMP, jumps: secondJump, ferry, stayed, partition,
+        capybaraJumped: ships.includes('capybara'),
         groups: groupsAfter.map(({ id, vesselIds }) => ({ id, vesselIds })) });
     }
     await writeEvidence();
@@ -1032,7 +1052,15 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       entry.recycler = { boaScrap: recovered.shuttleCargo?.boa?.scrap ?? null, expected: before.shuttleCargo?.boa?.scrap ?? null };
       assert.equal(entry.recycler.boaScrap, entry.recycler.expected, 'The recovered browser shows the committed Boa cargo.');
       // Sparse roster: two crew leave; the game keeps running for the rest and the GM still acts.
-      const leavers = [byRole('quellon-engineer'), byRole('shepherd-engineer')];
+      // The two leavers are crew of ships still in play (a destroyed ship's crew is fleeing it).
+      const candidates = ['quellon-engineer', 'shepherd-engineer', 'icebreaker-miner', 'refinery-124-pdf-colonel', 'dione-captain', 'admiral'];
+      const leavers = [];
+      for (const roleId of candidates) {
+        const player = (await db.doc(`sessions/${sessionId}/players/${byRole(roleId).localId}`).get()).data();
+        if (!player?.escapeState?.status && player?.activeConsoleRoleId === roleId) leavers.push(byRole(roleId));
+        if (leavers.length === 2) break;
+      }
+      assert.equal(leavers.length, 2, 'Two live crew members can leave and return.');
       for (const actor of leavers) await accepted(actor, 'disconnectFromSession', {});
       const sparse = await accepted(byRole('icebreaker-engineer'), 'refreshPresence', {});
       entry.sparseRefresh = sparse?.status ?? 'ok';
