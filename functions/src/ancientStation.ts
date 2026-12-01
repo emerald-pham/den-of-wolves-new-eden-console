@@ -24,6 +24,7 @@ export interface AncientStationState {
   readonly groupId: string;
   readonly revision: number;
   readonly liberation: AncientStationLiberation;
+  readonly reactors?: Readonly<Record<string, AncientStationReactorContribution>>;
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -59,7 +60,9 @@ export function parseAncientStationState(value: unknown, sessionId: string): Anc
       !Number.isSafeInteger(value.revision) || (value.revision as number) < 1) return undefined;
   const liberation = parseLiberation(value.liberation);
   if (!liberation) return undefined;
-  return value as unknown as AncientStationState;
+  const state = value as unknown as AncientStationState;
+  try { ancientStationReactors(state); } catch { return undefined; }
+  return state;
 }
 
 export type AncientStationLiberationTransition =
@@ -114,4 +117,82 @@ export function liberateAncientStation(input: Readonly<{
       },
     },
   };
+}
+
+/** The printed charge the Station needs before its defences come online. */
+export const ANCIENT_STATION_REQUIRED_CAPACITY = 18;
+
+export interface AncientStationReactorContribution {
+  readonly capacity: number;
+  readonly requestId: string;
+  readonly actorUid: string;
+  readonly cycle: number;
+  readonly committedAt: string;
+}
+
+/** Contributions committed to a liberated Station, keyed by cannibalised ship. */
+export function ancientStationReactors(
+  state: AncientStationState,
+): Readonly<Record<string, AncientStationReactorContribution>> {
+  const raw: unknown = state.reactors;
+  if (raw === undefined) return {};
+  if (!record(raw)) throw new Error('The Station Reactor record is malformed.');
+  for (const [shipId, value] of Object.entries(raw)) {
+    if (!/^[a-z0-9-]{1,40}$/.test(shipId) || !record(value) ||
+        !exactKeys(value, ['capacity', 'requestId', 'actorUid', 'cycle', 'committedAt']) ||
+        !Number.isSafeInteger(value.capacity) || (value.capacity as number) < 1 || (value.capacity as number) > 10 ||
+        !token(value.requestId, /^[\w-]{1,128}$/) || !token(value.actorUid, /^[\w-]{1,128}$/) ||
+        !Number.isSafeInteger(value.cycle) || (value.cycle as number) < 1 || !isoTime(value.committedAt)) {
+      throw new Error('The Station Reactor record is malformed.');
+    }
+  }
+  return raw as Record<string, AncientStationReactorContribution>;
+}
+
+export function ancientStationChargeCapacity(state: AncientStationState): number {
+  return Object.values(ancientStationReactors(state)).reduce((total, { capacity }) => total + capacity, 0);
+}
+
+/**
+ * Printed Reactor charge a ship can give the Station: its Reactor console,
+ * one more with the Reactor upgrade, less the printed damage penalty.
+ */
+export function reactorChargeCapacity(input: Readonly<{
+  printedReactor: number; damagedPenalty: number; upgraded: boolean; damaged: boolean;
+}>): number {
+  return Math.max(0, input.printedReactor + (input.upgraded ? 1 : 0) - (input.damaged ? input.damagedPenalty : 0));
+}
+
+export type AncientStationReactorTransition = Readonly<{
+  state: AncientStationState;
+  capacity: number;
+  chargeCapacity: number;
+}>;
+
+/** Commit one eligible, unused Reactor to the liberated Station. */
+export function commitAncientStationReactor(input: Readonly<{
+  state: AncientStationState;
+  shipId: string;
+  capacity: number;
+  requestId: string;
+  actorUid: string;
+  cycle: number;
+  committedAt: string;
+}>): AncientStationReactorTransition {
+  const reactors = ancientStationReactors(input.state);
+  if (Object.hasOwn(reactors, input.shipId)) {
+    throw new Error('This ship\'s Reactor is already committed to the Station and cannot count twice.');
+  }
+  if (!Number.isSafeInteger(input.capacity) || input.capacity < 1 || input.capacity > 10) {
+    throw new Error('This ship\'s Reactor has no charge to give the Station.');
+  }
+  const contribution: AncientStationReactorContribution = {
+    capacity: input.capacity, requestId: input.requestId, actorUid: input.actorUid,
+    cycle: input.cycle, committedAt: input.committedAt,
+  };
+  const state: AncientStationState = {
+    ...input.state, revision: input.state.revision + 1,
+    reactors: { ...reactors, [input.shipId]: contribution },
+  };
+  return { state, capacity: input.capacity, chargeCapacity: ancientStationChargeCapacity(state) };
 }

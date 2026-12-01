@@ -409,6 +409,7 @@ import {
   type ShuttleTransitState,
 } from './shuttleTransit';
 import { createCompleteShuttleArrivalCallable } from './shuttleArrivalCallable';
+import { createContributeAncientStationReactorCallable } from './ancientStationReactorCallable';
 import {
   shuttleMovementConflictDetails,
   shuttleMovementConflictForCurrentState,
@@ -10496,6 +10497,9 @@ export const retargetShuttleTransit = onCall<{
 });
 
 export const completeShuttleArrival = createCompleteShuttleArrivalCallable();
+
+/** Cannibalise one eligible ship Reactor into the liberated Ancient Space Station. */
+export const contributeAncientStationReactor = createContributeAncientStationReactorCallable();
 
 type AwayMissionDealReply = Readonly<{
   status: 'committed' | 'replayed' | 'stale';

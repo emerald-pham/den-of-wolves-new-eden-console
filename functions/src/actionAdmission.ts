@@ -726,6 +726,17 @@ export const ACTION_ADMISSION = {
       'a shuttle path refuses a pending replacement, then an escape; every path must be aboard the ' +
       'source host in its current fleet group.',
   },
+  contributeAncientStationReactor: {
+    actor: [['active-player', 'player-role', 'not-escaping']],
+    wolfAttack: 'holds',
+    revision: 'required',
+    revisionFields: ['expectedRevision'],
+    callSite: 'Active gameplay; the Station must be liberated, the caller and ship in its liberating fleet ' +
+      'group, the ship at the Station, not destroyed and not already committed; capacity is derived ' +
+      'server-side from the printed Reactor, upgrade and damage.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller must hold a ' +
+      'core console of the named ship.',
+  },
   completeShuttleArrival: {
     actor: [['active-player', 'player-role']],
     wolfAttack: 'holds',

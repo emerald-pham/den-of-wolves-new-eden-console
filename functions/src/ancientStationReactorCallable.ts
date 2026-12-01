@@ -1,0 +1,185 @@
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { HttpsError } from 'firebase-functions/v2/https';
+import { onCall } from './securityDenialTelemetry';
+import { commandError } from './commandErrors';
+import type { CommandFingerprint } from './commandIdempotency';
+import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import {
+  ANCIENT_STATION_REQUIRED_CAPACITY,
+  commitAncientStationReactor,
+  parseAncientStationState,
+  reactorChargeCapacity,
+} from './ancientStation';
+import { boundCoreConsoleRole } from './consoleRolePolicy';
+import { shipForRole } from './crewAccess';
+import { fleetGroupRecord } from './fleetGroups';
+import { MAINTENANCE_RULES } from './maintenance';
+import { serviceRechargeUpgradeState } from './serviceShuttleRecharge';
+import { shipDamage } from './shipDamage';
+import { turnPhaseState } from './turnZero';
+
+export type AncientStationReactorReply = Readonly<{
+  type: 'ancient-station-reactor-result';
+  status: 'committed' | 'replayed';
+  sessionId: string;
+  requestId: string;
+  shipId: string;
+  capacity: number;
+  chargeCapacity: number;
+  requiredCapacity: number;
+  revision: number;
+  activated: boolean;
+}>;
+
+type Command = Readonly<{ sessionId: string; requestId: string; expectedRevision: number; shipId: string }>;
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const identifier = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
+
+const CREW_REFUSAL = 'Only the current crew of a ship in the Station\'s fleet group may commit its Reactor.';
+const DENIALS: Readonly<Partial<Record<AdmissionDenial, string>>> = {
+  'missing-player': CREW_REFUSAL, kicked: CREW_REFUSAL, disconnected: CREW_REFUSAL,
+  'stale-presence': CREW_REFUSAL, 'not-player-role': CREW_REFUSAL, escaping: CREW_REFUSAL,
+  'wolf-attack-hold': 'Reactor contributions wait until the Wolf attack is resolved.',
+};
+
+function parseCommand(raw: unknown): Command {
+  const keys = ['sessionId', 'requestId', 'expectedRevision', 'shipId'];
+  if (!record(raw) || Object.keys(raw).length !== keys.length || Object.keys(raw).some((key) => !keys.includes(key)) ||
+      !identifier(raw.sessionId) || !identifier(raw.requestId) || !Number.isSafeInteger(raw.expectedRevision) ||
+      (raw.expectedRevision as number) < 1 || typeof raw.shipId !== 'string' ||
+      !Object.hasOwn(MAINTENANCE_RULES, raw.shipId)) {
+    throw new HttpsError('invalid-argument', 'Choose one current ship Reactor for the Station.');
+  }
+  return raw as unknown as Command;
+}
+
+function isReply(value: unknown, command: Command): value is AncientStationReactorReply {
+  return record(value) && value.type === 'ancient-station-reactor-result' && value.status === 'committed' &&
+    value.sessionId === command.sessionId && value.requestId === command.requestId && value.shipId === command.shipId &&
+    Number.isSafeInteger(value.capacity) && Number.isSafeInteger(value.chargeCapacity) &&
+    value.requiredCapacity === ANCIENT_STATION_REQUIRED_CAPACITY && Number.isSafeInteger(value.revision) &&
+    typeof value.activated === 'boolean';
+}
+
+/** Cannibalise one eligible ship Reactor into the liberated Ancient Space Station. */
+export function createContributeAncientStationReactorCallable() {
+  return onCall<Record<string, unknown>>(async (request) => {
+    const uid = commandCallerUid(request.auth, 'Sign in before committing a Reactor.');
+    const command = parseCommand(request.data);
+    const db = getFirestore();
+    const sessionRef = db.doc(`sessions/${command.sessionId}`);
+    const actorRef = db.doc(`sessions/${command.sessionId}/players/${uid}`);
+    const stationRef = db.doc(`sessions/${command.sessionId}/serverState/ancientStation`);
+    const navigationRef = db.doc(`sessions/${command.sessionId}/serverState/navigation`);
+    const fingerprint: CommandFingerprint = {
+      action: 'contribute-ancient-station-reactor', actorUid: uid, sessionId: command.sessionId,
+      requestId: command.requestId, instanceId: null, expectedRevision: command.expectedRevision,
+      payload: { shipId: command.shipId },
+    };
+
+    return db.runTransaction(async (tx) => {
+      const [session, actor, stationSnapshot, navigation] = await Promise.all([
+        tx.get(sessionRef), tx.get(actorRef), tx.get(stationRef), tx.get(navigationRef),
+      ]);
+      if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      const station = stationSnapshot.exists
+        ? parseAncientStationState(stationSnapshot.data(), command.sessionId) : undefined;
+      const groupSnapshot = station
+        ? await tx.get(db.doc(`sessions/${command.sessionId}/fleetGroups/${station.groupId}`)) : undefined;
+      const now = new Date();
+      const { outcome, reply } = await runCommandReceipt<AncientStationReactorReply>(tx, db, {
+        admission: {
+          action: 'contributeAncientStationReactor',
+          actor: { uid, player: actor, now },
+          denialWording: DENIALS,
+          authorize: () => {
+            const role = boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId'));
+            if (actor.get('replacementStatus') != null || actor.get('replacementRoleId') != null ||
+                !role || shipForRole(role) !== command.shipId) {
+              throw new HttpsError('permission-denied', CREW_REFUSAL);
+            }
+          },
+          preconditions: () => {
+            if (session.get('phase') !== 'active') {
+              throw commandError('failed-precondition', 'Reactor contributions are unavailable outside active gameplay.',
+                'invalid-phase');
+            }
+            if (stationSnapshot.exists && !station) {
+              throw commandError('failed-precondition', 'The Station authority is malformed.', 'conflict');
+            }
+            if (!station) {
+              throw commandError('failed-precondition',
+                'The Station must be liberated by destroying every Wolf force before Reactors can be committed.',
+                'invalid-phase');
+            }
+            const group = groupSnapshot?.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+            if (!group || group.id !== station.groupId || actor.get('fleetGroupId') !== station.groupId ||
+                !group.vesselIds.includes(command.shipId)) {
+              throw new HttpsError('permission-denied', CREW_REFUSAL);
+            }
+          },
+          revision: {
+            current: station?.revision ?? 0,
+            stale: () => {
+              throw commandError('failed-precondition', 'The Station changed; refresh before committing a Reactor.',
+                'stale-revision');
+            },
+          },
+        },
+        fingerprint,
+        label: 'Station Reactor contribution',
+        createdAt: FieldValue.serverTimestamp(),
+        isReply: (value): value is AncientStationReactorReply => isReply(value, command),
+        receiptWrite: 'create',
+        step: (): CommandStepResult<AncientStationReactorReply> => {
+          const current = station!;
+          const cycle = session.get('currentTurn');
+          const phase = turnPhaseState(session.get('turnPhase'));
+          if (!Number.isSafeInteger(cycle) || (cycle as number) < 1 || !phase || phase.turn !== cycle) {
+            throw commandError('failed-precondition', 'No current cycle is available for this Reactor.', 'invalid-phase');
+          }
+          const coordinates = navigation.exists ? navigation.get('shipGalacticCoordinates') : undefined;
+          if (!record(coordinates) || coordinates[command.shipId] !== current.coordinate) {
+            throw commandError('failed-precondition', 'This ship must be at the Station to commit its Reactor.', 'conflict');
+          }
+          const damage = shipDamage(session.get('shipDamage'))[command.shipId];
+          if (damage?.destroyed) {
+            throw commandError('failed-precondition', 'A destroyed ship has no Reactor to commit.', 'conflict');
+          }
+          const upgrades = serviceRechargeUpgradeState(session.get('shipUpgrades'), command.shipId);
+          const rules = MAINTENANCE_RULES[command.shipId]!;
+          if (!upgrades) {
+            throw commandError('failed-precondition', 'This ship\'s upgrade record is malformed.', 'conflict');
+          }
+          const committedAt = now.toISOString();
+          let transition: ReturnType<typeof commitAncientStationReactor>;
+          try {
+            transition = commitAncientStationReactor({
+              state: current, shipId: command.shipId, requestId: command.requestId, actorUid: uid,
+              cycle: cycle as number, committedAt,
+              capacity: reactorChargeCapacity({
+                printedReactor: rules.reactor, damagedPenalty: rules.damagedPenalty,
+                upgraded: upgrades.includes('reactor'), damaged: damage?.damagedSystemIds.includes('reactor') === true,
+              }),
+            });
+          } catch (cause) {
+            throw commandError('failed-precondition',
+              cause instanceof Error ? cause.message : 'This Reactor cannot be committed.', 'conflict');
+          }
+          const committed: AncientStationReactorReply = {
+            type: 'ancient-station-reactor-result', status: 'committed', sessionId: command.sessionId,
+            requestId: command.requestId, shipId: command.shipId, capacity: transition.capacity,
+            chargeCapacity: transition.chargeCapacity, requiredCapacity: ANCIENT_STATION_REQUIRED_CAPACITY,
+            revision: transition.state.revision, activated: false,
+          };
+          return { kind: 'commit', reply: committed, writes: [
+            { kind: 'set', reference: stationRef, fields: { ...transition.state, updatedAt: FieldValue.serverTimestamp() } },
+          ] };
+        },
+      });
+      return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
+    });
+  });
+}
