@@ -214,12 +214,14 @@ it('restores the session when the resume asked for by a denied listener is accep
 // presence had lapsed (heartbeats refused) or not; a facilitator who sees the
 // close live drops the GM claim and stops renewing presence.
 const closedStamp = '2026-09-12T00:20:00.000Z';
+// Its own session id: the shared authority cursor of 's1' already holds later
+// replies from the tests above, which would leave this resume unaccepted.
 const closedSession = {
-  ...scientistSession, phase: 'closed', joinCode: '',
+  ...scientistSession, id: 'closed-history', phase: 'closed', joinCode: '',
   debriefSnapshot: { type: 'session-debrief', version: 1, source: 'final-cycle', result: 'completed',
     cause: 'final-cycle', cycle: 3, occurredAt: closedStamp, committedAt: closedStamp },
 } as unknown as typeof scientistSession;
-const closedMember = { ...returningScientist, seatId: null, activeConsoleRoleId: null };
+const closedMember = { ...returningScientist, sessionId: 'closed-history', seatId: null, activeConsoleRoleId: null };
 
 it.each([
   ['whose presence lapsed', true],
@@ -258,8 +260,10 @@ it('drops the facilitator claim and stops presence renewal when the shown sessio
   render(<App />);
   await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
 
-  // The live session closes.
-  act(() => useSessionStore.getState().setSession(closedSession));
+  // The live session closes; from now on the server returns it as closed history.
+  const closedLive = { ...closedSession, id: scientistSession.id };
+  stationLossServer.resumeReply = { session: closedLive, player: gmMember };
+  act(() => useSessionStore.getState().setSession(closedLive));
   const heartbeatsAtClose = heartbeats().length;
   for (let second = 1; second <= 30; second += 1) {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
