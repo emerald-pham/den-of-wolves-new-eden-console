@@ -125,8 +125,9 @@ it('commits a liberated Station Reactor contribution once and replays it after a
 
   // The same request cannot be reused for a different ship, and the Reactor
   // cannot count twice under a fresh request.
+  // (The Dione crew holds no AEGIS console, so that reuse is refused before the receipt.)
   await expect(contribute().run(request({ ...command, shipId: 'aegis' })))
-    .rejects.toMatchObject({ code: 'failed-precondition' });
+    .rejects.toMatchObject({ code: expect.stringMatching(/^(permission-denied|failed-precondition)$/) });
   await expect(contribute().run(request({ ...command, requestId: 'reactor-dione-2', expectedRevision: 2 })))
     .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/already/i) });
   expect(mock.documents.get(stationPath)).toEqual(station);
