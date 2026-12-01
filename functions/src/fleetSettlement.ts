@@ -82,55 +82,162 @@ export function fleetEnding(input: FleetSettlementInput): FleetEnding {
   return first ? { settlement: 'success', candidateCode: first.code } : { settlement: 'open' };
 }
 
+type Audience = 'members' | 'gm';
 type ExplanationStep = Readonly<{
-  action: 'ring-passage' | 'nebula-jump' | 'contribute-reactor';
-  result: 'crossed' | 'reached' | 'lost' | 'completed';
-  shipId: string;
+  action: 'ring-repair' | 'ring-passage' | 'sabotage-ring' | 'nebula-jump' | 'contribute-reactor';
+  result: 'completed' | 'crossed' | 'reached' | 'lost';
+  shipId?: string;
+  fuelSpent?: number;
   audience: 'members';
 }>;
+type ExplanationRoll = Readonly<{ id: string; face?: number; result: 'success' | 'failure'; audience: Audience }>;
 
-export interface SettledFleetExplanationInput extends FleetSettlementInput {
+/** The parts of a stored Ring site (`serverState/candidates`) an explanation reads. */
+export interface RingSiteRecord {
+  readonly code: string;
+  readonly groupId: string;
+  readonly repairedAt?: string;
+  readonly sabotagedAt?: string;
+  readonly ships: Readonly<Record<string, Readonly<{ outcome?: string; fuelSpent?: number }>>>;
+  readonly completed?: Readonly<{ cycle: number }>;
+}
+
+/** The parts of a committed Deep Nebula attempt (`serverState/nebulaJumps`) an explanation reads. */
+export interface NebulaAttemptRecord {
+  readonly shipId: string;
+  readonly groupId: string;
+  readonly outcome: 'reached' | 'lost';
+  readonly die: number;
+  readonly fuelSpent: number;
+}
+
+/** Each route's own committed records, read in the ending's transaction. */
+export interface FleetRouteRecords {
+  readonly ringSites: readonly RingSiteRecord[];
+  /** In commit order. */
+  readonly nebulaAttempts: readonly NebulaAttemptRecord[];
+}
+
+export interface FleetDebriefExplanationInput extends FleetSettlementInput, FleetRouteRecords {
   readonly code: 'N' | 'O' | 'P';
-  /** The ship's fleet group (`session.shipFleetGroupIds`). */
-  readonly groupOf: (shipId: string) => string;
+  /**
+   * The ship's current fleet group: the group the member projection filters by.
+   * `recorded` is the group a route record stored, the fallback when no
+   * current group holds the ship.
+   */
+  readonly groupOf: (shipId: string, recorded?: string) => string;
 }
 
 /**
- * The explanation a settled fleet's ending freezes when no candidate path
- * settled it, read from the session's own per-ship records: each group's
- * arrivals and Nebula and Reactor steps, and every ship it lost. It carries no
- * dice: those stay in each path's own private records.
+ * The one explanation every fleet ending freezes, whichever route settled it
+ * (#609): each group's Ring repair, passages and far-side sabotage, its Deep
+ * Nebula long jumps with their results for the crew and server dice for the
+ * facilitator (#613), its Reactors given to a Station that never activated, and
+ * every ship it lost. Each entry goes to the current group of the ship it
+ * names; a Ring site's group-wide steps go to every current group holding one
+ * of its crossed ships. A closure with no route record of its own still
+ * explains its route, without dice or fuel. Station activation keeps its own
+ * explanation: this is only for endings where the Station never activated.
  */
-export function settledFleetExplanation(input: SettledFleetExplanationInput) {
+export function fleetDebriefExplanation(input: FleetDebriefExplanationInput) {
   const closures = isRecord(input.closures) ? input.closures : {};
   const outcomes = isRecord(input.candidateOutcomes) ? input.candidateOutcomes : {};
-  const groups = new Map<string, { requirements: Set<string>; losses: { shipId: string; reason: string; audience: 'members' }[];
-    path: ExplanationStep[] }>();
-  for (const shipId of input.activeVesselIds) {
-    const groupId = input.groupOf(shipId);
-    const group = groups.get(groupId) ?? { requirements: new Set<string>(), losses: [], path: [] };
-    groups.set(groupId, group);
-    const closure = parseShipActionClosure(closures[shipId]);
-    const outcome = isRecord(outcomes[shipId]) ? outcomes[shipId] as Fields : undefined;
-    if (closure?.reason === 'reached-new-eden') {
-      const ring = closure.via === 'ring';
-      group.requirements.add(ring ? 'N-requirements' : 'O-requirements');
-      group.path.push(ring ? { action: 'ring-passage', result: 'crossed', shipId, audience: 'members' }
-        : { action: 'nebula-jump', result: 'reached', shipId, audience: 'members' });
-    } else if (closure?.reason === 'lost-in-nebula') {
-      group.path.push({ action: 'nebula-jump', result: 'lost', shipId, audience: 'members' });
-      group.losses.push({ shipId, reason: 'lost-in-nebula', audience: 'members' });
-    } else if (closure?.reason === 'reactor-given-to-station') {
-      group.path.push({ action: 'contribute-reactor', result: 'completed', shipId, audience: 'members' });
+  const active = new Set(input.activeVesselIds);
+  type Group = { requirements: Map<string, 'met' | 'unmet'>; rolls: ExplanationRoll[]; dice: ExplanationRoll[];
+    losses: Map<string, { shipId: string; reason: string; audience: 'members' }>;
+    humanCalls: { id: string; cycle: number; audience: 'members' }[]; path: ExplanationStep[] };
+  const groups = new Map<string, Group>();
+  const group = (groupId: string): Group => {
+    const existing = groups.get(groupId);
+    if (existing) return existing;
+    const created: Group = { requirements: new Map(), rolls: [], dice: [], losses: new Map(), humanCalls: [], path: [] };
+    groups.set(groupId, created);
+    return created;
+  };
+  const loss = (shipId: string, reason: string, recorded?: string) => {
+    const target = group(input.groupOf(shipId, recorded));
+    if (!target.losses.has(shipId)) target.losses.set(shipId, { shipId, reason, audience: 'members' });
+  };
+  // Every ship's group is listed in fleet order, even when nothing happened to it.
+  for (const shipId of input.activeVesselIds) group(input.groupOf(shipId));
+
+  const ringExplained = new Set<string>();
+  for (const site of input.ringSites) {
+    if (site.code !== 'N') continue;
+    const crossed = Object.entries(site.ships)
+      .filter(([shipId, result]) => active.has(shipId) && result.outcome === 'crossed');
+    if (crossed.length === 0) continue;
+    const siteGroups = [...new Set(crossed.map(([shipId]) => input.groupOf(shipId, site.groupId)))].map(group);
+    for (const target of siteGroups) {
+      target.requirements.set('N-requirements', 'met');
+      if (site.repairedAt) target.path.push({ action: 'ring-repair', result: 'completed', audience: 'members' });
     }
-    if (closure?.reason !== 'lost-in-nebula' && input.destroyed(shipId)) {
-      group.losses.push({ shipId, reason: 'destroyed', audience: 'members' });
-    } else if (!input.destroyed(shipId) && outcome?.outcome === 'left-behind' && closure?.reason !== 'reached-new-eden') {
-      group.losses.push({ shipId, reason: 'left-behind', audience: 'members' });
+    for (const [shipId, result] of crossed) {
+      const target = group(input.groupOf(shipId, site.groupId));
+      target.path.push({ action: 'ring-passage', result: 'crossed', shipId,
+        ...(Number.isSafeInteger(result.fuelSpent) ? { fuelSpent: result.fuelSpent } : {}), audience: 'members' });
+      target.rolls.push({ id: shipId, result: 'success', audience: 'members' });
+      ringExplained.add(shipId);
+    }
+    if (site.sabotagedAt) {
+      for (const target of siteGroups) {
+        target.path.push({ action: 'sabotage-ring', result: 'completed', audience: 'members' });
+        if (site.completed && Number.isSafeInteger(site.completed.cycle)) {
+          target.humanCalls.push({ id: 'ring-far-side-sabotage', cycle: site.completed.cycle, audience: 'members' });
+        }
+      }
     }
   }
-  return { code: input.code, groups: [...groups.entries()].map(([groupId, group]) => ({
-    groupId, requirements: [...group.requirements].map((id) => ({ id, status: 'met' as const })),
-    rolls: [], losses: group.losses, humanCalls: [], path: group.path,
+
+  const nebulaExplained = new Set<string>();
+  for (const attempt of input.nebulaAttempts) {
+    if (!active.has(attempt.shipId) || nebulaExplained.has(attempt.shipId)) continue;
+    const target = group(input.groupOf(attempt.shipId, attempt.groupId));
+    const result = attempt.outcome === 'reached' ? 'success' as const : 'failure' as const;
+    target.requirements.set('O-requirements', 'met');
+    target.rolls.push({ id: attempt.shipId, result, audience: 'members' });
+    target.dice.push({ id: `${attempt.shipId}-die`, face: attempt.die, result, audience: 'gm' });
+    target.path.push({ action: 'nebula-jump', result: attempt.outcome, shipId: attempt.shipId,
+      fuelSpent: attempt.fuelSpent, audience: 'members' });
+    if (attempt.outcome === 'lost') loss(attempt.shipId, 'lost-in-nebula', attempt.groupId);
+    nebulaExplained.add(attempt.shipId);
+  }
+
+  for (const shipId of input.activeVesselIds) {
+    const target = group(input.groupOf(shipId));
+    const closure = parseShipActionClosure(closures[shipId]);
+    const outcome = isRecord(outcomes[shipId]) ? outcomes[shipId] as Fields : undefined;
+    if (closure?.reason === 'reached-new-eden' && closure.via === 'ring') {
+      if (!ringExplained.has(shipId)) {
+        target.requirements.set('N-requirements', 'met');
+        target.path.push({ action: 'ring-passage', result: 'crossed', shipId, audience: 'members' });
+      }
+    } else if (closure?.reason === 'reached-new-eden') {
+      if (!nebulaExplained.has(shipId)) {
+        target.requirements.set('O-requirements', 'met');
+        target.path.push({ action: 'nebula-jump', result: 'reached', shipId, audience: 'members' });
+      }
+    } else if (closure?.reason === 'lost-in-nebula') {
+      if (!nebulaExplained.has(shipId)) {
+        target.path.push({ action: 'nebula-jump', result: 'lost', shipId, audience: 'members' });
+        loss(shipId, 'lost-in-nebula');
+      }
+    } else if (closure?.reason === 'reactor-given-to-station') {
+      // The Station took this Reactor but never activated: the ship cannot move and its people are stranded.
+      target.requirements.set('P-liberation', 'met');
+      target.requirements.set('P-reactor-charge-18', 'unmet');
+      target.path.push({ action: 'contribute-reactor', result: 'completed', shipId, audience: 'members' });
+      if (!input.destroyed(shipId)) loss(shipId, 'reactor-given-to-station');
+    }
+    if (closure?.reason !== 'lost-in-nebula' && input.destroyed(shipId)) {
+      loss(shipId, 'destroyed');
+    } else if (!input.destroyed(shipId) && outcome?.outcome === 'left-behind' && closure?.reason !== 'reached-new-eden') {
+      loss(shipId, 'left-behind');
+    }
+  }
+  return { code: input.code, groups: [...groups.entries()].map(([groupId, entry]) => ({
+    groupId, requirements: [...entry.requirements.entries()].map(([id, status]) => ({ id, status })),
+    rolls: [...entry.rolls, ...entry.dice], losses: [...entry.losses.values()], humanCalls: entry.humanCalls,
+    path: entry.path,
   })) };
 }

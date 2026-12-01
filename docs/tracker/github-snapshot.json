@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-01T12:40:46.151Z",
+  "generatedAt": "2026-12-01T18:47:53.495Z",
   "originSourceSha256": "8536b573f44cde0e480b12cf427c3bb5668f33d6564f393572964f1679086f3f",
   "catalogSha256": "04cb1e15969bbf67a6bbcd960e4f3a6f4c6dd651781e05dcb4f9259cecd24617",
   "issueStates": [
@@ -1058,7 +1058,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-584"
@@ -1075,7 +1075,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-584"
@@ -1102,7 +1102,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-584"
@@ -1123,7 +1123,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-585"
@@ -1680,7 +1680,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-642"
@@ -1703,7 +1703,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-642"
@@ -1730,7 +1730,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-648"
@@ -1856,7 +1856,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-641"
@@ -1877,7 +1877,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-641"
@@ -1900,7 +1900,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-641"
@@ -1925,7 +1925,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-642"
