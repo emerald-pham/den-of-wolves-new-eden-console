@@ -4046,9 +4046,20 @@ function requireWolfAttackParking(
   }
 
   const parkedCraftIds = parkedCraft.map((craft) => craft.id);
+  // #605 (fail closed; the rules are silent): a craft whose ship left the fleet's play is not at the
+  // battle. A shuttle docked at a closed ship, or a fighter wing whose printed host is closed, stays parked
+  // where it is but takes no battle-table action. A malformed closure counts as closed.
+  const closures = session.get('shipActionClosures');
+  const craftHost = (craft: (typeof parkedCraft)[number]) => craft.kind === 'fighter-wing'
+    ? printedFighterWingHost(craft.id)
+    : parking.dockings.find((docking) => docking.shuttleId === craft.id)?.shipId;
+  const battleCraftIds = parkedCraft.filter((craft) => {
+    const host = craftHost(craft);
+    return host == null || !shipOutOfPlay(closures, host);
+  }).map((craft) => craft.id);
   return {
     parkedCraftIds,
-    battleTableCraftActions: battleTableCraftActionsForParkedCraft(parkedCraftIds),
+    battleTableCraftActions: battleTableCraftActionsForParkedCraft(battleCraftIds),
     parkedShuttleDockings: parking.dockings,
     parkingDecisions: parking.decisions,
     clearedTransitIds: parking.clearedTransitIds,
