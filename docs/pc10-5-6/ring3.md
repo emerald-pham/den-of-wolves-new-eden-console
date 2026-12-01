@@ -43,9 +43,15 @@ between) passed before and after. They stop the fix from showing names it must
 not show. A reload is still covered by the existing "connect" case.
 
 **Focused results:** `src/lib`, `src/store`, the candidate panels and
-`App.test.tsx`: 133 files, 1496 pass. `npm run build`, then
-`node scripts/check-bundle-size.mjs` passes. `session-runtime` is now
-511,407 B of the 512,000 B limit.
+`App.test.tsx`: 137 files, 1507 pass. Three `App.test.tsx` cases timed out at
+about 1 s under the full parallel load and passed when run alone.
+
+**Bundle:** `node scripts/check-bundle-size.mjs` passed on `9a6b76333`
+(`session-runtime` 511,407 B of 512,000 B). After the merge of `7f01121a6` it
+**fails**: `session-runtime` is 514,755 B. The integration tip alone, without
+this lane's client change, builds it at 514,683 B, so it is already over the
+limit before this lane. This lane adds 72 B. Not fixed here; the integration
+owner needs to resolve it.
 
 **Native V1 rerun with no reload step.** The `showRing` reload is removed. The
 runner now waits for the mounted panel and records `ringPanelShownWithoutReload`.
@@ -75,6 +81,13 @@ runner now waits for the mounted panel and records `ringPanelShownWithoutReload`
   passed in 75 s. Results match run 3: no reload, no refresh, survivor ledger
   30,000 final and 92,500 lost, the four left-behind ships listed, and only the
   same post-ending navigation read refused.
+- **Final run 5** (`ring3-v1-run5`), clean commit `7b5fe6bb7`, after the merge of
+  integration tip `7f01121a6` (the session lane's #461 and others), session
+  `XR9Fhn6yhDJ1h7kNzG8w`: passed in 66 s. No reload, no refresh, and the same
+  survivor ledger. Each browser had two `readFleetGroupNavigation` reads
+  refused as stale ("Navigation changed; refresh before reading the fleet
+  plot.") around the facilitator move. Those were stale-read refusals, and the
+  run went on.
 
 **Cohort (each run):** emulator row 4 (Auth, Functions and Firestore emulators
 with a real Vite app); two Playwright Chromium contexts in one headless
@@ -170,14 +183,14 @@ member browsers showed "Final survivors 30,000" and "Lost population 92,500",
 matching the facilitator record read through Admin. The GM's own browser
 debrief was not rendered (the GM is HTTP-only).
 
-## Checks run at the end (after the merges at `a6e9648bd` and `9a6b76333`)
+## Checks run at the end (after the merges at `a6e9648bd`, `9a6b76333` and `7b5fe6bb7`)
 
-On `9a6b76333`: `npm run lint` (0 errors, 23 existing warnings); `npm run build`;
-`node scripts/check-bundle-size.mjs`; `npm run build --prefix functions`;
+On `7b5fe6bb7`: `npm run lint` (0 errors, 23 existing warnings); `npm run build`;
+`node scripts/check-bundle-size.mjs` (fails, already over the limit at the tip: see #590); `npm run build --prefix functions`;
 `npm run typecheck:functions-tests`;
 `git diff --check origin/integration/pc10-5-6-20261201`; the focused unit and
-Functions suites above; the V1 native runner (run 3);
-`npm run test:ticker:browser` passed on `a6e9648bd` (session projection changed): every smoke viewport, the lifecycle proof and the reduced-motion lifecycle proof.
+Functions suites above; the V1 native runner (runs 3, 4 and 5; run 5 on `7b5fe6bb7`);
+`npm run test:ticker:browser` passed on `a6e9648bd` and again on `7b5fe6bb7` (session projection changed): every smoke viewport, the lifecycle proof and the reduced-motion lifecycle proof.
 
 ## Assumptions
 
