@@ -3200,6 +3200,22 @@ describe('Ancient Space Station repeat hold', () => {
 
     await expect(advance('advance-after-station-sequence')).resolves.toMatchObject({ currentTurn: 2 });
   });
+
+  it('settles a pending repeat whose target group has left play, records why and lets the cycle advance (server review 11)', async () => {
+    const reachedByNebula = { reason: 'reached-new-eden', via: 'nebula', cycle: 1 };
+    session({ chartSelectionLocked: true, chartId: 'B',
+      shipActionClosures: { aegis: reachedByNebula, dione: reachedByNebula } });
+    gm();
+    navigation();
+    fleetGroup('fleet-1', { vesselIds: ['aegis', 'dione'] });
+    fleetGroup('fleet-2', { vesselIds: ['icebreaker', 'quellon', 'shepherd', 'refinery-124'], memberUids: [] });
+    stationPrior('repeat');
+
+    await expect(advance('advance-after-station-group-left')).resolves.toMatchObject({ currentTurn: 2 });
+    expect(mock.documents.get('sessions/s1/wolfAttackState/current/audit/p-station-repeat-settled-wolf-attack-prior'))
+      .toMatchObject({ type: 'wolf-p-station-repeat-settlement', reason: 'target-group-left-play',
+        attackId: 'wolf-attack-prior', sequenceId: 'wolf-p-station-jump-station', groupId: 'fleet-1', cycle: 1 });
+  });
 });
 
 // #591: repairing the Ring consumes a standard Engineering Shuttle. It leaves
