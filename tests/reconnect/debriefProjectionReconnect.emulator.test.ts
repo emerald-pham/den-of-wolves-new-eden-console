@@ -123,7 +123,7 @@ describe('L2.4 debrief projection reconnect', () => {
       player: { uid: memberUid, seatId: null, activeConsoleRoleId: null },
       session: { id: sessionId, phase: 'closed', joinCode: '', currentTurn: 6, debriefSnapshot: frozen },
     } });
-    const history = (reloaded as { result: { session: Record<string, unknown> } }).result.session;
+    const history = (reloaded as unknown as { result: { session: Record<string, unknown> } }).result.session;
     for (const key of ['shipResources', 'shuttleControl', 'shuttleDockings', 'turnPhase', 'activeRoleIds']) {
       expect(history).not.toHaveProperty(key);
     }
