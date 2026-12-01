@@ -443,6 +443,15 @@ export const ACTION_ADMISSION = {
     callSite: 'Any active member of any role (no GM or console check); only after the ' +
       'airspace-closed timer ends and while the timer is not paused; idempotent once lifted.',
   },
+  beginSessionDebrief: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Requires a live GM instance before any receipt replay; commits only from an ' +
+      'authoritative failure; an actor-bound request ID replays its original result, and a ' +
+      'competing request after the one commit reports it without writing again.',
+  },
   beginShuttleTransit: {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',

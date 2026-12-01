@@ -3,6 +3,8 @@ import { getAuth as castingAdminAuth } from 'firebase-admin/auth';
 import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
 import { holdTurnAdvancePhase } from './turnInterstitial';
 import { parsedMemberSessionDetails } from './memberSession';
+import { commitTerminal } from './sessionDebrief';
+import { createSessionDebriefCommands } from './sessionDebriefCallable';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
 import { createTurnInterstitialHandler } from './turnInterstitialCallable';
 import { createUnionCraftStartingHostHandler } from './unionCraftSetupCallable';
@@ -4578,14 +4580,11 @@ function advanceTurnInTransaction(
     if (pursuitAuthority?.legacyMigration) {
       writeTurnPursuitState(tx, sessionId, pursuitAuthority, false);
     }
-    tx.update(sessionRef, {
-      currentTurn: maxTurn,
-      phase: 'debrief',
-      turnPhase: FieldValue.delete(),
-      turnState: FieldValue.delete(),
-      turnStartAnnouncement: FieldValue.delete(),
-      pendingTeamAnnouncements: FieldValue.delete(),
-      fleetTicker,
+    // The final cycle enters debrief through the same one-shot terminal
+    // commit as every other ending, freezing the survivor ledger it reports.
+    commitTerminal(tx, sessionRef, session, {
+      source: 'final-cycle',
+      committedAt: tickerTime,
       survivorOutcome: survivorOutcomeForSession(
         sessionId,
         session,
@@ -4593,17 +4592,24 @@ function advanceTurnInTransaction(
         maxTurn,
         tickerTime,
       ),
-      ...(expiredTurnResources
-        ? {
-          maintenanceCycles: expiredTurnResources.maintenanceCycles,
-          shuttleFuelled: expiredTurnResources.shuttleFuelled,
-        }
-        : {}),
-      ...additionalFields,
-      ...(pursuitAuthority?.legacyHeaderPresent
-        ? { pursuitGroups: removeLegacyNavigationField() }
-        : {}),
-      updatedAt: FieldValue.serverTimestamp(),
+      sessionPatch: {
+        currentTurn: maxTurn,
+        turnPhase: FieldValue.delete(),
+        turnState: FieldValue.delete(),
+        turnStartAnnouncement: FieldValue.delete(),
+        pendingTeamAnnouncements: FieldValue.delete(),
+        fleetTicker,
+        ...(expiredTurnResources
+          ? {
+            maintenanceCycles: expiredTurnResources.maintenanceCycles,
+            shuttleFuelled: expiredTurnResources.shuttleFuelled,
+          }
+          : {}),
+        ...additionalFields,
+        ...(pursuitAuthority?.legacyHeaderPresent
+          ? { pursuitGroups: removeLegacyNavigationField() }
+          : {}),
+      },
     });
     return {
       currentTurn: maxTurn,
@@ -19160,6 +19166,9 @@ function publicMemberSessionSource(sessionSnap: DocumentSnapshot, sessionId: str
 
 const currentMemberSessionReader = createCurrentMemberSessionReader({ db, projectSession: publicMemberSessionSource });
 export const getCurrentMemberSession = onCall(async request => currentMemberSessionReader(request));
+const sessionDebriefCommands = createSessionDebriefCommands({ db, isLiveGmInstance });
+/** A live GM freezes an authoritative failure into the one immutable debrief. */
+export const beginSessionDebrief = onCall(request => sessionDebriefCommands.begin(request));
 
 /** Redeem a legacy four-digit or current six-digit code and register presence. */
 export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(

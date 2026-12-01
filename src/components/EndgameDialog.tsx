@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { CandidateDebriefPathStep, GameSession, SessionDebriefSnapshot } from '@/types/game';
+import { beginSessionDebrief } from '@/lib/sessionService';
 import FocusDialog from './FocusDialog';
 import './EndgameDialog.css';
 
@@ -129,10 +130,19 @@ function SurvivorSummary({ snapshot }: { readonly snapshot: SessionDebriefSnapsh
 }
 
 /** Presents only the reader's entitled, server-frozen terminal result and never infers one. */
+function friendlyFailure(): string {
+  return 'The server did not commit this debrief action. Check the GM connection and retry.';
+}
+
 export default function EndgameDialog() {
   const session = useSessionStore((state) => state.session);
+  const me = useSessionStore((state) => state.me);
+  const gmInstance = useSessionStore((state) => state.gmInstance);
   const reviewRef = useRef<HTMLButtonElement | null>(null);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const [actionPending, setActionPending] = useState(false);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const terminalPhase = session?.phase === 'success' || session?.phase === 'failure' ||
     session?.phase === 'debrief' || session?.phase === 'closed';
   const outcomeKey = session && terminalPhase
@@ -144,6 +154,23 @@ export default function EndgameDialog() {
 
   if (!session || !outcomeKey) return null;
   const snapshot = session.debriefSnapshot;
+  const hasLiveGmInstance = me?.role === 'gm' && me.sessionId === session.id &&
+    gmInstance?.sessionId === session.id && gmInstance.uid === me.uid;
+  const canBegin = hasLiveGmInstance && session.phase === 'failure';
+
+  async function runLifecycleAction() {
+    setActionPending(true);
+    setActionError(null);
+    setActionMessage(null);
+    try {
+      await beginSessionDebrief();
+      setActionMessage('The failure debrief is frozen.');
+    } catch {
+      setActionError(friendlyFailure());
+    } finally {
+      setActionPending(false);
+    }
+  }
 
   return (
     <>
@@ -165,11 +192,20 @@ export default function EndgameDialog() {
       >
         <div className="endgame-debrief">
           <p className="endgame-debrief__status">{endgameCopy(session)}</p>
+          {!hasLiveGmInstance && session.phase === 'failure' && <p>
+            Next actor // A live GM freezes the failure into a debrief. Review the retained result while waiting.
+          </p>}
           {snapshot && <>
             <p className="endgame-debrief__result">Server result // {readableId(snapshot.result)} // Cycle {snapshot.cycle}</p>
             <CandidateSummary snapshot={snapshot} />
             <SurvivorSummary snapshot={snapshot} />
           </>}
+          {canBegin && <button className="cic-action-button cic-action-button--confirm" type="button"
+            disabled={actionPending} onClick={() => void runLifecycleAction()}>
+            {actionPending ? 'Freezing debrief…' : 'Freeze failure into debrief'}
+          </button>}
+          {actionMessage && <p className="endgame-debrief__message" role="status">{actionMessage}</p>}
+          {actionError && <p className="endgame-debrief__error" role="alert">{actionError}</p>}
         </div>
       </FocusDialog>
     </>

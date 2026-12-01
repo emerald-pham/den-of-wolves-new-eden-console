@@ -1,4 +1,9 @@
-import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
+import type { DocumentData, DocumentReference, DocumentSnapshot } from 'firebase-admin/firestore';
+
+/** The one write a terminal commit needs; a Firestore transaction or buffered domain writer. */
+export interface TerminalWriter {
+  update(reference: DocumentReference, fields: DocumentData): unknown;
+}
 import { assertLifecycleTransition, type LifecyclePhase } from './lifecycle';
 
 export type SessionDebriefSource = 'candidate' | 'final-cycle' | 'failure-review';
@@ -378,7 +383,7 @@ function buildSnapshot(snapshot: DocumentSnapshot, input: SessionDebriefInput): 
 
 /** Commit the one server-authored end state and immutable read model in the caller's transaction. */
 export function commitTerminal(
-  tx: Transaction,
+  tx: TerminalWriter,
   sessionRef: DocumentReference,
   sessionSnapshot: DocumentSnapshot,
   input: SessionDebriefInput,

@@ -4236,6 +4236,33 @@ export async function setDebriefMode(active: boolean): Promise<CommandDispositio
   });
 }
 
+/** The server's committed lifecycle result for a debrief command. */
+export interface DebriefLifecycleReply {
+  readonly phase: 'debrief' | 'closed';
+  readonly committed: boolean;
+  readonly cycle: number;
+  readonly result: 'success' | 'failure' | 'completed';
+}
+
+function debriefLifecycleReply(value: unknown, phase: DebriefLifecycleReply['phase']): DebriefLifecycleReply {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  if (raw.phase !== phase || typeof raw.committed !== 'boolean' || !Number.isSafeInteger(raw.cycle) ||
+      !['success', 'failure', 'completed'].includes(String(raw.result))) {
+    throw new ClientGuardError('The server returned an unreadable debrief result.');
+  }
+  return { phase, committed: raw.committed, cycle: Number(raw.cycle), result: raw.result as DebriefLifecycleReply['result'] };
+}
+
+/** A live GM freezes the authoritative failure into the session's one debrief. */
+export async function beginSessionDebrief(): Promise<DebriefLifecycleReply> {
+  const store = useSessionStore.getState();
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before entering debrief.');
+  await ensureSignedIn();
+  const call = commandCallable<{ sessionId: string; instanceId: string; requestId: string }, unknown>('beginSessionDebrief');
+  const reply = await call({ sessionId: store.session.id, instanceId: store.gmInstance.id, requestId: commandId() });
+  return debriefLifecycleReply(reply.data, 'debrief');
+}
+
 interface TurnAdvanceReply {
   readonly currentTurn: number;
   readonly status?: 'complete' | 'committed' | 'replayed';
