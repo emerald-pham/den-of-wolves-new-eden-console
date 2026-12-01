@@ -51,7 +51,8 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         departure.get('fleetGroupId') === scope.groupId &&
         ['requested', 'in-transit'].includes(String(departure.get('status')))
           ? [departure.id] : []);
-      const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid') };
+      const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid'),
+        debriefSnapshot: session.get('debriefSnapshot') };
       return {
         type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
         connectionGeneration: actor.get('connectionGeneration') ?? 1,
