@@ -18,6 +18,7 @@ import {
 } from './sameTableTradePolicy';
 import { replacementRoleFor } from './replacementRoles';
 import { playerRecordMeets, requireSignedInUid } from './actor';
+import { shipActionClosureRefusal } from './shipActionClosures';
 
 type TradeDatabase = Pick<Firestore, 'doc' | 'collection' | 'runTransaction'>;
 type Data = Record<string, unknown>;
@@ -339,6 +340,12 @@ function requireSameTableAndFleet(sender: RosterPlayer, recipient: RosterPlayer)
   }
 }
 
+/** A table whose ship's fleet actions are closed holds no new trade. */
+function requireTableOpen(session: DocumentSnapshot, tableId: string | null): void {
+  const refusal = tableId ? shipActionClosureRefusal(session.get('shipActionClosures'), tableId) : undefined;
+  if (refusal) precondition(refusal);
+}
+
 function requireRevisionCoversInventories(
   globalRevision: number,
   ...inventories: readonly InventoryRecord[]
@@ -540,6 +547,7 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
 
       const recipient = requireSeatedTrader(roster, toUid, 'recipient');
       requireSameTableAndFleet(sender, recipient);
+      requireTableOpen(sessionSnapshot, sender.tableId);
       const senderInventory = requireInventoryRecord(senderInventorySnapshot, sessionId, uid);
       const recipientInventory = requireInventoryRecord(recipientInventorySnapshot, sessionId, toUid);
       requireRevisionCoversInventories(state.revision, senderInventory, recipientInventory);
@@ -648,6 +656,7 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
       dependencies.requireNonterminalSessionPhase(sessionSnapshot.get('phase'));
       const sender = requireSeatedTrader(roster, storedOffer.fromUid, 'sender');
       requireSameTableAndFleet(sender, recipient);
+      requireTableOpen(sessionSnapshot, storedOffer.tableId);
       requireRevisionCoversInventories(state.revision, senderInventory, recipientInventory);
       if (sender.tableId !== storedOffer.tableId || recipient.tableId !== storedOffer.tableId ||
           sender.fleetGroupId !== storedOffer.fleetGroupId || recipient.fleetGroupId !== storedOffer.fleetGroupId) {

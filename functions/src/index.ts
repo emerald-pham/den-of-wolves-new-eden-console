@@ -531,6 +531,7 @@ import {
   type NebulaAttempt, type NebulaJumpState,
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
+import { shipActionClosureRefusal, type ShipActionClosureReason } from './shipActionClosures';
 import {
   missionDeckStateFromCards,
   parseMissionDeckState,
@@ -2023,12 +2024,24 @@ function publicShipMutinies(value: unknown, activeVesselIds: readonly string[]) 
   }));
 }
 
-function requireUsableShip(session: DocumentSnapshot, shipId: string): void {
+/**
+ * The per-vessel action admission every ship action shares: a mutinous ship,
+ * or a ship whose fleet actions are closed (`shipActionClosures.ts`), is
+ * refused. `exempt` names closure reasons an action answers itself, such as
+ * the Deep Nebula attempt returning its retained result.
+ */
+function requireUsableShip(
+  session: DocumentSnapshot,
+  shipId: string,
+  exempt: readonly ShipActionClosureReason[] = [],
+): void {
   const unrest = shipUnrest(session.get('shipUnrest'))[shipId] ?? 0;
   if (isShipInMutiny(shipMutinyForSession(session, shipId), unrest)) {
     throw commandError('failed-precondition',
       'This ship is in mutiny. A GM must install a new captain before it can be used.', 'conflict');
   }
+  const closed = shipActionClosureRefusal(session.get('shipActionClosures'), shipId, exempt);
+  if (closed) throw commandError('failed-precondition', closed, 'conflict');
 }
 
 function shipMutinyTransitionPatch(
@@ -21803,12 +21816,13 @@ export const attemptNebulaJump = onCall<{
         action: 'attemptNebulaJump',
         actor: facilitatorAdmissionActor(uid, actor),
         authorizeAfterReceipt: () => requireShipCrewAuthority(tx, sessionId, uid, actor, shipId, {
-          instanceId, scopedGmGrant: true,
+          instanceId, scopedGmGrant: true, exemptClosures: ['reached-new-eden'],
         }),
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
           requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
-          requireUsableShip(session, shipId);
+          // An arrived ship hears its retained result from the step below.
+          requireUsableShip(session, shipId, ['reached-new-eden']);
         },
         revision: {
           current: currentRevision,
@@ -21878,6 +21892,10 @@ export const attemptNebulaJump = onCall<{
           ? { ...priorDamage, [shipId]: { damagedSystemIds: [], ...priorDamage[shipId], destroyed: true } }
           : priorDamage;
         const lossPatch = lost ? { [`shipDamage.${shipId}`]: nextDamage[shipId], [`shipSurvivors.${shipId}`]: 0 } : {};
+        // An arrived ship leaves the fleet's play: its fleet actions close.
+        const arrivalPatch = lost ? {} : {
+          [`shipActionClosures.${shipId}`]: { reason: 'reached-new-eden' as const, cycle },
+        };
         const settlement = nebulaFleetSettlement({ ...state.attempts, [shipId]: attempt }, activeVesselIds,
           (vesselId) => nextDamage[vesselId]?.destroyed === true);
         const gameOutcome = settlement === 'success'
@@ -21899,6 +21917,7 @@ export const attemptNebulaJump = onCall<{
         } : {};
         writes.update(db.doc(`sessions/${sessionId}`), {
           ...lossPatch,
+          ...arrivalPatch,
           [`shipResources.${shipId}.fuel`]: remainingFuel,
           [`maintenanceCycles.${shipId}`]: {
             ...currentCycle,
@@ -39799,7 +39818,10 @@ async function requireShipCrewAuthority(
   uid: string,
   command: ShipCounterCommand,
   shipId: string,
-  options: Readonly<{ instanceId?: string; scopedGmGrant: boolean; allowMutinyResolution?: boolean }>,
+  options: Readonly<{
+    instanceId?: string; scopedGmGrant: boolean; allowMutinyResolution?: boolean;
+    exemptClosures?: readonly ShipActionClosureReason[];
+  }>,
 ): Promise<void> {
   const { session, player } = command;
   if (player.get('role') === 'gm') {
@@ -39812,7 +39834,7 @@ async function requireShipCrewAuthority(
     return;
   }
   requirePlayerReplacementSettled(player);
-  if (!options.allowMutinyResolution) requireUsableShip(session, shipId);
+  if (!options.allowMutinyResolution) requireUsableShip(session, shipId, options.exemptClosures);
   const ownRole = player.get('activeConsoleRoleId');
   if (!replacementAuthorityAllowsRole(
     player.get('replacementRoleId'), String(ownRole ?? ''), player.get('replacementStatus'),
