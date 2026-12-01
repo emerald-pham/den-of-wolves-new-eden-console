@@ -1,5 +1,4 @@
 import type { DocumentReference, DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
-import { randomInt } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { candidateWorkspace, parseCandidateAction, parseCandidateState, resolveCandidateAction,
@@ -53,8 +52,6 @@ export function candidateDebriefPath(site: CandidateSiteState): CandidateDebrief
   for (const [shipId, receipt] of Object.entries(site.ships)) {
     if (site.code === 'N' && receipt.outcome === 'crossed') path.push({ action: 'ring-passage', result: 'crossed',
       shipId, ...(receipt.fuelSpent === undefined ? {} : { fuelSpent: receipt.fuelSpent }), audience: 'members' });
-    if (site.code === 'O' && (receipt.outcome === 'reached' || receipt.outcome === 'lost')) path.push({ action: 'nebula-jump',
-      result: receipt.outcome, shipId, ...(receipt.fuelSpent === undefined ? {} : { fuelSpent: receipt.fuelSpent }), audience: 'members' });
   }
   if (site.code === 'N' && site.sabotagedAt) path.push({ action: 'sabotage-ring', result: 'completed', audience: 'members' });
   if (site.code === 'P') for (const [shipId, capacity] of Object.entries(site.reactors)) {
@@ -66,7 +63,7 @@ export function candidateDebriefPath(site: CandidateSiteState): CandidateDebrief
 }
 
 interface Dependencies {
-  db: Firestore; now?: () => Date; die?: () => number; serverTimestamp: () => unknown;
+  db: Firestore; now?: () => Date; serverTimestamp: () => unknown;
   requireShipAuthority: (tx: Transaction, sessionId: string, uid: string, shipId: string,
     instanceId?: string, crewWrite?: boolean) => Promise<unknown>;
   commitTerminal?: (tx: Transaction, ref: DocumentReference, session: DocumentSnapshot,
@@ -148,13 +145,12 @@ export function createCandidateCallables(d: Dependencies) {
   const db = d.db; const now = d.now ?? (() => new Date());
   async function authority(tx: Transaction, data: ReturnType<typeof validateRead>, uid: string, at: Date) {
     const base = `sessions/${data.sessionId}`;
-    const [session, actor, state, navigation, groups, players, research, attack, scans, nebulaJumps,
+    const [session, actor, state, navigation, groups, players, research, attack, nebulaJumps,
       instance, audits, liberations] = await Promise.all([
       tx.get(db.doc(base)), tx.get(db.doc(`${base}/players/${uid}`)),
       tx.get(db.doc(`${base}/serverState/candidates`)), tx.get(db.doc(`${base}/serverState/navigation`)),
       tx.get(db.collection(`${base}/fleetGroups`)), tx.get(db.collection(`${base}/players`)),
       tx.get(db.doc(`${base}/serverState/endeavourResearch`)), tx.get(db.doc(`${base}/wolfAttackState/current`)),
-      tx.get(db.collection(`${base}/deepNebulaScans`)),
       tx.get(db.doc(`${base}/serverState/nebulaJumps`)),
       data.instanceId ? tx.get(db.doc(`${base}/gmInstances/${data.instanceId}`)) : undefined,
       tx.get(db.collection(`${base}/candidateCalculationAudits`)),
@@ -274,7 +270,7 @@ export function createCandidateCallables(d: Dependencies) {
       actor: { uid, gm, shipIds, research: scientist,
         shuttleIds: alive ? Object.values(control).filter(craft => craft.holderUid === uid).map(craft => craft.shuttleId) : [] },
       discovered: [...discovered.values()], ships, research: privateResearch,
-      engineeringShuttles: availableEngineering, hiddenScoutCount: 0, ...(station ? { station } : {}) };
+      engineeringShuttles: availableEngineering, ...(station ? { station } : {}) };
     // The Deep Nebula follows the N/O rules edition on its own path; a committed
     // long jump there locks the edition as Ring work does.
     let nebulaStarted: boolean;
@@ -282,7 +278,7 @@ export function createCandidateCallables(d: Dependencies) {
       nebulaStarted = Object.keys(parseNebulaJumpState(nebulaJumps.exists ? nebulaJumps.data() : undefined).attempts).length > 0;
     } catch { return precondition('The Deep Nebula attempt record is malformed.'); }
     return { a, session, actor, state: parseCandidateState(state.exists ? state.data() : undefined), nebulaStarted,
-      players: players.docs, scans: scans.docs, audits: audits.docs, coordinates, activeIds: activeIds as string[] };
+      players: players.docs, audits: audits.docs, coordinates, activeIds: activeIds as string[] };
   }
   async function read(request: Request) {
     const uid = requireSignedInUid(request.auth, 'Sign in to read candidate operations.');
@@ -340,7 +336,6 @@ export function createCandidateCallables(d: Dependencies) {
     }
     const at = now(); const f = fingerprint(command, uid);
     const base = `sessions/${command.sessionId}`; const receiptRef = db.doc(`${base}/candidateActionReceipts/${command.requestId}`);
-    let stableDie: number | undefined;
     return db.runTransaction(async tx => {
       const [world, receipt] = await Promise.all([authority(tx, command, uid, at), tx.get(receiptRef)]);
       if (receipt.exists) {
@@ -352,20 +347,12 @@ export function createCandidateCallables(d: Dependencies) {
       const a = world.a;
       if (command.shipId && a.ships[command.shipId]) a.ships[command.shipId]!.atCandidate =
         record(world.coordinates) && world.coordinates[command.shipId] === command.coordinate;
-      a.hiddenScoutCount = world.scans.filter(scan => scan.get('type') === 'deep-nebula-scan' &&
-        scan.get('sessionId') === command.sessionId && scan.get('requestId') === scan.id &&
-        scan.get('targetCoordinate') === command.coordinate && Number.isSafeInteger(scan.get('cycle')) &&
-        scan.get('cycle') <= a.cycle).length;
       let plan;
       try {
-        plan = resolveCandidateAction(a, world.state, command, command.action === 'nebula-jump' ? 1 : undefined);
+        plan = resolveCandidateAction(a, world.state, command);
         if (plan.reply.status === 'replayed') return plan.reply;
         if (world.actor.get('candidateDisposition') != null && !a.actor.gm) return precondition('This vessel already has a committed candidate disposition.');
         if (command.shipId) await d.requireShipAuthority(tx, command.sessionId, uid, command.shipId, command.instanceId, false);
-        if (command.action === 'nebula-jump') {
-          stableDie ??= (d.die ?? (() => randomInt(1, 7)))();
-          plan = resolveCandidateAction(a, world.state, command, stableDie);
-        }
       } catch (error) { if (error instanceof HttpsError) throw error;
         return precondition(error instanceof Error ? error.message : 'Candidate authority could not be resolved.'); }
       const patch: Fields = {}; const outcomes: Fields = { ...(record(world.session.get('candidateVesselOutcomes')) ? world.session.get('candidateVesselOutcomes') : {}) };
@@ -382,12 +369,11 @@ export function createCandidateCallables(d: Dependencies) {
         if (delta.fuel !== undefined) patch[`shipResources.${shipId}.fuel`] = delta.fuel;
         if (delta.materials !== undefined) patch[`shipResources.${shipId}.materials`] = delta.materials;
         if (delta.destroyed) { patch[`shipDamage.${shipId}`] = { ...shipDamage(world.session.get('shipDamage'))[shipId], destroyed: true }; patch[`shipSurvivors.${shipId}`] = 0; }
-        if (command.action === 'ring-passage' || command.action === 'nebula-jump' || delta.cannibalised) {
+        if (command.action === 'ring-passage' || delta.cannibalised) {
           outcomes[shipId] = { code: command.code, groupId: a.groupId, shipId, sourceId: command.requestId,
             cycle: a.cycle, outcome: delta.cannibalised ? 'cannibalised' : plan.reply.outcome };
           dispositionShips.add(shipId);
         }
-        if (command.action === 'nebula-jump') patch[`shipJumpStates.${shipId}.lastJumpTurn`] = a.cycle;
       }
       if (plan.groupOutcome) for (const shipId of a.vesselIds) {
         outcomes[shipId] ??= { code: command.code, groupId: a.groupId, shipId, sourceId: command.requestId,
@@ -414,7 +400,7 @@ export function createCandidateCallables(d: Dependencies) {
               rolls: Object.entries(site.ships).map(([ship, result]) => ({ id: ship,
                 result: result.outcome === 'lost' ? 'failure' as const : 'success' as const, audience: 'members' as const })),
               losses: site.completed!.leftBehindShipIds.map(shipId => ({ shipId,
-                reason: site.code === 'O' ? 'lost-in-nebula' : 'left-behind', audience: 'members' as const })),
+                reason: 'left-behind', audience: 'members' as const })),
               humanCalls: site.sabotagedAt ? [{ id: 'ring-far-side-sabotage', cycle: site.completed!.cycle, audience: 'members' as const }] : [],
             })) } });
       }
