@@ -134,3 +134,37 @@ it('keeps the connection-returned moment when a resume sent before it fails afte
 
   expect(grievanceCalls().map(({ data }) => data.requestId)).toEqual(['req-grievance-3']);
 });
+
+it('counts a live server snapshot as the connection returning when the heartbeat answers later', async () => {
+  // Station-loss proof, Wing Commander case: the action was queued 11 s before
+  // the backend returned, the session listener got a server snapshot at once,
+  // and the next 10 s heartbeat answered 21 s after the action was queued.
+  const own = { ...session, id: 'expiry-4' };
+  const ownMember = { ...member, sessionId: 'expiry-4' };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  useSessionStore.getState().enqueueCommand({
+    id: 'grievance-4', kind: 'submitCivilUnrestGrievance',
+    payload: { sessionId: 'expiry-4', requestId: 'req-grievance-4', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+      expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  });
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  // The backend returns 11 s after the action was queued: the live listener
+  // delivers a server snapshot before any callable has answered.
+  vi.advanceTimersByTime(10_500);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+
+  // The heartbeat answers 10 s later, then the delayed resume.
+  vi.advanceTimersByTime(10_000);
+  server.handlers.refreshPresence = () => ({ sessionId: 'expiry-4' });
+  await refreshPresence(undefined, { resumeOutstanding: true });
+  vi.advanceTimersByTime(300);
+  server.handlers.resumeSession = () => ({ session: { ...own, updatedAt: new Date().toISOString() }, player: ownMember });
+  await connectAutomatically();
+
+  expect(grievanceCalls().map(({ data }) => data.requestId)).toEqual(['req-grievance-4']);
+  expect(useSessionStore.getState().pendingCommands).toEqual([]);
+});
