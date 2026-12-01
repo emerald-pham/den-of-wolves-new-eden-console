@@ -149,7 +149,10 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   authority. Snapshots land in the store and mutations go through callables.
 - Persisted session snapshots render immediately, then `resumeSession` refreshes
   them from the server. Transient network failures keep the snapshot offline;
-  `not-found`, `permission-denied`, and `failed-precondition` clear stale data.
+  `not-found`, `permission-denied`, and `failed-precondition` from resume clear
+  stale data. A denied or missing session listener cannot tell an expired
+  member from a removed one, so it marks the view offline and the next paced
+  resume decides: its refusal clears the session, its acceptance restores it.
 - Presence heartbeats refresh every 10 seconds; the server expires a device
   after 45 seconds and releases only a seat still owned by that stale UID,
   keeping the player's seat pointer.

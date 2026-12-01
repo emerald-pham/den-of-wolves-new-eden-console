@@ -141,3 +141,70 @@ it('paces resume attempts while the listener stays on cached data after each acc
   // Presence renewal keeps the seat while it recovers.
   expect(heartbeats().length).toBeGreaterThanOrEqual(5);
 }, 30_000);
+
+// #461 (2026-11-18 comment, item 1): the session listener cannot tell an
+// expired member who will be resumed from one who was removed; both read as
+// a denied listener. A denied or missing listener asks for one resume at the
+// usual pace, and the resume's verdict clears the session or restores it,
+// without waiting for the next heartbeat to fail.
+it.each(['permission-denied', 'not-found'] as const)(
+  'asks for one resume when the session listener reports %s and clears the session on its refusal', async (code) => {
+  let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+  vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
+    handlers = next;
+    return vi.fn();
+  });
+  stationLossServer.reset();
+  stationLossServer.resumeReply = { session: scientistSession, player: returningScientist };
+  vi.useFakeTimers();
+  render(<App />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  act(() => {
+    handlers?.onSessionFreshness?.(true);
+    handlers?.onPlayer?.(returningScientist);
+    handlers?.onPlayerFreshness?.(true);
+  });
+  expect(useSessionStore.getState().session?.id).toBe(scientistSession.id);
+  const resumesBefore = stationLossServer.callsTo('resumeSession').length;
+
+  // The member is removed: every later read and callable is refused.
+  const refused = () => { throw Object.assign(new Error('You are no longer in that session.'), { code: `functions/${code}` }); };
+  stationLossServer.handlers.resumeSession = refused;
+  stationLossServer.handlers.refreshPresence = refused;
+  // The listener reports the refusal without a code it can trust.
+  act(() => handlers?.onError?.());
+
+  // Before the next 10 s heartbeat could fail, the requested resume has run.
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_500); });
+  expect(stationLossServer.callsTo('resumeSession').length).toBe(resumesBefore + 1);
+  expect(useSessionStore.getState().session).toBeNull();
+}, 30_000);
+
+it('restores the session when the resume asked for by a denied listener is accepted', async () => {
+  let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+  vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
+    handlers = next;
+    return vi.fn();
+  });
+  stationLossServer.reset();
+  stationLossServer.resumeReply = { session: scientistSession, player: returningScientist };
+  vi.useFakeTimers();
+  render(<App />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  act(() => {
+    handlers?.onSessionFreshness?.(true);
+    handlers?.onPlayer?.(returningScientist);
+    handlers?.onPlayerFreshness?.(true);
+  });
+  const resumesBefore = stationLossServer.callsTo('resumeSession').length;
+
+  // An expired member: the listener is denied, the resume is accepted.
+  act(() => handlers?.onError?.());
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_500); });
+
+  expect(stationLossServer.callsTo('resumeSession').length).toBe(resumesBefore + 1);
+  expect(useSessionStore.getState().session?.id).toBe(scientistSession.id);
+  // One resume only: the accepted verdict ends the request.
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  expect(stationLossServer.callsTo('resumeSession').length).toBeLessThanOrEqual(resumesBefore + 2);
+}, 30_000);
