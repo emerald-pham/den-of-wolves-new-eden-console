@@ -3,7 +3,7 @@ import { getAuth as castingAdminAuth } from 'firebase-admin/auth';
 import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
 import { holdTurnAdvancePhase } from './turnInterstitial';
 import { parsedMemberSessionDetails } from './memberSession';
-import { commitTerminal } from './sessionDebrief';
+import { commitTerminal, type CandidateDebriefInput } from './sessionDebrief';
 import { createSessionDebriefCommands } from './sessionDebriefCallable';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
 import { createTurnInterstitialHandler } from './turnInterstitialCallable';
@@ -21706,6 +21706,37 @@ function groupDiscoveredNebula(navigation: DocumentSnapshot, vesselIds: readonly
   });
 }
 
+/**
+ * The Deep Nebula ending's debrief explanation, one group per fleet group that
+ * attempted: each ship's long jump and committed result for its members, the
+ * server die for the facilitator only, and every ship lost in the Nebula.
+ */
+function nebulaDebriefExplanation(attempts: Readonly<Record<string, NebulaAttempt>>): CandidateDebriefInput {
+  const groups = new Map<string, NebulaAttempt[]>();
+  for (const attempt of Object.values(attempts)) groups.set(attempt.groupId, [...(groups.get(attempt.groupId) ?? []), attempt]);
+  return { code: NEBULA_CODE, groups: [...groups.entries()].map(([groupId, entries]) => ({
+    groupId,
+    requirements: [{ id: `${NEBULA_CODE}-requirements`, status: 'met' as const }],
+    rolls: [
+      ...entries.map((entry) => ({
+        id: entry.shipId, result: entry.outcome === 'reached' ? 'success' as const : 'failure' as const,
+        audience: 'members' as const,
+      })),
+      ...entries.map((entry) => ({
+        id: `${entry.shipId}-die`, face: entry.die,
+        result: entry.outcome === 'reached' ? 'success' as const : 'failure' as const, audience: 'gm' as const,
+      })),
+    ],
+    losses: entries.filter((entry) => entry.outcome === 'lost')
+      .map((entry) => ({ shipId: entry.shipId, reason: 'lost-in-nebula', audience: 'members' as const })),
+    humanCalls: [],
+    path: entries.map((entry) => ({
+      action: 'nebula-jump' as const, result: entry.outcome, shipId: entry.shipId, fuelSpent: entry.fuelSpent,
+      audience: 'members' as const,
+    })),
+  })) };
+}
+
 /** The session's N/O rules edition; Home when none was selected. A malformed record fails closed. */
 function nebulaEditionForSession(candidates: DocumentSnapshot): NebulaEdition {
   const edition = candidates.exists ? candidates.get('edition') : undefined;
@@ -21988,13 +22019,13 @@ export const attemptNebulaJump = onCall<{
         }
         const survivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors') : {};
         const settledSession = {
+          exists: true,
           get: (field: string) => field === 'shipSurvivors' && lost ? { ...survivors, [shipId]: 0 }
             : field === 'shipActionClosures' ? { ...closures, [shipId]: closure } : session.get(field),
         } as unknown as DocumentSnapshot;
+        // The ending's own clocks close here; the terminal commit below writes
+        // the phase, outcome, survivors and the explained debrief.
         const terminalPatch = gameOutcome ? {
-          phase: settlement,
-          gameOutcome,
-          survivorOutcome: survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt),
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(), turnStartAnnouncement: FieldValue.delete(),
         } : {};
         writes.update(db.doc(`sessions/${sessionId}`), {
@@ -22014,6 +22045,13 @@ export const attemptNebulaJump = onCall<{
           ...terminalPatch,
           updatedAt: FieldValue.serverTimestamp(),
         });
+        if (gameOutcome) {
+          commitTerminal(writes, db.doc(`sessions/${sessionId}`), settledSession, {
+            source: 'candidate', outcome: gameOutcome, committedAt: occurredAt,
+            survivorOutcome: survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt),
+            candidate: nebulaDebriefExplanation({ ...state.attempts, [shipId]: attempt }),
+          });
+        }
         const reply = {
           ...(gameOutcome ? { gameOutcome } : {}),
           status: 'committed' as const, sessionId, requestId, shipId, outcome: roll.outcome,
