@@ -1543,16 +1543,17 @@ test('with Safari\'s SF Mono width at 200% text, each fleet-card ship name stays
   assert.deepEqual(failures, [], `Fleet-card names past their panels with SF Mono's width:\n${failures.join('\n')}`);
 });
 
-// The console page tabs, ship-system conditions (OPERATIONAL) and maintenance choice
-// labels (HYDROPONICS, WATER RECLAMATION, CONSTRUCTION BAY) keep whole words at SF Mono's width.
-const CONSOLE_WORDS = ['.console-workspace__nav button', '.aegis-system__condition dd', '.maintenance-controls label'].join(',');
+// The console page tabs, ship-system values (OPERATIONAL, and MAINTENANCE in their rules)
+// and maintenance choice labels (HYDROPONICS, WATER RECLAMATION, CONSTRUCTION BAY) keep
+// whole words at SF Mono's width.
+const CONSOLE_WORDS = ['.console-workspace__nav button', '.aegis-system dd', '.maintenance-controls label'].join(',');
 const CONSOLE_WORD_CASES = [
   {viewport: NARROW_PHONE, rootFontSize: '16px'},
   {viewport: NARROW_PHONE, rootFontSize: '32px'},
   {viewport: PHONE, rootFontSize: '32px'},
 ];
 
-test('with Safari\'s SF Mono width on 320 and 390 px phones, console tabs, system conditions and maintenance labels keep whole words', async () => {
+test('with Safari\'s SF Mono width on 320 and 390 px phones, console tabs, system values and maintenance labels keep whole words', async () => {
   const failures = [];
   for (const target of [AEGIS_CONSOLE, ICEBREAKER_PAGE]) {
     for (const {viewport, rootFontSize} of CONSOLE_WORD_CASES) {
@@ -1645,7 +1646,7 @@ const WOLF_ATTACK_HOLD = '<section class="gm-event-alert gm-event-alert--critica
   'The attack finishes as soon as that is done.</p></section>';
 const GM_WOLF_PREPARATION = {name: 'gm-wolf-preparation', route: '/gm', state: gmPreparedSession(), ready: '.gm-wolf-preparation'};
 
-test('on 320 and 390 px phones with 200% text, the Wolf attack hold notice and Wolf card labels keep whole words', async () => {
+test('on 320 and 390 px phones with 200% text, the Wolf attack hold notice, Wolf card labels and modifier choices keep whole words', async () => {
   const failures = [];
   for (const viewport of [NARROW_PHONE, PHONE]) {
     await withConsolePage(GM_WOLF_PREPARATION, viewport, async (page) => {
@@ -1660,8 +1661,11 @@ test('on 320 and 390 px phones with 200% text, the Wolf attack hold notice and W
       const hold = page.locator('[aria-label="Wolf attack hold"]');
       await hold.scrollIntoViewIfNeeded();
       await page.screenshot({path: `${EVIDENCE}/gm-wolf-hold-${viewport.width}x${viewport.height}-root32.png`});
+      // A compound written with a slash (ENGINEERING/SERVICE, 19 letters) is not one
+      // word, and the engine offers no break after its slash, so it may break within.
       const split = unhyphenatedSplits(await measureWordBreaks(page,
-        '[aria-label="Wolf attack hold"] p, .gm-wolf-preparation__cards label', '.gm-wolf-preparation'));
+        '[aria-label="Wolf attack hold"] p, .gm-wolf-preparation__cards label, .gm-wolf-preparation__check',
+        '.gm-wolf-preparation')).filter(({word}) => !word.includes('/'));
       const width = Math.round((await hold.boundingBox()).width);
       if (split.length > 0) failures.push(`${viewport.width}px (hold notice ${width}px wide): ${split.map(shownSplit).join(', ')}`);
     }, {rootFontSize: '32px', sfMonoWidth: true});
