@@ -376,3 +376,75 @@ describe('Deep Nebula threshold and fleet success (N2.1)', () => {
     });
   });
 });
+
+function nextCoordinationCycle(): void {
+  patchSession({
+    currentTurn: 5,
+    turnPhase: { turn: 5, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+    maintenanceCycles: {
+      aegis: { turn: 5, step: 0, charges: ['jump-drive'], results: {} },
+      dione: { turn: 5, step: 0, charges: ['jump-drive'], results: {} },
+    },
+  });
+}
+
+describe('Deep Nebula repeat lock (N2.2)', () => {
+  it('returns a successful ship\'s original result to a later fresh attempt without a roll or fuel', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 6);
+    await attempt('admiral-1');
+    nextCoordinationCycle();
+    mock.randomInt.mockClear();
+    const sessionBefore = structuredClone(session());
+    const attemptsBefore = structuredClone(mock.documents.get('sessions/s1/serverState/nebulaJumps'));
+
+    const again = await attempt('admiral-1', { requestId: 'nebula-aegis-2', expectedRevision: 3 });
+
+    expect(again).toMatchObject({
+      status: 'recovered', requestId: 'nebula-aegis-2', shipId: 'aegis', outcome: 'reached', fuelSpent: 6, cycle: 4,
+    });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session()).toEqual(sessionBefore);
+    expect(mock.documents.get('sessions/s1/serverState/nebulaJumps')).toEqual(attemptsBefore);
+  });
+
+  it('answers a same-cycle repeat with the original result and no roll', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 6);
+    await attempt('admiral-1');
+    mock.randomInt.mockClear();
+    await expect(attempt('admiral-1', { requestId: 'nebula-aegis-2', expectedRevision: 3 }))
+      .resolves.toMatchObject({ status: 'recovered', outcome: 'reached', cycle: 4, remainingFuel: 4 });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+
+  it('gives a facilitator a lost ship\'s original result without a second loss or fuel payment', async () => {
+    mock.randomInt.mockImplementation(() => 1);
+    await attempt('admiral-1');
+    put('sessions/s1/gmInstances/gm-bridge/private/shipConsoleWriteGrant', {
+      type: 'gm-ship-console-write-grant', sessionId: 's1', instanceId: 'gm-bridge', uid: 'gm-1', shipId: 'aegis',
+    });
+    nextCoordinationCycle();
+    mock.randomInt.mockClear();
+    const sessionBefore = structuredClone(session());
+    const crewBefore = structuredClone(mock.documents.get('sessions/s1/players/admiral-1'));
+
+    const again = await attempt('gm-1', { requestId: 'gm-nebula-aegis', expectedRevision: 3, instanceId: 'gm-bridge' });
+
+    expect(again).toMatchObject({ status: 'recovered', shipId: 'aegis', outcome: 'lost', fuelSpent: 6, cycle: 4 });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session()).toEqual(sessionBefore);
+    expect(mock.documents.get('sessions/s1/players/admiral-1')).toEqual(crewBefore);
+  });
+
+  it('returns a stale reply, not a roll, for an attempt against an older ship revision', async () => {
+    mock.randomInt.mockImplementation(() => 6);
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    await attempt('admiral-1');
+    nextCoordinationCycle();
+    mock.randomInt.mockClear();
+    await expect(attempt('admiral-1', { requestId: 'nebula-aegis-old', expectedRevision: 2 }))
+      .resolves.toMatchObject({ status: 'stale', currentRevision: 3 });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+});
