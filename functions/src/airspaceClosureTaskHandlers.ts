@@ -19,6 +19,7 @@ import { parseShuttleTransitAuthority } from './shuttleTransit';
 import { turnPhaseState } from './turnZero';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 import { resolveAirspaceClosureShuttleParking } from './airspaceClosureParking';
+import { parseCandidateCraftReservations } from './candidateAvailability';
 import {
   airspaceClosureEventId,
   airspaceClosureTaskDecision,
@@ -217,6 +218,8 @@ export async function parkAtOrdinaryAirspaceDeadline(
     }
     return group;
   });
+  // #591: a shuttle consumed by the Ring repair stays out of play; a malformed record fails closed.
+  const consumedShuttleIds = Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations')));
   let parking;
   try {
     parking = resolveAirspaceClosureShuttleParking({
@@ -228,6 +231,7 @@ export async function parkAtOrdinaryAirspaceDeadline(
       cycle: currentTurn,
       closedAt,
       visitLog: session.get('shuttleVisitLog'),
+      consumedShuttleIds,
     });
   } catch (cause) {
     throw new Error(
@@ -244,7 +248,7 @@ export async function parkAtOrdinaryAirspaceDeadline(
         event.parkedShuttleCount !== closureDockedVisitCount(parking.visitLog, currentTurn, closedAt) ||
         parking.clearedTransitIds.length > 0 ||
         !shuttleDockingsAreParked(parking.dockings, vessels) ||
-        !shuttleDockingsMatchRoleOwnedCraft(roles, parking.dockings)) {
+        !shuttleDockingsMatchRoleOwnedCraft(roles, parking.dockings, consumedShuttleIds)) {
       throw new Error('The existing airspace-closure projection conflicts with live transit authority.');
     }
     return;

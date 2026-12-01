@@ -22,7 +22,7 @@ import { advanceMaintenance, chargeableConsoleIds, MAINTENANCE_RULES, emptyMaint
 import { environmentalMaintenanceHazard } from './environmentalMaintenanceHazard';
 import { recordSystemHazard } from './systemHistory';
 import { candidateDiscoveryFromArrival, candidateDiscoveryFromScout } from './candidateDiscovery';
-import { requireCandidateCraftNotConsumed, requireCandidateVesselsAvailable } from './candidateAvailability';
+import { parseCandidateCraftReservations, requireCandidateCraftNotConsumed, requireCandidateVesselsAvailable } from './candidateAvailability';
 import { recordCandidatePlanCheckpoint } from './candidatePlanCheckpoint';
 import { createCandidateCallables } from './candidatePathsCallable';
 import {
@@ -2000,6 +2000,7 @@ function survivorOutcomeForSession(
     escapePodCapacities,
     smallVesselPopulations,
     admittedVesselPopulations,
+    candidateVesselOutcomes: session.get('candidateVesselOutcomes'),
   });
   if (!outcome) throw new Error('Authoritative survivor ledgers cannot be aggregated.');
   return outcome;
@@ -3636,14 +3637,23 @@ function requireWolfAttackParking(
         isRecord(entry) && typeof entry.shuttleId === 'string' ? [entry.shuttleId] : [])
       : initialDockings.map((docking) => docking.shuttleId),
   );
+  // #591: a shuttle the Ring repair consumed is out of play. It is not parked,
+  // not on the battle table, and keeps only its earlier visit history.
+  let consumedShuttleIds: ReadonlySet<string>;
+  try {
+    consumedShuttleIds = new Set(Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations'))));
+  } catch {
+    throw commandError('failed-precondition', 'The Wolf attack cannot be declared while craft parking is incomplete.', 'conflict');
+  }
   const ownedCraft = roleOwnedCraftForRoles(activeRoleIds)
-    .filter((craft) => craft.enabledMode === 'standard' || dockingIds.has(craft.id) || retainedIds.has(craft.id));
+    .filter((craft) => craft.enabledMode === 'standard' || dockingIds.has(craft.id) || retainedIds.has(craft.id))
+    .filter((craft) => !consumedShuttleIds.has(craft.id));
   const expectedShuttles = ownedCraft.filter((craft) => craft.kind === 'shuttle');
   // The locked vessel roster represents every shuttle initially docked with
   // an active ship, while the role catalog adds optional Union craft that need
   // an explicit authoritative docking before declaration.
   const expectedShuttleIds = new Set([
-    ...initialDockings.map((docking) => docking.shuttleId),
+    ...initialDockings.map((docking) => docking.shuttleId).filter((shuttleId) => !consumedShuttleIds.has(shuttleId)),
     ...expectedShuttles.map((craft) => craft.id),
   ]);
   const source = storedDockings === undefined
@@ -3779,7 +3789,7 @@ function requireWolfAttackParking(
     shuttleVisitLog = [];
     for (const entry of rawVisitLog) {
       if (!isRecord(entry) || typeof entry.shuttleId !== 'string' ||
-          !expectedShuttleIds.has(entry.shuttleId) ||
+          (!expectedShuttleIds.has(entry.shuttleId) && !consumedShuttleIds.has(entry.shuttleId)) ||
           typeof entry.id !== 'string' || typeof entry.shipId !== 'string' ||
           !activeVesselIds.includes(entry.shipId) || typeof entry.occurredAt !== 'string' ||
           (entry.action !== 'docked' && entry.action !== 'departed')) {
@@ -3789,7 +3799,7 @@ function requireWolfAttackParking(
           'conflict',
         );
       }
-      latestVisit.set(entry.shuttleId, entry.action);
+      if (!consumedShuttleIds.has(entry.shuttleId)) latestVisit.set(entry.shuttleId, entry.action);
       shuttleVisitLog.push({
         id: entry.id,
         shuttleId: entry.shuttleId,
@@ -43820,6 +43830,15 @@ function requireShuttlesDockedAtTeamBoundary(session: DocumentSnapshot): void {
     .filter((craft) => craft.kind === 'shuttle').map((craft) => [craft.id, craft]));
   const damage = shipDamage(session.get('shipDamage'));
   const liveHosts = activeVesselIds.filter((host) => damage[host]?.destroyed !== true);
+  // #591: a shuttle the Ring repair consumed is out of play and expects no row.
+  let consumedShuttleIds: readonly string[];
+  try {
+    consumedShuttleIds = Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations')));
+  } catch {
+    throw commandError('failed-precondition',
+      'Every enabled shuttle must be docked or validly retained from a destroyed host before the next Team Phase.',
+      'conflict');
+  }
   // These rows check manifest membership only. They are never persisted or
   // interpreted as current dockings; retained custody remains unchanged.
   const manifestRows = [...dockings, ...retainedEntries.map((entry) => ({
@@ -43834,7 +43853,7 @@ function requireShuttlesDockedAtTeamBoundary(session: DocumentSnapshot): void {
           damage[entry.destroyedHostShipId]?.destroyed !== true ||
           !custody || custody.ownerRoleId !== entry.ownerRoleId ||
           custody.holderUid !== entry.holderUid || custody.revision !== entry.controlRevision;
-      }) || !shuttleDockingsMatchRoleOwnedCraft(activeRoleIds, manifestRows)) {
+      }) || !shuttleDockingsMatchRoleOwnedCraft(activeRoleIds, manifestRows, consumedShuttleIds)) {
     throw commandError('failed-precondition',
       'Every enabled shuttle must be docked or validly retained from a destroyed host before the next Team Phase.',
       'conflict');

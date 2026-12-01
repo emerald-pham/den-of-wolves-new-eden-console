@@ -552,3 +552,39 @@ it('parks a canonical revision-one legacy transit whose private chain has not be
   expect([...mock.documents.entries()].find(([path]) => path.startsWith(`${sessionPath}/events/`))?.[1])
     .toMatchObject({ type: 'airspace-closure-parking', parkedShuttleCount: 1 });
 });
+
+// #591: repairing the Ring consumes a standard Engineering Shuttle. It leaves
+// the docking ledger and never returns, but its earlier visits stay in the log.
+it('parks at airspace closure in a multi-group game after the Ring consumed an Engineering Shuttle', async () => {
+  vi.setSystemTime(new Date(closedAtMs + 10_000));
+  const ringRoles = ['admiral', 'wing-commander', 'dione-engineer', 'icebreaker-miner',
+    'quellon-explorer', 'shepherd-scientist', 'refinery-124-engineer'];
+  const ringVessels = [...activeVesselIdsForRoles(ringRoles)];
+  const allDockings = initialShuttleDockingsForRoles(ringRoles);
+  const dockings = allDockings.filter(docking => docking.shuttleId !== 'philia');
+  const visitLog = initialShuttleVisitsForDockings(allDockings);
+  mock.documents.set(sessionPath, {
+    phase: 'active', currentTurn: 2, playerCount: 7,
+    activeRoleIds: ringRoles, activeVesselIds: ringVessels,
+    turnPhase: phase(),
+    shuttleDockings: dockings,
+    shuttleVisitLog: visitLog,
+    candidateCraftReservations: { philia: {
+      code: 'N', groupId: 'fleet-1', coordinate: '4271', sourceId: 'ring-repair-1', cycle: 2,
+    } },
+  });
+  put(`${sessionPath}/fleetGroups/fleet-1`, { id: 'fleet-1', vesselIds: ['aegis', 'dione', 'icebreaker'], memberUids: ['owner'] });
+  put(`${sessionPath}/fleetGroups/fleet-2`, { id: 'fleet-2', vesselIds: ['quellon', 'shepherd', 'refinery-124'], memberUids: ['holder'] });
+
+  await (parkShuttlesAtAirspaceClosure as { run: (request: unknown) => Promise<void> }).run(
+    callableRequest(closureTaskPlan().taskId),
+  );
+
+  const savedSession = mock.documents.get(sessionPath)!;
+  expect(savedSession.shuttleDockings).toEqual(dockings);
+  expect(savedSession.shuttleVisitLog).toEqual(visitLog);
+  const events = [...mock.documents.entries()].filter(([path]) => path.startsWith(`${sessionPath}/events/`));
+  expect(events.map(([, event]) => event)).toEqual([
+    expect.objectContaining({ type: 'airspace-closure-parking', turn: 2, parkedShuttleCount: 0 }),
+  ]);
+});
