@@ -4048,3 +4048,41 @@ describe('a movement rise to pursuit 10 offers the emergency decision after othe
     expect(reply).not.toHaveProperty('gameOutcome');
   });
 });
+
+// b2fix4 finding 5: a facilitator move that raises a group to pursuit 10 runs
+// the same after-movement decision as a jump, so play never continues under a
+// "game over" pursuit track with no decision.
+describe('a facilitator move that raises a group to pursuit 10 opens the decision (b2fix4 finding 5)', () => {
+  const navigationWrite = () => mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/serverState/navigation')?.[1] as Record<string, unknown> | undefined;
+
+  it('opens the facilitator emergency decision', async () => {
+    mock.coordinate = '5143';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+
+    const reply = await moveShipToLocation.run(request({ ...data, requestId: 'move-back-to-start', destination: '0000' }));
+
+    expect(reply).toMatchObject({ destination: '0000',
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1 } });
+    expect(reply).not.toHaveProperty('gameOutcome');
+    expect(navigationWrite()).toMatchObject({ pursuitGroups: { 'fleet-1': 10 },
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', groupIds: ['fleet-1'] } });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      pursuitEmergencyWindow: expect.objectContaining({ status: 'awaiting-gm-decision' }),
+    }));
+  });
+
+  it('records the pursuit-limit failure when no ship of the group can take an emergency jump', async () => {
+    mock.coordinate = '5143';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.jumpStates = Object.fromEntries(['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, { emergencyJumpUsed: true }]));
+
+    const reply = await moveShipToLocation.run(request({ ...data, requestId: 'move-back-no-emergency', destination: '0000' }));
+
+    expect(reply).toMatchObject({ phase: 'failure', gameOutcome: { cause: 'pursuit-limit', cycle: 1 } });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      phase: 'failure', gameOutcome: expect.objectContaining({ cause: 'pursuit-limit' }),
+    }));
+  });
+});
