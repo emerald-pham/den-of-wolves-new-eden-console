@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { canOperateRole } from './crewAccess';
+import { canOperateRole, shipForRole } from './crewAccess';
 it('keeps own console writable, and other AEGIS consoles read-only with a full crew', () => {
   const crew = ['admiral', 'executive-officer', 'wing-commander'];
   expect(canOperateRole('wing-commander', 'wing-commander', crew)).toBe(true);
@@ -28,4 +28,15 @@ it('uses the live configured complement when checking relief authority', () => {
     ['dione-captain', 'dione-engineer'],
     configuredRoles,
   )).toBe(false);
+});
+
+// C5.1: both Capybaras display as "Capybara", but station authority follows the
+// role's own definition. The base small-ship Captain is a replacement role on
+// `capybara-small`, never crew of the expansion ship `capybara`.
+it('never gives the base small-ship Capybara Captain station authority on the expansion Capybara', () => {
+  expect(shipForRole('capybara-small-captain')).toBeUndefined();
+  expect(shipForRole('capybara-captain')).toBe('capybara');
+  expect(canOperateRole('capybara-small-captain', 'capybara-captain', [])).toBe(false);
+  expect(canOperateRole('capybara-small-captain', 'capybara-recycler', [])).toBe(false);
+  expect(canOperateRole('capybara-captain', 'capybara-small-captain', [])).toBe(false);
 });
