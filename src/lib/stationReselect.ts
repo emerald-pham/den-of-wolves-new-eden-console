@@ -38,10 +38,15 @@ const stationLossNotice = (): CommunicationNotice => {
 /** Console routes a station link opens: ship, shuttle, union, Press and replacement stations. */
 const STATION_PATH = /^#?\/(ships|shuttles|union|replacement)\/|^#?\/press(\/|$)/;
 
+/** Whether a route path (or a hash link to it) opens a station; only these need a deliberate choice. */
+export function isStationPath(path: string): boolean {
+  return STATION_PATH.test(path);
+}
+
 function isStationLink(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   const href = target.closest('a[href]')?.getAttribute('href');
-  return href !== null && href !== undefined && STATION_PATH.test(href);
+  return href !== null && href !== undefined && isStationPath(href);
 }
 
 /** A click on a station link inside the chooser (or a ship's station overview) is a deliberate choice. */

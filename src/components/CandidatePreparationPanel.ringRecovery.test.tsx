@@ -16,11 +16,11 @@ const ring: CandidatePathView = {
   code: 'N', coordinate: '6798', title: 'Ancient Jump Ring', blockers: [],
   nextActor: 'Each ship chooses passage; the GM may choose opposite-side sabotage.',
   materials: 10, materialsRequired: 10, researchCount: 5, researchRequired: 5, shuttleCommitted: true, repaired: true,
-  liberated: false, chargeCapacity: 0, requiredCapacity: 18, reactorShipIds: [], activated: false, sabotaged: false,
+  sabotaged: false,
   completed: false, canSabotage: false, researchChoices: [], engineeringShuttles: [],
   ships: [{ shipId: 'aegis', result: 'crossed', summary: 'Ring passage committed. Five fuel spent; the ship reached safety.',
-    fuelSpent: 5, fuelCost: 5, reactorCapacity: 0, canAct: false, blocker: 'Original result retained.' },
-  { shipId: 'shepherd', result: 'awaiting-choice', fuelCost: 5, reactorCapacity: 0, canAct: true, blocker: '' }],
+    fuelSpent: 5, fuelCost: 5, canAct: false, blocker: 'Original result retained.' },
+  { shipId: 'shepherd', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' }],
 };
 const saved: CandidateAttempt = { sessionId: 's1', requestId: 'aegis-lost-ack', expectedRevision: 3,
   expectedGroupId: 'fleet-1', code: 'N', coordinate: '6798', action: 'ring-passage', shipId: 'aegis' };

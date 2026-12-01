@@ -93,11 +93,16 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-craft' })) {
       assert.equal(after.retainedShuttles?.['snn-press-shuttle'], undefined);
       const destroyed = (await f.db.collection(`sessions/${f.sessionId}/damageDraws`).get()).docs
         .map(snapshot => snapshot.data()).find(draw => draw.type === 'ship-destroyed' && draw.shipId === 'dione');
-      assert.deepEqual(destroyed?.unheldCraftAtDestroyedHosts?.parked?.map(p => [p.shuttleId, p.fromShipId, p.hostShipId]),
+      assert.ok(destroyed, 'Dione has a member-readable destruction record.');
+      assert.equal(destroyed.unheldCraftAtDestroyedHosts, undefined, 'Members never see where unheld craft parked.');
+      const unheldAudit = (await f.db.collection(`sessions/${f.sessionId}/shuttleControlAudit`).get()).docs
+        .map(snapshot => snapshot.data())
+        .find(audit => audit.type === 'unheld-craft-at-destroyed-host' && audit.shipId === 'dione');
+      assert.deepEqual(unheldAudit?.unheldCraftAtDestroyedHosts?.parked?.map(p => [p.shuttleId, p.fromShipId, p.hostShipId]),
         [['snn-press-shuttle', 'dione', press.shipId]]);
       const visits = (after.shuttleVisitLog ?? []).filter(v => v.shuttleId === 'snn-press-shuttle').map(v => [v.action, v.shipId]);
       assert.deepEqual(visits.slice(-2), [['departed', 'dione'], ['docked', press.shipId]]);
-      Object.assign(record, { result: 'pass', pressDocking: press, unheld: destroyed.unheldCraftAtDestroyedHosts, visits });
+      Object.assign(record, { result: 'pass', pressDocking: press, unheld: unheldAudit.unheldCraftAtDestroyedHosts, visits });
     } catch (error) {
       record.result = `fail: ${error instanceof Error ? error.message : String(error)}`;
       failures.push(`#611 ${record.result}`);

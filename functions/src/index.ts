@@ -49,6 +49,7 @@ import {
   type Transaction,
   type QuerySnapshot,
 } from 'firebase-admin/firestore';
+import { logger } from 'firebase-functions';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { HttpsError } from 'firebase-functions/v2/https';
 // Every game callable records private security-denial telemetry (P634).
@@ -1313,6 +1314,9 @@ export const commitAwayMissionLifecycleCommand = onCall((request) =>
 
 export const readAwayMissionSecretRoll = onCall((request) =>
   awayMissionLifecycleCallables.readAwayMissionSecretRoll(request));
+/** #620: the ships a facilitator delivery of a resolved mission may target now (current GM only; read-only). */
+export const readFacilitatorDropOffShips = onCall((request) =>
+  awayMissionLifecycleCallables.readFacilitatorDropOffShips(request));
 
 export const redactLegacyAwayMissionPointers = onCall((request) =>
   awayMissionLifecycleCallables.redactLegacyAwayMissionPointers(request));
@@ -7465,14 +7469,16 @@ function retainedShuttleTransitionForDestruction(
 type DestroyedHostShuttleTransition = NonNullable<ReturnType<typeof retainedShuttleTransitionForDestruction>>;
 
 /**
- * #611: the living ships of a destroyed ship's fleet group, after `damage`.
- * Facilitator damage and a riot leave the ship where it is, so its group is
- * where its unheld craft can park, as in the Wolf attack (#596).
+ * #611: the living ships of a destroyed ship's fleet group, after `damage`,
+ * that are still in play. Facilitator damage and a riot leave the ship where
+ * it is, so its group is where its unheld craft can park, as in the Wolf
+ * attack (#596); a ship that has left play is no host.
  */
 function livingFleetGroupHostIds(
   fleetGroupSnapshots: readonly DocumentSnapshot[],
   destroyedShipId: string,
   damage: Readonly<Record<string, { readonly destroyed?: boolean } | undefined>>,
+  closures: unknown,
 ): string[] {
   const group = fleetGroupSnapshots.find((snapshot) => {
     const vesselIds = snapshot.get('vesselIds');
@@ -7481,7 +7487,7 @@ function livingFleetGroupHostIds(
   const vesselIds = group?.get('vesselIds');
   return Array.isArray(vesselIds)
     ? vesselIds.filter((shipId): shipId is string => typeof shipId === 'string' &&
-      shipId !== destroyedShipId && damage[shipId]?.destroyed !== true)
+      shipId !== destroyedShipId && damage[shipId]?.destroyed !== true && !shipOutOfPlay(closures, shipId))
     : [];
 }
 
@@ -7522,15 +7528,28 @@ function destroyedHostShuttlePatch(
   };
 }
 
-/** #611: the destruction record's account of unheld craft, when there were any. */
-function unheldCraftDestructionRecord(
+/**
+ * #611: the facilitator's account of unheld craft at a destroyed ship, when
+ * there were any. Where they parked names other fleet groups' ships, so it is
+ * kept in the GM-only Shuttle control audit, never on the member-readable
+ * damage draw.
+ */
+function writeUnheldCraftDestructionAudit(
+  writer: { set(ref: DocumentReference, data: Record<string, unknown>): unknown },
+  sessionId: string,
+  shipId: string,
+  eventId: string,
   transition: DestroyedHostShuttleTransition | undefined,
-): Record<string, unknown> {
-  return transition && (transition.unheldParkingDecisions.length > 0 || transition.strandedUnheldShuttleIds.length > 0)
-    ? { unheldCraftAtDestroyedHosts: {
+): void {
+  if (!transition || (transition.unheldParkingDecisions.length === 0 &&
+    transition.strandedUnheldShuttleIds.length === 0)) return;
+  writer.set(db.doc(`sessions/${sessionId}/shuttleControlAudit/${eventId}`), {
+    type: 'unheld-craft-at-destroyed-host', sessionId, shipId, eventId,
+    unheldCraftAtDestroyedHosts: {
       parked: transition.unheldParkingDecisions, stranded: transition.strandedUnheldShuttleIds,
-    } }
-    : {};
+    },
+    createdAt: FieldValue.serverTimestamp(),
+  });
 }
 
 /** Shuttle control refusals keep the wording its players already see. */
@@ -7645,13 +7664,17 @@ export const transferShuttleControlCommand = onCall<{
   const departureRef = db.doc(
     'sessions/' + data.sessionId + '/shuttleDepartures/' + data.shuttleId,
   );
-  return db.runTransaction(async tx => {
-    const [session, actor, players, instance] = await Promise.all([
+  const wolfAttackRef = db.doc('sessions/' + data.sessionId + '/wolfAttackState/current');
+  let custodyHeldAttack = false;
+  const committed = await db.runTransaction(async tx => {
+    const [session, actor, players, instance, wolfAttack] = await Promise.all([
       tx.get(sessionRef),
       tx.get(actorRef),
       tx.get(playersRef),
       instanceRef ? tx.get(instanceRef) : Promise.resolve(undefined),
+      tx.get(wolfAttackRef),
     ]);
+    custodyHeldAttack = wolfAttackHeldOnCraftCustody(wolfAttack);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const actorIsFacilitator = actor.get('role') === 'gm';
     // The printed owner is decided before the receipt; the manifest and control only for a new command.
@@ -7693,7 +7716,10 @@ export const transferShuttleControlCommand = onCall<{
         // committed reply contains no hidden state and must remain transport-safe.
         preconditions: () => {
           requireCandidateCraftNotConsumed(session, [data.shuttleId]);
-          requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
+          // A Wolf attack held over craft custody runs in Team phase; the
+          // facilitator's transfer is its remedy, so it is admitted then.
+          if (actorIsFacilitator && custodyHeldAttack) requireActiveGameplayPhase(session);
+          else requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
           const activeRoleIds = configuredRoleIds(session);
           const dockings = session.get('shuttleDockings');
           const activeVesselIds = session.get('activeVesselIds');
@@ -7882,7 +7908,31 @@ export const transferShuttleControlCommand = onCall<{
     });
     return reply;
   });
+  // The custody fix writes only the session document, which the attack
+  // lifecycle does not watch: re-check the held attack now.
+  if (custodyHeldAttack) await recheckHeldWolfAttack(data.sessionId);
+  return committed;
 });
+
+/** A Wolf attack whose boarding is currently held because a destroyed ship's craft custody fails closed. */
+function wolfAttackHeldOnCraftCustody(state: DocumentSnapshot): boolean {
+  const blocker = state.exists ? state.get('resolutionBlocker') : undefined;
+  return state.exists === true && state.get('status') === 'declared' && isRecord(blocker) &&
+    blocker.step === 'boarding' && blocker.revision === state.get('revision');
+}
+
+/**
+ * Re-run the attack lifecycle after a remedy made outside the attack document.
+ * The remedy is already committed, so a failure here leaves the hold for the
+ * next attack or player change instead of failing the remedy.
+ */
+async function recheckHeldWolfAttack(sessionId: string): Promise<void> {
+  try {
+    await reconcileWolfAttackProgress(sessionId);
+  } catch (error) {
+    logger.error('Re-checking a held Wolf attack failed.', { sessionId, error });
+  }
+}
 
 /** A stored reply's binding: it committed the revision right after the one its command expected. */
 function committedAfterExpectedRevision(revision: unknown, fingerprint: CommandFingerprint): boolean {
@@ -21399,7 +21449,7 @@ async function jumpDamageConsequences(input: {
   const destinationHostIds = activeVesselIdsForSession(session).filter((candidate) =>
     candidate !== shipId && coordinatesAfterJump[candidate] !== undefined &&
     coordinatesAfterJump[candidate] === coordinatesAfterJump[shipId] &&
-    storedShipDamage[candidate]?.destroyed !== true);
+    storedShipDamage[candidate]?.destroyed !== true && !shipOutOfPlay(session.get('shipActionClosures'), candidate));
   const retainedShuttleTransition = newlyDestroyed
     ? retainedShuttleTransitionForDestruction(session, affectedPlayers, shipId, occurredAt, destinationHostIds)
     : undefined;
@@ -21413,9 +21463,9 @@ async function jumpDamageConsequences(input: {
       writer.set(db.doc(`sessions/${sessionId}/damageDraws/${destruction.eventId}`), {
         type: 'ship-destroyed', shipId,
         podCapacity: destruction.capacity.podCapacity,
-        ...unheldCraftDestructionRecord(retainedShuttleTransition),
         createdAt: FieldValue.serverTimestamp(),
       });
+      writeUnheldCraftDestructionAudit(writer, sessionId, shipId, destruction.eventId, retainedShuttleTransition);
     }
   }
   const terminalPatch = newlyDestroyed
@@ -28268,7 +28318,11 @@ function recordWolfAttackHold(
   tx: Transaction,
   sessionId: string,
   state: DocumentSnapshot,
-  hold: Readonly<{ step: 'targeting' | 'boarding'; error: unknown; remedy: string }>,
+  hold: Readonly<{
+    step: 'targeting' | 'boarding'; error: unknown; remedy: string;
+    /** Private state kept with a new hold, such as the damage already drawn. */
+    keep?: Readonly<Record<string, unknown>>;
+  }>,
 ): void {
   const revision = state.get('revision');
   const turn = state.get('turn');
@@ -28276,10 +28330,12 @@ function recordWolfAttackHold(
   const message = hold.error instanceof Error && hold.error.message
     ? hold.error.message.slice(0, 400) : 'The Wolf attack cannot continue automatically.';
   const prior = state.get('resolutionBlocker');
-  if (isRecord(prior) && prior.revision === revision && prior.message === message && prior.step === hold.step) return;
+  if (!hold.keep && isRecord(prior) && prior.revision === revision && prior.message === message &&
+    prior.step === hold.step) return;
   const blockerRevision = (revision as number) + 1;
   const recordedAt = new Date().toISOString();
   tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
+    ...hold.keep,
     revision: blockerRevision,
     resolutionBlocker: { revision: blockerRevision, turn, step: hold.step, message, remedy: hold.remedy, recordedAt },
     updatedAt: FieldValue.serverTimestamp(),
@@ -28467,10 +28523,29 @@ async function reconcileWolfAttackBoarding(
     },
     playerIds: players.map((player) => player.id),
   });
-  let receipt = finalizationCache.current?.fingerprint === fingerprint
-    ? finalizationCache.current.receipt : undefined;
-  const committedAt = finalizationCache.current?.fingerprint === fingerprint
-    ? finalizationCache.current.resolvedAt : resolvedAt;
+  // A boarding held over craft custody keeps the damage already drawn, so the
+  // hold's own re-run (or a redelivery) never draws a different outcome. It is
+  // reused while every input of the draw is unchanged; fixing the custody
+  // does not change them.
+  const drawFingerprint = JSON.stringify({
+    attackId, turn: currentTurn, phase, targetRing, targeting, roster, ranges, boardingDefence,
+    forceFieldTargetId, fighterAceAction, fighterAcePermissions, commanderRangeAdjustments,
+    carriedDamage: state.get('pStationCarriedDamage'),
+    session: {
+      currentTurn: session.get('currentTurn'), activeVesselIds: session.get('activeVesselIds'),
+      shipDamage: session.get('shipDamage'), shipSurvivors: session.get('shipSurvivors'),
+      shipResources: session.get('shipResources'),
+    },
+  });
+  const storedHeld = state.get('heldFinalization');
+  const heldFinalization = isRecord(storedHeld) && storedHeld.attackId === attackId &&
+    storedHeld.drawFingerprint === drawFingerprint && typeof storedHeld.resolvedAt === 'string' &&
+    isRecord(storedHeld.receipt)
+    ? { resolvedAt: storedHeld.resolvedAt, receipt: storedHeld.receipt as unknown as WolfCalculationReceipt }
+    : undefined;
+  const cached = finalizationCache.current?.fingerprint === fingerprint ? finalizationCache.current : heldFinalization;
+  let receipt = cached?.receipt;
+  const committedAt = cached?.resolvedAt ?? resolvedAt;
   if (!receipt) {
     try {
       receipt = finalizeWolfAttack({
@@ -28621,12 +28696,15 @@ async function reconcileWolfAttackBoarding(
     shuttleTransitions = destructionTargets.map((target) => ({
       target,
       transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt,
-        livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage)),
+        livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage, session.get('shipActionClosures'))),
     })).filter(({ transition }) => transition !== undefined);
   } catch (error) {
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
-      remedy: 'Fix the craft custody named above in Shuttle control: its owner reclaims it or hands it to a ' +
-        'player in this session. The attack finishes on its next update.' });
+      remedy: 'Fix the craft custody named above in Shuttle control: the facilitator reclaims it for its ' +
+        'printed owner, which is allowed while this hold stands. The attack finishes as soon as that is done.',
+      ...(heldFinalization ? {} : {
+        keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt } },
+      }) });
     return;
   }
   let shuttleDockings = session.get('shuttleDockings');
@@ -28711,8 +28789,10 @@ async function reconcileWolfAttackBoarding(
         marker.attackNumber !== attackNumber) return;
     pStationSequence = { ...marker };
   }
+  const stateData = Object.fromEntries(Object.entries(state.data() ?? {})
+    .filter(([field]) => field !== 'heldFinalization'));
   const resolvedState: Record<string, unknown> = {
-    ...state.data(), status: 'resolved', currentStep: 'resolved', revision: nextRevision,
+    ...stateData, status: 'resolved', currentStep: 'resolved', revision: nextRevision,
     finalizationRevision: nextRevision, postFinalizationRevision: 0,
     airspaceLocked: false, parkingReleaseCondition: 'normal-movement-reopened',
     calculationReceipt: receipt, memberResults, resolvedAt: committedAt,
@@ -28934,7 +29014,10 @@ async function reconcileWolfAttackBoarding(
       updatedAt: FieldValue.serverTimestamp(),
     });
   }
-  tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), resolvedState);
+  tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
+    ...resolvedState,
+    ...(storedHeld !== undefined ? { heldFinalization: FieldValue.delete() } : {}),
+  });
   tx.set(db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/wolf-finalized-${turn}`), {
     type: 'wolf-attack-finalization', turn, revision: nextRevision, actorUid: 'server',
     attackId, requestId: `wolf-final-${attackId}`, receipt,
@@ -35581,7 +35664,7 @@ function dioneMaliadesLaunchView(
       revision: 0, launched: false, eligible: false, reason: 'waiting',
     };
   }
-  if (!phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted') {
+  if (!phase || phase.turn !== currentTurn) {
     throw commandError(
       'failed-precondition',
       'The live Wolf attack airspace lock is missing or malformed.',
@@ -35599,8 +35682,7 @@ function dioneMaliadesLaunchView(
       typeof action.ownerRoleId === 'string'
       ? [action.craftId] : [])
     : [];
-  if (state.get('type') !== 'wolf-attack-state' || state.get('status') !== 'declared' ||
-      state.get('currentStep') !== 'targeting' || state.get('airspaceLocked') !== true ||
+  if (state.get('type') !== 'wolf-attack-state' ||
       !Number.isSafeInteger(turn) || turn !== currentTurn ||
       !Number.isSafeInteger(revision) || (revision as number) < 1 ||
       !Array.isArray(actions) || actionIds.length !== actions.length ||
@@ -35624,6 +35706,11 @@ function dioneMaliadesLaunchView(
   }
   const choices = wolfFighterLaunchChoiceMap(state, turn as number, attackId);
   const choice = choices.maliades;
+  // Once the attack has left its targeting step (or its airspace lock), the
+  // launch window is closed: report it, as the AEGIS wings do, so an exact
+  // retry of a committed choice can still replay its receipt.
+  const atTargeting = state.get('status') === 'declared' && state.get('currentStep') === 'targeting' &&
+    state.get('airspaceLocked') === true && phase.airspace.state === 'restricted';
   if (launchedCraftIds.includes('maliades')) {
     if (choice && choice.status !== 'launched') {
       throw commandError('failed-precondition', 'The Maliades launch decision conflicts with its authoritative launch state.', 'conflict');
@@ -35641,9 +35728,10 @@ function dioneMaliadesLaunchView(
     return { type: 'dione-maliades-launch-view', sessionId, turn: turn as number,
       revision: revision as number, launched: false, eligible: false, choiceStatus: 'passed', reason: 'passed' };
   }
-  if (choice?.status === 'unavailable') {
+  if (choice?.status === 'unavailable' || !atTargeting) {
     return { type: 'dione-maliades-launch-view', sessionId, turn: turn as number,
-      revision: revision as number, launched: false, eligible: false, choiceStatus: 'unavailable', reason: 'waiting' };
+      revision: revision as number, launched: false, eligible: false,
+      ...(choice?.status === 'unavailable' ? { choiceStatus: 'unavailable' as const } : {}), reason: 'waiting' };
   }
   const maliadesState = parseMaliadesState(session.get('maliadesState'));
   if (!maliadesState) {
@@ -42163,7 +42251,8 @@ export const addShipDamage = onCall<{
             affectedPlayers?.docs ?? [],
             change.shipId,
             stableOccurredAt,
-            livingFleetGroupHostIds(destroyedShipGroups, change.shipId, storedDamage),
+            livingFleetGroupHostIds(destroyedShipGroups, change.shipId, storedDamage,
+              session.get('shipActionClosures')),
           )
           : undefined;
         if (newlyDestroyed && destruction) {
@@ -42207,9 +42296,10 @@ export const addShipDamage = onCall<{
             type: 'ship-destroyed',
             shipId: change.shipId,
             podCapacity: destruction.capacity.podCapacity,
-            ...unheldCraftDestructionRecord(retainedShuttleTransition),
             createdAt: FieldValue.serverTimestamp(),
           });
+          if (destruction.createEvent) writeUnheldCraftDestructionAudit(
+            writes, change.sessionId, change.shipId, destruction.eventId, retainedShuttleTransition);
           const reply = { destroyed: true,
             ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
               identity.requestId, 'add-damage') };
@@ -46209,7 +46299,8 @@ export const runMaintenance = onCall<{
           affectedPlayers?.docs ?? [],
           data.shipId,
           serverTime,
-          livingFleetGroupHostIds(destroyedShipGroups, data.shipId, shipDamage(snapshot.get('shipDamage'))),
+          livingFleetGroupHostIds(destroyedShipGroups, data.shipId, shipDamage(snapshot.get('shipDamage')),
+            snapshot.get('shipActionClosures')),
         )
         : undefined;
       const populationThreshold = result.population !== population && populationTrackForShip(data.shipId)?.thresholds.includes(result.population);
@@ -46356,11 +46447,12 @@ export const runMaintenance = onCall<{
             createdAt: FieldValue.serverTimestamp(),
             ...(draw.destroyed ? {
               type: 'ship-destroyed', podCapacity: destruction?.capacity.podCapacity,
-              ...unheldCraftDestructionRecord(retainedShuttleTransition),
             } : {
               type: 'ship-damage', ...draw.card, recycled: draw.recycled,
             }),
           });
+          if (draw.destroyed) writeUnheldCraftDestructionAudit(
+            writes, data.sessionId, data.shipId, damageDrawEventId, retainedShuttleTransition);
         }
       }
         if (result.damageDraw) damageDrawId = destruction?.eventId ?? eventId;
