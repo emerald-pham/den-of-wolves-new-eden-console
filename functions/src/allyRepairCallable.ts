@@ -1,4 +1,5 @@
 import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { requireCandidateCraftNotConsumed } from './candidateAvailability';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { actionAuditActorRoleId } from './actionAudit';
@@ -302,6 +303,7 @@ export const repairConsolesFromAlly = onCall<{
           }
         },
         preconditions: () => {
+          requireCandidateCraftNotConsumed(session, ['ally']);
           if (event.exists) {
             throw new HttpsError('failed-precondition', 'This Ally repair request has an unbound event receipt.');
           }

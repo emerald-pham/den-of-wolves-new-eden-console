@@ -22,7 +22,7 @@ import { advanceMaintenance, chargeableConsoleIds, MAINTENANCE_RULES, emptyMaint
 import { environmentalMaintenanceHazard } from './environmentalMaintenanceHazard';
 import { recordSystemHazard } from './systemHistory';
 import { candidateDiscoveryFromArrival, candidateDiscoveryFromScout } from './candidateDiscovery';
-import { requireCandidateVesselsAvailable } from './candidateAvailability';
+import { requireCandidateCraftNotConsumed, requireCandidateVesselsAvailable } from './candidateAvailability';
 import { recordCandidatePlanCheckpoint } from './candidatePlanCheckpoint';
 import { createCandidateCallables } from './candidatePathsCallable';
 import {
@@ -7194,6 +7194,7 @@ export const transferShuttleControlCommand = onCall<{
         // or facilitator after the phase or recipient presence changes. The
         // committed reply contains no hidden state and must remain transport-safe.
         preconditions: () => {
+          requireCandidateCraftNotConsumed(session, [data.shuttleId]);
           requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
           const activeRoleIds = configuredRoleIds(session);
           const dockings = session.get('shuttleDockings');
@@ -7495,6 +7496,7 @@ export const transferShuttleCargoCommand = onCall<{
     const group = await readCallerFleetGroup(tx, data.sessionId, actor);
     // Everything a new transfer checks before its control-revision compare.
     const cargoState = readOnce(() => {
+      requireCandidateCraftNotConsumed(session, [data.shuttleId]);
       if (!group) throw new HttpsError('permission-denied', 'The shuttle holder has no fleet-group authority.');
       const record = group.snapshot.exists ? fleetGroupRecord(group.snapshot.data()) : undefined;
       const activeVesselIds = session.get('activeVesselIds');
@@ -7750,6 +7752,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
     // Everything a new recharge checks before its compare-and-set over the
     // control and maintenance revisions, in the order it always ran.
     const read = readOnce(() => {
+      requireCandidateCraftNotConsumed(session, [data.shuttleId]);
       if (session.get('phase') !== 'active') {
         throw commandError(
           'failed-precondition',
@@ -8095,6 +8098,7 @@ export const repairConsolesFromBlacksmith = onCall<{
     );
     // Everything a new repair checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
+      requireCandidateCraftNotConsumed(session, ['blacksmith']);
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Blacksmith repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -8383,6 +8387,7 @@ export const repairConsolesFromPhilia = onCall<{
     );
     // Everything a new repair checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
+      requireCandidateCraftNotConsumed(session, ['philia']);
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Philia repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -8609,6 +8614,7 @@ export const repairConsolesFromMacaw = onCall<{
     const assessed = readOnce((): UnstoredStaleAssessment<CoordinationRepairStaleReply<'macaw'>, Readonly<{
       fresh: Exclude<ReturnType<typeof resolveMacawRepair>, { status: 'stale' }>; currentCycle: number;
     }>> => {
+      requireCandidateCraftNotConsumed(session, ['macaw']);
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Macaw repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -9053,6 +9059,7 @@ export const repairConsolesFromChacau = onCall(async request => {
     // Everything a new repair checks before its compare-and-set, in the order it
     // always ran, in stages: the declared Engineer and holder rule runs between them.
     const coordination = readOnce(() => {
+      requireCandidateCraftNotConsumed(session, ['chacau']);
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Chacau repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -9701,6 +9708,7 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
           }
         },
         preconditions: () => {
+          requireCandidateCraftNotConsumed(session, [data.shuttleId]);
           requireActionPhase(session, 'transfer', 'player');
           if (!phase || session.get('phase') !== 'active' ||
               !Number.isSafeInteger(currentCycle) || currentCycle !== data.expectedCycle ||
@@ -47702,6 +47710,7 @@ function requireHostMissionMovementAvailable(session: DocumentSnapshot, shipId: 
 }
 
 function requireMissionMovementAvailable(session: DocumentSnapshot, craftIds: readonly string[]): void {
+  requireCandidateCraftNotConsumed(session, craftIds);
   try { requireMissionCraftMovementAvailable(session.get('missionCraftCommitments'), craftIds); }
   catch (cause) {
     throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Mission commitment is unavailable.',
