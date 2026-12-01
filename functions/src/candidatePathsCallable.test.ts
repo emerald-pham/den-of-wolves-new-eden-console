@@ -11,6 +11,8 @@ import { commitTerminal as realCommitTerminal } from './sessionDebrief';
 // candidatePathsCallable.emulator.test.ts.
 type Fields = Record<string, unknown>;
 const documents = new Map<string, Fields>();
+/** Every path a transaction read, in order; cleared before each test. */
+const transactionReads: string[] = [];
 let transactionTail: Promise<void> = Promise.resolve();
 const ref = (path: string) => ({ path, id: path.split('/').at(-1)! });
 const snapshot = (path: string) => ({ ...ref(path), ref: ref(path), exists: documents.has(path),
@@ -37,6 +39,7 @@ const db = { doc: ref, collection: (path: string) => ({ path, collection: true }
       return await handler({
         get: async (target: { path: string; collection?: boolean }) => {
           if (written) throw new Error('Read after write');
+          transactionReads.push(target.path);
           return target.collection ? { docs: [...documents.keys()].filter(p => p.startsWith(`${target.path}/`) &&
             !p.slice(target.path.length + 1).includes('/')).map(snapshot) } : snapshot(target.path);
         },
@@ -69,7 +72,7 @@ function discoverRing(ships: readonly string[]) {
 const ringPath = (workspace: { paths: { code: string }[] }) => workspace.paths.find(path => path.code === 'N') as Fields | undefined;
 
 beforeEach(() => {
-  documents.clear(); requireShipAuthority.mockClear(); commitTerminal.mockClear();
+  documents.clear(); requireShipAuthority.mockClear(); commitTerminal.mockClear(); transactionReads.length = 0;
   put('sessions/s1', { phase: 'active', currentTurn: 6, chartId: 'A', configurationLocked: true,
     activeVesselIds: ['aegis', 'shepherd'], activeRoleIds: ['admiral', 'shepherd-captain'],
     turnPhase: { turn: 6, teamPhaseEndsAt: '2026-10-05T11:00:00.000Z', openAirspaceEndsAt: '2026-10-05T13:00:00.000Z',
@@ -855,5 +858,25 @@ describe('Ring research and shuttle commitments respect the shared ship closure 
       { action: 'commit-engineering-shuttle', shuttleId: 'philia' }), 'engineer')))
       .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
     expect([...documents.entries()]).toEqual(before);
+  });
+});
+
+describe('Only the facilitator read loads the private calculation audits (server review 9)', () => {
+  const AUDITS = 'sessions/s1/candidateCalculationAudits';
+
+  it('reads no calculation audits for a member workspace read or a candidate action', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    expect(transactionReads).not.toContain(AUDITS);
+  });
+
+  it('still gives the facilitator its group\'s private calculations', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
+
+    expect(gm.privateCalculations).toEqual([expect.objectContaining({ requestId: 'aegis-crossing' })]);
   });
 });
