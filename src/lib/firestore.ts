@@ -3406,7 +3406,21 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
       occurredAt: rawOutcome.occurredAt,
     }
     : undefined;
-  const gameOutcome = pursuitFailureOutcome ?? totalFleetLossOutcome;
+  const candidateSuccessOutcome = rawOutcome && typeof rawOutcome === 'object' && !Array.isArray(rawOutcome) &&
+    rawOutcome.type === 'game-outcome' && rawOutcome.result === 'success' &&
+    rawOutcome.cause === 'candidate-complete' && ['N', 'O', 'P'].includes(String(rawOutcome.candidateCode)) &&
+    Number.isSafeInteger(rawOutcome.cycle) && rawOutcome.cycle >= 0 && typeof rawOutcome.occurredAt === 'string' &&
+    Object.keys(rawOutcome).every((key) => ['type', 'result', 'cause', 'candidateCode', 'cycle', 'occurredAt'].includes(key))
+    ? {
+      type: 'game-outcome' as const,
+      result: 'success' as const,
+      cause: 'candidate-complete' as const,
+      candidateCode: rawOutcome.candidateCode as 'N' | 'O' | 'P',
+      cycle: rawOutcome.cycle as number,
+      occurredAt: rawOutcome.occurredAt,
+    }
+    : undefined;
+  const gameOutcome = pursuitFailureOutcome ?? totalFleetLossOutcome ?? candidateSuccessOutcome;
   const rawSurvivors = data.survivorOutcome;
   const survivorKeys = [
     'type', 'cycle', 'occurredAt', 'fleetShipPopulation', 'survivingShipPopulation',
