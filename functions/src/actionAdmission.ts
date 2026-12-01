@@ -994,6 +994,24 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: 'Before the receipt: a pending replacement, a mutinous AEGIS and the ' +
       'console rules are refused, and a GM needs a scoped GM ship write grant for aegis.',
   },
+  executeCandidateAction: {
+    actor: [
+      ['active-player', 'player-role'],
+      ['active-player', 'verified-facilitator'],
+    ],
+    wolfAttack: { exception: 'A fresh candidate action is refused while the current Wolf attack is ' +
+      'unresolved (Coordination is closed); an exact original receipt still replays.' },
+    revision: 'required',
+    revisionFields: ['expectedRevision', 'expectedGroupId'],
+    callSite: 'A player must belong to the expected current fleet group, which must hold an entitled ' +
+      'arrival or scout discovery of the candidate. Ship actions need the ship counter authority of an ' +
+      'active role aboard that ship, or a GM scoped ship write grant; research needs the current Shepherd ' +
+      'Scientist holding Endeavour; an Engineering Shuttle needs its current holder; Ring sabotage is ' +
+      'facilitator-only. Fresh actions need the active phase and an open Coordination Phase.',
+    handlerAuthorization: 'Ring sabotage and fleet-group choice are facilitator-only in the domain step; ' +
+      'ship, research and shuttle actions are limited to the current ship crew, Scientist or shuttle holder.',
+    ownReceipt: 'Ported with the preserved PC10 candidate (aa9dca78): its request-bound receipt in candidateActionReceipts stores the actor fingerprint and the committed reply, and the Ring passage and Nebula jump results that recovery replays after debrief. Moving it onto the module would change those stored shapes and the retained candidate evidence; migration is a follow-up.',
+  },
   extendAirspaceWindow: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'holds',
@@ -1628,6 +1646,18 @@ export const ACTION_ADMISSION = {
       'control, is a member of a current fleet group containing Boa\'s single docked host, with ' +
       'pending replacement and replacement role refused, Capybara expansion enabled, active phase ' +
       'and current cycle; a candidate-disposition player is refused.',
+  },
+  readCandidateWorkspace: {
+    actor: [
+      ['active-player', 'player-role'],
+      ['active-player', 'verified-facilitator'],
+    ],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read-only candidate workspace for the caller\'s current fleet group (a player) or a chosen ' +
+      'group (the GM); only entitled discoveries appear; private calculations reach only a verified GM ' +
+      'instance; it stays readable after the ending so original results remain available.',
   },
   readEndeavourEcmDeviceWorkspace: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -2326,6 +2356,15 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Runs on each session write whose closure schedule changed; enqueues the deadline or ' +
       'pause-watch task and never mutates a session.',
+  },
+  selectCandidateEdition: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'required',
+    revisionFields: ['expectedRevision', 'expectedGroupId'],
+    callSite: 'Only the verified GM instance, while the session is active; the N/O rules edition locks once ' +
+      'any fleet group starts a Ring or Nebula action.',
+    ownReceipt: 'Ported with the preserved PC10 candidate (aa9dca78): its request-bound receipt in candidateActionReceipts stores the actor fingerprint and the committed reply, and the Ring passage and Nebula jump results that recovery replays after debrief. Moving it onto the module would change those stored shapes and the retained candidate evidence; migration is a follow-up.',
   },
   sendFleetGroupMessage: {
     actor: [['active-player']],
