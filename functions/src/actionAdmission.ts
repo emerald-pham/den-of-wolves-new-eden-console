@@ -474,7 +474,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision'],
     callSite: 'Holder of both the shuttle control and the pending departure, in its fleet group; ' +
       'craft not committed to a mission; expectedDepartureRequestId and expectedCycle also ' +
-      'compared.',
+      'compared. In-play refusal: requireShipInPlay refuses a requested destination that left the ' +
+      'fleet\'s play after the request (#598).',
     handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
     actorAfterReceipt: 'The holder of both the shuttle control and its pending departure, refused with the ' +
       'failed-precondition conflict its domain step always gave; a former holder still reads back a command ' +
@@ -615,15 +616,17 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'openDiscards, addFacilitatorCards, resolve and exploreSystems are ' +
+    callSite: 'openDiscards, addFacilitatorCards, resolve, exploreSystems and facilitatorDropOff are ' +
       'facilitator-only; other commands need a recorded mission participant (Mission Leader for ' +
       'distributeExtraCard and dropOff); the player path checks neither role nor escape state; a ' +
       'mismatch records and returns a stale reply. In-play refusal: a dropOff (prepareRewardDelivery, ' +
       'also the Boa reclamation route) refuses a destination ship out of the fleet\'s play and leaves ' +
-      'the mission resolved for another legal ship (#594).',
+      'the mission resolved for another legal ship (#594). facilitatorDropOff delivers to an active ' +
+      'ship in play, only when every ship the leader could choose at resolution is out of the ' +
+      'fleet\'s play (#598).',
     handlerAuthorization: 'The player path admits only a recorded mission participant (the Mission ' +
-      'Leader for distributeExtraCard and dropOff), and openDiscards, addFacilitatorCards, resolve ' +
-      'and exploreSystems are facilitator-only.',
+      'Leader for distributeExtraCard and dropOff), and openDiscards, addFacilitatorCards, resolve, ' +
+      'exploreSystems and facilitatorDropOff are facilitator-only.',
     openQuestion: 'Disagrees with discardPrivateMissionCard: the legacy discard requires role ' +
       'player, while this command\'s discardCard accepts any active member who is a recorded ' +
       'participant; neither refuses an escaping player.',
@@ -779,7 +782,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision'],
     callSite: 'Module\'s own active check (role player, escape refused, presence fresh) without a ' +
       'pending-replacement refusal; holder of the transit and control in the transit fleet group; ' +
-      'refused after the ordinary airspace deadline.',
+      'refused after the ordinary airspace deadline. In-play refusal: a destination that left the ' +
+      'fleet\'s play during the transit takes no docking; the shuttle stays in transit (#598).',
     openQuestion: 'completeShuttleArrival does not refuse a pending replacement ' +
       '(replacementStatus), while requestShuttleDeparture, beginShuttleTransit and ' +
       'retargetShuttleTransit do through requirePlayerShipActionAuthority.',
@@ -2092,7 +2096,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision'],
     callSite: 'Current shuttle holder in its fleet group; craft not committed to an away mission; ' +
       'SNN Press shuttle refused when Press is disabled; open airspace or Press access; ' +
-      'expectedCycle also compared.',
+      'expectedCycle also compared. In-play refusal: requireShipInPlay refuses a destination out of ' +
+      'the fleet\'s play (#598).',
     handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
     actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict its domain step ' +
       'always gave; a former holder still reads back a command they committed.',
@@ -2259,7 +2264,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision'],
     callSite: 'Holder of both the transit and the shuttle control, caller\'s fleet group must ' +
       'equal the transit\'s; role is not checked, and escape and pending replacement are refused ' +
-      'only when role is player; open airspace; expectedCycle also compared.',
+      'only when role is player; open airspace; expectedCycle also compared. In-play refusal: ' +
+      'requireShipInPlay refuses a new destination out of the fleet\'s play (#598).',
     openQuestion: 'retargetShuttleTransit does not require role player, while ' +
       'requestShuttleDeparture, beginShuttleTransit and completeShuttleArrival do.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement and, for role ' +
@@ -2824,8 +2830,9 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Player path is the shuttle\'s printed owner (owner role holder), not necessarily ' +
       'the current holder, and must not send instanceId; the target must be an active player in the ' +
-      'owner\'s fleet group; Coordination phase. No in-play refusal: an active quarantine still ' +
-      'limits a ship that reached New Eden to one inbound shuttle per cycle (#595).',
+      'owner\'s fleet group; Coordination phase. In-play refusal: after the quarantine limit (#595), ' +
+      'requireShipInPlay refuses a handoff or reclaim that would dock the shuttle at a ship out of the ' +
+      'fleet\'s play; a shuttle already docked there may still be handed to a ship in play (#598).',
     openQuestion: 'The printed owner role, not the current control holder, is the player who may ' +
       'transfer control.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement, a player presenting a GM ' +

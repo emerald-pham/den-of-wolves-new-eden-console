@@ -235,10 +235,13 @@ const COMMAND_FIELDS: Readonly<Record<LifecycleCommandType, readonly string[]>> 
   resolve: [],
   exploreSystems: ['opportunityId', 'targetCoordinates'],
   dropOff: ['shipId'],
+  facilitatorDropOff: ['shipId'],
 };
 
 const COMMAND_TYPES = Object.keys(COMMAND_FIELDS) as LifecycleCommandType[];
-const GM_COMMANDS = new Set<LifecycleCommandType>(['openDiscards', 'addFacilitatorCards', 'resolve', 'exploreSystems']);
+const GM_COMMANDS = new Set<LifecycleCommandType>([
+  'openDiscards', 'addFacilitatorCards', 'resolve', 'exploreSystems', 'facilitatorDropOff',
+]);
 const LEADER_COMMANDS = new Set<LifecycleCommandType>(['distributeExtraCard', 'dropOff']);
 const PARTICIPANT_COMMANDS = new Set<LifecycleCommandType>([
   'requestExtraCards', 'discardCard', 'reclamatorSalvage', 'assignCards',
@@ -544,7 +547,7 @@ export function createAwayMissionLifecycleCallables(
             session: sessionSnapshot, mission: missionSnapshot, record, commandType: parsed.command.type,
             opportunityId: parsed.command.opportunityId, targetCoordinates: parsed.command.targetCoordinates,
           }) : undefined;
-        const commitDelivery = parsed.command.type === 'dropOff'
+        const commitDelivery = parsed.command.type === 'dropOff' || parsed.command.type === 'facilitatorDropOff'
           ? await dependencies.prepareRewardDelivery({
             transaction: rawTransaction, sessionId: parsed.sessionId, missionId: parsed.missionId,
             session: sessionSnapshot, mission: missionSnapshot, record,
@@ -800,6 +803,7 @@ function parseCallableCommand(value: unknown): ParsedCallableCommand {
         opportunityId: value.opportunityId as string, targetCoordinates: value.targetCoordinates as string[] };
       break;
     case 'dropOff':
+    case 'facilitatorDropOff':
       if (!safePathSegment(value.shipId)) fail('invalid-argument', 'Invalid mission reward drop-off ship.');
       command = { type, requestId, expectedRevision: expectedRevision as number, shipId: value.shipId as string };
       break;

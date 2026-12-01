@@ -1149,6 +1149,20 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
       legalDropOffShipIds = group.vesselIds.filter((shipId) =>
         navigation.shipGalacticCoordinates[shipId] === missionCoordinate);
     }
+    if (commandType === 'facilitatorDropOff') {
+      // #598: when every ship the Mission Leader could choose at resolution has
+      // left the fleet's play, the facilitator may finish the mission at any
+      // active ship still in play. Otherwise the leader's own route stands and
+      // the facilitator has no choice (an empty list is refused).
+      const closures = session.get('shipActionClosures');
+      const damage = shipDamage(session.get('shipDamage'));
+      const leaderStranded = record.legalDropOffShipIds.length > 0 &&
+        record.legalDropOffShipIds.every((shipId) => shipOutOfPlay(closures, shipId));
+      legalDropOffShipIds = leaderStranded
+        ? activeVesselIdsForSession(session).filter((shipId) =>
+          !shipOutOfPlay(closures, shipId) && damage[shipId]?.destroyed !== true)
+        : [];
+    }
 
     return {
       currentCycle: currentCycle as number,
