@@ -294,7 +294,8 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
 
   /**
    * Boarding: any special choice the server offers one of `specialActors`
-   * (Wolf Commander, EO, Captain, militia leader, facilitator) is answered;
+   * (Wolf Commander, EO, Captain, militia leader, facilitator), or after a few
+   * idle passes any of `actors`, is answered;
    * each pending defence choice is made by the first current crew actor in
    * `actors` the server offers it to. Exact retries replay.
    */
@@ -303,10 +304,22 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
     const choosers = [...new Set((specialActors ?? [cast.commander, f.byRole('executive-officer'), cast.captain,
       f.byRole('rosal-militia-leader'), gm]).filter(Boolean))];
     const boarding = [];
+    // Waiting passes with nothing offered. After a few, every other actor is
+    // asked for a special choice too; a long wait fails with the stage it held.
+    let idle = 0;
+    const wait = async state => {
+      if (++idle > 160) {
+        throw new Error(`Boarding made no progress: ${JSON.stringify({ currentStep: state.currentStep, status: state.status,
+          revision: state.revision, boarding: state.decisionSummary?.boarding ?? null,
+          defenceChoices: Object.keys(state.boardingDefenceChoices ?? {}) })}`);
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    };
     for (let i = 0; i < 600 && (await stateRef.get()).get('status') !== 'resolved'; i++) {
       const state = (await stateRef.get()).data();
       let specialActor, specialView;
-      for (const actor of choosers) {
+      const askers = idle >= 4 ? [...choosers, ...actors.filter(actor => !choosers.includes(actor))] : choosers;
+      for (const actor of askers) {
         const response = await call(actor, 'getWolfBoardingSpecialChoice', { sessionId, ...(actor === gm ? { instanceId } : {}) });
         if (response.status === 200 && response.result.type === 'wolf-boarding-special-choice-view') {
           specialActor = actor; specialView = response.result; break;
@@ -318,7 +331,9 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
           choice: boardingSpecialCommand(choice), ...(choice.kind === 'commander-ruling' ? { instanceId } : {}) };
         const result = await command(specialActor, 'commitWolfBoardingSpecialChoice', request);
         assert.deepEqual(await command(specialActor, 'commitWolfBoardingSpecialChoice', request), result);
-        boarding.push({ special: choice.kind, ...(choice.targetShipId ? { shipId: choice.targetShipId } : {}) });
+        boarding.push({ special: choice.kind, ...(choice.targetShipId ? { shipId: choice.targetShipId } : {}),
+          ...(choosers.includes(specialActor) ? {} : { actorRoleId: f.roles[f.players.indexOf(specialActor)] ?? null }) });
+        idle = 0;
         await new Promise(resolve => setTimeout(resolve, 200));
         continue;
       }
@@ -326,7 +341,7 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
       // choice is already authoritative even before that projection catches up.
       const pending = state.decisionSummary?.boarding?.targets?.find(choice => choice.status === 'pending' &&
         !state.boardingDefenceChoices?.[choice.targetShipId]);
-      if (!pending) { await new Promise(resolve => setTimeout(resolve, 250)); continue; }
+      if (!pending) { await wait(state); continue; }
       let crew, view;
       const offered = [];
       for (const actor of actors.filter(actor => pending.actors.some(candidate => candidate.uid === actor.localId))) {
@@ -338,7 +353,7 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
       }
       if (!crew && offered.every(entry => entry.reason === 'not-your-choice')) {
         // Another boarding stage (a special choice or a server step) is ahead of this defence.
-        await new Promise(resolve => setTimeout(resolve, 250));
+        await wait(state);
         continue;
       }
       assert.ok(crew && view, `A current crew actor must own each pending boarding choice (${pending.targetShipId}: ${JSON.stringify(offered)}).`);
@@ -347,6 +362,7 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
       const result = await command(crew, 'commitWolfBoardingDefenceChoice', request);
       assert.deepEqual(await command(crew, 'commitWolfBoardingDefenceChoice', request), result);
       boarding.push({ shipId: view.targetShipId, securityTeams: request.securityTeams });
+      idle = 0;
     }
     return boarding;
   }

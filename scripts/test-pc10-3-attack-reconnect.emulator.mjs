@@ -10,11 +10,11 @@
 //   42. The AEGIS Executive Officer, who locked Long Range dice through the
 //       console, still finds them locked after a reconnect; the exact retry
 //       replays without a second effect and a new request is refused.
-//   43. A peer (the Quellon Explorer) is denied the Executive Officer's private
+//   43. A peer (the AEGIS Wing Commander) is denied the Executive Officer's private
 //       Long Range dice after the EO's reconnect, by the callable and the rules.
 //
 // Evidence class: normal authenticated local emulator gameplay on this
-// worktree's own row. The Executive Officer and the Quellon Explorer are real
+// worktree's own row. The Executive Officer and the Wing Commander are real
 // browser members (installed Chrome, headless automation profile) that join
 // through the ordinary UI and use their own consoles. The GM and the other 16
 // crew are authenticated HTTP actors on the production callables
@@ -32,6 +32,11 @@
 //   4. the EO's exact replay and new-request checks, and both members' denial
 //      and positive-control callables, go through each page's own Firebase SDK
 //      and Auth (the app's callable), not a rendered control;
+//   4a. the Wing Commander's driver commands (opening Coordination twice,
+//      Starlight's departure and transit, and its two fighter launch reads)
+//      also go through its page's own SDK and Auth, not its console controls.
+//      The peer is the Wing Commander, an AEGIS crew member, because a smaller
+//      ship can be destroyed by the attack, which ends that member's console;
 //   5. boarding choices are made by the driver; one the server offers only to
 //      a browser member (in practice the EO's boarding rerolls) is sent through
 //      that page's own SDK, not its boarding panel (HTTP actors are tried
@@ -73,6 +78,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
     shortcuts: ['local GM access grant', 'Team Phase deadline moved into the past per Coordination opening',
       'cycle 2 briefing cleared by the Icebreaker Captain HTTP actor',
       "EO replay/new-request and both members' denial/positive-control callables via each page's own SDK",
+      "Wing Commander's driver commands (Coordination, transit, launch reads) via its page's own SDK",
       'boarding choices offered only to a browser member sent via its page SDK', 'Admin SDK read-only comparisons',
       'peer denial via Firestore REST with the peer token', 'no scheduled lease-expiry sweep in the emulator'],
     checks: {}, steps: [] };
@@ -95,10 +101,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
       app = await startEmulatorApp();
       browser = await chromium.launch({ headless: true, ...(process.env.PC10_3_BROWSER_CHANNEL === 'chromium' ? {} : { channel: 'chrome' }) });
       eo = await openReconnectMember(browser, { uiUrl: app.url, label: 'executive-officer' });
-      peer = await openReconnectMember(browser, { uiUrl: app.url, label: 'quellon-explorer' });
+      peer = await openReconnectMember(browser, { uiUrl: app.url, label: 'wing-commander' });
       f = await createPc07AuthenticatedSession('PC10.3 attack reconnect proof', 18, { keepAlive: true, serializeFixtureCalls: true,
-        joinBrowserPlayers: { 'executive-officer': eo.join, 'quellon-explorer': peer.join } });
-      const members = new Map([[f.byRole('executive-officer').localId, eo], [f.byRole('quellon-explorer').localId, peer]]);
+        joinBrowserPlayers: { 'executive-officer': eo.join, 'wing-commander': peer.join } });
+      const members = new Map([[f.byRole('executive-officer').localId, eo], [f.byRole('wing-commander').localId, peer]]);
       driver = createWolfAttackDriver(f, { call: async (actor, name, data) => {
         const member = members.get(actor.localId);
         if (!member) return f.call(actor, name, data);
@@ -106,9 +112,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
         return browserReply(await member.callable(name, data));
       } });
       await eo.page.goto(`${app.url}/#/ships/aegis/roles/executive-officer`);
-      await peer.page.goto(`${app.url}/#/ships/quellon/roles/quellon-explorer`);
+      await peer.page.goto(`${app.url}/#/ships/aegis/roles/wing-commander`);
       await eo.until('live EO at its station', s => live(s) && s.seatId === 'executive-officer');
-      await peer.until('live Explorer at its station', s => live(s) && s.seatId === 'quellon-explorer');
+      await peer.until('live Wing Commander at its station', s => live(s) && s.seatId === 'wing-commander');
     });
 
     after(async () => {
@@ -130,7 +136,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
 
     it('L2.2 #244: real attack stage and result replace the cache; locked dice stay locked; a peer is denied the private dice', async () => {
       const eoActor = f.byRole('executive-officer');
-      const peerActor = f.byRole('quellon-explorer');
+      const peerActor = f.byRole('wing-commander');
       const { stateRef } = driver;
       const attack = async () => (await stateRef.get()).data();
       const audienceRef = f.db.doc(`sessions/${f.sessionId}/wolfAttackAudience/current`);
