@@ -634,10 +634,16 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         await delay(500);
       }
       // Each range: the Executive Officer fires every available AEGIS weapon at the first live contacts.
+      const STEPS = ['long-range', 'medium-range', 'short-range', 'boarding'];
       for (const range of ['long-range', 'medium-range', 'short-range']) {
-        const reached = await waitFor(attackState, (s) => s?.currentStep === range || s?.status === 'resolved' ||
-          s?.currentStep === 'boarding', range);
+        // A range with nothing to fire is resolved by the server; the attack can open on a later step.
+        const reached = await waitFor(attackState, (s) => s?.status === 'resolved' ||
+          STEPS.indexOf(s?.currentStep) >= STEPS.indexOf(range), range);
         if (reached.status === 'resolved' || reached.currentStep === 'boarding') break;
+        if (reached.currentStep !== range) {
+          attack.ranges.push({ range, status: 'resolved-by-server-before-opening' });
+          continue;
+        }
         const owner = await firstOffered(['executive-officer'], 'getWolfRangeActionChoice', {},
           (view) => Array.isArray(view.eligibleActions));
         if (!owner) { attack.ranges.push({ range, owner: null }); continue; }
