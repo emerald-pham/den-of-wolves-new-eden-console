@@ -7361,6 +7361,7 @@ function retainedShuttleTransitionForDestruction(
   destroyedHostShipId: string,
   retainedAt: string,
   livingHostIds: readonly string[],
+  remedyTiming: 'coordination-phase' | 'wolf-attack-hold' = 'coordination-phase',
 ) {
   const activeRoleIds = sessionActiveRoleIds(session);
   const rawDockings = session.get('shuttleDockings') ?? initialShuttleDockingsForRoles(activeRoleIds);
@@ -7414,8 +7415,12 @@ function retainedShuttleTransitionForDestruction(
     throw commandError(
       'failed-precondition',
       `The ${craftName} custody record does not match this session's players, so ${shipName} cannot be ` +
-        `destroyed with it aboard. Have the facilitator use Hand off control in Shuttle control to give it to ` +
-        "a connected player in its printed owner's fleet group. It docks at that player's ship. Then try again.",
+        // Outside a Wolf attack hold the facilitator's handoff is a Coordination
+        // Phase action (b2fix4 finding 7); the hold admits it at once.
+        `destroyed with it aboard. ${remedyTiming === 'wolf-attack-hold' ? 'Have' : 'In the Coordination Phase, have'} ` +
+        "the facilitator use Hand off control in Shuttle control to give it to a connected player in its printed " +
+        "owner's fleet group. It docks at that player's ship." +
+        (remedyTiming === 'wolf-attack-hold' ? '' : ' Then try again.'),
       'conflict',
     );
   };
@@ -28809,7 +28814,8 @@ async function reconcileWolfAttackBoarding(
     shuttleTransitions = destructionTargets.map((target) => ({
       target,
       transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt,
-        livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage, session.get('shipActionClosures'))),
+        livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage, session.get('shipActionClosures')),
+        'wolf-attack-hold'),
     })).filter(({ transition }) => transition !== undefined);
   } catch (error) {
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
