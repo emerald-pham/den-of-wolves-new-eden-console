@@ -81,19 +81,19 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     record('session started', { cycle: (await session.get()).get('currentTurn') });
 
     const calls = [];
-    async function call(actor, name, data = {}) {
+    const call = async (actor, name, data = {}) => {
       const reply = await f.call(actor, name, { sessionId, ...data });
       calls.push({ name, status: reply.status, ...(reply.error ? { error: reply.error.status } : {}) });
       return reply;
     }
-    async function accepted(actor, name, data = {}) {
+    const accepted = async (actor, name, data = {}) => {
       const reply = await call(actor, name, data);
       assert.equal(reply.status, 200, `${name}: ${reply.error?.message ?? 'denied'}`);
       return reply.result;
     }
     // The browser account's own Auth token over the callable HTTP protocol (the
     // r4 attempt's in-page SDK call returned an undecodable 'internal' reply).
-    async function asBrowser(member, name, data) {
+    const asBrowser = async (member, name, data) => {
       // After a reload, wait for the page's own Auth session to be restored.
       await member.until('Auth restored', (state) => Boolean(state.uid));
       const reply = await f.call(await member.token(), name, data);
@@ -103,7 +103,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     }
     const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
     const stationRef = db.doc(`sessions/${sessionId}/serverState/ancientStation`);
-    async function waitFor(read, predicate, label, timeout = 90_000) {
+    const waitFor = async (read, predicate, label, timeout = 90_000) => {
       const deadline = Date.now() + timeout;
       let last;
       while (Date.now() < deadline) {
@@ -122,12 +122,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     const claimedAt = typeof lease.claimedAt === 'string' ? lease.claimedAt : lease.claimedAt.toDate().toISOString();
     // The facilitator's ship write grant selects one ship at a time.
     let grantedShip;
-    async function grant(shipId) {
+    const grant = async (shipId) => {
       if (grantedShip === shipId) return;
       await accepted(gm, 'setGmShipConsoleWriteGrant', { instanceId, shipId, enabled: true, claimedAt });
       grantedShip = shipId;
     }
-    async function repairDamagedShips(label) {
+    const repairDamagedShips = async (label) => {
       const damage = (await session.get()).get('shipDamage') ?? {};
       const repaired = [];
       for (const shipId of FLEET_SHIPS) {
@@ -187,7 +187,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     // ---- Combat: the arrival attack, then same-cycle repeats until no Wolf survives.
     const eo = byRole('executive-officer');
     const wingCommander = byRole('wing-commander');
-    async function runAttack(number) {
+    const runAttack = async (number) => {
       const attack = { number };
       if (number === 1) {
         const options = await accepted(gm, 'getWolfAttackThreatWindowOptions', { instanceId, targetGroupId: 'fleet-1' });
@@ -236,7 +236,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       // The server's own automatic choices (for example an uncharged PDF wing)
       // can advance the attack revision between a read and a choice. Like the
       // console, refresh and choose again when the server answers "stale".
-      async function chooseFresh(actor, readName, readData, choose) {
+      const chooseFresh = async (actor, readName, readData, choose) => {
         for (let attempt = 1; attempt <= 3; attempt += 1) {
           const view = await accepted(actor, readName, readData);
           if (!view.eligible) return;
