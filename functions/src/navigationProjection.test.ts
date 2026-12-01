@@ -249,7 +249,7 @@ it('forks a split fleet score before movement and keeps every group independent'
     { id: 'fleet-1', vesselIds: ['shepherd'] },
     { id: 'fleet-2', vesselIds: ['dione'] },
     { id: 'fleet-3', vesselIds: ['quellon'] },
-  ], 'dione', '8378', 'A');
+  ], 'dione', '8378', 'A', '0000');
   expect(moved.pursuitGroups).toEqual({ 'fleet-1': 8, 'fleet-2': 2, 'fleet-3': 5 });
 });
 
@@ -309,19 +309,22 @@ it('reduces only the moving fleet group by the destination printed depth from 00
     { id: 'fleet-2', vesselIds: ['shepherd'] },
   ];
 
-  const outbound = adjustPursuitForMovement(current, groups, 'dione', '8378', 'A');
+  const outbound = adjustPursuitForMovement(current, groups, 'dione', '8378', 'A', '0000');
   expect(outbound.pursuitGroups).toEqual({ 'fleet-1': 2, 'fleet-2': 9 });
 
+  // #626: pursuit is recalculated from the distance after each jump, so one
+  // system back toward 0000 raises it by one instead of subtracting depth 5 again.
   const oneStepHome = adjustPursuitForMovement(
     { ...outbound, shipGalacticCoordinates: { dione: '8378', shepherd: '5143' } },
     groups,
     'dione',
     '3068',
     'A',
+    '8378',
   );
-  expect(oneStepHome.pursuitGroups).toEqual({ 'fleet-1': 0, 'fleet-2': 9 });
+  expect(oneStepHome.pursuitGroups).toEqual({ 'fleet-1': 3, 'fleet-2': 9 });
 
-  expect(adjustPursuitForMovement(current, groups, 'dione', '4888', 'A').pursuitGroups)
+  expect(adjustPursuitForMovement(current, groups, 'dione', '4888', 'A', '0000').pursuitGroups)
     .toEqual({ 'fleet-1': 1, 'fleet-2': 9 });
 });
 
@@ -330,18 +333,19 @@ it('rejects ambiguous or unprinted movement pursuit authority', () => {
     shipGalacticCoordinates: { dione: '0000' },
     pursuitGroups: { 'fleet-1': 8 },
   }, ['dione']);
-  expect(() => adjustPursuitForMovement(current, [], 'dione', '5143', 'A'))
+  expect(() => adjustPursuitForMovement(current, [], 'dione', '5143', 'A', '0000'))
     .toThrow(/exactly one fleet group/i);
   expect(() => adjustPursuitForMovement(current, [
     { id: 'fleet-1', vesselIds: ['dione'] },
     { id: 'fleet-2', vesselIds: ['dione'] },
-  ], 'dione', '5143', 'A')).toThrow(/exactly one fleet group/i);
+  ], 'dione', '5143', 'A', '0000')).toThrow(/exactly one fleet group/i);
   expect(() => adjustPursuitForMovement(
     { ...current, pursuitGroups: {} },
     [{ id: 'fleet-1', vesselIds: ['dione'] }],
     'dione',
     '5143',
     'A',
+    '0000',
   )).toThrow(/no pursuit authority/i);
   expect(() => adjustPursuitForMovement(
     current,
@@ -349,6 +353,7 @@ it('rejects ambiguous or unprinted movement pursuit authority', () => {
     'dione',
     '9999',
     'A',
+    '0000',
   )).toThrow(/unprinted/i);
 });
 
@@ -364,7 +369,44 @@ it.each([
   expect(adjustPursuitForMovement(current, [
     { id: 'fleet-1', vesselIds: ['dione'] },
     { id: 'fleet-2', vesselIds: ['shepherd'] },
-  ], 'dione', coordinate, chart).pursuitGroups).toEqual({ 'fleet-1': 8, 'fleet-2': 9 });
+  ], 'dione', coordinate, chart, '0000').pursuitGroups).toEqual({ 'fleet-1': 8, 'fleet-2': 9 });
+});
+
+describe('pursuit is recalculated once per fleet-group jump from its distance to 0000 (#626)', () => {
+  const sixShips = ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
+  const oneGroup = [{ id: 'fleet-1', vesselIds: sixShips }];
+  /** Jump each ship in turn, as the movement callables do: after each move the navigation holds the new fix. */
+  function jumpInTurn(start: Record<string, string>, pursuit: number, destination: string) {
+    let current = navigationState({ shipGalacticCoordinates: start, pursuitGroups: { 'fleet-1': pursuit } }, sixShips);
+    const scores: number[] = [];
+    for (const shipId of sixShips) {
+      const origin = current.shipGalacticCoordinates[shipId]!;
+      const moved = { ...current, shipGalacticCoordinates: { ...current.shipGalacticCoordinates, [shipId]: destination } };
+      current = adjustPursuitForMovement(moved, oneGroup, shipId, destination, 'A', origin);
+      scores.push(current.pursuitGroups['fleet-1']!);
+    }
+    return scores;
+  }
+
+  it('reduces a group once when its six ships jump one system out of 0000', () => {
+    const atStart = Object.fromEntries(sixShips.map((shipId) => [shipId, '0000']));
+    // Cycle 1: 2 per turn, one system away from 0000.
+    expect(jumpInTurn(atStart, 2, '5143')).toEqual([1, 1, 1, 1, 1, 1]);
+  });
+
+  it('reduces a group by the distance gained, not the full depth again, on a later jump', () => {
+    const atDepthOne = Object.fromEntries(sixShips.map((shipId) => [shipId, '5143']));
+    // Cycle 3 at depth 1 is 6 - 1 = 5; the fleet then jumps to depth 2: 6 - 2 = 4.
+    expect(jumpInTurn(atDepthOne, 5, '9997')).toEqual([4, 4, 4, 4, 4, 4]);
+  });
+
+  it('raises pursuit when the group falls back toward 0000', () => {
+    const current = navigationState({
+      shipGalacticCoordinates: { dione: '5143' }, pursuitGroups: { 'fleet-1': 9 },
+    }, ['dione']);
+    expect(adjustPursuitForMovement(current, [{ id: 'fleet-1', vesselIds: ['dione'] }], 'dione', '0000', 'A', '5143')
+      .pursuitGroups).toEqual({ 'fleet-1': 10 });
+  });
 });
 
 it('replaces a player projection so valid pursuit becomes pending when authority disappears', () => {

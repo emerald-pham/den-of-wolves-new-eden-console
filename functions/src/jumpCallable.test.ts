@@ -3931,12 +3931,55 @@ describe('#611 jump damage handles a craft nobody holds as the Wolf attack does'
     const draw = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/damageDraws/damage-destroyed-dione')?.[1];
     expect(draw).toMatchObject({ type: 'ship-destroyed', shipId: 'dione' });
     expect(draw).not.toHaveProperty('unheldCraftAtDestroyedHosts');
-    expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/damage-destroyed-dione', expect.objectContaining({
+    expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-dione', expect.objectContaining({
       type: 'unheld-craft-at-destroyed-host', shipId: 'dione',
       unheldCraftAtDestroyedHosts: {
         parked: [expect.objectContaining({ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis' })],
         stranded: [],
       },
     }));
+  });
+});
+
+describe('pursuit changes once per fleet-group jump, by the distance the group gained (#626)', () => {
+  const navigationPursuit = () => (mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/serverState/navigation')?.[1] as Record<string, unknown> | undefined)?.pursuitGroups;
+
+  it.each(['a facilitator move', 'a ship jump', 'an adjudicated failed jump'] as const)(
+    'leaves pursuit unchanged when %s follows the group into a system it already reached', async (route) => {
+      // Dione already jumped the group one system out; its score was recalculated then.
+      mock.coordinates = { dione: '5143' };
+      mock.pursuitGroups = { 'fleet-1': 1 };
+      if (route === 'a facilitator move') {
+        await expect(moveShipToLocation.run(request({ ...data, requestId: 'follow-move', destination: '5143' })))
+          .resolves.toMatchObject({ destination: '5143' });
+      } else if (route === 'a ship jump') {
+        await expect(jumpShip.run(request({ ...data, requestId: 'follow-jump', destination: '5143' })))
+          .resolves.toMatchObject({ status: 'jumped', destination: '5143' });
+      } else {
+        mock.jumpStates = { aegis: { lastFailureRequestId: 'follow-failure' } };
+        mock.jumpFailures = { 'follow-failure': {
+          type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+          requestId: 'follow-failure', shipId: 'aegis', origin: '0000', destination: '5143',
+          failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: mock.fuel,
+        } };
+        await expect(adjudicateFailedJump.run(request({
+          sessionId: 's1', instanceId: 'bridge', requestId: 'follow-adjudication', expectedRevision: 0,
+          failureRequestId: 'follow-failure', destination: '5143', consequence: 'full-d6-damage',
+        }))).resolves.toMatchObject({ status: 'jumped', destination: '5143' });
+      }
+      expect(navigationPursuit()).toEqual({ 'fleet-1': 1 });
+    },
+  );
+
+  it('reduces pursuit by one when the group goes one system deeper, not by the full depth again', async () => {
+    mock.coordinate = '5143';
+    mock.coordinates = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, '5143']));
+    // Cycle 3 at depth 1: 6 - 1 = 5. At depth 2 it is 6 - 2 = 4.
+    mock.pursuitGroups = { 'fleet-1': 5 };
+    await expect(moveShipToLocation.run(request({ ...data, requestId: 'deeper-move', destination: '9997' })))
+      .resolves.toMatchObject({ destination: '9997' });
+    expect(navigationPursuit()).toEqual({ 'fleet-1': 4 });
   });
 });
