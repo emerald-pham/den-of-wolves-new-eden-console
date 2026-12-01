@@ -1,28 +1,36 @@
+import type { MouseEvent } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 
 /**
- * Whether the station chooser has been shown since the current station-loss
- * notice was raised (#461 story 8). Until it has, a console route that is
- * still mounting is the abandoned one: App sends the player to the chooser
- * and station entry sends nothing. Once the player has seen the chooser, a
- * console route they open is a deliberate reselect, and the notice stays up
- * until that station is active.
+ * Whether the player chose a station on the chooser while the current
+ * station-loss notice is up (#461 story 8). Only such a choice is deliberate:
+ * a console route reached any other way while the notice is pending (the
+ * route that was showing when the station was lost, the address bar, browser
+ * history) is the abandoned one, so App sends the player to the chooser and
+ * station entry sends nothing. A deliberate choice goes ahead under the
+ * notice, which stays until that station is active.
  */
-let chooserShown = false;
+let deliberateChoice = false;
 
 const isStationLoss = (state: ReturnType<typeof useSessionStore.getState>) =>
   state.communicationError?.kind === 'station-selection-required';
 
 useSessionStore.subscribe((state, previous) => {
-  if (isStationLoss(state) && !isStationLoss(previous)) chooserShown = false;
+  if (isStationLoss(state) !== isStationLoss(previous)) deliberateChoice = false;
 });
 
-/** The chooser is on screen with the station-loss notice. */
-export function noteStationChooserShown(): void {
-  if (isStationLoss(useSessionStore.getState())) chooserShown = true;
+/** A click on a link inside the chooser (or a ship's station overview) is a deliberate choice. */
+export function markDeliberateStationChoice(event: MouseEvent<HTMLElement>): void {
+  if (!(event.target instanceof Element) || !event.target.closest('a[href]')) return;
+  if (isStationLoss(useSessionStore.getState())) deliberateChoice = true;
 }
 
-/** A station-loss notice is up and the player has already seen the chooser for it. */
-export function stationChooserShownForNotice(): boolean {
-  return isStationLoss(useSessionStore.getState()) && chooserShown;
+/** Back on the chooser: the next station still has to be chosen there. */
+export function resetDeliberateStationChoice(): void {
+  deliberateChoice = false;
+}
+
+/** A station-loss notice is up and the player chose a station on the chooser for it. */
+export function deliberateStationChoicePending(): boolean {
+  return isStationLoss(useSessionStore.getState()) && deliberateChoice;
 }

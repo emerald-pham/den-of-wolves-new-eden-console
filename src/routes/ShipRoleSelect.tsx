@@ -6,6 +6,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { selectIsGm } from '@/store/useSessionStore';
 import { replacementRoleFor } from '@/data/replacementRoles';
 import type { Seat } from '@/types/game';
+import { markDeliberateStationChoice } from '@/lib/stationReselect';
 
 export default function ShipRoleSelect() {
   const { shipId } = useParams();
@@ -34,7 +35,7 @@ export default function ShipRoleSelect() {
   }
 
   return (
-    <main className="session-mode ship-role-select">
+    <main className="session-mode ship-role-select" onClickCapture={markDeliberateStationChoice}>
       <section className="session-mode__panel cic-frame">
         <div className="ship-role-select__intro">
           <Link className="session-mode__back cic-text-button" to="/console">

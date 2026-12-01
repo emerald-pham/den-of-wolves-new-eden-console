@@ -10,7 +10,7 @@ import {
 } from '@/store/useSessionStore';
 import type { PendingCommand } from '@/store/useSessionStore';
 import { dispatchSessionEvent, dispatchSessionPatch } from '@/lib/sessionDispatch';
-import { stationChooserShownForNotice } from './stationReselect';
+import { deliberateStationChoicePending } from './stationReselect';
 import { writeSessionDraft } from './sessionDraftStorage';
 import { civilUnrestGrievanceDraft } from './civilUnrestGrievanceDraft';
 import type {
@@ -3286,13 +3286,13 @@ async function selectConsoleRoleAttempt(
     : undefined;
   const reselectNotice = before.communicationError?.kind === 'station-selection-required'
     ? before.communicationError : null;
-  if (reselectNotice && !stationChooserShownForNotice() &&
+  if (reselectNotice && !deliberateStationChoicePending() &&
       authorityCheckpointIsCurrent(checkpoint)) {
     // A stale route can finish mounting while App redirects this browser back
     // to the station catalog. Do not let that abandoned route immediately
-    // reclaim the released seat and erase the explanation. Once the chooser
-    // has been shown for this notice, a console route is a deliberate
-    // reselect and may request station authority (#461 story 8).
+    // reclaim the released seat and erase the explanation. Only a station
+    // chosen on the chooser for this notice may request station authority
+    // while it shows (#461 story 8).
     return 'done';
   }
   try {

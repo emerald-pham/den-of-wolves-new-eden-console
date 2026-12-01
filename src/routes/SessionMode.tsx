@@ -14,6 +14,7 @@ import { isJointEngineeringRoleAvailable } from '@/data/rolePresets';
 import type { GameSession, Player, RoleBrief, Seat, Voyage33Admission } from '@/types/game';
 import { replacementRoleFor } from '@/data/replacementRoles';
 import CandidateRevealPanel from '@/components/CandidateRevealPanel';
+import { markDeliberateStationChoice } from '@/lib/stationReselect';
 
 const MODE_LABELS: Record<ConsoleMode, string> = {
   gm: 'GM',
@@ -170,7 +171,7 @@ export function FleetRoster({
     'replacement',
   ) ? replacementRole : undefined;
   return (
-    <main className="fleet-roster">
+    <main className="fleet-roster" onClickCapture={markDeliberateStationChoice}>
       <header className="fleet-roster__header">
         {gmJoinAvailable && (
           <Link

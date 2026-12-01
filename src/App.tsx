@@ -38,7 +38,7 @@ import EndgameDialog from '@/components/EndgameDialog';
 import EscapeState from '@/routes/EscapeState';
 import ReplacementRoleWorkspace from '@/routes/ReplacementRoleWorkspace';
 import { isSessionRoute, restoreSessionRoute } from '@/lib/sessionRoute';
-import { noteStationChooserShown, stationChooserShownForNotice } from '@/lib/stationReselect';
+import { deliberateStationChoicePending, resetDeliberateStationChoice } from '@/lib/stationReselect';
 import { shouldLoadAwayMissionDiscardPanel } from '@/lib/awayMissionVisibility';
 import { createSessionListener, playerAuthorityKey, type PendingStationRelease } from '@/lib/sessionListener';
 
@@ -169,11 +169,11 @@ function AppRoutes() {
   useEffect(() => {
     if (communicationError?.kind !== 'station-selection-required') return;
     if (location.pathname === '/console') {
-      noteStationChooserShown();
+      resetDeliberateStationChoice();
       return;
     }
-    // A route opened from the chooser is a deliberate reselect (#461 story 8).
-    if (stationChooserShownForNotice()) return;
+    // A station chosen on the chooser is a deliberate reselect (#461 story 8).
+    if (deliberateStationChoicePending()) return;
     navigate('/console', { replace: true });
   }, [communicationError?.kind, location.pathname, navigate]);
 
