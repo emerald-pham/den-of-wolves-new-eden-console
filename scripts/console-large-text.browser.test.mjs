@@ -1567,3 +1567,28 @@ test('with Safari\'s SF Mono width on 320 and 390 px phones, console tabs, syste
   }
   assert.deepEqual(failures, [], `Console words split with SF Mono's width:\n${failures.join('\n')}`);
 });
+
+// Typography review 0.5.90, finding 2: on the Roles screen the AEGIS card's console
+// status (HELD BY YOU) and its action arrow are ICN-blue text, so each must reach the
+// 4.5:1 its nation line holds (#612).
+test('the Roles screen AEGIS card\'s ICN-blue console status and action arrow have readable contrast', async () => {
+  const failures = [];
+  const checked = new Set();
+  for (const viewport of [DESKTOP, NARROW_PHONE]) {
+    await withConsolePage(ROLES_PAGE, viewport, async (page) => {
+      await page.locator('.fleet-card--aegis .fleet-card__console-status').first().waitFor({state: 'visible', timeout: 15_000});
+      await page.screenshot({path: `${EVIDENCE}/roles-blue-text-${viewport.width}x${viewport.height}-root16.png`, fullPage: true});
+      for (const probe of await measureBlueTextContrast(page, '.fleet-card--aegis')) {
+        checked.add(probe.label.replace(/ ".*$/, ''));
+        if (probe.lowest < MIN_TEXT_CONTRAST) {
+          failures.push(`${viewport.width}x${viewport.height} ${probe.label} in rgb(${probe.rgb.map(Math.round).join(', ')}) ` +
+            `reaches only ${probe.lowest.toFixed(2)}:1`);
+        }
+      }
+    });
+  }
+  for (const part of ['span.fleet-card__console-status', 'span.fleet-card__action::after']) {
+    assert.ok([...checked].some((label) => label.startsWith(part)), `the AEGIS card shows ${part} in ICN blue (checked ${[...checked].join(', ')})`);
+  }
+  assert.deepEqual(failures, [], `AEGIS card blue text below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
+});
