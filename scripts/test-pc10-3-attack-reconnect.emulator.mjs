@@ -49,10 +49,10 @@
 //      does not run the scheduled sweep), as in the other PC10.3 proofs;
 //   9. each boarding defence commits every available security team (PC07
 //      committed one), so fewer ships are destroyed. A destroyed host carrying
-//      a craft with no current printed owner (for example the SNN Press
-//      shuttle on Dione with no Press Officer seated) can stop the attack at
-//      boarding; that separate defect is reported, not hidden: the driver fails
-//      with the held boarding stage when it happens.
+//      a craft nobody holds (for example the SNN Press shuttle on Dione with no
+//      Press Officer seated) used to stop the attack at boarding; since #596 the
+//      craft parks on the nearest living group ship and the attack resolves.
+//      Any other hold still fails the driver with the held boarding stage.
 // No session, attack, receipt or event document is written by the fixture
 // beyond shortcut 2.
 //
