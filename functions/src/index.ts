@@ -7412,7 +7412,7 @@ function retainedShuttleTransitionForDestruction(
       'failed-precondition',
       `The ${craftName} custody record does not match this session's players, so ${shipName} cannot be ` +
         `destroyed with it aboard. Have the facilitator use Hand off control in Shuttle control to give it to ` +
-        'its owner or a connected player in their fleet group, then try again.',
+        "a connected player in its printed owner's fleet group. It docks at that player's ship. Then try again.",
       'conflict',
     );
   };
@@ -28773,8 +28773,8 @@ async function reconcileWolfAttackBoarding(
   } catch (error) {
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
       remedy: 'Fix the craft custody named above: in Shuttle control, the facilitator uses Hand off control to ' +
-        'give it to its printed owner or a connected player in their fleet group, which is allowed while this ' +
-        'hold stands. The attack finishes as soon as that is done.',
+        "give it to a connected player in its printed owner's fleet group, which is allowed while this hold " +
+        "stands. The craft docks at that player's ship, and the attack finishes as soon as that is done.",
       ...(heldFinalization ? {} : {
         keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt } },
       }) });
