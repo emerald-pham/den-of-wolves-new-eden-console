@@ -33874,10 +33874,17 @@ function wolfBoardingCurrentAuthority(
     const roleId = shuttleOwnerRoleForPlayer(player);
     return roleId ? [{ uid: player.id, roleId }] : [];
   });
+  // #603: a shuttle the Ring repair consumed is out of play; a malformed record fails closed.
+  let consumedShuttleIds: readonly string[];
+  try {
+    consumedShuttleIds = Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations')));
+  } catch {
+    throw commandError('failed-precondition', 'The authoritative boarding shuttle support is malformed.', 'conflict');
+  }
   let supportCraft: readonly WolfBoardingCraftAuthority[];
   try {
     supportCraft = deriveWolfBoardingSupportCraft({
-      activeRoleIds, activeVesselIds, dockings,
+      activeRoleIds, activeVesselIds, dockings, consumedShuttleIds,
       visits: supportVisits,
       control: session.get('shuttleControl'), fuelled: session.get('shuttleFuelled'),
       roleHolders, playerUids: players.filter(currentRolePlayer)
