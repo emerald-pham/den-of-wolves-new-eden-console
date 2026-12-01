@@ -81,6 +81,7 @@ import type {
   WolfAttackTargetMode,
   WolfAttackPreparationTargetAssignment,
   WolfAttackDeclarationState,
+  WolfAttackResolutionBlocker,
   WolfAttackAftermathLedger,
   WolfAttackDecisionActor,
   WolfAttackDecisionSummary,
@@ -1889,6 +1890,7 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
   const decisionSummary = state.decisionSummary === undefined
     ? undefined
     : wolfAttackDecisionSummary(state.decisionSummary);
+  const resolutionBlocker = wolfAttackResolutionBlocker(state.resolutionBlocker);
   const attackNumber = state.attackNumber === undefined ? 1 : state.attackNumber;
   const previousAttackId = typeof state.previousAttackId === 'string' &&
     /^wolf-attack-[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(state.previousAttackId)
@@ -1963,7 +1965,23 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
     ...(aftermath ? { aftermath } : {}),
     ...(forceFieldChoice ? { forceFieldChoice } : {}),
     ...(decisionSummary ? { decisionSummary } : {}),
+    ...(resolutionBlocker ? { resolutionBlocker } : {}),
     memberResults: memberResults as readonly unknown[],
+  };
+}
+
+/** #611: the server's private record of why an automatic attack step is held. */
+function wolfAttackResolutionBlocker(value: unknown): WolfAttackResolutionBlocker | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (!Number.isSafeInteger(raw.revision) || !Number.isSafeInteger(raw.turn) ||
+      typeof raw.message !== 'string' || !raw.message) return undefined;
+  return {
+    revision: raw.revision as number,
+    turn: raw.turn as number,
+    ...(raw.step === 'targeting' || raw.step === 'boarding' ? { step: raw.step } : {}),
+    message: raw.message,
+    ...(typeof raw.remedy === 'string' && raw.remedy ? { remedy: raw.remedy } : {}),
   };
 }
 

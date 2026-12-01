@@ -28192,6 +28192,38 @@ function wolfAttackDecisionSummary(
   };
 }
 
+/**
+ * #611: an automatic Wolf attack step that cannot continue records why, and
+ * what the facilitator can do, on the private attack state instead of
+ * stalling silently. Recording the same hold again at the same revision writes
+ * nothing, so the lifecycle trigger does not loop.
+ */
+function recordWolfAttackHold(
+  tx: Transaction,
+  sessionId: string,
+  state: DocumentSnapshot,
+  hold: Readonly<{ step: 'targeting' | 'boarding'; error: unknown; remedy: string }>,
+): void {
+  const revision = state.get('revision');
+  const turn = state.get('turn');
+  if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(turn)) return;
+  const message = hold.error instanceof Error && hold.error.message
+    ? hold.error.message.slice(0, 400) : 'The Wolf attack cannot continue automatically.';
+  const prior = state.get('resolutionBlocker');
+  if (isRecord(prior) && prior.revision === revision && prior.message === message && prior.step === hold.step) return;
+  const blockerRevision = (revision as number) + 1;
+  const recordedAt = new Date().toISOString();
+  tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
+    revision: blockerRevision,
+    resolutionBlocker: { revision: blockerRevision, turn, step: hold.step, message, remedy: hold.remedy, recordedAt },
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+  tx.set(db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/wolf-attack-held-${hold.step}-${turn}-${blockerRevision}`), {
+    type: 'wolf-attack-held', step: hold.step, turn, revision: blockerRevision,
+    actorUid: 'server', message, remedy: hold.remedy, createdAt: FieldValue.serverTimestamp(),
+  });
+}
+
 async function reconcileWolfAttackBoarding(
   tx: Transaction,
   sessionId: string,
@@ -28518,11 +28550,19 @@ async function reconcileWolfAttackBoarding(
   const destroyedPlayers = players;
   // #596: an unheld craft aboard a destroyed ship parks on the nearest ship of
   // that ship's fleet group that survives this attack.
-  const shuttleTransitions = destructionTargets.map((target) => ({
-    target,
-    transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt,
-      livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage)),
-  })).filter(({ transition }) => transition !== undefined);
+  let shuttleTransitions: Array<{ target: string; transition: DestroyedHostShuttleTransition | undefined }>;
+  try {
+    shuttleTransitions = destructionTargets.map((target) => ({
+      target,
+      transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt,
+        livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage)),
+    })).filter(({ transition }) => transition !== undefined);
+  } catch (error) {
+    recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
+      remedy: 'Fix the craft custody named above in Shuttle control: its owner reclaims it or hands it to a ' +
+        'player in this session. The attack finishes on its next update.' });
+    return;
+  }
   let shuttleDockings = session.get('shuttleDockings');
   let shuttleControl = session.get('shuttleControl');
   let retainedShuttles = session.get('retainedShuttles');
@@ -29005,7 +29045,14 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
           session, attack: state, pdfWing, players: players.docs, fleetGroups: fleetGroups.docs,
           turn: inputs.turn, attackId,
         });
-      } catch { return; }
+      } catch (error) {
+        // #611: a launch source whose authority is malformed holds targeting.
+        // Tell the facilitator instead of waiting silently.
+        recordWolfAttackHold(tx, sessionId, state, { step: 'targeting', error,
+          remedy: 'Correct the record named above, or use Attack progress recovery to enter Long Range ' +
+            'without that launch.' });
+        return;
+      }
       if (fighterLaunchGates.automatic.length > 0) {
         const nextRevision = inputs.revision + 1;
         const fighterLaunchChoices = { ...fighterLaunchGates.choices };

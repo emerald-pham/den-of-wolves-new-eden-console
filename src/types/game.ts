@@ -647,7 +647,17 @@ export interface WolfAttackDeclarationState {
   readonly aftermath?: WolfAttackAftermathLedger;
   readonly forceFieldChoice?: WolfForceFieldPrivateStatus;
   readonly decisionSummary?: WolfAttackDecisionSummary;
+  /** #611: why an automatic attack step is held, while it is the current revision. */
+  readonly resolutionBlocker?: WolfAttackResolutionBlocker;
   readonly memberResults?: readonly unknown[];
+}
+
+export interface WolfAttackResolutionBlocker {
+  readonly revision: number;
+  readonly turn: number;
+  readonly step?: 'targeting' | 'boarding';
+  readonly message: string;
+  readonly remedy?: string;
 }
 
 export interface WolfForceFieldPrivateStatus {
