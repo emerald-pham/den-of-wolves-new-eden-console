@@ -272,3 +272,41 @@ it('drops the facilitator claim and stops presence renewal when the shown sessio
   expect(useSessionStore.getState().gmInstance).toBeNull();
   expect(heartbeats()).toHaveLength(heartbeatsAtClose);
 }, 30_000);
+
+// Client review finding 6: a heartbeat sent while the first resume was still
+// out says nothing about the session that resume restored. Its late refusal
+// must not mark the restored session offline and force another resume.
+it('ignores the refusal of a heartbeat sent before the resume was accepted', async () => {
+  let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+  vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
+    handlers = next;
+    return vi.fn();
+  });
+  stationLossServer.reset();
+  const own = { ...scientistSession, id: 'early-heartbeat' };
+  const ownMember = { ...returningScientist, sessionId: 'early-heartbeat' };
+  stationLossServer.resumeReply = { session: own, player: ownMember };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  const accept = stationLossServer.handlers.resumeSession!;
+  // The first resume answers after 12 s; the heartbeat sent at 10 s is refused at 13 s.
+  stationLossServer.handlers.resumeSession = (data) => new Promise((resolve) => setTimeout(() => {
+    resolve(accept(data));
+    setTimeout(() => {
+      handlers?.onSessionFreshness?.(true);
+      handlers?.onPlayer?.(ownMember);
+      handlers?.onPlayerFreshness?.(true);
+    }, 50);
+  }, 12_000));
+  stationLossServer.handlers.refreshPresence = () => new Promise((_resolve, reject) => setTimeout(() =>
+    reject(Object.assign(new Error('Reconnect to the session first.'), { code: 'functions/permission-denied' })), 3_000));
+  vi.useFakeTimers();
+  render(<App />);
+
+  for (let second = 1; second <= 30; second += 1) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    if (second === 14) stationLossServer.handlers.refreshPresence = () => ({ sessionId: own.id });
+  }
+
+  expect(stationLossServer.callsTo('resumeSession')).toHaveLength(1);
+  expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
+}, 30_000);
