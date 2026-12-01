@@ -1455,8 +1455,9 @@ function parseOptions(args) {
 }
 
 /**
- * The `coordination:status` report: the local registry, then the open
- * `automerge` pull requests that are stalled on GitHub, read through `github`
+ * The `coordination:status` report: the local registry, then the open pull
+ * requests waiting on the `automerge` label or native auto-merge that are
+ * stalled on GitHub, read through `github`
  * (`null` skips GitHub, for `--no-github`).
  */
 export async function coordinationStatusReport({ filePath = coordinationFilePath(), includeHistory = false, github = githubGraphqlCli() } = {}) {

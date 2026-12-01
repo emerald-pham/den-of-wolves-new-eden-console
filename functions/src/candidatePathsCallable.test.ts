@@ -420,6 +420,23 @@ describe('R2.3 facilitator Ring sabotage authority and audiences', () => {
     expect([...documents.entries()]).toEqual(recorded);
   });
 
+  it('does not leave behind a group ship that already reached New Eden by the Nebula (follow-up review 4)', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    addSecondFleetGroup();
+    put('sessions/s1', { ...documents.get('sessions/s1')!,
+      shipActionClosures: { shepherd: { reason: 'reached-new-eden', via: 'nebula', cycle: 5 } } });
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    await handlers.execute(request(sabotage('far-side-sabotage', 4), 'gm'));
+
+    expect(documents.get('sessions/s1/serverState/candidates')).toMatchObject({ sites: { [RING]: {
+      completed: { successfulShipIds: ['aegis'], leftBehindShipIds: [] } } } });
+    expect(documents.get('sessions/s1')!.candidateVesselOutcomes).toEqual({
+      aegis: { code: 'N', groupId: 'fleet-1', shipId: 'aegis', sourceId: 'aegis-crossing', cycle: 6, outcome: 'crossed' },
+    });
+    expect(documents.get('sessions/s1/players/captain')!.candidateDisposition).toBeUndefined();
+  });
+
   it('hands the last-group sabotage to the ending handler once, and fails closed with no writes when none is wired', async () => {
     seedRepairedRing({ aegis: 20, shepherd: 20 });
     await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));

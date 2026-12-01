@@ -12,6 +12,7 @@ const mock = vi.hoisted(() => ({
   shuttleDockings: [] as Array<{ shuttleId: string; shipId: string; dockedAt: string }>,
   shuttleControl: {} as Record<string, unknown>, retainedShuttles: {} as Record<string, unknown>,
   players: [] as Array<{ id: string; fields: Record<string, unknown> }>,
+  sessionFields: {} as Record<string, unknown>,
   randomInt: vi.fn(() => 3_100_000_000), randomUUID: vi.fn(() => 'damage-event'),
 }));
 vi.mock('node:crypto', async (importOriginal) => ({
@@ -57,6 +58,7 @@ beforeEach(() => {
   mock.shuttleControl = {};
   mock.retainedShuttles = {};
   mock.players = [];
+  mock.sessionFields = {};
   mock.retry = false;
   mock.randomInt.mockReset();
   mock.randomInt.mockReturnValue(3_100_000_000);
@@ -97,6 +99,7 @@ beforeEach(() => {
           shuttleDockings: mock.shuttleDockings,
           shuttleControl: mock.shuttleControl,
           retainedShuttles: mock.retainedShuttles,
+          ...mock.sessionFields,
         };
     return { exists: true, get: (key: string) => fields[key] };
   });
@@ -785,6 +788,36 @@ it('commits total fleet loss atomically when the final active full ship is destr
     path === 'sessions/s1' && (fields as Record<string, unknown>).phase === 'failure')?.[1] as Record<string, unknown>;
   expect(terminalUpdate).not.toHaveProperty('shuttleCargo');
   expect(terminalUpdate).not.toHaveProperty('smallShipStates');
+});
+
+it('ends the game as a Nebula success when damage destroys the last open ship (follow-up review 1)', async () => {
+  // Fleet 2's Dione reached New Eden by the Nebula; the AEGIS is the last ship in play.
+  mock.activeVesselIds = ['aegis', 'dione', 'icebreaker'];
+  mock.damage = {
+    aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId), destroyed: false },
+    icebreaker: { damagedSystemIds: [], destroyed: true },
+  };
+  mock.sessionFields = {
+    shipActionClosures: { dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 1 } },
+    shipFleetGroupIds: { aegis: 'fleet-1', icebreaker: 'fleet-1', dione: 'fleet-2' },
+  };
+
+  await expect(addShipDamage.run(damageRequest({ ...data, requestId: 'last-open-ship' })))
+    .resolves.toMatchObject({ destroyed: true });
+
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'O', cycle: 1 };
+  const terminal = mock.update.mock.calls.find(([path, fields]) =>
+    path === 'sessions/s1' && (fields as Record<string, unknown>).phase !== undefined)?.[1] as Record<string, unknown>;
+  expect(terminal).toMatchObject({
+    'shipDamage.aegis': expect.objectContaining({ destroyed: true }),
+    phase: 'debrief',
+    gameOutcome: expect.objectContaining(outcome),
+    debriefSnapshot: expect.objectContaining({ source: 'candidate', result: 'success',
+      candidate: expect.objectContaining({ code: 'O' }) }),
+    survivorOutcome: expect.objectContaining({ survivingShipIds: ['dione'],
+      lostOrDestroyedShipIds: ['aegis', 'icebreaker'] }),
+    turnPhase: 'delete-field',
+  });
 });
 
 it.each([['aegis', 2000], ['dione', 95000], ['icebreaker', 37000], ['shepherd', 28000], ['quellon', 28000], ['refinery-124', 18500], ['capybara', 18500]])(

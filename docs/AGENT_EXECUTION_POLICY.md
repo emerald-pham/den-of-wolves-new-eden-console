@@ -415,12 +415,13 @@ or requested checkpoint. Use a long interruptible wait with a clear owner and
 resume path. Do not loop through short status polls or send updates that only
 say the work is still running.
 
-## Closeout after the automerge label
+## Closeout after turning on auto-merge
 
 PR monitoring wakes a session only for failures, conflicts and review comments,
-so a green merge and deploy wake nobody. Once a PR the label will land carries
-`automerge`, schedule one wake-up of this session for the expected CI plus
-deploy time, about 75 minutes:
+so a green merge and deploy wake nobody. Once auto-merge is on for a PR, the
+fallback `automerge` label is on it, or turning on auto-merge merged it at
+once, schedule one wake-up of this session for the expected CI plus deploy
+time, about 75 minutes:
 
 - Pull request `verify` ran past 30 minutes on the smaller private runners and
   stops at 60; it has not yet been timed on the larger public runners
@@ -430,7 +431,11 @@ deploy time, about 75 minutes:
   ([PC04 baseline](CHECKPOINT_RELEASE_LEARNINGS.md#pc04-measured-baseline)).
 - Release 0.5.85 took 71 minutes from its last push to a finished Deploy.
 
-On waking, check the merge and the Deploy run, then do the verified closeout:
+On waking, check the merge and the Deploy run. A merge by auto-merge or by
+the owner starts a `push` Deploy run on the merge commit; a merge by the label
+workflow starts an `after_automerge` dispatch. If neither started, dispatch
+Deploy with `after_automerge=true`, because a plain dispatch is a manual full
+deployment. Then do the verified closeout:
 check the deployed behavior, close tickets through the
 [tracker](agents/issue-tracker.md) and run
 [automatic branch closeout](LOCAL_STORAGE.md#automatic-branch-closeout). If a

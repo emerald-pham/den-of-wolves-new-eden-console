@@ -308,3 +308,42 @@ it.each([
   await expect(contribute().run(request(command))).rejects.toMatchObject({ code: 'failed-precondition', message });
   expect([...mock.documents.entries()]).toEqual(before);
 });
+
+/** Every ship but the Dione is settled: the AEGIS by `aegisClosure` (or destroyed), the rest destroyed. */
+function settleEveryShipButDione(aegisClosure?: Fields): void {
+  const destroyed = { damagedSystemIds: [], destroyed: true };
+  put('sessions/s1', { ...mock.documents.get('sessions/s1')!,
+    shipFleetGroupIds: { aegis: 'fleet-2', dione: 'fleet-1', icebreaker: 'fleet-1', quellon: 'fleet-1',
+      shepherd: 'fleet-1', 'refinery-124': 'fleet-2' },
+    shipDamage: { icebreaker: destroyed, quellon: destroyed, shepherd: destroyed, 'refinery-124': destroyed,
+      ...(aegisClosure ? {} : { aegis: destroyed }) },
+    ...(aegisClosure ? { shipActionClosures: { aegis: aegisClosure } } : {}) });
+}
+
+it('ends the game as a Ring success when a Reactor below 18 settles the last open ship (follow-up review 1)', async () => {
+  // Fleet 2's AEGIS crossed the Ring; every other ship but the Dione was destroyed.
+  settleEveryShipButDione({ reason: 'reached-new-eden', via: 'ring', cycle: 1 });
+
+  await expect(contribute().run(request(command))).resolves.toMatchObject({ status: 'committed', activated: false });
+
+  const session = mock.documents.get('sessions/s1')!;
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 2,
+    occurredAt: expect.any(String) };
+  expect(session).toMatchObject({ phase: 'debrief', gameOutcome: outcome });
+  expect(session.debriefSnapshot).toMatchObject({ source: 'candidate', result: 'success', outcome,
+    candidate: { code: 'N' } });
+  expect(session.survivorOutcome).toMatchObject({ cycle: 2, survivingShipIds: expect.arrayContaining(['aegis']),
+    lostOrDestroyedShipIds: expect.arrayContaining(['icebreaker', 'quellon', 'shepherd', 'refinery-124']) });
+  expect(session.turnPhase).toBe('field-delete');
+});
+
+it('ends the game as a total fleet loss when a Reactor below 18 settles a fleet that reached nowhere (follow-up review 1)', async () => {
+  settleEveryShipButDione();
+
+  await expect(contribute().run(request(command))).resolves.toMatchObject({ status: 'committed', activated: false });
+
+  const session = mock.documents.get('sessions/s1')!;
+  expect(session).toMatchObject({ phase: 'failure', gameOutcome: { type: 'game-outcome', result: 'failure',
+    cause: 'total-fleet-loss', cycle: 2, occurredAt: expect.any(String) }, survivorOutcome: { cycle: 2 } });
+  expect(session.turnPhase).toBe('field-delete');
+});

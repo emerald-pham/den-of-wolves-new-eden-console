@@ -87,6 +87,12 @@ type Dependencies = Readonly<{
    */
   requireUsableShip: (session: DocumentSnapshot, shipId: string,
     exempt: readonly ShipActionClosureReason[]) => void;
+  /**
+   * The shared settled-fleet ending (follow-up review 1): the session fields
+   * that end the game when `session` (as this contribution leaves it) has no
+   * ship left in play, or undefined.
+   */
+  settledFleetEnding: (session: DocumentSnapshot, cycle: number, occurredAt: string) => Record<string, unknown> | undefined;
 }>;
 
 /** Cannibalise one eligible ship Reactor into the liberated Ancient Space Station. */
@@ -212,8 +218,16 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
           const closure = { [`shipActionClosures.${command.shipId}`]: {
             reason: 'reactor-given-to-station', cycle: cycle as number } };
           if (!transition.activated) {
+            // The Station is not powered, but this ship may have been the fleet's last one in play.
+            const storedClosures = session.get('shipActionClosures');
+            const settled = { exists: true, id: session.id, ref: session.ref,
+              get: (field: string) => field === 'shipActionClosures'
+                ? { ...(record(storedClosures) ? storedClosures : {}),
+                  [command.shipId]: closure[`shipActionClosures.${command.shipId}`] }
+                : session.get(field) } as unknown as DocumentSnapshot;
+            const ending = dependencies.settledFleetEnding(settled, cycle as number, committedAt);
             return { kind: 'commit', reply: committed, writes: [stationWrite, { kind: 'update', reference: sessionRef,
-              fields: { ...closure, updatedAt: FieldValue.serverTimestamp() } }] };
+              fields: { ...closure, ...ending, updatedAt: FieldValue.serverTimestamp() } }] };
           }
           // New Eden Station's defences come online: the candidate succeeds. The
           // ending and its explanation are frozen by the one terminal commit.

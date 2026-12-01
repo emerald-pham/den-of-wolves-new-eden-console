@@ -755,6 +755,34 @@ describe('A fleet that reaches New Eden by more than one route settles once (ser
       gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: 4 } });
   });
 
+  it('ends as a fleet loss, not an error, when the Nebula loses the last ships while a Reactor ship stays at the Station (follow-up review 1)', async () => {
+    settledElsewhere({ shipActionClosures: { icebreaker: { reason: 'reactor-given-to-station', cycle: 3 } } });
+    mock.randomInt.mockImplementation(() => 1);
+
+    await attempt('admiral-1');
+    await attemptDione();
+
+    // The Icebreaker's people are still aboard, so there is no candidate O fleet-loss explanation to freeze;
+    // the ending is the ordinary total fleet loss, which the facilitator freezes for debrief.
+    expect(session()).toMatchObject({ phase: 'failure',
+      gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: 4 },
+      survivorOutcome: { cycle: 4, survivingShipIds: ['icebreaker'] } });
+    expect(session()).not.toHaveProperty('turnPhase');
+  });
+
+  it('does not count a stored cannibalised Reactor outcome as reaching New Eden (follow-up review 2)', async () => {
+    // A Reactor given to a Station that never activated: the ship is settled, not an arrival.
+    settledElsewhere({ candidateVesselOutcomes: { icebreaker: { code: 'P', groupId: 'fleet-2', shipId: 'icebreaker',
+      sourceId: 'reactor-icebreaker', cycle: 3, outcome: 'cannibalised' } } });
+    mock.randomInt.mockImplementation(() => 1);
+
+    await attempt('admiral-1');
+    await attemptDione();
+
+    expect(session()).toMatchObject({ phase: 'failure',
+      gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: 4 } });
+  });
+
   it('counts a ship the Ring left behind as a survivor once it reaches New Eden by the Nebula', async () => {
     patchSession({
       candidateVesselOutcomes: {

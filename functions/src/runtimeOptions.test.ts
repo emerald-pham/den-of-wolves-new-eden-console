@@ -49,8 +49,14 @@ async function tokenlessReply(callable: DeployedFunction): Promise<unknown> {
 }
 
 it('builds every deployed callable endpoint with the instance cap and App Check enforced', async () => {
+  // The options are computed when runtimeOptions first loads, and this file's static import has already
+  // loaded it. Stub the deployed environment, then load the index afresh so the stub reaches it
+  // (follow-up review 7).
   vi.stubEnv('FUNCTIONS_EMULATOR', '');
-  const functionsIndex = await import('./index') as Record<string, unknown>;
+  vi.resetModules();
+  let functionsIndex: Record<string, unknown>;
+  try { functionsIndex = await import('./index') as Record<string, unknown>; }
+  finally { vi.unstubAllEnvs(); }
   const callables = Object.entries(functionsIndex).flatMap(([name, value]) =>
     typeof value === 'function' && (value as DeployedFunction).__endpoint?.callableTrigger !== undefined
       ? [[name, value as DeployedFunction] as const] : []);

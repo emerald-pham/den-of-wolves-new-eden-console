@@ -845,3 +845,47 @@ test('at 320x844 with 200% text, escape screens and a ship console have no horiz
   }
   assert.deepEqual(failures, [], `Overflow at 320x844, 32px root:\n${failures.join('\n')}`);
 });
+
+// The Roles screen (/console): its station search and fleet cards fit a 320 px phone at 200% text.
+const ROLES_PAGE = {
+  name: 'roles', route: '/console', state: preparedSession('admiral'), ready: '.fleet-roster input[type="search"]',
+};
+
+// Roles headings and fleet-card text: none wider than its own box, none cut off by the card around it.
+const ROLES_TEXT = ['main h1', 'main h2', '.fleet-card__content', '.fleet-card__content > span',
+  '.fleet-card__console-link', '.role-card > span'].join(',');
+
+async function measureRolesText(page) {
+  return page.evaluate((selector) => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()}.${String(element.className).trim().split(/\s+/)[0]} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}"`;
+    for (const element of document.querySelectorAll(selector)) {
+      const box = element.getBoundingClientRect();
+      if (box.width <= 2 || box.height <= 2) continue;
+      if (element.scrollWidth > element.clientWidth + 1) {
+        problems.push(`${describe(element)} is ${element.scrollWidth}px of text in a ${element.clientWidth}px box`);
+        continue;
+      }
+      for (let clip = element.parentElement; clip && clip !== document.body; clip = clip.parentElement) {
+        if (getComputedStyle(clip).overflowX === 'visible') continue;
+        const bounds = clip.getBoundingClientRect();
+        if (box.left < bounds.left - 1 || box.right > bounds.right + 1) {
+          problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)}, cut off by ${describe(clip)} at ${Math.round(bounds.left)}-${Math.round(bounds.right)}`);
+          break;
+        }
+      }
+    }
+    return problems;
+  }, ROLES_TEXT);
+}
+
+test('at 320x844 with 200% text, the Roles screen search and fleet cards have no horizontal overflow or clipped controls', async () => {
+  let problems = [];
+  await withConsolePage(ROLES_PAGE, NARROW_PHONE, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/${ROLES_PAGE.name}-320x844-root32.png`, fullPage: true});
+    problems = [...await measurePageFit(page), ...await measureRolesText(page)];
+    const {scroll, reaching} = await measurePageScroll(page);
+    if (scroll > 0) problems.push(`scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Roles screen overflow at 320x844, 32px root:\n${problems.join('\n')}`);
+});

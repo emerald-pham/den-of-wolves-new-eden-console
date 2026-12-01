@@ -769,9 +769,12 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Active gameplay; the Station must be liberated, the caller and ship in its liberating fleet ' +
+    callSite: 'Active gameplay; refused while a pursuit emergency decision is open; the ship must pass the ' +
+      'shared ship guard (not in mutiny, its fleet actions not closed, a ship that already gave its Reactor ' +
+      'hears the Station\'s own refusal); the Station must be liberated, the caller and ship in its liberating fleet ' +
       'group, the ship at the Station, not destroyed and not already committed; capacity is derived ' +
-      'server-side from the printed Reactor, upgrade and damage.',
+      'server-side from the printed Reactor, upgrade and damage. A contribution that leaves no ship in play ' +
+      'commits the shared settled-fleet ending.',
     handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller must hold a ' +
       'core console of the named ship.',
   },

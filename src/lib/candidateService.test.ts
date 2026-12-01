@@ -64,7 +64,6 @@ it('does not overwrite an interrupted original request after the player changes 
   transport.call.mockRejectedValueOnce(new Error('network interrupted'));
   await expect(executeCandidateAttempt(attempt)).rejects.toThrow();
   useSessionStore.setState({ me: { uid: 'u1', role: 'player', sessionId: 's1', fleetGroupId: 'fleet-2' } as never });
-  expect(() => createCandidateAttempt({ ...choice, expectedGroupId: 'fleet-2' })).toThrow(/original/i);
   await expect(executeCandidateAttempt({ ...attempt, requestId: 'new-request', expectedGroupId: 'fleet-2' })).rejects.toThrow(/original/i);
   expect(transport.call).toHaveBeenCalledTimes(1);
   useSessionStore.setState({ me: { uid: 'u1', role: 'player', sessionId: 's1', fleetGroupId: 'fleet-1' } as never });
@@ -115,4 +114,33 @@ it('still sends the choice when the browser refuses to save the recovery copy', 
   transport.call.mockResolvedValueOnce({ data: result(attempt) });
   try { await expect(executeCandidateAttempt(attempt)).resolves.toMatchObject({ status: 'committed' }); }
   finally { setItem.mockRestore(); }
+});
+it('lets a player choose again in a new fleet group after an unknown outcome, dropping the request it can no longer recover (follow-up review 5)', async () => {
+  const lost = createCandidateAttempt(choice);
+  transport.call.mockRejectedValueOnce(new Error('network interrupted'));
+  await expect(executeCandidateAttempt(lost)).rejects.toThrow('network interrupted');
+  // The fleet split: this player is now in fleet 2, where the fleet 1 request can never be recovered.
+  useSessionStore.setState({ me: { uid: 'u1', role: 'player', sessionId: 's1', fleetGroupId: 'fleet-2' } as never });
+  expect(recoverCandidateAttempt('fleet-2')).toBeUndefined();
+
+  const next = createCandidateAttempt({ ...choice, expectedGroupId: 'fleet-2' });
+  transport.call.mockResolvedValueOnce({ data: result(next) });
+  await expect(executeCandidateAttempt(next)).resolves.toMatchObject({ status: 'committed', requestId: next.requestId });
+  expect(transport.call).toHaveBeenLastCalledWith(expect.objectContaining({ requestId: next.requestId, expectedGroupId: 'fleet-2' }));
+});
+it('lets a GM in another GM slot choose again after an unknown outcome (follow-up review 5)', async () => {
+  const gm = (id: string) => useSessionStore.setState({ me: { uid: 'u1', role: 'gm', sessionId: 's1', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id, uid: 'u1', sessionId: 's1', claimedAt: 1 } as never });
+  gm('slot-a');
+  const lost = createCandidateAttempt(choice);
+  transport.call.mockRejectedValueOnce(new Error('network interrupted'));
+  await expect(executeCandidateAttempt(lost)).rejects.toThrow('network interrupted');
+  gm('slot-b');
+  expect(recoverCandidateAttempt('fleet-1')).toBeUndefined();
+
+  const next = createCandidateAttempt(choice);
+  expect(next).toMatchObject({ instanceId: 'slot-b' });
+  // The slot-a request can never be recovered from slot b, so it no longer blocks a new choice.
+  transport.call.mockResolvedValueOnce({ data: result(next) });
+  await expect(executeCandidateAttempt(next)).resolves.toMatchObject({ status: 'committed' });
 });

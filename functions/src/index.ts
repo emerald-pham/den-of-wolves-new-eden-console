@@ -3,7 +3,7 @@ import { getAuth as castingAdminAuth } from 'firebase-admin/auth';
 import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
 import { holdTurnAdvancePhase } from './turnInterstitial';
 import { parsedMemberSessionDetails } from './memberSession';
-import { commitTerminal, type CandidateDebriefInput } from './sessionDebrief';
+import { commitTerminal, safeGameOutcome, type CandidateDebriefInput } from './sessionDebrief';
 import { createSessionDebriefCommands } from './sessionDebriefCallable';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
 import { createTurnInterstitialHandler } from './turnInterstitialCallable';
@@ -529,14 +529,14 @@ import {
 } from './sessionLifecycle';
 import { CapybaraDamageDeckExhaustedError, SHIP_DAMAGE_DECKS, drawShipDamage, shipDamage, type ShipDamageState } from './shipDamage';
 import { destructionTransition, escapePodCapacityForShip } from './shipDestruction';
-import { totalFleetLossOutcome } from './totalFleetLoss';
+import { totalFleetLossOutcome, type TotalFleetLossOutcome } from './totalFleetLoss';
 import {
   NEBULA_CODE, NEBULA_EDITION_RULES, nebulaPriorLosses, nebulaScoutModifier,
   parseNebulaJumpState, resolveNebulaRoll,
   type NebulaAttempt, type NebulaEdition, type NebulaJumpState,
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
-import { fleetSettlement } from './fleetSettlement';
+import { fleetEnding, fleetSettlement, settledFleetExplanation } from './fleetSettlement';
 import {
   fleetGroupLeftPlay, publicShipActionClosures, shipActionClosureRefusal, shipClosedSinceCycle, shipOutOfPlay,
   type ShipActionClosureReason,
@@ -2017,7 +2017,78 @@ function survivorOutcomeForSession(
   return outcome;
 }
 
-function totalFleetLossTerminalPatch(
+/** The session as it reads once `fields` are written, for a terminal check inside the same transaction. */
+function sessionWithFields(session: DocumentSnapshot, fields: Readonly<Record<string, unknown>>): DocumentSnapshot {
+  return {
+    exists: session.exists, id: session.id, ref: session.ref,
+    get: (field: string) => Object.hasOwn(fields, field) ? fields[field] : session.get(field),
+  } as unknown as DocumentSnapshot;
+}
+
+/**
+ * Follow-up review 1: the one fleet-settlement rule applied wherever a ship can
+ * settle without a candidate path of its own (a Wolf attack, damage,
+ * maintenance, a Reactor below 18, and the cycle advance as a backstop).
+ * `view` is the session as this transaction leaves it. Returns the session
+ * fields that end the game, or undefined while any ship is still in play.
+ *
+ * A success commits the explained candidate debrief through `commitTerminal`,
+ * named for the route of the fleet's first arrival. A settled fleet that
+ * reached nowhere ends as the ordinary total fleet loss, which the facilitator
+ * freezes for debrief: its people may still be aboard a ship that gave its
+ * Reactor, so it has no candidate O fleet-loss explanation.
+ */
+function settledFleetTerminalPatch(
+  sessionId: string,
+  view: DocumentSnapshot,
+  damage: ReturnType<typeof shipDamage>,
+  cycle: number,
+  occurredAt: string,
+): Record<string, unknown> | undefined {
+  if (view.get('phase') !== 'active') return undefined;
+  const activeVesselIds = activeVesselIdsForSession(view);
+  const settlementInput = {
+    activeVesselIds,
+    closures: view.get('shipActionClosures'),
+    candidateOutcomes: view.get('candidateVesselOutcomes'),
+    destroyed: (shipId: string) => damage[shipId]?.destroyed === true,
+  };
+  const ending = fleetEnding(settlementInput);
+  if (ending.settlement === 'open') return undefined;
+  const clocks = {
+    turnPhase: FieldValue.delete(), turnState: FieldValue.delete(), turnStartAnnouncement: FieldValue.delete(),
+  };
+  const survivorOutcome = survivorOutcomeForSession(sessionId, view, damage, cycle, occurredAt);
+  if (ending.settlement === 'failure') {
+    const gameOutcome: TotalFleetLossOutcome = {
+      type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle, occurredAt,
+    };
+    return { phase: 'failure', gameOutcome, survivorOutcome, ...clocks };
+  }
+  const groupIds = view.get('shipFleetGroupIds');
+  const outcomes = view.get('candidateVesselOutcomes');
+  const groupOf = (shipId: string): string => {
+    const stored = isRecord(groupIds) ? groupIds[shipId] : undefined;
+    const recorded = isRecord(outcomes) && isRecord(outcomes[shipId]) ? outcomes[shipId].groupId : undefined;
+    const valid = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,80}$/.test(value);
+    return valid(stored) ? stored : valid(recorded) ? recorded : 'fleet-1';
+  };
+  const terminal: Record<string, unknown> = {};
+  commitTerminal({ update: (_reference, fields) => { Object.assign(terminal, fields); } },
+    db.doc(`sessions/${sessionId}`), view, {
+      source: 'candidate', committedAt: occurredAt, survivorOutcome,
+      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
+        candidateCode: ending.candidateCode, cycle, occurredAt },
+      candidate: settledFleetExplanation({ ...settlementInput, code: ending.candidateCode, groupOf }),
+    });
+  return { ...terminal, ...clocks };
+}
+
+/**
+ * The ending a newly destroyed ship commits: the existing total fleet loss when
+ * every ship is destroyed, otherwise the shared settled-fleet ending.
+ */
+function fleetEndingTerminalPatch(
   sessionId: string,
   session: DocumentSnapshot,
   destroyedShipId: string,
@@ -2034,7 +2105,10 @@ function totalFleetLossTerminalPatch(
     sessionTurn(session.get('currentTurn')),
     occurredAt,
   );
-  if (!gameOutcome) return {};
+  if (!gameOutcome) {
+    return settledFleetTerminalPatch(sessionId, sessionWithFields(session, { shipDamage: nextDamage }), nextDamage,
+      sessionTurn(session.get('currentTurn')), occurredAt) ?? {};
+  }
   return {
     phase: 'failure',
     gameOutcome,
@@ -4552,7 +4626,9 @@ function pursuitEmergencyDecisionAfterMovement(
  * A Station repeat waits for its target group (A1.2), but a group with no ship
  * left in play can never be attacked again: its target ring is empty and the
  * declaration would refuse every cycle. Such a repeat is settled, and why is
- * recorded once in the attack's GM audit (server review 11). Returns
+ * recorded once in the attack's GM audit (server review 11). The recorded
+ * settlement is final: it is read first, so a group that later takes a ship in
+ * play back (a merge) does not reopen the repeat (follow-up review 3). Returns
  * 'refused' while the target group still has a ship in play or its record is
  * unavailable, undefined when the settlement is already recorded, or the
  * record to write.
@@ -4569,13 +4645,14 @@ async function settlePStationRepeatForLeftPlayGroup(
   const attackId = stationAttack.get('attackId');
   if (!isRecord(repeat) || typeof repeat.targetGroupId !== 'string' || !/^fleet-[1-9]\d*$/.test(repeat.targetGroupId) ||
       typeof attackId !== 'string' || !/^[\w.:-]{1,160}$/.test(attackId)) return 'refused';
+  // A recorded settlement is final, whatever the group holds now (follow-up review 3).
+  const reference = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/p-station-repeat-settled-${attackId}`);
+  if ((await tx.get(reference)).exists) return undefined;
   const groupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${repeat.targetGroupId}`));
   const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
   const damage = shipDamage(session.get('shipDamage'));
   if (!group || group.id !== repeat.targetGroupId || !fleetGroupLeftPlay(session.get('shipActionClosures'),
     group.vesselIds, (shipId) => damage[shipId]?.destroyed === true)) return 'refused';
-  const reference = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/p-station-repeat-settled-${attackId}`);
-  if ((await tx.get(reference)).exists) return undefined;
   return { reference, fields: {
     type: 'wolf-p-station-repeat-settlement', reason: 'target-group-left-play', attackId,
     sequenceId: repeat.sequenceId, groupId: group.id, vesselIds: [...group.vesselIds], cycle, recordedAt,
@@ -4595,7 +4672,7 @@ type TurnAdvanceResult = {
     readonly finalCycle: 1;
   };
   readonly phase?: 'debrief' | 'failure';
-  readonly gameOutcome?: PursuitFailureOutcome;
+  readonly gameOutcome?: PursuitFailureOutcome | TotalFleetLossOutcome;
   readonly turnState?: ActiveTurnState;
   readonly turnStartAnnouncement?: TurnStartAnnouncement;
   readonly turnPhase?: ReturnType<typeof startTurnPhase>;
@@ -4643,7 +4720,8 @@ function isTurnAdvanceResult(value: unknown): value is TurnAdvanceResult {
       !isPursuitEmergencyWindowMarker(result.pursuitEmergencyWindow)) return false;
   if (result.phase === 'debrief') return result.turnPhase === undefined;
   if (result.phase === 'failure') {
-    return result.turnPhase === undefined && isPursuitFailureOutcome(result.gameOutcome);
+    return result.turnPhase === undefined && (isPursuitFailureOutcome(result.gameOutcome) ||
+      safeGameOutcome(result.gameOutcome)?.cause === 'total-fleet-loss');
   }
   return result.phase === undefined && turnPhaseState(result.turnPhase) !== undefined;
 }
@@ -10760,6 +10838,8 @@ export const contributeAncientStationReactor = createContributeAncientStationRea
   survivorOutcome: (session, cycle, occurredAt) =>
     survivorOutcomeForSession(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt),
   requireUsableShip,
+  settledFleetEnding: (session, cycle, occurredAt) =>
+    settledFleetTerminalPatch(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt),
 });
 
 /** The caller's own ship Reactor and the liberated Station charge, for that ship's crew. */
@@ -21104,7 +21184,7 @@ async function jumpDamageConsequences(input: {
     }
   }
   const terminalPatch = newlyDestroyed
-    ? totalFleetLossTerminalPatch(sessionId, session, shipId, nextDamage, occurredAt)
+    ? fleetEndingTerminalPatch(sessionId, session, shipId, nextDamage, occurredAt)
     : {};
   return {
     [`shipDamage.${shipId}`]: nextDamage,
@@ -22259,11 +22339,17 @@ export const attemptNebulaJump = onCall<{
           updatedAt: FieldValue.serverTimestamp(),
         });
         if (gameOutcome) {
-          commitTerminal(writes, db.doc(`sessions/${sessionId}`), settledSession, {
-            source: 'candidate', outcome: gameOutcome, committedAt: occurredAt,
-            survivorOutcome: survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt),
-            candidate: nebulaDebriefExplanation({ ...state.attempts, [shipId]: attempt }),
-          });
+          const survivorOutcome = survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt);
+          if (gameOutcome.result === 'failure' && survivorOutcome.survivingShipIds.length > 0) {
+            // People are still aboard a ship that gave its Reactor to the Station, so this is no candidate O
+            // fleet loss: it is the ordinary total fleet loss, which the facilitator freezes (follow-up review 1).
+            writes.update(db.doc(`sessions/${sessionId}`), { phase: 'failure', gameOutcome, survivorOutcome });
+          } else {
+            commitTerminal(writes, db.doc(`sessions/${sessionId}`), settledSession, {
+              source: 'candidate', outcome: gameOutcome, committedAt: occurredAt, survivorOutcome,
+              candidate: nebulaDebriefExplanation({ ...state.attempts, [shipId]: attempt }),
+            });
+          }
         }
         const reply = {
           ...(gameOutcome ? { gameOutcome } : {}),
@@ -23132,6 +23218,16 @@ export const advanceTurn = onCall<{
               : 'A cycle phase timer is still active. Confirm the override to advance early.',
             'invalid-phase',
           );
+        }
+        // Backstop (follow-up review 1): a fleet with no ship left in play ends now, as the settling site
+        // would have ended it, before any pursuit, Station repeat or final-cycle rule applies.
+        const settledEnding = settledFleetTerminalPatch(advance.sessionId, session,
+          shipDamage(session.get('shipDamage')), currentTurn, transitionServerTime);
+        if (settledEnding) {
+          writes.update(sessionRef, { ...settledEnding, pendingTeamAnnouncements: FieldValue.delete() });
+          return committed(settledEnding.phase === 'failure'
+            ? { currentTurn, phase: 'failure', gameOutcome: settledEnding.gameOutcome as TotalFleetLossOutcome }
+            : { currentTurn, phase: 'debrief' });
         }
         const stationAttack = await tx.get(db.doc(`sessions/${advance.sessionId}/wolfAttackState/current`));
         const stationRepeatSettlement = stationAttack.exists && wolfPStationRepeatPending(stationAttack.data())
@@ -28477,6 +28573,14 @@ async function reconcileWolfAttackBoarding(
     sessionPatch.turnPhase = FieldValue.delete();
     sessionPatch.turnState = FieldValue.delete();
     sessionPatch.turnStartAnnouncement = FieldValue.delete();
+  } else {
+    // A ship this attack destroyed may have been the fleet's last one in play (follow-up review 1).
+    const storedSurvivors = session.get('shipSurvivors');
+    const settledEnding = settledFleetTerminalPatch(sessionId, sessionWithFields(session, {
+      shipDamage: nextShipDamage,
+      shipSurvivors: { ...(isRecord(storedSurvivors) ? storedSurvivors : {}), ...nextShipSurvivors },
+    }), nextShipDamage, turn as number, committedAt);
+    if (settledEnding) Object.assign(sessionPatch, settledEnding);
   }
 
   for (const target of destructionTargets) {
@@ -41786,7 +41890,7 @@ export const addShipDamage = onCall<{
         }
         if (!result.destroyed || newlyDestroyed) {
           const terminalPatch = newlyDestroyed
-            ? totalFleetLossTerminalPatch(change.sessionId, session, change.shipId, result.state, stableOccurredAt)
+            ? fleetEndingTerminalPatch(change.sessionId, session, change.shipId, result.state, stableOccurredAt)
             : {};
           writes.update(sessionRef, {
             [`shipDamage.${change.shipId}`]: result.state,
@@ -45847,7 +45951,7 @@ export const runMaintenance = onCall<{
         } : {}),
       };
       const terminalPatch = destruction && !currentDamage.destroyed
-        ? totalFleetLossTerminalPatch(data.sessionId, snapshot, data.shipId, result.damage, serverTime)
+        ? fleetEndingTerminalPatch(data.sessionId, snapshot, data.shipId, result.damage, serverTime)
         : {};
       const entries = data.action === 'begin' ? [] : (undo.get('entries') ?? []) as Array<{ fields: MaintenanceUndoField[] }>;
       const immutableFields = result.damageDraw ? [

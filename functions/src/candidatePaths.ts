@@ -20,6 +20,8 @@ export interface CandidateShipAuthority {
 export interface CandidateAuthority {
   sessionId: string; cycle: number; phase: string; coordination: boolean; now: string;
   groupId: string; vesselIds: string[];
+  /** Group ships that already left play with a well-formed closure (reached New Eden, lost, Reactor given). */
+  closedShipIds?: readonly string[];
   actor: { uid: string; gm: boolean; shipIds: string[]; research: boolean; shuttleIds: string[] };
   discovered: { code: CandidateCode; coordinate: string }[];
   ships: Record<string, CandidateShipAuthority>; research: Record<string, number>;
@@ -201,7 +203,8 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
     if (!a.actor.gm) return fail('Opposite-side Ring sabotage is an explicit facilitator choice.');
     const crossed = a.vesselIds.filter(shipId => site.ships[shipId]?.outcome === 'crossed');
     if (!site.repairedAt || crossed.length === 0) return fail('At least one paid Ring passage must complete before opposite-side sabotage.');
-    const leftBehind = a.vesselIds.filter(shipId => !crossed.includes(shipId));
+    // A ship that already left play (it reached New Eden by the Nebula, say) is not left behind (follow-up review 4).
+    const leftBehind = a.vesselIds.filter(shipId => !crossed.includes(shipId) && !a.closedShipIds?.includes(shipId));
     site.sabotagedAt = a.now; groupOutcome = outcomeFor(a, site, command, crossed, leftBehind);
     calculation.requiredChoice = 'opposite-side-sabotage'; calculation.leftBehindShipIds = leftBehind;
     summary = edition === 'home'

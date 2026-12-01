@@ -21,7 +21,7 @@ import { turnPhaseState } from './turnZero';
 import { admitActor, requireSignedInUid } from './actor';
 import { organiserSitesForChart } from './starChartLookup';
 import { parseNebulaJumpState } from './nebulaJump';
-import { shipActionClosureRefusal } from './shipActionClosures';
+import { parseShipActionClosure, shipActionClosureRefusal } from './shipActionClosures';
 import { fleetSettlement } from './fleetSettlement';
 import { parseCandidateStationLiberations } from './candidateStationLiberation';
 import { CANDIDATE_ENGINEERING_SHUTTLES, parseCandidateCraftReservations,
@@ -285,6 +285,8 @@ export function createCandidateCallables(d: Dependencies) {
       coordination: !!phases && phases.turn === cycle && phases.airspace.state === 'lifted' &&
         !session.get('pursuitEmergencyWindow') && !(attack.exists && attack.get('status') !== 'resolved'),
       now: at.toISOString(), groupId: group.id, vesselIds: [...group.vesselIds],
+      closedShipIds: group.vesselIds.filter(ship => record(session.get('shipActionClosures')) &&
+        parseShipActionClosure(session.get('shipActionClosures')[ship]) !== undefined),
       actor: { uid, gm, shipIds, research: scientist,
         shuttleIds: alive ? Object.values(control).filter(craft => craft.holderUid === uid).map(craft => craft.shuttleId) : [] },
       discovered: [...discovered.values()], ships, research: privateResearch,
@@ -437,7 +439,8 @@ export function createCandidateCallables(d: Dependencies) {
               }
             }
           }
-          if (plan.groupOutcome) for (const shipId of a.vesselIds) {
+          if (plan.groupOutcome) for (const shipId of a.vesselIds.filter(ship => !a.closedShipIds?.includes(ship) ||
+            plan.groupOutcome!.successfulShipIds.includes(ship))) {
             outcomes[shipId] ??= { code: command.code, groupId: a.groupId, shipId, sourceId: command.requestId,
               cycle: a.cycle, outcome: plan.groupOutcome.successfulShipIds.includes(shipId) ? 'settled' : 'left-behind' };
             dispositionShips.add(shipId);

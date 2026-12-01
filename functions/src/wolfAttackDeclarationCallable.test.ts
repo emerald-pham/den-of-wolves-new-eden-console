@@ -3216,6 +3216,58 @@ describe('Ancient Space Station repeat hold', () => {
       .toMatchObject({ type: 'wolf-p-station-repeat-settlement', reason: 'target-group-left-play',
         attackId: 'wolf-attack-prior', sequenceId: 'wolf-p-station-jump-station', groupId: 'fleet-1', cycle: 1 });
   });
+
+  it('keeps a settled repeat settled after its target group takes a ship in play back (follow-up review 3)', async () => {
+    const reachedByNebula = { reason: 'reached-new-eden', via: 'nebula', cycle: 1 };
+    session({ chartSelectionLocked: true, chartId: 'B',
+      shipActionClosures: { aegis: reachedByNebula, dione: reachedByNebula } });
+    gm();
+    navigation({ pursuitGroups: { 'fleet-1': 4, 'fleet-2': 4 } });
+    fleetGroup('fleet-1', { vesselIds: ['aegis', 'dione'] });
+    fleetGroup('fleet-2', { vesselIds: ['icebreaker', 'quellon', 'shepherd', 'refinery-124'], memberUids: [] });
+    stationPrior('repeat');
+    await expect(advance('advance-after-station-group-left')).resolves.toMatchObject({ currentTurn: 2 });
+
+    // The groups merge: the Station's target group holds ships in play again, but the
+    // repeat it had no ship for was settled and recorded last cycle.
+    fleetGroup('fleet-1', { vesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] });
+    mock.documents.delete('sessions/s1/fleetGroups/fleet-2');
+    navigation({ revision: 1, pursuitGroups: { 'fleet-1': 4 } });
+    // This double stores a field delete as its sentinel; remove those fields as Firestore would.
+    put('sessions/s1', Object.fromEntries(Object.entries(mock.documents.get('sessions/s1')!)
+      .filter(([, value]) => value !== 'field-delete')));
+
+    await expect(advanceTurn.run(request({ sessionId: 's1', instanceId: 'gm-1', requestId: 'advance-after-merge',
+      expectedTurn: 2, overridePhaseTimer: true, skipTurnStartAnnouncement: true })))
+      .resolves.toMatchObject({ currentTurn: 3 });
+  });
+});
+
+// Follow-up review 1: a fleet that settled before every settling site applied the
+// shared rule (one part crossed the Ring, the other gave its Reactors to a Station that
+// never reached 18) ends on the next advance.
+it('ends a fully settled fleet with its Ring success on the next cycle advance, not the turn limit (follow-up review 1)', async () => {
+  const crossed = { reason: 'reached-new-eden', via: 'ring', cycle: 1 };
+  const reactorGiven = { reason: 'reactor-given-to-station', cycle: 1 };
+  session({ shipActionClosures: { aegis: crossed, dione: crossed, icebreaker: crossed,
+    quellon: reactorGiven, shepherd: reactorGiven, 'refinery-124': reactorGiven },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', icebreaker: 'fleet-1',
+      quellon: 'fleet-2', shepherd: 'fleet-2', 'refinery-124': 'fleet-2' },
+    shuttleDockings: initialShuttleDockingsForRoles(activeRoleIds) });
+  gm();
+  navigation({ pursuitGroups: { 'fleet-1': 4, 'fleet-2': 4 } });
+  splitFleet();
+
+  await expect(advanceTurn.run(request({ sessionId: 's1', instanceId: 'gm-1', requestId: 'advance-settled-fleet',
+    expectedTurn: 1, overridePhaseTimer: true, skipTurnStartAnnouncement: true })))
+    .resolves.toMatchObject({ currentTurn: 1, phase: 'debrief' });
+
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 1 };
+  const stored = mock.documents.get('sessions/s1')!;
+  expect(stored).toMatchObject({ phase: 'debrief', currentTurn: 1, gameOutcome: outcome,
+    debriefSnapshot: { source: 'candidate', result: 'success', candidate: { code: 'N' } },
+    survivorOutcome: { cycle: 1 } });
+  expect(stored.turnPhase).toBe('field-delete');
 });
 
 // #591: repairing the Ring consumes a standard Engineering Shuttle. It leaves
