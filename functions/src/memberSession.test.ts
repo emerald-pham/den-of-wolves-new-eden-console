@@ -277,3 +277,14 @@ describe('ship action closures in the member session (#580)', () => {
     expect(parsed.shipActionClosures ?? {}).toEqual({});
   });
 });
+
+describe('how a ship reached New Eden in the member session (#587)', () => {
+  it('carries the Ring or Nebula route on the reader\'s own group closure', () => {
+    const parsed = parsedMemberSessionDetails({ ...root, shipActionClosures: {
+      shepherd: { reason: 'reached-new-eden', via: 'ring', cycle: 4 },
+    } }, root.activeVesselIds);
+    const value = memberSessionProjection({ ...root, ...parsed }, memberSessionScope(player, groups));
+
+    expect(value.shipActionClosures).toEqual({ shepherd: { reason: 'reached-new-eden', via: 'ring', cycle: 4 } });
+  });
+});

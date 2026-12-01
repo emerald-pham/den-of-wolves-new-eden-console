@@ -166,3 +166,15 @@ it('rejects cross-group destinations, pending alerts and cycle-cap overflow with
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
 });
+
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'refuses to move survivors onto a ship that reached New Eden by the %s (#587)',
+  async (_route, via) => {
+    mock.documents.get('sessions/s1')!.shipActionClosures = { capybara: { reason: 'reached-new-eden', via, cycle: 2 } };
+
+    await expect(evacuateShuttleSurvivorsCommand.run(request({ ...command, requestId: `evac-arrived-${via}` })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect(mock.documents.get('sessions/s1')).toMatchObject({ shipSurvivors: { quellon: 30_000, capybara: 13_000 } });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  },
+);

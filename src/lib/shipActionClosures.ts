@@ -21,11 +21,13 @@ export function parseShipActionClosures(value: unknown): Readonly<Record<string,
     if (!/^[\w-]{1,80}$/.test(shipId) || !isRecord(raw) ||
         !REASONS.includes(raw.reason as ShipActionClosureReason) || !count(raw.cycle)) return [];
     const lost = raw.reason === 'lost-in-nebula';
-    const keys = lost ? ['reason', 'cycle', 'populationLost'] : ['reason', 'cycle'];
-    if (Object.keys(raw).some((key) => !keys.includes(key)) || (lost && !count(raw.populationLost))) return [];
+    const keys = lost ? ['reason', 'cycle', 'populationLost'] : ['reason', 'cycle', 'via'];
+    if (Object.keys(raw).some((key) => !keys.includes(key)) || (lost && !count(raw.populationLost)) ||
+        (raw.via !== undefined && raw.via !== 'ring' && raw.via !== 'nebula')) return [];
     const closure: ShipActionClosure = lost
       ? { reason: 'lost-in-nebula', cycle: raw.cycle as number, populationLost: raw.populationLost as number }
-      : { reason: raw.reason as ShipActionClosureReason, cycle: raw.cycle as number };
+      : { reason: raw.reason as ShipActionClosureReason, cycle: raw.cycle as number,
+        ...(raw.via ? { via: raw.via as 'ring' | 'nebula' } : {}) };
     return [[shipId, closure]];
   }));
 }

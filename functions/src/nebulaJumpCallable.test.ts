@@ -684,3 +684,14 @@ describe('Deep Nebula losses across fleet groups (retained from the candidate pl
     expect(JSON.stringify(view)).not.toMatch(/aegis|priorLoss|scout/i);
   });
 });
+
+describe('A ship that reached New Eden by the Nebula is out of play on the shared guard row (#587)', () => {
+  it('records the Nebula as how the ship arrived, on the same row the Ring writes', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 6);
+
+    await attempt('admiral-1');
+
+    expect(session().shipActionClosures).toEqual({ aegis: { reason: 'reached-new-eden', via: 'nebula', cycle: 4 } });
+  });
+});

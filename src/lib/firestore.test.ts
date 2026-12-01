@@ -5702,6 +5702,21 @@ it('reads which ships reached New Eden and drops a malformed closure (#580)', ()
   expect(value.shipActionClosures).toEqual({ aegis: { reason: 'reached-new-eden', cycle: 4 } });
 });
 
+it('reads how a ship reached New Eden and drops an unknown route (#587)', () => {
+  const value = sessionFrom('closures-via', {
+    ...sessionData(12),
+    shipActionClosures: {
+      aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 4 },
+      dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 5 },
+      shepherd: { reason: 'reached-new-eden', via: 'wormhole', cycle: 5 },
+    },
+  });
+  expect(value.shipActionClosures).toEqual({
+    aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 4 },
+    dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 5 },
+  });
+});
+
 it('reads a ship lost in the Deep Nebula with the people lost aboard it (#581)', () => {
   const value = sessionFrom('lost-closure', {
     ...sessionData(12),

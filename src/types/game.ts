@@ -2401,6 +2401,8 @@ export type ShipActionClosureReason = 'reached-new-eden' | 'lost-in-nebula';
 export interface ShipActionClosure {
   readonly reason: ShipActionClosureReason;
   readonly cycle: number;
+  /** `reached-new-eden` only: whether the ship arrived through the Ring or the Nebula. */
+  readonly via?: 'ring' | 'nebula';
   /** `lost-in-nebula` only: the people aboard when the ship was lost. */
   readonly populationLost?: number;
 }

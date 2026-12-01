@@ -730,3 +730,31 @@ describe('#585 true refusal reason for a crossed ship', () => {
     expect([...documents.entries()]).toEqual(before);
   });
 });
+
+describe('A ship that reached New Eden by the Ring or the Nebula is out of play (#587)', () => {
+  it('closes a crossed ship on the shared per-ship guard, naming the Ring, and leaves the waiting ship in play', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+
+    await handlers.execute(request(ringAction('aegis-out', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    expect(documents.get('sessions/s1')!.shipActionClosures).toEqual({
+      aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 6 },
+    });
+  });
+
+  it('refuses Ring passage for a ship that already reached New Eden by the Nebula, even through the GM', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const session = documents.get('sessions/s1')!;
+    put('sessions/s1', { ...session,
+      shipActionClosures: { shepherd: { reason: 'reached-new-eden', via: 'nebula', cycle: 5 } } });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('shepherd-twice', 3,
+      { action: 'ring-passage', shipId: 'shepherd' }), 'captain'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    await expect(handlers.execute(request({ ...ringAction('gm-shepherd', 3,
+      { action: 'ring-passage', shipId: 'shepherd' }), instanceId: 'instance1' }, 'gm'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect([...documents.entries()]).toEqual(before);
+  });
+});

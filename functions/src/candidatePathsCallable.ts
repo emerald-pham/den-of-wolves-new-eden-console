@@ -21,6 +21,7 @@ import { turnPhaseState } from './turnZero';
 import { admitActor, requireSignedInUid } from './actor';
 import { organiserSitesForChart } from './starChartLookup';
 import { parseNebulaJumpState } from './nebulaJump';
+import { shipActionClosureRefusal } from './shipActionClosures';
 import { parseCandidateStationLiberations } from './candidateStationLiberation';
 import { CANDIDATE_ENGINEERING_SHUTTLES, parseCandidateCraftReservations,
   reserveCandidateEngineeringCraft } from './candidateAvailability';
@@ -395,6 +396,9 @@ export function createCandidateCallables(d: Dependencies) {
             // A fresh request for a ship whose result is committed recovers that original result.
             if (plan.reply.status === 'replayed') return { kind: 'no-op' as const, reply: plan.reply };
             if (world.actor.get('candidateDisposition') != null && !a.actor.gm) return precondition('This vessel already has a committed candidate disposition.');
+            // A ship out of the fleet's play (it reached New Eden) takes no candidate action, even through the GM.
+            const closed = command.shipId && shipActionClosureRefusal(world.session.get('shipActionClosures'), command.shipId);
+            if (closed) return precondition(closed);
             if (command.shipId) await d.requireShipAuthority(tx, command.sessionId, uid, command.shipId, command.instanceId, false);
           } catch (error) { if (error instanceof HttpsError) throw error;
             return precondition(error instanceof Error ? error.message : 'Candidate authority could not be resolved.'); }
@@ -416,6 +420,10 @@ export function createCandidateCallables(d: Dependencies) {
               outcomes[shipId] = { code: command.code, groupId: a.groupId, shipId, sourceId: command.requestId,
                 cycle: a.cycle, outcome: delta.cannibalised ? 'cannibalised' : plan.reply.outcome };
               dispositionShips.add(shipId);
+              // A crossed ship reached New Eden: the shared per-ship guard closes it, naming the Ring.
+              if (plan.reply.outcome === 'crossed') {
+                patch[`shipActionClosures.${shipId}`] = { reason: 'reached-new-eden', via: 'ring', cycle: a.cycle };
+              }
             }
           }
           if (plan.groupOutcome) for (const shipId of a.vesselIds) {

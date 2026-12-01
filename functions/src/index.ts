@@ -535,7 +535,7 @@ import {
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
 import {
-  publicShipActionClosures, shipActionClosureRefusal, type ShipActionClosureReason,
+  publicShipActionClosures, shipActionClosureRefusal, shipOutOfPlay, type ShipActionClosureReason,
 } from './shipActionClosures';
 import {
   missionDeckStateFromCards,
@@ -2072,6 +2072,16 @@ function requireUsableShip(
       'This ship is in mutiny. A GM must install a new captain before it can be used.', 'conflict');
   }
   const closed = shipActionClosureRefusal(session.get('shipActionClosures'), shipId, exempt);
+  if (closed) throw commandError('failed-precondition', closed, 'conflict');
+}
+
+/**
+ * Refuses an action that would change another ship once that ship is out of
+ * the fleet's play (it reached New Eden, or its record closed it). Unlike
+ * `requireUsableShip` it ignores mutiny, which never shields a ship from others.
+ */
+function requireShipInPlay(session: DocumentSnapshot, shipId: string): void {
+  const closed = shipActionClosureRefusal(session.get('shipActionClosures'), shipId);
   if (closed) throw commandError('failed-precondition', closed, 'conflict');
 }
 
@@ -9773,6 +9783,8 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
               'conflict',
             );
           }
+          if (typeof sourceShipId === 'string') requireShipInPlay(session, sourceShipId);
+          requireShipInPlay(session, data.destinationShipId);
         },
         revision: {
           current: evacuationLedger?.[data.shuttleId]?.revision ?? 0,
@@ -22023,7 +22035,7 @@ export const attemptNebulaJump = onCall<{
           ? { reason: 'lost-in-nebula' as const, cycle,
             populationLost: Number.isSafeInteger(storedSurvivors) ? storedSurvivors as number
               : INITIAL_SHIP_SURVIVORS[shipId] ?? 0 }
-          : { reason: 'reached-new-eden' as const, cycle };
+          : { reason: 'reached-new-eden' as const, via: 'nebula' as const, cycle };
         const arrivalPatch = { [`shipActionClosures.${shipId}`]: closure };
         const closures = isRecord(session.get('shipActionClosures')) ? session.get('shipActionClosures') : {};
         const settlement = nebulaFleetSettlement({ ...state.attempts, [shipId]: attempt }, activeVesselIds,
@@ -25419,7 +25431,10 @@ function configuredWolfTargetRingForSession(session: DocumentSnapshot): WolfTarg
     ? storedExpansion
     : playerCount >= 19 ? 'capybara' : 'base';
   try {
-    return configuredWolfAttackTargetRing(activeVesselIds, { playerCount, expansion });
+    // A ship out of the fleet's play (it reached New Eden) is no Wolf target.
+    const closures = session.get('shipActionClosures');
+    return configuredWolfAttackTargetRing(activeVesselIds, { playerCount, expansion })
+      .filter((shipId) => !shipOutOfPlay(closures, shipId));
   } catch (error) {
     throw commandError(
       'failed-precondition',
@@ -46531,6 +46546,7 @@ export const recordPresidentialVisit = onCall<{
     if (!activeVesselIdsForSession(session).includes(data.shipId)) {
       throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
     }
+    requireShipInPlay(session, data.shipId);
     if (currentUnrest <= 0) {
       throw commandError('failed-precondition', 'This ship has no unrest to reduce.', 'conflict');
     }

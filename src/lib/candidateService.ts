@@ -3,10 +3,11 @@ import { ClientGuardError } from './clientGuardError';
 import { captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 
-export type CandidateCode = 'N' | 'O' | 'P';
+// The Deep Nebula (O) has its own long-jump panel and callables.
+export type CandidateCode = 'N' | 'P';
 export type CandidateEdition = 'home' | 'deluxe';
 export type CandidateActionName = 'contribute-materials' | 'contribute-research' | 'commit-engineering-shuttle' |
-  'ring-passage' | 'sabotage-ring' | 'nebula-jump' | 'contribute-reactor';
+  'ring-passage' | 'sabotage-ring' | 'contribute-reactor';
 export interface CandidateAttempt {
   sessionId: string; requestId: string; expectedRevision: number; expectedGroupId: string;
   code: CandidateCode; coordinate: string; action: CandidateActionName; instanceId?: string;
@@ -98,7 +99,7 @@ export function createCandidateAttempt(choice: Omit<CandidateAttempt, 'sessionId
   return { ...choice, sessionId: c.sessionId, requestId: crypto.randomUUID(), ...(c.instanceId ? { instanceId: c.instanceId } : {}) };
 }
 const counter = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const code = (value: unknown): value is CandidateCode => value === 'N' || value === 'O' || value === 'P';
+const code = (value: unknown): value is CandidateCode => value === 'N' || value === 'P';
 const edition = (value: unknown): value is CandidateEdition => value === 'home' || value === 'deluxe';
 const texts = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string');
 function fields(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {

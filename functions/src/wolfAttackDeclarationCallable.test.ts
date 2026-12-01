@@ -2996,3 +2996,19 @@ it('declares in a multi-group game after the Ring consumed an Engineering Shuttl
   // Every other shuttle parks exactly where it was.
   expect(mock.documents.get('sessions/s1')!.shuttleDockings).toEqual(dockings);
 });
+
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'leaves a ship that reached New Eden by the %s out of the Wolf target ring while the rest of the fleet stays targetable (#587)',
+  async (_route, via) => {
+    session({ shipActionClosures: { shepherd: { reason: 'reached-new-eden', via, cycle: 1 } } });
+
+    await declareWolfAttack.run(request({ ...baseData, requestId: `wolf-declare-arrived-${via}` }));
+    const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+    const targeting = (state.calculationReceipt as Fields).targeting as Fields;
+
+    const expectedRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'refinery-124'];
+    expect(targeting.ring).toEqual(expectedRing);
+    expect((targeting.rolls as Fields[]).every((roll) => roll.target !== 'shepherd')).toBe(true);
+    expect(cryptoMock.randomInt.mock.calls.some(([upperBound]) => upperBound === 5)).toBe(true);
+  },
+);
