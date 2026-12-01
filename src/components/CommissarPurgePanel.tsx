@@ -14,7 +14,11 @@ function captainRoleForShip(shipId: string): string {
  * their own ship's consent control; the replacement sees the current active
  * fleet targets and the server-owned consent state.
  */
-export default function CommissarPurgePanel({ shipId }: { readonly shipId: string }) {
+export default function CommissarPurgePanel({ shipId, closureStated = false }: {
+  readonly shipId: string;
+  /** The hosting ship console already shows this ship's closure line, so the panel does not repeat it. */
+  readonly closureStated?: boolean;
+}) {
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
   const authority = useSessionStore((state) => state.commissarPurgeAuthority);
@@ -56,6 +60,7 @@ export default function CommissarPurgePanel({ shipId }: { readonly shipId: strin
   const targetClosure = shipActionClosureFor(session, target);
   const closedReason = targetClosure ? shipActionClosureStatus(targetClosure, targetName) : null;
   const closed = closedReason !== null;
+  const closedSuffix = closureStated && target === shipId ? '.' : ` // ${closedReason}`;
 
   if (!session || !me || (!captain && !commissar)) return null;
 
@@ -118,8 +123,8 @@ export default function CommissarPurgePanel({ shipId }: { readonly shipId: strin
           ? 'Awaiting Cycle 1.'
           : closedReason
             ? consented
-              ? `Consent for ${targetName} can no longer be used // ${closedReason}`
-              : `${targetName} can no longer ${captain ? 'consent to' : 'receive'} a purge // ${closedReason}`
+              ? `Consent for ${targetName} can no longer be used${closedSuffix}`
+              : `${targetName} can no longer ${captain ? 'consent to' : 'receive'} a purge${closedSuffix}`
             : usedThisTurn
               ? `${targetName} has already used its purge this cycle.`
               : consented

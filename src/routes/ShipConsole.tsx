@@ -606,7 +606,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           )}
           {(replacementCommissar || (me.replacementStatus == null && me.replacementRoleId == null &&
             me.activeConsoleRoleId === (ship.id === 'aegis' ? 'admiral' : `${ship.id}-captain`))) && (
-            <CommissarPurgePanel shipId={ship.id} />
+            <CommissarPurgePanel shipId={ship.id} closureStated={Boolean(actionClosure && !gameplayFrozen)} />
           )}
           </>
         )}
