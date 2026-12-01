@@ -28538,16 +28538,15 @@ async function reconcileWolfAttackBoarding(
   // A boarding held over craft custody keeps the damage already drawn, so the
   // hold's own re-run (or a redelivery) never draws a different outcome. It is
   // reused while every input of the draw is unchanged; fixing the custody
-  // does not change them.
+  // does not change them. Only what the draw reads is fingerprinted: the ring
+  // targets' own damage and population and the phase's turn. Ordinary play
+  // admitted during the attack (another ship's maintenance, a clock pause
+  // that moves the deadlines) must not discard the held receipt.
   const drawFingerprint = JSON.stringify({
-    attackId, turn: currentTurn, phase, targetRing, targeting, roster, ranges, boardingDefence,
+    attackId, turn: currentTurn, phaseTurn: phase.turn, targetRing, targeting, roster, ranges, boardingDefence,
     forceFieldTargetId, fighterAceAction, fighterAcePermissions, commanderRangeAdjustments,
     carriedDamage: state.get('pStationCarriedDamage'),
-    session: {
-      currentTurn: session.get('currentTurn'), activeVesselIds: session.get('activeVesselIds'),
-      shipDamage: session.get('shipDamage'), shipSurvivors: session.get('shipSurvivors'),
-      shipResources: session.get('shipResources'),
-    },
+    fleetState,
   });
   const storedHeld = state.get('heldFinalization');
   const heldFinalization = isRecord(storedHeld) && storedHeld.attackId === attackId &&
