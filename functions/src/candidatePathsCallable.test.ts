@@ -436,3 +436,26 @@ describe('R2.3 facilitator Ring sabotage authority and audiences', () => {
         losses: [{ shipId: 'shepherd', reason: 'left-behind', audience: 'members' }] }] } });
   });
 });
+
+describe('Station P stays on its own Reactor path', () => {
+  it('offers no candidate-path Station view or Reactor contribution, even with a stored liberation marker', async () => {
+    const STATION = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'P')![0];
+    const navigation = structuredClone(documents.get('sessions/s1/serverState/navigation')!);
+    (navigation.shipGalacticCoordinates as Fields).aegis = STATION;
+    (navigation.systemHistory as Record<string, Fields>).aegis = { [STATION]: { coordinate: STATION, candidateDiscovery: {
+      id: 'aegis-station-arrival', occurredAt: '2026-10-05T10:00:00.000Z', code: 'P',
+      title: organiserSitesForChart('A')[STATION]!.name, source: 'arrival' } } };
+    put('sessions/s1/serverState/navigation', navigation);
+    put('sessions/s1/serverState/candidateStationLiberations', { [`fleet-1:${STATION}`]: {
+      type: 'candidate-station-liberation', sessionId: 's1', groupId: 'fleet-1', coordinate: STATION, chart: 'A',
+      sequenceId: 'wolf-p-station-1', sourceId: 'wolf-attack-1', cycle: 5, liberatedAt: '2026-10-05T11:00:00.000Z' } });
+    const before = structuredClone([...documents.entries()]);
+
+    const workspace = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }));
+    expect(workspace.paths.map(path => path.code)).toEqual([]);
+    await expect(handlers.execute(request({ sessionId: 's1', requestId: 'candidate-reactor', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', code: 'P', coordinate: STATION, action: 'contribute-reactor', shipId: 'aegis' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+});
