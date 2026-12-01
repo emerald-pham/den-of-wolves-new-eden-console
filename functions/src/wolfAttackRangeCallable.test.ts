@@ -3,6 +3,7 @@ import { firestoreEvent } from './testing/requests';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { wolfThreatComposition } from './wolfThreatProtocol';
+import { wolfAttackCompositionForRule } from './wolfAttackPreparation';
 import { CORE_WOLF_TARGET_RING, EXPANDED_WOLF_TARGET_RING } from './wolfCombatMath';
 import { resolveLockedWolfRange, resolveWolfRange, resolveWolfTargeting, wolfCombatRoster, type WolfCombatShip } from './wolfCombatMath';
 import { projectWolfAttackMemberView } from './wolfAttackAudience';
@@ -2460,6 +2461,145 @@ it('liberates the Ancient Space Station exactly once when its last Wolf force is
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get(stationPath)).toEqual(liberated);
   expect(testState.documents.get(pressurePath)).toEqual(pressureAfter);
+});
+
+// #599: Station survivors keep their damage across repeated Station attacks.
+// Rule source (den-of-wolves-new-eden skill, P — Ancient Space Station): any
+// Wolves who survive attack again immediately until they are all destroyed.
+// The Battlestation (6 damage) cannot be hurt at short range, so a fleet that
+// can put at most 4 on it in one attack could never liberate the Station if
+// its damage reset between attacks.
+function stationLongRange(
+  roster: readonly WolfCombatShip[],
+  battlestationDamage: number,
+): ReturnType<typeof resolveLockedWolfRange> {
+  const battlestationId = roster.find(({ shipId }) => shipId === 'wolf-battlestation')!.instanceId;
+  const escortIds = roster.filter(({ instanceId }) => instanceId !== battlestationId).map(({ instanceId }) => instanceId);
+  const actions = [
+    ...(escortIds.length > 0 ? [{ actionId: 'long-destroy-escorts', sourceId: 'test-long-action', range: 'long-range' as const,
+      dice: { count: escortIds.length, sides: 6, successAt: 1, damagePerSuccess: 99 }, maxTargets: escortIds.length }] : []),
+    { actionId: 'long-hit-battlestation', sourceId: 'test-long-missile', range: 'long-range' as const,
+      dice: { count: 1, sides: 6, successAt: 1, damagePerSuccess: battlestationDamage }, maxTargets: 1 },
+  ];
+  return resolveLockedWolfRange({ range: 'long-range', actions, roster,
+    locked: { range: 'long-range', dice: actions.map((action) => ({ actionId: action.actionId, sourceId: action.sourceId,
+      range: 'long-range' as const, rolls: Array.from({ length: action.dice.count }, () => 1),
+      successes: action.dice.count, damage: action.dice.count * action.dice.damagePerSuccess,
+      damagePerHit: action.dice.damagePerSuccess })) },
+    assignments: actions.map((action) => ({ actionId: action.actionId,
+      targetInstanceIds: action.actionId === 'long-hit-battlestation' ? [battlestationId] : escortIds })) });
+}
+
+function stationEmptyRange(roster: readonly WolfCombatShip[], range: 'medium-range' | 'short-range') {
+  return { range, targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })), targetShifts: [],
+    dice: [], assignments: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
+    destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])) };
+}
+
+function stationSessionAndSource(): Readonly<{ pressurePath: string; schedulePath: string }> {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, chartSelectionLocked: true, chartId: 'B', expansion: 'capybara',
+    capybaraEnabled: true, playerCount: 19, activeVesselIds: [...session.activeVesselIds as string[], 'capybara'] });
+  const pressurePath = 'sessions/s1/serverState/wolfArrivalPressure/groups/fleet-1';
+  put(pressurePath, { type: 'wolf-base-arrival-pressure-state', groupId: 'fleet-1', chart: 'B', revision: 1,
+    entries: [{
+      type: 'wolf-base-arrival-pressure', status: 'operational', groupId: 'fleet-1', chart: 'B',
+      coordinate: '1964', siteCode: 'P', sourceShipId: 'aegis', sourceTransitionId: 'transition-1',
+      cycle: 1, revision: 1, attackStatus: 'scheduled', arrivalTiming: 'immediate',
+      minimumBattleStations: 1, minimumOtherShipDamage: 20,
+      missionAccess: 'blockedWhileWolfForcesRemain', recurringUntil: ['allWolfForcesDestroyed'],
+    }] });
+  const schedulePath = 'sessions/s1/wolfAttackPressure/arrival-transition-1';
+  put(schedulePath, { type: 'wolf-base-arrival-pressure-schedule', status: 'scheduled', sessionId: 's1',
+    groupId: 'fleet-1', chart: 'B', coordinate: '1964', siteCode: 'P', sourceShipId: 'aegis',
+    sourceTransitionId: 'transition-1', sourceCycle: 1, arrivalTiming: 'immediate',
+    minimumBattleStations: 1, minimumOtherShipDamage: 20,
+    recurringUntil: ['allWolfForcesDestroyed'], missionAccess: 'blockedWhileWolfForcesRemain' });
+  return { pressurePath, schedulePath };
+}
+
+const stationMarker = (attackNumber: number) => ({ type: 'p-station-sequence',
+  sequenceId: 'wolf-p-station-transition-1', groupId: 'fleet-1', chart: 'B', coordinate: '1964', stationId: 'P',
+  sourceTransitionId: 'transition-1', sourceCycle: 1, attackNumber });
+
+it('records the surviving Station Battlestation damage for the restaged repeat', async () => {
+  const composition = wolfThreatComposition('P', ['wolf-battlestation', ...firstTurnWolfAttackComposition().shipIds]);
+  const pTargeting = resolveWolfTargeting(composition, {}, EXPANDED_WOLF_TARGET_RING, () => 0);
+  openBoardingFixture(pTargeting);
+  stationSessionAndSource();
+  const statePath = 'sessions/s1/wolfAttackState/current';
+  const state = testState.documents.get(statePath)!;
+  const roster = state.combatRoster as WolfCombatShip[];
+  // Attack 1: every escort is destroyed and the Battlestation takes 4 of its 6.
+  const long = stationLongRange(roster, 4);
+  put(statePath, { ...state, announcementId: state.attackId, attackNumber: 1,
+    preparationRevision: 2, preparation: { ...(state.preparation as Fields), revision: 2,
+      shipIds: composition.shipIds, compositionKind: 'P', targetGroupId: 'fleet-1' },
+    targetGroupId: 'fleet-1', threatSiteCode: 'P', threatSourceId: 'arrival-transition-1',
+    pStationSequence: stationMarker(1), combatRoster: long.roster,
+    rangeReceipts: [long.receipt, stationEmptyRange(roster, 'medium-range'), stationEmptyRange(roster, 'short-range')] });
+  put('sessions/s1/wolfAttackWindow/current', { status: 'resolved', turn: 1, revision: 5,
+    targetGroupId: 'fleet-1', threatSiteCode: 'P', threatSourceId: 'arrival-transition-1' });
+  put('sessions/s1/wolfAttackPreparation/current', { turn: 1, revision: 2,
+    shipIds: composition.shipIds, targetMode: 'pre-rolled', targetAssignments: [], modifiers: [], notes: '',
+    compositionKind: 'P', targetGroupId: 'fleet-1' });
+  entropy.randomInt.mockReturnValue(0);
+
+  await finishBoardingNormally('p-damaged-survivor');
+
+  const finalized = testState.documents.get(statePath)!;
+  expect(finalized).toMatchObject({ status: 'resolved', pStationRepeat: { status: 'repeat',
+    survivors: [{ instanceId: '0:wolf-battlestation', shipId: 'wolf-battlestation' }], carriedDamage: [4] } });
+  expect(testState.documents.get(`${statePath}/audit/wolf-finalized-1`)).toMatchObject({
+    pStationRepeat: finalized.pStationRepeat,
+  });
+  expect(testState.documents.get('sessions/s1/wolfAttackPreparation/current')).toMatchObject({
+    shipIds: ['wolf-battlestation'], compositionKind: 'p-station-repeat',
+  });
+  expect(testState.documents.has('sessions/s1/serverState/ancientStation')).toBe(false);
+});
+
+it('destroys the damaged Battlestation in the Station repeat and liberates the Station', async () => {
+  const composition = wolfAttackCompositionForRule(1, ['wolf-battlestation'],
+    { kind: 'p-station-repeat', targetGroupId: 'fleet-1' });
+  const pTargeting = resolveWolfTargeting(composition, {}, EXPANDED_WOLF_TARGET_RING, () => 0);
+  openBoardingFixture(pTargeting);
+  const { pressurePath, schedulePath } = stationSessionAndSource();
+  const statePath = 'sessions/s1/wolfAttackState/current';
+  const state = testState.documents.get(statePath)!;
+  // The repeat was declared carrying the Battlestation's 4 damage from attack 1.
+  const carried = (state.combatRoster as WolfCombatShip[]).map((ship) => ({ ...ship, damageTaken: 4 }));
+  // Two more damage at long range reaches its capacity of 6.
+  const long = stationLongRange(carried, 2);
+  expect(long.receipt.destroyedInstanceIds).toEqual(['0:wolf-battlestation']);
+  put(statePath, { ...state, announcementId: state.attackId, attackNumber: 2,
+    previousAttackId: 'wolf-attack-station-1',
+    carryover: { sourceAttackId: 'wolf-attack-station-1', sourceTurn: 1,
+      sourceInstanceIds: ['0:wolf-battlestation'], rosterInstanceIds: ['0:wolf-battlestation'] },
+    preparationRevision: 3, preparation: { ...(state.preparation as Fields), revision: 3,
+      shipIds: ['wolf-battlestation'], compositionKind: 'p-station-repeat', targetGroupId: 'fleet-1' },
+    targetGroupId: 'fleet-1', threatSiteCode: 'P', threatSourceId: 'arrival-transition-1',
+    pStationSequence: stationMarker(2), pStationCarriedDamage: [4], combatRoster: long.roster,
+    rangeReceipts: [long.receipt, stationEmptyRange(carried, 'medium-range'), stationEmptyRange(carried, 'short-range')] });
+  put('sessions/s1/wolfAttackWindow/current', { status: 'resolved', turn: 1, revision: 6,
+    targetGroupId: 'fleet-1', threatSiteCode: 'P', threatSourceId: 'arrival-transition-1' });
+  put('sessions/s1/wolfAttackPreparation/current', { turn: 1, revision: 3,
+    shipIds: ['wolf-battlestation'], targetMode: 'pre-rolled', targetAssignments: [], modifiers: [], notes: '',
+    compositionKind: 'p-station-repeat', targetGroupId: 'fleet-1' });
+  entropy.randomInt.mockReturnValue(0);
+
+  await finishBoardingNormally('p-repeat-liberation');
+
+  expect(testState.documents.get(statePath)).toMatchObject({ status: 'resolved',
+    calculationReceipt: { survivingWolfShips: [] }, pStationRepeat: { status: 'stopped' } });
+  expect(testState.documents.get('sessions/s1/serverState/ancientStation')).toMatchObject({
+    type: 'ancient-station-state', groupId: 'fleet-1',
+    liberation: { sequenceId: 'wolf-p-station-transition-1', sourceAttackId: state.attackId, cycle: 1 },
+  });
+  expect(testState.documents.get(pressurePath)).toMatchObject({ entries: [
+    expect.objectContaining({ status: 'cleared', endedBy: 'allWolfForcesDestroyed' }),
+  ] });
+  expect(testState.documents.get(schedulePath)).toMatchObject({ status: 'cleared' });
 });
 
 it('rechecks the current support holder before returning an exact replay', async () => {
