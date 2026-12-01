@@ -106,3 +106,29 @@ it('explains why a ship away from the Station cannot commit its Reactor', async 
   expect(panel).toHaveTextContent(/must be at the Station/i);
   expect(within(panel).queryByRole('button', { name: /Cannibalise/ })).not.toBeInTheDocument();
 });
+
+it('resends the same Reactor request after a cold reload of the console', async () => {
+  window.sessionStorage.clear();
+  let attempts = 0;
+  transport.handle((callable, payload) => {
+    if (callable === 'getAncientStationReactorView') return view();
+    attempts += 1;
+    if (attempts === 1) throw Object.assign(new Error('network'), { code: 'functions/unavailable' });
+    return result(payload, { status: 'replayed' });
+  });
+  const first = render(<AncientStationReactorPanel />, { wrapper: Commands });
+  fireEvent.click(within(await screen.findByRole('region', { name: 'Ancient Space Station Reactor' }))
+    .getByRole('button', { name: /Cannibalise/ }));
+  await screen.findByRole('alert');
+  first.unmount();
+
+  // A reload builds a fresh command client; only this tab's storage survives.
+  commands = createCommandClient(transport, () => `reactor-request-${++minted}`);
+  render(<AncientStationReactorPanel />, { wrapper: Commands });
+  const panel = await screen.findByRole('region', { name: 'Ancient Space Station Reactor' });
+  fireEvent.click(within(panel).getByRole('button', { name: /Cannibalise/ }));
+  expect(await within(panel).findByRole('status')).toHaveTextContent('Reactor committed // Station charge 16 of 18.');
+  const sends = transport.calls.filter(({ callable }) => callable === 'contributeAncientStationReactor');
+  expect(sends.map(({ payload }) => payload.requestId)).toEqual(['reactor-request-1', 'reactor-request-1']);
+  window.sessionStorage.clear();
+});
