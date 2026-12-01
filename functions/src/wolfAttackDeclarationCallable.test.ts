@@ -3206,7 +3206,7 @@ describe('Ancient Space Station repeat hold', () => {
     session({ chartSelectionLocked: true, chartId: 'B',
       shipActionClosures: { aegis: reachedByNebula, dione: reachedByNebula } });
     gm();
-    navigation();
+    navigation({ pursuitGroups: { 'fleet-1': 4, 'fleet-2': 4 } });
     fleetGroup('fleet-1', { vesselIds: ['aegis', 'dione'] });
     fleetGroup('fleet-2', { vesselIds: ['icebreaker', 'quellon', 'shepherd', 'refinery-124'], memberUids: [] });
     stationPrior('repeat');
