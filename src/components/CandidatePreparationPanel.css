@@ -1,4 +1,8 @@
-.candidate-preparation { margin-block: 1rem; padding: clamp(.75rem, 2vw, 1.25rem); min-width: 0; }
+/* Enlarged text gets the width on phones: insets stop at their default-text size,
+   and text stops growing where its longest word (automatically., preparation)
+   still fits a 320px phone, so no word splits at 200% text. Default text is unchanged. */
+.candidate-preparation { margin-block: 1rem; padding: clamp(min(.75rem, 12px), 2vw, min(1.25rem, 20px)); min-width: 0; font-size: min(1rem, 7.5vw); }
+.candidate-preparation h2 { font-size: min(1.5em, 9.5vw); }
 .candidate-preparation h2, .candidate-preparation h3 { font-family: var(--cic-display); color: var(--cic-cyan); overflow-wrap: anywhere; }
 .candidate-preparation p, .candidate-preparation li, .candidate-preparation label { font-family: var(--cic-mono); overflow-wrap: anywhere; }
 .candidate-preparation__header, .candidate-preparation__action, .candidate-preparation__choices { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
@@ -7,7 +11,7 @@
 .candidate-preparation__action label, .candidate-preparation__header label { display: grid; gap: .35rem; }
 .candidate-preparation input[type="number"] { width: 6rem; }
 .candidate-preparation select { max-width: 100%; }
-.candidate-preparation fieldset { min-width: 0; border: 1px solid var(--cic-rule); padding: .65rem; }
+.candidate-preparation fieldset { min-width: 0; border: 1px solid var(--cic-rule); padding: min(.65rem, 10.4px); }
 .candidate-preparation__track { display: flex; gap: .5rem; align-items: center; padding: .25rem 0; min-height: 44px; }
 .candidate-preparation__next { color: var(--cic-amber); }
 .candidate-preparation__ships { padding-left: 1.2rem; }

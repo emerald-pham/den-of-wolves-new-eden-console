@@ -3332,7 +3332,8 @@ body {
 
 .candidate-reveal-panel {
   margin: 1rem 0;
-  padding: 0.65rem;
+  /* Stops at its default-text size, so enlarged text gets the width on phones. */
+  padding: min(0.65rem, 10.4px);
 }
 
 .candidate-reveal-panel ul {
