@@ -1,23 +1,22 @@
 # PC10.5 + PC10.6 execution record — Station, Ring, Nebula and terminal recovery
 
 Integration branch `integration/pc10-5-6-20261201` (base main `b61c68ce5`);
-this record was written against integration tip `3c08442eb`. The release
-version and its changelog entry are set by the orchestrator.
+this record was first written against integration tip `3c08442eb` and
+completed against `75c1a44f5`, the 0.5.89 candidate. The release version and
+its changelog entry are set by the orchestrator.
 Activation: [PRODUCT_MILESTONES.md](PRODUCT_MILESTONES.md#pc105-and-pc106-execution-activated-together--2026-12-01).
 GitHub issues remain the authority for each brief's and child's definition and
 state; this record holds the evidence that does not fit an issue comment.
 
 Each lane wrote its own evidence file under [pc10-5-6/](pc10-5-6/), one `##`
-heading per ticket. The three independent review findings files are session
-working files outside the repository; their findings and repair owners are
-summarised under [Independent review](#independent-review). Evidence is local
+heading per ticket. The independent review findings files and the typography
+review's screenshots are session working files outside the repository; their
+findings and repair owners are summarised under
+[Independent review](#independent-review). Evidence is local
 (callable and domain tests with Firestore doubles, the rules emulator, Auth,
 Functions and Firestore emulator runs, unit and UI tests, and headless rendered
 checks) unless stated otherwise. CI, deployment and live-site gameplay are
 reported under [Deployment verified](#deployment-verified).
-
-Rows marked **pending session2** or **pending srvfix2** depend on a lane that
-was still running when this record was written. The orchestrator fills them in.
 
 ## What players get
 
@@ -47,11 +46,14 @@ was still running when this record was written. The orchestrator fills them in.
   committed result for Ring payments and passage, Nebula results, Station
   Reactor contributions and activation, arrests, rulings and pursuit or
   total-loss endings. Listeners that died while a player was away reopen on
-  their return, and a station entry waits for the live session.
+  their return, and a station entry waits for the live session. A member
+  whose own seat opened while they were away gets it back the same way
+  whether they resume, rejoin by code or simply stay connected.
 - **Fewer stalls.** A Wolf attack no longer stops at boarding when a ship
   carrying an unheld shuttle is destroyed, or at targeting when Dione has not
   run maintenance. Escape screens have a route back to Roles, and Roles fits a
-  phone at 200% text.
+  phone at 200% text, as do the debrief, the candidate panel and the
+  Commissar's target-ship choice.
 
 ## Acceptance matrix
 
@@ -110,13 +112,13 @@ in the lane file; its limits are stated there and summarised in the last column.
 
 | Ticket | Title | Verdict | Evidence | Gap or note |
 |---|---|---|---|---|
-| L1.4 #242 | Recover station loss with a safe draft | **pending session2** | [session.md](pc10-5-6/session.md#l14-242) | Station-loss proof was 7/10 at `ba40d4a3e`; the final 10-run series and story 18 in the browser are session2's. |
+| L1.4 #242 | Recover station loss with a safe draft | partly met | [session.md](pc10-5-6/session.md#l14-242), [session2.md](pc10-5-6/session2.md#repeated-proof-runs) | Story 18 is fixed in the real browser ([session2](pc10-5-6/session2.md#story-18-in-the-real-browser-wing-commander-queued-release-461-gates-l14-242-and-t21-252)). On the final head `2bf055945` the station-loss proof passed 9 of 10: Wing Commander 10/10, uncast Scientist 10/10, Quellon reselect 9/10 (run 9 stalled after a stale claim with no retry). The final review attributes the residual stall to a development-only React StrictMode double mount (#618); #615 tracks it. |
 | L2.2 #244 | Refresh attack projection on reconnect | partly met | [session.md](pc10-5-6/session.md#l22-244) | The boarding stall is fixed by #596, but story 42 failed in 3 of 20 attack-reconnect runs: a reconnected Executive Officer saw "Dice are already locked by the server." with no hit-slot legends ([attack.md](pc10-5-6/attack.md#emulator-proof)). Follow-up #610. |
 | L2.3 #245 | Refresh candidate projection on reconnect | met | [terminal.md](pc10-5-6/terminal.md#l23-245) | Proof only. |
 | L2.4 #246 | Refresh debrief projection on reconnect | met | [terminal.md](pc10-5-6/terminal.md#l24-246) | One fleet group; no rendered dialog in this run. |
-| L3.1 #247 | Complete the remaining role dropout checks | not met | none | No lane in this batch produced L3.1 evidence. Its blockers L1.4 (pending) and L2.1 #243 (not in this batch) are not all met. |
-| T2.1 #252 | Recover a stale action after station loss | **pending session2** | [session.md](pc10-5-6/session.md#t21-252) | Depends on the same station-loss series as L1.4. |
-| T2.2 #253 | Recover a stale action after roster change | **pending session2** | [session.md](pc10-5-6/session.md#t22-253) | Role reassignment was 10/10 at `ba40d4a3e`; the final-head series is session2's. |
+| L3.1 #247 | Complete the remaining role dropout checks | not met | none | No lane in this batch produced L3.1 evidence. Its blockers L1.4 (partly met) and L2.1 #243 (not in this batch) are not all met. |
+| T2.1 #252 | Recover a stale action after station loss | partly met | [session.md](pc10-5-6/session.md#t21-252), [session2.md](pc10-5-6/session2.md#repeated-proof-runs) | The T2.1 heartbeat-first case passed 10 of 10 on `2bf055945`, but it shares the station-loss series with L1.4, which passed 9 of 10 (Quellon reselect stall, #615, attributed to #618). |
+| T2.2 #253 | Recover a stale action after roster change | met | [session.md](pc10-5-6/session.md#t22-253), [session2.md](pc10-5-6/session2.md#repeated-proof-runs) | Role reassignment 10 of 10 on the final head `2bf055945` (and 10/10 at `ba40d4a3e`). |
 | Q3.2 #270 | Protect hidden random results | met | [session.md](pc10-5-6/session.md#q32-270) | Owner decision 1 (story 39) stays at its fail-closed default; two-browser seam not run. |
 
 ### Candidates built in this batch
@@ -126,7 +128,7 @@ as a follow-up and not built (see [Follow-up tickets](#follow-up-tickets-for-the
 
 | Ticket | Title | Verdict | Evidence | Gap or note |
 |---|---|---|---|---|
-| #461 | Returning players can still be dropped, stranded or shown stale private data after PC10.3 | **pending session2** | [session.md](pc10-5-6/session.md#461-built-in-this-lane) | Session lane built or confirmed most stories ([listener audit](pc10-5-6/session-listeners.md#inventory)). Open at its hand-back: stories 8, 16, 39, 45–51, 55, 56 and 58. Session2 owns 8, 16, 45–47 (as #597), the final proof series and client review findings 2–6. |
+| #461 | Returning players can still be dropped, stranded or shown stale private data after PC10.3 | met (remainder) | [session.md](pc10-5-6/session.md#461-built-in-this-lane), [session2.md](pc10-5-6/session2.md#461-remainder) | Stories 1–33 met as listed: the session lane built or confirmed most ([listener audit](pc10-5-6/session-listeners.md#inventory)); session2 built story 8, story 16 for the player's grievance (facilitator text drafts are #616) and story 18 in the browser. Stories 45–47 are met as #597. Not done, with reasons in [session.md](pc10-5-6/session.md#unresolved-461-stories): 39 (owner decision 1 stays provisional), 48–51, 55–56 (needs a workflow change) and 58 (#616). |
 | #577 | A liberated Station stays liberated when another fleet group jumps there | met | [station2.md](pc10-5-6/station2.md#577-a-liberated-station-stays-liberated-for-every-fleet-group) | |
 | #578 | A ship that gave its Reactor to the Station stops acting as if it still has one | met | [station2.md](pc10-5-6/station2.md#578-a-ship-that-gave-its-reactor-to-the-station-stops-acting) | Native in station2 r6 and station3 r1. |
 | #580 | A ship that reaches New Eden stops taking fleet actions | met | [nebula2.md](pc10-5-6/nebula2.md#580-a-ship-that-reaches-new-eden-stops-taking-fleet-actions) | |
@@ -146,7 +148,7 @@ as a follow-up and not built (see [Follow-up tickets](#follow-up-tickets-for-the
 | #594 | No pending consent, delivery or attack changes a ship after it reaches New Eden | met | [nebula4.md](pc10-5-6/nebula4.md#594-no-pending-consent-delivery-or-attack-changes-a-ship-after-it-reaches-new-eden) | Callable evidence; no emulator run. |
 | #595 | Views stop offering drop-offs and consents for a ship that reached New Eden | met | [nebula5.md](pc10-5-6/nebula5.md#595-views-stop-offering-drop-offs-and-consents-for-a-ship-that-reached-new-eden) | Its doubled closure line on the AEGIS console was repaired by [lane polish](pc10-5-6/polish.md#release-blocker-the-aegis-console-stated-a-ships-closure-twice). |
 | #596 | A Wolf attack never stalls at boarding or targeting | partly met | [attack.md](pc10-5-6/attack.md#596) | No stall in any run, but criterion 3 (10 consecutive clean passes of both proofs) was not reached: attack reconnect 17/20 (story 42, follow-up #610) and station loss 7/10 (teardown hang and a T2.1 replay miss). Other destruction paths still refuse unheld craft (follow-up #611). |
-| #597 | Resume, rejoin and heartbeat agree on whether an open seat is still the member's | **pending session2** | none yet | Built in lane session2. |
+| #597 | Resume, rejoin and heartbeat agree on whether an open seat is still the member's | met | [session2.md](pc10-5-6/session2.md#597-resume-rejoin-and-heartbeat-agree-on-an-open-seat) | One server predicate for all three paths; `refreshPresence` now writes the member's own seat claim in its transaction. Callable evidence; rules unchanged. The final review's seat-rule test gaps are #618, and a facilitator release of a stale holder keeping its pointer is #615. |
 | #598 | Shuttles and resolved missions never get stuck on a ship that reached New Eden | met | [nebula6.md](pc10-5-6/nebula6.md#598-shuttles-and-resolved-missions-never-get-stuck-on-a-ship-that-reached-new-eden) | Missions with no closed ship in their way are follow-up #605. |
 | #599 | The fleet can liberate the Station by combat across repeated attacks | met | [station3.md](pc10-5-6/station3.md#599-the-fleet-can-liberate-the-station-by-combat-across-repeated-attacks) | |
 | #600 | The ending debrief names its destination and fits short landscape | met | [station3.md](pc10-5-6/station3.md#600-the-ending-debrief-names-its-destination-and-fits-short-landscape) | |
@@ -193,8 +195,10 @@ these parents is complete on this batch's evidence.
 
 ## Independent review
 
-Three independent Opus max risk reviews ran against the integration branch.
-Each returned every finding together; the repairs went to bounded lanes, each
+Five independent risk reviews ran against the integration branch, each by an
+agent other than the implementer (the first three were Opus max reviews),
+and an independent typography review checked the built candidate. Each
+returned every finding together; the repairs went to bounded lanes, each
 test-first.
 
 ### Server review (at `ae8c967ec`, addendum at `7050de259`)
@@ -228,29 +232,92 @@ Two blockers. Repair lanes: [clientfix](pc10-5-6/clientfix.md) for findings
 | # | Severity | Finding | Repair |
 |---|---|---|---|
 | 1 | blocker | One refused candidate action locked the player out of every Ring choice for the session. | [cleared on a definitive refusal](pc10-5-6/clientfix.md#finding-1-a-refused-candidate-action-locked-the-player-out-of-ring-choices) (`52c828cbd` → `3d5a77db9`, `9b7c10ca0` → `ebc59e7e0`) |
-| 2 | blocker | A closed session kept heartbeat, reconnect and GM reconcile timers running. | **pending session2** |
-| 3 | should-fix | A station entry kept running after its console route unmounted. | **pending session2** |
-| 4 | should-fix (low) | A queued action's wait had no upper bound once the connection returned. | **pending session2** |
-| 5 | nit | Station entry overwrote other notices set during an in-flight claim. | **pending session2** |
-| 6 | nit | A heartbeat refused before an accepted resume forced an extra resume. | **pending session2** |
+| 2 | blocker | A closed session kept heartbeat, reconnect and GM reconcile timers running. | [no heartbeat or reconcile on a closed session; the retry stops once the server returns it; the GM claim drops](pc10-5-6/session2.md#client-review-finding-2-closed-history-stops-the-reconnect-timers-blocker) (`4459c44af`, repaired by `6ab7f3b71`, → `0a7f4e779`); a server refusal of `refreshPresence` on a closed session is #615 |
+| 3 | should-fix | A station entry kept running after its console route unmounted. | [each console route cancels its own entry](pc10-5-6/session2.md#client-review-finding-3-a-station-entry-ends-with-its-console-route) (`638cef345` → `edfaa75bc`); its StrictMode interaction is final review item 1 (#618) |
+| 4 | should-fix (low) | A queued action's wait had no upper bound once the connection returned. | [15 s bound after the return](pc10-5-6/session2.md#client-review-finding-4-a-queued-actions-age-bound-after-the-return) (`82e644168` → `187c18413`) |
+| 5 | nit | Station entry overwrote other notices set during an in-flight claim. | [restores only its own refusal](pc10-5-6/session2.md#client-review-finding-5-station-entry-restores-only-its-own-refusal) (`6e60abdd1` → `57b425941`) |
+| 6 | nit | A heartbeat refused before an accepted resume forced an extra resume. | [only a heartbeat sent at or after the latest resume counts](pc10-5-6/session2.md#client-review-finding-6-a-heartbeat-sent-before-an-accepted-resume) (`cc36db47d` → `e2bf89f92`) |
 | 7 | nit | Roles gave an escaping player no route back to the escape step. | ["Your ship" region on Roles](pc10-5-6/clientfix.md#finding-7-roles-gave-an-escaping-player-no-route-back-to-the-escape-step) (`1bd171c98` → `dac6e48a3`) |
 | 8 | nit | An unknown closure reason could throw while rendering; resume replies were unparsed. | [total lookup and parse on resume](pc10-5-6/clientfix.md#finding-8-an-unknown-closure-reason-could-throw-while-rendering) (`a26dcb3f4` → `c7446f8d7`, `ba93f4b18` → `c2035aeac`) |
 
 ### Follow-up review (at `f4285a5fb`)
 
-No blocker. Repair lane: srvfix2, still running.
+No blocker. Repair lane: [srvfix2](pc10-5-6/srvfix2.md), all seven findings.
 
 | # | Severity | Finding | Repair |
 |---|---|---|---|
-| 1 | should-fix | Server finding 1 is only partly closed: Wolf finalization, `totalFleetLossTerminalPatch` and a below-18 Reactor contribution never check fleet settlement, so a settled fleet can reach only a neutral final-cycle debrief. | **pending srvfix2** |
-| 2 | nit (latent) | A stored `cannibalised` outcome counts as reaching New Eden; the candidate P branch is dead. | **pending srvfix2** |
-| 3 | nit | A settled Station repeat is not durable. | **pending srvfix2** |
-| 4 | nit | Ring sabotage marks a ship that already reached New Eden by the Nebula as left behind. | **pending srvfix2** |
-| 5 | nit (client) | Saved candidate attempts refuse new choices after a group or GM-slot change with no Retry. | **pending srvfix2** |
-| 6 | nit | The Reactor admission note omits the pursuit-window and `requireUsableShip` refusals. | **pending srvfix2** |
-| 7 | nit | A `vi.stubEnv` in `runtimeOptions.test.ts` runs after the import it should affect. | **pending srvfix2** (the test name is cited by the threat model; renaming it would need another digest re-record) |
+| 1 | should-fix | Server finding 1 is only partly closed: Wolf finalization, `totalFleetLossTerminalPatch` and a below-18 Reactor contribution never check fleet settlement, so a settled fleet can reach only a neutral final-cycle debrief. | [a fully settled fleet ends wherever its last ship settles](pc10-5-6/srvfix2.md#finding-1-a-fully-settled-fleet-ends-wherever-its-last-ship-settles) (`171a5b185` → `a4b0bcdf3`); completed by srvfix2 review findings 1 to 3 |
+| 2 | nit (latent) | A stored `cannibalised` outcome counts as reaching New Eden; the candidate P branch is dead. | [a cannibalised Reactor is not an arrival](pc10-5-6/srvfix2.md#finding-2-a-cannibalised-reactor-is-not-an-arrival) (`1b181f0f3` → `c17318d57`); the dead P branch was deleted by srvfix2 review finding 5 |
+| 3 | nit | A settled Station repeat is not durable. | [stays settled](pc10-5-6/srvfix2.md#finding-3-a-settled-station-repeat-stays-settled) (`86732f5b7` → `98e78d7c3`) |
+| 4 | nit | Ring sabotage marks a ship that already reached New Eden by the Nebula as left behind. | [only ships still in play are left behind](pc10-5-6/srvfix2.md#finding-4-ring-sabotage-leaves-behind-only-ships-still-in-play) (`e9b00f519` → `facfa5a88`) |
+| 5 | nit (client) | Saved candidate attempts refuse new choices after a group or GM-slot change with no Retry. | [an unrecoverable saved request no longer blocks](pc10-5-6/srvfix2.md#finding-5-a-saved-request-that-cant-be-recovered-here-doesnt-block-new-choices) (`330ece30b` → `885f5689f`); one assertion that pinned the defect was removed in the test commit, with its reason recorded there |
+| 6 | nit | The Reactor admission note omits the pursuit-window and `requireUsableShip` refusals. | [admission record names them](pc10-5-6/srvfix2.md#finding-6-the-reactor-admission-record) (`a6acdafb3`, text only) |
+| 7 | nit | A `vi.stubEnv` in `runtimeOptions.test.ts` runs after the import it should affect. | [the test imports the index fresh under the stub](pc10-5-6/srvfix2.md#finding-7-the-built-endpoint-check-runs-in-the-deployed-environment) (`e93eb7eee`, test only); the test name, threat-model anchors and digest are unchanged |
 
 Unheld-craft parking outside Wolf finalization was noted as already filed (#611).
+
+### srvfix2 review (`17b2f9c2b..eff4d759f`)
+
+No blocker: two should-fix findings, one latent should-fix and four nits.
+Repair lane: [srvfix3](pc10-5-6/srvfix3.md), all seven findings.
+
+| # | Severity | Finding | Repair |
+|---|---|---|---|
+| 1 | should-fix | The settled-fleet debrief read ship groups from a session-root field production never writes, so every such ship fell into `fleet-1` and a split fleet's member lost its candidate section. | [groups from the fleet-group documents](pc10-5-6/srvfix3.md#finding-1-settled-fleet-debrief-groups-come-from-the-fleet-group-documents) (`77100c28a` → `78559767b`) |
+| 2 | should-fix | A Nebula loss that settled the fleet named route O when no ship reached New Eden by the Nebula. | [names the real route](pc10-5-6/srvfix3.md#finding-2-a-nebula-loss-with-no-nebula-arrival-names-the-real-route) (`e85ac876c` → `cf0116f73`) |
+| 3 | should-fix (latent) | Failed-jump adjudication and the emergency window could overwrite a frozen success. | [a damage ending is final](pc10-5-6/srvfix3.md#finding-3-a-damage-ending-is-final-over-pursuit-and-the-emergency-window) (`0083b8579` → `d9b3662ed`) |
+| 4 | nit | Damage and maintenance settled-fleet ledgers used the pre-damage population. | [post-damage population](pc10-5-6/srvfix3.md#finding-4-damage-and-maintenance-ledgers-use-the-post-damage-population) (`902a493fe` → `59a33a809`) |
+| 5 | nit (latent) | The dead candidate P branch would commit total fleet loss on Station activation. | [branch deleted](pc10-5-6/srvfix3.md#finding-5-the-candidate-paths-dead-station-reactor-branch-is-deleted) (`088ed9c00` → `7f7785818`); two resolver tests that asserted the dead branch were retired in the test commit against named surviving tests, recorded there |
+| 6 | nit (client) | A GM submitting in another group dropped a saved request it could still recover. | [kept across a group change](pc10-5-6/srvfix3.md#finding-6-a-gms-recoverable-request-is-kept-across-a-group-change) (`334a253b5` → `84096e0e5`) |
+| 7 | nit | A recovery test's title no longer matched its assertions. | [title matches](pc10-5-6/srvfix3.md#finding-7-the-recovery-tests-title-matches-its-assertions) (`bbc071f69`, test only) |
+
+srvfix3's own follow-up candidates (a Nebula O ending after an earlier Ring
+crossing, and the remaining unreachable client P code) are listed under
+[Follow-up tickets](#follow-up-tickets-for-the-next-batch).
+
+### Final review (at `67f36c90a`)
+
+The final independent risk review of the 0.5.89 candidate found no blocker.
+Its five items were filed together as #618:
+
+1. Should-fix, development builds and dev-server proofs only: under React
+   StrictMode the unmount cancel added for client finding 3 cancels the
+   station entry that the first mount started, and the re-run does not start
+   a new one, on all three console routes. Production builds are unaffected.
+   This probably explains the remaining 1-in-10 station-loss stall (#615).
+2. Nit: pursuit-limit failure ledgers use the pre-hit population.
+3. Nit: a facilitator's saved candidate request survives its group being
+   merged away and then refuses every new choice.
+4. Nit: #597's facilitator and escape cases lack tests, and the missing-seat
+   repair branch claims for any role (unreachable today).
+5. Nit: story 8's deliberate choice resets only when the notice kind changes,
+   and any chooser link marks it.
+
+### Independent typography review
+
+Platform: macOS, Playwright 1.63.0, headless Chromium 153.0.8010.12, reduced
+motion; 200% text means a 32px root font applied before first layout. Results
+and screenshots for each pass stay in the session scratchpad
+(`typography-0.5.89/`), outside the repository.
+
+| Pass | Candidate | Built dist tree | Verdict |
+|---|---|---|---|
+| First review | `7735e2026` | `02cf80322ba05dfb` | did not pass: F1, F2, F4, L1, L2; pre-existing F3 and P1 |
+| Recheck | `dc953fb68` | `badb1752981adf86` | did not pass: R1 |
+| Final recheck | `75c1a44f5` | `8ac7fbfe7bf2dcd8` | passed |
+
+| Finding | Problem | Repair |
+|---|---|---|
+| F1 | The debrief split words and survivor numbers on phones at 200% text. | [insets capped, counts kept whole](pc10-5-6/typofix.md#f1-debrief-splits-words-and-survivor-numbers-on-phones-at-200-text) (`7743cd9fb` → `46b459be5`); other dialogs are #617 |
+| F2 | The Commissar target-ship variant scrolled sideways at 320 px. | [one-column specification list and a fitted select](pc10-5-6/typofix.md#f2-commissar-target-ship-variant-scrolls-sideways-at-320-with-200-text) (`d12e89237`, `500b68da3` → `aa65ba4d6`, `fcc595239`) |
+| F4 | The candidate preparation panel split words at 320 px. | [insets and text capped](pc10-5-6/typofix.md#f4-candidate-preparation-panel-splits-words-at-320-with-200-text) (`30f1a6f57`, `ca3503735` → `7126e454c`) |
+| L1 | The debrief reading window was tight at 844×390. | [Continue's bands capped](pc10-5-6/typofix.md#l1-debrief-reading-window-is-tight-at-844390-with-200-text) (`6f25327ac` → `e3f170520`) |
+| L2 | The GM heading "Secret roll // facilitator only" split at 320 px. | [insets capped](pc10-5-6/typofix.md#l2-gm-heading-secret-roll--facilitator-only-splits-at-320-with-200-text) (`30f1a6f57` → `114f0f671`) |
+| R1 | F1's capped inset clipped the debrief's route step numbers. | [numbers placed inside each step](pc10-5-6/typofix.md#r1-debrief-route-step-numbers-clipped-with-200-text-lane-typofix2) (`cf44b313d`, `71d4cecf6` → `266990f60`) |
+| F3 | Pre-existing in 0.5.88: the AEGIS jump drive and console workspace clip controls and readouts at 1440×900 with 200% text. | not repaired; #614 |
+| P1 | Pre-existing in 0.5.88: Apple platforms render the monospace stack in Courier, a path the Linux CI gate never measures. | not repaired; #614 |
+
+Every repair is CSS only and leaves default-text screenshots byte-identical.
 
 ### Governance verdict
 
@@ -260,7 +327,9 @@ added to the `testChecks` of `CALLABLE_APPCHECK` and `CALLABLE_INSTANCE_CAP`,
 and `CONTROL_EVIDENCE_CONTRACT_SHA256` in `scripts/validate-threat-model.mjs`
 was re-recorded from `41d5d35a…` to `01a653b2…` (commit `41efb082f`). No
 source anchor, control id or mode changed, and `npm run security:threat-model`
-passes. The follow-up review approved this governance change.
+passes. The follow-up review approved this governance change. Later lanes
+left the threat model alone: srvfix2 finding 7 kept the cited test name, and
+session2 states its anchors are untouched.
 
 ## Native proof runs
 
@@ -280,7 +349,8 @@ and screenshots stay in the session scratchpad, outside the repository.
 | Terminal and recovery suites, `scripts/test-pc10-3-projection-reconnect.emulator.mjs` (total loss, pursuit, arrest, ruling, candidate ending) | [terminal](pc10-5-6/terminal.md#f11-119) | 1 | Returning actor on the app's own client stack; other actors over HTTP with Auth-emulator tokens | Each emulator file 3/3 |
 | Closed debrief reconnect, `debriefProjectionReconnect.emulator.test.ts` | [debrief](pc10-5-6/debrief.md#e22-238) | Row with Functions port 5121 | Returning member on the app's client stack | 2/2 |
 | Total-loss regression after #604 | [nebula7](pc10-5-6/nebula7.md#checks) | 5 | As the terminal suite | 3/3 |
-| Station loss and role reassignment (real Chrome members) | [session](pc10-5-6/session.md#repeated-proof-runs) | 7 | Real Chrome members, real callables | At `ba40d4a3e`: role reassignment 10/10, station loss 7/10. Final-head series **pending session2** |
+| Station loss and role reassignment (real Chrome members) | [session](pc10-5-6/session.md#repeated-proof-runs) | 7 | Real Chrome members, real callables | At `ba40d4a3e`: role reassignment 10/10, station loss 7/10 (superseded by session2's final series) |
+| Station loss and role reassignment, final head, `scripts/test-pc10-3-station-loss.emulator.mjs` and `scripts/test-pc10-3-role-reassignment.emulator.mjs` | [session2](pc10-5-6/session2.md#repeated-proof-runs) | 11 (row 1 before it) | Real Chrome members, real callables; a watchdog counts a run hung in teardown as a tooling failure | 10 consecutive runs of each on `2bf055945` (contains integration `7735e2026`): station loss 9/10 (Wing Commander 10/10, uncast Scientist 10/10, Quellon reselect 9/10; run 9 stalled), role reassignment 10/10, no teardown hang. Earlier batches on `fad905ead` (station loss 7/10) and `3b2968abd` (station loss 6/8 plus 2 hangs; role reassignment 8/8 plus 2 tooling failures) kept |
 | Attack reconnect, unheld craft, station loss | [attack](pc10-5-6/attack.md#emulator-proof) | 2 | Two real Chrome members (Executive Officer, Wing Commander) for attack reconnect; no browser for the unheld-craft proof | Unheld craft: red on base, green on fixed and merged heads. Attack reconnect 8/10 then 9/10, no stall. Station loss 7/10 |
 | Mission privacy, `scripts/test-pc10-3-mission-privacy.emulator.mjs` | [session](pc10-5-6/session.md#q32-270) | 7 | Compiled callables, real rules | 4/4 |
 | Rules suite, `npm run test:rules` | [srvfix](pc10-5-6/srvfix.md#checks) | 10 | Rules emulator | 7 files, 185 pass |
@@ -305,6 +375,11 @@ holds the full wording.
   The original GM keeps the facilitator audit after closure, members never see
   group ids or GM-audience entries, and closing does not disconnect anyone
   ([debrief](pc10-5-6/debrief.md#assumptions-fail-closed-choices)).
+  A settled fleet's success names its earliest arrival's route, and a settled
+  fleet that reached nowhere ends as total fleet loss
+  ([srvfix2](pc10-5-6/srvfix2.md#assumptions-fail-closed)); a ship's debrief
+  group is its current fleet group, and a Nebula ending with a Nebula arrival
+  keeps code O ([srvfix3](pc10-5-6/srvfix3.md#assumptions-fail-closed)).
 - **Ring.** With no ending handler a settling action fails closed; a fresh
   request for a crossed ship follows the shared receipt order
   ([ring](pc10-5-6/ring.md#assumptions), [ring2](pc10-5-6/ring2.md#assumptions)).
@@ -339,7 +414,11 @@ holds the full wording.
 - **Returning players and terminal recovery.** Owner decisions 1–3 of #461
   stay at their fail-closed defaults; a queued action is judged at the moment
   the server answered again; station entry tries for 30 s and 4 attempts
-  ([session](pc10-5-6/session.md#assumptions)). The F3A next legal action is the
+  ([session](pc10-5-6/session.md#assumptions)). Only a member's own seat
+  pointer makes an open seat theirs, a facilitator release of a live member is
+  not undone, a GM never reclaims a player seat, and a live server snapshot
+  counts as the connection returning ([session2](pc10-5-6/session2.md#assumptions)).
+  The F3A next legal action is the
   facilitator's superseding call; the F3.2 deadline is the deadline cycle's
   Team Phase end ([terminal](pc10-5-6/terminal.md#assumptions-fail-closed-choices)).
   A refused retry of a request that had actually committed clears its saved
@@ -359,13 +438,17 @@ Recorded only; behaviour is unchanged until the owner rules.
    stale-reply envelopes) and 3 (fleet-split jump log unchanged) stand at
    their defaults ([session](pc10-5-6/session.md#unresolved-461-stories)).
 4. Which reading wins when resume, rejoin by code and the heartbeat disagree
-   on an open seat (#461 stories 45–47) became #597: **pending session2**.
+   on an open seat (#461 stories 45–47) became #597, built with the
+   fail-closed rule above ([session2](pc10-5-6/session2.md#597-resume-rejoin-and-heartbeat-agree-on-an-open-seat)).
+   Whether every facilitator release should also clear a stale holder's seat
+   pointer is still open (#615).
 5. Whether people aboard a Reactor ship count as survivors if the Station
    never activates has no recorded rule (follow-up #609).
 
 ## Follow-up tickets for the next batch
 
-Filed on GitHub during the batch; none is built here.
+Filed on GitHub during the batch; none is built here. Titles are as on
+GitHub without their `Candidate:` prefix.
 
 | Issue | Title | Source |
 |---|---|---|
@@ -377,11 +460,23 @@ Filed on GitHub during the batch; none is built here.
 | #610 | A reconnected Executive Officer always sees the locked hit slots, and proof teardown is bounded | [attack](pc10-5-6/attack.md#emulator-proof) |
 | #611 | Every ship destruction path handles unheld craft and shows the facilitator any blocker | [attack](pc10-5-6/attack.md#unresolved-acceptance-and-limits) |
 | #612 | The Roles screen's nation line has readable contrast and its search hint fits at 200% text | [polish](pc10-5-6/polish.md#roles-screen-console-scrolled-sideways-at-320-px-with-200-text) |
+| #613 | Settled-fleet debriefs show their rolls, loss ledgers use current population, and dead Station path code goes | [srvfix2 finding 1](pc10-5-6/srvfix2.md#finding-1-a-fully-settled-fleet-ends-wherever-its-last-ship-settles); its population and dead-code items were repaired by srvfix3 findings 4 and 5, so it may narrow to the rolls |
+| #614 | The AEGIS jump drive fits 200% text on desktop, and Apple platforms get a deliberate monospace | [typography review](#independent-typography-review) F3 and P1, both pre-existing in 0.5.88 |
+| #615 | A reselect racing a resume never stalls, closed sessions refuse presence, and a release clears the seat pointer | [session2](pc10-5-6/session2.md#follow-ups); the final review attributes the stall to #618's StrictMode item |
+| #616 | Expired facilitator text returns to its form, and emulator rows prune removed worktrees | [session2](pc10-5-6/session2.md#follow-ups) |
+| #617 | Every dialog and ship route keeps whole words at 200% text on phones | [typofix F1](pc10-5-6/typofix.md#f1-debrief-splits-words-and-survivor-numbers-on-phones-at-200-text) |
+| #618 | Station entry survives React StrictMode, and the final review's session nits are closed | [final review](#final-review-at-67f36c90a) |
 
-Lane follow-ups not yet filed include the session listener's handling of
-`permission-denied` ([session-listeners](pc10-5-6/session-listeners.md#follow-up-the-session-listener-never-clears-on-permission-denied),
-which session2 is addressing), the empty `serverState/navigation` record and
-the member projection's vessel list ([terminal](pc10-5-6/terminal.md#follow-ups-not-filed)).
+The session listener's handling of `permission-denied`
+([session-listeners](pc10-5-6/session-listeners.md#follow-up-the-session-listener-never-clears-on-permission-denied))
+needs no ticket: session2 found it already met and proved it
+([session2](pc10-5-6/session2.md#session-listener-permission-denied--not-found-2026-11-18-comment-item-1)).
+Lane follow-ups not yet filed: the empty `serverState/navigation` record and
+the member projection's vessel list ([terminal](pc10-5-6/terminal.md#follow-ups-not-filed)),
+a Nebula O ending after an earlier Ring crossing and the remaining
+unreachable client P code ([srvfix3](pc10-5-6/srvfix3.md#follow-up-candidates)),
+and the pre-existing unit failures and load-flaky test session2 noted
+([session2](pc10-5-6/session2.md#follow-ups)).
 
 ## Deployment verified
 
