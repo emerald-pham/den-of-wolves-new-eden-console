@@ -1,4 +1,5 @@
 import GmAwayMissionLifecycleWorkspace from './GmAwayMissionLifecycleWorkspace';
+import LegacyMissionPointerRedaction from './LegacyMissionPointerRedaction';
 import { useMemo, useState } from 'react';
 import {
   discardPrivateMissionCard,
@@ -174,5 +175,7 @@ function FacilitatorPanel() {
 
 export default function AwayMissionDiscardPanel() {
   const isGm = useSessionStore(selectIsGm);
-  return isGm ? <><GmAwayMissionLifecycleWorkspace /><FacilitatorPanel /></> : <AwayMissionParticipantPanel />;
+  return isGm
+    ? <><LegacyMissionPointerRedaction /><GmAwayMissionLifecycleWorkspace /><FacilitatorPanel /></>
+    : <AwayMissionParticipantPanel />;
 }
