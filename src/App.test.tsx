@@ -1097,6 +1097,31 @@ describe('App', () => {
     expect(screen.queryByRole('heading', { name: 'Stations and consoles' })).not.toBeInTheDocument();
   });
 
+  it('points an escaping player on Roles back to the step that leaves the destroyed ship', async () => {
+    window.location.hash = '#/console';
+    useSessionStore.getState().setIdentity({
+      ...session, phase: 'active', currentTurn: 3,
+      activeRoleIds: ['admiral', 'shepherd-scientist'], activeVesselIds: ['aegis', 'shepherd'],
+    }, {
+      ...player, role: 'player', assignedRoleId: 'shepherd-scientist', seatId: 'shepherd-scientist',
+      activeConsoleRoleId: 'shepherd-scientist',
+      escapeState: { status: 'pending', shipId: 'shepherd', destructionEventId: 'destroyed-shepherd', revision: 1 },
+    });
+    useSessionStore.getState().setMode('console');
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    const notice = await screen.findByRole('region', { name: 'Your ship' });
+    expect(notice).toHaveTextContent('SHEPHERD destroyed');
+    const open = within(notice).getByRole('link', { name: 'Open the escape screen' });
+    open.focus();
+    await user.keyboard('{Enter}');
+
+    expect(await screen.findByRole('heading', { name: /escape state/i })).toBeInTheDocument();
+    expect(window.location.hash).toBe('#/escape');
+  });
+
   it('returns a non-GM direct GM route to the safe console roster', async () => {
     window.location.hash = '#/gm';
     useSessionStore.getState().setIdentity(session, player);
