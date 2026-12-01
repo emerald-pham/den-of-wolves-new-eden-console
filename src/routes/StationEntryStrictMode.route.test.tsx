@@ -272,3 +272,24 @@ it('keeps the Press station entry a newly mounted console started when the other
   await waitFor(() => expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe(press.roleId), slow);
   expect(stationClaims(press.roleId)).toHaveLength(1);
 }, 30_000);
+
+// Batch-2 client review finding 4: a real unmount (not the StrictMode cycle)
+// ends the station entry the route started through useConsoleStationEntry's
+// deferred cancel. A route left while live state is away must not claim the
+// station once live state returns.
+it.each(stations)('sends no station claim from the $label after it is left while live state is away',
+  async (station) => {
+    seat(station, 'cache');
+    const view = renderStrict(station.path);
+
+    view.unmount();
+    // Let the deferred cancel run, then bring live state back.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    liveStateReturns();
+    // Give a surviving entry time to send its claim.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    expect(stationClaims(station.roleId)).toEqual([]);
+    expect(useSessionStore.getState().me?.activeConsoleRoleId).toBeNull();
+  }, 30_000);
