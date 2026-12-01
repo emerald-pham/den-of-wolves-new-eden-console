@@ -695,6 +695,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
       const replay = await S.call(roleId, 'runMaintenance', state.lastRequest);
       g32.exactRetry = { status: replay.status, error: replay.error?.message ?? null,
         sameReply: replay.status === 200 && JSON.stringify(replay.result) === JSON.stringify(state.lastReply),
+        differingFields: replay.status === 200 ? Object.keys({ ...replay.result, ...state.lastReply })
+          .filter((key) => JSON.stringify(replay.result[key]) !== JSON.stringify(state.lastReply[key])) : null,
         revisionAfter: (await S.data()).maintenanceCycles[shipId].revision };
       assert.equal(replay.status, 200, `The exact retry is answered: ${replay.error?.message}`);
       assert.equal(g32.exactRetry.revisionAfter, committedCycle.revision, 'The exact retry writes nothing new.');
@@ -932,8 +934,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
         }
         const { ready } = await readiness();
         for (const [sourceId, roleId, getter, query] of LAUNCH_SOURCES) {
-          if (decided.has(sourceId) || !ready(roleId)) continue;
+          if (!ready(roleId)) { (attack.launchViews ??= {})[sourceId] ??= { roleId, owner: 'vacant seat' }; continue; }
+          if (decided.has(sourceId)) continue;
           const view = await S.call(roleId, getter, query);
+          (attack.launchViews ??= {})[sourceId] ??= { roleId, status: view.status, eligible: view.result?.eligible ?? null,
+            reason: view.result?.reason ?? view.result?.unavailableReason ?? view.error?.message ?? null };
           if (view.status !== 200 || !view.result.eligible) continue;
           const request = { sourceId, requestId: randomUUID(), expectedTurn: view.result.turn, expectedRevision: view.result.revision,
             expectedWingRevision: view.result.wingRevision };
@@ -1051,9 +1056,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
       record('Cycle 2 maintenance by the available crew (G3.1)', evidence.checks.g31Continuation);
     }
     stage('maintenance-2');
-    const closed = await S.accepted('gm', 'closeSession', { requestId: randomUUID() });
-    assert.equal(closed.phase, 'closed');
-    record('sparse session closed by the facilitator', { sessionId });
+    // Closing needs a committed debrief (an ending), which this slice does not replay; the session is left in Cycle 2.
     await S.stopHeartbeat();
     for (const member of Object.values(members)) await member.page.goto('about:blank').catch(() => {});
 
@@ -1080,7 +1083,6 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
       activeVesselIds: z.activeVesselIds };
     assert.equal(z.currentTurn, 2, 'The facilitator continues the zero-holder game into Cycle 2.');
     record('zero eligible Wolves: started and continued (G3.1)', evidence.checks.g31ZeroContinuation);
-    await zero.accepted('gm', 'closeSession', { requestId: randomUUID() });
     await zero.stopHeartbeat();
     stage('zero');
 
