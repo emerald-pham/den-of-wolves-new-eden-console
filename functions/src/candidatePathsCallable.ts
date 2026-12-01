@@ -197,6 +197,9 @@ export function createCandidateCallables(d: Dependencies) {
         // The Ancient Space Station (P) has its own liberation and Reactor path
         // (serverState/ancientStation); a second candidate-path store would count twice.
         if (found.code === 'P') continue;
+        // The Deep Nebula (O) has its own long-jump path (attemptNebulaJump on
+        // serverState/nebulaJumps); a second candidate-path jump would roll twice.
+        if (found.code === 'O') continue;
         discovered.set(coordinate, { coordinate, code: found.code as CandidateCode });
       }
     }
