@@ -1500,6 +1500,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
     }
     const survivorsByShip = Object.fromEntries(FLEET.map((shipId) => [shipId, ending.shipSurvivors?.[shipId] ?? null]));
     // H3.3: both facilitators close the debriefed session at once; it closes once.
+    evidence.heartbeatFailuresBeforeClose = [...f.heartbeatFailures];
     {
       const replies = await Promise.all([
         call(gm, 'closeSession', { instanceId, requestId: randomUUID() }),
@@ -1507,6 +1508,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       ]);
       const closed = await now();
       assert.equal(closed.phase, 'closed', 'The debriefed session closes.');
+      await f.stopHeartbeats(); // a closed session takes no presence
       assert.deepEqual(closed.debriefSnapshot, snapshot, 'Closing never rewrites the frozen debrief.');
       assert.deepEqual(replies.map((reply) => reply.result?.committed).sort(), [false, true],
         'Exactly one facilitator\'s close committed; the other read the same closure.');
