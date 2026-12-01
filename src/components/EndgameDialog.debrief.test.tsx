@@ -44,7 +44,8 @@ it('E1.1 explains the committed candidate path, prerequisites, rolls, losses and
 
   const dialog = screen.getByRole('dialog', { name: 'Endgame evaluation' });
   expect(dialog).toHaveTextContent('Candidate N completed in Cycle 5');
-  const route = within(dialog).getByRole('region', { name: 'Candidate N route' });
+  // #600: the route names the Ancient Jump Ring instead of the candidate letter.
+  const route = within(dialog).getByRole('region', { name: 'Ancient Jump Ring route' });
   expect(within(route).getByRole('heading', { name: 'Your fleet' })).toBeVisible();
   expect(within(route).getByRole('region', { name: 'Candidate requirements' })).toHaveTextContent('Paid crossing: met');
   expect(within(route).getByRole('region', { name: 'Candidate requirements' })).toHaveTextContent('Ring repaired: unmet');
@@ -52,6 +53,20 @@ it('E1.1 explains the committed candidate path, prerequisites, rolls, losses and
   expect(within(route).getByRole('region', { name: 'Server rolls' })).toHaveTextContent('Passage — success // face 4');
   expect(within(route).getByRole('region', { name: 'Candidate losses' })).toHaveTextContent('Dione — Left behind');
   expect(within(route).getByRole('region', { name: 'Recorded GM calls' })).toHaveTextContent('Ring sabotage ruling (Cycle 5)');
+});
+
+it('#600 names the Deep Nebula route for a Nebula debrief', () => {
+  useSessionStore.getState().setSession({ id: 's1', phase: 'debrief', debriefSnapshot: {
+    ...candidateDebrief,
+    outcome: { ...candidateDebrief.outcome, candidateCode: 'O' },
+    candidate: { code: 'O', groups: [{ requirements: [], rolls: [], losses: [], humanCalls: [],
+      path: [{ action: 'nebula-jump', result: 'reached', shipId: 'aegis', fuelSpent: 4 }] }] },
+  } } as never);
+  render(<main><EndgameDialog /></main>);
+
+  const dialog = screen.getByRole('dialog', { name: 'Endgame evaluation' });
+  expect(within(dialog).getByRole('region', { name: 'Deep Nebula route' })).toHaveTextContent('DEEP NEBULA');
+  expect(dialog).not.toHaveTextContent('CANDIDATE // O');
 });
 
 it('E1.1 shows a result without inventing a route when the reader has no entitled candidate detail', () => {
