@@ -83,6 +83,12 @@ const CYCLE_CHARGES = {
     capybara: ['jump-drive', 'scrap-refinery', 'water-production'],
   },
 };
+// The Nebula continuation (cycles 3 onward) charges only each ship's Jump Drive: every later
+// Coordination action is a long jump (to the Nebula, then into it).
+for (const cycle of [3, 4, 5, 6]) CYCLE_CHARGES[cycle] = Object.fromEntries(FLEET.map((shipId) => [shipId, ['jump-drive']]));
+const NEBULA = '0408'; // Chart A, O - Deep Nebula (a long jump from 1413 or 6837).
+const LOSS_SHIP = 'capybara'; // The Recycler's real browser makes the first, certain-loss attempt.
+const HOME_THRESHOLD = 9;
 const PRODUCTION_CONSOLES = new Set(['hydroponics', 'water-reclamation', 'mining-drone-control',
   'advanced-hydroponics', 'advanced-hydroponics-ii', 'water-production', 'water-production-ii',
   'fuel-refinery', 'fuel-refinery-ii', 'scrap-refinery']);
@@ -324,7 +330,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       }
       return 0;
     }
-    async function maintainShip(shipId, cycle) {
+    async function maintainShip(shipId, cycle, { afterRiot } = {}) {
       const actor = byRole(SHIP_CREW[shipId]);
       const before = (await resources())[shipId];
       const log = { shipId, roleId: SHIP_CREW[shipId], via: browserOf(actor) ? 'browser-sdk' : 'http', before, actions: [] };
@@ -372,6 +378,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
           await step('bays', { refuels: {} });
         } else {
           await step(action);
+          if (action === 'riot' && afterRiot) await afterRiot(shipId, log);
         }
       }
       log.after = (await resources())[shipId];
@@ -385,12 +392,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const crew = (await db.doc(`sessions/${sessionId}/players/${byRole(SHIP_CREW[shipId]).localId}`).get()).data();
       return crew?.escapeState?.status ? `crew-${crew.escapeState.status}` : null;
     }
-    async function maintainFleet(cycle) {
+    async function maintainFleet(cycle, hooks) {
       const logs = [];
       await acknowledgeAlerts(`before cycle ${cycle} maintenance`);
       for (const shipId of FLEET) {
         if (await shipOut(shipId)) { logs.push({ shipId, out: await shipOut(shipId) }); continue; }
-        logs.push(await maintainShip(shipId, cycle));
+        logs.push(await maintainShip(shipId, cycle, hooks));
         await acknowledgeAlerts(`after ${shipId} cycle ${cycle} maintenance`);
       }
       return logs;
@@ -400,7 +407,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
     const productionLogs = cycleOneMaintenance.filter((log) => log.production?.length);
     const capybaraLog = cycleOneMaintenance.find((log) => log.shipId === 'capybara');
     assert.ok(capybaraLog.production?.some((entry) => entry.consoleId === 'scrap-refinery'),
-      'The Capybara Scrap Refinery produced in cycle 1.');
+      `The Capybara Scrap Refinery produced in cycle 1: ${JSON.stringify({ charged: capybaraLog.charged,
+        skippedDamaged: capybaraLog.skippedDamaged, actions: capybaraLog.actions })}`);
     Object.assign(stage('C4A.2 #304'), { status: 'met', cycle: 1,
       ships: cycleOneMaintenance.map(({ shipId, roleId, via, actions, charged, skippedDamaged, unrest }) =>
         ({ shipId, roleId, via, steps: actions.length, charged, skippedDamaged, unrest })) });
@@ -892,9 +900,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const ordered = [...systemPreference.filter((id) => damaged.includes(id)), ...damaged.filter((id) => !systemPreference.includes(id))];
       // At most two consoles per ship per cycle; a dismantled console there this cycle counts.
       const ledger = state.macawRepairs;
-      const usedHere = ledger?.cycle === state.currentTurn
-        ? ledger.hosts.filter(({ shipId }) => shipId === host).flatMap(({ systemIds }) => systemIds).length : 0;
-      const systemIds = ordered.slice(0, Math.min(maxSystems, 2 - usedHere, state.shipResources.capybara.scrap ?? 0));
+      const usedIds = ledger?.cycle === state.currentTurn
+        ? ledger.hosts.filter(({ shipId }) => shipId === host).flatMap(({ systemIds }) => systemIds) : [];
+      const usedHere = usedIds.length;
+      // A console the Macaw already worked on this cycle (a dismantled one included) cannot be chosen again.
+      const systemIds = ordered.filter((id) => !usedIds.includes(id)).slice(0, Math.min(maxSystems, 2 - usedHere, state.shipResources.capybara.scrap ?? 0));
       if (!systemIds.length) {
         entry[label] = { host, usedHere, skipped: !ordered.length ? 'no damage at the Macaw host'
           : usedHere >= 2 ? 'two consoles already used at this ship this cycle' : 'no Capybara Scrap' };
@@ -1110,8 +1120,403 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
           summary[key] = (summary[key] ?? 0) + 1; return summary;
         }, {})])),
       heartbeatFailures: f.heartbeatFailures.length, browserErrors: [...members.captain.errors, ...members.recycler.errors].slice(0, 20) });
+    record('C4 stages complete', stage('C4.4 #314'));
+    await writeEvidence();
+
+    // =====================================================================
+    // H1 / H2 / V2 / H3.3: the SAME session continues to the Deep Nebula ending.
+    // =====================================================================
+    // HTTP actors' ID tokens are an hour old by the end of a real-clock run; the
+    // ordinary SDK refreshes them, so the runner refreshes its HTTP actors the same way.
+    let tokensRefreshedAt = Date.now();
+    async function refreshTokens(label) {
+      if (Date.now() - tokensRefreshedAt < 25 * 60_000) return;
+      let refreshed = 0;
+      for (const actor of [gm, ...f.extraGms.map(({ actor: extra }) => extra), ...f.players, ...(f.press ? [f.press] : [])]) {
+        const member = browserOf(actor);
+        if (member) { actor.idToken = (await member.token()).idToken; refreshed += 1; continue; }
+        if (!actor.refreshToken) continue;
+        const reply = await fetch(`http://127.0.0.1:${env.VITE_FIREBASE_AUTH_EMULATOR_PORT}/securetoken.googleapis.com/v1/token?key=${project}`,
+          { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: actor.refreshToken }) });
+        assert.equal(reply.status, 200, 'Auth emulator token refresh');
+        const body = await reply.json();
+        actor.idToken = body.id_token; actor.refreshToken = body.refresh_token; refreshed += 1;
+      }
+      tokensRefreshedAt = Date.now();
+      record('refreshed actor ID tokens', { label, refreshed });
+    }
+
+    // Facilitator provisioning through the GM console's ordinary controls (counter batches of at
+    // most twelve clicks, full repair). Every use is recorded; none is hidden as a game result.
+    const provisioning = [];
+    evidence.provisioning = provisioning;
+    async function counter(shipId, change, label, actor = gm, actorInstanceId = instanceId) {
+      const { counter: kind, resourceId, amount } = change;
+      let remaining = amount;
+      const replies = [];
+      while (remaining !== 0) {
+        const count = Math.min(12, Math.abs(remaining));
+        const steps = Array(count).fill(Math.sign(remaining));
+        const reply = await accepted(actor, 'applyShipCounterSteps', { instanceId: actorInstanceId, shipId, counter: kind,
+          ...(resourceId ? { resourceId } : {}), steps, requestId: randomUUID(), expectedRevision: await vesselRevision(shipId) });
+        assert.notEqual(reply.status, 'stale', `${label}: counter batch went stale`);
+        replies.push(reply.amount);
+        remaining -= Math.sign(remaining) * count;
+      }
+      provisioning.push({ label, shipId, counter: kind, resourceId: resourceId ?? null, amount, cycle: (await now()).currentTurn,
+        finalAmount: replies.at(-1) ?? null });
+    }
+    async function gmRepair(shipId, label) {
+      const before = (await now()).shipDamage?.[shipId]?.damagedSystemIds ?? [];
+      if (!before.length) return;
+      await grant(shipId);
+      await exactly(gm, 'repairAllShipDamage', { instanceId, shipId, requestId: randomUUID(),
+        expectedRevision: await vesselRevision(shipId) });
+      provisioning.push({ label, shipId, repair: before, cycle: (await now()).currentTurn });
+    }
+    const liveShips = async () => {
+      const out = [];
+      for (const shipId of FLEET) if (!(await shipOut(shipId))) out.push(shipId);
+      return out;
+    };
+    const longCost = async (shipId) => jumpFuelCost(shipId, 'long', ((await now()).shipUpgrades?.[shipId] ?? []).includes('jump-drive'));
+    /** Before a continuation cycle's maintenance: full rations, a working drive and Reactor, unrest held below mutiny. */
+    async function provision(cycle) {
+      for (const shipId of await liveShips()) {
+        if ((await now()).shipDamage?.[shipId]?.destroyed) continue;
+        const damaged = (await now()).shipDamage?.[shipId]?.damagedSystemIds ?? [];
+        if (damaged.includes('jump-drive') || damaged.includes('reactor')) await gmRepair(shipId, `cycle ${cycle} drive/Reactor repair`);
+        const stock = (await resources())[shipId];
+        const rule = MAINTENANCE_RULES[shipId];
+        for (const [resourceId, need] of [['food', rule.food[2]], ['water', rule.water[2]]]) {
+          const short = need - (stock[resourceId] ?? 0);
+          if (short > 0) await counter(shipId, { counter: 'resource', resourceId, amount: short }, `cycle ${cycle} ${resourceId} for ${shipId}`);
+        }
+        // A mutiny (unrest 8) would close the ship before its long jump; hold unrest at 5 before the check.
+        const unrest = (await now()).shipUnrest?.[shipId] ?? 0;
+        if (unrest > 5) await counter(shipId, { counter: 'unrest', amount: 5 - unrest }, `cycle ${cycle} unrest hold for ${shipId}`);
+      }
+    }
+    /** In Coordination, after the Reactor has burned its fuel: one long jump of fuel for each ship still to jump. */
+    async function provisionFuel(cycle, ships) {
+      for (const shipId of ships) {
+        const short = (await longCost(shipId)) - ((await resources())[shipId].fuel ?? 0);
+        if (short > 0) await counter(shipId, { counter: 'resource', resourceId: 'fuel', amount: short }, `cycle ${cycle} fuel for ${shipId}`);
+      }
+    }
+    const riotRepair = async (shipId) => {
+      const damaged = (await now()).shipDamage?.[shipId]?.damagedSystemIds ?? [];
+      if (damaged.includes('jump-drive') || damaged.includes('reactor')) await gmRepair(shipId, `${shipId} riot damage before its Reactor step`);
+    };
+
+    // Deep Nebula reads.
+    const fleetGroups = async () => (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs.map((doc) => doc.data());
+    const groupOf = async (shipId) => (await fleetGroups()).find((group) => group.vesselIds.includes(shipId))?.id;
+    const nebulaState = async () => (await db.doc(`sessions/${sessionId}/serverState/nebulaJumps`).get()).data() ?? null;
+    const scanMarks = async () => (await db.collection(`sessions/${sessionId}/deepNebulaScans`).get()).size;
+    async function gmNebulaView(label) {
+      const groups = {};
+      for (const group of await fleetGroups()) {
+        const view = await accepted(gm, 'getNebulaJumpWorkspace', { instanceId, groupId: group.id });
+        groups[group.id] = { coordinate: view.coordinate, private: view.private ? {
+          scoutModifier: view.private.scoutModifier, priorLosses: view.private.priorLosses, threshold: view.private.threshold,
+          attempts: (view.private.attempts ?? []).map(({ shipId, outcome, die, total }) => ({ shipId, outcome, die, total })) } : null,
+          ships: view.ships.map(({ shipId, status, canAttempt, blocker }) => ({ shipId, status, canAttempt, blocker: blocker ?? null })) };
+      }
+      record(`GM Nebula workspace: ${label}`, groups);
+      return groups;
+    }
+    async function memberNebulaView(actor, label) {
+      const groupId = await groupOf(SHIP_CREW_OF(actor));
+      const view = await accepted(actor, 'getNebulaJumpWorkspace', { groupId });
+      assert.equal(view.private, undefined, `${label}: a crew member never reads the private Nebula calculation.`);
+      for (const ship of view.ships) {
+        for (const field of ['die', 'total', 'scoutModifier', 'priorLosses', 'threshold']) {
+          assert.equal(ship[field], undefined, `${label}: ${field} leaked to a crew member.`);
+          assert.equal(ship.result?.[field], undefined, `${label}: ${field} leaked in a crew result.`);
+        }
+      }
+      return { role: roleOf(actor), via: browserOf(actor) ? 'browser-sdk' : 'http', groupId, coordinate: view.coordinate,
+        keys: Object.keys(view).sort(), ships: view.ships.map(({ shipId, status, canAttempt }) => ({ shipId, status, canAttempt })) };
+    }
+    function SHIP_CREW_OF(actor) {
+      return Object.entries(SHIP_CREW).find(([, roleId]) => byRole(roleId) === actor)?.[0] ??
+        (actor === captain ? 'capybara' : 'aegis');
+    }
+    /** One ordinary scout request; the automatic resolver writes its private result (and the Nebula mark). */
+    async function scoutNebula(roleId, entitlementId, cycle) {
+      const before = await scanMarks();
+      const reply = await exactly(byRole(roleId), 'requestScout', { requestId: randomUUID(), entitlementId, targetCoordinate: NEBULA });
+      await waitFor(scanMarks, (count) => count === before + 1, `${entitlementId} Nebula scan mark`, 120_000);
+      return { cycle, roleId, entitlementId, status: reply.first.status, replay: reply.replay, marksAfter: before + 1 };
+    }
+    const scans = [];
+    // The three printed scanners, each usable only while its anchor ship is still in play.
+    const SCANNERS = [['shepherd-scientist', 'endeavour', 'shepherd'], ['quellon-explorer', 'hummingbird', 'quellon'],
+      ['wing-commander', 'starlight', 'aegis']];
+    const availableScanners = async () => {
+      const out = [];
+      for (const [roleId, entitlementId, shipId] of SCANNERS) if (!(await shipOut(shipId))) out.push([roleId, entitlementId]);
+      return out;
+    };
+    async function scanCycle(cycle, limit = 3) {
+      const ready = (await availableScanners()).slice(0, limit);
+      for (const [roleId, entitlementId] of ready) scans.push(await scoutNebula(roleId, entitlementId, cycle));
+      record(`cycle ${cycle} Nebula scans`, { scanners: ready.map(([, id]) => id), marks: await scanMarks() });
+    }
+    const continuation = { cycles: [] };
+    evidence.continuation = continuation;
+    const attempts = [];
+
+    // ================= H3.3: the additional facilitator races the facilitator =================
+    const [extra] = f.extraGms;
+    async function raceAdvance(from) {
+      const holdBefore = (await now()).currentTurn;
+      const replies = await Promise.all([
+        call(gm, 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: from, overridePhaseTimer: true }),
+        call(extra.actor, 'advanceTurn', { instanceId: extra.instanceId, requestId: randomUUID(), expectedTurn: from, overridePhaseTimer: true }),
+      ]);
+      const after = await now();
+      assert.equal(after.currentTurn, from + 1, 'Two facilitators advancing together move the cycle exactly once.');
+      const committed = replies.filter((reply) => reply.status === 200 && !['stale', 'refused'].includes(reply.result?.status));
+      assert.equal(committed.length, 1, `Exactly one advance commits: ${JSON.stringify(replies.map((r) => r.status === 200 ? r.result?.status : r.error?.message))}`);
+      const hold = after.turnPhase.timerPause;
+      if (hold) {
+        await accepted(byRole('executive-officer'), 'clearTurnAdvanceInterstitial', { requestId: randomUUID(),
+          expectedCycle: from + 1, expectedPausedAt: hold.pausedAt });
+      }
+      record(`cycle ${from + 1} began (facilitator race)`);
+      return { race: 'advanceTurn', from, before: holdBefore, after: after.currentTurn,
+        replies: replies.map((reply, index) => ({ actor: index === 0 ? 'gm' : 'additional-gm', http: reply.status,
+          status: reply.result?.status ?? null, error: reply.error?.message ?? null })) };
+    }
+    async function raceScrapCounter() {
+      const before = await now();
+      const revision = before.vesselActionRevisions?.capybara ?? 0;
+      const request = { shipId: 'capybara', counter: 'resource', resourceId: 'scrap', steps: [1], expectedRevision: revision };
+      const replies = await Promise.all([
+        call(gm, 'applyShipCounterSteps', { ...request, instanceId, requestId: randomUUID() }),
+        call(extra.actor, 'applyShipCounterSteps', { ...request, instanceId: extra.instanceId, requestId: randomUUID() }),
+      ]);
+      const after = await now();
+      const applied = replies.filter((reply) => reply.status === 200 && reply.result?.status !== 'stale');
+      assert.equal(applied.length, 1, `Exactly one facilitator's Scrap click applies: ${JSON.stringify(replies.map((r) => r.result?.status ?? r.error?.message))}`);
+      assert.equal(after.shipResources.capybara.scrap, before.shipResources.capybara.scrap + 1, 'The Capybara Scrap changed once.');
+      // The facilitator returns the stock to where it was with the ordinary control.
+      await counter('capybara', { counter: 'resource', resourceId: 'scrap', amount: -1 }, 'return the raced Scrap click');
+      return { race: 'applyShipCounterSteps capybara scrap', expectedRevision: revision,
+        scrapBefore: before.shipResources.capybara.scrap, scrapAfterRace: after.shipResources.capybara.scrap,
+        replies: replies.map((reply, index) => ({ actor: index === 0 ? 'gm' : 'additional-gm', http: reply.status,
+          status: reply.result?.status ?? null, error: reply.error?.message ?? null })) };
+    }
+    const races = [];
+
+    // ================= Cycle 3: everyone long-jumps to the Deep Nebula =================
+    await refreshTokens('cycle 3');
+    await advanceCycle(2);
+    await provision(3);
+    continuation.cycles.push({ cycle: 3, maintenance: (await maintainFleet(3, { afterRiot: riotRepair }))
+      .map(({ shipId, charged, skippedDamaged, out, unrest }) => ({ shipId, charged, skippedDamaged, out, unrest })) });
+    await openAirspace(3);
+    races.push(await raceScrapCounter());
+    await provisionFuel(3, await liveShips());
+    {
+      const ships = await liveShips();
+      const jumps = [];
+      for (const shipId of ships) {
+        const from = (await navigation()).shipGalacticCoordinates[shipId];
+        const [jump] = await jumpFleet(NEBULA, `cycle 3 ${shipId} long jump`, [shipId]);
+        assert.equal(jump.fuelSpent, await longCost(shipId), `${shipId} paid its printed long-jump fuel.`);
+        jumps.push({ ...jump, from });
+      }
+      const groups = (await fleetGroups()).map(({ id, vesselIds }) => ({ id, vesselIds }));
+      continuation.cycles.at(-1).jumps = jumps;
+      continuation.cycles.at(-1).groups = groups;
+      record('cycle 3: the fleet reached the Deep Nebula', { jumps: jumps.map(({ shipId, from, fuelSpent }) => `${shipId} ${from}>${NEBULA} ${fuelSpent}`), groups });
+    }
+    // At most two natural scan marks before the first attempt keep it a certain loss (6 + 2 < 9).
+    await scanCycle(3, 2);
+    const gmAtArrival = await gmNebulaView('after the cycle 3 scans');
+    await writeEvidence();
+
+    // ================= Cycle 4: the Capybara's certain loss, original-actor reload and retry =================
+    await refreshTokens('cycle 4');
+    races.push(await raceAdvance(3));
+    await provision(4);
+    continuation.cycles.push({ cycle: 4, maintenance: (await maintainFleet(4, { afterRiot: riotRepair }))
+      .map(({ shipId, charged, skippedDamaged, out, unrest }) => ({ shipId, charged, skippedDamaged, out, unrest })) });
+    await openAirspace(4);
+    const lossEntry = { shipId: LOSS_SHIP, actorRole: 'capybara-recycler', via: 'browser-ui' };
+    {
+      const gmBefore = await gmNebulaView('before the first attempt');
+      const lossGroup = await groupOf(LOSS_SHIP);
+      const before = gmBefore[lossGroup].private;
+      assert.ok(before.scoutModifier + before.priorLosses + 6 < HOME_THRESHOLD, 'The first attempt is a certain loss on the Home rule.');
+      lossEntry.hiddenBeforeAttempt = before;
+      lossEntry.memberView = await memberNebulaView(recycler, 'Recycler before its attempt');
+      await provisionFuel(4, [LOSS_SHIP]);
+      const fuelBefore = (await resources())[LOSS_SHIP].fuel;
+      // The Recycler's own console, through the real crew panel.
+      const page = members.recycler.page;
+      await page.goto(`${app.url}/#/ships/${LOSS_SHIP}/roles/capybara-recycler`);
+      await members.recycler.until('Recycler console live', (s) => s.connection === 'live' && s.freshness === 'server');
+      const panel = page.getByRole('region', { name: 'Deep Nebula long jump', exact: true });
+      const button = panel.getByRole('button', { name: /^Attempt CAPYBARA long jump \/\/ \d+ fuel$/ });
+      await button.waitFor({ state: 'visible', timeout: 90_000 });
+      lossEntry.buttonName = (await button.innerText()).trim();
+      const sent = [];
+      const onRequest = (request) => {
+        if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/attemptNebulaJump')) sent.push(request.postDataJSON()?.data);
+      };
+      page.on('request', onRequest);
+      await button.click();
+      await panel.getByText(/^CAPYBARA was lost in the Deep Nebula \/\/ \d+ fuel spent\.$/).first()
+        .waitFor({ state: 'visible', timeout: 90_000 }).catch(() => undefined);
+      page.off('request', onRequest);
+      const original = sent[0];
+      assert.ok(original?.requestId, 'The crew panel sent one attemptNebulaJump request.');
+      const lossState = await waitFor(nebulaState, (state) => state?.attempts?.[LOSS_SHIP], 'the committed Capybara attempt');
+      const attempt = lossState.attempts[LOSS_SHIP];
+      assert.equal(attempt.outcome, 'lost', 'Two marks and no earlier loss cannot reach 9 on one d6.');
+      assert.equal(attempt.requestId, original.requestId);
+      const afterLoss = await now();
+      assert.equal(afterLoss.shipDamage?.[LOSS_SHIP]?.destroyed, true, 'A lost ship is destroyed.');
+      assert.equal(afterLoss.phase, 'active', 'One loss does not settle the fleet.');
+      assert.equal(fuelBefore - afterLoss.shipResources[LOSS_SHIP].fuel, attempt.fuelSpent);
+      lossEntry.committed = { requestId: hash(original.requestId), outcome: attempt.outcome, cycle: attempt.cycle,
+        fuelSpent: attempt.fuelSpent, private: { die: attempt.die, scoutModifier: attempt.scoutModifier,
+          priorLosses: attempt.priorLosses, total: attempt.total, threshold: attempt.threshold },
+        closure: afterLoss.shipActionClosures?.[LOSS_SHIP] ?? null, survivors: afterLoss.shipSurvivors?.[LOSS_SHIP] ?? null };
+      await page.screenshot({ path: join(evidenceDirectory, 'v2-capybara-loss.png'), fullPage: true });
+      // The original actor reloads; its exact retry replays the same loss, with no roll, fuel or state change.
+      await members.recycler.reload();
+      await members.recycler.until('Recycler resumed after the loss', (s) => s.sessionId === sessionId &&
+        s.connection === 'live' && s.freshness === 'server', 120_000);
+      const snapshotBefore = JSON.stringify({ attempt, fuel: afterLoss.shipResources[LOSS_SHIP].fuel,
+        revision: afterLoss.vesselActionRevisions?.[LOSS_SHIP] });
+      const replay = await members.recycler.callable('attemptNebulaJump', original);
+      assert.ok(replay.ok, `The original exact retry replays: ${replay.message}`);
+      assert.equal(replay.result.outcome, 'lost');
+      const afterReplay = await now();
+      assert.equal(JSON.stringify({ attempt: (await nebulaState()).attempts[LOSS_SHIP], fuel: afterReplay.shipResources[LOSS_SHIP].fuel,
+        revision: afterReplay.vesselActionRevisions?.[LOSS_SHIP] }), snapshotBefore, 'The retry changed nothing.');
+      const fresh = await members.recycler.callable('attemptNebulaJump', { ...original, requestId: randomUUID() });
+      assert.equal(JSON.stringify((await nebulaState()).attempts[LOSS_SHIP]), JSON.stringify(attempt), 'A fresh request never re-rolls.');
+      lossEntry.reload = { replay: replay.result.status ?? null, replayOutcome: replay.result.outcome,
+        freshRequest: fresh.ok ? { status: fresh.result.status, outcome: fresh.result.outcome } : { refused: fresh.message } };
+      await page.screenshot({ path: join(evidenceDirectory, 'v2-capybara-after-reload.png'), fullPage: true });
+      attempts.push({ shipId: LOSS_SHIP, cycle: attempt.cycle, outcome: attempt.outcome, actor: 'capybara-recycler' });
+      record('V2 Capybara lost in the Deep Nebula and replayed after reload', lossEntry);
+    }
+    // More natural marks this cycle from every scanner still in play.
+    await scanCycle(4);
+    await writeEvidence();
+
+    // ================= Cycle 5 (and 6 if needed): later bonus, every survivor reaches New Eden =================
+    let successCycle = null;
+    for (let cycle = 5; cycle <= 6 && successCycle === null; cycle += 1) {
+      await refreshTokens(`cycle ${cycle}`);
+      await advanceCycle(cycle - 1);
+      await provision(cycle);
+      continuation.cycles.push({ cycle, maintenance: (await maintainFleet(cycle, { afterRiot: riotRepair }))
+        .map(({ shipId, charged, skippedDamaged, out, unrest }) => ({ shipId, charged, skippedDamaged, out, unrest })) });
+      await openAirspace(cycle);
+      await scanCycle(cycle);
+      const view = await gmNebulaView(`cycle ${cycle} after scans`);
+      const hidden = Object.values(view).find((group) => group.private)?.private;
+      const certain = hidden.scoutModifier + hidden.priorLosses + 1 >= HOME_THRESHOLD;
+      if (!certain && cycle < 6) continue; // not yet certain: scan again next cycle (the final cycle attempts anyway)
+      successCycle = cycle;
+      const remaining = (await liveShips()).filter((shipId) => !(attempts.some((entry) => entry.shipId === shipId)));
+      await provisionFuel(cycle, remaining);
+      for (const [index, shipId] of remaining.entries()) {
+        const actor = byRole(SHIP_CREW[shipId]);
+        const before = await now();
+        const request = { shipId, requestId: randomUUID(), expectedRevision: before.vesselActionRevisions?.[shipId] ?? 0 };
+        const { first, replay } = await exactly(actor, 'attemptNebulaJump', request);
+        if (certain) assert.equal(first.outcome, 'reached', `${shipId}: the later bonus makes the jump certain.`);
+        for (const field of ['die', 'total', 'scoutModifier', 'priorLosses', 'threshold']) {
+          assert.equal(first[field], undefined, `${shipId}: the crew reply carries no ${field}.`);
+        }
+        const stored = (await nebulaState()).attempts[shipId];
+        const after = await now();
+        const last = index === remaining.length - 1;
+        if (!last) assert.equal(after.phase, 'active', 'The fleet stays open while any ship has no Nebula result.');
+        attempts.push({ shipId, cycle, outcome: first.outcome, certain, actor: SHIP_CREW[shipId], fuelSpent: first.fuelSpent, replay,
+          replyKeys: Object.keys(first).sort(), private: { die: stored.die, total: stored.total, scoutModifier: stored.scoutModifier,
+            priorLosses: stored.priorLosses }, phaseAfter: after.phase });
+        record(`${shipId} Nebula long jump: ${first.outcome}`, attempts.at(-1));
+      }
+    }
+    assert.ok(successCycle, 'The fleet made its later attempts by the final cycle.');
+    await writeEvidence();
+
+    // ================= The settled fleet's entitled debrief =================
+    const ending = await waitFor(now, (state) => state.phase === 'debrief', 'the Nebula debrief', 60_000);
+    assert.equal(ending.gameOutcome?.result, 'success');
+    assert.equal(ending.gameOutcome?.cause, 'candidate-complete');
+    assert.equal(ending.gameOutcome?.candidateCode, 'O');
+    const snapshot = ending.debriefSnapshot;
+    assert.ok(snapshot, 'The settling attempt froze the debrief.');
+    const finalNebula = await nebulaState();
+    const debriefReads = {};
+    const memberRead = async (actor, label) => {
+      const reply = await accepted(actor, 'getCurrentMemberSession', {});
+      const debrief = reply.session?.debriefSnapshot ?? reply.debriefSnapshot ?? null;
+      const text = JSON.stringify(debrief ?? {});
+      debriefReads[label] = { phase: reply.session?.phase ?? reply.phase ?? null, hasDebrief: Boolean(debrief),
+        mentionsDie: /"face"|"die"/.test(text), bytes: text.length };
+      return debrief;
+    };
+    await memberRead(eo, 'executive-officer');
+    await memberRead(byRole('shepherd-scientist'), 'shepherd-scientist');
+    const gmView = await accepted(gm, 'getCurrentMemberSession', {});
+    debriefReads.gm = { phase: gmView.session?.phase ?? null, hasDebrief: Boolean(gmView.session?.debriefSnapshot),
+      mentionsDie: /"face"/.test(JSON.stringify(gmView.session?.debriefSnapshot ?? {})) };
+    for (const label of ['executive-officer', 'shepherd-scientist']) {
+      assert.equal(debriefReads[label].hasDebrief, true, `${label} reads the entitled debrief.`);
+      assert.equal(debriefReads[label].mentionsDie, false, `${label}'s debrief keeps the die face for the facilitator.`);
+    }
+    // The frozen explanation agrees with the committed attempts.
+    evidence.debriefSnapshot = snapshot;
+    await writeEvidence();
+    assert.equal(snapshot.candidate?.code, 'O', 'The frozen debrief explains the Deep Nebula.');
+    const groupsExplained = snapshot.candidate.groups;
+    const explainedPath = groupsExplained.flatMap((group) => (group.path ?? []).filter((step) => step.action === 'nebula-jump')
+      .map((step) => ({ groupId: group.groupId, shipId: step.shipId, result: step.result, audience: step.audience })));
+    for (const [shipId, committed] of Object.entries(finalNebula.attempts)) {
+      const step = explainedPath.find((entry) => entry.shipId === shipId);
+      assert.ok(step, `The debrief explains ${shipId}'s long jump.`);
+      assert.equal(step.result, committed.outcome, `${shipId}'s debrief result matches the committed attempt.`);
+    }
+    const lostExplained = groupsExplained.flatMap((group) => group.losses ?? [])
+      .some((loss) => loss.shipId === LOSS_SHIP && loss.reason === 'lost-in-nebula');
+    assert.ok(lostExplained, 'The debrief names the Capybara lost in the Nebula.');
+    for (const [member, name] of [[members.captain, 'v2-captain-debrief'], [members.recycler, 'v2-recycler-debrief']]) {
+      await member.page.goto(`${app.url}/#/roles`);
+      await delay(2_500);
+      await member.page.screenshot({ path: join(evidenceDirectory, `${name}.png`), fullPage: true });
+    }
+    const survivorsByShip = Object.fromEntries(FLEET.map((shipId) => [shipId, ending.shipSurvivors?.[shipId] ?? null]));
+
+    Object.assign(stage('V2 #117'), { status: 'met', lossCycle: lossEntry.committed?.cycle ?? null, successCycle,
+      hiddenBonus: { beforeLoss: lossEntry.hiddenBeforeAttempt, atSuccess: (await gmNebulaView('final')) },
+      memberViewBeforeLoss: lossEntry.memberView, loss: lossEntry, attempts, scans,
+      fleetSettlement: { phase: ending.phase, gameOutcome: ending.gameOutcome, survivorOutcome: ending.survivorOutcome ?? null,
+        survivorsByShip, closures: ending.shipActionClosures ?? null },
+      debrief: { reads: debriefReads, explainedPath, lostExplained, snapshotKeys: Object.keys(snapshot).sort() } });
+    Object.assign(stage('H2 #126'), { status: 'met', candidate: 'O', candidateResult: ending.gameOutcome,
+      sameSession: true, combatCycles: stage('C4.1 #311').cycles, jumpsToNebula: continuation.cycles.find((c) => c.cycle === 3)?.jumps,
+      facilitatorProvisioning: provisioning.length, arrival: gmAtArrival });
+    Object.assign(stage('H1 #125'), { status: 'met', sameSession: true, sessionId: hash(sessionId),
+      coreRoles: stage('C4A.1 #303').coreRoles, pressIndependent: !started.activeRoleIds.includes('press-officer'),
+      stages: ['C4A.1 #303', 'C4A.2 #304', 'C4A.3 #305', 'C4B.1 #307', 'C4B.2 #308', 'C4B.4 #310', 'C4B.3 #309']
+        .map((id) => ({ id, status: stage(id).status })), orderedSteps: evidence.steps.length });
+    Object.assign(stage('H3.3 #336'), { status: 'met', races });
     evidence.result = 'passed';
-    record('run complete', stage('C4.4 #314'));
+    record('run complete', { finalPhase: ending.phase, successCycle, attempts: attempts.length,
+      heartbeatFailures: f.heartbeatFailures.length });
   } catch (error) {
     evidence.result = 'failed';
     evidence.failures.push({ message: String(error?.stack ?? error).slice(0, 4000), at: new Date().toISOString() });

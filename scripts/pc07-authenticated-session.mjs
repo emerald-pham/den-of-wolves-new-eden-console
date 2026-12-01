@@ -37,7 +37,7 @@ export async function joinConfiguredBrowserPlayers({roles,players,joinCode,brows
 }
 
 /** Normal local Auth/HTTP setup. Tokens stay in memory and never enter evidence. */
-export async function createPc07AuthenticatedSession(name,playerCount=8,{clearBriefing=true,keepAlive=false,serializeFixtureCalls=false,expansion='base',capybaraEnabled=expansion==='capybara',browserRoleId,joinBrowserPlayer,joinBrowserPlayers,joinPressPlayer,activeRoleIdsOverride,unionCraftStartingHosts={},explicitLoyaltySetup,additionalGmCount=0}={}) {
+export async function createPc07AuthenticatedSession(name,playerCount=8,{clearBriefing=true,keepAlive=false,serializeFixtureCalls=false,expansion='base',capybaraEnabled=expansion==='capybara',browserRoleId,joinBrowserPlayer,joinBrowserPlayers,joinPressPlayer,activeRoleIdsOverride,unionCraftStartingHosts={},explicitLoyaltySetup,additionalGmCount=0,occupiedRoleIds}={}) {
  const env=Object.fromEntries((await readFile('.env.emulators.local','utf8')).trim().split('\n').map(line=>line.split('=')));
  const project=process.env.VITE_FIREBASE_PROJECT_ID;
  const config=localGmAccessConfiguration('serve',{...env,VITE_LOCAL_GM_ACCESS:'1',VITE_FIREBASE_PROJECT_ID:project});
@@ -65,7 +65,8 @@ export async function createPc07AuthenticatedSession(name,playerCount=8,{clearBr
   return next;
  }
  function ok(reply,step){assert.equal(reply.status,200,`${step}: ${reply.error?.message}`);return reply.result;}
- const gm=await actor(),players=await Promise.all(Array.from({length:playerCount},actor));
+ // occupiedRoleIds: a sparse table. The confirmed roster keeps every configured role; only these are cast.
+ const gm=await actor(),players=await Promise.all(Array.from({length:occupiedRoleIds?occupiedRoleIds.length:playerCount},actor));
  const created=ok(await call(gm,'createSession',{requestId:randomUUID(),joinCodeVersion:2,name}),'create');
  const sessionId=created.session.id,session=db.doc(`sessions/${sessionId}`),instanceId='pc07-local-proof';
  const heartbeatPlayers=new Map(),heartbeatFailures=[],extraGms=[];
@@ -117,10 +118,11 @@ export async function createPc07AuthenticatedSession(name,playerCount=8,{clearBr
    extraGms.push({actor:extra,instanceId:extraInstanceId});
   }
   startHeartbeat();
-  const roles=activeRoleIdsOverride??recommendedRoleIds(playerCount);
+  const rosterRoles=activeRoleIdsOverride??recommendedRoleIds(playerCount);
+  const roles=occupiedRoleIds??rosterRoles;
   const explicitAssignments=explicitLoyaltySetup
    ?buildPc07ExplicitLoyaltyAssignments(roles,explicitLoyaltySetup):null;
-  const confirmed=ok(await call(gm,'confirmSetup',{sessionId,instanceId,requestId:randomUUID(),expectedSetupRevision:created.session.setupRevision??0,playerCount,chartId:'A',lockChart:true,expansion,turnLimit:6,dioneEnabled:playerCount>=12,capybaraEnabled,universalArbourEnabled:false,wolfCultEnabled:explicitLoyaltySetup!==undefined,activeRoleIds:roles}),'confirm');
+  const confirmed=ok(await call(gm,'confirmSetup',{sessionId,instanceId,requestId:randomUUID(),expectedSetupRevision:created.session.setupRevision??0,playerCount,chartId:'A',lockChart:true,expansion,turnLimit:6,dioneEnabled:playerCount>=12,capybaraEnabled,universalArbourEnabled:false,wolfCultEnabled:explicitLoyaltySetup!==undefined,activeRoleIds:rosterRoles}),'confirm');
   let setupRevision=(await session.get()).get('setupRevision')??confirmed.setupRevision??created.session.setupRevision??0;
   const unionCraftSetupProof=[];
   for(const [craftId,hostShipId]of Object.entries(unionCraftStartingHosts)){
@@ -182,13 +184,13 @@ export async function createPc07AuthenticatedSession(name,playerCount=8,{clearBr
   const current=ok(await call(gm,'resumeSession',{sessionId,instanceId}),'GM resume');
   ok(await call(gm,'startGame',{sessionId,instanceId,requestId:randomUUID(),expectedSetupRevision:current.session.setupRevision}),'start');
   const hold=(await session.get()).get('turnPhase').timerPause;
-  if(clearBriefing)ok(await call(players[0],'clearTurnAdvanceInterstitial',{sessionId,expectedCycle:1,expectedPausedAt:hold.pausedAt,requestId:randomUUID()}),'briefing clear');
+  if(clearBriefing&&players.length)ok(await call(players[0],'clearTurnAdvanceInterstitial',{sessionId,expectedCycle:1,expectedPausedAt:hold.pausedAt,requestId:randomUUID()}),'briefing clear');
   const loyaltyActors=explicitLoyaltySetup?{
    wolfAgent:players[roles.indexOf(explicitLoyaltySetup.wolfAgentRoleId)],
    wolfCult:players[roles.indexOf(explicitLoyaltySetup.wolfCultRoleId)],
    intelligenceAgent:players[roles.indexOf(explicitLoyaltySetup.intelligenceAgentRoleId)],
   }:undefined;
-  return{db,config,project,gm,extraGms,players,press,roles,unionCraftSetupProof,explicitLoyaltySetupProof,
+  return{db,config,project,gm,extraGms,players,press,roles,rosterRoles,unionCraftSetupProof,explicitLoyaltySetupProof,
    loyaltyActors,heartbeatFailures,sessionId,session,instanceId,call,ok,
    byRole:role=>players[roles.indexOf(role)],byLoyalty:kind=>loyaltyActors?.[kind],
    // Stop the fixture actors' keep-alive so their presence lease can expire
