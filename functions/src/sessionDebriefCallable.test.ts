@@ -142,3 +142,53 @@ describe('E1.2 enter debrief once under competing requests', () => {
     expect(store.get('sessions/s1')!.phase).toBe('failure');
   });
 });
+
+describe('E2.1 close the session authoritatively', () => {
+  async function enterDebrief() {
+    await commands.begin(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'begin' }));
+    return structuredClone(store.get('sessions/s1')!.debriefSnapshot);
+  }
+
+  it('lets a live GM close the committed debrief once and replays the original closure', async () => {
+    const frozen = await enterDebrief();
+    const closed = await commands.close(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'close-1' }));
+    expect(closed).toEqual({ phase: 'closed', committed: true, cycle: 5, result: 'failure' });
+    expect(store.get('sessions/s1')).toMatchObject({ phase: 'closed', debriefSnapshot: frozen });
+    expect(await commands.close(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'close-1' }))).toEqual(closed);
+  });
+
+  it('commits one closure when two live GMs race and keeps the frozen result byte-for-byte', async () => {
+    const frozen = await enterDebrief();
+    const [a, b] = await Promise.all([
+      commands.close(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'close-a' }, 'u1')),
+      commands.close(call({ sessionId: 's1', instanceId: 'cic', requestId: 'close-b' }, 'u2')),
+    ]);
+    expect([a.committed, b.committed].sort()).toEqual([false, true]);
+    expect(store.get('sessions/s1')!.debriefSnapshot).toEqual(frozen);
+    expect(store.get('sessions/s1/debriefActions/close-a')).toMatchObject({ actorUid: 'u1', action: 'close' });
+    expect(store.get('sessions/s1/debriefActions/close-b')).toMatchObject({ actorUid: 'u2', action: 'close' });
+  });
+
+  it('refuses closure before a committed debrief and from non-GM or borrowed actors', async () => {
+    await expect(commands.close(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'close-early' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(store.get('sessions/s1')!.phase).toBe('failure');
+    await enterDebrief();
+    await expect(commands.close(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'close-crew' }, 'crew')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(commands.close(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'close-borrow' }, 'u2')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    // A begin receipt cannot be replayed as a close.
+    await expect(commands.close(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'begin' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(store.get('sessions/s1')!.phase).toBe('debrief');
+  });
+
+  it('rejects any new debrief entry once closed', async () => {
+    await enterDebrief();
+    await commands.close(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'close-1' }));
+    await expect(commands.begin(call({ sessionId: 's1', instanceId: 'cic', requestId: 'late-begin' }, 'u2')))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(store.get('sessions/s1')!.phase).toBe('closed');
+  });
+});

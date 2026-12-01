@@ -98,3 +98,37 @@ it('E1.2 keeps the control available and explains a refused lifecycle request', 
   expect(await screen.findByRole('alert')).toHaveTextContent('The server did not commit this debrief action.');
   expect(screen.getByRole('button', { name: 'Freeze failure into debrief' })).toBeEnabled();
 });
+
+const finalCycleDebrief = {
+  type: 'session-debrief', version: 1, source: 'final-cycle', result: 'completed', cause: 'final-cycle',
+  cycle: 6, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+};
+
+it('E2.1 lets a live GM close the reviewed debrief and reports the server closure', async () => {
+  const user = userEvent.setup();
+  lifecycle.close.mockResolvedValue({ phase: 'closed', committed: true, cycle: 6, result: 'completed' });
+  seatLiveGm({ phase: 'debrief', debriefSnapshot: finalCycleDebrief });
+  render(<main><EndgameDialog /></main>);
+
+  await user.click(screen.getByRole('button', { name: 'Close session' }));
+  expect(lifecycle.close).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole('status')).toHaveTextContent('The frozen debrief is now closed.');
+});
+
+it('E2.1 offers members no close control and shows the retained result after closure', () => {
+  const store = useSessionStore.getState();
+  store.setIdentity({ id: 's1', phase: 'debrief', debriefSnapshot: finalCycleDebrief } as never,
+    { uid: 'crew', sessionId: 's1', role: 'player' } as never);
+  const { unmount } = render(<main><EndgameDialog /></main>);
+  expect(screen.getByRole('dialog', { name: 'Endgame evaluation' }))
+    .toHaveTextContent('Next actor // A live GM closes the session after the committed debrief is reviewed.');
+  expect(screen.queryByRole('button', { name: 'Close session' })).not.toBeInTheDocument();
+  unmount();
+
+  store.setSession({ id: 's1', phase: 'closed', debriefSnapshot: finalCycleDebrief } as never);
+  render(<main><EndgameDialog /></main>);
+  const dialog = screen.getByRole('dialog', { name: 'Endgame evaluation' });
+  expect(dialog).toHaveTextContent('Session closed after Cycle 6 // The server-frozen result remains available to entitled readers.');
+  expect(dialog).toHaveTextContent('Server result // Completed // Cycle 6');
+  expect(screen.queryByRole('button', { name: /Close session|Freeze failure/ })).not.toBeInTheDocument();
+});

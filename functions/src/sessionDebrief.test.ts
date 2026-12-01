@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
-import { commitTerminal, sessionDebriefProjection } from './sessionDebrief';
+import { closeSessionInTransaction, commitTerminal, sessionDebriefProjection } from './sessionDebrief';
 
 const survivorOutcome = {
   type: 'survivor-outcome', cycle: 8, occurredAt: '2026-10-05T12:00:00.000Z',
@@ -196,5 +196,52 @@ describe('E1.1 candidate result explanation', () => {
     expect(sessionDebriefProjection({ type: 'session-debrief', version: 1, source: 'candidate',
       result: 'success', cause: 'candidate-complete', cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z',
       committedAt: '2026-10-05T12:01:00.000Z', gmNotes: 'secret' }, { groupId: 'fleet-a', vesselIds: [] })).toBeUndefined();
+  });
+});
+
+describe('E2.1 authoritative closure', () => {
+  it('closes only a committed debrief, preserves its frozen snapshot and is idempotent', () => {
+    const h = harness({ phase: 'active' });
+    commitTerminal(h.tx, h.ref, h.snapshot(), {
+      source: 'final-cycle', committedAt: '2026-10-05T12:01:00.000Z', survivorOutcome,
+    });
+    const frozen = h.current.debriefSnapshot;
+    const first = closeSessionInTransaction(h.tx, h.ref, h.snapshot());
+    const replay = closeSessionInTransaction(h.tx, h.ref, h.snapshot());
+
+    expect(first).toEqual({ closed: true, snapshot: frozen });
+    expect(replay).toEqual({ closed: false, snapshot: frozen });
+    expect(h.current.phase).toBe('closed');
+    expect(h.current.debriefSnapshot).toEqual(frozen);
+    expect(h.updates).toHaveLength(2);
+  });
+
+  it('refuses to close live play, an unreviewed failure or a tampered debrief', () => {
+    for (const initial of [
+      { phase: 'active' },
+      { phase: 'failure', gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss',
+        cycle: 3, occurredAt: '2026-10-05T12:00:00.000Z' } },
+      { phase: 'debrief' },
+      { phase: 'debrief', debriefSnapshot: { type: 'session-debrief', version: 1, source: 'final-cycle',
+        result: 'completed', cause: 'final-cycle', cycle: 6, occurredAt: '2026-10-05T12:00:00.000Z',
+        committedAt: '2026-10-05T12:01:00.000Z', gmNotes: 'private' } },
+    ]) {
+      const h = harness(initial);
+      expect(() => closeSessionInTransaction(h.tx, h.ref, h.snapshot())).toThrow();
+      expect(h.updates).toHaveLength(0);
+    }
+  });
+
+  it('keeps a closed session terminal: no second ending can be committed after closure', () => {
+    const h = harness({ phase: 'active' });
+    commitTerminal(h.tx, h.ref, h.snapshot(), { source: 'final-cycle', committedAt: '2026-10-05T12:01:00.000Z', survivorOutcome });
+    closeSessionInTransaction(h.tx, h.ref, h.snapshot());
+    expect(() => commitTerminal(h.tx, h.ref, h.snapshot(), {
+      source: 'candidate', committedAt: '2026-10-05T12:03:00.000Z',
+      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
+        candidateCode: 'P', cycle: 6, occurredAt: '2026-10-05T12:00:00.000Z' },
+      candidate: { code: 'P', groups: [] },
+    })).toThrow(/conflict|immutable/i);
+    expect(h.current.phase).toBe('closed');
   });
 });
