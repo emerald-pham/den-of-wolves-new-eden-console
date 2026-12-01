@@ -1087,7 +1087,9 @@ async function measureDialogFit(page, dialog) {
     if (outer.left < -1 || outer.right > innerWidth + 1) {
       problems.push(`${describe(frame)} spans ${Math.round(outer.left)}-${Math.round(outer.right)} in a ${innerWidth}px viewport`);
     }
-    for (const element of frame.querySelectorAll(readable)) {
+    // Every control, and every element that holds text of its own.
+    const ownText = (element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+    for (const element of [...frame.querySelectorAll('*')].filter((element) => element.matches(readable) || ownText(element))) {
       const box = element.getBoundingClientRect();
       if (box.width <= 2 || box.height <= 2 || !element.checkVisibility({visibilityProperty: true})) continue;
       if (box.left < outer.left - 1 || box.right > outer.right + 1) {
@@ -1106,12 +1108,14 @@ async function measureDialogFit(page, dialog) {
     const scroll = document.documentElement.scrollWidth - innerWidth;
     if (scroll > 0) problems.push(`page scrolls ${scroll}px sideways`);
     return problems;
-  }, {dialog, readable: READABLE_TEXT});
+  }, {dialog, readable: DIALOG_TEXT});
 }
 
+// Readable text in a dialog, including text held directly by a div, link or table cell.
+const DIALOG_TEXT = [READABLE_TEXT, 'div', 'a', 'output', 'legend', 'th', 'td', 'input', 'select', 'textarea'].join(',');
 const dialogProblems = async (page, dialog) => [
   ...await measureDialogFit(page, dialog),
-  ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, dialog)).map(shownSplit),
+  ...unhyphenatedSplits(await measureWordBreaks(page, DIALOG_TEXT, dialog)).map(shownSplit),
 ];
 
 test('at 320 and 390 px with 200% text, every dialog keeps whole words inside the phone (#617)', async () => {
