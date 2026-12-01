@@ -1,5 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
+import { callableCommandTransport } from './callableCommandTransport';
+import { ClientGuardError } from './clientGuardError';
 import { captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 
@@ -40,11 +40,11 @@ const record = (value: unknown): value is Record<string, unknown> =>
 function context(expectedGroupId: string) {
   const { session, me, gmInstance } = useSessionStore.getState();
   if (!session || !me || me.sessionId !== session.id || (me.role !== 'player' && me.role !== 'gm')) {
-    throw new Error('Join the session to use candidate operations.');
+    throw new ClientGuardError('Join the session to use candidate operations.');
   }
-  if (me.role === 'player' && me.fleetGroupId !== expectedGroupId) throw new Error('Candidate authority changed. Return to Roles and reselect.');
+  if (me.role === 'player' && me.fleetGroupId !== expectedGroupId) throw new ClientGuardError('Candidate authority changed. Return to Roles and reselect.');
   if (me.role === 'gm' && (!gmInstance || gmInstance.uid !== me.uid || gmInstance.sessionId !== session.id)) {
-    throw new Error('A current GM connection is required.');
+    throw new ClientGuardError('A current GM connection is required.');
   }
   return { sessionId: session.id, uid: me.uid, role: me.role, fleetGroupId: me.fleetGroupId,
     assignedRoleId: me.assignedRoleId, activeConsoleRoleId: me.activeConsoleRoleId,
@@ -54,13 +54,13 @@ function requireCurrentContext(original: ReturnType<typeof context>, expectedGro
   requireFreshSessionAuthority('Reconnect until live candidate authority returns.');
   let current: ReturnType<typeof context>;
   try { current = context(expectedGroupId); }
-  catch { throw new Error('Candidate audience or authority changed. Return to Roles and reselect.'); }
+  catch { throw new ClientGuardError('Candidate audience or authority changed. Return to Roles and reselect.'); }
   if (current.sessionId !== original.sessionId || current.uid !== original.uid || current.role !== original.role ||
       current.fleetGroupId !== original.fleetGroupId ||
       (bindConsole && (current.assignedRoleId !== original.assignedRoleId || current.activeConsoleRoleId !== original.activeConsoleRoleId)) ||
       current.instanceId !== original.instanceId ||
       current.instanceClaimedAt !== original.instanceClaimedAt) {
-    throw new Error('Candidate audience or authority changed before the reply returned.');
+    throw new ClientGuardError('Candidate audience or authority changed before the reply returned.');
   }
 }
 function pendingKey(sessionId: string, uid: string) { return `dow:candidate-request:${sessionId}:${uid}`; }
@@ -87,7 +87,7 @@ export function recoverCandidateAttempt(expectedGroupId: string): CandidateAttem
 export function createCandidateAttempt(choice: Omit<CandidateAttempt, 'sessionId' | 'requestId' | 'instanceId'>): CandidateAttempt {
   requireFreshSessionAuthority('Reconnect before choosing a candidate action.');
   const c = context(choice.expectedGroupId);
-  if (savedCandidateAttempt(c)) throw new Error('Recover the original candidate request in its fleet group and GM connection before making a new choice.');
+  if (savedCandidateAttempt(c)) throw new ClientGuardError('Recover the original candidate request in its fleet group and GM connection before making a new choice.');
   return { ...choice, sessionId: c.sessionId, requestId: crypto.randomUUID(), ...(c.instanceId ? { instanceId: c.instanceId } : {}) };
 }
 const counter = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -122,7 +122,7 @@ function operationalPath(value: unknown, gm: boolean): CandidatePathView | undef
     canSabotage: gm && value.canSabotage } as CandidatePathView;
 }
 function workspaceProjection(value: unknown, c: ReturnType<typeof context>, expectedGroupId: string): CandidateWorkspace {
-  const invalid = () => new Error('The candidate operation report could not be verified. Refresh the live session.');
+  const invalid = () => new ClientGuardError('The candidate operation report could not be verified. Refresh the live session.');
   if (!record(value) || value.type !== 'candidate-workspace' || value.sessionId !== c.sessionId ||
       value.groupId !== expectedGroupId || !counter(value.cycle) || !counter(value.revision) ||
       !edition(value.edition) || typeof value.editionLocked !== 'boolean' || !Array.isArray(value.paths)) throw invalid();
@@ -147,31 +147,31 @@ export async function readCandidateWorkspace(expectedGroupId: string): Promise<C
   const c = context(expectedGroupId);
   const authority = captureSessionAuthority(c.sessionId, c.uid);
   const payload = { sessionId: c.sessionId, expectedGroupId, ...(c.instanceId ? { instanceId: c.instanceId } : {}) };
-  const reply = (await httpsCallable<typeof payload, unknown>(functions(), 'readCandidateWorkspace')(payload)).data;
+  const reply = await callableCommandTransport.call('readCandidateWorkspace', payload);
   requireCurrentContext(c, expectedGroupId);
-  if (!isCurrentSessionAuthority(authority)) throw new Error('Candidate session authority changed. Refresh the live report.');
+  if (!isCurrentSessionAuthority(authority)) throw new ClientGuardError('Candidate session authority changed. Refresh the live report.');
   return workspaceProjection(reply, c, expectedGroupId);
 }
 export async function selectCandidateEdition(expectedGroupId: string, requestedEdition: CandidateEdition,
   expectedRevision: number): Promise<CandidateEditionResult> {
   requireFreshSessionAuthority('Reconnect before selecting an N/O rules edition.');
   const c = context(expectedGroupId);
-  if (c.role !== 'gm' || !c.instanceId) throw new Error('Only the current GM can select the N/O rules edition.');
+  if (c.role !== 'gm' || !c.instanceId) throw new ClientGuardError('Only the current GM can select the N/O rules edition.');
   if (!edition(requestedEdition) || !counter(expectedRevision) || expectedRevision >= Number.MAX_SAFE_INTEGER) {
-    throw new Error('Refresh the current N/O rules edition before choosing.');
+    throw new ClientGuardError('Refresh the current N/O rules edition before choosing.');
   }
   const authority = captureSessionAuthority(c.sessionId, c.uid);
   const payload = { sessionId: c.sessionId, requestId: crypto.randomUUID(), expectedRevision,
     expectedGroupId, instanceId: c.instanceId, edition: requestedEdition };
-  const reply = (await httpsCallable<typeof payload, unknown>(functions(), 'selectCandidateEdition')(payload)).data;
+  const reply = await callableCommandTransport.call('selectCandidateEdition', payload);
   requireCurrentContext(c, expectedGroupId);
-  if (!isCurrentSessionAuthority(authority)) throw new Error('Candidate session authority changed. Refresh the live report.');
+  if (!isCurrentSessionAuthority(authority)) throw new ClientGuardError('Candidate session authority changed. Refresh the live report.');
   const fields = ['type', 'status', 'sessionId', 'requestId', 'revision', 'edition', 'summary'];
   if (!record(reply) || Object.keys(reply).some(field => !fields.includes(field)) ||
       reply.type !== 'candidate-edition-result' || !['committed', 'replayed'].includes(String(reply.status)) ||
       reply.sessionId !== c.sessionId || reply.requestId !== payload.requestId || !counter(reply.revision) ||
       reply.edition !== requestedEdition || typeof reply.summary !== 'string') {
-    throw new Error('The N/O rules edition result could not be verified. Refresh the live report.');
+    throw new ClientGuardError('The N/O rules edition result could not be verified. Refresh the live report.');
   }
   return reply as unknown as CandidateEditionResult;
 }
@@ -179,20 +179,20 @@ export async function executeCandidateAttempt(attempt: CandidateAttempt): Promis
   requireFreshSessionAuthority('Reconnect to retry the original candidate request.');
   const c = context(attempt.expectedGroupId);
   if (c.sessionId !== attempt.sessionId || (attempt.instanceId && attempt.instanceId !== c.instanceId)) {
-    throw new Error('This candidate request belongs to the original session and GM connection.');
+    throw new ClientGuardError('This candidate request belongs to the original session and GM connection.');
   }
   const key = pendingKey(c.sessionId, c.uid);
   const saved = savedCandidateAttempt(c);
-  if (saved && attemptIdentity(saved) !== attemptIdentity(attempt)) throw new Error('The original candidate request has different choices. Recover it before making another choice.');
+  if (saved && attemptIdentity(saved) !== attemptIdentity(attempt)) throw new ClientGuardError('The original candidate request has different choices. Recover it before making another choice.');
   localStorage.setItem(key, JSON.stringify(attempt));
-  const reply = (await httpsCallable<CandidateAttempt, unknown>(functions(), 'executeCandidateAction')(attempt)).data;
+  const reply = await callableCommandTransport.call('executeCandidateAction', { ...attempt });
   const fields = ['type', 'status', 'sessionId', 'requestId', 'revision', 'code', 'action', 'summary', 'outcome', 'fuelSpent', 'remainingFuel'];
   if (!record(reply) || Object.keys(reply).some(field => !fields.includes(field)) ||
       reply.type !== 'candidate-action-result' || !['committed', 'replayed'].includes(String(reply.status)) ||
       reply.sessionId !== attempt.sessionId || reply.code !== attempt.code || reply.action !== attempt.action ||
       (reply.status === 'committed' && reply.requestId !== attempt.requestId) ||
       typeof reply.requestId !== 'string' || !Number.isSafeInteger(reply.revision) || typeof reply.summary !== 'string') {
-    throw new Error('The original candidate result needs recovery. Retry this same request.');
+    throw new ClientGuardError('The original candidate result needs recovery. Retry this same request.');
   }
   // A committed vessel disposition may release its console while this original
   // receipt is in flight. Actor, role, group and GM claim remain mandatory.

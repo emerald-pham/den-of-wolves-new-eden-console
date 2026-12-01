@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { caughtErrorMessage } from '@/lib/commandClient';
 import { setGmShipConsoleWriteGrant } from '@/lib/sessionService';
 import { createCandidateAttempt, executeCandidateAttempt, readCandidateWorkspace, recoverCandidateAttempt,
   selectCandidateEdition, type CandidateAttempt, type CandidateEdition, type CandidatePathView, type CandidateWorkspace } from '@/lib/candidateService';
@@ -106,7 +107,7 @@ function CandidatePreparationWorkspace() {
     if (!ready || !groupId) { setPending(undefined); setMessage(''); return; }
     try { setPending(recoverCandidateAttempt(groupId)); } catch { setPending(undefined); }
     void readCandidateWorkspace(groupId).then(value => { if (!cancelled) setWorkspace(value); })
-      .catch(cause => { if (!cancelled) setMessage(cause instanceof Error ? cause.message : 'Candidate operations unavailable.'); });
+      .catch(cause => { if (!cancelled) setMessage(caughtErrorMessage(cause, 'Candidate operations unavailable.')); });
     return () => { cancelled = true; };
   }, [ready, groupId, session?.id, session?.currentTurn, session?.phase, session?.updatedAt,
     me?.uid, me?.role, gmInstance?.id, gmInstance?.uid, gmInstance?.sessionId, gmInstance?.claimedAt, refresh]);
@@ -115,12 +116,12 @@ function CandidatePreparationWorkspace() {
     if (busy) return; setBusy(true); setPending(attempt); setMessage('Transmitting candidate choice…');
     try { const result = await executeCandidateAttempt(attempt); setPending(undefined);
       setMessage(`${result.status === 'replayed' ? 'ORIGINAL RESULT // ' : ''}${result.summary}`); setRefresh(value => value + 1);
-    } catch (cause) { setMessage(cause instanceof Error ? cause.message : 'Candidate transmission interrupted. Retry the original request.'); }
+    } catch (cause) { setMessage(caughtErrorMessage(cause, 'Candidate transmission interrupted. Retry the original request.')); }
     finally { setBusy(false); }
   }
   function submit(choice: Omit<CandidateAttempt, 'sessionId' | 'requestId' | 'instanceId'>) {
     try { void execute(createCandidateAttempt(choice)); }
-    catch (cause) { setMessage(cause instanceof Error ? cause.message : 'Candidate authority unavailable.'); }
+    catch (cause) { setMessage(caughtErrorMessage(cause, 'Candidate authority unavailable.')); }
   }
   const gmShips = [...new Set(currentWorkspace?.paths.flatMap(path => path.ships.filter(ship => ship.canAct).map(ship => ship.shipId)) ?? [])];
   const grantShip = gmShips.includes(gmShipId) ? gmShipId : gmShips[0];
@@ -131,7 +132,7 @@ function CandidatePreparationWorkspace() {
       await setGmShipConsoleWriteGrant(grantShip, true, { shipId: grantShip, sessionId: session!.id,
         uid: me!.uid, instanceId: gmInstance.id, claimedAt: gmInstance.claimedAt });
       setMessage(`GM vessel control enabled // ${grantShip}.`); setRefresh(value => value + 1);
-    } catch (cause) { setMessage(cause instanceof Error ? cause.message : 'GM vessel control unavailable.'); }
+    } catch (cause) { setMessage(caughtErrorMessage(cause, 'GM vessel control unavailable.')); }
     finally { setBusy(false); }
   }
   async function chooseCandidateEdition(value: string) {
@@ -142,7 +143,7 @@ function CandidatePreparationWorkspace() {
       const result = await selectCandidateEdition(groupId, value as CandidateEdition, currentWorkspace.revision);
       setMessage(result.summary); setRefresh(current => current + 1);
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : 'The N/O rules edition could not be saved. Refresh the live report.');
+      setMessage(caughtErrorMessage(cause, 'The N/O rules edition could not be saved. Refresh the live report.'));
     } finally { setBusy(false); }
   }
   return <section className="candidate-preparation cic-frame" aria-label="Candidate preparation and actions">
