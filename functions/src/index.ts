@@ -21556,7 +21556,9 @@ export const jumpShip = onCall<{
               session, nextNavigation, emergencyGroups, currentTurn, navigationRevision,
               now.toISOString(), change.shipId, emergencyWindow,
             );
-            const pursuitFailure = emergencyDecision.terminal && damageConsequences.gameOutcome === undefined
+            // An ending the damage committed is final: no window reopens play over it (srvfix3 finding 3).
+            const emergencyDamageTerminal = damageConsequences.gameOutcome !== undefined;
+            const pursuitFailure = emergencyDecision.terminal && !emergencyDamageTerminal
               ? {
                 type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
                 cycle: currentTurn, navigationRevision, occurredAt: now.toISOString(),
@@ -21579,7 +21581,8 @@ export const jumpShip = onCall<{
             writeMissionOpportunity(writes, change.sessionId, missionOpportunity);
             writes.set(navigationStateRef(change.sessionId), {
               ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
-              ...(emergencyDecision.window ? { pursuitEmergencyWindow: emergencyDecision.window } : {}),
+              ...(emergencyDecision.window && !emergencyDamageTerminal
+                ? { pursuitEmergencyWindow: emergencyDecision.window } : {}),
               updatedAt: FieldValue.serverTimestamp(),
             });
             publishDiscoveryProjections(
@@ -21587,7 +21590,7 @@ export const jumpShip = onCall<{
               nextNavigation, navigationRevision, chart, emergencyGroups, false,
               { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
               { sessionId: change.sessionId, movementState: voyageMovementState },
-              { window: emergencyDecision.window },
+              { window: emergencyDamageTerminal ? undefined : emergencyDecision.window },
             );
             writeVoyageMovementAuthority(writes, change.sessionId, voyageMovementSnapshot, voyageMovementState);
             writes.update(sessionRef, {
@@ -21600,10 +21603,11 @@ export const jumpShip = onCall<{
               shipNavigationLogs: removeLegacyNavigationField(), pursuitGroups: removeLegacyNavigationField(),
               voyage33Movement: FieldValue.delete(),
               ...damageConsequences,
-              ...(emergencyDecision.window ? {
+              ...(emergencyDecision.window && !emergencyDamageTerminal ? {
                 phase: 'active',
                 pursuitEmergencyWindow: publicPursuitEmergencyWindow(emergencyDecision.window),
-              } : emergencyDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+              } : emergencyDecision.cleared || emergencyDamageTerminal
+                ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
               ...terminalWindowPatch,
               ...vesselActionRevisionPatch(change.shipId, revision), updatedAt: FieldValue.serverTimestamp(),
             });
@@ -21639,10 +21643,10 @@ export const jumpShip = onCall<{
               ...emergency, fuelCost: inventory.fuel, fuelSpent: inventory.fuel,
               damage: emergencyDamage, damageDraws, shipId: change.shipId,
               ...(ramScoopOreGain > 0 ? { ramScoopOreGain, remainingOre: nextIcebreakerOre } : {}),
-              ...(emergencyDecision.window ? {
+              ...(emergencyDecision.window && !emergencyDamageTerminal ? {
                 pursuitEmergencyWindow: publicPursuitEmergencyWindow(emergencyDecision.window),
               } : {}),
-              ...(emergencyDecision.cleared ? { pursuitEmergencyWindowCleared: true } : {}),
+              ...(emergencyDecision.cleared || emergencyDamageTerminal ? { pursuitEmergencyWindowCleared: true } : {}),
               ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
               ...(missionOpportunity ? { missionOpportunityId: missionOpportunity.id } : {}),
               ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
@@ -22710,7 +22714,9 @@ export const adjudicateFailedJump = onCall<{
           session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
           occurredAt, shipId,
         );
-        const damageTerminal = damageConsequences.phase === 'failure';
+        // Any ending the damage committed (a total fleet loss, or a settled fleet's frozen debrief) is final:
+        // no pursuit failure or emergency window is written over it (srvfix3 finding 3).
+        const damageTerminal = damageConsequences.gameOutcome !== undefined;
         const pursuitFailure = movementDecision.terminal && !damageTerminal ? {
           type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
           cycle: currentTurn, navigationRevision, occurredAt,
