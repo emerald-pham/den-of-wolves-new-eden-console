@@ -54,7 +54,8 @@ export function ancientStationReactorViewRead(): ReadSpec<AncientStationReactorV
 /**
  * Cannibalise this crew's ship Reactor into the liberated Station. The server
  * derives the capacity; an unknown outcome keeps the request id, so the retry
- * is the same command and the server replays its committed result.
+ * is the same command, in this tab across a reload too, and the server replays
+ * its committed result.
  */
 export function contributeAncientStationReactorAction(
   shipId: string,
@@ -64,6 +65,9 @@ export function contributeAncientStationReactorAction(
     callable: 'contributeAncientStationReactor',
     payload: { shipId, expectedRevision },
     retryIdentity: JSON.stringify(['ancient-station-reactor', shipId]),
+    // A lost acknowledgement must never become a second cannibalisation, even
+    // across a reload: the same account resends this exact request id.
+    survivesReload: true,
     parseReply: (data, request) => {
       if (!isRecord(data) || data.type !== 'ancient-station-reactor-result' || data.sessionId !== request.sessionId ||
           data.requestId !== request.requestId || data.shipId !== shipId ||
