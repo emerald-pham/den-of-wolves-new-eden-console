@@ -3066,7 +3066,12 @@ body {
   background: var(--cic-panel);
 }
 
-.fleet-card--aegis { --ship-accent: var(--cic-faction-icn); }
+.fleet-card--aegis {
+  --ship-accent: var(--cic-faction-icn);
+  /* ICN blue reads at about 2.4:1 on the dark panel; its nation line is lifted
+     halfway to ink, which keeps the faction hue above 4.5:1 (ticket 612). */
+  --ship-accent-text: color-mix(in srgb, var(--cic-faction-icn) 50%, var(--cic-ink));
+}
 .fleet-card--dione { --ship-accent: var(--cic-faction-fas); }
 .fleet-card--icebreaker { --ship-accent: var(--cic-faction-cpa); }
 .fleet-card--capybara { --ship-accent: var(--cic-faction-san); }
@@ -3122,7 +3127,7 @@ body {
   text-transform: uppercase;
 }
 
-.fleet-card__nation { color: var(--ship-accent); }
+.fleet-card__nation { color: var(--ship-accent-text, var(--ship-accent)); }
 
 /* A ship name stops growing where a 10-letter word (ICEBREAKER, GORGONEION)
    still fits its panel, so enlarged text never pushes it out of the card. 6.2em
@@ -6519,6 +6524,9 @@ body {
   .fleet-roster .role-select__title { font-size: min(clamp(2rem, 6vw, 3.5rem), 10vw); }
   .fleet-card__content { margin: min(1rem, 16px); padding: min(1rem, 16px); }
   .fleet-card__console-list { margin-inline: min(1rem, 16px); }
+  /* The station search shows its whole hint (Search ship or console) at 320px:
+     its inset stops at its default-text size and its text at 5.5vw (ticket 612). */
+  .fleet-roster__filter input { padding-inline: min(0.8rem, 12.8px); font-size: min(0.8rem, 5.5vw); }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }
