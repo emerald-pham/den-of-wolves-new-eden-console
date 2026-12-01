@@ -216,19 +216,12 @@ describe('E1.1 entitled candidate debrief projection', () => {
     ] },
   };
 
-  it('gives a member only its own group explanation from the committed snapshot', () => {
+  it('never carries a stored debrief through the shared projection the client also runs', () => {
+    // The server reader attaches the audience-filtered debrief itself
+    // (memberSessionCallable); this client-reachable projection must not pass
+    // a raw stored snapshot with other groups or GM-only entries.
     const value = memberSessionProjection({ ...root, phase: 'debrief', debriefSnapshot }, memberSessionScope(player, groups));
-    expect(value.debriefSnapshot).toEqual({
-      type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
-      cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
-      outcome: debriefSnapshot.outcome,
-      candidate: { code: 'N', groups: [{
-        requirements: [{ id: 'paid-crossing', status: 'met' }],
-        rolls: [{ id: 'passage', face: 5, result: 'success' }],
-        losses: [{ shipId: 'shepherd', reason: 'candidate-loss' }],
-        humanCalls: [{ id: 'ring-ruling', cycle: 4 }],
-      }] },
-    });
+    expect(value).not.toHaveProperty('debriefSnapshot');
   });
 
   it('withholds a malformed or tampered snapshot entirely', () => {

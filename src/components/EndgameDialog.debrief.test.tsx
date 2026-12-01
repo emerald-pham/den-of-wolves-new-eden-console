@@ -144,3 +144,13 @@ it('E1.2 lets a live GM freeze a committed candidate success into debrief', asyn
   expect(lifecycle.begin).toHaveBeenCalledTimes(1);
   expect(await screen.findByRole('status')).toHaveTextContent('The ending debrief is frozen.');
 });
+
+it('E1.1 withholds a tampered or malformed debrief from every reader', () => {
+  useSessionStore.getState().setSession({ id: 's1', phase: 'debrief',
+    debriefSnapshot: { ...candidateDebrief, gmNotes: 'private loyalty chart' } } as never);
+  render(<main><EndgameDialog /></main>);
+
+  const dialog = screen.getByRole('dialog', { name: 'Endgame evaluation' });
+  expect(dialog).not.toHaveTextContent('Server result');
+  expect(within(dialog).queryByRole('region', { name: /route/ })).not.toBeInTheDocument();
+});

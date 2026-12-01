@@ -117,9 +117,15 @@ it('E1.1 reads the committed candidate debrief for the current group only', asyn
     ] },
   };
   const response = await read(request());
-  expect(response.session.debriefSnapshot).toMatchObject({ result: 'success', candidate: { code: 'P', groups: [{
-    requirements: [{ id: 'reactor-contribution', status: 'met' }], humanCalls: [],
-  }] } });
+  expect(response.session.debriefSnapshot).toEqual({
+    type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+    cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+    outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+      cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z' },
+    candidate: { code: 'P', groups: [{
+      requirements: [{ id: 'reactor-contribution', status: 'met' }], rolls: [], losses: [], humanCalls: [],
+    }] },
+  });
   expect(JSON.stringify(response.session.debriefSnapshot)).not.toMatch(/foreign-route|station-ruling|groupId/);
 });
 
