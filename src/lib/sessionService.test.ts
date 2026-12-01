@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
+import { createElement } from 'react';
+import CommunicationError from '@/components/CommunicationError';
 import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import type { SetupReceipt } from '@/types/game';
@@ -2250,10 +2252,32 @@ describe('GM instance commands', () => {
 
     expect(httpsCallable).not.toHaveBeenCalledWith(expect.anything(), 'kickGmInstance');
     expect(useSessionStore.getState().pendingCommands).toEqual([]);
+    // #461 story 17: the notice names the action that did not happen.
     expect(useSessionStore.getState().communicationError).toEqual({
       code: 'Wolf Intercepted Request Timeout',
-      message: 'The queued command expired before the connection returned.',
+      message: 'Your queued GM device removal expired before the connection returned and was not sent. Review the live state and enter it again if it is still needed.',
     });
+  });
+
+  it('names a queued grievance that expired while the player was away', async () => {
+    useSessionStore.getState().enqueueCommand({
+      id: 'grievance-old', kind: 'submitCivilUnrestGrievance',
+      payload: { sessionId: 's1', requestId: 'req-grievance-old', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+        expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
+      createdAt: new Date(Date.now() - 60_000).toISOString(), queuedWithServerAuthority: true,
+    });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'resumeSession') return callableReturning({ data: { session, player } });
+      return callableRejecting(new Error(`Unexpected callable ${name}`));
+    });
+
+    await connect();
+
+    expect(httpsCallable).not.toHaveBeenCalledWith(expect.anything(), 'submitCivilUnrestGrievance');
+    render(createElement(CommunicationError));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Your queued Civil Unrest grievance expired before the connection returned and was not sent.',
+    );
   });
 
   it('brings a kicked browser back to the server-authoritative role state', async () => {
