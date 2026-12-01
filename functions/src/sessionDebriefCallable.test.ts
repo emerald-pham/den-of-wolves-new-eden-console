@@ -50,7 +50,7 @@ const commands = createSessionDebriefCommands({
   isLiveGmInstance: (instance, player, uid) => instance.exists && player.exists &&
     player.get('role') === 'gm' && liveInstances.has(`${uid}:${instance.id}`),
 });
-const call = (data: unknown, uid: string | undefined = 'u1') => ({ data, ...(uid ? { auth: { uid } } : {}) });
+const call = (data: unknown, uid: string | null = 'u1') => ({ data, ...(uid ? { auth: { uid } } : {}) });
 const failure = {
   type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 5,
   navigationRevision: 9, occurredAt: '2026-10-05T12:00:00.000Z',
@@ -116,7 +116,7 @@ describe('E1.2 enter debrief once under competing requests', () => {
   it('denies unsigned, malformed, non-GM, stale-instance and borrowed requests without writes', async () => {
     const before = structuredClone(store.get('sessions/s1'));
     const valid = { sessionId: 's1', instanceId: 'bridge', requestId: 'deny-1' };
-    await expect(commands.begin(call(valid, undefined))).rejects.toMatchObject({ code: 'unauthenticated' });
+    await expect(commands.begin(call(valid, null))).rejects.toMatchObject({ code: 'unauthenticated' });
     await expect(commands.begin(call({ ...valid, phase: 'debrief' }))).rejects.toMatchObject({ code: 'invalid-argument' });
     await expect(commands.begin(call({ ...valid, requestId: 'a/b' }))).rejects.toMatchObject({ code: 'invalid-argument' });
     await expect(commands.begin(call(valid, 'crew'))).rejects.toMatchObject({ code: 'permission-denied' });
