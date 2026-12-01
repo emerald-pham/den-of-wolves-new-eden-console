@@ -856,3 +856,63 @@ describe('Only a ship\'s own Nebula result answers a closed ship (server review 
     expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
   });
 });
+
+describe('A mixed-route ending explains every route and names the first arrival (#609)', () => {
+  const RING = '6798'; // Chart A Ancient Jump Ring (N).
+  /** Fleet 2's Icebreaker crossed a repaired Ring in cycle 3 and fleet 2 sabotaged it, as production records it. */
+  function ringCrossedFirst(): void {
+    patchSession({
+      activeVesselIds: ['aegis', 'dione', 'icebreaker'],
+      candidateVesselOutcomes: { icebreaker: { code: 'N', groupId: 'fleet-2', shipId: 'icebreaker',
+        sourceId: 'ring-icebreaker', cycle: 3, outcome: 'crossed' } },
+      shipActionClosures: { icebreaker: { reason: 'reached-new-eden', via: 'ring', cycle: 3 } },
+    });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: [] });
+    put('sessions/s1/serverState/candidates', { revision: 9, edition: 'home', sites: { [RING]: {
+      code: 'N', coordinate: RING, groupId: 'fleet-2', materials: 10,
+      researchIds: ['reactor', 'jump-drive', 'hydroponics', 'water-reclamation', 'fuel-refinery'], shuttleId: 'philia',
+      repairedAt: '2026-11-30T10:00:00.000Z', sabotagedAt: '2026-11-30T10:30:00.000Z', reactors: {},
+      ships: { icebreaker: { type: 'candidate-action-result', status: 'committed', sessionId: 's1',
+        requestId: 'ring-icebreaker', revision: 8, code: 'N', action: 'ring-passage',
+        summary: 'Ring passage committed. Five fuel spent; the ship reached safety.', outcome: 'crossed',
+        fuelSpent: 5, remainingFuel: 4 } },
+      completed: { type: 'candidate-group-outcome', result: 'success', candidateCode: 'N', groupId: 'fleet-2', cycle: 3,
+        occurredAt: '2026-11-30T10:30:00.000Z', sourceId: 'ring-sabotage', successfulShipIds: ['icebreaker'],
+        leftBehindShipIds: [] },
+    } } });
+  }
+
+  it('names the Ring when the Nebula arrivals settle a fleet whose first arrival crossed the Ring, and explains both routes', async () => {
+    ringCrossedFirst();
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 6);
+
+    await attempt('admiral-1');
+    await expect(attemptDione()).resolves.toMatchObject({ outcome: 'reached',
+      gameOutcome: { result: 'success', candidateCode: 'N' } });
+
+    expect(session()).toMatchObject({ phase: 'debrief',
+      gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 4 },
+      debriefSnapshot: { source: 'candidate', candidate: { code: 'N' } } });
+    // Fleet 2's members read their whole Ring route; fleet 1's members read their own long jumps.
+    expect(sessionDebriefProjection(session().debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['icebreaker'] }))
+      .toMatchObject({ candidate: { code: 'N', groups: [{
+        requirements: [{ id: 'N-requirements', status: 'met' }],
+        path: [{ action: 'ring-repair', result: 'completed' },
+          { action: 'ring-passage', result: 'crossed', shipId: 'icebreaker', fuelSpent: 5 },
+          { action: 'sabotage-ring', result: 'completed' }],
+        humanCalls: [{ id: 'ring-far-side-sabotage', cycle: 3 }] }] } });
+    const fleet1 = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'dione'] });
+    expect(fleet1).toMatchObject({ candidate: { groups: [{
+      requirements: [{ id: 'O-requirements', status: 'met' }],
+      rolls: [{ id: 'aegis', result: 'success' }, { id: 'dione', result: 'success' }],
+      path: [{ action: 'nebula-jump', result: 'reached', shipId: 'aegis', fuelSpent: 6 },
+        { action: 'nebula-jump', result: 'reached', shipId: 'dione', fuelSpent: 8 }] }] } });
+    expect(JSON.stringify(fleet1)).not.toMatch(/face|icebreaker/);
+    // Only the facilitator reads the server dice.
+    const gm = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true });
+    expect(gm).toMatchObject({ candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-1',
+      rolls: expect.arrayContaining([{ id: 'aegis-die', face: 6, result: 'success', audience: 'gm' },
+        { id: 'dione-die', face: 6, result: 'success', audience: 'gm' }]) })]) } });
+  });
+});
