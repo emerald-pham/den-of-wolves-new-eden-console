@@ -6,7 +6,8 @@ export interface TerminalWriter {
 }
 import { assertLifecycleTransition, type LifecyclePhase } from './lifecycle';
 
-export type SessionDebriefSource = 'candidate' | 'final-cycle' | 'failure-review';
+/** `success-review` freezes a candidate success another authority already committed to `success`. */
+export type SessionDebriefSource = 'candidate' | 'final-cycle' | 'failure-review' | 'success-review';
 export type DebriefAudience = 'members' | 'gm';
 
 export interface CandidateDebriefRequirement {
@@ -332,7 +333,7 @@ function storedDebrief(value: unknown): SessionDebriefSnapshot | undefined {
     'type', 'version', 'source', 'result', 'cause', 'cycle', 'occurredAt', 'committedAt',
     'outcome', 'survivorOutcome', 'candidate',
   ].includes(key)) || raw.type !== 'session-debrief' || raw.version !== 1 ||
-      !['candidate', 'final-cycle', 'failure-review'].includes(String(raw.source)) ||
+      !['candidate', 'final-cycle', 'failure-review', 'success-review'].includes(String(raw.source)) ||
       !['success', 'failure', 'completed'].includes(String(raw.result)) || !safeId(raw.cause, 64) ||
       !Number.isSafeInteger(raw.cycle) || Number(raw.cycle) < 0 ||
       !isoTimestamp(raw.occurredAt) || !isoTimestamp(raw.committedAt)) return undefined;
@@ -345,6 +346,8 @@ function storedDebrief(value: unknown): SessionDebriefSnapshot | undefined {
       !(outcome.result === 'success' && outcome.cause === 'candidate-complete' && candidate.code === outcome.candidateCode ||
         validCandidateOFailure(outcome, candidate, survivorOutcome)))) return undefined;
   if (raw.source === 'final-cycle' && (raw.result !== 'completed' || outcome)) return undefined;
+  if (raw.source === 'failure-review' && outcome?.result !== 'failure') return undefined;
+  if (raw.source === 'success-review' && (outcome?.result !== 'success' || outcome.cause !== 'candidate-complete')) return undefined;
   return {
     type: 'session-debrief', version: 1, source: raw.source as SessionDebriefSource,
     result: raw.result as SessionDebriefSnapshot['result'], cause: raw.cause,
@@ -357,7 +360,8 @@ function buildSnapshot(snapshot: DocumentSnapshot, input: SessionDebriefInput): 
   if (!isoTimestamp(input.committedAt)) throw new Error('A committed debrief timestamp is required.');
   const candidate = input.candidate === undefined ? undefined : parseCandidateSummary(input.candidate);
   if (input.candidate !== undefined && !candidate) throw new Error('Candidate debrief details are malformed.');
-  const rawOutcome = input.outcome ?? (input.source === 'failure-review' ? snapshot.get('gameOutcome') : undefined);
+  const rawOutcome = input.outcome ??
+    (input.source === 'failure-review' || input.source === 'success-review' ? snapshot.get('gameOutcome') : undefined);
   const outcome = rawOutcome === undefined ? undefined : safeGameOutcome(rawOutcome);
   if (rawOutcome !== undefined && !outcome) throw new Error('The committed game outcome is malformed.');
   const rawSurvivorOutcome = input.survivorOutcome ?? snapshot.get('survivorOutcome');
@@ -370,6 +374,9 @@ function buildSnapshot(snapshot: DocumentSnapshot, input: SessionDebriefInput): 
   }
   if (input.source === 'final-cycle' && (outcome || !survivorOutcome)) throw new Error('Final-cycle debrief requires an authoritative survivor outcome.');
   if (input.source === 'failure-review' && (!outcome || outcome.result !== 'failure')) throw new Error('A failure debrief requires a committed server failure.');
+  if (input.source === 'success-review' && (!outcome || outcome.result !== 'success' || outcome.cause !== 'candidate-complete')) {
+    throw new Error('A success debrief requires a committed candidate success.');
+  }
   const cycle = outcome ? Number(outcome.cycle) : Number(survivorOutcome?.cycle);
   const occurredAt = outcome ? String(outcome.occurredAt) : String(survivorOutcome?.occurredAt);
   if (!Number.isSafeInteger(cycle) || cycle < 0 || !isoTimestamp(occurredAt)) throw new Error('Terminal cycle details are unavailable.');
@@ -398,7 +405,8 @@ export function commitTerminal(
   const from = sessionPhase(sessionSnapshot);
   if (input.source === 'candidate' && from !== 'active' ||
       input.source === 'final-cycle' && from !== 'active' ||
-      input.source === 'failure-review' && from !== 'failure' && from !== 'success' && from !== 'debrief') {
+      input.source === 'failure-review' && from !== 'failure' ||
+      input.source === 'success-review' && from !== 'success') {
     throw new Error(`Cannot commit ${input.source} debrief from ${from}.`);
   }
   assertLifecycleTransition(from, 'debrief');

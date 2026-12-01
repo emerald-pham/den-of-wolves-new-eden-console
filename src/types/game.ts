@@ -1370,7 +1370,7 @@ export interface CandidateDebriefPathStep {
 export interface SessionDebriefSnapshot {
   readonly type: 'session-debrief';
   readonly version: 1;
-  readonly source: 'candidate' | 'final-cycle' | 'failure-review';
+  readonly source: 'candidate' | 'final-cycle' | 'failure-review' | 'success-review';
   readonly result: 'success' | 'failure' | 'completed';
   readonly cause: 'candidate-complete' | 'pursuit-limit' | 'total-fleet-loss' | 'final-cycle';
   readonly cycle: number;

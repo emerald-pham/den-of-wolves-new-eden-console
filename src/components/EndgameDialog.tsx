@@ -162,7 +162,8 @@ export default function EndgameDialog() {
   const snapshot = session.debriefSnapshot;
   const hasLiveGmInstance = me?.role === 'gm' && me.sessionId === session.id &&
     gmInstance?.sessionId === session.id && gmInstance.uid === me.uid;
-  const canBegin = hasLiveGmInstance && session.phase === 'failure';
+  const canBegin = hasLiveGmInstance && (session.phase === 'failure' || session.phase === 'success');
+  const endingWord = session.phase === 'success' ? 'ending' : 'failure';
   const canClose = hasLiveGmInstance && session.phase === 'debrief' && !!snapshot;
 
   async function runLifecycleAction(action: 'begin' | 'close') {
@@ -171,7 +172,7 @@ export default function EndgameDialog() {
     setActionMessage(null);
     try {
       const result = action === 'begin' ? await beginSessionDebrief() : await closeSession();
-      setActionMessage(result.phase === 'closed' ? 'The frozen debrief is now closed.' : 'The failure debrief is frozen.');
+      setActionMessage(result.phase === 'closed' ? 'The frozen debrief is now closed.' : `The ${endingWord} debrief is frozen.`);
     } catch {
       setActionError(friendlyFailure());
     } finally {
@@ -199,8 +200,8 @@ export default function EndgameDialog() {
       >
         <div className="endgame-debrief">
           <p className="endgame-debrief__status">{endgameCopy(session)}</p>
-          {!hasLiveGmInstance && session.phase === 'failure' && <p>
-            Next actor // A live GM freezes the failure into a debrief. Review the retained result while waiting.
+          {!hasLiveGmInstance && (session.phase === 'failure' || session.phase === 'success') && <p>
+            Next actor // A live GM freezes the {endingWord} into a debrief. Review the retained result while waiting.
           </p>}
           {!hasLiveGmInstance && session.phase === 'debrief' && <p>
             Next actor // A live GM closes the session after the committed debrief is reviewed.
@@ -212,7 +213,7 @@ export default function EndgameDialog() {
           </>}
           {canBegin && <button className="cic-action-button cic-action-button--confirm" type="button"
             disabled={actionPending} onClick={() => void runLifecycleAction('begin')}>
-            {actionPending ? 'Freezing debrief…' : 'Freeze failure into debrief'}
+            {actionPending ? 'Freezing debrief…' : `Freeze ${endingWord} into debrief`}
           </button>}
           {canClose && <button className="cic-action-button" type="button"
             disabled={actionPending} onClick={() => void runLifecycleAction('close')}>

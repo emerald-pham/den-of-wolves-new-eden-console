@@ -431,7 +431,7 @@ export function parseSessionDebrief(value: unknown): GameSession['debriefSnapsho
   const allowed = ['type', 'version', 'source', 'result', 'cause', 'cycle', 'occurredAt', 'committedAt',
     'outcome', 'survivorOutcome', 'candidate'];
   if (!raw || Object.keys(raw).some(key => !allowed.includes(key)) || raw.type !== 'session-debrief' || raw.version !== 1 ||
-      !['candidate', 'final-cycle', 'failure-review'].includes(String(raw.source)) ||
+      !['candidate', 'final-cycle', 'failure-review', 'success-review'].includes(String(raw.source)) ||
       !['success', 'failure', 'completed'].includes(String(raw.result)) ||
       !['candidate-complete', 'pursuit-limit', 'total-fleet-loss', 'final-cycle'].includes(String(raw.cause)) ||
       !Number.isSafeInteger(raw.cycle) || Number(raw.cycle) < 0 ||

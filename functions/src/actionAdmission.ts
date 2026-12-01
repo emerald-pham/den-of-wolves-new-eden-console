@@ -448,8 +448,8 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Requires a live GM instance before any receipt replay; commits only from an ' +
-      'authoritative failure; an actor-bound request ID replays its original result, and a ' +
+    callSite: 'Requires a live GM instance before any receipt replay; commits only from a committed ' +
+      'failure or candidate success; an actor-bound request ID replays its original result, and a ' +
       'competing request after the one commit reports it without writing again.',
   },
   beginShuttleTransit: {

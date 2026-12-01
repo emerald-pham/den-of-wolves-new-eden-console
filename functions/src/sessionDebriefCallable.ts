@@ -102,15 +102,17 @@ export function createSessionDebriefCommands({ db, isLiveGmInstance }: {
         // A competing request lost the race: report the one committed failure
         // debrief rather than freezing a second record.
         const existing = storedSnapshot(session);
-        if (!existing || existing.source !== 'failure-review') {
-          throw new HttpsError('failed-precondition', 'This session does not have an enterable failure debrief.');
+        if (!existing || existing.source !== 'failure-review' && existing.source !== 'success-review') {
+          throw new HttpsError('failed-precondition', 'This session does not have an enterable ending debrief.');
         }
         result = { phase: 'debrief', committed: false, cycle: existing.cycle, result: existing.result };
       } else {
-        if (phase !== 'failure') throw new HttpsError('failed-precondition', 'Only an authoritative failure can enter debrief.');
+        if (phase !== 'failure' && phase !== 'success') {
+          throw new HttpsError('failed-precondition', 'Only an authoritative ending can enter debrief.');
+        }
         try {
           const committed = commitTerminal(tx, sessionRef, session, {
-            source: 'failure-review', committedAt: new Date().toISOString(),
+            source: phase === 'failure' ? 'failure-review' : 'success-review', committedAt: new Date().toISOString(),
           });
           result = { phase: 'debrief', committed: committed.committed,
             cycle: committed.snapshot.cycle, result: committed.snapshot.result };
