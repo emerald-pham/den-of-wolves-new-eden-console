@@ -19633,8 +19633,9 @@ export const resumeSession = onCall<{ sessionId?: string }>(async (request) => {
     // current-member reader rechecks identity, role, group and kick status in
     // its own read transaction; this branch restores no presence, seat,
     // station or active membership, so no new play can follow.
-    const historical = await currentMemberSessionReader({ auth: { uid }, data: { sessionId } });
+    // Rate-limit first, so a throttled caller costs no member-reader transaction (server review 8).
     await enforceExpensiveCallableRateLimit(db, { callableName: 'resumeSession', sessionId, uid });
+    const historical = await currentMemberSessionReader({ auth: { uid }, data: { sessionId } });
     const role = playerSnap.get('role') === 'gm' ? 'gm' : 'player';
     const generation = playerSnap.get('connectionGeneration');
     return {
