@@ -20,6 +20,7 @@ import { fleetGroupRecord } from './fleetGroups';
 import { MAINTENANCE_RULES } from './maintenance';
 import { serviceRechargeUpgradeState } from './serviceShuttleRecharge';
 import { shipDamage } from './shipDamage';
+import type { ShipActionClosureReason } from './shipActionClosures';
 import { turnPhaseState } from './turnZero';
 
 export type AncientStationReactorReply = Readonly<{
@@ -79,6 +80,13 @@ export type AncientStationCandidateOutcome = Readonly<{
 type Dependencies = Readonly<{
   /** The session's terminal survivor tally, computed by the same rule as every other ending. */
   survivorOutcome: (session: DocumentSnapshot, cycle: number, occurredAt: string) => unknown;
+  /**
+   * The per-vessel admission every ship action shares (`requireUsableShip` in
+   * index.ts): it refuses a mutinous ship and a ship whose fleet actions are
+   * closed, apart from the `exempt` reasons the action answers itself.
+   */
+  requireUsableShip: (session: DocumentSnapshot, shipId: string,
+    exempt: readonly ShipActionClosureReason[]) => void;
 }>;
 
 /** Cannibalise one eligible ship Reactor into the liberated Ancient Space Station. */
@@ -126,6 +134,9 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
             }
             // A ship gives its Reactor only once the GM's pursuit emergency decision is made (server review 2).
             requirePursuitEmergencyWindowAbsent(session);
+            // A mutinous crew, or a ship already out of play, cannot give its Reactor (server review 4).
+            // A ship that already gave it hears the Station's own refusal, and an exact retry replays.
+            dependencies.requireUsableShip(session, command.shipId, ['reactor-given-to-station']);
             if (stationSnapshot.exists && !station) {
               throw commandError('failed-precondition', 'The Station authority is malformed.', 'conflict');
             }

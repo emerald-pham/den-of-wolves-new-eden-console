@@ -10662,6 +10662,7 @@ export const completeShuttleArrival = createCompleteShuttleArrivalCallable();
 export const contributeAncientStationReactor = createContributeAncientStationReactorCallable({
   survivorOutcome: (session, cycle, occurredAt) =>
     survivorOutcomeForSession(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt),
+  requireUsableShip,
 });
 
 /** The caller's own ship Reactor and the liberated Station charge, for that ship's crew. */
