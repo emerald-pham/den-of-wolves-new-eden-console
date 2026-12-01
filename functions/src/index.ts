@@ -21276,6 +21276,25 @@ export const moveShipToLocation = onCall<{
         const arrivalPressureRead = await readWolfArrivalPressureForMovement(
           tx, change.sessionId, pursuitFleetGroups, change.shipId,
         );
+        // Movement can raise pursuit (#626): a move that brings a group to 10
+        // gets the same decision as a jump (b2fix4 finding 5), and an open
+        // window is carried forward rather than dropped.
+        const movementDecision = pursuitEmergencyDecisionAfterMovement(
+          session, nextNavigation, pursuitFleetGroups, cycle, navigationRevision,
+          now.toISOString(), undefined, pursuitEmergencyWindowState(session, storedNavigation),
+        );
+        const pursuitFailure = movementDecision.terminal ? {
+          type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
+          cycle, navigationRevision, occurredAt: now.toISOString(),
+        } : undefined;
+        const terminalWindowPatch = pursuitFailure ? {
+          phase: 'failure', gameOutcome: pursuitFailure,
+          survivorOutcome: survivorOutcomeForSession(
+            change.sessionId, session, shipDamage(session.get('shipDamage')), cycle, now.toISOString(),
+          ),
+          turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
+          turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+        } : {};
         writeWolfArrivalPressureForMovement(
           writes,
           arrivalPressureRead,
@@ -21291,6 +21310,7 @@ export const moveShipToLocation = onCall<{
         writeMissionOpportunity(writes, change.sessionId, missionOpportunity);
         writes.set(navigationStateRef(change.sessionId), {
           ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
+          ...(movementDecision.window ? { pursuitEmergencyWindow: movementDecision.window } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
         publishDiscoveryProjections(
@@ -21304,7 +21324,7 @@ export const moveShipToLocation = onCall<{
           false,
           { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
           { sessionId: change.sessionId, movementState: voyageMovementState },
-          { window: undefined },
+          { window: movementDecision.window },
         );
         writeVoyageMovementAuthority(writes, change.sessionId, voyageMovementSnapshot, voyageMovementState);
         writes.update(sessionRef, {
@@ -21312,6 +21332,10 @@ export const moveShipToLocation = onCall<{
           shipNavigationLogs: removeLegacyNavigationField(),
           pursuitGroups: removeLegacyNavigationField(),
           voyage33Movement: FieldValue.delete(),
+          ...(movementDecision.window ? {
+            pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
+          } : movementDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+          ...terminalWindowPatch,
           ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
           updatedAt: FieldValue.serverTimestamp(),
         });
@@ -21321,6 +21345,11 @@ export const moveShipToLocation = onCall<{
           destination: move.destination,
           stardate: move.stardate,
           ...(missionOpportunity ? { missionOpportunityId: missionOpportunity.id } : {}),
+          ...(movementDecision.window ? {
+            pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
+          } : {}),
+          ...(movementDecision.cleared ? { pursuitEmergencyWindowCleared: true } : {}),
+          ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
           ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
             identity.requestId, 'move-ship'),
         };
