@@ -1569,6 +1569,61 @@ describe('production mission exploration application', () => {
         expect(mock.create).not.toHaveBeenCalled();
       },
     );
+
+    // #598: the leader's only legal ship (AEGIS) reached New Eden, so the facilitator finishes the mission.
+    const inPlayShipId = activeVesselIds.find((shipId) => shipId !== 'aegis')!;
+    const facilitatorDropOff = (dropOff: ReturnType<typeof request>, shipId: string, uid = 'gm1') => request({
+      sessionId: 's1', missionId: mock.discardMissionId, instanceId: 'bridge', type: 'facilitatorDropOff', shipId,
+      requestId: `facilitator-drop-off-${shipId}`, expectedRevision: (dropOff.data as { expectedRevision: number }).expectedRevision,
+    }, uid);
+    const arriveAegis = (via: 'ring' | 'nebula') => {
+      mock.documents['sessions/s1'] = { ...sessionFields,
+        shipActionClosures: { aegis: { reason: 'reached-new-eden', via, cycle: 2 } } };
+    };
+
+    it.each(['ring', 'nebula'] as const)(
+      'lets the facilitator deliver to a ship in play when the leader\'s only drop-off ship reached New Eden by the %s (#598)',
+      async (via) => {
+        const dropOff = await resolvedMissionAwaitingDropOff();
+        arriveAegis(via);
+        await expect(commitAwayMissionLifecycleCommand.run(facilitatorDropOff(dropOff, inPlayShipId)))
+          .resolves.toMatchObject({ status: 'committed', publicState: { status: 'complete',
+            custody: { status: 'dropped-off', holderUid: 'alice', shipId: inPlayShipId } } });
+        expect(mock.update).toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1' }),
+          expect.objectContaining({ [`shipResources.${inPlayShipId}`]: expect.any(Object) }));
+        expect(mock.create).toHaveBeenCalledWith(expect.objectContaining({ path: expect.stringContaining('/events/') }),
+          expect.objectContaining({ commandType: 'facilitatorDropOff' }));
+      },
+    );
+
+    it('refuses a facilitator delivery while the leader still has a drop-off ship in play (#598)', async () => {
+      const dropOff = await resolvedMissionAwaitingDropOff();
+      await expect(commitAwayMissionLifecycleCommand.run(facilitatorDropOff(dropOff, inPlayShipId)))
+        .rejects.toMatchObject({ code: 'failed-precondition' });
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalled();
+      expect(mock.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a facilitator delivery to a ship that reached New Eden (#598)', async () => {
+      const dropOff = await resolvedMissionAwaitingDropOff();
+      arriveAegis('ring');
+      await expect(commitAwayMissionLifecycleCommand.run(facilitatorDropOff(dropOff, 'aegis')))
+        .rejects.toMatchObject({ code: 'failed-precondition' });
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalled();
+      expect(mock.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses the facilitator delivery to the Mission Leader, who has no active facilitator instance (#598)', async () => {
+      const dropOff = await resolvedMissionAwaitingDropOff();
+      arriveAegis('nebula');
+      await expect(commitAwayMissionLifecycleCommand.run(facilitatorDropOff(dropOff, inPlayShipId, 'alice')))
+        .rejects.toMatchObject({ code: 'permission-denied' });
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalled();
+      expect(mock.create).not.toHaveBeenCalled();
+    });
   });
 });
 

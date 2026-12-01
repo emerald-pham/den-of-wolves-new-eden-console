@@ -588,3 +588,26 @@ it('parks at airspace closure in a multi-group game after the Ring consumed an E
     expect.objectContaining({ type: 'airspace-closure-parking', turn: 2, parkedShuttleCount: 0 }),
   ]);
 });
+
+it.each(['ring', 'nebula'] as const)(
+  'parks an in-flight shuttle at the nearest ship in play, never at a destination that reached New Eden by the %s',
+  async (via) => {
+    vi.setSystemTime(new Date(closedAtMs + 10_000));
+    seedSession();
+    seedTransit();
+    const session = mock.documents.get(sessionPath)!;
+    session.shipActionClosures = { icebreaker: { reason: 'reached-new-eden', via, cycle: 2 } };
+    const dockedAtArrivedShip = (session.shuttleDockings as Fields[]).filter((docking) => docking.shipId === 'icebreaker');
+
+    await (parkShuttlesAtAirspaceClosure as { run: (request: unknown) => Promise<void> }).run(
+      callableRequest(closureTaskPlan().taskId),
+    );
+
+    const parked = mock.documents.get(sessionPath)!.shuttleDockings as Fields[];
+    const starlight = parked.find((docking) => docking.shuttleId === 'starlight');
+    expect(starlight).toMatchObject({ dockedAt: closedAt });
+    expect(starlight?.shipId).not.toBe('icebreaker');
+    // A shuttle already docked at the arrived ship is left where it is.
+    expect(parked).toEqual(expect.arrayContaining(dockedAtArrivedShip));
+  },
+);

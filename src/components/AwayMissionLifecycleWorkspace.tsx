@@ -210,6 +210,10 @@ function MissionPanel({
           : `${shipId.toUpperCase()} reached New Eden in Cycle ${closure.cycle}`} // It takes no mission drop-off.
       </p>
     ))}
+    {leadsResolvedMission && closedDropOffs.length > 0 && presented.legalDropOffShipIds.length === 0 && (
+      // #598: the server lets a facilitator finish the mission at a ship in play.
+      <p role="status">No ship you can reach is still in play // A facilitator delivers these rewards to a ship in play.</p>
+    )}
     <AwayMissionLifecyclePanel
       actorUid={actorUid}
       isGm={false}
