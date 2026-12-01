@@ -28786,7 +28786,8 @@ async function reconcileWolfAttackBoarding(
         marker.attackNumber !== attackNumber) return;
     pStationSequence = { ...marker };
   }
-  const { heldFinalization: _heldFinalization, ...stateData } = state.data() ?? {};
+  const stateData = Object.fromEntries(Object.entries(state.data() ?? {})
+    .filter(([field]) => field !== 'heldFinalization'));
   const resolvedState: Record<string, unknown> = {
     ...stateData, status: 'resolved', currentStep: 'resolved', revision: nextRevision,
     finalizationRevision: nextRevision, postFinalizationRevision: 0,
