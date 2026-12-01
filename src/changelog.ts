@@ -23,6 +23,23 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
   {
     version: APP_VERSION,
     implementationProgress: {
+      completed: 714, total: 751, percentage: '95.07%',
+      done: 714, partial: 11, active: 0, missing: 26, blocked: 0,
+    },
+    changes: [
+      'Pursuit now follows the rules: it changes once for each fleet group that jumps, by how far the group has travelled from 0000, so a fleet that lingers can be caught.',
+      'A full Base game and a full Capybara expansion game each play from setup through the ending and the debrief in one session, including the Deep Nebula loss and success.',
+      'A Wolf attack that cannot continue now shows the facilitator what is blocking it and how to fix it, and a craft aboard a destroyed ship parks on the nearest surviving ship of its fleet.',
+      'The facilitator can deliver any mission reward that has no ship left to take it, and an ending reached by several routes explains every route in the debrief.',
+      'Returning players get back into their station reliably, the station chooser links keep working while a station-loss notice is shown, and a facilitator release clears the old seat.',
+      'Base games no longer count the expansion Capybara in their survivor reports.',
+      'Console text uses a crisper monospace font on Apple devices, faction blue text is easier to read, and dialogs and the AEGIS console fit enlarged text.',
+      '714 of 751 planned items are complete in the catalog snapshot used to build this release (95.07%).',
+    ],
+  },
+  {
+    version: '0.5.89',
+    implementationProgress: {
       completed: 704, total: 751, percentage: '93.74%',
       done: 704, partial: 11, active: 0, missing: 36, blocked: 0,
     },
