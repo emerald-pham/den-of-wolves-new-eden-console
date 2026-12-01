@@ -114,4 +114,3 @@ test('newer-source reinspection preserves original actor audience, GM lease and 
     assert.equal(f.f.counters().paintReads, 0);
   }
 });
-
