@@ -4693,7 +4693,7 @@ function pursuitEmergencyEligibleVessels(
   navigation: NavigationState,
   fleetGroups: readonly FleetGroupRecord[],
   cycle: number,
-  newlyMovedShipId?: string,
+  emergencyJumpShipId?: string,
 ): string[] {
   const atRiskGroups = new Set(pursuitEmergencyGroupIds(navigation, fleetGroups));
   const vesselGroups = new Map(fleetGroups.flatMap((group) =>
@@ -4702,11 +4702,14 @@ function pursuitEmergencyEligibleVessels(
   const damage = shipDamage(session.get('shipDamage'));
   const unrest = shipUnrest(session.get('shipUnrest'));
   return activeVesselIdsForSession(session).filter((shipId) => {
-    if (shipId === newlyMovedShipId || !atRiskGroups.has(vesselGroups.get(shipId) ?? '')) return false;
+    // The ship whose emergency jump this movement was has spent it, though
+    // `session` predates that write.
+    if (shipId === emergencyJumpShipId || !atRiskGroups.has(vesselGroups.get(shipId) ?? '')) return false;
     const state = jumpStates[shipId] ?? {};
-    if (state.emergencyJumpUsed === true || state.lastJumpTurn === cycle || damage[shipId]?.destroyed === true) {
-      return false;
-    }
+    // The emergency jump is once per game per ship, regardless of fuel or
+    // charge: an ordinary jump earlier this cycle does not exclude it (b2fix4
+    // finding 3), so the decision does not depend on the order ships jumped in.
+    if (state.emergencyJumpUsed === true || damage[shipId]?.destroyed === true) return false;
     // A ship whose fleet actions are closed (it reached New Eden, was lost in
     // the Nebula or gave its Reactor to the Station) cannot take the jump.
     if (shipActionClosureRefusal(session.get('shipActionClosures'), shipId)) return false;
@@ -4721,7 +4724,7 @@ function pursuitEmergencyDecisionAfterMovement(
   cycle: number,
   navigationRevision: number,
   occurredAt: string,
-  movedShipId: string,
+  emergencyJumpShipId: string | undefined,
   existingWindow?: PursuitEmergencyWindow,
 ): { readonly window?: PursuitEmergencyWindow; readonly terminal: boolean; readonly cleared: boolean } {
   const groupIds = pursuitEmergencyGroupIds(navigation, fleetGroups);
@@ -4729,7 +4732,7 @@ function pursuitEmergencyDecisionAfterMovement(
     return { terminal: false, cleared: existingWindow !== undefined };
   }
   const eligible = pursuitEmergencyEligibleVessels(
-    session, navigation, fleetGroups, cycle, movedShipId,
+    session, navigation, fleetGroups, cycle, emergencyJumpShipId,
   );
   if (eligible.length === 0) return { terminal: true, cleared: existingWindow !== undefined };
   return {
@@ -22229,7 +22232,7 @@ export const jumpShip = onCall<{
         );
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
-          now.toISOString(), change.shipId,
+          now.toISOString(), undefined,
         );
         const pursuitFailure = movementDecision.terminal ? {
           type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
@@ -23044,7 +23047,7 @@ export const adjudicateFailedJump = onCall<{
         );
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
-          occurredAt, shipId,
+          occurredAt, undefined,
         );
         // Any ending the damage committed (a total fleet loss, or a settled fleet's frozen debrief) is final:
         // no pursuit failure or emergency window is written over it (srvfix3 finding 3).
