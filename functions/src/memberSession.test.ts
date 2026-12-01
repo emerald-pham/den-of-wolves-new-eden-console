@@ -226,3 +226,23 @@ describe('the member reader\'s committed Station ending', () => {
     }
   });
 });
+
+describe('ship action closures in the member session (#580)', () => {
+  it('carries a well-formed closure only for the reader\'s current group ships', () => {
+    const parsed = parsedMemberSessionDetails({ ...root, shipActionClosures: {
+      aegis: { reason: 'reached-new-eden', cycle: 4 },
+      shepherd: { reason: 'reached-new-eden', cycle: 4 },
+    } }, root.activeVesselIds);
+    const value = memberSessionProjection({ ...root, ...parsed }, memberSessionScope(player, groups));
+
+    expect(value.shipActionClosures).toEqual({ shepherd: { reason: 'reached-new-eden', cycle: 4 } });
+  });
+
+  it('withholds a malformed closure rather than inventing a reason', () => {
+    const parsed = parsedMemberSessionDetails({ ...root, shipActionClosures: {
+      shepherd: { reason: 'went-home', cycle: 4 },
+    } }, root.activeVesselIds);
+
+    expect(parsed.shipActionClosures ?? {}).toEqual({});
+  });
+});

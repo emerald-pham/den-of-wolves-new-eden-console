@@ -107,7 +107,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({
   onSchedule: (_schedule: string, handler: (event: unknown) => unknown) => ({ run: handler }),
 }));
 
-import { attemptNebulaJump, getNebulaJumpWorkspace } from './index';
+import { attemptNebulaJump, getNebulaJumpWorkspace, jumpShip } from './index';
 
 const NEBULA = '0408'; // Chart A Deep Nebula (O).
 
@@ -510,5 +510,33 @@ describe('Deep Nebula recovery after reconnect (Y2)', () => {
         { shipId: 'dione', status: 'reached', canAttempt: false, result: { outcome: 'reached', fuelSpent: 8, cycle: 4 } },
       ],
     });
+  });
+});
+
+describe('A ship that reached New Eden stops taking fleet actions (#580)', () => {
+  function jump(shipId: string, uid: string, expectedRevision: number) {
+    return jumpShip.run(call({
+      sessionId: 's1', shipId, destination: '4888', requestId: `jump-${shipId}-5`, expectedRevision,
+    }, uid));
+  }
+
+  it('refuses the arrived ship\'s next jump on the server while a ship still in the fleet jumps', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 6);
+    await attempt('admiral-1');
+    nextCoordinationCycle();
+    // An ordinary jump checks that every session member belongs to one fleet group.
+    put('sessions/s1/players/gm-1', { ...mock.documents.get('sessions/s1/players/gm-1'), fleetGroupId: 'fleet-1' });
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['admiral-1', 'dione-1', 'gm-1'],
+    });
+    const before = structuredClone(session());
+
+    await expect(jump('aegis', 'admiral-1', 3)).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/),
+    });
+    expect(session()).toEqual(before);
+
+    await expect(jump('dione', 'dione-1', 5)).resolves.toMatchObject({ status: 'jumped', shipId: 'dione' });
   });
 });
