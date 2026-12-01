@@ -18,7 +18,6 @@ const authority = (code: 'N' | 'O' | 'P' = 'N'): CandidateAuthority => ({
       atCandidate: true, jumpedThisCycle: false }])),
   research: { reactor: 4, 'jump-drive': 4, hydroponics: 4, 'water-reclamation': 4, 'fuel-refinery': 4 },
   engineeringShuttles: [{ id: 'philia', available: true }],
-  station: { coordinate: '6798', groupId: 'fleet-1', liberated: true, sourceId: 'wolf-final-1' },
 });
 const empty = (): CandidateState => ({ revision: 0, sites: {} });
 const command = (action: CandidateAction['action'], extra: Record<string, unknown> = {}) =>

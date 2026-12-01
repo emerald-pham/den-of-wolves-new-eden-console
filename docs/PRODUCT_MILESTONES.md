@@ -1376,3 +1376,31 @@ Not met in this candidate:
 Follow-ups #605–#618 are filed for the next batch. Offline local play stays
 paused by the owner. Exact-commit CI, deployment and gameplay on the live
 site are not yet verified.
+
+## PC10.7 and PC10.8 execution activated together — 2026-12-01
+
+PC10.5 and PC10.6 went up for release as 0.5.89 (#619). The owner's standing
+instruction of 2026-12-01 was: "once this is all done, immediately grab the
+next set of tickets to take live and take them live, forever, until done
+please." This activates execution for **PC10.7 — Complete Base game** and
+**PC10.8 — Complete Capybara game and Nebula ending** together, as one
+integration branch (`integration/pc10-7-8-20261201`) and one release
+candidate:
+
+- PC10.7: briefs G1, G2 and G3 (#122, #123, #124) and their refinement
+  children.
+- PC10.8: briefs C4A, C4B, C4, C5, H1, H2, H3 and V2 (#86, #87, #85, #88,
+  #125, #126, #127, #117) and their refinement children.
+
+The batch also carries the follow-up candidates #605–#618 filed during the
+previous batch, and L3.1 (#247). PC10.9 keeps its paused execution. Every
+held future brief stays held, and offline local play stays paused by the
+owner. No new ticket is created: activation changes the existing brief
+issues' own execution fields through the tracker writer.
+
+The full-game claims stay continuous. G1→G2 and the C4A→C4B→C4/H1→H2
+composition each run in one fresh authenticated session, and no
+unrelated successful prefixes are stitched together. This activation changes
+no completion status, acceptance, checkpoint membership or the 751-prompt
+endpoint, and grants no 0.9.x/1.0.0 version authorization. The PC10.7 and
+PC10.8 release gates are unchanged.
