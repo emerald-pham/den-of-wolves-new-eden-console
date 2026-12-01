@@ -28281,7 +28281,11 @@ function recordWolfAttackHold(
   tx: Transaction,
   sessionId: string,
   state: DocumentSnapshot,
-  hold: Readonly<{ step: 'targeting' | 'boarding'; error: unknown; remedy: string }>,
+  hold: Readonly<{
+    step: 'targeting' | 'boarding'; error: unknown; remedy: string;
+    /** Private state kept with a new hold, such as the damage already drawn. */
+    keep?: Readonly<Record<string, unknown>>;
+  }>,
 ): void {
   const revision = state.get('revision');
   const turn = state.get('turn');
@@ -28289,10 +28293,12 @@ function recordWolfAttackHold(
   const message = hold.error instanceof Error && hold.error.message
     ? hold.error.message.slice(0, 400) : 'The Wolf attack cannot continue automatically.';
   const prior = state.get('resolutionBlocker');
-  if (isRecord(prior) && prior.revision === revision && prior.message === message && prior.step === hold.step) return;
+  if (!hold.keep && isRecord(prior) && prior.revision === revision && prior.message === message &&
+    prior.step === hold.step) return;
   const blockerRevision = (revision as number) + 1;
   const recordedAt = new Date().toISOString();
   tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
+    ...hold.keep,
     revision: blockerRevision,
     resolutionBlocker: { revision: blockerRevision, turn, step: hold.step, message, remedy: hold.remedy, recordedAt },
     updatedAt: FieldValue.serverTimestamp(),
@@ -28480,10 +28486,29 @@ async function reconcileWolfAttackBoarding(
     },
     playerIds: players.map((player) => player.id),
   });
-  let receipt = finalizationCache.current?.fingerprint === fingerprint
-    ? finalizationCache.current.receipt : undefined;
-  const committedAt = finalizationCache.current?.fingerprint === fingerprint
-    ? finalizationCache.current.resolvedAt : resolvedAt;
+  // A boarding held over craft custody keeps the damage already drawn, so the
+  // hold's own re-run (or a redelivery) never draws a different outcome. It is
+  // reused while every input of the draw is unchanged; fixing the custody
+  // does not change them.
+  const drawFingerprint = JSON.stringify({
+    attackId, turn: currentTurn, phase, targetRing, targeting, roster, ranges, boardingDefence,
+    forceFieldTargetId, fighterAceAction, fighterAcePermissions, commanderRangeAdjustments,
+    carriedDamage: state.get('pStationCarriedDamage'),
+    session: {
+      currentTurn: session.get('currentTurn'), activeVesselIds: session.get('activeVesselIds'),
+      shipDamage: session.get('shipDamage'), shipSurvivors: session.get('shipSurvivors'),
+      shipResources: session.get('shipResources'),
+    },
+  });
+  const storedHeld = state.get('heldFinalization');
+  const heldFinalization = isRecord(storedHeld) && storedHeld.attackId === attackId &&
+    storedHeld.drawFingerprint === drawFingerprint && typeof storedHeld.resolvedAt === 'string' &&
+    isRecord(storedHeld.receipt)
+    ? { resolvedAt: storedHeld.resolvedAt, receipt: storedHeld.receipt as unknown as WolfCalculationReceipt }
+    : undefined;
+  const cached = finalizationCache.current?.fingerprint === fingerprint ? finalizationCache.current : heldFinalization;
+  let receipt = cached?.receipt;
+  const committedAt = cached?.resolvedAt ?? resolvedAt;
   if (!receipt) {
     try {
       receipt = finalizeWolfAttack({
@@ -28639,7 +28664,10 @@ async function reconcileWolfAttackBoarding(
   } catch (error) {
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
       remedy: 'Fix the craft custody named above in Shuttle control: its owner reclaims it or hands it to a ' +
-        'player in this session. The attack finishes on its next update.' });
+        'player in this session. The attack finishes on its next update.',
+      ...(heldFinalization ? {} : {
+        keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt } },
+      }) });
     return;
   }
   let shuttleDockings = session.get('shuttleDockings');
@@ -28724,8 +28752,9 @@ async function reconcileWolfAttackBoarding(
         marker.attackNumber !== attackNumber) return;
     pStationSequence = { ...marker };
   }
+  const { heldFinalization: _heldFinalization, ...stateData } = state.data() ?? {};
   const resolvedState: Record<string, unknown> = {
-    ...state.data(), status: 'resolved', currentStep: 'resolved', revision: nextRevision,
+    ...stateData, status: 'resolved', currentStep: 'resolved', revision: nextRevision,
     finalizationRevision: nextRevision, postFinalizationRevision: 0,
     airspaceLocked: false, parkingReleaseCondition: 'normal-movement-reopened',
     calculationReceipt: receipt, memberResults, resolvedAt: committedAt,
@@ -28947,7 +28976,10 @@ async function reconcileWolfAttackBoarding(
       updatedAt: FieldValue.serverTimestamp(),
     });
   }
-  tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), resolvedState);
+  tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
+    ...resolvedState,
+    ...(storedHeld !== undefined ? { heldFinalization: FieldValue.delete() } : {}),
+  });
   tx.set(db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/wolf-finalized-${turn}`), {
     type: 'wolf-attack-finalization', turn, revision: nextRevision, actorUid: 'server',
     attackId, requestId: `wolf-final-${attackId}`, receipt,
