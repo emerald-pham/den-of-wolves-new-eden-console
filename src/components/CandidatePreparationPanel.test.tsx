@@ -245,3 +245,26 @@ it('cannot restore private candidate calculations from a late read after positiv
   expect(screen.queryByRole('heading', { name: 'Deep Nebula' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Refresh candidate operations' })).toBeDisabled();
 });
+it('L2.3 replaces the pre-disconnect contribution readout with the current server workspace on reconnect', async () => {
+  const partial = path('N'); partial.materials = 6;
+  service.read.mockResolvedValue({ type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6,
+    revision: 1, edition: 'home', editionLocked: true, paths: [partial] });
+  render(<CandidatePreparationPanel />);
+  expect(await screen.findByText(/6\/10 materials \/\/ 0\/5 research/)).toBeInTheDocument();
+
+  act(() => useSessionStore.setState({ sessionSnapshotFreshness: 'cache', connection: 'connecting' }));
+  await waitFor(() => expect(screen.queryByText(/6\/10 materials/)).not.toBeInTheDocument());
+  const repaired = path('N'); Object.assign(repaired, { materials: 10, researchCount: 5, shuttleCommitted: true, repaired: true,
+    blockers: [] });
+  service.read.mockResolvedValue({ type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6,
+    revision: 4, edition: 'home', editionLocked: true, paths: [repaired] });
+  const readsBeforeReconnect = service.read.mock.calls.length;
+  act(() => useSessionStore.setState({ sessionSnapshotFreshness: 'server', connection: 'live' }));
+
+  expect(await screen.findByText(/10\/10 materials \/\/ 5\/5 research \/\/ Engineering Shuttle committed \/\/ Ring repaired/))
+    .toBeInTheDocument();
+  expect(service.read.mock.calls.length).toBeGreaterThan(readsBeforeReconnect);
+  expect(screen.queryByText(/6\/10 materials/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Contribute.*materials/i })).not.toBeInTheDocument();
+  expect(service.execute).not.toHaveBeenCalled();
+});
