@@ -56,7 +56,7 @@ export interface AwayMissionLifecycleCallableSnapshot {
 
 export interface AwayMissionLifecycleCallableDatabase {
   doc(path: string): unknown;
-  runTransaction<T>(work: (transaction: unknown) => Promise<T>): Promise<T>;
+  runTransaction<T>(work: (transaction: unknown) => Promise<T>, options?: { readOnly: true }): Promise<T>;
 }
 
 export interface AwayMissionLifecycleCommandMarkerSnapshot {
@@ -699,7 +699,7 @@ export function createAwayMissionLifecycleCallables(
           session: sessionSnapshot, mission: missionSnapshot, record, commandType: 'facilitatorDropOff' });
         validateGameContext(context, record.sourceCycle);
         return { sessionId, missionId, shipIds: [...context.legalDropOffShipIds] };
-      });
+      }, { readOnly: true });
     },
 
     /**

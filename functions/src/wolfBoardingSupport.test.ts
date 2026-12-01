@@ -99,4 +99,35 @@ describe('Wolf boarding support-craft authority', () => {
 
     expect(unavailable.map(({ shuttleId }) => shuttleId)).toEqual(['philia', 'macaw', 'chepu']);
   });
+
+  // G3.1 (base2): the printed 8-player Base roster confirms both Union stations, but their
+  // facilitator-placed craft (Wobbly, Ally) stay out of play until the GM saves a starting
+  // host; start accepts that. Such a craft has no docking and no visit at all.
+  const eightPlayerBase: WolfBoardingCraftAuthorityInput = {
+    activeRoleIds: ['admiral', 'refinery-124-pdf-colonel', 'joint-engineering-quellon-refinery',
+      'joint-engineering-shepherd-icebreaker'],
+    activeVesselIds: ['aegis', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'],
+    dockings: [{ shuttleId: 'chepu', shipId: 'refinery-124', dockedAt: 'SESSION START' }],
+    visits: [{ id: 'chepu-initial-refinery-124-docking', shuttleId: 'chepu', shipId: 'refinery-124', action: 'docked',
+      occurredAt: 'SESSION START' }],
+    control: { chepu: control.chepu },
+    fuelled: {},
+    roleHolders: [{ uid: 'pdf-owner', roleId: 'refinery-124-pdf-colonel' },
+      { uid: 'union-qr', roleId: 'joint-engineering-quellon-refinery' }],
+    playerUids: ['pdf-owner', 'chepu-pilot', 'union-qr'],
+    retainedShuttles: {},
+  };
+
+  it('derives the placed support craft when a Union craft never entered play', () => {
+    const craft = deriveWolfBoardingSupportCraft(eightPlayerBase);
+
+    expect(craft).toEqual([expect.objectContaining({ shuttleId: 'chepu', hostShipId: 'refinery-124', holderUid: 'chepu-pilot' })]);
+  });
+
+  it('still refuses a placed Union craft whose docking has no visit history', () => {
+    expect(() => deriveWolfBoardingSupportCraft({
+      ...eightPlayerBase,
+      dockings: [...eightPlayerBase.dockings, { shuttleId: 'wobbly', shipId: 'quellon', dockedAt: 'SESSION START' }],
+    })).toThrow(/visit history/);
+  });
 });

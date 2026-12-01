@@ -1259,7 +1259,7 @@ it('#611 a riot that destroys the AEGIS parks the craft its departed holder left
   // Members read damage draws; the parking record is facilitator-only.
   expect(maintenance.damageDraws['sessions/s1/damageDraws/damage-destroyed-aegis'])
     .not.toHaveProperty('unheldCraftAtDestroyedHosts');
-  expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/damage-destroyed-aegis', expect.objectContaining({
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-aegis', expect.objectContaining({
     type: 'unheld-craft-at-destroyed-host', shipId: 'aegis',
     unheldCraftAtDestroyedHosts: {
       parked: [expect.objectContaining({ shuttleId: 'starlight', fromShipId: 'aegis', hostShipId: 'dione' })],

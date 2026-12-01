@@ -7411,7 +7411,8 @@ function retainedShuttleTransitionForDestruction(
     throw commandError(
       'failed-precondition',
       `The ${craftName} custody record does not match this session's players, so ${shipName} cannot be ` +
-        `destroyed with it aboard. Have the ${craftName}'s owner reclaim it in Shuttle control, then try again.`,
+        `destroyed with it aboard. Have the facilitator use Hand off control in Shuttle control to give it to ` +
+        'its owner or a connected player in their fleet group, then try again.',
       'conflict',
     );
   };
@@ -7539,7 +7540,8 @@ function destroyedHostShuttlePatch(
  * #611: the facilitator's account of unheld craft at a destroyed ship, when
  * there were any. Where they parked names other fleet groups' ships, so it is
  * kept in the GM-only Shuttle control audit, never on the member-readable
- * damage draw.
+ * damage draw. Transfers store their audit there under their request id, so
+ * this record's id has a '.', which no request id can contain.
  */
 function writeUnheldCraftDestructionAudit(
   writer: { set(ref: DocumentReference, data: Record<string, unknown>): unknown },
@@ -7550,7 +7552,7 @@ function writeUnheldCraftDestructionAudit(
 ): void {
   if (!transition || (transition.unheldParkingDecisions.length === 0 &&
     transition.strandedUnheldShuttleIds.length === 0)) return;
-  writer.set(db.doc(`sessions/${sessionId}/shuttleControlAudit/${eventId}`), {
+  writer.set(db.doc(`sessions/${sessionId}/shuttleControlAudit/unheld.${eventId}`), {
     type: 'unheld-craft-at-destroyed-host', sessionId, shipId, eventId,
     unheldCraftAtDestroyedHosts: {
       parked: transition.unheldParkingDecisions, stranded: transition.strandedUnheldShuttleIds,
@@ -7673,6 +7675,7 @@ export const transferShuttleControlCommand = onCall<{
   );
   const wolfAttackRef = db.doc('sessions/' + data.sessionId + '/wolfAttackState/current');
   let custodyHeldAttack = false;
+  let heldDestroyedShipIds: ReadonlySet<string> = new Set();
   const committed = await db.runTransaction(async tx => {
     const [session, actor, players, instance, wolfAttack] = await Promise.all([
       tx.get(sessionRef),
@@ -7682,6 +7685,7 @@ export const transferShuttleControlCommand = onCall<{
       tx.get(wolfAttackRef),
     ]);
     custodyHeldAttack = wolfAttackHeldOnCraftCustody(wolfAttack);
+    heldDestroyedShipIds = custodyHeldAttack ? shipsDestroyedByHeldWolfDraw(wolfAttack) : new Set();
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const actorIsFacilitator = actor.get('role') === 'gm';
     // The printed owner is decided before the receipt; the manifest and control only for a new command.
@@ -7724,11 +7728,15 @@ export const transferShuttleControlCommand = onCall<{
         preconditions: () => {
           requireCandidateCraftNotConsumed(session, [data.shuttleId]);
           // A Wolf attack held over craft custody runs in Team phase; the
-          // facilitator's transfer is its remedy, so it is admitted then.
-          if (actorIsFacilitator && custodyHeldAttack) requireActiveGameplayPhase(session);
+          // facilitator's transfer is its remedy, so it is admitted then, but
+          // only for a craft aboard a ship the held draw destroys.
+          const dockings = session.get('shuttleDockings');
+          const remedyTransfer = actorIsFacilitator && Array.isArray(dockings) && dockings.some((docking) =>
+            isRecord(docking) && docking.shuttleId === data.shuttleId &&
+            typeof docking.shipId === 'string' && heldDestroyedShipIds.has(docking.shipId));
+          if (remedyTransfer) requireActiveGameplayPhase(session);
           else requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
           const activeRoleIds = configuredRoleIds(session);
-          const dockings = session.get('shuttleDockings');
           const activeVesselIds = session.get('activeVesselIds');
           if (!Array.isArray(dockings) ||
               !Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
@@ -7926,6 +7934,17 @@ function wolfAttackHeldOnCraftCustody(state: DocumentSnapshot): boolean {
   const blocker = state.exists ? state.get('resolutionBlocker') : undefined;
   return state.exists === true && state.get('status') === 'declared' && isRecord(blocker) &&
     blocker.step === 'boarding' && blocker.revision === state.get('revision');
+}
+
+/** The ships the draw kept by a custody-held boarding destroys; empty when none is kept. */
+function shipsDestroyedByHeldWolfDraw(state: DocumentSnapshot): ReadonlySet<string> {
+  const held = state.get('heldFinalization');
+  const fleetDamage = isRecord(held) && held.attackId === state.get('attackId') && isRecord(held.receipt)
+    ? held.receipt.fleetDamage : undefined;
+  if (!Array.isArray(fleetDamage)) return new Set();
+  return new Set(fleetDamage.flatMap((result: unknown) =>
+    isRecord(result) && typeof result.target === 'string' && isRecord(result.state) &&
+      result.state.destroyed === true ? [result.target] : []));
 }
 
 /**
@@ -28558,16 +28577,15 @@ async function reconcileWolfAttackBoarding(
   // A boarding held over craft custody keeps the damage already drawn, so the
   // hold's own re-run (or a redelivery) never draws a different outcome. It is
   // reused while every input of the draw is unchanged; fixing the custody
-  // does not change them.
+  // does not change them. Only what the draw reads is fingerprinted: the ring
+  // targets' own damage and population and the phase's turn. Ordinary play
+  // admitted during the attack (another ship's maintenance, a clock pause
+  // that moves the deadlines) must not discard the held receipt.
   const drawFingerprint = JSON.stringify({
-    attackId, turn: currentTurn, phase, targetRing, targeting, roster, ranges, boardingDefence,
+    attackId, turn: currentTurn, phaseTurn: phase.turn, targetRing, targeting, roster, ranges, boardingDefence,
     forceFieldTargetId, fighterAceAction, fighterAcePermissions, commanderRangeAdjustments,
     carriedDamage: state.get('pStationCarriedDamage'),
-    session: {
-      currentTurn: session.get('currentTurn'), activeVesselIds: session.get('activeVesselIds'),
-      shipDamage: session.get('shipDamage'), shipSurvivors: session.get('shipSurvivors'),
-      shipResources: session.get('shipResources'),
-    },
+    fleetState,
   });
   const storedHeld = state.get('heldFinalization');
   const heldFinalization = isRecord(storedHeld) && storedHeld.attackId === attackId &&
@@ -28732,8 +28750,9 @@ async function reconcileWolfAttackBoarding(
     })).filter(({ transition }) => transition !== undefined);
   } catch (error) {
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
-      remedy: 'Fix the craft custody named above in Shuttle control: the facilitator reclaims it for its ' +
-        'printed owner, which is allowed while this hold stands. The attack finishes as soon as that is done.',
+      remedy: 'Fix the craft custody named above: in Shuttle control, the facilitator uses Hand off control to ' +
+        'give it to its printed owner or a connected player in their fleet group, which is allowed while this ' +
+        'hold stands. The attack finishes as soon as that is done.',
       ...(heldFinalization ? {} : {
         keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt } },
       }) });

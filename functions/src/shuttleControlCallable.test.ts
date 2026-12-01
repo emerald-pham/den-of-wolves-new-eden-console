@@ -554,3 +554,13 @@ it('still hands a shuttle off a ship that reached New Eden to a holder on a ship
   expect(mock.documents.get('sessions/s1')!.shuttleDockings).toContainEqual(
     expect.objectContaining({ shuttleId: 'starlight', shipId: 'icebreaker' }));
 });
+
+// b2fix3 finding 3: a transfer's audit is stored under its request id, in the
+// same GM-only collection as a destruction's unheld-craft record. That record's
+// id is one no request can name, so a transfer can never overwrite it.
+it('refuses a transfer whose request id is a destruction\'s unheld-craft record id, without writes', async () => {
+  await expect(transferShuttleControlCommand.run(request({ ...command, requestId: 'unheld.damage-destroyed-dione' })))
+    .rejects.toMatchObject({ code: 'invalid-argument' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
