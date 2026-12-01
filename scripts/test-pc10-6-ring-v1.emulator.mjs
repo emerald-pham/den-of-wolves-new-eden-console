@@ -51,14 +51,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
   const gmCall = async (name, data) => f.ok(await f.call(f.gm, name, { sessionId: f.sessionId, instanceId: f.instanceId, ...data }), name);
   const panel = member => member.page.getByRole('region', { name: 'Candidate preparation and actions' });
   const ringArticle = member => panel(member).locator('article').filter({ has: member.page.getByRole('heading', { name: 'Ancient Jump Ring' }) });
-  // The live discovery projection reaches the store, but the mounted panel shows the
-  // Ring only after an ordinary reload (recorded per member as a finding).
+  // #590: the live discovery reaches the already open page; there is no reload step.
   const showRing = async member => {
-    try { await ringArticle(member).waitFor({ timeout: 45_000 }); return; } catch { /* recorded below */ }
-    (evidence.checks.ringPanelNeededReload ??= []).push(member.label);
-    await member.reload();
-    await member.until('live after reload', s => live(s) && s.sessionId === f.sessionId);
     await ringArticle(member).waitFor({ timeout: 60_000 });
+    (evidence.checks.ringPanelShownWithoutReload ??= []).push(member.label);
   };
   const choose = async (member, label, act, expected) => {
     const status = panel(member).getByRole('status');
