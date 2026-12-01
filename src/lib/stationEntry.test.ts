@@ -103,3 +103,29 @@ it('tells the player when live state does not return in time, and sends nothing'
   render(createElement(CommunicationError));
   expect(screen.getByRole('alert')).toHaveTextContent(STATION_ENTRY_INCOMPLETE);
 });
+
+// #461 story 14: a claim answered "live session changed" because a newer
+// snapshot landed while it was in flight is not a lost station. The entry
+// claims again against the current revision (a new request: the stale one
+// keeps its own receipt) instead of leaving the player on a console that
+// never activates.
+it('claims again against the current revision when a newer snapshot lands while the claim is answered stale', async () => {
+  const { acceptCallableSessionAuthority } = await import('./sessionSnapshotAuthority');
+  let first = true;
+  server.handlers.claimSeat = (data) => {
+    if (first) {
+      first = false;
+      const newer = { ...session, setupRevision: 5, updatedAt: '2026-09-12T00:20:00.000Z' };
+      acceptCallableSessionAuthority(newer, 'u1');
+      useSessionStore.getState().setSession(newer);
+      return { status: 'stale', requestId: data.requestId, entity: 'seat', seatId: ROLE, expectedRevision: 4, currentRevision: 5 };
+    }
+    return { status: 'committed', requestId: data.requestId, setupRevision: 6, seatId: ROLE, holderUid: 'u1' };
+  };
+
+  await enterStation(ROLE);
+
+  expect(seatClaims().map(({ data }) => data.expectedSetupRevision)).toEqual([4, 5]);
+  expect(new Set(seatClaims().map(({ data }) => data.requestId)).size).toBe(2);
+  expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe(ROLE);
+});
