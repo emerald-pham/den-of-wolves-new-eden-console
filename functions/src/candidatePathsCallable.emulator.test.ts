@@ -123,12 +123,18 @@ describe('Y1 Ring passage recovery under Firestore emulator contention', () => {
 
     const outcomes = await Promise.all([original, original, fresh].map(choice =>
       settle(handlers.execute(request(choice, 'admiral')))));
-    const retries = await Promise.all([original, fresh].map(choice => handlers.execute(request(choice, 'admiral'))));
 
     const resolved = outcomes.filter(outcome => outcome.kind === 'resolved')
       .map(outcome => (outcome as { value: { status: string; requestId: string } }).value);
     expect(resolved.filter(reply => reply.status === 'committed')).toHaveLength(1);
     const crossing = resolved.find(reply => reply.status === 'committed')!;
+    // A request that lost the race read the old revision and is refused, never charged.
+    for (const outcome of outcomes.filter(outcome => outcome.kind === 'rejected')) {
+      expect(outcome).toMatchObject({ error: { code: 'failed-precondition' } });
+    }
+    const winner = crossing.requestId === 'passage-original' ? original : fresh;
+    const recoveredLater = ringAction('passage-after-reconnect', 4, { action: 'ring-passage', shipId: 'aegis' });
+    const retries = await Promise.all([winner, recoveredLater].map(choice => handlers.execute(request(choice, 'admiral'))));
     expect(retries.map(reply => reply.requestId)).toEqual([crossing.requestId, crossing.requestId]);
     expect(retries.every(reply => reply.status === 'replayed' && reply.fuelSpent === 5 && reply.remainingFuel === 15)).toBe(true);
     expect(((await read(''))!.shipResources as Record<string, Fields>).aegis).toMatchObject({ fuel: 15 });
