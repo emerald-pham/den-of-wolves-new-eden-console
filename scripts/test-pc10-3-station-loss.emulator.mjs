@@ -272,7 +272,18 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
       await page.getByRole('link', { name: linkName }).click();
       const reselected = s => live(s) && s.seatId === seatId && s.activeConsoleRoleId === seatId;
       await pollUntil('the deliberate reselect is answered', async () => claimReplies.length > 0 || reselected(await member.observe()), 30_000);
-      if (claimReplies[0]?.status === 'stale') {
+      // #461 story 14: a stale claim whose newer snapshot landed while it was in flight is claimed again
+      // automatically against the current revision; otherwise the player is sent back to the chooser.
+      const retriedAfterStale = claimReplies[0]?.status === 'stale' && await pollUntil('a retried claim or the chooser',
+        async () => claimReplies.length > 1 || new URL(page.url()).hash === '#/console', 30_000).then(() => claimReplies.length > 1);
+      if (retriedAfterStale) {
+        const staleReceipt = await f.db.doc(`sessions/${f.sessionId}/seatMutationRequests/${claimReplies[0].requestId}`).get();
+        assert.equal(staleReceipt.exists ? staleReceipt.get('reply')?.status : 'stale', 'stale',
+          'The stale claim records at most its own stale receipt for an exact retry.');
+        assert.notEqual(claimReplies[1].requestId, claimReplies[0].requestId, 'The automatic claim is a new request.');
+        ev.staleReselect = { reply: claimReplies[0].result, retriedAutomatically: true, retryReply: claimReplies[1].result };
+        ev.checks.staleClaimRetriedAgainstCurrentRevision = true;
+      } else if (claimReplies[0]?.status === 'stale') {
         // The member's live session had not yet shown the release's setup revision, so the server refused the
         // claim as stale (T1) and wrote nothing. The player is sent back to the chooser with the reselect notice.
         const revisionNow = await f.setupRevision();
