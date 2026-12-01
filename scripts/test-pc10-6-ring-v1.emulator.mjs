@@ -56,6 +56,18 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
     await ringArticle(member).waitFor({ timeout: 60_000 });
     (evidence.checks.ringPanelShownWithoutReload ??= []).push(member.label);
   };
+  // A crew member acts on the server's current candidate revision, as a player reads it on screen.
+  // The panel re-reads when the session header changes; a contribution that changes only the
+  // candidate record (research) does not, so the visible Refresh control is used after a wait
+  // (recorded as a finding, not a reload).
+  const awaitCurrentRevision = async member => {
+    const revision = (await f.db.doc(`sessions/${f.sessionId}/serverState/candidates`).get()).get('revision');
+    const shown = panel(member).getByText(`candidate revision ${revision}`, { exact: false });
+    try { await shown.waitFor({ timeout: 15_000 }); return; } catch { /* recorded below */ }
+    (evidence.checks.panelRefreshedForRevision ??= []).push({ actor: member.label, revision });
+    await panel(member).getByRole('button', { name: 'Refresh candidate operations' }).click();
+    await shown.waitFor({ timeout: 30_000 });
+  };
   const choose = async (member, label, act, expected) => {
     const status = panel(member).getByRole('status');
     await act();
@@ -170,6 +182,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
       }, '5/5 distinct Ring research tracks committed.');
 
       await showRing(engineer);
+      await awaitCurrentRevision(engineer);
       const engineerRing = ringArticle(engineer);
       await engineerRing.getByRole('button', { name: 'Commit Engineering Shuttle' }).waitFor({ timeout: 60_000 });
       await choose(engineer, 'commit-engineering-shuttle', async () => {
