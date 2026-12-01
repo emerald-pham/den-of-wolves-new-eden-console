@@ -1615,6 +1615,27 @@ describe('production mission exploration application', () => {
       expect(mock.create).not.toHaveBeenCalled();
     });
 
+    it('lets the facilitator deliver a resolved mission that froze no drop-off ship at all (#605)', async () => {
+      const dropOff = await resolvedMissionAwaitingDropOff();
+      // No ship of the mission's group was at the mission's system when it resolved.
+      mock.discardMission = { ...mock.discardMission, legalDropOffShipIds: [] };
+      await expect(commitAwayMissionLifecycleCommand.run(facilitatorDropOff(dropOff, inPlayShipId)))
+        .resolves.toMatchObject({ status: 'committed', publicState: { status: 'complete',
+          custody: { status: 'dropped-off', holderUid: 'alice', shipId: inPlayShipId } } });
+    });
+
+    it('lets the facilitator deliver when the leader\'s only drop-off ship in play has moved away (#605)', async () => {
+      const dropOff = await resolvedMissionAwaitingDropOff();
+      // The AEGIS is still in play but has jumped on from the mission's system, 5143.
+      mock.navigationState.shipGalacticCoordinates = { ...mock.navigationState.shipGalacticCoordinates as Record<string, string>,
+        aegis: '6837' };
+      await expect(commitAwayMissionLifecycleCommand.run(dropOff)).rejects.toBeTruthy();
+      mock.update.mockClear(); mock.set.mockClear(); mock.create.mockClear();
+      await expect(commitAwayMissionLifecycleCommand.run(facilitatorDropOff(dropOff, inPlayShipId)))
+        .resolves.toMatchObject({ status: 'committed', publicState: { status: 'complete',
+          custody: { status: 'dropped-off', holderUid: 'alice', shipId: inPlayShipId } } });
+    });
+
     it('refuses the facilitator delivery to the Mission Leader, who has no active facilitator instance (#598)', async () => {
       const dropOff = await resolvedMissionAwaitingDropOff();
       arriveAegis('nebula');
