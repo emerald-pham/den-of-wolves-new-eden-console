@@ -49,7 +49,7 @@ export default function CandidateRevealPanel({
               ))}
             </ul>
           </section>
-          <CandidatePreparationPanel />
+          <CandidatePreparationPanel planPrompt={!showCycleSixEncouragement} />
         </section>
       )}
       {showCycleSixEncouragement && (

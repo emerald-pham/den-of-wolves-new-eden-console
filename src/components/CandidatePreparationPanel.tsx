@@ -67,7 +67,8 @@ function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, 
   </div>;
 }
 
-export default function CandidatePreparationPanel() {
+/** `planPrompt` is false where the enclosing discovery panel already shows the Cycle 6 prompt (#585). */
+export default function CandidatePreparationPanel({ planPrompt = true }: { readonly planPrompt?: boolean } = {}) {
   const sessionId = useSessionStore(state => state.session?.id);
   const me = useSessionStore(state => state.me);
   const gmInstance = useSessionStore(state => state.gmInstance);
@@ -76,10 +77,10 @@ export default function CandidatePreparationPanel() {
   const audience = JSON.stringify([sessionId, me?.sessionId, me?.uid, me?.role, me?.fleetGroupId,
     me?.assignedRoleId, me?.activeConsoleRoleId, gmInstance?.id, gmInstance?.uid, gmInstance?.sessionId,
     gmInstance?.claimedAt, freshness, connection]);
-  return <CandidatePreparationWorkspace key={audience} />;
+  return <CandidatePreparationWorkspace key={audience} planPrompt={planPrompt} />;
 }
 
-function CandidatePreparationWorkspace() {
+function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: boolean }) {
   const session = useSessionStore(state => state.session); const me = useSessionStore(state => state.me);
   const freshness = useSessionStore(state => state.sessionSnapshotFreshness); const connection = useSessionStore(state => state.connection);
   const gmInstance = useSessionStore(state => state.gmInstance);
@@ -153,7 +154,7 @@ function CandidatePreparationWorkspace() {
       <button className="cic-action-button" type="button" disabled={!ready || busy}
         aria-describedby={!ready || ended ? readinessId : undefined} onClick={() => setRefresh(value => value + 1)}>
         Refresh candidate operations</button></div>
-    {session.currentTurn === 6 && <p>Cycle 6 // agree a New Eden plan with your fleet and identify who acts next.</p>}
+    {planPrompt && session.currentTurn === 6 && <p>Cycle 6 // agree a New Eden plan with your fleet and identify who acts next.</p>}
     {currentWorkspace && <p>Cycle {currentWorkspace.cycle} // candidate revision {currentWorkspace.revision}</p>}
     {currentWorkspace && <div className="candidate-preparation__action" aria-label="N/O rules edition">
       <p>N/O rules // {currentWorkspace.edition === 'home' ? 'Home (default)' : 'Deluxe (alternative)'}</p>

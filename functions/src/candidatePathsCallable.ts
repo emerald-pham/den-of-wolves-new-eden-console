@@ -250,6 +250,8 @@ export function createCandidateCallables(d: Dependencies) {
       const damaged = damage[ship];
       return [ship, { fuel: resources?.fuel ?? 0, materials: resources?.materials ?? 0,
         destroyed: damaged?.destroyed === true || settled,
+        ...(settled && record(candidateOutcomes[ship]) && typeof candidateOutcomes[ship].outcome === 'string'
+          ? { settledOutcome: candidateOutcomes[ship].outcome as string } : {}),
         reactorCapacity: rules ? Math.max(0, rules.reactor + (upgrades.includes('reactor') ? 1 : 0) -
           (damaged?.damagedSystemIds.includes('reactor') ? rules.damagedPenalty : 0)) : 0,
         jumpCharged: !!current && current.turn === cycle && current.step === 0 && current.charges.includes('jump-drive'),
