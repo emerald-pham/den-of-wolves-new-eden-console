@@ -304,11 +304,11 @@ export function createCandidateCallables(d: Dependencies) {
     return db.runTransaction(async tx => {
       const world = await authority(tx, data, uid, at);
       const view = candidateWorkspace(world.a, world.state, world.nebulaStarted);
-      if (!world.a.actor.gm) return view;
       // Only the facilitator's read loads the private calculation audits (server review 9).
-      const audits = await tx.get(db.collection(`sessions/${data.sessionId}/candidateCalculationAudits`));
-      return { ...view, privateCalculations: audits.docs
-        .filter(audit => audit.get('groupId') === data.expectedGroupId).map(audit => audit.data()) };
+      const audits = world.a.actor.gm
+        ? await tx.get(db.collection(`sessions/${data.sessionId}/candidateCalculationAudits`)) : undefined;
+      return { ...view, ...(audits ? { privateCalculations: audits.docs
+        .filter(audit => audit.get('groupId') === data.expectedGroupId).map(audit => audit.data()) } : {}) };
     });
   }
   /** A stored stale reply would hide the current revision, so a moved revision is refused as before. */
