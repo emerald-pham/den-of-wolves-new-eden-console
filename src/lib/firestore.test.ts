@@ -835,6 +835,29 @@ it('hydrates a privacy-safe total fleet loss without hiding retained craft state
   }).gameOutcome).toBeUndefined();
 });
 
+it('hydrates the committed candidate ending an entitled member reads, and nothing malformed', () => {
+  const outcome = {
+    type: 'game-outcome' as const,
+    result: 'success' as const,
+    cause: 'candidate-complete' as const,
+    candidateCode: 'P' as const,
+    cycle: 2,
+    occurredAt: '2026-12-01T12:00:00.000Z',
+  };
+  expect(sessionFrom('station-ending', {
+    ...sessionData(8), phase: 'success', currentTurn: 2, gameOutcome: outcome,
+  }).gameOutcome).toEqual(outcome);
+  for (const malformed of [
+    { ...outcome, candidateCode: 'Q' },
+    { ...outcome, groupId: 'fleet-1' },
+    { ...outcome, cycle: 0 },
+  ]) {
+    expect(sessionFrom('malformed-station-ending', {
+      ...sessionData(8), phase: 'success', currentTurn: 2, gameOutcome: malformed,
+    }).gameOutcome).toBeUndefined();
+  }
+});
+
 it('hydrates only an internally consistent privacy-safe survivor outcome', () => {
   const outcome = {
     type: 'survivor-outcome' as const,
