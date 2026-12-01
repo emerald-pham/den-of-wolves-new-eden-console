@@ -3123,3 +3123,25 @@ it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
     expect(cryptoMock.randomInt.mock.calls.some(([upperBound]) => upperBound === 5)).toBe(true);
   },
 );
+
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'parks an in-flight shuttle at the nearest ship in play, never at one that reached New Eden by the %s',
+  async (_route, via) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now());
+    inFlightStarlight();
+    mock.documents.get('sessions/s1')!.shipActionClosures = { aegis: { reason: 'reached-new-eden', via, cycle: 1 } };
+
+    await declareWolfAttack.run(request({ ...baseData, requestId: `park-transit-${via}` }));
+
+    expect(mock.documents.get('sessions/s1')!.shuttleDockings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ shuttleId: 'starlight', shipId: 'dione' }),
+    ]));
+    expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+      parkingDecisions: expect.arrayContaining([expect.objectContaining({
+        craftId: 'starlight', source: 'in-transit', hostShipId: 'dione', tiedHostIds: ['dione'],
+      })]),
+    });
+    vi.useRealTimers();
+  },
+);
