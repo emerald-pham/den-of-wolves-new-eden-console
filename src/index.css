@@ -3005,6 +3005,8 @@ body {
 
 .fleet-roster__filter {
   display: grid;
+  /* The search box keeps the column width; its default 20-character size pushes a phone page sideways at 200% text. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.45rem;
   max-width: 28rem;
   margin-top: 1.5rem;
@@ -3015,6 +3017,7 @@ body {
 }
 
 .fleet-roster__filter input {
+  min-width: 0;
   min-height: 44px;
   padding: 0.65rem 0.8rem;
   border: 1px solid var(--cic-rule);
@@ -3091,6 +3094,7 @@ body {
 }
 
 .fleet-card__content {
+  container-type: inline-size;
   position: relative;
   z-index: 1;
   width: min(72%, 28rem);
@@ -3113,9 +3117,13 @@ body {
 
 .fleet-card__nation { color: var(--ship-accent); }
 
+/* A ship name stops growing where a 10-letter word (ICEBREAKER, GORGONEION)
+   still fits its panel, so enlarged text never pushes it out of the card. 6.2em
+   is ten monospace advances with the 0.02em letter spacing. Default text is
+   unchanged: every card panel is wider than that word at its clamp size. */
 .fleet-card__name {
   color: var(--cic-ink);
-  font: 400 clamp(1.8rem, 4vw, 3.1rem)/0.95 var(--cic-display);
+  font: 400 min(clamp(1.8rem, 4vw, 3.1rem), 100cqi / 6.2)/0.95 var(--cic-display);
   letter-spacing: 0.02em;
   text-transform: uppercase;
 }
@@ -6482,6 +6490,13 @@ body {
   .jump-drive__value { font-size: min(clamp(2rem, 8vw, 3.4rem), 10vw); }
   .commissar-purge { padding: min(0.85rem, 13.6px); }
   .commissar-purge .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 5vw); }
+  /* The Roles screen on a 320px phone at 200% text: its gutters and the fleet
+     cards' insets stop at their default-text size, and the title (CONSOLES)
+     stops growing where the whole word still fits. */
+  .fleet-roster { padding-inline: clamp(min(1rem, 16px), 4vw, 3rem); }
+  .fleet-roster .role-select__title { font-size: min(clamp(2rem, 6vw, 3.5rem), 10vw); }
+  .fleet-card__content { margin: min(1rem, 16px); padding: min(1rem, 16px); }
+  .fleet-card__console-list { margin-inline: min(1rem, 16px); }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }

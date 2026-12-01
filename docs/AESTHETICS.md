@@ -1119,7 +1119,11 @@ warning keeps to the right edge, so its touch area and tooltip stay on screen).
 The escape screen's gutters also stop at their default-text size and its title
 stops at 10vw, and in the AEGIS console the jump drive title, its coordinate
 readout and the Commissar purge action stop growing where their longest word
-still fits a 320px phone.
+still fits a 320px phone. On the Roles screen the gutters and fleet-card insets
+stop at their default-text size, the title stops at 10vw, and the station search
+box keeps its column's width instead of its 20-character default. A fleet-card
+ship name stops growing where a 10-letter word still fits its panel (an
+inline-size container), so it never leaves the card at enlarged text.
 A ship or shuttle title shrinks until its longest word fits the identity panel
 (an inline-size container; the title carries that word's letter count as
 `--ship-name-longest-word`), so a name never splits mid-word at load, at
