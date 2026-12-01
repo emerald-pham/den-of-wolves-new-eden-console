@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { candidateWorkspace, parseCandidateAction, parseCandidateState, resolveCandidateAction,
   isCandidateEdition, type CandidateAction, type CandidateActionName, type CandidateActionReply, type CandidateAuthority,
-  type CandidateCode, type CandidateEdition, type CandidateSiteState } from './candidatePaths';
+  type CandidateCode, type CandidateEdition } from './candidatePaths';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt,
   type CommandReplayAudit, type CommandWrite } from './commandReceipt';
@@ -22,50 +22,19 @@ import { admitActor, requireSignedInUid } from './actor';
 import { organiserSitesForChart } from './starChartLookup';
 import { parseNebulaJumpState } from './nebulaJump';
 import { parseShipActionClosure, shipActionClosureRefusal } from './shipActionClosures';
-import { fleetSettlement } from './fleetSettlement';
+import { fleetDebriefExplanation, fleetEnding, type NebulaAttemptRecord } from './fleetSettlement';
+import type { CandidateDebriefInput } from './sessionDebrief';
 import { parseCandidateStationLiberations } from './candidateStationLiberation';
 import { CANDIDATE_ENGINEERING_SHUTTLES, parseCandidateCraftReservations,
   reserveCandidateEngineeringCraft } from './candidateAvailability';
 
 type Fields = Record<string, unknown>;
-/** Public-safe debrief path step; the terminal handler that consumes it is injected. */
-export interface CandidateDebriefPathStep {
-  readonly action: 'ring-repair' | 'ring-passage' | 'sabotage-ring' | 'nebula-jump' |
-    'station-liberation' | 'contribute-reactor' | 'station-activation';
-  readonly result: 'completed' | 'crossed' | 'reached' | 'lost' | 'left-behind' | 'activated';
-  readonly audience: 'members' | 'gm';
-  readonly shipId?: string;
-  readonly fuelSpent?: number;
-  readonly capacity?: number;
-}
 type Request = { data: unknown; auth?: { uid: string } | null };
+/** The candidate terminal commit the injected ending handler receives. */
 export interface CandidateTerminalInput {
   source: 'candidate'; outcome: Fields; committedAt: string; sessionPatch?: Fields;
   survivorOutcome?: unknown;
-  candidate: { code: CandidateCode; groups: {
-    groupId: string; requirements: { id: string; status: 'met' | 'unmet' }[];
-    rolls: { id: string; result: 'success' | 'failure'; audience: 'members' | 'gm' }[];
-    losses: { shipId: string; reason: string; audience: 'members' | 'gm' }[];
-    humanCalls: { id: string; cycle: number; audience: 'members' | 'gm' }[];
-    path: CandidateDebriefPathStep[];
-  }[] };
-}
-/** Public-safe explanation copied only from the candidate transaction's committed site facts. */
-export function candidateDebriefPath(site: CandidateSiteState): CandidateDebriefPathStep[] {
-  const path: CandidateDebriefPathStep[] = [];
-  if (site.code === 'N' && site.repairedAt) path.push({ action: 'ring-repair', result: 'completed', audience: 'members' });
-  if (site.code === 'P' && site.liberatedSourceId) path.push({ action: 'station-liberation', result: 'completed', audience: 'members' });
-  for (const [shipId, receipt] of Object.entries(site.ships)) {
-    if (site.code === 'N' && receipt.outcome === 'crossed') path.push({ action: 'ring-passage', result: 'crossed',
-      shipId, ...(receipt.fuelSpent === undefined ? {} : { fuelSpent: receipt.fuelSpent }), audience: 'members' });
-  }
-  if (site.code === 'N' && site.sabotagedAt) path.push({ action: 'sabotage-ring', result: 'completed', audience: 'members' });
-  if (site.code === 'P') for (const [shipId, capacity] of Object.entries(site.reactors)) {
-    path.push({ action: 'contribute-reactor', result: 'completed', shipId, capacity, audience: 'members' });
-  }
-  if (site.code === 'P' && site.activatedAt) path.push({ action: 'station-activation', result: 'activated',
-    capacity: Object.values(site.reactors).reduce((total, capacity) => total + capacity, 0), audience: 'members' });
-  return path;
+  candidate: CandidateDebriefInput;
 }
 
 interface Dependencies {
@@ -293,11 +262,12 @@ export function createCandidateCallables(d: Dependencies) {
       engineeringShuttles: availableEngineering, ...(station ? { station } : {}) };
     // The Deep Nebula follows the N/O rules edition on its own path; a committed
     // long jump there locks the edition as Ring work does.
-    let nebulaStarted: boolean;
+    let nebulaAttempts: NebulaAttemptRecord[];
     try {
-      nebulaStarted = Object.keys(parseNebulaJumpState(nebulaJumps.exists ? nebulaJumps.data() : undefined).attempts).length > 0;
+      nebulaAttempts = Object.values(parseNebulaJumpState(nebulaJumps.exists ? nebulaJumps.data() : undefined).attempts);
     } catch { return precondition('The Deep Nebula attempt record is malformed.'); }
-    return { a, session, actor, instance, state: parseCandidateState(state.exists ? state.data() : undefined), nebulaStarted,
+    return { a, session, actor, instance, state: parseCandidateState(state.exists ? state.data() : undefined),
+      nebulaStarted: nebulaAttempts.length > 0, nebulaAttempts, fleetGroups: parsedGroups as NonNullable<typeof parsedGroups[number]>[],
       players: players.docs, coordinates, activeIds: activeIds as string[] };
   }
   async function read(request: Request) {
@@ -451,28 +421,27 @@ export function createCandidateCallables(d: Dependencies) {
             ...Object.fromEntries(Object.entries(patch).filter(([path]) => path.startsWith('shipActionClosures.'))
               .map(([path, closure]) => [path.slice('shipActionClosures.'.length), closure])) };
           // One settlement rule for every route (server review 1): a ship that reached New Eden by the
-          // Nebula, or gave its Reactor to the Station, is settled here as a Ring outcome is.
-          const settlement = plan.groupOutcome ? fleetSettlement({ activeVesselIds: world.activeIds, closures,
-            candidateOutcomes: outcomes, destroyed: ship => damage[ship]?.destroyed === true }) : 'open';
-          if (settlement !== 'open') {
+          // Nebula, or gave its Reactor to the Station, is settled here as a Ring outcome is. A success names
+          // the route of the fleet's first arrival and explains every route each group took (#609).
+          const settlementInput = { activeVesselIds: world.activeIds, closures,
+            candidateOutcomes: outcomes, destroyed: (ship: string) => damage[ship]?.destroyed === true };
+          const ending = plan.groupOutcome ? fleetEnding(settlementInput) : { settlement: 'open' as const };
+          if (ending.settlement !== 'open') {
             if (!d.commitTerminal) return precondition('The ending transaction handler is unavailable; preserve the candidate choices and retry after recovery.');
-            const outcome = settlement === 'success' ? { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
-              candidateCode: command.code, cycle: a.cycle, occurredAt: a.now } :
+            const code = ending.settlement === 'success' ? ending.candidateCode : command.code;
+            const outcome = ending.settlement === 'success' ? { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
+              candidateCode: code, cycle: a.cycle, occurredAt: a.now } :
               { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: a.cycle, occurredAt: a.now };
             const committedSession = mergedSession(world.session, patch);
+            const groupOf = (ship: string, recorded?: string) => world.fleetGroups.find(group => group.vesselIds.includes(ship))?.id ??
+              recorded ?? (record(outcomes[ship]) && typeof outcomes[ship].groupId === 'string' ? outcomes[ship].groupId as string : a.groupId);
             // The injected ending handler commits the terminal session in this same transaction.
             await d.commitTerminal(tx, db.doc(base), committedSession, {
               source: 'candidate', outcome, committedAt: a.now,
               ...(d.survivorOutcome ? { survivorOutcome: d.survivorOutcome(committedSession, a.cycle, a.now) } : {}),
-              sessionPatch: { candidateVesselOutcomes: outcomes }, candidate: { code: command.code,
-                groups: Object.values(plan.state.sites).filter(site => site.completed).map(site => ({
-                  groupId: site.groupId, path: candidateDebriefPath(site), requirements: [{ id: `${site.code}-requirements`, status: 'met' as const }],
-                  rolls: Object.entries(site.ships).map(([ship, result]) => ({ id: ship,
-                    result: result.outcome === 'lost' ? 'failure' as const : 'success' as const, audience: 'members' as const })),
-                  losses: site.completed!.leftBehindShipIds.map(shipId => ({ shipId,
-                    reason: 'left-behind', audience: 'members' as const })),
-                  humanCalls: site.sabotagedAt ? [{ id: 'ring-far-side-sabotage', cycle: site.completed!.cycle, audience: 'members' as const }] : [],
-                })) } });
+              sessionPatch: { candidateVesselOutcomes: outcomes },
+              candidate: fleetDebriefExplanation({ ...settlementInput, code, groupOf,
+                ringSites: Object.values(plan.state.sites), nebulaAttempts: world.nebulaAttempts }) });
           }
           const writes: CommandWrite[] = [{ kind: 'set', reference: db.doc(`${base}/serverState/candidates`), fields: plan.state }];
           // Always move the header (#602): a member's open panel re-reads when `updatedAt` changes, and a
