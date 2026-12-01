@@ -363,9 +363,60 @@ export function setSessionCommandTransport(transport: CommandTransport): () => v
 function commandCallable<Payload, Reply = unknown>(
   callable: string,
 ): (payload: Payload) => Promise<{ readonly data: Reply }> {
-  return async (payload) => ({
-    data: await sessionCommandTransport.call(callable, payload as Readonly<Record<string, unknown>>) as Reply,
-  });
+  return async (payload) => {
+    try {
+      const data = await sessionCommandTransport.call(callable, payload as Readonly<Record<string, unknown>>) as Reply;
+      noteServerAnswered();
+      return { data };
+    } catch (cause) {
+      if (isTransientCommandError(cause)) noteServerUnreachable();
+      else noteServerAnswered();
+      throw cause;
+    }
+  };
+}
+
+/**
+ * When the server first answered this browser again after a transient
+ * failure (#461 stories 15 and 18). A queued action's age limit counts the
+ * time until the connection returned, so a delayed resume after a heartbeat
+ * already got through does not expire it. The record belongs to the shown
+ * session: leaving or switching it forgets the outage.
+ */
+let serverUnreachable = false;
+let outageEndedAt: number | null = null;
+let outageSessionKey: string | null = null;
+
+function shownSessionKey(): string | null {
+  const { session, me } = useSessionStore.getState();
+  return session && me ? `${session.id}:${me.uid}` : null;
+}
+
+// Leaving or switching the shown session forgets its outage.
+useSessionStore.subscribe((state, previous) => {
+  if (state.session?.id === previous.session?.id && state.me?.uid === previous.me?.uid) return;
+  serverUnreachable = false;
+  outageEndedAt = null;
+  outageSessionKey = null;
+});
+
+function noteServerAnswered(): void {
+  if (!serverUnreachable) return;
+  serverUnreachable = false;
+  outageEndedAt = Date.now();
+  outageSessionKey = shownSessionKey();
+}
+
+function noteServerUnreachable(): void {
+  serverUnreachable = true;
+  outageEndedAt = null;
+}
+
+/** The moment a queued action created at `createdAt` stopped waiting for the connection. */
+function queuedCommandWaitEnd(createdAt: number, now: number): number {
+  const key = shownSessionKey();
+  return outageEndedAt !== null && outageEndedAt >= createdAt && key !== null && key === outageSessionKey
+    ? outageEndedAt : now;
 }
 
 function commandId(): string {
@@ -1335,7 +1386,8 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
     const now = Date.now();
     if (
       command.kind !== 'logoutGmAccess' &&
-      (!Number.isFinite(createdAt) || createdAt > now || now - createdAt > COMMAND_RECONNECT_WINDOW_MS)
+      (!Number.isFinite(createdAt) || createdAt > now ||
+        queuedCommandWaitEnd(createdAt, now) - createdAt > COMMAND_RECONNECT_WINDOW_MS)
     ) {
       store.removeCommand(command.id);
       reportQueuedCommandProblem(() => store.setCommunicationError({
