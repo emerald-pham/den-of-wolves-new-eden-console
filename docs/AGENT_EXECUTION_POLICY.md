@@ -415,12 +415,12 @@ or requested checkpoint. Use a long interruptible wait with a clear owner and
 resume path. Do not loop through short status polls or send updates that only
 say the work is still running.
 
-## Closeout after the automerge label
+## Closeout after turning on auto-merge
 
 PR monitoring wakes a session only for failures, conflicts and review comments,
-so a green merge and deploy wake nobody. Once a PR the label will land carries
-`automerge`, schedule one wake-up of this session for the expected CI plus
-deploy time, about 75 minutes:
+so a green merge and deploy wake nobody. Once auto-merge is on for a PR, or the
+fallback `automerge` label is on it, schedule one wake-up of this session for
+the expected CI plus deploy time, about 75 minutes:
 
 - Pull request `verify` ran past 30 minutes on the smaller private runners and
   stops at 60; it has not yet been timed on the larger public runners

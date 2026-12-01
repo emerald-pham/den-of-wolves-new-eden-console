@@ -175,13 +175,13 @@ Before landing, inspect the final diff and run the focused checks appropriate to
 the changed files. Reconcile the owner branch with current `main`, commit the
 reviewed candidate, and resolve conflicts before final validation. Rerun
 validation only after a meaningful input changed, a check failed, or an unresolved
-concern remains. Land only with the `automerge` label (never native auto-merge,
-overriding any global step) or an owner merge, never a direct push to `main`, which the enforced `main`
-ruleset refuses from anyone but the owner's bypassing admin role. The label skips PRs into other branches, PRs with no CI (no `verify`)
-and PRs changing `.github/workflows/`; once their checks pass, the owner merges those in the web UI, or says
-yes in chat and an agent runs `gh pr merge --merge` with the owner's login. On a PR into `main` still missing a
-required check, that command turns on native auto-merge instead of merging. After labelling, schedule the
-[closeout wake-up](docs/AGENT_EXECUTION_POLICY.md#closeout-after-the-automerge-label). Then verify any deployment and
+concern remains. Land a PR into `main` by turning on native auto-merge with a merge commit, using the owner's
+login (`gh pr merge --auto --merge` or the app's auto-merge switch); the enforced `main` ruleset holds it until
+`verify`, `closing-keywords` and `deploy-targets` pass. Never push to `main` directly: only the owner's admin role
+bypasses the ruleset. Never turn on auto-merge for PRs into other branches (nothing holds them), PRs with no CI (no
+`verify`, so only the admin bypass merges them) or PRs changing `.github/workflows/`; the owner merges those, or says
+yes in chat for an agent to. After turning on auto-merge, schedule the
+[closeout wake-up](docs/AGENT_EXECUTION_POLICY.md#closeout-after-turning-on-auto-merge). Then verify any deployment and
 report the exact result. A pushed workflow is not proof that production finished; check the
 deployed behavior or workflow result separately. Never claim capacity, CI or live Firebase health from a
 local green test. Hosted runners are free while the repository is public; if it is private again and out

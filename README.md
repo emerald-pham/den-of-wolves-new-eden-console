@@ -216,48 +216,52 @@ at the emulators.
 The repository is public, on the GitHub Free plan, which enforces repository
 rulesets on public repositories. The `main` ruleset requires passing `verify`,
 `closing-keywords` and `deploy-targets` checks. It refuses any push to `main`
-from anyone but the repository administrator, whose role bypasses it. Native
-auto-merge is available on a public repository, and the repository setting
-allows it.
+from anyone but the repository administrator, whose role bypasses it.
 
-To land a pull request into `main`, add its `automerge` label. Agents use the
-label and never turn on native auto-merge. The Automerge workflow merges the
-pull request with a merge commit once `verify`, `closing-keywords` and
-`deploy-targets` have all passed on its head commit. It checks again when the
-label is added, when a draft is marked ready, and whenever CI or PR body
-finishes, so the label can go on before or after the checks. It skips drafts
-and any pull request with a failed, pending or missing required check.
+To land a pull request into `main`, turn on GitHub's native auto-merge with a
+merge commit: run `gh pr merge --auto --merge` with the owner's GitHub login,
+or use the desktop app's auto-merge switch. The ruleset holds the pull request
+until its required checks pass on its head commit, and then GitHub merges it.
+Auto-merge can go on before or after the checks. A failed check leaves the pull
+request waiting until a fix is pushed or the check is re-run. The repository's
+"Allow auto-merge" setting stays on.
 
 Before opening a pull request or editing its text, run `npm run pr:preflight -- --title TEXT --body-file PATH --base origin/BASE`, which applies the `closing-keywords` rules to the title, body file and branch commits.
 While the repository is private, run `npm run ci:minutes` before opening a pull request or rerunning CI, for the Actions minutes left this month.
 
-The label is only for pull requests into `main`, and it never merges the pull
-requests below. Once their checks pass, the owner merges them in the GitHub web
-UI, or says yes in chat for that pull request and an agent merges it with
-`gh pr merge --merge` using the owner's own GitHub login, which may change
-workflow files:
+Never turn on auto-merge for the pull requests below. Once their checks pass,
+the owner merges them in the GitHub web UI, or says yes in chat for that pull
+request and an agent merges it using the owner's own GitHub login:
 
-- a pull request into any other branch. Retargeting one to `main` keeps the
-  `verify` it ran against the old base, so remove the label before retargeting;
+- a pull request into any other branch. No ruleset holds it, so auto-merge
+  would merge it at once. Retargeting one to `main` keeps the `verify` it ran
+  against the old base, so push a commit or re-run CI after retargeting, before
+  turning on auto-merge;
 - a pull request whose paths do not trigger CI, such as a documentation-only
-  change, because it has no `verify` check;
+  change. It never gets a `verify` check, so auto-merge would wait forever. Only
+  the administrator's bypass merges it: the web UI's bypass option, or
+  `gh pr merge --merge --admin`;
 - a pull request that adds, changes or removes a file under `.github/workflows/`,
-  because the workflow token cannot be given the Workflows permission.
+  because a workflow change can change how CI and Deploy run.
 
-Because the ruleset is enforced, a pull request into `main` that has no
-`verify` check never meets it, and only the administrator's bypass can merge
-it. On a pull request into `main` that is still missing a required check,
-`gh pr merge --merge` turns on native auto-merge instead of merging.
+On a pull request into `main` that is still missing a required check,
+`gh pr merge --merge` without `--admin` turns on auto-merge instead of merging.
 
 Never land a change by pushing to `main` directly. The ruleset refuses such a
-push from anyone but the administrator, and the label and an owner merge are
-the only landing paths.
+push from anyone but the administrator.
 
-A merge made by the workflow's token starts no push workflows, so Automerge then
-dispatches Deploy with `after_automerge`. That run deploys like a push to `main`,
-from the last deployment baseline. An ordinary dispatch from the Actions page is
-still a manual full deployment, and an owner's own push to `main` still starts
-Deploy directly.
+Auto-merge merges as the account that turned it on, so its push to `main`
+starts Deploy directly, as an owner's own push does. An ordinary dispatch from
+the Actions page is still a manual full deployment.
+
+The `automerge` label and its workflow still work as a fallback. The Automerge
+workflow merges a labelled pull request into `main` with a merge commit once
+`verify`, `closing-keywords` and `deploy-targets` have all passed on its head
+commit. It skips drafts, the pull requests listed above, and any pull request
+with a failed, pending or missing required check. A merge made by the
+workflow's token starts no push workflows, so Automerge then dispatches Deploy
+with `after_automerge`. That run deploys like a push to `main`, from the last
+deployment baseline.
 
 The plan also gives 500 MB of Actions artifact storage per account, shared by
 the owner's private repositories. GitHub's documentation does not say whether a
