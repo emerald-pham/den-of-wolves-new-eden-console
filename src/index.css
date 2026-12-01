@@ -3513,12 +3513,16 @@ body {
 
 .commissar-purge__target {
   display: grid;
+  /* The select keeps the column width; its natural size pushes a phone page sideways at 200% text. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.35rem;
   color: var(--cic-cyan);
   font: 0.875rem/1.35 var(--cic-mono);
 }
 
 .commissar-purge__target select {
+  min-width: 0;
+  width: 100%;
   min-height: 44px;
   padding: 0.55rem 0.65rem;
   color: var(--cic-cyan-hot);
@@ -5730,6 +5734,13 @@ body {
   font-family: var(--cic-mono);
 }
 .ship-specifications dt { color: var(--cic-amber); font-size: 0.65rem; text-transform: uppercase; }
+/* With enlarged text on a phone, two columns cannot hold the longest value
+   (Icebreaker's 1,200,000 tonnes) whole, so the values take one column inside
+   the identity panel (an inline-size container) instead of pushing the page
+   sideways. At default text every identity panel is wider than 14rem. */
+@container (max-width: 14rem) {
+  .ship-specifications { grid-template-columns: minmax(0, 1fr); }
+}
 /* The capacity warning wraps under its value when enlarged text leaves no room
    beside it; a wrapped end-column warning keeps to the column's right edge so
    its touch area and tooltip stay on screen. The value hugs its content, so
