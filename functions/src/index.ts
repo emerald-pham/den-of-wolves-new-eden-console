@@ -43721,6 +43721,15 @@ function requireShuttlesDockedAtTeamBoundary(session: DocumentSnapshot): void {
     .filter((craft) => craft.kind === 'shuttle').map((craft) => [craft.id, craft]));
   const damage = shipDamage(session.get('shipDamage'));
   const liveHosts = activeVesselIds.filter((host) => damage[host]?.destroyed !== true);
+  // #591: a shuttle the Ring repair consumed is out of play and expects no row.
+  let consumedShuttleIds: readonly string[];
+  try {
+    consumedShuttleIds = Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations')));
+  } catch {
+    throw commandError('failed-precondition',
+      'Every enabled shuttle must be docked or validly retained from a destroyed host before the next Team Phase.',
+      'conflict');
+  }
   // These rows check manifest membership only. They are never persisted or
   // interpreted as current dockings; retained custody remains unchanged.
   const manifestRows = [...dockings, ...retainedEntries.map((entry) => ({
@@ -43735,7 +43744,7 @@ function requireShuttlesDockedAtTeamBoundary(session: DocumentSnapshot): void {
           damage[entry.destroyedHostShipId]?.destroyed !== true ||
           !custody || custody.ownerRoleId !== entry.ownerRoleId ||
           custody.holderUid !== entry.holderUid || custody.revision !== entry.controlRevision;
-      }) || !shuttleDockingsMatchRoleOwnedCraft(activeRoleIds, manifestRows)) {
+      }) || !shuttleDockingsMatchRoleOwnedCraft(activeRoleIds, manifestRows, consumedShuttleIds)) {
     throw commandError('failed-precondition',
       'Every enabled shuttle must be docked or validly retained from a destroyed host before the next Team Phase.',
       'conflict');
