@@ -783,18 +783,25 @@ describe('A fleet that reaches New Eden by more than one route settles once (ser
       gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: 4 } });
   });
 
-  it('ends as a fleet loss, not an error, when the Nebula loses the last ships while a Reactor ship stays at the Station (follow-up review 1)', async () => {
+  it('ends as the explained fleet loss, not an error, when the Nebula loses the last ships while a Reactor ship stays at the Station (follow-up review 1, #609)', async () => {
     settledElsewhere({ shipActionClosures: { icebreaker: { reason: 'reactor-given-to-station', cycle: 3 } } });
     mock.randomInt.mockImplementation(() => 1);
 
     await attempt('admiral-1');
     await attemptDione();
 
-    // The Icebreaker's people are still aboard, so there is no candidate O fleet-loss explanation to freeze;
-    // the ending is the ordinary total fleet loss, which the facilitator freezes for debrief.
-    expect(session()).toMatchObject({ phase: 'failure',
+    // #609: the Station never activated, so the Icebreaker, which gave it its Reactor, is stranded and its
+    // people count as lost. With no survivor left, the Nebula ending freezes its explained fleet loss,
+    // which explains the Icebreaker's Station route and its loss to fleet 2.
+    expect(session()).toMatchObject({ phase: 'debrief',
       gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: 4 },
-      survivorOutcome: { cycle: 4, survivingShipIds: ['icebreaker'] } });
+      survivorOutcome: { cycle: 4, survivingShipIds: [], lostOrDestroyedShipIds: ['aegis', 'dione', 'icebreaker'] },
+      debriefSnapshot: { source: 'candidate', result: 'failure', candidate: { code: 'O' } } });
+    expect(sessionDebriefProjection(session().debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['icebreaker'] }))
+      .toMatchObject({ candidate: { groups: [{
+        requirements: [{ id: 'P-liberation', status: 'met' }, { id: 'P-reactor-charge-18', status: 'unmet' }],
+        path: [{ action: 'contribute-reactor', result: 'completed', shipId: 'icebreaker' }],
+        losses: [{ shipId: 'icebreaker', reason: 'reactor-given-to-station' }] }] } });
     expect(session()).not.toHaveProperty('turnPhase');
   });
 
