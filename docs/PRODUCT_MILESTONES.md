@@ -1289,3 +1289,37 @@ backfill as follow-ups. The named-callable deployment audit
 (`scripts/pc10-4-deployment-consumers.json`) selects all 228 wrapped callables
 plus the casting command, Hosting and rules, without a broad Functions fallback.
 Exact-commit CI, deployment, and gameplay on the live site are not yet verified.
+
+## PC10.5 and PC10.6 execution activated together — 2026-12-01
+
+PC10.4 shipped as 0.5.78 (#462), and main has since released through 0.5.88.
+On 2026-12-01 the owner asked for "a significant chunk" of the remaining
+tickets "in one go", adding "we're low on time". This activates execution for
+**PC10.5 — Station liberation and closed history** and **PC10.6 — Ring,
+Nebula and terminal recovery** together, as one integration branch and one
+release candidate:
+
+- PC10.5 briefs A1, A2, Y3, V3, E1, E2, PT2C and PT2 (#95, #96, #106, #118,
+  #97, #98, #134, #135) and their refinement children.
+- PC10.6 briefs R1, R2, Y1, V1, N1, N2, Y2, F1, F3 and F3A (#91, #92, #104,
+  #116, #93, #94, #105, #119, #120, #121) and their refinement children.
+
+PT2C (#134) and F3A (#121) move from planning-only to ready-for-agent with
+this activation. PC10.7–PC10.9 keep their paused execution, and every held
+future brief stays held. Candidate #461 (returning-player recovery) joins the
+batch because it carries the remaining PC10.3 leaves #242, #244, #252, #253
+and #270. No new ticket is created: activation changes the existing brief
+issues' own execution fields through the existing tracker writer, and GitHub
+Issues remain the mutable authority.
+
+Recorded dependencies still hold inside the batch: PT2C.1 before A1, A1→A2→Y3
+and V3, E1→E2 before F1, F3 and the end-to-debrief proofs, R1→R2→Y1→V1 (V1
+also needs A2 and E2), and N1→N2→Y2. Lanes build ticket by ticket on the
+integration branch with their own helpers and focused tests; nothing is
+imported wholesale from the preserved candidate refs. Activation does not
+settle open source questions: an unresolved rule or audience question takes
+the fail-closed reading and is recorded as an assumption. This activation
+changes no completion status, acceptance, checkpoint membership or the
+751-prompt endpoint, and grants no 0.9.x/1.0.0 version authorization. The
+PC10.5 and PC10.6 release gates are unchanged and apply to the combined
+candidate.
