@@ -1342,7 +1342,17 @@ export interface TotalFleetLossOutcome {
   readonly occurredAt: Timestamp;
 }
 
-export type GameOutcome = PursuitFailureOutcome | TotalFleetLossOutcome;
+/** Member-safe committed candidate ending, such as an activated New Eden Station. */
+export interface CandidateSuccessOutcome {
+  readonly type: 'game-outcome';
+  readonly result: 'success';
+  readonly cause: 'candidate-complete';
+  readonly candidateCode: NewEdenCandidateCode;
+  readonly cycle: number;
+  readonly occurredAt: Timestamp;
+}
+
+export type GameOutcome = PursuitFailureOutcome | TotalFleetLossOutcome | CandidateSuccessOutcome;
 
 /** Public server-owned custody of a printed shuttle. */
 export interface ShuttleControlEntry {
