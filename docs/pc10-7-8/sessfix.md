@@ -269,7 +269,19 @@ recorded the load at start and end (all runs started at 3-35).
 
 ### Station loss, batch 3 (merged tip, load-gated)
 
-BATCH3
+**10 of 10.** Source `a3f84b84e` (the merged tip with integration
+`54d2c6dbe`, plus this evidence file), worktree clean in every run, load
+3.2-17.6 at every start and end (recorded per run).
+
+- Every case passed in every run: Wing Commander heartbeat-first (resume
+  answered at 10.2-13.1 s), uncast Scientist (resume at 0.1-11.0 s), cast
+  Quellon Explorer (stale-claim branch back to the chooser in 9 runs, direct
+  in 1).
+- No run hit the raced-resume retry branch; the route test covers it.
+
+### Role reassignment on the merged tip
+
+**10 of 10**, source `a3f84b84e`, worktree clean, load 3.2-14.8 at every start and end (runs took 59-69 s).
 
 ### Lane craft's series on integration without these fixes
 
@@ -288,11 +300,22 @@ returned".
 - The heartbeat timeout is the proof waiting at most 15 s for a 10 s heartbeat
   to answer; it is a load symptom, and nothing in these fixes changes the
   heartbeat. Every Wing Commander heartbeat in this lane's runs answered
-  (10.0-10.4 s).
+  (9.96-10.13 s after the backend returned, in all 20 runs of batches 1-2).
 
 ### Verdict for L1.4 #242 and T2.1 #252
 
-VERDICT
+- **Station loss, merged tip: 10 of 10 consecutive** (batch 3). With
+  batches 1 and 2 on the earlier lane head: 28 of 30, and neither failure
+  was a station-entry stall. Both were the documented 15 s queued-action
+  window reached because the server's resume reply came late (load in batch
+  1; a Firestore emulator lock-timeout abort in batch 2), not a client
+  defect. The #615 stall (a reselect that sends no claim, or a stale claim
+  with no retry) did not occur in any of the 30 runs.
+- **Role reassignment (T2.2): 10 of 10** on the earlier head and 10 of 10 on
+  the merged tip.
+- So L1.4 #242 and T2.1 #252 meet the 10-consecutive-run bar on the merged
+  tip. Evidence class: local emulator with real browsers, under the dev
+  server; not deployed gameplay.
 
 
 ## Existing tests changed
