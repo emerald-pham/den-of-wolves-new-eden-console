@@ -1319,8 +1319,9 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
     }
     if (!isCleanupCommand(command) && !outboxMayReplay()) {
       // Kept queued and unsent; replayed when the live server snapshot returns.
+      // Everything queued after it waits too, so nothing overtakes it (#461).
       deferred = true;
-      continue;
+      break;
     }
     // A receipt-backed command is replayed even after a station loss: the
     // server re-authorizes it against the current roster, and a refused
