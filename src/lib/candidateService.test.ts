@@ -173,3 +173,32 @@ it('drops a GM\'s unknown-outcome request once its fleet group was merged away, 
   transport.call.mockResolvedValueOnce({ data: result(next) });
   await expect(executeCandidateAttempt(next)).resolves.toMatchObject({ status: 'committed', requestId: next.requestId });
 });
+
+// #620 release 1: the server no longer builds a Station (P) candidate path,
+// but still sends the P wire fields until release 2. The client must neither
+// need nor read them, and must not accept a P path at all.
+const STATION_WIRE_FIELDS = ['liberated', 'chargeCapacity', 'requiredCapacity', 'reactorShipIds', 'activated'];
+const ringWirePath = (stationFields: boolean) => ({ code: 'N', coordinate: '6798', title: 'Ancient Jump Ring',
+  blockers: [], nextActor: 'Ship crews.', materials: 2, materialsRequired: 10, researchCount: 0, researchRequired: 5,
+  shuttleCommitted: false, repaired: false, sabotaged: false, completed: false, canSabotage: false,
+  researchChoices: [], engineeringShuttles: [],
+  ...(stationFields ? { liberated: false, chargeCapacity: 0, requiredCapacity: 18, reactorShipIds: [], activated: false } : {}),
+  ships: [{ shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '',
+    ...(stationFields ? { reactorCapacity: 0 } : {}) }] });
+const workspaceReply = (paths: unknown[]) => ({ data: { type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1',
+  cycle: 6, revision: 3, edition: 'home', editionLocked: true, paths } });
+it('reads a Ring path without the Station wire fields and keeps none of them when the server still sends them (#620)', async () => {
+  transport.call.mockResolvedValueOnce(workspaceReply([ringWirePath(false)]));
+  const withoutStation = await readCandidateWorkspace('fleet-1');
+  expect(withoutStation.paths[0]).toMatchObject({ code: 'N', materials: 2, ships: [{ shipId: 'aegis', fuelCost: 5 }] });
+
+  transport.call.mockResolvedValueOnce(workspaceReply([ringWirePath(true)]));
+  const [ring] = (await readCandidateWorkspace('fleet-1')).paths;
+  for (const field of STATION_WIRE_FIELDS) expect(ring).not.toHaveProperty(field);
+  expect(ring!.ships[0]).not.toHaveProperty('reactorCapacity');
+});
+it('refuses a Station (P) candidate path instead of rendering it (#620)', async () => {
+  transport.call.mockResolvedValueOnce(workspaceReply([{ ...ringWirePath(true), code: 'P', coordinate: '4888',
+    title: 'Ancient Space Station' }]));
+  await expect(readCandidateWorkspace('fleet-1')).rejects.toThrow(/candidate operation report/i);
+});
