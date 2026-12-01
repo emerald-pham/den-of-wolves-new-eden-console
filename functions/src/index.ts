@@ -22070,6 +22070,10 @@ export const attemptNebulaJump = onCall<{
             ...vesselActionEnvelope(session, player, uid, shipId, currentRevision, requestId, 'nebula-jump'),
           } };
         }
+        // The exemption above covers only a ship's own retained Nebula result: a
+        // ship closed any other way (it crossed the Ring) is refused (server review 7).
+        const closedRefusal = shipActionClosureRefusal(session.get('shipActionClosures'), shipId);
+        if (closedRefusal) throw commandError('failed-precondition', closedRefusal, 'conflict');
         const coordinates = navigationStateForSession(navigation, session, activeVesselIds).shipGalacticCoordinates;
         const readiness = nebulaShipReadiness(session, coordinates, shipId, coordinate);
         if (readiness.blocker) throw commandError('failed-precondition', readiness.blocker, 'conflict');
