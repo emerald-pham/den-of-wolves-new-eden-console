@@ -885,11 +885,11 @@ it('ends the game as a Nebula success when Wolf finalization destroys the last o
     survivorOutcome: { survivingShipIds: ['aegis'],
       lostOrDestroyedShipIds: ['dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd'] } });
   expect(session.turnPhase).toBe('field-delete');
-  const groups = (session.debriefSnapshot as { candidate: { groups: Array<{ groupId: string }> } }).candidate.groups;
+  const groups = (session.debriefSnapshot as { candidate: { groups: Array<{ groupId: string; losses: Array<{ shipId: string }> }> } }).candidate.groups;
   expect(groups.map(({ groupId }) => groupId).sort()).toEqual(['fleet-1', 'fleet-2']);
   expect(groups.find(({ groupId }) => groupId === 'fleet-1')).toMatchObject({
     requirements: [{ id: 'O-requirements', status: 'met' }],
     path: [{ action: 'nebula-jump', result: 'reached', shipId: 'aegis' }], losses: [] });
-  expect((groups.find(({ groupId }) => groupId === 'fleet-2') as { losses: Array<{ shipId: string }> })
-    .losses.map(({ shipId }) => shipId).sort()).toEqual(['dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd']);
+  expect((groups.find(({ groupId }) => groupId === 'fleet-2')?.losses ?? [])
+    .map(({ shipId }) => shipId).sort()).toEqual(['dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd']);
 });
