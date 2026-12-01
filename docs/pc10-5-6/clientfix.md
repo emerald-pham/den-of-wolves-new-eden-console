@@ -115,8 +115,10 @@ import.
 - `npm run build` passed, then `node scripts/check-bundle-size.mjs` exited 0.
   The functions build is not needed, because Functions did not change.
 - `git diff --check` is clean.
-- `npm run test:ticker:browser`: see the report. The lane changed a joined
-  route (Roles) and the resume projection.
+- `npm run test:ticker:browser` passed (exit 0): smoke cases at 320 to 1440
+  px in normal and reduced motion, plus the normal and reduced lifecycle
+  proofs. It ran because the lane changed a joined route (Roles) and the
+  resume projection.
 - Focused unit run across the touched areas: 1033 passed and 3 failed. The 3
   failures are in `src/routes/ShipConsoleNavigation.test.tsx` (#580, #587 ×2,
   "Found multiple elements with the text: AEGIS reached New Eden…"). They fail
