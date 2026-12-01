@@ -1,0 +1,485 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Firestore } from 'firebase-admin/firestore';
+import { createCandidateCallables } from './candidatePathsCallable';
+import { organiserSitesForChart } from './starChartLookup';
+
+// Ring-family callable checks ported from the preserved candidate
+// (`aa9dca78`, functions/src/candidatePathsCallable.test.ts) onto current main.
+// The in-memory transaction fake serializes callbacks as Firestore commits
+// conflicting transactions; real emulator contention is proved separately in
+// candidatePathsCallable.emulator.test.ts.
+type Fields = Record<string, unknown>;
+const documents = new Map<string, Fields>();
+let transactionTail: Promise<void> = Promise.resolve();
+const ref = (path: string) => ({ path, id: path.split('/').at(-1)! });
+const snapshot = (path: string) => ({ ...ref(path), ref: ref(path), exists: documents.has(path),
+  get: (field: string) => field.split('.').reduce<unknown>((v, k) => (v as Fields | undefined)?.[k], documents.get(path)),
+  data: () => documents.get(path) });
+const update = (target: { path: string }, fields: Fields) => {
+  const value = structuredClone(documents.get(target.path) ?? {});
+  for (const [path, next] of Object.entries(fields)) {
+    const parts = path.split('.'); let cursor = value;
+    for (const key of parts.slice(0, -1)) { cursor[key] ??= {}; cursor = cursor[key] as Fields; }
+    cursor[parts.at(-1)!] = next;
+  }
+  documents.set(target.path, value);
+};
+const db = { doc: ref, collection: (path: string) => ({ path, collection: true }),
+  runTransaction: async (handler: (tx: unknown) => unknown) => {
+    const previousTransaction = transactionTail;
+    let releaseTransaction!: () => void;
+    transactionTail = new Promise<void>(resolve => { releaseTransaction = resolve; });
+    await previousTransaction;
+    const before = structuredClone(documents);
+    let written = false;
+    try {
+      return await handler({
+        get: async (target: { path: string; collection?: boolean }) => {
+          if (written) throw new Error('Read after write');
+          return target.collection ? { docs: [...documents.keys()].filter(p => p.startsWith(`${target.path}/`) &&
+            !p.slice(target.path.length + 1).includes('/')).map(snapshot) } : snapshot(target.path);
+        },
+        set: (target: { path: string }, fields: Fields) => { written = true; documents.set(target.path, structuredClone(fields)); },
+        update: (target: { path: string }, fields: Fields) => { written = true; update(target, fields); },
+      });
+    } catch (error) { documents.clear(); for (const [key, value] of before) documents.set(key, value); throw error; }
+    finally { releaseTransaction(); }
+  },
+} as unknown as Firestore;
+const requireShipAuthority = vi.fn(async () => undefined);
+const commitTerminal = vi.fn(async (_tx, _ref, _session, input) => input);
+const handlers = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
+  requireShipAuthority, commitTerminal, serverTimestamp: () => 'server-time' });
+const request = (data: Fields, uid = 'admiral') => ({ data, auth: { uid } });
+const put = (path: string, value: Fields) => documents.set(path, value);
+const RING = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'N')![0];
+const RING_TITLE = organiserSitesForChart('A')[RING]!.name;
+const FIVE_TRACKS = ['reactor', 'jump-drive', 'hydroponics', 'water-reclamation', 'fuel-refinery'];
+
+function discoverRing(ships: readonly string[]) {
+  const navigation = structuredClone(documents.get('sessions/s1/serverState/navigation')!);
+  navigation.shipGalacticCoordinates = Object.fromEntries(ships.map(ship => [ship, RING]));
+  navigation.systemHistory = Object.fromEntries(ships.map(ship => [ship, { [RING]: {
+    coordinate: RING, candidateDiscovery: { id: `${ship}-ring-arrival`, occurredAt: '2026-10-05T10:00:00.000Z',
+      code: 'N', title: RING_TITLE, source: 'arrival' },
+  } }]));
+  put('sessions/s1/serverState/navigation', navigation);
+}
+const ringPath = (workspace: { paths: { code: string }[] }) => workspace.paths.find(path => path.code === 'N') as Fields | undefined;
+
+beforeEach(() => {
+  documents.clear(); requireShipAuthority.mockClear(); commitTerminal.mockClear();
+  put('sessions/s1', { phase: 'active', currentTurn: 6, chartId: 'A', configurationLocked: true,
+    activeVesselIds: ['aegis', 'shepherd'], activeRoleIds: ['admiral', 'shepherd-captain'],
+    turnPhase: { turn: 6, teamPhaseEndsAt: '2026-10-05T11:00:00.000Z', openAirspaceEndsAt: '2026-10-05T13:00:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+    shipResources: Object.fromEntries(['aegis', 'shepherd'].map(ship => [ship,
+      { ore: 0, fuel: 20, materials: 10, food: 10, water: 10, securityTeams: 1 }])),
+    shipSurvivors: { aegis: 5000, shepherd: 5000 }, shuttleControl: {}, shuttleDockings: [],
+  });
+  put('sessions/s1/players/admiral', { role: 'player', connected: true, assignedRoleId: 'admiral', seatId: 'admiral', fleetGroupId: 'fleet-1' });
+  put('sessions/s1/players/captain', { role: 'player', connected: true, assignedRoleId: 'shepherd-captain', seatId: 'shepherd-captain', fleetGroupId: 'fleet-1' });
+  put('sessions/s1/players/gm', { role: 'gm', connected: true, fleetGroupId: 'fleet-1' });
+  put('sessions/s1/gmInstances/instance1', { uid: 'gm', connected: true, lastSeenAt: '2026-10-05T12:00:00Z' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['admiral', 'captain', 'gm'] });
+  put('sessions/s1/serverState/navigation', { revision: 1, shipGalacticCoordinates: {}, systemHistory: {} });
+  discoverRing(['aegis']);
+});
+
+describe('R1.1 current Ring repair readiness', () => {
+  it('reports every missing Ring prerequisite to the current fleet group through the ordinary workspace read', async () => {
+    const workspace = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }));
+
+    expect(ringPath(workspace)).toMatchObject({ code: 'N', coordinate: RING, title: 'Ancient Jump Ring', repaired: false,
+      materials: 0, materialsRequired: 10, researchCount: 0, researchRequired: 5, shuttleCommitted: false,
+      blockers: ['Contribute 10 materials.', 'Commit five distinct research tracks with at least four crosses.',
+        'Commit one available Engineering Shuttle.'] });
+    expect(workspace).not.toHaveProperty('privateCalculations');
+    expect(documents.has('sessions/s1/serverState/candidates')).toBe(false);
+  });
+
+  it('reflects committed progress so only the remaining prerequisites stay listed', async () => {
+    put('sessions/s1/serverState/candidates', { revision: 3, edition: 'home', sites: { [RING]: {
+      code: 'N', coordinate: RING, groupId: 'fleet-1', materials: 7, researchIds: FIVE_TRACKS.slice(0, 4),
+      shuttleId: 'philia', ships: {}, reactors: {} } } });
+
+    const workspace = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+
+    expect(ringPath(workspace)).toMatchObject({ materials: 7, researchCount: 4, shuttleCommitted: true, repaired: false,
+      blockers: ['Contribute 3 materials.', 'Commit five distinct research tracks with at least four crosses.'] });
+  });
+
+  it('denies the Ring readiness read to a foreign fleet group and to a non-member', async () => {
+    put('sessions/s1/players/outsider', { role: 'player', connected: true, assignedRoleId: 'admiral', fleetGroupId: 'fleet-2' });
+
+    await expect(handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'outsider')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'stranger')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+  });
+
+  it('rejects an unready Ring passage without spending fuel, recording a receipt or changing candidate state', async () => {
+    const before = structuredClone([...documents.entries()]);
+    const passage = { sessionId: 's1', requestId: 'unready-ring-passage', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', code: 'N', coordinate: RING, action: 'ring-passage', shipId: 'aegis' };
+
+    await expect(handlers.execute(request(passage))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Complete all Ring repair prerequisites first.' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+});
+
+/** Ordinary Ring repair crew: Admiral (AEGIS), Shepherd Scientist holding Endeavour, Philia holder. */
+function seedRingRepairCrew(research: Fields = Object.fromEntries(FIVE_TRACKS.map(track => [track, 4]))) {
+  const session = documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, activeRoleIds: ['admiral', 'shepherd-scientist', 'dione-engineer'],
+    shuttleControl: {
+      endeavour: { shuttleId: 'endeavour', ownerRoleId: 'shepherd-scientist', ownerUid: 'scientist', holderUid: 'scientist', revision: 0 },
+      philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'engineer', holderUid: 'engineer', revision: 0 },
+    },
+    shuttleDockings: [{ shuttleId: 'philia', shipId: 'aegis' }, { shuttleId: 'endeavour', shipId: 'shepherd' }] });
+  put('sessions/s1/players/scientist', { role: 'player', connected: true, assignedRoleId: 'shepherd-scientist',
+    seatId: 'shepherd-scientist', fleetGroupId: 'fleet-1' });
+  put('sessions/s1/players/engineer', { role: 'player', connected: true, assignedRoleId: 'dione-engineer',
+    seatId: 'dione-engineer', fleetGroupId: 'fleet-1' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'],
+    memberUids: ['admiral', 'captain', 'scientist', 'engineer', 'gm'] });
+  put('sessions/s1/serverState/endeavourResearch', research);
+}
+const ringAction = (requestId: string, expectedRevision: number, choice: Fields) => ({ sessionId: 's1', requestId,
+  expectedRevision, expectedGroupId: 'fleet-1', code: 'N', coordinate: RING, ...choice });
+const allPaths = () => [...documents.keys()];
+
+describe('R1.2 ordinary Ring repair transaction', () => {
+  it('repairs the Ring through each entitled actor, charging materials once and permanently consuming the shuttle', async () => {
+    seedRingRepairCrew();
+
+    const materials = await handlers.execute(request(ringAction('ring-materials', 0,
+      { action: 'contribute-materials', shipId: 'aegis', amount: 10 })));
+    const research = await handlers.execute(request(ringAction('ring-research', 1,
+      { action: 'contribute-research', trackIds: FIVE_TRACKS }), 'scientist'));
+    const shuttle = await handlers.execute(request(ringAction('ring-shuttle', 2,
+      { action: 'commit-engineering-shuttle', shuttleId: 'philia' }), 'engineer'));
+
+    expect(materials).toMatchObject({ status: 'committed', revision: 1, summary: '10/10 Ring materials committed.' });
+    expect(research).toMatchObject({ status: 'committed', revision: 2, summary: '5/5 distinct Ring research tracks committed.' });
+    expect(shuttle).toMatchObject({ status: 'committed', revision: 3,
+      summary: expect.stringMatching(/permanently consumed.*Ancient Jump Ring repaired/) });
+    expect(documents.get('sessions/s1/serverState/candidates')).toMatchObject({ revision: 3, edition: 'home',
+      sites: { [RING]: { materials: 10, researchIds: FIVE_TRACKS, shuttleId: 'philia', repairedAt: '2026-10-05T12:00:00.000Z' } } });
+    const session = documents.get('sessions/s1')!;
+    expect((session.shipResources as Record<string, Fields>).aegis).toMatchObject({ materials: 0, fuel: 20 });
+    expect((session.shipResources as Record<string, Fields>).shepherd).toMatchObject({ materials: 10 });
+    expect(session.candidateCraftReservations).toEqual({ philia: { code: 'N', groupId: 'fleet-1', coordinate: RING,
+      sourceId: 'ring-shuttle', cycle: 6 } });
+    expect(session.shuttleDockings).toEqual([{ shuttleId: 'endeavour', shipId: 'shepherd' }]);
+    expect(documents.get('sessions/s1/serverState/endeavourResearch'))
+      .toEqual(Object.fromEntries(FIVE_TRACKS.map(track => [track, 4])));
+    expect(allPaths().filter(path => path.startsWith('sessions/s1/candidateCalculationAudits/'))).toHaveLength(3);
+
+    const crew = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }));
+    expect(ringPath(crew)).toMatchObject({ repaired: true, blockers: [], shuttleCommitted: true,
+      nextActor: 'Each ship chooses passage; the GM may choose opposite-side sabotage.' });
+    expect((ringPath(crew)!.ships as Fields[]).find(ship => ship.shipId === 'aegis'))
+      .toMatchObject({ canAct: true, fuelCost: 5, blocker: '' });
+  });
+
+  it('refuses each repair contribution from an actor without its current authority and changes nothing', async () => {
+    seedRingRepairCrew();
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('captain-research', 0,
+      { action: 'contribute-research', trackIds: ['reactor'] }), 'captain')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'Current Endeavour Scientist authority is required.' });
+    await expect(handlers.execute(request(ringAction('admiral-shuttle', 0,
+      { action: 'commit-engineering-shuttle', shuttleId: 'philia' }))))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'Current Engineering Shuttle holder authority is required.' });
+    await expect(handlers.execute(request(ringAction('foreign-ship-materials', 0,
+      { action: 'contribute-materials', shipId: 'shepherd', amount: 2 }))))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'Current ship authority is required.' });
+    await expect(handlers.execute(request(ringAction('below-four-crosses', 0,
+      { action: 'contribute-research', trackIds: ['ram-scoop'] }), 'scientist')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'Each lab track requires at least four crosses.' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  it('replays an exact repair retry without another debit and refuses a changed or foreign retry', async () => {
+    seedRingRepairCrew();
+    const choice = ringAction('ring-materials-retry', 0, { action: 'contribute-materials', shipId: 'aegis', amount: 4 });
+    const first = await handlers.execute(request(choice));
+    const committed = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(choice))).resolves.toEqual({ ...first, status: 'replayed' });
+    expect([...documents.entries()]).toEqual(committed);
+    await expect(handlers.execute(request({ ...choice, amount: 5 })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    await expect(handlers.execute(request(choice, 'captain'))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect([...documents.entries()]).toEqual(committed);
+    expect((documents.get('sessions/s1')!.shipResources as Record<string, Fields>).aegis).toMatchObject({ materials: 6 });
+  });
+});
+
+/** A repaired Ring reached by both group ships; Shepherd's crew is the Captain. */
+function seedRepairedRing(fuel: Record<string, number>, ships: Fields = {}) {
+  discoverRing(['aegis', 'shepherd']);
+  const session = documents.get('sessions/s1')!;
+  const resources = structuredClone(session.shipResources) as Record<string, Fields>;
+  for (const [ship, value] of Object.entries(fuel)) resources[ship]!.fuel = value;
+  put('sessions/s1', { ...session, shipResources: resources });
+  put('sessions/s1/serverState/candidates', { revision: 3, edition: 'home', sites: { [RING]: {
+    code: 'N', coordinate: RING, groupId: 'fleet-1', materials: 10, researchIds: FIVE_TRACKS, shuttleId: 'philia',
+    repairedAt: '2026-10-05T11:00:00.000Z', ships, reactors: {} } } });
+}
+const fuelOf = (ship: string) => ((documents.get('sessions/s1')!.shipResources as Record<string, Fields>)[ship]!).fuel;
+
+describe('R2.1 per-ship Ring passage fuel', () => {
+  it('charges each crossing ship five of its own fuel once, down to an exact five-fuel ship', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 5 });
+
+    const aegis = await handlers.execute(request(ringAction('aegis-passage', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    const shepherd = await handlers.execute(request(ringAction('shepherd-passage', 4,
+      { action: 'ring-passage', shipId: 'shepherd' }), 'captain'));
+
+    expect(aegis).toMatchObject({ status: 'committed', outcome: 'crossed', fuelSpent: 5, remainingFuel: 15 });
+    expect(shepherd).toMatchObject({ status: 'committed', outcome: 'crossed', fuelSpent: 5, remainingFuel: 0 });
+    expect([fuelOf('aegis'), fuelOf('shepherd')]).toEqual([15, 0]);
+  });
+
+  it('leaves an unfuelled ship behind with its reason and no charge while a fuelled ship still crosses', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 4 });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('shepherd-short', 3,
+      { action: 'ring-passage', shipId: 'shepherd' }), 'captain'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'This ship needs five fuel for Ring passage and remains behind.' });
+    expect([...documents.entries()]).toEqual(before);
+
+    const workspace = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    expect((ringPath(workspace)!.ships as Fields[]).find(ship => ship.shipId === 'shepherd'))
+      .toMatchObject({ result: 'awaiting-choice', fuelCost: 5, blocker: 'Five fuel required.' });
+    await expect(handlers.execute(request(ringAction('aegis-passage', 3, { action: 'ring-passage', shipId: 'aegis' }))))
+      .resolves.toMatchObject({ status: 'committed', outcome: 'crossed' });
+    expect([fuelOf('aegis'), fuelOf('shepherd')]).toEqual([15, 4]);
+  });
+
+  it('never recharges a crossed ship for an exact retry or a fresh request, and refuses another crew\'s ship', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const choice = ringAction('aegis-once', 3, { action: 'ring-passage', shipId: 'aegis' });
+    const first = await handlers.execute(request(choice));
+
+    await expect(handlers.execute(request(choice))).resolves.toEqual({ ...first, status: 'replayed' });
+    await expect(handlers.execute(request(ringAction('aegis-again', 4, { action: 'ring-passage', shipId: 'aegis' }))))
+      .resolves.toMatchObject({ status: 'replayed', requestId: 'aegis-once', fuelSpent: 5, remainingFuel: 15 });
+    await expect(handlers.execute(request(ringAction('admiral-takes-shepherd', 4,
+      { action: 'ring-passage', shipId: 'shepherd' })))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Current ship authority is required.' });
+    expect([fuelOf('aegis'), fuelOf('shepherd')]).toEqual([15, 20]);
+    expect(documents.get('sessions/s1/serverState/candidates')).toMatchObject({ revision: 4 });
+  });
+});
+
+describe('R2.2 durable Ring passage outcome and its audiences', () => {
+  it('records one durable crossed result for the ship and its crew, visible to the group without private arithmetic', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    put('sessions/s1/players/xo', { role: 'player', connected: true, assignedRoleId: 'executive-officer',
+      seatId: 'executive-officer', fleetGroupId: 'fleet-1' });
+
+    const crossed = await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    expect(documents.get('sessions/s1')!.candidateVesselOutcomes).toEqual({ aegis: { code: 'N', groupId: 'fleet-1',
+      shipId: 'aegis', sourceId: 'aegis-crossing', cycle: 6, outcome: 'crossed' } });
+    for (const uid of ['admiral', 'xo']) {
+      expect(documents.get(`sessions/s1/players/${uid}`)!.candidateDisposition).toEqual({ code: 'N', outcome: 'crossed', cycle: 6 });
+    }
+    expect(documents.get('sessions/s1/players/captain')!.candidateDisposition).toBeUndefined();
+    const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    expect((ringPath(member)!.ships as Fields[]).find(ship => ship.shipId === 'aegis')).toEqual({ shipId: 'aegis',
+      result: 'crossed', summary: crossed.summary, fuelSpent: 5, fuelCost: 5, reactorCapacity: 0, canAct: false,
+      blocker: 'Original result retained.' });
+    expect(member).not.toHaveProperty('privateCalculations');
+    const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
+    expect(gm.privateCalculations).toEqual([expect.objectContaining({ requestId: 'aegis-crossing', code: 'N',
+      result: 'crossed', calculation: { source: 'home-v1.1-candidate-N', cycle: 6, fuelSpent: 5 } })]);
+  });
+
+  it('keeps the Ring result out of another fleet group\'s workspace', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    put('sessions/s1', { ...documents.get('sessions/s1')!, activeVesselIds: ['aegis', 'shepherd', 'gemini'] });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['gemini'], memberUids: ['pilot', 'gm'] });
+    put('sessions/s1/players/pilot', { role: 'player', connected: true, assignedRoleId: 'gemini-captain',
+      seatId: 'gemini-captain', fleetGroupId: 'fleet-2' });
+
+    const foreign = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-2' }, 'pilot'));
+
+    expect(foreign.paths).toEqual([]);
+    expect(JSON.stringify(foreign)).not.toMatch(/aegis|crossed/);
+    await expect(handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'pilot')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+  });
+
+  it('refuses the crossed crew a new candidate choice but recovers its original result after the ending', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const choice = ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' });
+    const first = await handlers.execute(request(choice));
+    seedRingRepairCrew();
+    put('sessions/s1/players/admiral', { ...documents.get('sessions/s1/players/admiral')!, candidateDisposition:
+      { code: 'N', outcome: 'crossed', cycle: 6 } });
+
+    const settled = structuredClone([...documents.entries()]);
+    await expect(handlers.execute(request(ringAction('crossed-crew-materials', 4,
+      { action: 'contribute-materials', shipId: 'aegis', amount: 1 })))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...documents.entries()]).toEqual(settled);
+
+    put('sessions/s1', { ...documents.get('sessions/s1')!, phase: 'debrief' });
+    const closed = structuredClone([...documents.entries()]);
+    await expect(handlers.execute(request(choice))).resolves.toEqual({ ...first, status: 'replayed' });
+    const afterEnding = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }));
+    expect(ringPath(afterEnding)).toMatchObject({ blockers: expect.arrayContaining(['Gameplay is complete. Original results remain available.']) });
+    expect((ringPath(afterEnding)!.ships as Fields[]).find(ship => ship.shipId === 'aegis')).toMatchObject({ result: 'crossed', canAct: false });
+    expect([...documents.entries()]).toEqual(closed);
+  });
+});
+
+/** Another fleet group keeps flying, so a Ring group outcome does not end the game. */
+function addSecondFleetGroup() {
+  put('sessions/s1', { ...documents.get('sessions/s1')!, activeVesselIds: ['aegis', 'shepherd', 'gemini'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['gemini'], memberUids: ['pilot', 'gm'] });
+  put('sessions/s1/players/pilot', { role: 'player', connected: true, assignedRoleId: 'gemini-captain',
+    seatId: 'gemini-captain', fleetGroupId: 'fleet-2' });
+}
+const crossedAegis = { aegis: { type: 'candidate-action-result', status: 'committed', sessionId: 's1',
+  requestId: 'prior-ring-passage', revision: 4, code: 'N', action: 'ring-passage',
+  summary: 'Ring passage committed. Five fuel spent; the ship reached safety.', outcome: 'crossed', fuelSpent: 5, remainingFuel: 15 } };
+const sabotage = (requestId: string, expectedRevision: number, extra: Fields = { instanceId: 'instance1' }) =>
+  ringAction(requestId, expectedRevision, { action: 'sabotage-ring', ...extra });
+
+describe('R2.3 facilitator Ring sabotage authority and audiences', () => {
+  it('refuses Ring sabotage from an ordinary player and from a GM without a verified live instance', async () => {
+    seedRepairedRing({ aegis: 15, shepherd: 20 }, crossedAegis);
+    put('sessions/s1/serverState/candidates', { ...documents.get('sessions/s1/serverState/candidates')!, revision: 4 });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(sabotage('player-sabotage', 4)))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Opposite-side Ring sabotage is an explicit facilitator choice.' });
+    await expect(handlers.execute(request(sabotage('gm-no-instance', 4, {}), 'gm')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(handlers.execute(request(sabotage('gm-foreign-instance', 4, { instanceId: 'other-instance' }), 'gm')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  it('refuses facilitator sabotage before any paid crossing', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(sabotage('early-sabotage', 3), 'gm'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'At least one paid Ring passage must complete before opposite-side sabotage.' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  it('records the facilitator sabotage once: the blocked pursuit, crossed and left-behind ships and their audiences', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    addSecondFleetGroup();
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    const choice = sabotage('far-side-sabotage', 4);
+
+    const committed = await handlers.execute(request(choice, 'gm'));
+
+    expect(committed).toMatchObject({ status: 'committed', action: 'sabotage-ring', revision: 5,
+      summary: 'Ring sabotaged from the far side. Wolf pursuit through the Ring is blocked; recorded ships remain behind.' });
+    expect(documents.get('sessions/s1/serverState/candidates')).toMatchObject({ revision: 5, sites: { [RING]: {
+      sabotagedAt: '2026-10-05T12:00:00.000Z', completed: { type: 'candidate-group-outcome', result: 'success',
+        candidateCode: 'N', groupId: 'fleet-1', cycle: 6, sourceId: 'far-side-sabotage',
+        successfulShipIds: ['aegis'], leftBehindShipIds: ['shepherd'] } } } });
+    expect(documents.get('sessions/s1')!.candidateVesselOutcomes).toEqual({
+      aegis: { code: 'N', groupId: 'fleet-1', shipId: 'aegis', sourceId: 'aegis-crossing', cycle: 6, outcome: 'crossed' },
+      shepherd: { code: 'N', groupId: 'fleet-1', shipId: 'shepherd', sourceId: 'far-side-sabotage', cycle: 6, outcome: 'left-behind' },
+    });
+    expect(documents.get('sessions/s1/players/admiral')!.candidateDisposition).toEqual({ code: 'N', outcome: 'crossed', cycle: 6 });
+    expect(documents.get('sessions/s1/players/captain')!.candidateDisposition).toEqual({ code: 'N', outcome: 'left-behind', cycle: 6 });
+    expect(documents.get('sessions/s1/candidateCalculationAudits/far-side-sabotage')).toMatchObject({ actorUid: 'gm',
+      calculation: { requiredChoice: 'opposite-side-sabotage', leftBehindShipIds: ['shepherd'] } });
+    expect(commitTerminal).not.toHaveBeenCalled();
+
+    const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    expect(ringPath(member)).toMatchObject({ sabotaged: true, completed: true, canSabotage: false, nextActor: 'Outcome committed.' });
+    expect(member).not.toHaveProperty('privateCalculations');
+    const foreign = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-2' }, 'pilot'));
+    expect(JSON.stringify(foreign)).not.toMatch(/sabotag|left-behind/);
+
+    const recorded = structuredClone([...documents.entries()]);
+    await expect(handlers.execute(request(choice, 'gm'))).resolves.toEqual({ ...committed, status: 'replayed' });
+    await expect(handlers.execute(request(sabotage('second-sabotage', 5), 'gm'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'This candidate outcome is already committed.' });
+    await expect(handlers.execute(request(choice, 'admiral'))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect([...documents.entries()]).toEqual(recorded);
+  });
+
+  it('hands the last-group sabotage to the ending handler once, and fails closed with no writes when none is wired', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    const unwired = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
+      requireShipAuthority, serverTimestamp: () => 'server-time' });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(unwired.execute(request(sabotage('unwired-sabotage', 4), 'gm'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/ending transaction handler is unavailable/) });
+    expect([...documents.entries()]).toEqual(before);
+
+    await handlers.execute(request(sabotage('final-sabotage', 4), 'gm'));
+    expect(commitTerminal).toHaveBeenCalledTimes(1);
+    expect(commitTerminal.mock.calls[0]![3]).toMatchObject({ source: 'candidate',
+      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 6 },
+      candidate: { code: 'N', groups: [{ groupId: 'fleet-1',
+        humanCalls: [{ id: 'ring-far-side-sabotage', cycle: 6, audience: 'members' }],
+        losses: [{ shipId: 'shepherd', reason: 'left-behind', audience: 'members' }] }] } });
+  });
+});
+
+describe('Station P stays on its own Reactor path', () => {
+  it('offers no candidate-path Station view or Reactor contribution, even with a stored liberation marker', async () => {
+    const STATION = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'P')![0];
+    const navigation = structuredClone(documents.get('sessions/s1/serverState/navigation')!);
+    (navigation.shipGalacticCoordinates as Fields).aegis = STATION;
+    (navigation.systemHistory as Record<string, Fields>).aegis = { [STATION]: { coordinate: STATION, candidateDiscovery: {
+      id: 'aegis-station-arrival', occurredAt: '2026-10-05T10:00:00.000Z', code: 'P',
+      title: organiserSitesForChart('A')[STATION]!.name, source: 'arrival' } } };
+    put('sessions/s1/serverState/navigation', navigation);
+    put('sessions/s1/serverState/candidateStationLiberations', { [`fleet-1:${STATION}`]: {
+      type: 'candidate-station-liberation', sessionId: 's1', groupId: 'fleet-1', coordinate: STATION, chart: 'A',
+      sequenceId: 'wolf-p-station-1', sourceId: 'wolf-attack-1', cycle: 5, liberatedAt: '2026-10-05T11:00:00.000Z' } });
+    const before = structuredClone([...documents.entries()]);
+
+    const workspace = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }));
+    expect(workspace.paths.map(path => path.code)).toEqual([]);
+    await expect(handlers.execute(request({ sessionId: 's1', requestId: 'candidate-reactor', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', code: 'P', coordinate: STATION, action: 'contribute-reactor', shipId: 'aegis' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+});
+
+describe('Deep Nebula O stays on its own long-jump path', () => {
+  it('offers no candidate-path Nebula view or long jump for a legal, discovered Deep Nebula', async () => {
+    const NEBULA = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'O')![0];
+    const navigation = structuredClone(documents.get('sessions/s1/serverState/navigation')!);
+    (navigation.shipGalacticCoordinates as Fields).aegis = NEBULA;
+    (navigation.systemHistory as Record<string, Fields>).aegis = { [NEBULA]: { coordinate: NEBULA, candidateDiscovery: {
+      id: 'aegis-nebula-arrival', occurredAt: '2026-10-05T10:00:00.000Z', code: 'O',
+      title: organiserSitesForChart('A')[NEBULA]!.name, source: 'arrival' } } };
+    put('sessions/s1/serverState/navigation', navigation);
+    // A charged, undamaged, fuelled AEGIS at the Nebula: without the exclusion
+    // the candidate callable would offer and commit a second Nebula jump path.
+    update({ path: 'sessions/s1' }, { maintenanceCycles: { aegis: { turn: 6, step: 0, revision: 1,
+      charges: ['jump-drive'], refuelled: [], results: {} } } });
+    const before = structuredClone([...documents.entries()]);
+
+    const workspace = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }));
+    expect(workspace.paths.map(path => path.code)).toEqual([]);
+    await expect(handlers.execute(request({ sessionId: 's1', requestId: 'candidate-nebula', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', code: 'O', coordinate: NEBULA, action: 'nebula-jump', shipId: 'aegis' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+});

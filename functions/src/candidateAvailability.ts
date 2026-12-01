@@ -35,3 +35,37 @@ export function requireCandidateVesselsAvailable(
     fail('This vessel has a committed candidate disposition and is unavailable for new actions. Original results remain available.');
   }
 }
+
+/** Engineering Shuttles that may be committed to Ring repair (preserved candidate catalog). */
+export const CANDIDATE_ENGINEERING_SHUTTLES = ['philia', 'blacksmith', 'black-sheep', 'condor',
+  'chacau', 'wobbly', 'ally', 'macaw'] as const;
+export interface CandidateCraftReservation {
+  readonly code: 'N'; readonly groupId: string; readonly coordinate: string;
+  readonly sourceId: string; readonly cycle: number;
+}
+export type CandidateCraftReservations = Readonly<Record<string, CandidateCraftReservation>>;
+
+export function parseCandidateCraftReservations(raw: unknown): CandidateCraftReservations {
+  if (raw === undefined) return {};
+  if (!record(raw)) return fail('Candidate craft availability is malformed.');
+  const parsed: Record<string, CandidateCraftReservation> = {};
+  for (const [craftId, value] of Object.entries(raw)) {
+    if (!(CANDIDATE_ENGINEERING_SHUTTLES as readonly string[]).includes(craftId) || !record(value) ||
+        Object.keys(value).length !== 5 ||
+        Object.keys(value).some(key => !['code', 'groupId', 'coordinate', 'sourceId', 'cycle'].includes(key)) ||
+        value.code !== 'N' || typeof value.groupId !== 'string' || !/^fleet-[1-9]\d*$/.test(value.groupId) ||
+        typeof value.coordinate !== 'string' || !/^\d{4}$/.test(value.coordinate) || !id(value.sourceId) ||
+        !Number.isSafeInteger(value.cycle) || (value.cycle as number) < 1) return fail('Candidate craft availability is malformed.');
+    parsed[craftId] = { code: 'N', groupId: value.groupId, coordinate: value.coordinate,
+      sourceId: value.sourceId, cycle: value.cycle as number };
+  }
+  return parsed;
+}
+
+/** Only the bound candidate contribution transaction creates this permanent private binding. */
+export function reserveCandidateEngineeringCraft(raw: unknown, craftId: string,
+  reservation: CandidateCraftReservation): CandidateCraftReservations {
+  const existing = parseCandidateCraftReservations(raw);
+  if (Object.hasOwn(existing, craftId)) return fail('This Engineering Shuttle is already consumed by Ring repair.');
+  return parseCandidateCraftReservations({ ...existing, [craftId]: reservation });
+}

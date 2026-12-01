@@ -63,3 +63,18 @@ it('does not announce an endgame before a terminal session phase', () => {
   expect(screen.queryByRole('dialog', { name: 'Endgame evaluation' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Review endgame evaluation' })).not.toBeInTheDocument();
 });
+
+it('announces a server-committed Deep Nebula arrival at New Eden', () => {
+  useSessionStore.getState().setSession({
+    id: 's1', phase: 'success',
+    gameOutcome: {
+      type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'O', cycle: 4,
+      occurredAt: '2026-12-01T20:00:00.000Z',
+    },
+  } as never);
+  render(<main><EndgameDialog /></main>);
+
+  expect(screen.getByRole('dialog', { name: 'Endgame evaluation' })).toHaveTextContent(
+    'New Eden reached through the Deep Nebula in Cycle 4 // Gameplay controls are frozen.',
+  );
+});

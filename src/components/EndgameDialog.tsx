@@ -16,6 +16,9 @@ function endgameCopy(session: GameSession): string {
     const code = outcome.candidateCode ?? snapshot.candidate?.code;
     return `Candidate ${code ?? 'system'} completed in Cycle ${outcome.cycle} // Server calculations and the committed route are frozen.`;
   }
+  if (outcome?.cause === 'candidate-complete' && outcome.candidateCode === 'O') {
+    return `New Eden reached through the Deep Nebula in Cycle ${outcome.cycle} // Gameplay controls are frozen.`;
+  }
   if (outcome?.cause === 'candidate-complete') {
     return `Candidate ${outcome.candidateCode} completed in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
   }

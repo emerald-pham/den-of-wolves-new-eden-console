@@ -858,6 +858,24 @@ it('hydrates the committed candidate ending an entitled member reads, and nothin
   }
 });
 
+it('hydrates a privacy-safe Deep Nebula candidate success and refuses extra fields', () => {
+  const outcome = {
+    type: 'game-outcome' as const,
+    result: 'success' as const,
+    cause: 'candidate-complete' as const,
+    candidateCode: 'O' as const,
+    cycle: 4,
+    occurredAt: '2026-12-01T20:00:00.000Z',
+  };
+  expect(sessionFrom('nebula-success', {
+    ...sessionData(8), phase: 'success', currentTurn: 4, gameOutcome: outcome,
+  }).gameOutcome).toEqual(outcome);
+  expect(sessionFrom('malformed-nebula-success', {
+    ...sessionData(8), phase: 'success', currentTurn: 4,
+    gameOutcome: { ...outcome, die: 6, scoutModifier: 2 },
+  }).gameOutcome).toBeUndefined();
+});
+
 it('hydrates only an internally consistent privacy-safe survivor outcome', () => {
   const outcome = {
     type: 'survivor-outcome' as const,

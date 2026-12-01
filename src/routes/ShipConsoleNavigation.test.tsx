@@ -213,3 +213,34 @@ it('removes the ICN control at cycle zero while retaining the maintenance cycle 
   expect(screen.queryByRole('button', { name: /ICN console lock/i })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /begin maintenance/i })).toBeDisabled();
 });
+
+it('mounts the Deep Nebula long jump for a crew whose fleet group discovered the Nebula', async () => {
+  const { createCommandClient } = await import('@/lib/commandClient');
+  const { CommandClientContext } = await import('@/lib/commandClientContext');
+  const { createInMemoryCommandTransport } = await import('@/lib/inMemoryCommandTransport');
+  const transport = createInMemoryCommandTransport((callable) => {
+    if (callable !== 'getNebulaJumpWorkspace') throw new Error(`Unexpected ${callable}`);
+    return {
+      type: 'nebula-jump-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 1, coordinate: '0408',
+      ships: [{ shipId: 'aegis', status: 'awaiting', canAttempt: true, fuelCost: 6, revision: 0 }],
+    };
+  });
+  const current = useSessionStore.getState().session;
+  const me = useSessionStore.getState().me;
+  if (!current || !me) throw new Error('Expected session identity.');
+  useSessionStore.getState().setIdentity({
+    ...current,
+    currentGroupCandidateReveals: { groupId: 'fleet-1', revision: 4, candidateReveals: [{ code: 'O', title: 'Deep Nebula' }] },
+  }, { ...me, fleetGroupId: 'fleet-1' });
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>
+  </CommandClientContext.Provider>);
+
+  const panel = await screen.findByRole('region', { name: 'Deep Nebula long jump' });
+  expect(await screen.findByRole('button', { name: 'Attempt AEGIS long jump // 6 fuel' })).toBeVisible();
+  expect(panel).toHaveTextContent('AEGIS // awaiting long jump.');
+});
