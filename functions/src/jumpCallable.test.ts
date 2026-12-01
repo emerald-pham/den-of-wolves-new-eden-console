@@ -3427,3 +3427,48 @@ it('replays a fleet group note receipt as the previous release (0.5.87) stored i
   expect(mock.groupMessages).toEqual(notesByPrevious);
   expect(mock.commandReceiptRecord).toEqual(receipt);
 });
+
+describe('pursuit emergency jump list leaves out ships whose fleet actions are closed', () => {
+  const setup = (shepherdSpent: boolean, closure: Record<string, unknown>) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+    mock.currentTurn = 2;
+    mock.navigationRevision = 8;
+    mock.activeVesselIds = ['aegis', 'shepherd'];
+    mock.activeRoleIds = ['admiral', 'shepherd-captain'];
+    mock.pursuitGroups = { 'fleet-1': 8 };
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['u1', 'u2'] }];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1' } },
+    ];
+    mock.jumpStates = shepherdSpent ? { shepherd: { emergencyJumpUsed: true } } : {};
+    mock.cannibalisations = { aegis: closure };
+  };
+  const closures = [
+    ['reached New Eden through the Ring', { reason: 'reached-new-eden', via: 'ring', cycle: 2 }],
+    ['reached New Eden through the Nebula', { reason: 'reached-new-eden', via: 'nebula', cycle: 2 }],
+    ['was lost in the Nebula', { reason: 'lost-in-nebula', cycle: 2, populationLost: 0 }],
+    ['gave its Reactor to the Station', { reason: 'reactor-given-to-station', cycle: 2 }],
+  ] as const;
+
+  it.each(closures)('offers no emergency jump to a ship that %s, so pursuit 10 is not stranded', async (_label, closure) => {
+    setup(true, closure);
+    const result = await advanceTurn.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'closed-emergency-vessel', expectedTurn: 2,
+      overridePhaseTimer: true,
+    }));
+    expect(result).toMatchObject({ currentTurn: 3, phase: 'failure', gameOutcome: { cause: 'pursuit-limit', cycle: 3 } });
+    expect(result).not.toHaveProperty('pursuitEmergencyWindow');
+  });
+
+  it('still opens the decision for a ship in play beside a closed one', async () => {
+    setup(false, { reason: 'reached-new-eden', via: 'ring', cycle: 2 });
+    const result = await advanceTurn.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'in-play-emergency-vessel', expectedTurn: 2,
+      overridePhaseTimer: true,
+    }));
+    expect(result).toMatchObject({ currentTurn: 3, pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 3 } });
+    expect(result).not.toHaveProperty('phase', 'failure');
+  });
+});
