@@ -89,6 +89,24 @@
   font: 400 0.82rem/1.45 var(--cic-mono);
 }
 
+/*
+ * Route step numbers sit inside each step (typography recheck R1), so a number
+ * enlarged with the text is never cut by the capped list inset. At default text
+ * the number hangs exactly where an outside marker did (the hang is its width,
+ * "7. ", snapped to a layout unit); the hang stops growing at its 200%-safe
+ * size, and wrapped lines keep the whole column.
+ */
+.endgame-debrief__group ol {
+  list-style-position: inside;
+}
+
+.endgame-debrief__group ol > li {
+  --endgame-step-hang: min(round(up, 3ch, 1px / 64), 25.6px);
+  margin-left: calc(-1 * var(--endgame-step-hang));
+  padding-left: var(--endgame-step-hang);
+  text-indent: calc(-1 * var(--endgame-step-hang));
+}
+
 .endgame-debrief__group section > p {
   margin: 0;
   color: var(--cic-muted);
