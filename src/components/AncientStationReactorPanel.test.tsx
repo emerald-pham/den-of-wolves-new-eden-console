@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it } from 'vitest';
 import type { ReactNode } from 'react';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
@@ -131,4 +131,53 @@ it('resends the same Reactor request after a cold reload of the console', async 
   const sends = transport.calls.filter(({ callable }) => callable === 'contributeAncientStationReactor');
   expect(sends.map(({ payload }) => payload.requestId)).toEqual(['reactor-request-1', 'reactor-request-1']);
   window.sessionStorage.clear();
+});
+
+it('shows the committed Reactor after a reload when the lost acknowledgement had committed', async () => {
+  // Y3.2: the server committed the contribution, but its reply never arrived.
+  window.sessionStorage.clear();
+  let current = view();
+  transport.handle((callable) => {
+    if (callable === 'getAncientStationReactorView') return current;
+    current = view({ revision: 4, chargeCapacity: 16, shipCommitted: true });
+    throw Object.assign(new Error('network'), { code: 'functions/unavailable' });
+  });
+  const first = render(<AncientStationReactorPanel />, { wrapper: Commands });
+  fireEvent.click(within(await screen.findByRole('region', { name: 'Ancient Space Station Reactor' }))
+    .getByRole('button', { name: /Cannibalise/ }));
+  await screen.findByRole('alert');
+  first.unmount();
+
+  commands = createCommandClient(transport, () => `reactor-request-${++minted}`);
+  render(<AncientStationReactorPanel />, { wrapper: Commands });
+  const panel = await screen.findByRole('region', { name: 'Ancient Space Station Reactor' });
+  await waitFor(() => expect(panel).toHaveTextContent('Station charge 16 of 18'));
+  expect(panel).toHaveTextContent('This ship\'s Reactor is committed to the Station.');
+  expect(within(panel).queryByRole('button')).not.toBeInTheDocument();
+  expect(transport.calls.filter(({ callable }) => callable === 'contributeAncientStationReactor')).toHaveLength(1);
+  window.sessionStorage.clear();
+});
+
+it('tells the crew of a cannibalised ship why it can no longer act', async () => {
+  // #578: the server refuses the ship's other actions; its crew sees why in plain copy.
+  transport.handle(() => view({ revision: 4, chargeCapacity: 16, shipCommitted: true }));
+  render(<AncientStationReactorPanel />, { wrapper: Commands });
+  const panel = await screen.findByRole('region', { name: 'Ancient Space Station Reactor' });
+  expect(panel).toHaveTextContent('This ship\'s Reactor is committed to the Station.');
+  expect(panel).toHaveTextContent(
+    'The ship was cannibalised for its Reactor and can no longer move, jump or use its consoles.');
+});
+
+it('loads the Station once the reloaded console regains live session authority', async () => {
+  // Y3.2: a cold reload renders from the cached session first; the panel must
+  // read the Station when the live server snapshot returns, not only on mount.
+  useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  transport.handle(() => view({ revision: 4, chargeCapacity: 7, shipCommitted: true }));
+  render(<AncientStationReactorPanel />, { wrapper: Commands });
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Ancient Space Station Reactor' }))
+    .not.toBeInTheDocument());
+
+  act(() => useSessionStore.getState().setSessionSnapshotFreshness('server'));
+  const panel = await screen.findByRole('region', { name: 'Ancient Space Station Reactor' });
+  expect(panel).toHaveTextContent('Station charge 7 of 18');
 });

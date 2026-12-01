@@ -6,7 +6,7 @@ import type { GameSession, ShipActionClosure, ShipActionClosureReason } from '@/
  * runtime chunk, so the crew copy for each reason lives in the lazily loaded
  * `shipActionClosureStatus.ts`; a new reason is one more entry in each.
  */
-const REASONS: readonly ShipActionClosureReason[] = ['reached-new-eden', 'lost-in-nebula'];
+const REASONS: readonly ShipActionClosureReason[] = ['reached-new-eden', 'lost-in-nebula', 'reactor-given-to-station'];
 
 const count = (value: unknown): boolean => Number.isSafeInteger(value) && (value as number) >= 0;
 

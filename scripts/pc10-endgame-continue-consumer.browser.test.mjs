@@ -19,7 +19,7 @@ const stationEnding = {
   type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
   cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z',
 };
-const ENDING_COPY = 'Candidate P completed in Cycle 2 // Endgame evaluation active. Gameplay controls are frozen.';
+const ENDING_COPY = 'New Eden Station came online in Cycle 2 // Endgame evaluation active. Gameplay controls are frozen.';
 const VIEWPORTS = [
   { name: 'narrow phone', width: 360, height: 740 },
   { name: 'wide desktop', width: 1440, height: 900 },

@@ -73,3 +73,46 @@ describe('authoritative survivor outcome', () => {
     })).toBeUndefined();
   });
 });
+
+// #592: the far-side sabotage strands the ships that did not cross the Ring.
+// The rules are silent on their people; the fail-closed reading is that they did
+// not reach New Eden, so they count as lost (no escape pods), never as survivors.
+describe('ships the Ring left behind', () => {
+  const ring = (shipId: string, outcome: string) => ({ code: 'N', groupId: 'fleet-1', shipId,
+    sourceId: `ring-${shipId}`, cycle: 1, outcome });
+  const input = {
+    cycle: 1,
+    occurredAt: '2026-12-01T14:25:18.000Z',
+    activeFleetShipIds: ['aegis', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'],
+    shipPopulations: { aegis: 2_500, icebreaker: 30_000, shepherd: 25_000, quellon: 35_000, 'refinery-124': 30_000 },
+    destroyedShipIds: [],
+    escapePodCapacities: {},
+    candidateVesselOutcomes: {
+      shepherd: ring('shepherd', 'crossed'),
+      aegis: ring('aegis', 'left-behind'), icebreaker: ring('icebreaker', 'left-behind'),
+      quellon: ring('quellon', 'left-behind'), 'refinery-124': ring('refinery-124', 'left-behind'),
+    },
+  };
+
+  it('counts only the crossed ship as surviving and every left-behind ship as lost', () => {
+    expect(aggregateSurvivorOutcome(input)).toMatchObject({
+      fleetShipPopulation: 122_500,
+      survivingShipPopulation: 25_000,
+      evacuatedPopulation: 0,
+      escapePodCapacity: 0,
+      lostPopulation: 97_500,
+      finalSurvivors: 25_000,
+      survivingShipIds: ['shepherd'],
+      lostOrDestroyedShipIds: ['aegis', 'icebreaker', 'quellon', 'refinery-124'],
+    });
+  });
+
+  it('keeps a destroyed left-behind ship on its pod evacuation', () => {
+    expect(aggregateSurvivorOutcome({ ...input, destroyedShipIds: ['aegis'], escapePodCapacities: { aegis: 3_100 } }))
+      .toMatchObject({ evacuatedPopulation: 2_500, lostPopulation: 95_000, finalSurvivors: 27_500 });
+  });
+
+  it('fails closed on a malformed candidate outcome ledger', () => {
+    expect(aggregateSurvivorOutcome({ ...input, candidateVesselOutcomes: ['aegis'] })).toBeUndefined();
+  });
+});

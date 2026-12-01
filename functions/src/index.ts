@@ -22,7 +22,7 @@ import { advanceMaintenance, chargeableConsoleIds, MAINTENANCE_RULES, emptyMaint
 import { environmentalMaintenanceHazard } from './environmentalMaintenanceHazard';
 import { recordSystemHazard } from './systemHistory';
 import { candidateDiscoveryFromArrival, candidateDiscoveryFromScout } from './candidateDiscovery';
-import { requireCandidateCraftNotConsumed, requireCandidateVesselsAvailable } from './candidateAvailability';
+import { parseCandidateCraftReservations, requireCandidateCraftNotConsumed, requireCandidateVesselsAvailable } from './candidateAvailability';
 import { recordCandidatePlanCheckpoint } from './candidatePlanCheckpoint';
 import { createCandidateCallables } from './candidatePathsCallable';
 import {
@@ -294,7 +294,7 @@ import {
   type WolfArrivalPressure,
   type WolfArrivalPressureState,
 } from './arrivalPressure';
-import { liberateAncientStation, type AncientStationState } from './ancientStation';
+import { liberateAncientStation, parseAncientStationState, type AncientStationState } from './ancientStation';
 import {
   firstArrivalMissionOpportunity,
   laterCycleMissionOpportunityIds,
@@ -717,6 +717,7 @@ import {
   type WolfAttackStageState,
   wolfAttackBlocksNormalMovement,
   wolfPStationRepeatPending,
+  wolfAttackDeclarationRevision,
   pStationRepeatPlanForFinalization,
 } from './wolfAttackDeclaration';
 import {
@@ -1991,6 +1992,7 @@ function survivorOutcomeForSession(
     escapePodCapacities,
     smallVesselPopulations,
     admittedVesselPopulations,
+    candidateVesselOutcomes: session.get('candidateVesselOutcomes'),
   });
   if (!outcome) throw new Error('Authoritative survivor ledgers cannot be aggregated.');
   return outcome;
@@ -2604,6 +2606,8 @@ function movementPursuitNavigation(
 interface WolfArrivalPressureMovementRead {
   readonly ref: DocumentReference;
   readonly snapshot: DocumentSnapshot;
+  /** The server-only Station record, read in the same transaction. */
+  readonly station: DocumentSnapshot;
 }
 
 async function readWolfArrivalPressureForMovement(
@@ -2614,7 +2618,10 @@ async function readWolfArrivalPressureForMovement(
 ): Promise<WolfArrivalPressureMovementRead> {
   const group = movementFleetGroup(groups, shipId);
   const ref = wolfArrivalPressureStateRef(sessionId, group.id);
-  return { ref, snapshot: await tx.get(ref) };
+  const [snapshot, station] = await Promise.all([
+    tx.get(ref), tx.get(db.doc(`sessions/${sessionId}/serverState/ancientStation`)),
+  ]);
+  return { ref, snapshot, station };
 }
 
 function writeWolfArrivalPressureForMovement(
@@ -2648,6 +2655,9 @@ function writeWolfArrivalPressureForMovement(
       'malformed-input',
     );
   }
+  // Only a valid liberation record suppresses a Station arrival; anything else
+  // leaves the ordinary arrival rule in place.
+  const station = stored.station.exists ? parseAncientStationState(stored.station.data(), sessionId) : undefined;
   let transition;
   try {
     transition = wolfArrivalPressureForMovement({
@@ -2659,6 +2669,7 @@ function writeWolfArrivalPressureForMovement(
       sourceTransitionId,
       cycle,
       ...(current ? { current } : {}),
+      ...(station ? { liberatedStation: { chart: station.chart, coordinate: station.coordinate } } : {}),
     });
   } catch (cause) {
     throw commandError(
@@ -3618,14 +3629,23 @@ function requireWolfAttackParking(
         isRecord(entry) && typeof entry.shuttleId === 'string' ? [entry.shuttleId] : [])
       : initialDockings.map((docking) => docking.shuttleId),
   );
+  // #591: a shuttle the Ring repair consumed is out of play. It is not parked,
+  // not on the battle table, and keeps only its earlier visit history.
+  let consumedShuttleIds: ReadonlySet<string>;
+  try {
+    consumedShuttleIds = new Set(Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations'))));
+  } catch {
+    throw commandError('failed-precondition', 'The Wolf attack cannot be declared while craft parking is incomplete.', 'conflict');
+  }
   const ownedCraft = roleOwnedCraftForRoles(activeRoleIds)
-    .filter((craft) => craft.enabledMode === 'standard' || dockingIds.has(craft.id) || retainedIds.has(craft.id));
+    .filter((craft) => craft.enabledMode === 'standard' || dockingIds.has(craft.id) || retainedIds.has(craft.id))
+    .filter((craft) => !consumedShuttleIds.has(craft.id));
   const expectedShuttles = ownedCraft.filter((craft) => craft.kind === 'shuttle');
   // The locked vessel roster represents every shuttle initially docked with
   // an active ship, while the role catalog adds optional Union craft that need
   // an explicit authoritative docking before declaration.
   const expectedShuttleIds = new Set([
-    ...initialDockings.map((docking) => docking.shuttleId),
+    ...initialDockings.map((docking) => docking.shuttleId).filter((shuttleId) => !consumedShuttleIds.has(shuttleId)),
     ...expectedShuttles.map((craft) => craft.id),
   ]);
   const source = storedDockings === undefined
@@ -3761,7 +3781,7 @@ function requireWolfAttackParking(
     shuttleVisitLog = [];
     for (const entry of rawVisitLog) {
       if (!isRecord(entry) || typeof entry.shuttleId !== 'string' ||
-          !expectedShuttleIds.has(entry.shuttleId) ||
+          (!expectedShuttleIds.has(entry.shuttleId) && !consumedShuttleIds.has(entry.shuttleId)) ||
           typeof entry.id !== 'string' || typeof entry.shipId !== 'string' ||
           !activeVesselIds.includes(entry.shipId) || typeof entry.occurredAt !== 'string' ||
           (entry.action !== 'docked' && entry.action !== 'departed')) {
@@ -3771,7 +3791,7 @@ function requireWolfAttackParking(
           'conflict',
         );
       }
-      latestVisit.set(entry.shuttleId, entry.action);
+      if (!consumedShuttleIds.has(entry.shuttleId)) latestVisit.set(entry.shuttleId, entry.action);
       shuttleVisitLog.push({
         id: entry.id,
         shuttleId: entry.shuttleId,
@@ -26251,9 +26271,13 @@ export const declareWolfAttack = onCall<{
     requireWolfCommanderCycleDialForPursuit(preflight.commanderCycleAttack, preflightPursuit);
     requireCurrentAssignedWolfCommander(preflight.commanderCycleAttack, preflightPlayers);
   }
+  // A same-cycle repeat continues the resolved attack's revision.
+  const declaredRevision = wolfAttackDeclarationRevision(
+    preflightState.exists ? preflightState.data() : undefined, preflight.phase.turn,
+  );
   const preflightForceFieldChoice = wolfForceFieldChoiceAtDeclaration(
     preflightSession, preflightPlayers, preflightFleetGroups, preflight.targetRing,
-    preflight.phase.turn, 1, declaredAt,
+    preflight.phase.turn, declaredRevision, declaredAt,
   );
   const calculationReceipt = preflightForceFieldChoice.status === 'pending'
     ? wolfForceFieldPreTargetStageReceipt(
@@ -26269,7 +26293,7 @@ export const declareWolfAttack = onCall<{
     sessionId: declaration.sessionId,
     requestId: declaration.requestId,
     turn: preflight.phase.turn,
-    revision: 1,
+    revision: declaredRevision,
     currentStep: WOLF_ATTACK_DECLARATION_STEP,
     deadlineAt: preflight.phase.openAirspaceEndsAt,
     airspaceLocked: true,
@@ -26336,9 +26360,11 @@ export const declareWolfAttack = onCall<{
           requireCurrentAssignedWolfCommander(inputs.commanderCycleAttack, players);
         }
         const forceFieldChoice = wolfForceFieldChoiceAtDeclaration(
-          session, players, fleetGroups, inputs.targetRing, inputs.phase.turn, 1, declaredAt,
+          session, players, fleetGroups, inputs.targetRing, inputs.phase.turn, declaredRevision, declaredAt,
         );
         if (inputs.phase.turn !== preflight.phase.turn ||
+            wolfAttackDeclarationRevision(state.exists ? state.data() : undefined, inputs.phase.turn) !==
+              declaredRevision ||
             inputs.phase.openAirspaceEndsAt !== preflight.phase.openAirspaceEndsAt ||
             inputs.window.revision !== preflight.window.revision ||
             inputs.preparation.revision !== preflight.preparation.revision ||
@@ -26445,7 +26471,7 @@ export const declareWolfAttack = onCall<{
           ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
           ...(inputs.pStationSequence ? { pStationSequence: inputs.pStationSequence } : {}),
           ...(inputs.commanderCycleAttack ? { commanderCycleAttack: inputs.commanderCycleAttack } : {}),
-          revision: 1,
+          revision: declaredRevision,
           preparationRevision: inputs.preparation.revision,
           currentStep: WOLF_ATTACK_DECLARATION_STEP,
           deadlineAt: inputs.phase.openAirspaceEndsAt,
@@ -39824,6 +39850,16 @@ export const scavengeDestroyedShipStores = onCall<{
               'conflict',
             );
           }
+          // A ship lost in the Deep Nebula went with all hands and its stores, so
+          // nothing is left to scavenge; any other closure on the source fails closed (#595).
+          const closures = session.get('shipActionClosures');
+          const sourceClosed = shipActionClosureRefusal(closures, change.sourceShipId);
+          if (sourceClosed) {
+            const source = isRecord(closures) ? closures[change.sourceShipId] : undefined;
+            const lost = isRecord(source) && source.reason === 'lost-in-nebula';
+            throw commandError('failed-precondition', lost
+              ? 'This ship was lost in the Deep Nebula. Its stores were lost with it.' : sourceClosed, 'conflict');
+          }
           // Reclaimed stores are never delivered to a ship that left the fleet's play.
           for (const shipId of Object.keys(change.allocations)) requireShipInPlay(session, shipId);
         },
@@ -43809,6 +43845,15 @@ function requireShuttlesDockedAtTeamBoundary(session: DocumentSnapshot): void {
     .filter((craft) => craft.kind === 'shuttle').map((craft) => [craft.id, craft]));
   const damage = shipDamage(session.get('shipDamage'));
   const liveHosts = activeVesselIds.filter((host) => damage[host]?.destroyed !== true);
+  // #591: a shuttle the Ring repair consumed is out of play and expects no row.
+  let consumedShuttleIds: readonly string[];
+  try {
+    consumedShuttleIds = Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations')));
+  } catch {
+    throw commandError('failed-precondition',
+      'Every enabled shuttle must be docked or validly retained from a destroyed host before the next Team Phase.',
+      'conflict');
+  }
   // These rows check manifest membership only. They are never persisted or
   // interpreted as current dockings; retained custody remains unchanged.
   const manifestRows = [...dockings, ...retainedEntries.map((entry) => ({
@@ -43823,7 +43868,7 @@ function requireShuttlesDockedAtTeamBoundary(session: DocumentSnapshot): void {
           damage[entry.destroyedHostShipId]?.destroyed !== true ||
           !custody || custody.ownerRoleId !== entry.ownerRoleId ||
           custody.holderUid !== entry.holderUid || custody.revision !== entry.controlRevision;
-      }) || !shuttleDockingsMatchRoleOwnedCraft(activeRoleIds, manifestRows)) {
+      }) || !shuttleDockingsMatchRoleOwnedCraft(activeRoleIds, manifestRows, consumedShuttleIds)) {
     throw commandError('failed-precondition',
       'Every enabled shuttle must be docked or validly retained from a destroyed host before the next Team Phase.',
       'conflict');

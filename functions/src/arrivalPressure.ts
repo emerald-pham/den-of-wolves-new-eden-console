@@ -49,6 +49,8 @@ type ArrivalInput = Readonly<{
   sourceTransitionId: string;
   cycle: number;
   current?: WolfArrivalPressureState;
+  /** The Station site any fleet group liberated, from the server-only Station record. */
+  liberatedStation?: Readonly<{ chart: ChartId; coordinate: string }>;
 }>;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -179,8 +181,11 @@ export function wolfArrivalPressureForMovement(input: ArrivalInput): WolfArrival
   if (isWolfBaseCode(destinationCode)) {
     const existingIndex = entries.findIndex((entry) => entry.coordinate === input.destination);
     const existing = existingIndex >= 0 ? entries[existingIndex] : undefined;
-    const liberatedStation = existing?.siteCode === 'P' && existing.status === 'cleared' &&
-      existing.endedBy === 'allWolfForcesDestroyed';
+    // A liberated Station stays liberated, whichever group freed it.
+    const liberatedStation = (existing?.siteCode === 'P' && existing.status === 'cleared' &&
+      existing.endedBy === 'allWolfForcesDestroyed') ||
+      (destinationCode === 'P' && input.liberatedStation?.chart === input.chart &&
+        input.liberatedStation.coordinate === input.destination);
     if ((existing?.status === 'operational' && existing.siteCode === destinationCode) || liberatedStation) {
       return changed
         ? {

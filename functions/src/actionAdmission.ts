@@ -118,7 +118,8 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Only the intended recipient; sender must still be active at the offer\'s table and ' +
       'fleet group; the offer\'s stored trade-state revision is compared server-side with the ' +
-      'current one (not a client field); escape state is not checked.',
+      'current one (not a client field); escape state is not checked. In-play refusal: ' +
+      'requireTableOpen refuses an offer whose table ship is out of the fleet\'s play.',
     ownReceipt: 'Its retry key is a domain record, not a request id: the offer and its trade receipt at sameTableTradeReceipts/{offerId}, which stores no fingerprint or reply; the trade policy re-derives the reply. No command receipt, stored ' +
       'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
       'onto the module would add a commandReceipts document and change stored shapes (#481).',
@@ -280,7 +281,9 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Caller must hold the Commissar replacement role (replacementRoleId commissar, ' +
       'activeConsoleRoleId null, the console holder the row names); also requires a live captain ' +
-      'consent for the same turn and vessel revision; once per ship per cycle.',
+      'consent for the same turn and vessel revision; once per ship per cycle. In-play refusal: ' +
+      'requireShipInPlay refuses a target ship that is out of the fleet\'s play (it reached New Eden), ' +
+      'so a consent given before arrival can never be applied (#594).',
     handlerAuthorization: 'Before the receipt: a pending replacement (replacementStatus set) is ' +
       'refused with "Join the session first.", as before.',
     openQuestion: 'requireCommissarActor does not check escapeState; other replacement-role ' +
@@ -615,7 +618,9 @@ export const ACTION_ADMISSION = {
     callSite: 'openDiscards, addFacilitatorCards, resolve and exploreSystems are ' +
       'facilitator-only; other commands need a recorded mission participant (Mission Leader for ' +
       'distributeExtraCard and dropOff); the player path checks neither role nor escape state; a ' +
-      'mismatch records and returns a stale reply.',
+      'mismatch records and returns a stale reply. In-play refusal: a dropOff (prepareRewardDelivery, ' +
+      'also the Boa reclamation route) refuses a destination ship out of the fleet\'s play and leaves ' +
+      'the mission resolved for another legal ship (#594).',
     handlerAuthorization: 'The player path admits only a recorded mission participant (the Mission ' +
       'Leader for distributeExtraCard and dropOff), and openDiscards, addFacilitatorCards, resolve ' +
       'and exploreSystems are facilitator-only.',
@@ -813,7 +818,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Caller must be the current Captain of the named ship (activeConsoleRoleId equals ' +
-      'the ship\'s captain role, the console holder the row names); turn one or later.',
+      'the ship\'s captain role, the console holder the row names); turn one or later. In-play ' +
+      'refusal: requireShipInPlay refuses a ship that is out of the fleet\'s play (#594).',
     handlerAuthorization: 'Before the receipt: the ship is active, its captain role is configured, ' +
       'and replacementAuthorityAllowsRole allows the captain role (a pending replacement is refused), ' +
       'all with the captain consent refusal.',
@@ -841,7 +847,8 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Sender and recipient must both be active players with no pending replacement, a ' +
       'current ship table and fleet group, at the same table and in the same fleet group; ' +
-      'nonterminal session; escape state is not checked.',
+      'nonterminal session; escape state is not checked. In-play refusal: requireTableOpen refuses a ' +
+      'table whose ship is out of the fleet\'s play.',
     openQuestion: 'Neither trade callable refuses an escaping player.',
     ownReceipt: 'Its retry key is a domain record, not a request id: the offer document at its offerId, replayed for the same sender, recipient and quantities. No command receipt, stored ' +
       'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
@@ -1014,7 +1021,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedEvacuationRevision'],
     callSite: 'Current shuttle holder in a fleet group containing the docked source; Coordination ' +
       'phase and expectedCycle; refused while a survivor alert is open on the source or destination ' +
-      'ship.',
+      'ship. In-play refusal: requireShipInPlay refuses a docked source or destination ship out of the ' +
+      'fleet\'s play (#587).',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
     actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict its domain step ' +
       'always gave; a former holder still reads back a command they committed.',
@@ -1048,7 +1056,9 @@ export const ACTION_ADMISSION = {
       'arrival or scout discovery of the candidate. Ship actions need the ship counter authority of an ' +
       'active role aboard that ship, or a GM scoped ship write grant; research needs the current Shepherd ' +
       'Scientist holding Endeavour; an Engineering Shuttle needs its current holder; Ring sabotage is ' +
-      'facilitator-only. Fresh actions need the active phase and an open Coordination Phase.',
+      'facilitator-only. Fresh actions need the active phase and an open Coordination Phase. In-play ' +
+      'refusal: shipActionClosureRefusal refuses any action for a ship out of the fleet\'s play, even ' +
+      'through the GM (#587).',
     handlerAuthorization: 'Ring sabotage and fleet-group choice are facilitator-only in the domain step; ' +
       'ship, research and shuttle actions are limited to the current ship crew, Scientist or shuttle holder.',
   },
@@ -1853,7 +1863,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedCapitalRevision', 'expectedVesselRevision'],
     callSite: 'Same President office authority as recordPresidentActionCommand; Coordination ' +
-      'phase only; target ship must be active and have unrest above zero.',
+      'phase only; target ship must be active and have unrest above zero. In-play refusal: ' +
+      'requireShipInPlay refuses a target ship out of the fleet\'s play (#587).',
   },
   recordWolfAmnestyConsequence: {
     actor: [['active-player', 'verified-facilitator']],
@@ -2422,7 +2433,9 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only: no player path; source-ship vessel revision mismatch returns a stale ' +
       'receipt without mutation; requires active gameplay phase and the destroyed ship not already ' +
-      'scavenged.',
+      'scavenged. In-play refusal: a source lost in the Deep Nebula is refused (its stores were lost ' +
+      'with it; any other source closure fails closed, #595), and requireShipInPlay refuses every ' +
+      'recipient out of the fleet\'s play (#594).',
   },
   scheduleAirspaceClosureParking: {
     actor: [],
@@ -2534,7 +2547,9 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedCrisisRevision', 'expectedQuarantineRevision'],
-    callSite: 'Requires a delivered current Disease Outbreak crisis.',
+    callSite: 'Requires a delivered current Disease Outbreak crisis. No in-play refusal: a ship that ' +
+      'reached New Eden stays under a quarantine delivered before it arrived, and the facilitator ' +
+      'may still release it so the outbreak can close (#595).',
   },
   setEmergencyTimerPaused: {
     actor: [['active-player', 'verified-facilitator']],
@@ -2817,7 +2832,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Player path is the shuttle\'s printed owner (owner role holder), not necessarily ' +
       'the current holder, and must not send instanceId; the target must be an active player in the ' +
-      'owner\'s fleet group; Coordination phase.',
+      'owner\'s fleet group; Coordination phase. No in-play refusal: an active quarantine still ' +
+      'limits a ship that reached New Eden to one inbound shuttle per cycle (#595).',
     openQuestion: 'The printed owner role, not the current control holder, is the player who may ' +
       'transfer control.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement, a player presenting a GM ' +
@@ -2843,7 +2859,8 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: '',
+    callSite: 'In-play refusal: a Disease Outbreak naming a ship out of the fleet\'s play is refused ' +
+      'when it is drafted or delivered (requireShipInPlay, #594).',
   },
   triggerDradisContact: {
     actor: [['active-player', 'verified-facilitator']],
