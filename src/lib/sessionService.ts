@@ -3187,7 +3187,15 @@ export async function refreshPresence(
 /** What one station entry has already won, carried across its retries. */
 interface StationEntryProgress { seatWon: boolean }
 
-async function selectConsoleRoleAttempt(roleId: string, progress: StationEntryProgress): Promise<void> {
+/**
+ * One station-entry attempt. 'retry' means the claim was answered stale only
+ * because a newer snapshot landed while it was in flight: not a lost station,
+ * so the entry claims again against the current revision (#461 story 14).
+ */
+async function selectConsoleRoleAttempt(
+  roleId: string,
+  progress: StationEntryProgress,
+): Promise<'done' | 'retry'> {
   const before = useSessionStore.getState();
   const checkpoint = before.session
     ? sessionAuthorityCheckpoint(before.session.id, sessionAuthorityUid(before))
@@ -3199,7 +3207,7 @@ async function selectConsoleRoleAttempt(roleId: string, progress: StationEntryPr
     // reclaim the released seat and erase the explanation. The persistent
     // notice has its own dismiss control; only a deliberate selection after
     // dismissal may request fresh station authority.
-    return;
+    return 'done';
   }
   try {
     // A console route is only an intent.  For the canonical setup roster, the
@@ -3216,8 +3224,9 @@ async function selectConsoleRoleAttempt(roleId: string, progress: StationEntryPr
     if (!isGm && targetSeat?.status === 'open' && !progress.seatWon) {
       const disposition = await claimSeat(targetSeat.id);
       if (disposition !== 'applied') {
+        if (disposition === 'stale' && !authorityCheckpointIsCurrent(checkpoint)) return 'retry';
         if (disposition === 'stale') requireStationReselection(checkpoint);
-        return;
+        return 'done';
       }
       progress.seatWon = true;
     } else if (!isGm && !progress.seatWon && (
@@ -3227,14 +3236,15 @@ async function selectConsoleRoleAttempt(roleId: string, progress: StationEntryPr
       // not let the presence callable turn a route visit into role authority
       // while a seat projection is ahead of the presence projection.
       requireStationReselection(checkpoint);
-      return;
+      return 'done';
     }
     await refreshPresence(roleId);
-    if (useSessionStore.getState().communicationError?.kind === 'station-selection-required') return;
+    if (useSessionStore.getState().communicationError?.kind === 'station-selection-required') return 'done';
     const store = useSessionStore.getState();
     if (store.me && authorityCheckpointIsCurrent(checkpoint)) {
       store.setMe({ ...store.me, activeConsoleRoleId: roleId });
     }
+    return 'done';
   } catch (cause) {
     if (authorityCheckpointIsCurrent(checkpoint)) {
       const error = interception(cause);
@@ -3323,7 +3333,14 @@ export async function selectConsoleRole(roleId: string): Promise<void> {
     if (generation !== stationEntryGeneration) return;
     const prior = useSessionStore.getState().communicationError;
     try {
-      await selectConsoleRoleAttempt(roleId, progress);
+      if (await selectConsoleRoleAttempt(roleId, progress) === 'retry') {
+        attempts += 1;
+        if (attempts >= STATION_ENTRY_MAX_ATTEMPTS || Date.now() >= deadline) {
+          reportIncomplete();
+          return;
+        }
+        continue;
+      }
     } catch (cause) {
       if (!isFreshnessRefusal(cause) || !sameIdentity()) throw cause;
       // The refusal was this browser's own freshness guard: nothing was sent
