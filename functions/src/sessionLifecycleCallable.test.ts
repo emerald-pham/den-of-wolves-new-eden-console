@@ -2215,3 +2215,41 @@ describe('#597 one open-seat rule for resume and the heartbeat', () => {
     expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'open', holderUid: null });
   });
 });
+
+// #618 item 4: the #597 rule's remaining cases. Only an ordinary player
+// reclaims; a facilitator and a player escaping a destroyed ship never do, on
+// either path, including the resume branch that repairs a missing canonical seat.
+describe('#597 open-seat rule: facilitators and pending escapes', () => {
+  function withOpenOwnSeat(fields: StoredDocument = {}) {
+    session({ phase: 'active', activeRoleIds: ['admiral'] });
+    player({ assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral', ...fields });
+    put('sessions/s1/seats/admiral', { roleId: 'admiral', status: 'open', holderUid: null, claimedAt: null });
+  }
+  const bothPaths = async () => {
+    await refreshPresence.run(request({ sessionId: 's1' })).catch(() => undefined);
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'open', holderUid: null });
+    put('sessions/s1/players/u1', { ...read('sessions/s1/players/u1'), connected: false });
+    await resumeSession.run(request({ sessionId: 's1' })).catch(() => undefined);
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'open', holderUid: null });
+  };
+
+  it('a facilitator never reclaims an open seat its pointer names, on either path', async () => {
+    withOpenOwnSeat({ role: 'gm' });
+    await bothPaths();
+  });
+
+  it('a player escaping a destroyed ship never reclaims an open seat its pointer names, on either path', async () => {
+    withOpenOwnSeat({ escapeState: { status: 'pending', shipId: 'aegis', destructionEventId: 'e1', revision: 1 } });
+    await bothPaths();
+  });
+
+  it('a facilitator resuming with a pointer to a missing canonical seat does not claim it', async () => {
+    session({ phase: 'active', activeRoleIds: ['admiral'] });
+    player({ role: 'gm', assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral', connected: false });
+
+    await resumeSession.run(request({ sessionId: 's1' })).catch(() => undefined);
+
+    expect(read('sessions/s1/seats/admiral')?.holderUid ?? null).toBeNull();
+    expect(read('sessions/s1/players/u1')).toMatchObject({ seatId: null });
+  });
+});
