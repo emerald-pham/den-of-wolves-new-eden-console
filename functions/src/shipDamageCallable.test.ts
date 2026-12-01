@@ -816,7 +816,7 @@ it('#611 tells the facilitator which craft blocks a destruction and how to clear
   const refusal = addShipDamage.run(damageRequest(data));
   await expect(refusal).rejects.toMatchObject({ code: 'failed-precondition', details: { commandError: 'conflict' } });
   await expect(refusal).rejects.toThrow(/Starlight/);
-  await expect(refusal).rejects.toThrow(/reclaim/i);
+  await expect(refusal).rejects.toThrow(/facilitator use Hand off control/);
   expect(mock.update).not.toHaveBeenCalled();
 });
 
