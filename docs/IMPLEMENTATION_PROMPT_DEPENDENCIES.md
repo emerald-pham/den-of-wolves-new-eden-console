@@ -792,7 +792,7 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 627 | EXTEND | done | none | none | none | none | none | none | none | none | none | X | Deny all direct gameplay writes. |
 | 628 | EXTEND | done | none | none | none | none | none | none | none | none | E-628-GM-INSTANCE-AUTHORITY | X | Enforce GM-instance authority everywhere. |
 | 629 | EXTEND | partial | none | none | none | none | none | none | none | none | E-AUDIT-629;E-CHECKPOINT-RECORDING-AUDIT-20260928;E-PC10-TICKETS-629;E-PC10-1-BP1-20261017 | X | Protect private projections comprehensively. |
-| 630 | PROVE | missing | 007;019;428 | none | none | none | none | none | none | none | E-AUDIT-630;E-PC10-TICKETS-630 | X | Prove server-owned randomness. |
+| 630 | PROVE | done | 007;019;428 | none | none | none | none | none | none | none | E-AUDIT-630;E-PC10-TICKETS-630 | X | Prove server-owned randomness. |
 | 631 | EXTEND | partial | none | none | none | none | none | none | none | none | E-631-PRESENCE-COALESCE;E-631-CALLABLE-LIMITS-PARTIAL;E-PC10-TICKETS-631 | X | Rate-limit expensive callables. |
 | 632 | EXTEND | done | 015 | none | none | none | none | none | none | none | E-AUDIT-632;E-632-VERIFIED | X | Reject malformed and oversized payloads. |
 | 633 | EXTEND | done | 012;015 | none | none | none | none | none | none | none | E-AUDIT-633;E-633-RETRY-GUIDANCE | X | Return safe retry guidance. |

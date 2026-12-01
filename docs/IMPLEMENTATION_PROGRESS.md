@@ -17,9 +17,9 @@ session can resume at the first unresolved acceptance.
 <!-- Generated from the saved docs/implementation-prompts.json snapshot; after tracker state changes, run npm run prompt-tracker -- export. -->
 ## Progress
 
-**703 / 751 prompts complete (93.61%)**
+**704 / 751 prompts complete (93.74%)**
 
-Status breakdown: **703 done · 11 partial · 37 missing**.
+Status breakdown: **704 done · 11 partial · 36 missing**.
 
 Active prompt: **none**
 
@@ -1106,7 +1106,7 @@ release classification and evidence.
 | 627 | done | non-feature | 0.4.0 | Existing server-only Firestore write rules are verified across populated session, gameplay, private projection, request and audit paths. Connected player and facilitator clients cannot create, merge into or delete those records, including session state, seats, roles, secrets, events, mission hands, attack/crisis outcomes and server state. The permitted own-display-name update remains a positive control; role, seat, fleet group and presence changes are separately denied. The combined rules suite passes 100 tests. No production rule or gameplay behavior changed. |
 | 628 | done | non-feature | 0.3.99 | Implemented GM-instance authority for ship and role console interventions with private revocable ship grants, owner-only projection, stale-instance cleanup, replay-safe checks, and Observer read-only enforcement. Validated by focused callable/composition tests, Firestore rules coverage, responsive production ShipConsole checks, and independent Terra review. |
 | 629 | partial | non-feature | — | Partial: source inspection confirms current loyalty, Wolf, organiser-chart, and mission-hand paths with focused rules/callable tests; a cached private-navigation leak was reproduced and fixed by stripping the projection from new and legacy persisted sessions. The PC01 scout-result transaction now produces private discovery notes, with requester-bound callable reads and focused privacy tests; the earlier no-producer statement is superseded by the 2026-09-28 source audit. Coverage of all hidden rolls/bonuses and ordinary live entitlement paths remains incomplete, so this prompt remains partial. |
-| 630 | missing | non-feature | — | Planned [PROVE] prompt; no accepted gameplay proof has been recorded yet. |
+| 630 | done | non-feature | — | Planned [PROVE] prompt; no accepted gameplay proof has been recorded yet. |
 | 631 | partial | non-feature | — | The existing private per-session/authenticated-UID limiter now also protects the collection scans in confirmSetup (12/min), startGame (6/min), declareWolfAttack (6/min), and runMaintenance (30/min). Completed receipt replays return before charging; attempts that scan and then fail consume budget, while transaction authority, collision, and replay checks remain in place. Bursts are sized for deliberate setup iteration, quick one-time phase corrections, and repeated maintenance actions. Existing resumeSession, getSessionPresence, listGmInstances, and rollDice limits remain. P631 remains partial: platform maxInstances capacity saturation and its operational evidence are still outstanding. |
 | 632 | done | non-feature | — | Production callable boundaries now reject malformed or oversized maintenance and presence payloads before authority preflight. The server derives limits from the printed/domain maintenance catalogs, validates canonical console and refuel IDs while preserving the form's empty Do not refuel sentinel, and preserves omitted versus explicit-null presence semantics; broader already-guarded payload fields remain unchanged and no new UI or game rule is claimed. |
 | 633 | done | non-feature | — | The join-code limiter returns a bounded machine-readable retryAfterSeconds hint with the existing unavailable-service taxonomy. Client command normalization preserves only that bounded timing and static guidance, while the launcher and communication notice show a safe retry wait without server prose. Civil Unrest, away-mission discard, and Hummingbird action panels now use the same static taxonomy guidance; existing mutation outbox authority and replay boundaries remain unchanged, with no automatic replay added. |

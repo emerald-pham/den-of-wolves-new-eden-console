@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-01T12:17:00.949Z",
+  "generatedAt": "2026-12-01T12:40:46.151Z",
   "originSourceSha256": "8536b573f44cde0e480b12cf427c3bb5668f33d6564f393572964f1679086f3f",
-  "catalogSha256": "6b12e82a03c4f8f6fbb76439e207fdd677bf55a57e27af32b4e6645e8238f9fb",
+  "catalogSha256": "04cb1e15969bbf67a6bbcd960e4f3a6f4c6dd651781e05dcb4f9259cecd24617",
   "issueStates": [
     {
       "migrationId": "DOW-PROMPT-181",
@@ -660,17 +660,19 @@
     {
       "migrationId": "DOW-PROMPT-630",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PC10_4_EXECUTION_RECORD.md#p630-server-owned-randomness-coverage"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-631",
