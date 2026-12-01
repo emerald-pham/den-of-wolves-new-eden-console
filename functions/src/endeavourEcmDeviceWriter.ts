@@ -1,13 +1,13 @@
 import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
-import { boundCoreConsoleRole } from './consoleRolePolicy';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import {
   endeavourControlRevision,
   endeavourScientistAdmissionWording,
   endeavourScientistHolderUid,
+  requireEndeavourScientist,
 } from './endeavourScientistAuthority';
 import {
   activateEndeavourEcmDevice as resolveEndeavourEcmDevice,
@@ -24,10 +24,7 @@ import {
   type NavigationState,
 } from './navigationProjection';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { admitActor, requireSignedInUid } from './actor';
-import { ROLE_IDS } from './roleConfiguration';
-import { parseShuttleControl } from './shuttleControl';
-import { isResourceShipId } from './resources';
+import { requireSignedInUid } from './actor';
 import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 
 type RecordValue = Record<string, unknown>;
@@ -126,53 +123,27 @@ function fingerprintFor(uid: string, command: EndeavourEcmDeviceCommand): Endeav
   };
 }
 
-/** The ECM Device's own wording for the Scientist and Endeavour holder refusals. */
+/** The ECM Device's own wording for each Scientist refusal. */
 const ECM_SCIENTIST_DENIALS = Object.freeze({
   actor: 'Only the current connected Shepherd Scientist may use the ECM Device.',
+  escaping: 'An active Shepherd Scientist aboard a ship is required.',
+  roster: 'The Shepherd Scientist role is not active in this session.',
   holder: 'Only the current Endeavour holder may use the ECM Device.',
+  fleetState: 'The authoritative Shepherd fleet state is unavailable.',
+  group: 'The Scientist is outside the current Shepherd fleet group.',
 });
 
-async function requireCurrentScientist(
+/** The shared Scientist check, keeping the ECM Device's fleet-N group id form. */
+function requireCurrentScientist(
   tx: Transaction,
   session: DocumentSnapshot,
   actor: DocumentSnapshot,
   sessionId: string,
   uid: string,
-): Promise<Readonly<{ controlRevision: number; groupId: string; activeVesselIds: readonly string[] }>> {
-  const now = new Date();
-  if (!admitActor(['active-player', 'player-role'], { uid, player: actor, now }).admitted ||
-      actor.get('replacementRoleId') != null ||
-      boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist') {
-    throw new HttpsError('permission-denied', ECM_SCIENTIST_DENIALS.actor);
-  }
-  if (!admitActor(['not-escaping'], { uid, player: actor, now }).admitted) {
-    throw new HttpsError('permission-denied', 'An active Shepherd Scientist aboard a ship is required.');
-  }
-
-  const activeRoleIds = session.get('activeRoleIds');
-  if (!Array.isArray(activeRoleIds) || activeRoleIds.some((roleId) =>
-    typeof roleId !== 'string' || !ROLE_IDS.includes(roleId as typeof ROLE_IDS[number])) ||
-      new Set(activeRoleIds).size !== activeRoleIds.length || !activeRoleIds.includes('shepherd-scientist')) {
-    throw new HttpsError('permission-denied', 'The Shepherd Scientist role is not active in this session.');
-  }
-  const control = parseShuttleControl(session.get('shuttleControl'))?.endeavour;
-  if (!control || control.ownerRoleId !== 'shepherd-scientist' || control.holderUid !== uid) {
-    throw new HttpsError('permission-denied', ECM_SCIENTIST_DENIALS.holder);
-  }
-  const activeVesselIds = session.get('activeVesselIds');
-  const groupId = actor.get('fleetGroupId');
-  if (typeof groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(groupId) ||
-      !Array.isArray(activeVesselIds) || activeVesselIds.some((shipId) =>
-        typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-      new Set(activeVesselIds).size !== activeVesselIds.length || !activeVesselIds.includes('shepherd')) {
-    throw new HttpsError('failed-precondition', 'The authoritative Shepherd fleet state is unavailable.');
-  }
-  const groupSnapshot = await tx.get(getFirestore().doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-  const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-  if (!group || group.id !== groupId || !group.memberUids.includes(uid) || !group.vesselIds.includes('shepherd')) {
-    throw new HttpsError('permission-denied', 'The Scientist is outside the current Shepherd fleet group.');
-  }
-  return { controlRevision: control.revision, groupId, activeVesselIds: activeVesselIds as string[] };
+): ReturnType<typeof requireEndeavourScientist> {
+  return requireEndeavourScientist({
+    tx, session, actor, sessionId, uid, denials: ECM_SCIENTIST_DENIALS, fleetGroupIdPattern: /^fleet-[1-9][0-9]*$/,
+  });
 }
 
 function canonicalFleetGroups(value: { docs: readonly DocumentSnapshot[] }): readonly FleetGroupRecord[] {

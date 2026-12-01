@@ -4,12 +4,12 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { playerRecordMeets } from './actor';
 import type { CommandFingerprint } from './commandIdempotency';
-import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import { endeavourScientistAdmissionWording, requireShepherdGroupMember } from './endeavourScientistAuthority';
 import { endeavourResearchTrack } from './endeavourResearch';
 import { requireEndeavourScienceDeviceBuilt } from './endeavourScienceDevices';
 import { parseWolfAgentDetectorState, reserveWolfAgentDetectorTest } from './endeavourWolfAgentDetector';
 import { detectorReportedWolf } from './pc09SpecialistMechanics';
-import { fleetGroupRecord } from './fleetGroups';
 import { turnPhaseState } from './turnZero';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
 
@@ -54,16 +54,17 @@ const DETECTOR_SCIENTIST_DENIAL = 'Only the current Shepherd Scientist can use t
 const DETECTOR_HOLDER_DENIAL = 'The Scientist must hold the Endeavour.';
 
 /** The module's actor denials in the detector's own wording, each permission-denied as before. */
-const DETECTOR_ADMISSION_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.freeze({
-  'missing-player': DETECTOR_SCIENTIST_DENIAL,
-  kicked: DETECTOR_SCIENTIST_DENIAL,
-  disconnected: DETECTOR_SCIENTIST_DENIAL,
-  'stale-presence': DETECTOR_SCIENTIST_DENIAL,
-  'not-player-role': DETECTOR_SCIENTIST_DENIAL,
-  'not-console-holder': DETECTOR_HOLDER_DENIAL,
+const DETECTOR_ADMISSION_WORDING = endeavourScientistAdmissionWording({
+  actor: DETECTOR_SCIENTIST_DENIAL,
+  holder: DETECTOR_HOLDER_DENIAL,
 });
 
-/** The uid holding Endeavour under the Scientist's control, the detector's declared console holder. */
+/**
+ * The uid holding Endeavour under the Scientist's control, the detector's declared console holder.
+ * It reads the raw control entry rather than `endeavourScientistHolderUid`, which refuses a
+ * malformed entry: the detector's admission stays as it was (see its open question in
+ * actionAdmission.ts) until a ticket decides to change it.
+ */
 function detectorHolderUid(session: DocumentSnapshot): unknown {
   const controls = session.get('shuttleControl');
   const endeavour = record(controls) && record(controls.endeavour) ? controls.endeavour : undefined;
@@ -94,11 +95,9 @@ async function requireDetectorScientist(input: Readonly<{
   if (typeof groupId !== 'string' || !Array.isArray(activeVessels) || !activeVessels.includes('shepherd')) {
     throw new HttpsError('failed-precondition', 'The current Shepherd fleet state is unavailable.');
   }
-  const groupSnapshot = await tx.get(getFirestore().doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-  const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-  if (!group || group.id !== groupId || !group.memberUids.includes(uid) || !group.vesselIds.includes('shepherd')) {
-    throw new HttpsError('permission-denied', 'The Scientist is outside the current Shepherd group.');
-  }
+  await requireShepherdGroupMember({
+    tx, sessionId, groupId, uid, denial: 'The Scientist is outside the current Shepherd group.',
+  });
   const currentTurn = session.get('currentTurn');
   if (session.get('phase') !== 'active' || !Number.isSafeInteger(currentTurn) ||
       currentTurn !== input.expectedCycle) {

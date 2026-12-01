@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -28,6 +28,15 @@ const VOYAGE_TARGETS = [
   ['host-state-label', '.voyage33-movement__readout:nth-child(2) .voyage33-movement__label'],
 ];
 const VOYAGE_CAPTION_SIZE_REM = 0.68;
+// The issued CIC mono token. #614 put a deliberate Apple monospace (ui-monospace,
+// then Menlo) before the faces PC01 named, which macOS and iOS do not carry, so
+// they stop falling through to Courier. PC01's source names PC01_MONO_STACK;
+// the reference is rendered with exactly that one token swapped for the
+// accepted stack, so on every platform the comparison measures layout drift,
+// not the reviewed change of face. On Linux (the CI gate) both stacks paint
+// Liberation Mono, so the swap changes nothing there.
+const CIC_MONO_STACK = 'ui-monospace, Menlo, "SFMono-Regular", Consolas, "Liberation Mono", monospace';
+const PC01_MONO_STACK = '"SFMono-Regular", Consolas, "Liberation Mono", monospace';
 const MIN_METADATA_CONTRAST = 4.5;
 
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -400,6 +409,12 @@ async function preparePc01Reference() {
       maxBuffer: 16 * 1024 * 1024,
     });
     await symlink(resolve(ROOT, 'node_modules'), resolve(root, 'node_modules'), 'dir');
+    // #614: render PC01 with the accepted mono stack (see CIC_MONO_STACK).
+    const pc01Tokens = resolve(root, 'src/styles/cic.css');
+    const tokens = await readFile(pc01Tokens, 'utf8');
+    const pc01Mono = `--cic-mono: ${PC01_MONO_STACK};`;
+    assert.equal(tokens.split(pc01Mono).length, 2, 'PC01 defines its mono token once, as PC01_MONO_STACK.');
+    await writeFile(pc01Tokens, tokens.replace(pc01Mono, `--cic-mono: ${CIC_MONO_STACK};`));
     return root;
   } catch (error) {
     await rm(root, { recursive: true, force: true });
@@ -770,7 +785,7 @@ function auditVoyageSurface(cases) {
       `${key}: fixture motion mode was ${entry.appMotionMode}.`);
     check(entry.pageGeometry.scrollWidth <= entry.viewport.width + 1,
       `${key}: rendered page overflows horizontally (${entry.pageGeometry.scrollWidth}px).`);
-    check(normalizeFamily(entry.tokens.mono) === normalizeFamily('"SFMono-Regular", Consolas, "Liberation Mono", monospace'),
+    check(normalizeFamily(entry.tokens.mono) === normalizeFamily(CIC_MONO_STACK),
       `${key}: the CIC mono token changed unexpectedly.`);
     for (const target of entry.targets) {
       const label = `${key}/${target.name}`;

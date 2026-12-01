@@ -12,7 +12,11 @@
  *   `{ mergeFields }` replaces only those top-level fields; both create a
  *   missing document;
  * - `create` refuses, at commit, a document that exists by then, and commits
- *   nothing else from the transaction.
+ *   nothing else from the transaction;
+ * - `MEMORY_DELETE_FIELD` stands in for `FieldValue.delete()`: as an `update`
+ *   or merging `set` value it removes that field;
+ * - reading a collection reference returns its direct child documents as
+ *   `docs`, with `size` and `empty`, as a query snapshot does.
  *
  * It is test-only: `functions/tsconfig.json` keeps `src/testing` out of the
  * deployed build.
@@ -22,6 +26,12 @@ export type MemoryFields = Record<string, unknown>;
 
 export type MemoryReference = Readonly<{ path: string; id: string }>;
 
+/** A collection reference: reading it returns its direct child documents. */
+export type MemoryCollectionReference = Readonly<{ path: string; id: string; kind: 'collection' }>;
+
+/** The stand-in for `FieldValue.delete()`: a written field with this value is removed. */
+export const MEMORY_DELETE_FIELD: unique symbol = Symbol('memory-delete-field');
+
 export type MemorySnapshot = Readonly<{
   exists: boolean;
   id: string;
@@ -30,7 +40,14 @@ export type MemorySnapshot = Readonly<{
   data(): MemoryFields | undefined;
 }>;
 
+export type MemoryQuerySnapshot = Readonly<{
+  docs: readonly MemorySnapshot[];
+  size: number;
+  empty: boolean;
+}>;
+
 export interface MemoryTransaction {
+  get(reference: MemoryCollectionReference): Promise<MemoryQuerySnapshot>;
   get(reference: MemoryReference): Promise<MemorySnapshot>;
   set(
     reference: MemoryReference,
@@ -43,7 +60,10 @@ export interface MemoryTransaction {
 }
 
 export interface MemoryFirestore {
-  readonly db: Readonly<{ doc(path: string): MemoryReference }>;
+  readonly db: Readonly<{
+    doc(path: string): MemoryReference;
+    collection(path: string): MemoryCollectionReference;
+  }>;
   runTransaction<T>(work: (tx: MemoryTransaction) => Promise<T>): Promise<T>;
   /** Write a document outside any transaction, as a test fixture. */
   seed(path: string, fields: MemoryFields): void;
@@ -77,7 +97,8 @@ function merged(current: MemoryFields, fields: MemoryFields): MemoryFields {
         ? child : {};
       cursor = cursor[part] as MemoryFields;
     }
-    cursor[parts.at(-1)!] = structuredClone(value);
+    if (value === MEMORY_DELETE_FIELD) delete cursor[parts.at(-1)!];
+    else cursor[parts.at(-1)!] = structuredClone(value);
   }
   return next;
 }
@@ -89,9 +110,12 @@ function isMap(value: unknown): value is MemoryFields {
 function deepMerged(current: MemoryFields, fields: MemoryFields): MemoryFields {
   const next = structuredClone(current);
   for (const [field, value] of Object.entries(fields)) {
-    next[field] = isMap(value) && isMap(next[field])
-      ? deepMerged(next[field] as MemoryFields, value)
-      : structuredClone(value);
+    if (value === MEMORY_DELETE_FIELD) delete next[field];
+    else {
+      next[field] = isMap(value) && isMap(next[field])
+        ? deepMerged(next[field] as MemoryFields, value)
+        : structuredClone(value);
+    }
   }
   return next;
 }
@@ -115,11 +139,22 @@ export function createMemoryFirestore(): MemoryFirestore {
     const creates: string[] = [];
     const pending = new Map<string, MemoryFields | undefined>();
     const current = (path: string) => (pending.has(path) ? pending.get(path) : documents.get(path));
+    function read(target: MemoryCollectionReference): Promise<MemoryQuerySnapshot>;
+    function read(target: MemoryReference): Promise<MemorySnapshot>;
+    async function read(
+      target: MemoryReference | MemoryCollectionReference,
+    ): Promise<MemorySnapshot | MemoryQuerySnapshot> {
+      if (writes.length > 0) throw new Error('Firestore transactions require all reads before any write.');
+      if (!('kind' in target)) return snapshot(target.path);
+      const prefix = `${target.path}/`;
+      const docs = [...documents.keys()]
+        .filter((path) => path.startsWith(prefix) && !path.slice(prefix.length).includes('/'))
+        .sort()
+        .map(snapshot);
+      return { docs, size: docs.length, empty: docs.length === 0 };
+    }
     const tx: MemoryTransaction = {
-      async get(target) {
-        if (writes.length > 0) throw new Error('Firestore transactions require all reads before any write.');
-        return snapshot(target.path);
-      },
+      get: read,
       set(target, fields, options) {
         const value = options?.merge
           ? deepMerged(current(target.path) ?? {}, fields)
@@ -160,7 +195,10 @@ export function createMemoryFirestore(): MemoryFirestore {
   }
 
   return {
-    db: { doc: reference },
+    db: {
+      doc: reference,
+      collection: (path) => ({ ...reference(path), kind: 'collection' as const }),
+    },
     runTransaction,
     seed: (path, fields) => { documents.set(path, structuredClone(fields)); },
     read: (path) => {

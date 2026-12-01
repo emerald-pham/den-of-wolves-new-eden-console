@@ -50,6 +50,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { boundedTeardown } from './proof-teardown.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/test-pc10-3-station-loss.emulator.mjs';
@@ -380,9 +381,14 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
         evidence.completedAt = new Date().toISOString();
         await writeFile(join(evidenceDirectory, 'pc10-3-station-loss.json'), `${JSON.stringify(evidence, null, 2)}\n`);
       } finally {
-        await browser?.close();
-        if (f) { await f.cleanup(); await f.db.terminate(); }
-        await app?.stop();
+        // #610: every step is bounded and the dev server is always stopped.
+        evidence.teardown = await boundedTeardown([
+          { name: 'browser.close', timeoutMs: 30_000, run: () => browser?.close() },
+          { name: 'session cleanup', timeoutMs: 60_000, run: () => f?.cleanup() },
+          { name: 'firestore terminate', timeoutMs: 15_000, run: () => f?.db.terminate() },
+          { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
+        ], { log: console.log });
+        await writeFile(join(evidenceDirectory, 'teardown.json'), `${JSON.stringify(evidence.teardown, null, 2)}\n`).catch(() => {});
       }
     });
 
