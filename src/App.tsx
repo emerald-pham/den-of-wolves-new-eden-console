@@ -111,6 +111,7 @@ function AppRoutes() {
   const localDradisNavigation = useFleetGroupNavigation(requiresLocalDradis);
   const communicationError = useSessionStore((state) => state.communicationError);
   const sessionId = session?.id;
+  const sessionClosed = session?.phase === 'closed';
   const playerUid = me?.uid;
   const playerRole = me?.role;
   const gmInstanceId = useSessionStore((state) => state.gmInstance?.id);
@@ -170,7 +171,9 @@ function AppRoutes() {
   }, [communicationError?.kind, location.pathname, navigate]);
 
   useEffect(() => {
-    if (!sessionId || !playerUid) return;
+    // A closed session is retained history: its frozen debrief arrived with
+    // the resume reply and no live listener may reopen operational reads.
+    if (!sessionId || !playerUid || sessionClosed) return;
     let active = true;
     const identity = `${sessionId}:${playerUid}`;
     const listenerGeneration = playerListenerIdentity.current === identity
@@ -206,7 +209,7 @@ function AppRoutes() {
       listener.dispose();
       unsubscribe();
     };
-  }, [gmInstanceId, identityHydrationRevision, playerAuthority, playerRole, playerUid, sessionId]);
+  }, [gmInstanceId, identityHydrationRevision, playerAuthority, playerRole, playerUid, sessionClosed, sessionId]);
 
   useEffect(() => {
     if (gmAccessAuthenticatedAt === null) return;

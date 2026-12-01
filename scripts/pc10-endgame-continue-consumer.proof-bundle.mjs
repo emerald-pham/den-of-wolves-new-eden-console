@@ -8,8 +8,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
  * The real EndgameDialog (with the real FocusDialog and focus hook) beneath an
- * ordinary Roles return link. Only the session store is an inert port: the page
- * publishes server snapshots through window.__proofStore.publish.
+ * ordinary Roles return link. The session store and the GM lifecycle commands
+ * are inert ports: the page publishes server snapshots through
+ * window.__proofStore.publish.
  */
 export async function endgameContinueBundle() {
   return {
@@ -33,12 +34,23 @@ export async function endgameContinueBundle() {
     platform: 'browser',
     jsx: 'automatic',
     alias: { '@': resolve(root, 'src') },
+    loader: { '.css': 'empty' },
     plugins: [{
       name: 'endgame-continue-inert-store',
       setup(builder) {
-        builder.onResolve({ filter: /^@\/store\/useSessionStore$/ }, args => ({
+        builder.onResolve({ filter: /^@\/(store\/useSessionStore|lib\/sessionService)$/ }, args => ({
           path: args.path,
           namespace: 'proof-port',
+        }));
+        // The dialog's GM lifecycle commands are inert here: this harness
+        // proves the member Continue route, not a server debrief action.
+        builder.onLoad({ filter: /^@\/lib\/sessionService$/, namespace: 'proof-port' }, () => ({
+          loader: 'js',
+          contents: `
+            const unavailable = () => Promise.reject(new Error('Lifecycle commands are not part of this proof.'));
+            export const beginSessionDebrief = unavailable;
+            export const closeSession = unavailable;
+          `,
         }));
         builder.onLoad({ filter: /.*/, namespace: 'proof-port' }, () => ({
           loader: 'js',

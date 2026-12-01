@@ -47,6 +47,9 @@ const terminalFreezeExemptions = new Set([
   'assignRole', 'releaseRole', 'assignLoyalty', 'setCapybaraEnabled', 'setDioneEnabled',
   'setActiveRoleEnabled', 'setActiveRoleConfiguration', 'applyRolePreset',
   'claimSeat', 'releaseSeat', 'startSinglePlayerDemo', 'setDebriefMode',
+  // Server-owned terminal lifecycle: entering debrief from an authoritative
+  // failure is only legal after gameplay has frozen.
+  'beginSessionDebrief', 'closeSession',
   // Read-only authority projections do not mutate gameplay state.
   'getCommissarPurgeAuthority', 'getCurrentMemberSession', 'getWolfRangeActionChoice',
   'getWolfForceFieldChoice', 'getWolfBoardingDefenceChoice',

@@ -508,3 +508,37 @@ describe('The N/O rules edition locks once the Nebula follows it (#586)', () => 
       .resolves.toMatchObject({ edition: 'home', editionLocked: true });
   });
 });
+
+describe('E1.1 the Ring ending commits the one explained debrief', () => {
+  it('freezes the last-group Ring settlement through the real terminal commit for its entitled readers', async () => {
+    const { commitTerminal: realCommitTerminal, sessionDebriefProjection } = await import('./sessionDebrief');
+    const wired = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
+      requireShipAuthority, commitTerminal: realCommitTerminal, serverTimestamp: () => 'server-time' });
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await wired.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    await wired.execute(request(sabotage('final-sabotage', 4), 'gm'));
+
+    const session = documents.get('sessions/s1')!;
+    expect(session.phase).toBe('debrief');
+    expect(session.gameOutcome).toEqual({ type: 'game-outcome', result: 'success', cause: 'candidate-complete',
+      candidateCode: 'N', cycle: 6, occurredAt: '2026-10-05T12:00:00.000Z' });
+    const member = sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'shepherd'] });
+    expect(member).toMatchObject({ source: 'candidate', result: 'success', candidate: { code: 'N', groups: [{
+      requirements: [{ id: 'N-requirements', status: 'met' }],
+      losses: [{ shipId: 'shepherd', reason: 'left-behind' }],
+      humanCalls: [{ id: 'ring-far-side-sabotage', cycle: 6 }],
+    }] } });
+    expect(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-2', vesselIds: [] })?.candidate)
+      .toEqual({ code: 'N', groups: [] });
+  });
+
+  it('is wired to the deployed candidate callables with the server survivor ledger', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('const candidateCallables = createCandidateCallables({');
+    const wiring = source.slice(start, source.indexOf('});', start));
+    expect(start).toBeGreaterThan(-1);
+    expect(wiring).toMatch(/\bcommitTerminal\b/);
+    expect(wiring).toMatch(/survivorOutcome: \(session, cycle, occurredAt\) => survivorOutcomeForSession\(/);
+  });
+});

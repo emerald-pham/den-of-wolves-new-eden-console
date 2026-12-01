@@ -3,6 +3,8 @@ import { getAuth as castingAdminAuth } from 'firebase-admin/auth';
 import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
 import { holdTurnAdvancePhase } from './turnInterstitial';
 import { parsedMemberSessionDetails } from './memberSession';
+import { commitTerminal } from './sessionDebrief';
+import { createSessionDebriefCommands } from './sessionDebriefCallable';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
 import { createTurnInterstitialHandler } from './turnInterstitialCallable';
 import { createUnionCraftStartingHostHandler } from './unionCraftSetupCallable';
@@ -1306,13 +1308,15 @@ export const jumpSmallShip = onCall((request) =>
   smallShipJumpCallables.jumpSmallShip(request));
 
 // Candidate paths (Ring N, Nebula O, Station P) ported from the preserved PC10
-// candidate. The ending transaction is not wired here: the debrief family
-// supplies `commitTerminal`. Until then the action that would settle every
-// active vessel fails closed and keeps its choices for an exact retry.
+// candidate. The action that settles every active vessel freezes the one
+// explained debrief through the shared terminal commit, in the same transaction.
 const candidateCallables = createCandidateCallables({
   db, serverTimestamp: () => FieldValue.serverTimestamp(),
   requireShipAuthority: (tx, sessionId, uid, shipId, instanceId) =>
     requireShipCounterAuthority(tx, sessionId, uid, shipId, instanceId, false, true),
+  commitTerminal,
+  survivorOutcome: (session, cycle, occurredAt) => survivorOutcomeForSession(session.id, session,
+    shipDamage(session.get('shipDamage')), cycle, occurredAt),
 });
 
 export const readCandidateWorkspace = onCall((request) => candidateCallables.read(request));
@@ -4635,14 +4639,11 @@ function advanceTurnInTransaction(
     if (pursuitAuthority?.legacyMigration) {
       writeTurnPursuitState(tx, sessionId, pursuitAuthority, false);
     }
-    tx.update(sessionRef, {
-      currentTurn: maxTurn,
-      phase: 'debrief',
-      turnPhase: FieldValue.delete(),
-      turnState: FieldValue.delete(),
-      turnStartAnnouncement: FieldValue.delete(),
-      pendingTeamAnnouncements: FieldValue.delete(),
-      fleetTicker,
+    // The final cycle enters debrief through the same one-shot terminal
+    // commit as every other ending, freezing the survivor ledger it reports.
+    commitTerminal(tx, sessionRef, session, {
+      source: 'final-cycle',
+      committedAt: tickerTime,
       survivorOutcome: survivorOutcomeForSession(
         sessionId,
         session,
@@ -4650,17 +4651,24 @@ function advanceTurnInTransaction(
         maxTurn,
         tickerTime,
       ),
-      ...(expiredTurnResources
-        ? {
-          maintenanceCycles: expiredTurnResources.maintenanceCycles,
-          shuttleFuelled: expiredTurnResources.shuttleFuelled,
-        }
-        : {}),
-      ...additionalFields,
-      ...(pursuitAuthority?.legacyHeaderPresent
-        ? { pursuitGroups: removeLegacyNavigationField() }
-        : {}),
-      updatedAt: FieldValue.serverTimestamp(),
+      sessionPatch: {
+        currentTurn: maxTurn,
+        turnPhase: FieldValue.delete(),
+        turnState: FieldValue.delete(),
+        turnStartAnnouncement: FieldValue.delete(),
+        pendingTeamAnnouncements: FieldValue.delete(),
+        fleetTicker,
+        ...(expiredTurnResources
+          ? {
+            maintenanceCycles: expiredTurnResources.maintenanceCycles,
+            shuttleFuelled: expiredTurnResources.shuttleFuelled,
+          }
+          : {}),
+        ...additionalFields,
+        ...(pursuitAuthority?.legacyHeaderPresent
+          ? { pursuitGroups: removeLegacyNavigationField() }
+          : {}),
+      },
     });
     return {
       currentTurn: maxTurn,
@@ -19226,6 +19234,11 @@ function publicMemberSessionSource(sessionSnap: DocumentSnapshot, sessionId: str
 
 const currentMemberSessionReader = createCurrentMemberSessionReader({ db, projectSession: publicMemberSessionSource });
 export const getCurrentMemberSession = onCall(async request => currentMemberSessionReader(request));
+const sessionDebriefCommands = createSessionDebriefCommands({ db, isLiveGmInstance });
+/** A live GM freezes an authoritative failure into the one immutable debrief. */
+export const beginSessionDebrief = onCall(request => sessionDebriefCommands.begin(request));
+/** A live GM moves the committed debrief to closed retention; play stays frozen. */
+export const closeSession = onCall(request => sessionDebriefCommands.close(request));
 
 /** Redeem a legacy four-digit or current six-digit code and register presence. */
 export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
@@ -19509,7 +19522,28 @@ export const resumeSession = onCall<{ sessionId?: string }>(async (request) => {
     );
   }
   if (sessionSnap.get('phase') === 'closed') {
-    throw commandError('failed-precondition', 'That session has closed.', 'terminal-session');
+    // Closed history is a read-only reload for the original member. The
+    // current-member reader rechecks identity, role, group and kick status in
+    // its own read transaction; this branch restores no presence, seat,
+    // station or active membership, so no new play can follow.
+    const historical = await currentMemberSessionReader({ auth: { uid }, data: { sessionId } });
+    await enforceExpensiveCallableRateLimit(db, { callableName: 'resumeSession', sessionId, uid });
+    const role = playerSnap.get('role') === 'gm' ? 'gm' : 'player';
+    const generation = playerSnap.get('connectionGeneration');
+    return {
+      player: {
+        uid,
+        sessionId,
+        displayName: cleanName(playerSnap.get('displayName'), 'Player', 40),
+        role,
+        seatId: null,
+        ...(role === 'player' ? { fleetGroupId: historical.groupId } : {}),
+        activeConsoleRoleId: null,
+        connectionGeneration: Number.isSafeInteger(generation) && Number(generation) >= 1 ? Number(generation) : 1,
+        joinedAt: isoOf(playerSnap.get('joinedAt')),
+      },
+      session: historical.session,
+    };
   }
 
   await enforceExpensiveCallableRateLimit(db, { callableName: 'resumeSession', sessionId, uid });

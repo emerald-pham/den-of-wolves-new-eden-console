@@ -455,6 +455,15 @@ export const ACTION_ADMISSION = {
       'refused), or for a facilitator the scoped GM ship console write grant for that ship; a crew member ' +
       'who later lost the ship still reads back their own committed attempt.',
   },
+  beginSessionDebrief: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Requires a live GM instance before any receipt replay; commits only from a committed ' +
+      'failure or candidate success; an actor-bound request ID replays its original result, and a ' +
+      'competing request after the one commit reports it without writing again.',
+  },
   beginShuttleTransit: {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
@@ -576,6 +585,15 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedCycle', 'expectedPausedAt'],
     callSite: 'Any active session member of any role may clear the held cycle briefing; the ' +
       'current cycle and hold pausedAt must match.',
+  },
+  closeSession: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Requires a live GM instance before any receipt replay; closes only a debrief ' +
+      'whose frozen snapshot validates; an actor-bound request ID replays its original result, ' +
+      'and a competing close after the one commit reports it without writing again.',
   },
   commitAegisEnrichedWarheadChoice: {
     actor: [['active-player', 'player-role', 'console-holder']],
