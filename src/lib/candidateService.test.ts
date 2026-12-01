@@ -59,7 +59,7 @@ it('keeps the receipt pending if the current player changes group before it retu
   useSessionStore.setState({ me: { uid: 'u1', role: 'player', sessionId: 's1', fleetGroupId: 'fleet-1' } as never });
   expect(recoverCandidateAttempt('fleet-1')).toEqual(attempt);
 });
-it('does not overwrite an interrupted original request after the player changes fleet group', async () => {
+it('refuses to send another request over an interrupted original after a fleet-group change, keeping the original recoverable in its group', async () => {
   const attempt = createCandidateAttempt(choice);
   transport.call.mockRejectedValueOnce(new Error('network interrupted'));
   await expect(executeCandidateAttempt(attempt)).rejects.toThrow();
