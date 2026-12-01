@@ -368,9 +368,10 @@ test('at 844x390 with 200% text, Continue stays in view and leaves half the scre
 // Typography recheck of 0.5.89, finding R1: with 200% text, every numbered route
 // step keeps its whole number painted. Chromium exposes no box for a list marker,
 // so its painted extent is its rendered marker string ("7. ") measured in the
-// marker's own computed font: an outside marker ends where the step's line
-// starts, and an inside marker begins there. The number must lie within every
-// ancestor that clips it and within the route section's border.
+// marker's own computed font, and it ends where the step's first painted
+// character begins, whether the marker sits outside or inside the line and
+// however the line is indented. The number must lie within every ancestor that
+// clips it and within the route section's border.
 const ROUTE_NUMBER_SIZES = [
   { name: '320x844 with 200% text', width: 320, height: 844 },
   { name: '390x844 with 200% text', width: 390, height: 844 },
@@ -420,12 +421,12 @@ test('with 200% text, each numbered route step shows its whole number inside the
         section.querySelectorAll('ol').forEach(list => [...list.children].forEach((item, index) => {
           const number = list.start + index;
           const marker = getComputedStyle(item, '::marker');
-          const itemStyle = getComputedStyle(item);
           context.font = `${marker.fontStyle} ${marker.fontWeight} ${marker.fontSize} ${marker.fontFamily}`;
           const width = context.measureText(`${number}. `).width;
-          const lineStart = item.getBoundingClientRect().left + parseFloat(itemStyle.borderLeftWidth) +
-            parseFloat(itemStyle.paddingLeft);
-          const numberLeft = itemStyle.listStylePosition === 'inside' ? lineStart : lineStart - width;
+          const text = document.createRange();
+          text.setStart(item.firstChild, 0);
+          text.setEnd(item.firstChild, 1);
+          const numberLeft = text.getClientRects()[0].left - width;
           if (numberLeft < borderLeft - 0.5) {
             problems.push(`step ${number} starts ${(borderLeft - numberLeft).toFixed(1)}px outside the route border`);
           }
