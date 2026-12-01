@@ -3218,6 +3218,25 @@ describe('complete server-owned denial matrix', () => {
     await assertSucceeds(getDoc(doc(as('gm1'), `${SESSION}/shuttleControlAudit/handoff-1`)));
   });
 
+  // Where unheld craft parked off a destroyed ship reveals other fleet groups'
+  // ships, so it lives in the GM-only audit, not the member-readable damage draw.
+  it('keeps the record of unheld craft parked off a destroyed ship from members', async () => {
+    const path = `${SESSION}/shuttleControlAudit/damage-destroyed-dione`;
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), path), {
+        type: 'unheld-craft-at-destroyed-host', shipId: 'dione', eventId: 'damage-destroyed-dione',
+        unheldCraftAtDestroyedHosts: {
+          parked: [{ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis', tiedHostIds: [] }],
+          stranded: [],
+        },
+      });
+    });
+    await assertFails(getDoc(doc(as('alice'), path)));
+    await assertFails(getDocs(collection(as('alice'), `${SESSION}/shuttleControlAudit`)));
+    await assertSucceeds(getDoc(doc(as('gm1'), path)));
+    await assertSucceeds(getDocs(collection(as('gm1'), `${SESSION}/shuttleControlAudit`)));
+  });
+
   it('denies signed-out and stranger reads of private session collections', async () => {
     const signedOut = env.unauthenticatedContext().firestore();
     const stranger = as('stranger');

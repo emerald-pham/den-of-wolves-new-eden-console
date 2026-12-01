@@ -39,3 +39,26 @@ export function awayMissionSecretRollRead(
     },
   };
 }
+
+/**
+ * #620: the ships a facilitator delivery of a resolved mission may target now,
+ * as the server derives them (the same context its facilitatorDropOff command
+ * checks). The console shows this list; it decides nothing itself.
+ */
+export function facilitatorDropOffShipsRead(
+  missionId: string,
+  instanceId: string,
+): ReadSpec<readonly string[]> {
+  return {
+    callable: 'readFacilitatorDropOffShips',
+    payload: { missionId, instanceId },
+    parseReply: (data, { sessionId }) => {
+      if (typeof data !== 'object' || data === null) return undefined;
+      const reply = data as Record<string, unknown>;
+      if (reply.sessionId !== sessionId || reply.missionId !== missionId || !Array.isArray(reply.shipIds) ||
+          !reply.shipIds.every((shipId) => typeof shipId === 'string' && shipId.length > 0) ||
+          new Set(reply.shipIds).size !== reply.shipIds.length) return undefined;
+      return reply.shipIds as readonly string[];
+    },
+  };
+}

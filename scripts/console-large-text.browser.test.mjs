@@ -929,20 +929,20 @@ test('at 320x844 with 200% text, the Commissar target-ship choice keeps the page
 // mounted for real through Vite (scripts/large-text-panels-harness.tsx) with
 // the candidate service replaced by a fixed workspace.
 const CANDIDATE_SERVICE_STUB = `
-const path = (code) => ({ code, coordinate: code === 'N' ? '6798' : '4888',
-  title: code === 'N' ? 'Ancient Jump Ring' : 'Ancient Space Station', blockers: [],
+// #620 release 1: the client reads no Station (P) candidate data, so the stub
+// returns the Ring path in the client's own shape.
+const path = () => ({ code: 'N', coordinate: '6798', title: 'Ancient Jump Ring', blockers: [],
   nextActor: 'Each ship crew chooses its next action.', materials: 10, materialsRequired: 10, researchCount: 5,
-  researchRequired: 5, shuttleCommitted: true, repaired: true, liberated: code === 'P', chargeCapacity: 12,
-  requiredCapacity: 18, reactorShipIds: code === 'P' ? ['icebreaker'] : [], activated: false, sabotaged: false,
+  researchRequired: 5, shuttleCommitted: true, repaired: true, sabotaged: false,
   completed: false, canSabotage: false, researchChoices: [], engineeringShuttles: [],
   ships: [
-    { shipId: 'aegis', result: 'awaiting-choice', fuelCost: code === 'N' ? 5 : 0, reactorCapacity: code === 'P' ? 5 : 0, canAct: true, blocker: '' },
-    { shipId: 'refinery-124', result: code === 'N' ? 'crossed' : 'awaiting-choice', fuelCost: 5, reactorCapacity: 4, canAct: false,
+    { shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' },
+    { shipId: 'refinery-124', result: 'crossed', fuelCost: 5, canAct: false,
       blocker: 'Refinery-124 is short of fuel for the passage.' },
   ] });
 export async function readCandidateWorkspace() {
   return { type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6, revision: 3,
-    edition: 'home', editionLocked: true, paths: [path('N'), path('P')] };
+    edition: 'home', editionLocked: true, paths: [path()] };
 }
 export async function executeCandidateAttempt() { return { status: 'committed', summary: 'Committed.' }; }
 export function createCandidateAttempt(choice) { return { sessionId: 's1', requestId: 'r', ...choice }; }
@@ -1308,4 +1308,110 @@ test('at 390x844 with 200% text, the Icebreaker ship route has no horizontal ove
       ...(await splitTitleWords(page)).map(shownSplit));
   }, {rootFontSize: '32px'});
   assert.deepEqual(problems, [], `Icebreaker ship route at 390x844, 32px root:\n${problems.join('\n')}`);
+});
+
+// #621: the AEGIS ship console paints its ICN-blue accent on text and glyphs
+// (the nation line, the jump-drive eyebrow, the stepper glyphs, the back
+// arrow). Each one must reach the 4.5:1 the nation line on the Roles screen
+// holds (#612). Blue text is any text or glyph whose colour is blue-dominant;
+// its background is the same box screenshotted with that text hidden, so the
+// panel, its tint and the flag art behind it count.
+async function measureBlueTextContrast(page, within) {
+  const probes = await page.evaluate((within) => {
+    const blue = (color) => {
+      const scale = color.startsWith('color(srgb') ? 255 : 1;
+      const [r, g, b, alpha = 1] = color.replace(/^color\(srgb/, '').match(/[\d.]+/g).map(Number)
+        .map((value, index) => (index < 3 ? value * scale : value));
+      return alpha > 0.5 && b >= 160 && b - Math.max(r, g) >= 90 ? [r, g, b] : null;
+    };
+    const found = [];
+    for (const element of document.querySelector(within).querySelectorAll('*')) {
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      if (style.display === 'none' || style.visibility === 'hidden' || box.width < 2 || box.height < 2) continue;
+      const ownText = [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+      const parts = [ownText ? [style.color, 'text'] : null,
+        ...['::before', '::after'].map((pseudo) => {
+          const pseudoStyle = getComputedStyle(element, pseudo);
+          return /^["']./.test(pseudoStyle.content) ? [pseudoStyle.color, pseudo] : null;
+        })].filter(Boolean);
+      for (const [color, part] of parts) {
+        const rgb = blue(color);
+        if (!rgb) continue;
+        element.dataset.blueProbe = String(found.length);
+        found.push({index: found.length, rgb, part,
+          label: `${element.tagName.toLowerCase()}.${[...element.classList].join('.')}${part === 'text' ? '' : part}` +
+            ` "${(part === 'text' ? element.textContent : getComputedStyle(element, part).content).trim().slice(0, 30)}"`});
+      }
+    }
+    const hide = document.createElement('style');
+    hide.dataset.blueProbeHide = '';
+    hide.textContent = '[data-blue-probe], [data-blue-probe]::before, [data-blue-probe]::after, [data-blue-probe] * ' +
+      '{ color: transparent !important; text-shadow: none !important; caret-color: transparent !important; }';
+    document.head.append(hide);
+    return found;
+  }, within);
+  const results = [];
+  for (const probe of probes) {
+    // Scrolled into view, then only the part the viewport and every clipping or
+    // scrolling ancestor shows; a part no scroll can show is not checked.
+    const box = await page.evaluate(async (index) => {
+      const element = document.querySelector(`[data-blue-probe="${index}"]`);
+      element.scrollIntoView({block: 'center', inline: 'nearest'});
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const own = element.getBoundingClientRect();
+      let [left, top, right, bottom] = [Math.max(0, own.left), Math.max(0, own.top),
+        Math.min(innerWidth, own.right), Math.min(innerHeight, own.bottom)];
+      // The root and body hand their overflow to the viewport, already applied.
+      for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        const parentStyle = getComputedStyle(parent);
+        if (parentStyle.overflowX === 'visible' && parentStyle.overflowY === 'visible') continue;
+        const clip = parent.getBoundingClientRect();
+        [left, top, right, bottom] = [Math.max(left, clip.left), Math.max(top, clip.top),
+          Math.min(right, clip.right), Math.min(bottom, clip.bottom)];
+      }
+      return right - left >= 2 && bottom - top >= 2 ? {x: left, y: top, width: right - left, height: bottom - top} : null;
+    }, probe.index);
+    if (!box) continue;
+    const shot = await page.screenshot({clip: box});
+    const lowest = Math.min(...decodePng(shot).map((pixel) => contrast(probe.rgb, pixel)));
+    results.push({...probe, lowest});
+  }
+  await page.evaluate(() => document.querySelector('[data-blue-probe-hide]')?.remove());
+  return results;
+}
+
+const AEGIS_CONSOLE = {...ESCAPE_PAGES.find(({name}) => name === 'admiral-ship'), ready: '.console-workspace .jump-drive'};
+
+test('the AEGIS ship console\'s ICN-blue text and glyphs have readable contrast (#621)', async () => {
+  const failures = [];
+  let checked = 0;
+  for (const viewport of [DESKTOP, NARROW_PHONE]) {
+    await withConsolePage(AEGIS_CONSOLE, viewport, async (page) => {
+      await page.screenshot({path: `${EVIDENCE}/aegis-blue-text-${viewport.width}x${viewport.height}-root16.png`, fullPage: true});
+      for (const probe of await measureBlueTextContrast(page, '.ship-console')) {
+        checked += 1;
+        if (probe.lowest < MIN_TEXT_CONTRAST) {
+          failures.push(`${viewport.width}x${viewport.height} ${probe.label} in rgb(${probe.rgb.map(Math.round).join(', ')}) ` +
+            `reaches only ${probe.lowest.toFixed(2)}:1`);
+        }
+      }
+    });
+  }
+  assert.ok(checked > 0, 'the AEGIS console shows ICN-blue text');
+  assert.deepEqual(failures, [], `AEGIS console blue text below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
+});
+
+// #621: the Icebreaker ship route also fits a 320 px phone at 200% text: its
+// readouts are not cut and its headings keep whole words.
+test('at 320x844 with 200% text, the Icebreaker ship route keeps whole words and clips no readout (#621)', async () => {
+  let problems = [];
+  await withConsolePage(ICEBREAKER_PAGE, NARROW_PHONE, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/${ICEBREAKER_PAGE.name}-320x844-root32.png`, fullPage: true});
+    const {scroll, reaching} = await measurePageScroll(page);
+    if (scroll > 0) problems.push(`scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+    problems.push(...await measurePageFit(page), ...await measureClipping(page),
+      ...(await splitTitleWords(page)).map(shownSplit));
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Icebreaker ship route at 320x844, 32px root:\n${problems.join('\n')}`);
 });

@@ -14,6 +14,7 @@ import {
 import {
   applyAwayMissionLifecycleCommand,
   createAwayMissionLifecycleBootstrap,
+  dropOffAwaitsExplorationReveal,
   markAwayMissionOverrun,
   projectAwayMissionPrivateState,
   projectAwayMissionPublicState,
@@ -173,6 +174,13 @@ export interface AwayMissionSecretRoll {
 export interface LegacyPointerRedactionReply {
   readonly sessionId: string;
   readonly redactedPointers: number;
+}
+
+/** #620: the ships a facilitator delivery may target now; empty when the leader's own route stands. */
+export interface AwayMissionFacilitatorDropOffReply {
+  readonly sessionId: string;
+  readonly missionId: string;
+  readonly shipIds: readonly string[];
 }
 
 export interface AwayMissionSecretRollReply {
@@ -656,6 +664,45 @@ export function createAwayMissionLifecycleCallables(
     },
 
     /**
+     * #620: the ships a facilitator delivery of this resolved mission may target
+     * now, for a current GM with a live facilitator instance. The GM console
+     * cannot see the mission's system, so it shows this list rather than
+     * deciding: it is the same context the facilitatorDropOff command checks
+     * (empty while the Mission Leader still has a drop-off ship in play at the
+     * mission's system). Read-only; it writes nothing.
+     */
+    readFacilitatorDropOffShips: async (
+      request: AwayMissionLifecycleCallableRequest,
+    ): Promise<AwayMissionFacilitatorDropOffReply> => {
+      const actorUid = requirePathSafeActorUid(request.auth);
+      const { sessionId, missionId, instanceId } = parseSecretRollRequest(request.data, 'facilitator drop-off');
+      const p = missionPaths(sessionId, missionId, 'facilitator-drop-off', actorUid);
+      return dependencies.db.runTransaction(async (rawTransaction) => {
+        const transaction = rawTransaction as LifecycleTransaction;
+        await dependencies.requireActiveGm(rawTransaction, sessionId, actorUid, instanceId);
+        const [sessionSnapshot, missionSnapshot] = await Promise.all([
+          transaction.get(dependencies.db.doc(p.session)),
+          transaction.get(dependencies.db.doc(p.mission)),
+        ]);
+        if (!sessionSnapshot.exists) fail('not-found', 'No such session.');
+        if (!missionSnapshot.exists) fail('not-found', 'No such away mission.');
+        const missionData = requireSnapshotData(missionSnapshot, 'The away-mission state is malformed.');
+        const record = missionData.lifecycleRecord as AwayMissionLifecycleRecord | undefined;
+        if (!record || !isRecord(record) || !safePublicProjection(record) ||
+            record.sessionId !== sessionId || record.lifecycle.missionId !== missionId) {
+          fail('failed-precondition', 'This away mission has no committed lifecycle record.');
+        }
+        if (record.status !== 'resolved' || dropOffAwaitsExplorationReveal(record)) {
+          return { sessionId, missionId, shipIds: [] };
+        }
+        const context = await dependencies.deriveContext({ transaction: rawTransaction, sessionId, missionId,
+          session: sessionSnapshot, mission: missionSnapshot, record, commandType: 'facilitatorDropOff' });
+        validateGameContext(context, record.sourceCycle);
+        return { sessionId, missionId, shipIds: [...context.legalDropOffShipIds] };
+      });
+    },
+
+    /**
      * The session-wide form of that redaction (#461): one facilitator pass
      * rewrites every pre-0.5.77 K pointer of the session, so no mission's roll
      * has to be opened first. Current GM with a live facilitator instance
@@ -734,14 +781,15 @@ function parseLegacyRedactionRequest(value: unknown): Readonly<{ sessionId: stri
   return { sessionId, instanceId };
 }
 
-function parseSecretRollRequest(value: unknown): Readonly<{ sessionId: string; missionId: string; instanceId: string }> {
+function parseSecretRollRequest(value: unknown, label = 'secret roll'):
+Readonly<{ sessionId: string; missionId: string; instanceId: string }> {
   if (!isRecord(value) || !hasExactKeys(value, ['sessionId', 'missionId', 'instanceId'])) {
-    fail('invalid-argument', 'Invalid secret roll request.');
+    fail('invalid-argument', `Invalid ${label} request.`);
   }
   const sessionId = safePathSegment(value.sessionId);
   const missionId = safePathSegment(value.missionId);
   const instanceId = safePathSegment(value.instanceId);
-  if (!sessionId || !missionId || !instanceId) fail('invalid-argument', 'Invalid secret roll request.');
+  if (!sessionId || !missionId || !instanceId) fail('invalid-argument', `Invalid ${label} request.`);
   return { sessionId, missionId, instanceId };
 }
 
