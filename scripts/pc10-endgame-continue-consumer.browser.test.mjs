@@ -320,3 +320,47 @@ test('with 200% text on 320 and 390 px phones, the debrief keeps whole words and
     assert.deepEqual(failures, [], `Debrief words or numbers split with 200% text:\n${failures.join('\n')}`);
   }, { stopBuild: stop, timeoutMs: 30_000 });
 });
+
+// Typography review of 0.5.89, finding L1: on a short landscape phone with 200%
+// text, Continue stays on screen while its sticky band leaves at least half the
+// screen height of the dialog's scroll area for reading the debrief.
+test('at 844x390 with 200% text, Continue stays in view and leaves half the screen for reading', async () => {
+  await withProofBrowserCleanup(async resources => {
+    const [script, stylesheet] = await Promise.all([componentScript(), applicationStylesheet()]);
+    if (browserOverride) assert.ok(isAbsolute(browserOverride), 'PROOF_BROWSER_EXECUTABLE must be an absolute path.');
+    resources.browserServer = await chromium.launchServer({
+      headless: true, ...(browserOverride ? { executablePath: browserOverride } : {}),
+    });
+    resources.browser = await chromium.connect(resources.browserServer.wsEndpoint());
+    resources.context = await resources.browser.newContext({ locale: 'en-US', reducedMotion: 'reduce' });
+    await resources.context.route('**/*', route => route.abort());
+    const page = await resources.context.newPage();
+    page.setDefaultTimeout(5000);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await mount(page, script, stylesheet);
+    await page.evaluate(() => { document.documentElement.style.fontSize = '32px'; });
+    await publish(page, { id: 'station-session', phase: 'debrief', currentTurn: 6,
+      gameOutcome: ledgerDebrief.outcome, debriefSnapshot: ledgerDebrief });
+    const dialog = page.getByRole('dialog', { name: 'Endgame evaluation', exact: true });
+    await dialog.waitFor();
+    const continueButton = dialog.getByRole('button', { name: 'Continue', exact: true });
+    assert.equal(await inViewport(continueButton), true, 'Continue is on screen when the debrief opens.');
+
+    // The reading window: the dialog's scroll area above Continue's top cover band.
+    const readingWindow = await dialog.evaluate(element => {
+      const style = getComputedStyle(element);
+      const top = element.getBoundingClientRect().top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+      const button = element.querySelector('.focus-dialog__close');
+      const band = parseFloat(getComputedStyle(button, '::before').height) || 0;
+      return Math.round(button.getBoundingClientRect().top - band - top);
+    });
+    assert.ok(readingWindow >= 390 / 2,
+      `Continue and its band leave ${readingWindow}px of a 390px screen for reading; at least half is needed.`);
+
+    // Reading on to the last survivor figure keeps Continue in view.
+    const lastFigure = dialog.getByText('960', { exact: true });
+    await lastFigure.scrollIntoViewIfNeeded();
+    assert.equal(await inViewport(lastFigure), true, 'the last survivor figure scrolls into view.');
+    assert.equal(await inViewport(continueButton), true, 'Continue stays visible while reading.');
+  }, { stopBuild: stop, timeoutMs: 30_000 });
+});
