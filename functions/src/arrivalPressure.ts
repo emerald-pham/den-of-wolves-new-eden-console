@@ -24,7 +24,7 @@ export interface WolfArrivalPressure {
   readonly minimumOtherShipDamage: 20 | 25;
   readonly missionAccess: WolfPressureMissionAccess;
   readonly recurringUntil: WolfPressureRecurrence;
-  readonly endedBy?: 'baseDestroyed' | 'jumpAway';
+  readonly endedBy?: 'baseDestroyed' | 'jumpAway' | 'allWolfForcesDestroyed';
 }
 
 export interface WolfArrivalPressureState {
@@ -111,7 +111,9 @@ export function parseWolfArrivalPressure(
   const endedBy = value.endedBy;
   if ((status === 'operational' && endedBy !== undefined) ||
       (status === 'departed' && endedBy !== 'jumpAway') ||
-      (status === 'cleared' && endedBy !== 'baseDestroyed')) return undefined;
+      (status === 'cleared' && endedBy !== (value.siteCode === 'P' ? 'allWolfForcesDestroyed' : 'baseDestroyed'))) {
+    return undefined;
+  }
   return {
     type: 'wolf-base-arrival-pressure', status,
     groupId: value.groupId, chart: value.chart,
@@ -123,7 +125,8 @@ export function parseWolfArrivalPressure(
     minimumOtherShipDamage: rule.minimumOtherShipDamage,
     missionAccess: value.siteCode === 'P' ? 'blockedWhileWolfForcesRemain' : 'blockedWhileWolfBaseOperational',
     recurringUntil: value.siteCode === 'P' ? ['allWolfForcesDestroyed'] : ['baseDestroyed', 'jumpAway'],
-    ...(endedBy === 'jumpAway' || endedBy === 'baseDestroyed' ? { endedBy } : {}),
+    ...(endedBy === 'jumpAway' || endedBy === 'baseDestroyed' || endedBy === 'allWolfForcesDestroyed'
+      ? { endedBy } : {}),
   };
 }
 
@@ -222,4 +225,23 @@ export function wolfArrivalPressureBlocksMissions(
 ): boolean {
   return state?.groupId === groupId && state.entries.some((entry) =>
     entry.status === 'operational' && entry.missionAccess !== undefined);
+}
+
+/**
+ * Clear the operational Ancient Station arrival whose sequence destroyed every
+ * Wolf force. Its source can no longer start an attack or block missions.
+ */
+export function clearAncientStationArrivalPressure(
+  state: WolfArrivalPressureState,
+  sourceTransitionId: string,
+): WolfArrivalPressureState {
+  const index = state.entries.findIndex((entry) => entry.sourceTransitionId === sourceTransitionId);
+  const entry = index >= 0 ? state.entries[index] : undefined;
+  if (!entry || entry.siteCode !== 'P' || entry.status !== 'operational') {
+    throw new Error('The liberated Station has no operational arrival pressure to clear.');
+  }
+  const revision = state.revision + 1;
+  const entries = [...state.entries];
+  entries[index] = { ...entry, status: 'cleared', endedBy: 'allWolfForcesDestroyed', revision };
+  return { ...state, revision, entries };
 }

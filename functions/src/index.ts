@@ -284,11 +284,14 @@ import {
 } from './jumpDrive';
 import { deriveRoutineWolfAssignment } from './wolfAssignment';
 import {
+  clearAncientStationArrivalPressure,
   parseWolfArrivalPressureState,
   wolfArrivalPressureBlocksMissions,
   wolfArrivalPressureForMovement,
   type WolfArrivalPressure,
+  type WolfArrivalPressureState,
 } from './arrivalPressure';
+import { liberateAncientStation, type AncientStationState } from './ancientStation';
 import {
   firstArrivalMissionOpportunity,
   laterCycleMissionOpportunityIds,
@@ -2104,6 +2107,10 @@ function gmDiscoveryProjectionRef(sessionId: string) {
 
 function playerDiscoveryProjectionRef(sessionId: string, uid: string) {
   return db.doc(`sessions/${sessionId}/playerDiscoveries/${uid}`);
+}
+
+function ancientStationStateRef(sessionId: string) {
+  return db.doc(`sessions/${sessionId}/serverState/ancientStation`);
 }
 
 function wolfArrivalPressureStateRef(sessionId: string, groupId: string) {
@@ -27542,6 +27549,47 @@ async function reconcileWolfAttackBoarding(
     return;
   }
   if (pStationRepeat) resolvedState.pStationRepeat = pStationRepeat;
+  // The last Wolf force of a Station sequence liberates the Station once. Its
+  // arrival source is cleared in the same transaction, so it can no longer
+  // start an attack or block missions there.
+  let stationLiberation: { station: AncientStationState; pressure?: WolfArrivalPressureState;
+    pressureRef: DocumentReference; scheduleRef?: DocumentReference } | undefined;
+  if (pStationRepeat?.status === 'stopped' && pStationSequence) {
+    const sourceTransitionId = String(pStationSequence.sourceTransitionId);
+    const stationRef = ancientStationStateRef(sessionId);
+    const pressureRef = wolfArrivalPressureStateRef(sessionId, String(pStationSequence.groupId));
+    const scheduleRef = db.doc(`sessions/${sessionId}/wolfAttackPressure/arrival-${sourceTransitionId}`);
+    const [stationSnapshot, pressureSnapshot, scheduleSnapshot] = await Promise.all([
+      tx.get(stationRef), tx.get(pressureRef), tx.get(scheduleRef),
+    ]);
+    let transition: ReturnType<typeof liberateAncientStation>;
+    try {
+      transition = liberateAncientStation({
+        sessionId, finalizedState: resolvedState, survivingWolfShips: receipt.survivingWolfShips,
+        stopped: pStationRepeat, current: stationSnapshot.exists ? stationSnapshot.data() : undefined,
+        liberatedAt: committedAt,
+      });
+    } catch {
+      // Malformed Station authority keeps the lifecycle pending for repair.
+      return;
+    }
+    if (transition.status === 'liberated') {
+      // Liberation follows the verified sequence alone. Its operational arrival
+      // source is cleared when present; an absent or already-ended source has
+      // nothing left to start.
+      const pressureState = pressureSnapshot.exists
+        ? parseWolfArrivalPressureState(pressureSnapshot.data(), transition.state.chart) : undefined;
+      const operational = pressureState?.entries.some((entry) =>
+        entry.sourceTransitionId === sourceTransitionId && entry.siteCode === 'P' && entry.status === 'operational');
+      const liveSchedule = scheduleSnapshot.exists && scheduleSnapshot.get('status') === 'scheduled' &&
+        scheduleSnapshot.get('siteCode') === 'P' && scheduleSnapshot.get('sourceTransitionId') === sourceTransitionId;
+      stationLiberation = { station: transition.state, pressureRef };
+      if (pressureState && operational) {
+        stationLiberation.pressure = clearAncientStationArrivalPressure(pressureState, sourceTransitionId);
+      }
+      if (liveSchedule) stationLiberation.scheduleRef = scheduleRef;
+    }
+  }
   const reopenedPhase: ActiveTurnPhase = {
     ...phase, airspace: { ...phase.airspace, state: 'lifted', tickerActive: true },
   };
@@ -27666,6 +27714,18 @@ async function reconcileWolfAttackBoarding(
       sequenceId: pStationRepeat.sequenceId, pStationRepeat,
       sourceInstanceIds: pStationRepeat.sourceInstanceIds, survivors: pStationRepeat.survivors,
       createdAt: FieldValue.serverTimestamp(),
+    });
+  }
+  if (stationLiberation) {
+    tx.set(ancientStationStateRef(sessionId), {
+      ...stationLiberation.station, updatedAt: FieldValue.serverTimestamp(),
+    });
+    if (stationLiberation.pressure) {
+      tx.set(stationLiberation.pressureRef, { ...stationLiberation.pressure, updatedAt: FieldValue.serverTimestamp() });
+    }
+    if (stationLiberation.scheduleRef) tx.update(stationLiberation.scheduleRef, {
+      status: 'cleared', clearedBy: 'allWolfForcesDestroyed', clearedAttackId: attackId,
+      updatedAt: FieldValue.serverTimestamp(),
     });
   }
   tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), resolvedState);
