@@ -835,6 +835,29 @@ it('hydrates a privacy-safe total fleet loss without hiding retained craft state
   }).gameOutcome).toBeUndefined();
 });
 
+it('hydrates the committed candidate ending an entitled member reads, and nothing malformed', () => {
+  const outcome = {
+    type: 'game-outcome' as const,
+    result: 'success' as const,
+    cause: 'candidate-complete' as const,
+    candidateCode: 'P' as const,
+    cycle: 2,
+    occurredAt: '2026-12-01T12:00:00.000Z',
+  };
+  expect(sessionFrom('station-ending', {
+    ...sessionData(8), phase: 'success', currentTurn: 2, gameOutcome: outcome,
+  }).gameOutcome).toEqual(outcome);
+  for (const malformed of [
+    { ...outcome, candidateCode: 'Q' },
+    { ...outcome, groupId: 'fleet-1' },
+    { ...outcome, cycle: 0 },
+  ]) {
+    expect(sessionFrom('malformed-station-ending', {
+      ...sessionData(8), phase: 'success', currentTurn: 2, gameOutcome: malformed,
+    }).gameOutcome).toBeUndefined();
+  }
+});
+
 it('hydrates a privacy-safe Deep Nebula candidate success and refuses extra fields', () => {
   const outcome = {
     type: 'game-outcome' as const,
@@ -850,10 +873,6 @@ it('hydrates a privacy-safe Deep Nebula candidate success and refuses extra fiel
   expect(sessionFrom('malformed-nebula-success', {
     ...sessionData(8), phase: 'success', currentTurn: 4,
     gameOutcome: { ...outcome, die: 6, scoutModifier: 2 },
-  }).gameOutcome).toBeUndefined();
-  expect(sessionFrom('unknown-candidate-success', {
-    ...sessionData(8), phase: 'success', currentTurn: 4,
-    gameOutcome: { ...outcome, candidateCode: 'Q' },
   }).gameOutcome).toBeUndefined();
 });
 

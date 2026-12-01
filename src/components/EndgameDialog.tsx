@@ -5,11 +5,14 @@ import FocusDialog from './FocusDialog';
 
 function endgameCopy(session: GameSession): string {
   const outcome = session.gameOutcome;
-  if (outcome?.cause === 'pursuit-limit') {
-    return `Pursuit reached 10 in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
-  }
   if (outcome?.cause === 'candidate-complete' && outcome.candidateCode === 'O') {
     return `New Eden reached through the Deep Nebula in Cycle ${outcome.cycle} // Gameplay controls are frozen.`;
+  }
+  if (outcome?.cause === 'candidate-complete') {
+    return `Candidate ${outcome.candidateCode} completed in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
+  }
+  if (outcome?.cause === 'pursuit-limit') {
+    return `Pursuit reached 10 in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
   }
   if (outcome?.cause === 'total-fleet-loss') {
     return `All full fleet ships lost in Cycle ${outcome.cycle} // Survivors, escape pods, and small craft remain available for endgame evaluation. Gameplay controls are frozen.`;

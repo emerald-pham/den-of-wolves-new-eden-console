@@ -1342,7 +1342,7 @@ export interface TotalFleetLossOutcome {
   readonly occurredAt: Timestamp;
 }
 
-/** Public, privacy-safe success after a New Eden candidate settled every active fleet vessel. */
+/** Member-safe committed candidate ending, such as an activated New Eden Station. */
 export interface CandidateSuccessOutcome {
   readonly type: 'game-outcome';
   readonly result: 'success';

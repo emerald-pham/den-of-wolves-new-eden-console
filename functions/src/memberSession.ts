@@ -460,6 +460,13 @@ export function parsedMemberSessionDetails(value: unknown, activeVesselIds: read
     result.gameOutcome = { type: outcome.type, result: outcome.result, cause: outcome.cause,
       cycle: outcome.cycle, occurredAt: outcome.occurredAt,
       ...(outcome.cause === 'pursuit-limit' ? { navigationRevision: outcome.navigationRevision } : {}) };
+  } else if (outcome.type === 'game-outcome' && outcome.result === 'success' && outcome.cause === 'candidate-complete' &&
+      (outcome.candidateCode === 'N' || outcome.candidateCode === 'O' || outcome.candidateCode === 'P') &&
+      Number.isSafeInteger(outcome.cycle) && Number(outcome.cycle) >= 1 && typeof outcome.occurredAt === 'string') {
+    // The committed candidate ending is entitled to every member; its request,
+    // actor and group bindings stay on the facilitator record.
+    result.gameOutcome = { type: outcome.type, result: outcome.result, cause: outcome.cause,
+      candidateCode: outcome.candidateCode, cycle: outcome.cycle, occurredAt: outcome.occurredAt };
   }
   const survivors = record(root.survivorOutcome);
   const counts = ['fleetShipPopulation', 'survivingShipPopulation', 'evacuatedPopulation', 'escapePodCapacity',

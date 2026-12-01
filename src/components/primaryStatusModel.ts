@@ -233,6 +233,12 @@ function failureState(context: PrimaryStatusContext): Pick<PrimaryStatusModel, '
   if (connection !== 'live' || snapshotFreshness !== 'server') {
     return { failureState: 'SESSION STATUS // LIVE STATE NOT VERIFIED', severity: 'warning' };
   }
+  if (session?.gameOutcome?.result === 'success') {
+    return {
+      failureState: `GAME COMPLETE // CANDIDATE ${session.gameOutcome.candidateCode} // CYCLE ${session.gameOutcome.cycle}`,
+      severity: 'normal',
+    };
+  }
   if (session?.gameOutcome) {
     return {
       failureState: `GAME FAILURE // ${session.gameOutcome.cause.replaceAll('-', ' ').toUpperCase()} // CYCLE ${session.gameOutcome.cycle}`,

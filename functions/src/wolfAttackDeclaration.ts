@@ -129,6 +129,18 @@ export function wolfAttackBlocksNormalMovement(value: unknown): boolean {
     state.parkingReleaseCondition !== WOLF_ATTACK_PARKING_RELEASE;
 }
 
+/**
+ * Surviving Ancient Space Station Wolves attack again immediately, in the
+ * arrival cycle. Between a finalized Station attack and its server-restaged
+ * repeat the attack reads resolved, so cycle advancement asks this instead of
+ * the movement hold. Malformed or absent state is not a pending repeat; the
+ * declaration path still verifies the repeat itself.
+ */
+export function wolfPStationRepeatPending(value: unknown): boolean {
+  if (!isRecord(value) || value.status !== 'resolved' || !isRecord(value.pStationRepeat)) return false;
+  return value.pStationRepeat.status === 'repeat';
+}
+
 export interface WolfPStationRepeatPlanRevisions {
   readonly windowRevision: number;
   readonly preparationRevision: number;

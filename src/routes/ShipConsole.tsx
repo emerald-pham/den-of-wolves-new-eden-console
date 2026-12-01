@@ -8,6 +8,7 @@ import FleetConsoleWorkspace from '@/components/FleetConsoleWorkspace';
 import FleetAlertControl from '@/components/FleetAlertControl';
 import PursuitTracker from '@/components/PursuitTracker';
 import CandidateRevealPanel from '@/components/CandidateRevealPanel';
+import AncientStationReactorPanel from '@/components/AncientStationReactorPanel';
 import NebulaJumpPanel from '@/components/NebulaJumpPanel';
 import OverflowTicker from '@/components/OverflowTicker';
 import ResourceIcon from '@/components/ResourceIcon';
@@ -523,6 +524,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           sessionSnapshotFreshness={sessionSnapshotFreshness}
           observer={observer}
         />}
+        {!hideLocationContents && !observer && session?.phase === 'active' && <AncientStationReactorPanel />}
         {!hideLocationContents && !observer && <NebulaJumpPanel />}
         {gameplayFrozen && (
           <p className="ship-console__status" role="status">
