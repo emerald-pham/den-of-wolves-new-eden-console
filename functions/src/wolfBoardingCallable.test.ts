@@ -1023,3 +1023,84 @@ it('ends the game as a Nebula success when Wolf finalization destroys the last o
   expect((groups.find(({ groupId }) => groupId === 'fleet-2')?.losses ?? [])
     .map(({ shipId }) => shipId).sort()).toEqual(['dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd']);
 });
+
+// b2fix3 finding 1: the held draw is reused while the inputs the draw itself
+// uses are unchanged. Ordinary Team-phase play during the hold (another
+// ship's maintenance, a clock pause and resume) must not draw again; a change
+// to a ring target's own damage or population still must.
+async function holdOnDestroyingDraw(): Promise<void> {
+  await commitSpecialFixture('commander-ruling');
+  // AEGIS has one Armoured Hull card and Storage left; these dice destroy it.
+  const aegisLeft = new Set(['armoured-hull-i', 'storage']);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  const controlBefore = structuredClone(fields(sessionPath).shuttleControl as Fields);
+  patch(sessionPath, {
+    shipDamage: { ...damage, aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => !aegisLeft.has(systemId)), destroyed: false } },
+    shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    shuttleControl: { ...controlBefore, 'snn-press-shuttle': {
+      shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'ghost', holderUid: 'ghost', revision: 1,
+    } },
+  });
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
+  entropy.randomInt.mockImplementation((_min: number, upperBound?: number) => (upperBound ?? 1) - 1);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding' } });
+  expect(fields(attackPath).heldFinalization).toBeDefined();
+}
+
+async function fixCustodyWithSurvivingDice(): Promise<void> {
+  // Surviving dice: a fresh draw would always recycle the Armoured Hull.
+  entropy.randomInt.mockImplementation(() => 0);
+  const fixedControl = { ...(fields(sessionPath).shuttleControl as Fields) };
+  delete fixedControl['snn-press-shuttle'];
+  patch(sessionPath, { shuttleControl: fixedControl });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+}
+
+it('keeps the held destroying draw when a ship outside the attack changes its own stores during the hold', async () => {
+  await holdOnDestroyingDraw();
+  // Maintenance is admitted during a Wolf attack; Dione is not a ring target.
+  const resources = fields(sessionPath).shipResources as Record<string, Fields>;
+  const survivors = fields(sessionPath).shipSurvivors as Record<string, number> | undefined;
+  patch(sessionPath, { shipResources: { ...resources, dione: { fuel: 3 } },
+    shipSurvivors: { ...(survivors ?? {}), dione: 9000 } });
+  await fixCustodyWithSurvivingDice();
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
+});
+
+it('keeps the held destroying draw when a clock pause and resume moves the phase deadlines during the hold', async () => {
+  await holdOnDestroyingDraw();
+  // What resuming a paused turn leaves: both deadlines move by the pause.
+  const phase = fields(sessionPath).turnPhase as Fields;
+  patch(sessionPath, { turnPhase: { ...phase, teamPhaseEndsAt: '2026-10-03T12:12:00.000Z',
+    openAirspaceEndsAt: '2026-10-03T12:22:00.000Z' } });
+  await fixCustodyWithSurvivingDice();
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
+});
+
+it('draws again when a ring target\'s own population changes during the hold', async () => {
+  await holdOnDestroyingDraw();
+  const survivors = fields(sessionPath).shipSurvivors as Record<string, number> | undefined;
+  patch(sessionPath, { shipSurvivors: { ...(survivors ?? {}), aegis: 2000 } });
+  await fixCustodyWithSurvivingDice();
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: false });
+});
+
+it('draws again when a ring target\'s own damage changes during the hold', async () => {
+  await holdOnDestroyingDraw();
+  // AEGIS is repaired back to two Armoured Hull cards and Storage.
+  const aegisLeft = new Set(['armoured-hull-i', 'armoured-hull-ii', 'storage']);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, { shipDamage: { ...damage, aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!
+    .map(({ systemId }) => systemId).filter((systemId) => !aegisLeft.has(systemId)), destroyed: false } } });
+  await fixCustodyWithSurvivingDice();
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: false });
+});
