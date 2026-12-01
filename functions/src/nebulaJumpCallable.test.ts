@@ -316,3 +316,63 @@ describe('Deep Nebula ship loss (N1.3)', () => {
     });
   });
 });
+
+function attemptDione(fields: Fields = {}) {
+  return attemptNebulaJump.run(call({
+    sessionId: 's1', shipId: 'dione', requestId: 'nebula-dione-1', expectedRevision: 5, ...fields,
+  }, 'dione-1'));
+}
+
+describe('Deep Nebula threshold and fleet success (N2.1)', () => {
+  it('lets a later ship reach New Eden on current scouting plus the earlier loss and closes the game as a success', async () => {
+    scoutMarker('scan-1');
+    scoutMarker('scan-2');
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+    // Die 6 + 2 scouting + 1 earlier loss = 9.
+    mock.randomInt.mockImplementation(() => 6);
+
+    const reply = await attemptDione();
+
+    expect(reply).toMatchObject({ status: 'committed', shipId: 'dione', outcome: 'reached', fuelSpent: 8, remainingFuel: 2 });
+    expect(mock.documents.get('sessions/s1/serverState/nebulaJumps')).toMatchObject({
+      attempts: { dione: { die: 6, scoutModifier: 2, priorLosses: 1, total: 9, outcome: 'reached' } },
+    });
+    const committed = session();
+    expect(committed).toMatchObject({
+      phase: 'success',
+      gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'O', cycle: 4 },
+      survivorOutcome: {
+        type: 'survivor-outcome', cycle: 4, survivingShipIds: ['dione'], lostOrDestroyedShipIds: ['aegis'],
+        survivingShipPopulation: 90_000, evacuatedPopulation: 0, finalSurvivors: 90_000,
+      },
+    });
+    expect(Object.keys(committed.gameOutcome as Fields).sort())
+      .toEqual(['candidateCode', 'cause', 'cycle', 'occurredAt', 'result', 'type']);
+    expect(committed).not.toHaveProperty('turnPhase');
+  });
+
+  it('keeps play open while another fleet group has not settled at the Nebula', async () => {
+    patchSession({ activeVesselIds: ['aegis', 'dione', 'icebreaker'] });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: [] });
+    mock.randomInt.mockImplementation(() => 6);
+    scoutMarker('scan-1');
+    scoutMarker('scan-2');
+    scoutMarker('scan-3');
+    await attempt('admiral-1');
+    await attemptDione();
+    expect(session()).toMatchObject({ phase: 'active' });
+    expect(session()).not.toHaveProperty('gameOutcome');
+  });
+
+  it('ends an all-lost Nebula fleet with the existing total-fleet-loss outcome and no pod survivors', async () => {
+    mock.randomInt.mockImplementation(() => 1);
+    await attempt('admiral-1');
+    await attemptDione();
+    expect(session()).toMatchObject({
+      phase: 'failure',
+      gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: 4 },
+      survivorOutcome: { survivingShipIds: [], lostOrDestroyedShipIds: ['aegis', 'dione'], finalSurvivors: 0 },
+    });
+  });
+});
