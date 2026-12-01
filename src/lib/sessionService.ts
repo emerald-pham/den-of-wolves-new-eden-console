@@ -10,6 +10,7 @@ import {
 } from '@/store/useSessionStore';
 import type { PendingCommand } from '@/store/useSessionStore';
 import { dispatchSessionEvent, dispatchSessionPatch } from '@/lib/sessionDispatch';
+import { stationChooserShownForNotice } from './stationReselect';
 import type {
   FacilitatorRuleCall,
   GameSession,
@@ -3265,13 +3266,15 @@ async function selectConsoleRoleAttempt(
   const checkpoint = before.session
     ? sessionAuthorityCheckpoint(before.session.id, sessionAuthorityUid(before))
     : undefined;
-  if (before.communicationError?.kind === 'station-selection-required' &&
+  const reselectNotice = before.communicationError?.kind === 'station-selection-required'
+    ? before.communicationError : null;
+  if (reselectNotice && !stationChooserShownForNotice() &&
       authorityCheckpointIsCurrent(checkpoint)) {
     // A stale route can finish mounting while App redirects this browser back
     // to the station catalog. Do not let that abandoned route immediately
-    // reclaim the released seat and erase the explanation. The persistent
-    // notice has its own dismiss control; only a deliberate selection after
-    // dismissal may request fresh station authority.
+    // reclaim the released seat and erase the explanation. Once the chooser
+    // has been shown for this notice, a console route is a deliberate
+    // reselect and may request station authority (#461 story 8).
     return 'done';
   }
   try {
@@ -3304,10 +3307,16 @@ async function selectConsoleRoleAttempt(
       return 'done';
     }
     await refreshPresence(roleId);
-    if (useSessionStore.getState().communicationError?.kind === 'station-selection-required') return 'done';
+    const notice = useSessionStore.getState().communicationError;
+    // A notice this entry raised means the station was refused. The notice a
+    // deliberate reselect started under stays until the station is active.
+    if (notice?.kind === 'station-selection-required' && notice !== reselectNotice) return 'done';
     const store = useSessionStore.getState();
     if (store.me && authorityCheckpointIsCurrent(checkpoint)) {
       store.setMe({ ...store.me, activeConsoleRoleId: roleId });
+      if (reselectNotice && useSessionStore.getState().communicationError === reselectNotice) {
+        useSessionStore.getState().setCommunicationError(null);
+      }
     }
     return 'done';
   } catch (cause) {
@@ -3380,7 +3389,7 @@ export async function selectConsoleRole(roleId: string): Promise<void> {
   };
   const reportIncomplete = (): void => {
     // Never replace the reselect instruction: it already tells the player
-    // what to do, and only a deliberate choice after dismissing it may enter.
+    // what to do, and a deliberate choice from the chooser may still enter.
     if (!sameIdentity() ||
         useSessionStore.getState().communicationError?.kind === 'station-selection-required') return;
     useSessionStore.getState().setCommunicationError({
