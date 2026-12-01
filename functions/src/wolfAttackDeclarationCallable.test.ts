@@ -3216,6 +3216,31 @@ describe('Ancient Space Station repeat hold', () => {
       .toMatchObject({ type: 'wolf-p-station-repeat-settlement', reason: 'target-group-left-play',
         attackId: 'wolf-attack-prior', sequenceId: 'wolf-p-station-jump-station', groupId: 'fleet-1', cycle: 1 });
   });
+
+  it('keeps a settled repeat settled after its target group takes a ship in play back (follow-up review 3)', async () => {
+    const reachedByNebula = { reason: 'reached-new-eden', via: 'nebula', cycle: 1 };
+    session({ chartSelectionLocked: true, chartId: 'B',
+      shipActionClosures: { aegis: reachedByNebula, dione: reachedByNebula } });
+    gm();
+    navigation({ pursuitGroups: { 'fleet-1': 4, 'fleet-2': 4 } });
+    fleetGroup('fleet-1', { vesselIds: ['aegis', 'dione'] });
+    fleetGroup('fleet-2', { vesselIds: ['icebreaker', 'quellon', 'shepherd', 'refinery-124'], memberUids: [] });
+    stationPrior('repeat');
+    await expect(advance('advance-after-station-group-left')).resolves.toMatchObject({ currentTurn: 2 });
+
+    // The groups merge: the Station's target group holds ships in play again, but the
+    // repeat it had no ship for was settled and recorded last cycle.
+    fleetGroup('fleet-1', { vesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] });
+    mock.documents.delete('sessions/s1/fleetGroups/fleet-2');
+    navigation({ revision: 1, pursuitGroups: { 'fleet-1': 4 } });
+    // This double stores a field delete as its sentinel; remove those fields as Firestore would.
+    put('sessions/s1', Object.fromEntries(Object.entries(mock.documents.get('sessions/s1')!)
+      .filter(([, value]) => value !== 'field-delete')));
+
+    await expect(advanceTurn.run(request({ sessionId: 's1', instanceId: 'gm-1', requestId: 'advance-after-merge',
+      expectedTurn: 2, overridePhaseTimer: true, skipTurnStartAnnouncement: true })))
+      .resolves.toMatchObject({ currentTurn: 3 });
+  });
 });
 
 // Follow-up review 1: a fleet that settled before every settling site applied the
