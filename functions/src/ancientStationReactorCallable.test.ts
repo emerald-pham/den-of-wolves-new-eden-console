@@ -16,7 +16,11 @@ const mock = vi.hoisted(() => {
     };
   };
   const ref = (path: string) => ({ path, id: path.split('/').at(-1) ?? '' });
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // A collection path (an odd number of segments) reads its direct child documents.
+  const get = vi.fn(async (target: { path: string }) => target.path.split('/').length % 2 === 1
+    ? { docs: [...documents.keys()].filter((path) => path.startsWith(`${target.path}/`) &&
+      !path.slice(target.path.length + 1).includes('/')).sort().map(snapshot) }
+    : snapshot(target.path));
   const update = vi.fn((target: { path: string }, fields: Fields) => {
     const next = { ...(documents.get(target.path) ?? {}) };
     for (const [key, value] of Object.entries(fields)) {
@@ -309,12 +313,17 @@ it.each([
   expect([...mock.documents.entries()]).toEqual(before);
 });
 
-/** Every ship but the Dione is settled: the AEGIS by `aegisClosure` (or destroyed), the rest destroyed. */
+/**
+ * Every ship but the Dione is settled: the AEGIS by `aegisClosure` (or destroyed), the rest destroyed.
+ * The fleet is split as production stores it, on the fleet-group documents (follow-up review 1 of srvfix2,
+ * repaired in srvfix3): fleet 2 holds the AEGIS and the Refinery 124.
+ */
 function settleEveryShipButDione(aegisClosure?: Fields): void {
   const destroyed = { damagedSystemIds: [], destroyed: true };
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1',
+    vesselIds: ['dione', 'icebreaker', 'quellon', 'shepherd'], memberUids: ['dione-crew'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis', 'refinery-124'], memberUids: [] });
   put('sessions/s1', { ...mock.documents.get('sessions/s1')!,
-    shipFleetGroupIds: { aegis: 'fleet-2', dione: 'fleet-1', icebreaker: 'fleet-1', quellon: 'fleet-1',
-      shepherd: 'fleet-1', 'refinery-124': 'fleet-2' },
     shipDamage: { icebreaker: destroyed, quellon: destroyed, shepherd: destroyed, 'refinery-124': destroyed,
       ...(aegisClosure ? {} : { aegis: destroyed }) },
     ...(aegisClosure ? { shipActionClosures: { aegis: aegisClosure } } : {}) });
@@ -332,6 +341,18 @@ it('ends the game as a Ring success when a Reactor below 18 settles the last ope
   expect(session).toMatchObject({ phase: 'debrief', gameOutcome: outcome });
   expect(session.debriefSnapshot).toMatchObject({ source: 'candidate', result: 'success', outcome,
     candidate: { code: 'N' } });
+  // Each fleet group's debrief section holds its own ships (srvfix3 finding 1).
+  const groups = (session.debriefSnapshot as { candidate: { groups: Array<{ groupId: string }> } }).candidate.groups;
+  expect(groups.map(({ groupId }) => groupId).sort()).toEqual(['fleet-1', 'fleet-2']);
+  expect(groups.find(({ groupId }) => groupId === 'fleet-2')).toMatchObject({
+    requirements: [{ id: 'N-requirements', status: 'met' }],
+    path: [{ action: 'ring-passage', result: 'crossed', shipId: 'aegis' }],
+    losses: [{ shipId: 'refinery-124', reason: 'destroyed' }] });
+  expect(groups.find(({ groupId }) => groupId === 'fleet-1')).toMatchObject({
+    requirements: [],
+    path: [{ action: 'contribute-reactor', result: 'completed', shipId: 'dione' }],
+    losses: [{ shipId: 'icebreaker', reason: 'destroyed' }, { shipId: 'quellon', reason: 'destroyed' },
+      { shipId: 'shepherd', reason: 'destroyed' }] });
   expect(session.survivorOutcome).toMatchObject({ cycle: 2, survivingShipIds: expect.arrayContaining(['aegis']),
     lostOrDestroyedShipIds: expect.arrayContaining(['icebreaker', 'quellon', 'shepherd', 'refinery-124']) });
   expect(session.turnPhase).toBe('field-delete');

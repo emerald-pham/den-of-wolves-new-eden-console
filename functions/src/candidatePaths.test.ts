@@ -277,30 +277,17 @@ describe('candidate source calculations and explicit choices', () => {
     expect(candidateWorkspace(gm, state).paths[0]?.nextActor).toMatch(/sabotage/i);
     expect(candidateWorkspace(gm, state).paths[0]?.nextActor).not.toMatch(/Wolf|stop/i);
   });
-  it('refuses Reactor contributions until authoritative liberation, ignores destroyed ships and counts unique available capacity', () => {
-    const a = authority('P');
-    expect(() => resolveCandidateAction({ ...a, station: { ...a.station!, liberated: false } }, empty(),
-      command('contribute-reactor', { shipId: 'aegis' }))).toThrow(/liberated/i);
-    const first = resolveCandidateAction(a, empty(), command('contribute-reactor', { shipId: 'aegis' }));
-    expect(first.state.sites['6798']?.reactors.aegis).toBe(5);
-    expect(first.shipPatches.aegis).toMatchObject({ cannibalised: true });
-    expect(() => resolveCandidateAction(a, first.state, command('contribute-reactor',
-      { requestId: 'new', expectedRevision: 1, shipId: 'aegis' }))).toThrow(/already|twice/i);
-    expect(() => resolveCandidateAction({ ...a, ships: { ...a.ships,
-      aegis: { ...a.ships.aegis!, destroyed: true } } }, empty(),
-      command('contribute-reactor', { shipId: 'aegis' }))).toThrow(/lost|destroyed/i);
-  });
-  it('activates New Eden Station automatically at 18 capacity and preserves different ship choices', () => {
-    const a = authority('P');
-    let state = empty();
-    for (const [index, shipId] of ['aegis', 'shepherd', 'quellon', 'dione', 'icebreaker'].entries()) {
-      const result = resolveCandidateAction({ ...a, actor: { ...a.actor, shipIds: [shipId] } }, state,
-        command('contribute-reactor', { shipId, requestId: `r${index}`, expectedRevision: index }));
-      expect(result.groupOutcome !== undefined).toBe(index === 4);
-      state = result.state;
-    }
-    expect(state.sites['6798']?.activatedAt).toBe(now);
-    expect(state.sites['6798']?.completed).toMatchObject({ candidateCode: 'P', result: 'success' });
+  // srvfix3 finding 5: the candidate path's own Station Reactor branch was unreachable (the callable skips P
+  // sites) and would have ended an activation as a fleet loss. It is deleted. Its two resolver tests retire
+  // against ancientStationReactorCallable.test.ts, which owns the live Reactor path: "commits a liberated
+  // Station Reactor contribution once and replays it after a lost acknowledgement", "refuses every ineligible
+  // or unentitled Reactor contribution without a write", "counts a damaged Reactor at its reduced printed
+  // capacity" and "activates New Eden Station once when committed Reactor charge reaches the printed 18";
+  // and against candidatePathsCallable.test.ts "offers no candidate-path Station view or Reactor contribution,
+  // even with a stored liberation marker".
+  it('refuses a Reactor contribution, which the Station takes on its own Reactor path (srvfix3 finding 5)', () => {
+    expect(() => resolveCandidateAction(authority('P'), empty(), command('contribute-reactor', { shipId: 'aegis' })))
+      .toThrow(/own Reactor path/i);
   });
   it('never authorizes an undiscovered candidate, a foreign group, or terminal new action', () => {
     const a = authority();

@@ -869,9 +869,10 @@ it('ends the game as a Nebula success when Wolf finalization destroys the last o
     shipDamage: { ...damage, dione: { damagedSystemIds: dioneDeck, destroyed: false },
       icebreaker: destroyed, quellon: destroyed, shepherd: destroyed, 'refinery-124': destroyed },
     shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'nebula', cycle: 1 } },
-    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', icebreaker: 'fleet-2', quellon: 'fleet-2',
-      shepherd: 'fleet-2', 'refinery-124': 'fleet-2' },
   });
+  // The rest of the fleet is fleet 2, on its fleet-group document as production stores it (srvfix3 finding 1).
+  put(`${sessionPath}/fleetGroups/fleet-2`, { id: 'fleet-2',
+    vesselIds: ['dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'], memberUids: [] });
 
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
@@ -884,4 +885,11 @@ it('ends the game as a Nebula success when Wolf finalization destroys the last o
     survivorOutcome: { survivingShipIds: ['aegis'],
       lostOrDestroyedShipIds: ['dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd'] } });
   expect(session.turnPhase).toBe('field-delete');
+  const groups = (session.debriefSnapshot as { candidate: { groups: Array<{ groupId: string }> } }).candidate.groups;
+  expect(groups.map(({ groupId }) => groupId).sort()).toEqual(['fleet-1', 'fleet-2']);
+  expect(groups.find(({ groupId }) => groupId === 'fleet-1')).toMatchObject({
+    requirements: [{ id: 'O-requirements', status: 'met' }],
+    path: [{ action: 'nebula-jump', result: 'reached', shipId: 'aegis' }], losses: [] });
+  expect((groups.find(({ groupId }) => groupId === 'fleet-2') as { losses: Array<{ shipId: string }> })
+    .losses.map(({ shipId }) => shipId).sort()).toEqual(['dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd']);
 });

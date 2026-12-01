@@ -733,6 +733,34 @@ describe('A fleet that reaches New Eden by more than one route settles once (ser
       gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', cycle: 4 } });
   });
 
+  it('names the Ring and keeps its crossing when the Nebula loses the last ships after another group crossed it (srvfix3 finding 2)', async () => {
+    // Fleet 2's Icebreaker crossed the Ring; fleet 1's AEGIS and Dione are then lost in the Nebula.
+    settledElsewhere({
+      candidateVesselOutcomes: { icebreaker: crossedAtRing },
+      shipActionClosures: { icebreaker: { reason: 'reached-new-eden', via: 'ring', cycle: 4 } },
+    });
+    mock.randomInt.mockImplementation(() => 1);
+
+    await attempt('admiral-1');
+    await expect(attemptDione()).resolves.toMatchObject({ outcome: 'lost',
+      gameOutcome: { result: 'success', candidateCode: 'N' } });
+
+    const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 4 };
+    expect(session()).toMatchObject({ phase: 'debrief', gameOutcome: outcome,
+      debriefSnapshot: { source: 'candidate', result: 'success', candidate: { code: 'N' } },
+      survivorOutcome: { survivingShipIds: ['icebreaker'], lostOrDestroyedShipIds: ['aegis', 'dione'] } });
+    const groups = (session().debriefSnapshot as { candidate: { groups: Array<{ groupId: string }> } }).candidate.groups;
+    expect(groups.map(({ groupId }) => groupId).sort()).toEqual(['fleet-1', 'fleet-2']);
+    expect(groups.find(({ groupId }) => groupId === 'fleet-1')).toMatchObject({
+      path: [{ action: 'nebula-jump', result: 'lost', shipId: 'aegis' }, { action: 'nebula-jump', result: 'lost', shipId: 'dione' }],
+      losses: [{ shipId: 'aegis', reason: 'lost-in-nebula' }, { shipId: 'dione', reason: 'lost-in-nebula' }] });
+    // Fleet 2's members read their own Ring crossing.
+    expect(sessionDebriefProjection(session().debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['icebreaker'] }))
+      .toMatchObject({ candidate: { code: 'N', groups: [{
+        requirements: [{ id: 'N-requirements', status: 'met' }],
+        path: [{ action: 'ring-passage', result: 'crossed', shipId: 'icebreaker' }] }] } });
+  });
+
   it('counts a ship the Station took a Reactor from as settled, so the Nebula arrivals end the game', async () => {
     settledElsewhere({ shipActionClosures: { icebreaker: { reason: 'reactor-given-to-station', cycle: 3 } } });
     for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);

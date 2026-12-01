@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({
   shuttleControl: {} as Record<string, unknown>, retainedShuttles: {} as Record<string, unknown>,
   players: [] as Array<{ id: string; fields: Record<string, unknown> }>,
   sessionFields: {} as Record<string, unknown>,
+  fleetGroups: [] as Array<Record<string, unknown>>,
   randomInt: vi.fn(() => 3_100_000_000), randomUUID: vi.fn(() => 'damage-event'),
 }));
 vi.mock('node:crypto', async (importOriginal) => ({
@@ -59,6 +60,7 @@ beforeEach(() => {
   mock.retainedShuttles = {};
   mock.players = [];
   mock.sessionFields = {};
+  mock.fleetGroups = [];
   mock.retry = false;
   mock.randomInt.mockReset();
   mock.randomInt.mockReturnValue(3_100_000_000);
@@ -70,6 +72,10 @@ beforeEach(() => {
   mock.get.mockImplementation(async (path: string) => {
     if (path.includes('/actionAudits/')) return { exists: false, get: () => undefined };
     if (path.includes('/commandReceipts/')) return { exists: false, get: () => undefined };
+    if (path === 'sessions/s1/fleetGroups') return {
+      docs: mock.fleetGroups.map((fields) => ({ id: fields.id, exists: true, data: () => fields,
+        get: (key: string) => fields[key] })),
+    };
     if (path === 'sessions/s1/players') return {
       exists: true,
       docs: mock.players.map(({ id, fields }) => ({
@@ -799,8 +805,12 @@ it('ends the game as a Nebula success when damage destroys the last open ship (f
   };
   mock.sessionFields = {
     shipActionClosures: { dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 1 } },
-    shipFleetGroupIds: { aegis: 'fleet-1', icebreaker: 'fleet-1', dione: 'fleet-2' },
   };
+  // The split as production stores it: on the fleet-group documents, not the session (srvfix3 finding 1).
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis', 'icebreaker'], memberUids: [] },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] },
+  ];
 
   await expect(addShipDamage.run(damageRequest({ ...data, requestId: 'last-open-ship' })))
     .resolves.toMatchObject({ destroyed: true });
@@ -818,6 +828,14 @@ it('ends the game as a Nebula success when damage destroys the last open ship (f
       lostOrDestroyedShipIds: ['aegis', 'icebreaker'] }),
     turnPhase: 'delete-field',
   });
+  const groups = (terminal.debriefSnapshot as { candidate: { groups: Array<{ groupId: string }> } }).candidate.groups;
+  expect(groups).toEqual([
+    expect.objectContaining({ groupId: 'fleet-1', requirements: [], path: [],
+      losses: [{ shipId: 'aegis', reason: 'destroyed', audience: 'members' },
+        { shipId: 'icebreaker', reason: 'destroyed', audience: 'members' }] }),
+    expect.objectContaining({ groupId: 'fleet-2', requirements: [{ id: 'O-requirements', status: 'met' }],
+      path: [{ action: 'nebula-jump', result: 'reached', shipId: 'dione', audience: 'members' }], losses: [] }),
+  ]);
 });
 
 it.each([['aegis', 2000], ['dione', 95000], ['icebreaker', 37000], ['shepherd', 28000], ['quellon', 28000], ['refinery-124', 18500], ['capybara', 18500]])(

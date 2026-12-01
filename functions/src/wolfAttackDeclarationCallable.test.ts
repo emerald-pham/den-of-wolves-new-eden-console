@@ -3251,11 +3251,10 @@ it('ends a fully settled fleet with its Ring success on the next cycle advance, 
   const reactorGiven = { reason: 'reactor-given-to-station', cycle: 1 };
   session({ shipActionClosures: { aegis: crossed, dione: crossed, icebreaker: crossed,
     quellon: reactorGiven, shepherd: reactorGiven, 'refinery-124': reactorGiven },
-    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', icebreaker: 'fleet-1',
-      quellon: 'fleet-2', shepherd: 'fleet-2', 'refinery-124': 'fleet-2' },
     shuttleDockings: initialShuttleDockingsForRoles(activeRoleIds) });
   gm();
   navigation({ pursuitGroups: { 'fleet-1': 4, 'fleet-2': 4 } });
+  // The split lives on the fleet-group documents only, as in production (srvfix3 finding 1).
   splitFleet();
 
   await expect(advanceTurn.run(request({ sessionId: 's1', instanceId: 'gm-1', requestId: 'advance-settled-fleet',
@@ -3268,6 +3267,15 @@ it('ends a fully settled fleet with its Ring success on the next cycle advance, 
     debriefSnapshot: { source: 'candidate', result: 'success', candidate: { code: 'N' } },
     survivorOutcome: { cycle: 1 } });
   expect(stored.turnPhase).toBe('field-delete');
+  const groups = (stored.debriefSnapshot as { candidate: { groups: Array<{ groupId: string }> } }).candidate.groups;
+  expect(groups).toEqual([
+    expect.objectContaining({ groupId: 'fleet-1', requirements: [{ id: 'N-requirements', status: 'met' }],
+      path: ['aegis', 'dione', 'icebreaker'].map((shipId) =>
+        ({ action: 'ring-passage', result: 'crossed', shipId, audience: 'members' })), losses: [] }),
+    expect.objectContaining({ groupId: 'fleet-2', requirements: [],
+      path: ['quellon', 'shepherd', 'refinery-124'].map((shipId) =>
+        ({ action: 'contribute-reactor', result: 'completed', shipId, audience: 'members' })), losses: [] }),
+  ]);
 });
 
 // #591: repairing the Ring consumes a standard Engineering Shuttle. It leaves
