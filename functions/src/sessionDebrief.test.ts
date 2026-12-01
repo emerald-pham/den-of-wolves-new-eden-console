@@ -245,3 +245,15 @@ describe('E2.1 authoritative closure', () => {
     expect(h.current.phase).toBe('closed');
   });
 });
+
+describe('E1.1 stored snapshot audience markers', () => {
+  it('withholds a stored candidate snapshot whose entries lack their audience markers', () => {
+    const unmarked = { type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+      cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N',
+        cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z' },
+      candidate: { code: 'N', groups: [{ requirements: [], rolls: [], losses: [],
+        humanCalls: [{ id: 'private-adjudication', cycle: 4 }] }] } };
+    expect(sessionDebriefProjection(unmarked, { groupId: 'fleet-a', vesselIds: [] })).toBeUndefined();
+  });
+});
