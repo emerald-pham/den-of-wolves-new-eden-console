@@ -448,3 +448,67 @@ describe('Deep Nebula repeat lock (N2.2)', () => {
     expect(mock.randomInt).not.toHaveBeenCalled();
   });
 });
+
+function reconnect(uid: string): void {
+  const path = `sessions/s1/players/${uid}`;
+  put(path, { ...mock.documents.get(path), connected: false });
+  put(path, { ...mock.documents.get(path), connected: true });
+}
+
+describe('Deep Nebula recovery after reconnect (Y2)', () => {
+  it('Y2.1 returns the original actor the same committed loss and later-ship bonus without a new roll or loss', async () => {
+    mock.randomInt.mockImplementation(() => 3);
+    const committed = await attempt('admiral-1');
+    reconnect('admiral-1');
+    mock.randomInt.mockClear();
+    const sessionBefore = structuredClone(session());
+    const crewBefore = structuredClone(mock.documents.get('sessions/s1/players/admiral-1'));
+    const attemptsBefore = structuredClone(mock.documents.get('sessions/s1/serverState/nebulaJumps'));
+
+    const replay = await attempt('admiral-1');
+
+    expect(replay).toEqual({ ...committed, status: 'replayed' });
+    expect(replay).toMatchObject({ outcome: 'lost', fuelSpent: 6, remainingFuel: 4 });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session()).toEqual(sessionBefore);
+    expect(mock.documents.get('sessions/s1/players/admiral-1')).toEqual(crewBefore);
+    expect(mock.documents.get('sessions/s1/serverState/nebulaJumps')).toEqual(attemptsBefore);
+    await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'admiral-1'))).resolves.toMatchObject({
+      ships: [{ shipId: 'aegis', status: 'lost', result: { outcome: 'lost', fuelSpent: 6, cycle: 4 } },
+        { shipId: 'dione', status: 'awaiting' }],
+    });
+    // The same request id cannot be borrowed by another crew.
+    await expect(attemptNebulaJump.run(call({
+      sessionId: 's1', shipId: 'aegis', requestId: 'nebula-aegis-1', expectedRevision: 2,
+    }, 'dione-1'))).rejects.toMatchObject({ code: 'permission-denied' });
+    // The later ship still receives exactly one earlier-loss bonus.
+    mock.randomInt.mockImplementation(() => 6);
+    await attemptDione();
+    expect(mock.documents.get('sessions/s1/serverState/nebulaJumps')).toMatchObject({
+      attempts: { dione: { priorLosses: 1, total: 7 } },
+    });
+  });
+
+  it('Y2.2 returns the original actor the same success after the game closed and keeps the ship barred', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 6);
+    await attempt('admiral-1');
+    const committed = await attemptDione();
+    expect(session()).toMatchObject({ phase: 'success' });
+    reconnect('dione-1');
+    mock.randomInt.mockClear();
+    const sessionBefore = structuredClone(session());
+
+    await expect(attemptDione()).resolves.toEqual({ ...committed, status: 'replayed' });
+    await expect(attemptDione({ requestId: 'nebula-dione-2', expectedRevision: 6 }))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session()).toEqual(sessionBefore);
+    await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'dione-1'))).resolves.toMatchObject({
+      ships: [
+        { shipId: 'aegis', status: 'reached', canAttempt: false },
+        { shipId: 'dione', status: 'reached', canAttempt: false, result: { outcome: 'reached', fuelSpent: 8, cycle: 4 } },
+      ],
+    });
+  });
+});
