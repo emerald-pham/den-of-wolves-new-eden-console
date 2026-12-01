@@ -285,7 +285,8 @@ function AppRoutes() {
                 <AwayMissionDiscardPanel />
               </Suspense>
             )}
-            {escapeLocked ? <EscapeState /> : <Routes location={screen}>
+            {/* An escaping player may read Roles; every other route stays on the escape screen. */}
+            {escapeLocked && screen.pathname !== '/console' ? <EscapeState /> : <Routes location={screen}>
               <Route path="/" element={home} />
               <Route path="/roles" element={<RoleSelect />} />
               <Route path="/brief" element={
