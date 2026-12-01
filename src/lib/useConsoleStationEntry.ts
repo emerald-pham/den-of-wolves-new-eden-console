@@ -29,7 +29,7 @@ export function useConsoleStationEntry(): (roleId: string) => void {
       queueMicrotask(() => {
         if (!leaving.current) return;
         leaving.current = false;
-        if (entry.current) cancelStationEntry(entry.current.roleId);
+        if (entry.current && stationEntryIsCurrent(entry.current.generation)) cancelStationEntry(entry.current.roleId);
       });
     };
   }, []);

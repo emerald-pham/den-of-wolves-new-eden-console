@@ -3321,6 +3321,10 @@ async function selectConsoleRoleAttempt(
       const disposition = await claimSeat(targetSeat.id);
       if (disposition !== 'applied') {
         if (disposition === 'stale' && !authorityCheckpointIsCurrent(checkpoint)) {
+          // Another session or member is shown now: the notice this claim
+          // replaced is not theirs (batch-2 client review finding 2).
+          const now = useSessionStore.getState();
+          if (now.session?.id !== checkpoint?.sessionId || now.me?.uid !== checkpoint?.uid) return 'done';
           // Not a lost station, so not this claim's generic stale notice:
           // put back the notice it replaced, only if that notice is still
           // the one shown, and claim again (#615).

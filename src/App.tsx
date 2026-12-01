@@ -38,7 +38,7 @@ import EndgameDialog from '@/components/EndgameDialog';
 import EscapeState from '@/routes/EscapeState';
 import ReplacementRoleWorkspace from '@/routes/ReplacementRoleWorkspace';
 import { isSessionRoute, restoreSessionRoute } from '@/lib/sessionRoute';
-import { deliberateStationChoicePending, resetDeliberateStationChoice } from '@/lib/stationReselect';
+import { deliberateStationChoicePending, isStationPath, resetDeliberateStationChoice } from '@/lib/stationReselect';
 import { shouldLoadAwayMissionDiscardPanel } from '@/lib/awayMissionVisibility';
 import { createSessionListener, playerAuthorityKey, type PendingStationRelease } from '@/lib/sessionListener';
 
@@ -172,6 +172,9 @@ function AppRoutes() {
       resetDeliberateStationChoice();
       return;
     }
+    // Only a station route can be the abandoned one; Brief, Roles, GM and
+    // Escape open under the notice (batch-2 client review finding 1).
+    if (!isStationPath(location.pathname)) return;
     // A station chosen on the chooser is a deliberate reselect (#461 story 8).
     if (deliberateStationChoicePending()) return;
     navigate('/console', { replace: true });
