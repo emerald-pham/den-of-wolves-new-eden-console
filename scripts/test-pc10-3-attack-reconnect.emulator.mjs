@@ -198,6 +198,19 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
       await eo.page.screenshot({ path: join(evidenceDirectory, 'eo-dice-locked.png'), fullPage: true });
       record('eo-console-locked-long-range-dice', evidence.lock);
 
+      // #610 diagnosis: every range-choice read reply the EO page receives from
+      // here on, so a missing hit-slot legend can be traced to the server reply
+      // or to the page.
+      const eoRangeReads = [];
+      eo.page.on('response', async response => {
+        if (!new URL(response.url()).pathname.endsWith('/getWolfRangeActionChoice')) return;
+        const body = await response.json().catch(() => null);
+        eoRangeReads.push({ at: Date.now(), httpStatus: response.status(),
+          revision: body?.result?.revision ?? null, choiceStatus: body?.result?.choiceStatus ?? null,
+          hitSlots: body?.result?.hitSlots ?? null, error: body?.error?.message ?? null });
+      });
+      evidence.eoRangeReads = eoRangeReads;
+
       // Story 41 + 42: the EO drops, reloads from its cache while away, and returns.
       await eo.partition();
       await eo.reload();
@@ -221,6 +234,16 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
         return shown.length > 0;
       }, 30_000).catch(() => {});
       evidence.eoEmptyLegendReadsMs = emptyLegendReads;
+      if ((await legends(eo)).length === 0) {
+        evidence.eoMissingLegends = {
+          panelHtml: await rangePanel(eo).first().innerHTML().catch(() => null),
+          state: await eo.observe().then(s => ({ connection: s.connection, freshness: s.freshness, hash: s.hash }))
+            .catch(error => ({ error: error.message })),
+          attack: await attack().then(a => ({ revision: a.revision, currentStep: a.currentStep,
+            longRange: a.rangeDecisions?.['long-range']?.status })),
+        };
+        await eo.page.screenshot({ path: join(evidenceDirectory, 'eo-missing-legends.png'), fullPage: true });
+      }
       assert.deepEqual(await legends(eo), lockedLegends, 'After the reconnect the same locked dice are shown.');
       assert.equal(await rangePanel(eo).getByRole('button', { name: 'Use selected actions' }).count(), 0,
         'After the reconnect the locked range offers no new choice.');
