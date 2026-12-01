@@ -4087,3 +4087,49 @@ describe('a facilitator move that raises a group to pursuit 10 opens the decisio
     }));
   });
 });
+
+// b2fix4 finding 6: the left-play rule reads the session with the jump's own
+// damage applied, so an adjudicated jump that raises its group to 10 and
+// destroys the group's last ship in play records no pursuit-limit failure.
+describe('an adjudicated jump that destroys its group\'s last ship never fails the game on pursuit (b2fix4 finding 6)', () => {
+  it('exempts the group the jump damage took out of play', async () => {
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral', 'dione-captain'];
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.pursuitGroups = { 'fleet-1': 9, 'fleet-2': 2 };
+    mock.coordinate = '5143';
+    mock.coordinates = { dione: '9997' };
+    mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage'), destroyed: false } };
+    mock.fuel = 1;
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'retreat-failure', emergencyJumpUsed: true } };
+    mock.jumpFailures = {
+      'retreat-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'retreat-failure', shipId: 'aegis', origin: '5143', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+    mock.randomInt.mockReturnValue(6);
+
+    // Wrong location: back to 0000, which raises fleet 1 to 10; the damage destroys the AEGIS.
+    const reply = await adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'retreat-adjudication',
+      expectedRevision: 0, failureRequestId: 'retreat-failure', destination: '0000', consequence: 'full-d6-damage',
+    }));
+
+    expect(reply).not.toHaveProperty('gameOutcome');
+    expect(reply).not.toHaveProperty('pursuitEmergencyWindow');
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({ 'shipDamage.aegis': expect.objectContaining({ destroyed: true }) });
+    expect(session).not.toHaveProperty('gameOutcome');
+    expect(session).not.toHaveProperty('phase', 'failure');
+  });
+});
