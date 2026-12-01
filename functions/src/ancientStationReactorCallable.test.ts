@@ -161,13 +161,11 @@ it('replays the original contribution after the Station and the cycle moved on, 
 });
 
 it('records a contributing ship as cannibalised on the server for its other ship actions', async () => {
-  // #578: from the moment its Reactor is committed, the ship is cannibalised.
-  // It is recorded in the shared per-vessel candidate disposition record on the
-  // GM-only session root, the same record the Ring path writes.
+  // #578: from the moment its Reactor is committed, the ship's fleet actions
+  // are closed through the shared per-ship closure record (#580's mechanism).
   const reply = await contribute().run(request(command));
-  expect(mock.documents.get('sessions/s1')!.candidateVesselOutcomes).toEqual({
-    dione: { code: 'P', groupId: 'fleet-1', shipId: 'dione', sourceId: 'reactor-dione-1', cycle: 2,
-      outcome: 'cannibalised' } });
+  expect(mock.documents.get('sessions/s1')!.shipActionClosures).toEqual({
+    dione: { reason: 'reactor-given-to-station', cycle: 2 } });
   // The lost acknowledgement's replay records nothing more.
   const session = structuredClone(mock.documents.get('sessions/s1'));
   await expect(contribute().run(request(command))).resolves.toEqual({ ...reply, status: 'replayed' });
@@ -243,8 +241,7 @@ it('activates New Eden Station once when committed Reactor charge reaches the pr
         contributed('aegis', 5), contributed('icebreaker', 4), contributed('quellon', 3), contributed('shepherd', 3),
         contributed('dione', 4), { action: 'station-activation', result: 'activated', audience: 'members' }],
     }] } });
-  expect(Object.keys(session.candidateVesselOutcomes as Fields).sort())
-    .toEqual(['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd']);
+  expect(session.shipActionClosures).toEqual({ dione: { reason: 'reactor-given-to-station', cycle: 2 } });
 
   // The lost acknowledgement replays the same activation; nothing changes.
   const committedSession = structuredClone(session);

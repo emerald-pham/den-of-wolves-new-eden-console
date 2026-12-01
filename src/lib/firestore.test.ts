@@ -5702,6 +5702,14 @@ it('reads which ships reached New Eden and drops a malformed closure (#580)', ()
   expect(value.shipActionClosures).toEqual({ aegis: { reason: 'reached-new-eden', cycle: 4 } });
 });
 
+it('reads a ship whose Reactor was given to the Station (#578)', () => {
+  const value = sessionFrom('reactor-closure', {
+    ...sessionData(12),
+    shipActionClosures: { shepherd: { reason: 'reactor-given-to-station', cycle: 1 } },
+  });
+  expect(value.shipActionClosures).toEqual({ shepherd: { reason: 'reactor-given-to-station', cycle: 1 } });
+});
+
 it('reads a ship lost in the Deep Nebula with the people lost aboard it (#581)', () => {
   const value = sessionFrom('lost-closure', {
     ...sessionData(12),
