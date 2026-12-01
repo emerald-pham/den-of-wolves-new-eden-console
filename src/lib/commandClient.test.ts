@@ -385,7 +385,7 @@ describe('an action that recovers its unknown outcome across a cold reload', () 
 
     await createCommandClient(transport, mint).send(reactorSpec);
 
-    expect(requestIds(transport)).toEqual(['minted-1', 'minted-1', 'minted-3']);
+    expect(requestIds(transport)).toEqual(['minted-1', 'minted-1', 'minted-2']);
   });
 
   it('never hands the original request id to a different account on the reloaded console', async () => {
