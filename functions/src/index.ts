@@ -2051,14 +2051,16 @@ function requireUsableShip(session: DocumentSnapshot, shipId: string): void {
     throw commandError('failed-precondition',
       'This ship is in mutiny. A GM must install a new captain before it can be used.', 'conflict');
   }
-  // A ship cannibalised for the Ancient Space Station's Reactor charge (any
-  // record for the ship, however malformed, fails closed).
-  const cannibalisations: unknown = session.get('shipCannibalisations');
-  if (typeof cannibalisations === 'object' && cannibalisations !== null &&
-      Object.hasOwn(cannibalisations, shipId)) {
-    throw commandError('failed-precondition',
-      'This ship\'s Reactor powers the Ancient Space Station. ' +
-      'A cannibalised ship can no longer move, jump or use its consoles.', 'conflict');
+  // A ship cannibalised for a New Eden candidate, in the shared per-vessel
+  // candidate disposition record. A malformed entry for the ship fails closed.
+  const dispositions: unknown = session.get('candidateVesselOutcomes');
+  const disposition = isRecord(dispositions) && Object.hasOwn(dispositions, shipId) ? dispositions[shipId] : undefined;
+  if (disposition !== undefined && (!isRecord(disposition) || disposition.outcome === 'cannibalised')) {
+    throw commandError('failed-precondition', isRecord(disposition) && disposition.code === 'P'
+      ? 'This ship\'s Reactor powers the Ancient Space Station. ' +
+        'A cannibalised ship can no longer move, jump or use its consoles.'
+      : 'This ship was cannibalised for a New Eden candidate and can no longer move, jump or use its consoles.',
+    'conflict');
   }
 }
 

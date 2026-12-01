@@ -3,7 +3,8 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { commandError } from './commandErrors';
 import type { CommandFingerprint } from './commandIdempotency';
-import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult, type CommandWrite } from './commandReceipt';
+import { commitTerminal } from './sessionDebrief';
 import {
   ANCIENT_STATION_REQUIRED_CAPACITY,
   ancientStationChargeCapacity,
@@ -70,11 +71,8 @@ export type AncientStationCandidateOutcome = Readonly<{
   result: 'success';
   cause: 'candidate-complete';
   candidateCode: 'P';
-  groupId: string;
   cycle: number;
   occurredAt: string;
-  requestId: string;
-  actorUid: string;
 }>;
 
 type Dependencies = Readonly<{
@@ -196,24 +194,56 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
           const stationWrite = { kind: 'set' as const, reference: stationRef,
             fields: { ...transition.state, updatedAt: FieldValue.serverTimestamp() } };
           // From this moment the ship is cannibalised: every ship action refuses it
-          // (requireUsableShip). The record sits on the GM-only session root.
-          const cannibalised = { [`shipCannibalisations.${command.shipId}`]: {
-            cycle: cycle as number, requestId: command.requestId, committedAt } };
+          // (requireUsableShip reads the shared per-vessel candidate disposition
+          // record, which the Ring path also writes, on the GM-only session root).
+          const disposition = (shipId: string, contribution: { requestId: string; cycle: number }) => ({
+            code: 'P', groupId: current.groupId, shipId, sourceId: contribution.requestId,
+            cycle: contribution.cycle, outcome: 'cannibalised',
+          });
           if (!transition.activated) {
             return { kind: 'commit', reply: committed, writes: [stationWrite, { kind: 'update', reference: sessionRef,
-              fields: { ...cannibalised, updatedAt: FieldValue.serverTimestamp() } }] };
+              fields: {
+                [`candidateVesselOutcomes.${command.shipId}`]: disposition(command.shipId,
+                  { requestId: command.requestId, cycle: cycle as number }),
+                updatedAt: FieldValue.serverTimestamp(),
+              } }] };
           }
-          // New Eden Station's defences come online: the candidate succeeds.
+          // New Eden Station's defences come online: the candidate succeeds. The
+          // ending and its explanation are frozen by the one terminal commit.
           const gameOutcome: AncientStationCandidateOutcome = {
             type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
-            groupId: current.groupId, cycle: cycle as number, occurredAt: committedAt,
-            requestId: command.requestId, actorUid: uid,
+            cycle: cycle as number, occurredAt: committedAt,
           };
-          return { kind: 'commit', reply: committed, writes: [stationWrite, { kind: 'update', reference: sessionRef,
-            fields: {
-              ...cannibalised,
-              phase: 'success', gameOutcome,
+          const contributions = Object.entries(ancientStationReactors(transition.state))
+            .sort(([leftShip, left], [rightShip, right]) =>
+              left.committedAt.localeCompare(right.committedAt) || leftShip.localeCompare(rightShip));
+          const priorOutcomes: unknown = session.get('candidateVesselOutcomes');
+          const candidateVesselOutcomes = {
+            ...(record(priorOutcomes) ? priorOutcomes : {}),
+            ...Object.fromEntries(contributions.map(([shipId, contribution]) =>
+              [shipId, disposition(shipId, contribution)])),
+          };
+          const terminalWrites: CommandWrite[] = [];
+          commitTerminal({ update: (reference, fields) => { terminalWrites.push({ kind: 'update', reference, fields }); } },
+            sessionRef, session, {
+              source: 'candidate', committedAt, outcome: gameOutcome,
               survivorOutcome: dependencies.survivorOutcome(session, gameOutcome.cycle, committedAt),
+              sessionPatch: { candidateVesselOutcomes },
+              candidate: { code: 'P', groups: [{
+                groupId: current.groupId,
+                requirements: [{ id: 'P-liberation', status: 'met' }, { id: 'P-reactor-charge-18', status: 'met' }],
+                rolls: [], losses: [], humanCalls: [],
+                path: [
+                  { action: 'station-liberation', result: 'completed', audience: 'members' },
+                  ...contributions.map(([shipId, { capacity }]) => ({
+                    action: 'contribute-reactor' as const, result: 'completed' as const, shipId, capacity,
+                    audience: 'members' as const })),
+                  { action: 'station-activation', result: 'activated', audience: 'members' },
+                ],
+              }] },
+            });
+          return { kind: 'commit', reply: committed, writes: [stationWrite, ...terminalWrites,
+            { kind: 'update', reference: sessionRef, fields: {
               turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
               turnStartAnnouncement: FieldValue.delete(), pendingTeamAnnouncements: FieldValue.delete(),
               updatedAt: FieldValue.serverTimestamp(),
