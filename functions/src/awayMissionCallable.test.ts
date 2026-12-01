@@ -1706,4 +1706,3 @@ it.each(['missing-berth', 'missing-lineage', 'mismatched-pointer', 'malformed-na
     expect(mock.create).not.toHaveBeenCalled();
   },
 );
-
