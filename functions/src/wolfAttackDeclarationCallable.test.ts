@@ -3352,3 +3352,28 @@ it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
     vi.useRealTimers();
   },
 );
+
+// #605: the rules send craft with a Wolf Attack icon to the battle table, but say nothing of craft left with a
+// ship that has left the fleet. Fail closed: a craft whose ship reached New Eden is not at the battle.
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'leaves the Highwall, docked at an Icebreaker that reached New Eden by the %s, off the battle table (#605)',
+  async (_route, via) => {
+    session({ shipActionClosures: { icebreaker: { reason: 'reached-new-eden', via, cycle: 1 } } });
+
+    await declareWolfAttack.run(request({ ...baseData, requestId: `battle-table-arrived-${via}` }));
+
+    const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+    expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
+      .toEqual(['fighter-wing-alpha', 'fighter-wing-bravo', 'maliades']);
+  },
+);
+
+it('leaves the fighter wings of an AEGIS that reached New Eden off the battle table (#605)', async () => {
+  session({ shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 1 } } });
+
+  await declareWolfAttack.run(request({ ...baseData, requestId: 'battle-table-arrived-aegis' }));
+
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
+    .toEqual(['maliades', 'highwall']);
+});
