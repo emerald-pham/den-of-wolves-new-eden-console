@@ -108,8 +108,8 @@ overflow.
 | --- | --- |
 | Focused unit files (ShipConsole*, CommissarPurgePanel*, ShipConsoleNavigation*) | 3 files, 146 pass |
 | `node --test scripts/console-large-text.browser.test.mjs` | 20/20 |
-| `npm run test:ticker:browser` | see report |
-| `npm run test:typography:browser` | see report |
+| `npm run test:ticker:browser` | Pass: 47 unit cases, 24 smoke cases, normal and reduced lifecycle proofs |
+| `npm run test:typography:browser` | Pass: 56 PC01 cases, 7 surfaces, 4 viewports, normal and reduced motion |
 | `npm run lint` | 0 errors, the existing 23 warnings |
 | `npm run build` | Pass |
 | `node scripts/check-bundle-size.mjs` | Pass |
