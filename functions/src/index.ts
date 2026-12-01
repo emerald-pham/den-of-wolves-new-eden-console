@@ -291,7 +291,7 @@ import {
   type WolfArrivalPressure,
   type WolfArrivalPressureState,
 } from './arrivalPressure';
-import { liberateAncientStation, type AncientStationState } from './ancientStation';
+import { liberateAncientStation, parseAncientStationState, type AncientStationState } from './ancientStation';
 import {
   firstArrivalMissionOpportunity,
   laterCycleMissionOpportunityIds,
@@ -2532,6 +2532,8 @@ function movementPursuitNavigation(
 interface WolfArrivalPressureMovementRead {
   readonly ref: DocumentReference;
   readonly snapshot: DocumentSnapshot;
+  /** The server-only Station record, read in the same transaction. */
+  readonly station: DocumentSnapshot;
 }
 
 async function readWolfArrivalPressureForMovement(
@@ -2542,7 +2544,10 @@ async function readWolfArrivalPressureForMovement(
 ): Promise<WolfArrivalPressureMovementRead> {
   const group = movementFleetGroup(groups, shipId);
   const ref = wolfArrivalPressureStateRef(sessionId, group.id);
-  return { ref, snapshot: await tx.get(ref) };
+  const [snapshot, station] = await Promise.all([
+    tx.get(ref), tx.get(db.doc(`sessions/${sessionId}/serverState/ancientStation`)),
+  ]);
+  return { ref, snapshot, station };
 }
 
 function writeWolfArrivalPressureForMovement(
@@ -2576,6 +2581,9 @@ function writeWolfArrivalPressureForMovement(
       'malformed-input',
     );
   }
+  // Only a valid liberation record suppresses a Station arrival; anything else
+  // leaves the ordinary arrival rule in place.
+  const station = stored.station.exists ? parseAncientStationState(stored.station.data(), sessionId) : undefined;
   let transition;
   try {
     transition = wolfArrivalPressureForMovement({
@@ -2587,6 +2595,7 @@ function writeWolfArrivalPressureForMovement(
       sourceTransitionId,
       cycle,
       ...(current ? { current } : {}),
+      ...(station ? { liberatedStation: { chart: station.chart, coordinate: station.coordinate } } : {}),
     });
   } catch (cause) {
     throw commandError(
