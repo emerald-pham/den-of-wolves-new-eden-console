@@ -607,7 +607,7 @@ export function createAwayMissionLifecycleCallables(
      * The facilitator's read of a committed secret d6 (card K). Only a current
      * GM of the session with a live facilitator instance receives it, through
      * the same authority check as facilitator commands. Member projections stay
-     * redacted.
+     * redacted, and the read redacts any pre-0.5.77 member pointer of the mission.
      */
     readAwayMissionSecretRoll: async (
       request: AwayMissionLifecycleCallableRequest,
@@ -621,18 +621,38 @@ export function createAwayMissionLifecycleCallables(
         const missionSnapshot = await transaction.get(dependencies.db.doc(missionPath));
         if (!missionSnapshot.exists) fail('not-found', 'No such away mission.');
         const missionData = requireSnapshotData(missionSnapshot, 'The away-mission state is malformed.');
-        parseP403MissionContext(missionData, missionId);
+        const p403 = parseP403MissionContext(missionData, missionId);
         const record = missionData.lifecycleRecord as AwayMissionLifecycleRecord | undefined;
         if (!record || !isRecord(record) || !safePublicProjection(record) ||
             record.sessionId !== sessionId || record.lifecycle.missionId !== missionId) {
           fail('failed-precondition', 'This away mission has no committed lifecycle record.');
         }
+        const rolls = committedSecretRolls(record);
+
+        // Pointers written before 0.5.77 still hold the thresholds where their
+        // participant can read them. Replace only that exact legacy form with
+        // the redacted projection, in this transaction; a repeat finds none.
+        const pointerRefs = p403.handIds.map((handId) =>
+          dependencies.db.doc(`sessions/${sessionId}/awayMissionHandPointers/${handId}`));
+        const pointerSnapshots = await Promise.all(pointerRefs.map((ref) => transaction.get(ref)));
+        pointerSnapshots.forEach((snapshot, index) => {
+          const participantUid = p403.participantSnapshots[index]!.uid;
+          const pointer = snapshot.exists ? snapshot.data() : undefined;
+          const legacy = safeLegacySecretThresholdProjection(record, participantUid);
+          if (!isRecord(pointer) || !legacy || pointer.sessionId !== sessionId || pointer.missionId !== missionId ||
+              pointer.participantUid !== participantUid || pointer.handId !== p403.handIds[index] ||
+              !sameJson(pointer.lifecyclePublicState, legacy)) return;
+          const redacted = safePublicProjection(record, participantUid);
+          if (!redacted) fail('failed-precondition', 'The away-mission projection could not be validated.');
+          transaction.update(pointerRefs[index], { lifecyclePublicState: redacted });
+        });
+
         return {
           sessionId,
           missionId,
           siteCode: record.lifecycle.siteCode,
           status: record.status,
-          rolls: committedSecretRolls(record),
+          rolls,
         };
       });
     },

@@ -1625,7 +1625,8 @@ export const ACTION_ADMISSION = {
     revision: 'not-applicable',
     revisionFields: [],
     callSite: 'Read of the committed secret d6 for a card K away mission; a current GM of the session ' +
-      'with a live facilitator instance only; no player path; changes nothing.',
+      'with a live facilitator instance only; no player path. Its only write replaces an old member ' +
+      'pointer that still holds the thresholds with the redacted projection; a repeat writes nothing.',
   },
   readBoaMissionReclamationWorkspace: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
