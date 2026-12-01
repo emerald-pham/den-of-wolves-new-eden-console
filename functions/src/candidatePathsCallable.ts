@@ -1,5 +1,4 @@
 import type { DocumentReference, DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
-import { isDeepStrictEqual } from 'node:util';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { candidateWorkspace, parseCandidateAction, parseCandidateState, resolveCandidateAction,
   isCandidateEdition, type CandidateAction, type CandidateActionName, type CandidateActionReply, type CandidateAuthority,
@@ -24,7 +23,6 @@ import { parseNebulaJumpState } from './nebulaJump';
 import { parseShipActionClosure, shipActionClosureRefusal } from './shipActionClosures';
 import { fleetDebriefExplanation, fleetEnding, type NebulaAttemptRecord } from './fleetSettlement';
 import type { CandidateDebriefInput } from './sessionDebrief';
-import { parseCandidateStationLiberations } from './candidateStationLiberation';
 import { CANDIDATE_ENGINEERING_SHUTTLES, parseCandidateCraftReservations,
   reserveCandidateEngineeringCraft } from './candidateAvailability';
 
@@ -132,14 +130,13 @@ export function createCandidateCallables(d: Dependencies) {
   async function authority(tx: Transaction, data: ReturnType<typeof validateRead>, uid: string, at: Date) {
     const base = `sessions/${data.sessionId}`;
     const [session, actor, state, navigation, groups, players, research, attack, nebulaJumps,
-      instance, liberations] = await Promise.all([
+      instance] = await Promise.all([
       tx.get(db.doc(base)), tx.get(db.doc(`${base}/players/${uid}`)),
       tx.get(db.doc(`${base}/serverState/candidates`)), tx.get(db.doc(`${base}/serverState/navigation`)),
       tx.get(db.collection(`${base}/fleetGroups`)), tx.get(db.collection(`${base}/players`)),
       tx.get(db.doc(`${base}/serverState/endeavourResearch`)), tx.get(db.doc(`${base}/wolfAttackState/current`)),
       tx.get(db.doc(`${base}/serverState/nebulaJumps`)),
       data.instanceId ? tx.get(db.doc(`${base}/gmInstances/${data.instanceId}`)) : undefined,
-      tx.get(db.doc(`${base}/serverState/candidateStationLiberations`)),
     ]);
     // Admission goes through the shared actor module (#469): a live member,
     // and for the GM a verified live instance owned by the caller.
@@ -232,24 +229,6 @@ export function createCandidateCallables(d: Dependencies) {
     }));
     const privateResearch = research.exists && record(research.data()) ? research.data() as Record<string, number> : {};
     const scientist = alive && role === 'shepherd-scientist' && control.endeavour?.holderUid === uid && group.vesselIds.includes('shepherd');
-    let station: CandidateAuthority['station'];
-    const durableLiberations = parseCandidateStationLiberations(liberations.exists ? liberations.data() : undefined);
-    const durableStation = Object.values(durableLiberations).find(entry => entry.groupId === group.id && entry.chart === chart && entry.sessionId === data.sessionId);
-    if (durableStation) station = { coordinate: durableStation.coordinate, groupId: group.id,
-      liberated: true, sourceId: durableStation.sourceId };
-    const sequence = attack.get('pStationSequence');
-    if (record(sequence) && sequence.groupId === group.id && typeof sequence.coordinate === 'string' && sequence.chart === chart &&
-        sites[sequence.coordinate]?.code === 'P' && attack.get('status') === 'resolved' && attack.get('currentStep') === 'resolved') {
-      const audit = await tx.get(db.doc(`${base}/wolfAttackState/current/audit/wolf-finalized-${attack.get('turn')}`));
-      const repeat = attack.get('pStationRepeat'); const receipt = attack.get('calculationReceipt');
-      if (record(repeat) && repeat.status === 'stopped' && repeat.groupId === group.id &&
-          repeat.sequenceId === sequence.sequenceId && audit.exists &&
-          isDeepStrictEqual(audit.get('pStationSequence'), sequence) && isDeepStrictEqual(audit.get('pStationRepeat'), repeat) &&
-          record(receipt) && Array.isArray(receipt.survivingWolfShips) && receipt.survivingWolfShips.length === 0 &&
-          isDeepStrictEqual(audit.get('receipt'), receipt)) {
-        station = { coordinate: sequence.coordinate, groupId: group.id, liberated: true, sourceId: String(attack.get('attackId')) };
-      }
-    }
     const a: CandidateAuthority = { sessionId: data.sessionId, cycle, phase: session.get('phase'),
       coordination: !!phases && phases.turn === cycle && phases.airspace.state === 'lifted' &&
         !session.get('pursuitEmergencyWindow') && !(attack.exists && attack.get('status') !== 'resolved'),
@@ -259,7 +238,7 @@ export function createCandidateCallables(d: Dependencies) {
       actor: { uid, gm, shipIds, research: scientist,
         shuttleIds: alive ? Object.values(control).filter(craft => craft.holderUid === uid).map(craft => craft.shuttleId) : [] },
       discovered: [...discovered.values()], ships, research: privateResearch,
-      engineeringShuttles: availableEngineering, ...(station ? { station } : {}) };
+      engineeringShuttles: availableEngineering };
     // The Deep Nebula follows the N/O rules edition on its own path; a committed
     // long jump there locks the edition as Ring work does.
     let nebulaAttempts: NebulaAttemptRecord[];
