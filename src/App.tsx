@@ -435,13 +435,24 @@ function AppRuntime() {
     // still recovering: presence renewal continues so the seat is kept (#461).
     const recovering = (state: ReturnType<typeof useSessionStore.getState>) =>
       resumeOutstanding || (state.session !== null && !selectHasLiveServerSnapshot(state));
-    const renewPresence = () => refreshPresence(undefined, {
-      resumeOutstanding: recovering(useSessionStore.getState()),
-    }).catch(markAuthorityOffline);
+    // A heartbeat sent before the latest accepted resume says nothing about
+    // the session that resume restored (client review finding 6).
+    let lastResumeAcceptedAt = 0;
+    const renewPresence = () => {
+      const sentAt = Date.now();
+      return refreshPresence(undefined, {
+        resumeOutstanding: recovering(useSessionStore.getState()),
+      }).catch(() => {
+        if (sentAt >= lastResumeAcceptedAt) markAuthorityOffline();
+      });
+    };
     const reconnect = async () => {
       lastReconnectAt = Date.now();
       let resumeAccepted = false;
-      await connectAutomatically({ onResumeAccepted: () => { resumeAccepted = true; } });
+      await connectAutomatically({ onResumeAccepted: () => {
+        resumeAccepted = true;
+        lastResumeAcceptedAt = Date.now();
+      } });
       const state = useSessionStore.getState();
       // An accepted resume ends the retry even if a listener reports a cached
       // snapshot for a moment as its reply lands.
