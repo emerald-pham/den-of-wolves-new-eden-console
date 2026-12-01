@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import './AwayMissionLifecyclePanel.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
 
@@ -85,6 +85,8 @@ export interface AwayMissionLifecyclePanelProps {
   /** Safe, actor-scoped selections retained only while this panel is unmounted. */
   readonly initialAssignmentPlacements?: Readonly<Record<string, string>>;
   readonly onAssignmentPlacementsChange?: (placements: Readonly<Record<string, string>>) => void;
+  /** Facilitator-only content shown inside this mission's frame. */
+  readonly children?: ReactNode;
 }
 
 export default function AwayMissionLifecyclePanel({
@@ -97,6 +99,7 @@ export default function AwayMissionLifecyclePanel({
   actions,
   initialAssignmentPlacements = {},
   onAssignmentPlacementsChange,
+  children,
 }: AwayMissionLifecyclePanelProps) {
   const id = useId();
   const [extraCount, setExtraCount] = useState(1);
@@ -418,6 +421,7 @@ export default function AwayMissionLifecyclePanel({
           Mission rewards delivered to {publicState.custody.shipId.toUpperCase()} // custody complete
         </p>
       )}
+      {children}
       {message && <p className="gm-console__status" role="alert">{message}</p>}
     </section>
   );

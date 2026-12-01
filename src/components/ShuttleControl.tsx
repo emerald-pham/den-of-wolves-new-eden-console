@@ -26,6 +26,7 @@ import {
   validShuttleEvacuationAmounts,
 } from '@/lib/shuttleEvacuationService';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { GameSession, Player, ShuttleControlEntry, ShuttleMovementState } from '@/types/game';
 import { findShip } from '@/data/ships';
 import { dockingForShuttle, SHUTTLECRAFT, shuttleDestinationIsAllowed } from '@/data/shuttles';
@@ -257,6 +258,7 @@ export default function ShuttleControl({ control }: Props) {
   const connection = useSessionStore((state) => state.connection);
   const commands = useCommandClient();
   const snapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
+  const resumeGeneration = useResumeGeneration();
   const [deadlineClock, setDeadlineClock] = useState(() => Date.now());
   const [players, setPlayers] = useState<readonly Player[]>([]);
   const [targetUid, setTargetUid] = useState('');
@@ -549,14 +551,15 @@ export default function ShuttleControl({ control }: Props) {
     }
   }, [repairOptions, repairRecovery, repairRecoveryAuthorityCurrent, repairResetKey]);
 
+  // Reopen on each accepted resume: rules end these listeners while the member is expired.
   useEffect(() => subscribeConnectedPlayers(session.id, setPlayers), [
-    me.fleetGroupId, me.role, me.sessionId, me.uid, session.id,
+    me.fleetGroupId, me.role, me.sessionId, me.uid, resumeGeneration, session.id,
   ]);
   useEffect(() => subscribeShuttleDeparture(
     session.id,
     control.shuttleId,
     setDeparture,
-  ), [control.shuttleId, departureReadRevision, me.fleetGroupId, session.id]);
+  ), [control.shuttleId, departureReadRevision, me.fleetGroupId, resumeGeneration, session.id]);
   useEffect(() => {
     if (!retargetAttemptRef.current) return;
     retargetAttemptRef.current = null;

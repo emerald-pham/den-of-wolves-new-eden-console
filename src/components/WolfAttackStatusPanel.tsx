@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { WolfAttackMemberView } from '@/types/game';
 import './WolfAttackStatusPanel.css';
 
@@ -88,12 +89,17 @@ export default function WolfAttackStatusPanel({
   const storedSessionId = useSessionStore((state) => state.session?.id);
   const sessionId = suppliedSessionId ?? storedSessionId;
   const [view, setView] = useState<WolfAttackMemberView | null>(null);
+  const resumeGeneration = useResumeGeneration();
 
   useEffect(() => {
     setView(null);
+  }, [sessionId, subscribe]);
+
+  // Reopens on each accepted resume: rules end this listener while the member is expired.
+  useEffect(() => {
     if (!sessionId) return;
     return subscribe(sessionId, setView);
-  }, [sessionId, subscribe]);
+  }, [sessionId, subscribe, resumeGeneration]);
 
   if (!view) return null;
   return <WolfAttackStatusView view={view} />;

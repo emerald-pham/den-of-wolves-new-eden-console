@@ -60,6 +60,10 @@ const terminalFreezeExemptions = new Set([
   // The candidate workspace read keeps original Ring/Nebula/Station results
   // readable after the ending; it never writes.
   'readCandidateWorkspace',
+  // The current GM's read of a committed secret mission roll. Its only write
+  // replaces an old member pointer with the redacted projection, which must
+  // stay possible after the game ends.
+  'readAwayMissionSecretRoll',
   // Current-GM acknowledgement only records handling of a prior committed
   // sabotage clue and emits its decorative notice; it must remain drainable
   // from the terminal/debrief view without reopening gameplay mutations.
