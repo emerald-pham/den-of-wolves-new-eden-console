@@ -97,6 +97,9 @@ try {
     await driver.rerollAndFinishTargeting(commander, targeting);
   }
   const eo = f.byRole('executive-officer');
+  // Targeting now also waits for each eligible fighter launch owner (added
+  // after this proof was written); each passes explicitly.
+  const launches = await driver.passEligibleFighterLaunches();
   await driver.passCommandAndControl(eo);
   checks.privateCommanderRerollFinishAndExplicitCncPass = true;
   const ranges = await driver.resolveRanges(eo);
@@ -129,7 +132,7 @@ try {
     destinationShipId: 'icebreaker', expectedControlRevision: 0, expectedCycle: 2 });
   checks.actualMovementRequestAcceptedAfterAttack = true;
   await writeFile(evidencePath, JSON.stringify({ kind: 'normal-authenticated-local-emulator-http-composed-gameplay',
-    sourceCommit: process.env.PC07_SOURCE_COMMIT, ordinaryRoster: 18, checks, actions, ranges, boarding,
+    sourceCommit: process.env.PC07_SOURCE_COMMIT, ordinaryRoster: 18, checks, actions, launches, ranges, boarding,
     finalStatus: finalState.status, finalRevision: finalState.revision, finalStep: finalState.currentStep,
     fixtureChanges: ['disposable clock deadlines only'], normalFacilitatorDecisions: ['replacement eligibility and admission', 'early cycle advancement', 'reasoned timer hold', 'audited damage correction when random maintenance damages a required console'],
     preparedScene: false, productionGameplay: false, identitiesRetained: false, completedAt: new Date().toISOString() }, null, 2) + '\n');

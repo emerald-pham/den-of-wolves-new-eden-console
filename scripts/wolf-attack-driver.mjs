@@ -14,6 +14,7 @@
 //   await driver.commitForceField(captain);
 //   await driver.untilTargeting();
 //   await driver.rerollAndFinishTargeting(commander, await driver.command(commander, 'getWolfCommanderTargeting', {}));
+//   await driver.passEligibleFighterLaunches();
 //   await driver.passCommandAndControl(f.byRole('executive-officer'));
 //   await driver.resolveRanges(f.byRole('executive-officer'));
 //   await driver.resolveBoarding();
@@ -32,6 +33,7 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
   const { db, session, sessionId, gm, instanceId, ok } = f;
   const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
   const actions = [];
+  const cast = {};
 
   async function command(actor, name, data) {
     const result = ok(await call(actor, name, { sessionId, ...data }), name);
@@ -87,9 +89,29 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
   }
 
   /**
+   * Current-cycle maintenance by the Dione and Refinery 124 Captains. The
+   * Maliades and PDF Escort Wing launch decisions read this authority; with no
+   * fighter bay charged both sources are recorded unavailable by the server.
+   */
+  async function launchHostMaintenance(cycle) {
+    for (const shipId of ['dione', 'refinery-124']) {
+      const actor = f.byRole(`${shipId}-captain`);
+      if (!actor) continue;
+      let revision = (await session.get()).get('maintenanceCycles')?.[shipId]?.revision ?? 0;
+      for (const action of ['begin', 'storage', 'rations', 'unrest', 'riot', 'reactor', 'bays', 'end']) {
+        const result = await command(actor, 'runMaintenance', { shipId, action, expectedRevision: revision,
+          requestId: randomUUID(), ...(action === 'rations' ? { foodLevel: 1, waterLevel: 1 } : {}),
+          ...(action === 'reactor' ? { consoles: [] } : {}), ...(action === 'bays' ? { refuels: {} } : {}) });
+        revision = result.cycle.revision;
+      }
+      assert.equal((await session.get()).get('maintenanceCycles')[shipId].turn, cycle);
+    }
+  }
+
+  /**
    * Cycle 1 maintenance and Coordination, the docked Gorgoneion, two normal
    * replacements (Gorgoneion Captain, Wolf Commander), a deferred first attack,
-   * the early cycle advance and cycle 2 AEGIS and Gorgoneion maintenance.
+   * the early cycle advance and cycle 2 AEGIS, launch-host and Gorgoneion maintenance.
    */
   async function prepareCycleTwo({ captainRoleId = 'admiral', commanderRoleId = 'shepherd-scientist',
     briefingClearerRoleId = 'executive-officer' } = {}) {
@@ -104,6 +126,7 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
     // current AEGIS passenger for the docked Gorgoneion Captain.
     const captain = f.byRole(captainRoleId);
     const commander = f.byRole(commanderRoleId);
+    Object.assign(cast, { captain, commander });
     await replace(captain, 'gorgoneion-captain');
     await replace(commander, 'wolf-commander');
     await command(gm, 'setWolfAttackWindow', { instanceId, requestId: randomUUID(), expectedRevision: 0, status: 'deferred' });
@@ -113,6 +136,9 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
     await command(f.byRole(briefingClearerRoleId), 'clearTurnAdvanceInterstitial', { requestId: randomUUID(),
       expectedCycle: 2, expectedPausedAt: held.pausedAt });
     await maintenance(2);
+    // Targeting now waits on the launch hosts' current maintenance authority
+    // (added after the PC07 proof was written).
+    await launchHostMaintenance(2);
     let smallRevision = 0;
     for (const action of ['begin', 'rations', 'unrest', 'riot', 'reactor', 'end']) {
       const result = await command(captain, 'runSmallShipMaintenance', { smallShipId: 'gorgoneion', action,
@@ -171,6 +197,42 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
       expectedRevision: reroll.revision });
   }
 
+  /**
+   * Every current fighter launch owner the server is waiting on explicitly
+   * passes (targeting holds until each eligible source decides); the exact
+   * retry replays. Ineligible sources are recorded and left to the server.
+   */
+  async function passEligibleFighterLaunches() {
+    const launches = [];
+    // The PDF Escort Wing and Maliades are launch sources only when the attack
+    // registered them as battle-table craft (read-only, as the server does).
+    const craft = (await stateRef.get()).get('battleTableCraftActions') ?? [];
+    const registered = (craftId, kind, ownerRoleId) => craft.some(action => action?.craftId === craftId &&
+      action.kind === kind && action.ownerRoleId === ownerRoleId);
+    for (const [sourceId, roleId, getter, query, source] of [
+      ['fighter-wing-alpha', 'wing-commander', 'getAegisFighterWingLaunch', { wingId: 'fighter-wing-alpha' }, true],
+      ['fighter-wing-bravo', 'wing-commander', 'getAegisFighterWingLaunch', { wingId: 'fighter-wing-bravo' }, true],
+      ['pdf-escort-fighter-wing', 'refinery-124-pdf-colonel', 'getPdfEscortWingLaunch', {},
+        registered('pdf-escort-fighter-wing', 'fighter-wing', 'refinery-124-pdf-colonel')],
+      ['maliades', 'dione-engineer', 'getDioneMaliadesLaunch', {}, registered('maliades', 'shuttle', 'dione-engineer')],
+    ]) {
+      const actor = f.byRole(roleId);
+      if (!actor || !source) continue;
+      const view = await command(actor, getter, query);
+      if (!view.eligible) {
+        launches.push({ sourceId, eligible: false, reason: view.reason ?? null });
+        continue;
+      }
+      const request = { sourceId, requestId: randomUUID(), expectedTurn: view.turn, expectedRevision: view.revision,
+        ...(sourceId === 'maliades' ? {} : { expectedWingRevision: view.wingRevision }) };
+      const result = await command(actor, 'passWolfFighterLaunchChoice', request);
+      const replay = await command(actor, 'passWolfFighterLaunchChoice', request);
+      assert.deepEqual({ ...replay, status: result.status }, result);
+      launches.push({ sourceId, eligible: true, choiceStatus: result.choiceStatus ?? null });
+    }
+    return launches;
+  }
+
   /** The Executive Officer explicitly passes Command and Control; the exact retry replays. */
   async function passCommandAndControl(eo) {
     const cnc = await command(eo, 'getAegisCommandAndControl', {});
@@ -205,27 +267,81 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
     return resolved;
   }
 
+  /** One ordinary answer to each boarding special-choice kind the server offers. */
+  function boardingSpecialCommand(choice) {
+    if (choice.kind === 'commander') {
+      return { kind: 'commander', targetShipId: choice.targets.some(target => target.targetShipId === 'aegis')
+        ? 'aegis' : choice.targets[0]?.targetShipId ?? null };
+    }
+    if (choice.kind === 'relocation') {
+      const nextHost = choice.fuelled ? choice.legalHostIds.find(host => host !== choice.currentHostId) : undefined;
+      return { kind: 'relocation', craftId: choice.craftId, targetShipId: nextHost ?? null,
+        expectedControlRevision: choice.controlRevision };
+    }
+    if (choice.kind === 'militia') {
+      return { kind: 'militia', targetShipId: choice.targetShipId, militiaDoubleTeams: choice.doubleDiceAvailable,
+        militiaFrontLineDice: choice.maxFrontLineDice > 0 ? 1 : 0 };
+    }
+    if (choice.kind === 'reroll') {
+      const sourceSpent = choice.alreadyRerolled.map(index => typeof index === 'number' ? index : index.dieIndex);
+      return { kind: 'reroll', source: choice.source, targetShipId: choice.targetShipId,
+        dieIndexes: choice.dice.filter(die => !sourceSpent.includes(die.dieIndex))
+          .slice(0, choice.maxRerolls).map(die => die.dieIndex) };
+    }
+    return { kind: 'commander-ruling', targetShipId: choice.targetShipId,
+      rulingText: 'For this attack, treat the unresolved Commander consequence as contained.' };
+  }
+
   /**
-   * Each pending boarding choice is made by the first current crew actor in
-   * `actors` that the server offers it to; the exact retry replays.
+   * Boarding: any special choice the server offers one of `specialActors`
+   * (Wolf Commander, EO, Captain, militia leader, facilitator) is answered;
+   * each pending defence choice is made by the first current crew actor in
+   * `actors` the server offers it to. Exact retries replay.
    */
-  async function resolveBoarding({ actors = f.players } = {}) {
+  async function resolveBoarding({ actors = f.players, specialActors } = {}) {
     await until(s => s?.currentStep === 'boarding' || s?.status === 'resolved', 'boarding');
+    const choosers = [...new Set((specialActors ?? [cast.commander, f.byRole('executive-officer'), cast.captain,
+      f.byRole('rosal-militia-leader'), gm]).filter(Boolean))];
     const boarding = [];
-    for (let i = 0; i < 120 && (await stateRef.get()).get('status') !== 'resolved'; i++) {
+    for (let i = 0; i < 600 && (await stateRef.get()).get('status') !== 'resolved'; i++) {
       const state = (await stateRef.get()).data();
+      let specialActor, specialView;
+      for (const actor of choosers) {
+        const response = await call(actor, 'getWolfBoardingSpecialChoice', { sessionId, ...(actor === gm ? { instanceId } : {}) });
+        if (response.status === 200 && response.result.type === 'wolf-boarding-special-choice-view') {
+          specialActor = actor; specialView = response.result; break;
+        }
+      }
+      if (specialView) {
+        const choice = specialView.choice;
+        const request = { requestId: randomUUID(), expectedTurn: specialView.turn, expectedRevision: specialView.revision,
+          choice: boardingSpecialCommand(choice), ...(choice.kind === 'commander-ruling' ? { instanceId } : {}) };
+        const result = await command(specialActor, 'commitWolfBoardingSpecialChoice', request);
+        assert.deepEqual(await command(specialActor, 'commitWolfBoardingSpecialChoice', request), result);
+        boarding.push({ special: choice.kind, ...(choice.targetShipId ? { shipId: choice.targetShipId } : {}) });
+        await new Promise(resolve => setTimeout(resolve, 200));
+        continue;
+      }
       // The GM summary is refreshed by the continuation trigger. A just-committed
       // choice is already authoritative even before that projection catches up.
       const pending = state.decisionSummary?.boarding?.targets?.find(choice => choice.status === 'pending' &&
         !state.boardingDefenceChoices?.[choice.targetShipId]);
       if (!pending) { await new Promise(resolve => setTimeout(resolve, 250)); continue; }
       let crew, view;
+      const offered = [];
       for (const actor of actors.filter(actor => pending.actors.some(candidate => candidate.uid === actor.localId))) {
         const response = await call(actor, 'getWolfBoardingDefenceChoice', { sessionId });
         if (response.status === 200 && response.result.choiceStatus === 'pending' &&
             response.result.targetShipId === pending.targetShipId) { crew = actor; view = response.result; break; }
+        offered.push(response.status === 200 ? { type: response.result?.type ?? null, reason: response.result?.reason ?? null }
+          : { error: response.error?.status ?? response.status, message: response.error?.message ?? null });
       }
-      assert.ok(crew && view, 'A current crew actor must own each pending boarding choice.');
+      if (!crew && offered.every(entry => entry.reason === 'not-your-choice')) {
+        // Another boarding stage (a special choice or a server step) is ahead of this defence.
+        await new Promise(resolve => setTimeout(resolve, 250));
+        continue;
+      }
+      assert.ok(crew && view, `A current crew actor must own each pending boarding choice (${pending.targetShipId}: ${JSON.stringify(offered)}).`);
       const request = { requestId: randomUUID(), expectedTurn: 2, expectedRevision: view.revision,
         targetShipId: view.targetShipId, securityTeams: Math.min(1, view.availableSecurityTeams) };
       const result = await command(crew, 'commitWolfBoardingDefenceChoice', request);
@@ -237,7 +353,7 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
 
   const untilResolved = () => until(s => s?.status === 'resolved' && s?.currentStep === 'resolved', 'final atomic reduction');
 
-  return { stateRef, actions, command, denied, until, open, replace, maintenance, prepareCycleTwo, declareAttack,
-    commitForceField, untilTargeting, rerollAndFinishTargeting, passCommandAndControl, resolveRanges,
+  return { stateRef, actions, command, denied, until, open, replace, maintenance, launchHostMaintenance, prepareCycleTwo, declareAttack,
+    commitForceField, untilTargeting, rerollAndFinishTargeting, passEligibleFighterLaunches, passCommandAndControl, resolveRanges,
     resolveBoarding, untilResolved };
 }
