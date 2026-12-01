@@ -1305,13 +1305,15 @@ export const jumpSmallShip = onCall((request) =>
   smallShipJumpCallables.jumpSmallShip(request));
 
 // Candidate paths (Ring N, Nebula O, Station P) ported from the preserved PC10
-// candidate. The ending transaction is not wired here: the debrief family
-// supplies `commitTerminal`. Until then the action that would settle every
-// active vessel fails closed and keeps its choices for an exact retry.
+// candidate. The action that settles every active vessel freezes the one
+// explained debrief through the shared terminal commit, in the same transaction.
 const candidateCallables = createCandidateCallables({
   db, serverTimestamp: () => FieldValue.serverTimestamp(),
   requireShipAuthority: (tx, sessionId, uid, shipId, instanceId) =>
     requireShipCounterAuthority(tx, sessionId, uid, shipId, instanceId, false, true),
+  commitTerminal,
+  survivorOutcome: (session, cycle, occurredAt) => survivorOutcomeForSession(session.id, session,
+    shipDamage(session.get('shipDamage')), cycle, occurredAt),
 });
 
 export const readCandidateWorkspace = onCall((request) => candidateCallables.read(request));
