@@ -26838,7 +26838,10 @@ function wolfLaunchRevisionAcrossAutomaticChoices(
     if (!isRecord(choice) || !Number.isSafeInteger(choice.revision)) continue;
     const revision = choice.revision as number;
     if (revision <= expectedRevision || revision > currentRevision) continue;
-    if (id === sourceId || choice.actorUid !== 'server' || choice.sourceId !== id || choice.attackId !== attackId) {
+    // Only an automatic 'unavailable' record changed nothing the player saw; an
+    // automatic record of a recovered real launch did (server review 14).
+    if (id === sourceId || choice.actorUid !== 'server' || choice.status !== 'unavailable' ||
+        choice.sourceId !== id || choice.attackId !== attackId) {
       return currentRevision;
     }
     automaticRevisions.add(revision);
