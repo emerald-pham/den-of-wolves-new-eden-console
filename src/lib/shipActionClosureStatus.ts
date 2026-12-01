@@ -15,7 +15,10 @@ const CREW_STATUS: Readonly<Record<ShipActionClosureReason, (shipName: string, c
 
 /** The plain player-facing reason a ship's fleet actions closed. */
 export function shipActionClosureStatus(closure: ShipActionClosure, shipName: string): string {
-  return CREW_STATUS[closure.reason](shipName, closure.cycle, closure);
+  // A reason a newer server added first (staggered deploy) still closes the ship's actions.
+  const status = Object.hasOwn(CREW_STATUS, closure.reason) ? CREW_STATUS[closure.reason] : undefined;
+  return status ? status(shipName, closure.cycle, closure)
+    : `${shipName} left play in Cycle ${closure.cycle} // Its fleet actions are closed.`;
 }
 
 /** What happened to the ship, by its own closure reason; a new reason is one more row. */
@@ -28,5 +31,6 @@ const CLOSURE_EVENT: Readonly<Record<ShipActionClosureReason, (shipName: string,
 
 /** The Mission Leader's line for a drop-off ship left out because its fleet actions closed (#604). */
 export function shipActionClosureDropOffStatus(closure: ShipActionClosure, shipName: string): string {
-  return `${CLOSURE_EVENT[closure.reason](shipName, closure.cycle)} // It takes no mission drop-off.`;
+  const event = Object.hasOwn(CLOSURE_EVENT, closure.reason) ? CLOSURE_EVENT[closure.reason] : undefined;
+  return `${event ? event(shipName, closure.cycle) : `${shipName} left play in Cycle ${closure.cycle}`} // It takes no mission drop-off.`;
 }
