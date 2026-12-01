@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-14T15:45:50.107Z",
+  "generatedAt": "2026-12-01T12:17:00.949Z",
   "originSourceSha256": "8536b573f44cde0e480b12cf427c3bb5668f33d6564f393572964f1679086f3f",
   "catalogSha256": "6b12e82a03c4f8f6fbb76439e207fdd677bf55a57e27af32b4e6645e8238f9fb",
   "issueStates": [
@@ -1176,7 +1176,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [
@@ -1195,7 +1195,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [
@@ -1214,7 +1214,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
@@ -1229,7 +1229,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [
@@ -1248,7 +1248,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
@@ -1263,7 +1263,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [
@@ -1282,7 +1282,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [
@@ -1301,7 +1301,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [
@@ -1415,7 +1415,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-619"
@@ -1438,7 +1438,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-619"
@@ -1461,7 +1461,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-619"
@@ -1651,7 +1651,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-647"
@@ -1755,7 +1755,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-649"
@@ -1780,7 +1780,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-650"
@@ -1801,7 +1801,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "paused",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-650"
@@ -1821,8 +1821,8 @@
       "state": "open",
       "stateReason": null,
       "promptStatus": null,
-      "readiness": "planning-only",
-      "execution": "checkpoint-gated",
+      "readiness": "ready-for-agent",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [
         "DOW-PROMPT-650"
@@ -2163,8 +2163,8 @@
       "state": "open",
       "stateReason": null,
       "promptStatus": null,
-      "readiness": "planning-only",
-      "execution": "checkpoint-gated",
+      "readiness": "ready-for-agent",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
@@ -2179,7 +2179,7 @@
       "stateReason": null,
       "promptStatus": null,
       "readiness": "ready-for-agent",
-      "execution": "approved-repair",
+      "execution": "active",
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [
