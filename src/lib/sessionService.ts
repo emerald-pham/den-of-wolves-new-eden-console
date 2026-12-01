@@ -11,6 +11,8 @@ import {
 import type { PendingCommand } from '@/store/useSessionStore';
 import { dispatchSessionEvent, dispatchSessionPatch } from '@/lib/sessionDispatch';
 import { stationChooserShownForNotice } from './stationReselect';
+import { writeSessionDraft } from './sessionDraftStorage';
+import { civilUnrestGrievanceDraft } from './civilUnrestGrievanceDraft';
 import type {
   FacilitatorRuleCall,
   GameSession,
@@ -1356,6 +1358,20 @@ function outboxMayReplay(): boolean {
     state.sessionSnapshotFreshness === 'server';
 }
 
+/**
+ * An expired queued action whose typed text has a natural form draft goes back
+ * to that draft for the same session and member, never sent (#461 story 16).
+ * Returns the notice sentence that says so, or null when it has no draft.
+ */
+function returnExpiredCommandToDraft(command: PendingCommand): string | null {
+  if (command.kind !== 'submitCivilUnrestGrievance') return null;
+  const { sessionId, crisisId, affectedShipId, text, visibility } = command.payload;
+  const uid = useSessionStore.getState().me?.uid;
+  if (!uid || typeof affectedShipId !== 'string' || typeof text !== 'string' || text.length === 0) return null;
+  writeSessionDraft(civilUnrestGrievanceDraft(sessionId, uid, crisisId, affectedShipId), { text, visibility });
+  return 'Its text is back in the grievance form; review the live state and send it again if it is still needed.';
+}
+
 let outboxFlushInFlight: Promise<boolean> | null = null;
 let stopDeferredOutboxFlush: (() => void) | null = null;
 
@@ -1403,9 +1419,11 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
         queuedCommandWaitEnd(createdAt, now) - createdAt > COMMAND_RECONNECT_WINDOW_MS)
     ) {
       store.removeCommand(command.id);
+      const returnedToDraft = returnExpiredCommandToDraft(command);
       reportQueuedCommandProblem(() => store.setCommunicationError({
         code: 'Wolf Intercepted Request Timeout',
-        message: `Your queued ${QUEUED_COMMAND_LABELS[command.kind]} expired before the connection returned and was not sent. Review the live state and enter it again if it is still needed.`,
+        message: `Your queued ${QUEUED_COMMAND_LABELS[command.kind]} expired before the connection returned and was not sent. ${
+          returnedToDraft ?? 'Review the live state and enter it again if it is still needed.'}`,
       }));
       continue;
     }

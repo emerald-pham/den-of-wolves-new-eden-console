@@ -4,6 +4,8 @@ import { replacementRoleFor } from '@/data/replacementRoles';
 import { subscribeCivilUnrestGrievance, subscribeCivilUnrestPublic } from '@/lib/firestore';
 import { phaseForSession } from '@/lib/turnPhase';
 import { submitCivilUnrestGrievance } from '@/lib/sessionService';
+import { clearSessionDraft, readSessionDraft } from '@/lib/sessionDraftStorage';
+import { civilUnrestGrievanceDraft, parseCivilUnrestGrievanceDraft } from '@/lib/civilUnrestGrievanceDraft';
 import { useSessionStore } from '@/store/useSessionStore';
 import { normalizeCommandError } from '@/lib/commandErrors';
 import { caughtErrorMessage } from '@/lib/commandClient';
@@ -101,6 +103,19 @@ export default function CivilUnrestGrievancePanel({
   useEffect(() => {
     if (!ships.includes(shipId)) setShipId(ships[0] ?? '');
   }, [teamShipKey, ships, shipId]);
+
+  // A queued grievance that expired before the connection returned comes back
+  // here as a draft for the member to review and send again (#461 story 16).
+  const pendingCount = useSessionStore((state) => state.pendingCommands.length);
+  useEffect(() => {
+    if (!canEdit || !shipId || text) return;
+    const draft = civilUnrestGrievanceDraft(sessionId, me?.uid, crisisId, shipId);
+    const restored = readSessionDraft(draft, parseCivilUnrestGrievanceDraft);
+    if (!restored) return;
+    clearSessionDraft(draft);
+    setText(restored.text);
+    setVisibility(restored.visibility);
+  }, [canEdit, crisisId, me?.uid, pendingCount, sessionId, shipId, text]);
 
   if (!sessionId || !me) return null;
   const currentCandidate = teamGrievances[shipId] ?? null;
