@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { createCandidateCallables } from './candidatePathsCallable';
 import { organiserSitesForChart } from './starChartLookup';
+import { commitTerminal as realCommitTerminal } from './sessionDebrief';
 
 // Ring-family callable checks ported from the preserved candidate
 // (`aa9dca78`, functions/src/candidatePathsCallable.test.ts) onto current main.
@@ -649,5 +650,40 @@ describe('E1.1 the Ring ending commits the one explained debrief', () => {
     expect(start).toBeGreaterThan(-1);
     expect(wiring).toMatch(/\bcommitTerminal\b/);
     expect(wiring).toMatch(/survivorOutcome: \(session, cycle, occurredAt\) => survivorOutcomeForSession\(/);
+  });
+});
+
+describe('R2.3 #223 ending through the wired debrief commit', () => {
+  it('commits the single-group ending exactly once when the GM sabotages the Ring after the last paid crossing', async () => {
+    const ending = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
+      requireShipAuthority, commitTerminal: realCommitTerminal, serverTimestamp: () => 'server-time' });
+    seedRepairedRing({ aegis: 20, shepherd: 3 });
+    const crossing = ringAction('last-crossing', 3, { action: 'ring-passage', shipId: 'aegis' });
+    await ending.execute(request(crossing));
+    expect(documents.get('sessions/s1')!.phase).toBe('active');
+
+    const final = sabotage('final-ring-sabotage', 4);
+    const committed = await ending.execute(request(final, 'gm'));
+
+    const session = documents.get('sessions/s1')!;
+    expect(committed).toMatchObject({ status: 'committed', action: 'sabotage-ring' });
+    expect(session).toMatchObject({ phase: 'debrief', gameOutcome: { type: 'game-outcome', result: 'success',
+      cause: 'candidate-complete', candidateCode: 'N', cycle: 6 } });
+    expect(session.debriefSnapshot).toMatchObject({ result: 'success', cause: 'candidate-complete', cycle: 6,
+      candidate: { code: 'N', groups: [{ groupId: 'fleet-1',
+        humanCalls: [{ id: 'ring-far-side-sabotage', cycle: 6, audience: 'members' }],
+        losses: [{ shipId: 'shepherd', reason: 'left-behind', audience: 'members' }],
+        path: [{ action: 'ring-repair', result: 'completed', audience: 'members' },
+          { action: 'ring-passage', result: 'crossed', shipId: 'aegis', fuelSpent: 5, audience: 'members' },
+          { action: 'sabotage-ring', result: 'completed', audience: 'members' }] }] } });
+    expect(session.candidateVesselOutcomes).toMatchObject({ aegis: { outcome: 'crossed' },
+      shepherd: { outcome: 'left-behind', sourceId: 'final-ring-sabotage' } });
+    const ended = structuredClone([...documents.entries()]);
+
+    await expect(ending.execute(request(final, 'gm'))).resolves.toEqual({ ...committed, status: 'replayed' });
+    await expect(ending.execute(request(crossing))).resolves.toMatchObject({ status: 'replayed', outcome: 'crossed' });
+    await expect(ending.execute(request(sabotage('second-final-sabotage', 5), 'gm')))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...documents.entries()]).toEqual(ended);
   });
 });
