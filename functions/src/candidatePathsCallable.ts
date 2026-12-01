@@ -163,14 +163,13 @@ export function createCandidateCallables(d: Dependencies) {
   async function authority(tx: Transaction, data: ReturnType<typeof validateRead>, uid: string, at: Date) {
     const base = `sessions/${data.sessionId}`;
     const [session, actor, state, navigation, groups, players, research, attack, nebulaJumps,
-      instance, audits, liberations] = await Promise.all([
+      instance, liberations] = await Promise.all([
       tx.get(db.doc(base)), tx.get(db.doc(`${base}/players/${uid}`)),
       tx.get(db.doc(`${base}/serverState/candidates`)), tx.get(db.doc(`${base}/serverState/navigation`)),
       tx.get(db.collection(`${base}/fleetGroups`)), tx.get(db.collection(`${base}/players`)),
       tx.get(db.doc(`${base}/serverState/endeavourResearch`)), tx.get(db.doc(`${base}/wolfAttackState/current`)),
       tx.get(db.doc(`${base}/serverState/nebulaJumps`)),
       data.instanceId ? tx.get(db.doc(`${base}/gmInstances/${data.instanceId}`)) : undefined,
-      tx.get(db.collection(`${base}/candidateCalculationAudits`)),
       tx.get(db.doc(`${base}/serverState/candidateStationLiberations`)),
     ]);
     // Admission goes through the shared actor module (#469): a live member,
@@ -297,7 +296,7 @@ export function createCandidateCallables(d: Dependencies) {
       nebulaStarted = Object.keys(parseNebulaJumpState(nebulaJumps.exists ? nebulaJumps.data() : undefined).attempts).length > 0;
     } catch { return precondition('The Deep Nebula attempt record is malformed.'); }
     return { a, session, actor, instance, state: parseCandidateState(state.exists ? state.data() : undefined), nebulaStarted,
-      players: players.docs, audits: audits.docs, coordinates, activeIds: activeIds as string[] };
+      players: players.docs, coordinates, activeIds: activeIds as string[] };
   }
   async function read(request: Request) {
     const uid = requireSignedInUid(request.auth, 'Sign in to read candidate operations.');
@@ -305,8 +304,11 @@ export function createCandidateCallables(d: Dependencies) {
     return db.runTransaction(async tx => {
       const world = await authority(tx, data, uid, at);
       const view = candidateWorkspace(world.a, world.state, world.nebulaStarted);
-      return { ...view, ...(world.a.actor.gm ? { privateCalculations: world.audits
-        .filter(audit => audit.get('groupId') === data.expectedGroupId).map(audit => audit.data()) } : {}) };
+      if (!world.a.actor.gm) return view;
+      // Only the facilitator's read loads the private calculation audits (server review 9).
+      const audits = await tx.get(db.collection(`sessions/${data.sessionId}/candidateCalculationAudits`));
+      return { ...view, privateCalculations: audits.docs
+        .filter(audit => audit.get('groupId') === data.expectedGroupId).map(audit => audit.data()) };
     });
   }
   /** A stored stale reply would hide the current revision, so a moved revision is refused as before. */
