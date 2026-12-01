@@ -1254,6 +1254,9 @@ export const applyGorgoneionMissionSupport = onCall((request) =>
 export const commitAwayMissionLifecycleCommand = onCall((request) =>
   awayMissionLifecycleCallables.commitAwayMissionLifecycleCommand(request));
 
+export const readAwayMissionSecretRoll = onCall((request) =>
+  awayMissionLifecycleCallables.readAwayMissionSecretRoll(request));
+
 export const consentToPermissionedDismantling = onCall((request) =>
   permissionedDismantlingCallables.consentToPermissionedDismantling(request));
 

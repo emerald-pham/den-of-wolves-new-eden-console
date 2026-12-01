@@ -1619,6 +1619,14 @@ export const ACTION_ADMISSION = {
       'live Team Phase only; once per cycle.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SINGLE_WOLF_COMMANDER,
   },
+  readAwayMissionSecretRoll: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read of the committed secret d6 for a card K away mission; a current GM of the session ' +
+      'with a live facilitator instance only; no player path; changes nothing.',
+  },
   readBoaMissionReclamationWorkspace: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
     wolfAttack: 'allowed',

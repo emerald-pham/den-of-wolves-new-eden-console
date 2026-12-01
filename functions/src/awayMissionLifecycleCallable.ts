@@ -160,6 +160,23 @@ export interface AwayMissionLifecycleCallableReply {
   readonly privateState: AwayMissionPrivateState | null;
 }
 
+/** One committed secret d6 and the thresholds it set; only a current GM of the session receives it. */
+export interface AwayMissionSecretRoll {
+  readonly opportunityId: string;
+  readonly roll: number;
+  readonly difficulty: number;
+  readonly criticalThreshold: number;
+}
+
+export interface AwayMissionSecretRollReply {
+  readonly sessionId: string;
+  readonly missionId: string;
+  readonly siteCode: string;
+  readonly status: AwayMissionLifecycleRecord['status'];
+  /** Empty until the server commits the roll at resolution, or when no card reached the opportunity. */
+  readonly rolls: readonly AwayMissionSecretRoll[];
+}
+
 interface ParsedCallableCommand {
   readonly sessionId: string;
   readonly missionId: string;
@@ -585,7 +602,71 @@ export function createAwayMissionLifecycleCallables(
         return reply;
       });
     },
+
+    /**
+     * The facilitator's read of a committed secret d6 (card K). Only a current
+     * GM of the session with a live facilitator instance receives it, through
+     * the same authority check as facilitator commands. Member projections stay
+     * redacted.
+     */
+    readAwayMissionSecretRoll: async (
+      request: AwayMissionLifecycleCallableRequest,
+    ): Promise<AwayMissionSecretRollReply> => {
+      const actorUid = requirePathSafeActorUid(request.auth);
+      const { sessionId, missionId, instanceId } = parseSecretRollRequest(request.data);
+      const missionPath = missionPaths(sessionId, missionId, 'secret-roll', actorUid).mission;
+      return dependencies.db.runTransaction(async (rawTransaction) => {
+        const transaction = rawTransaction as LifecycleTransaction;
+        await dependencies.requireActiveGm(rawTransaction, sessionId, actorUid, instanceId);
+        const missionSnapshot = await transaction.get(dependencies.db.doc(missionPath));
+        if (!missionSnapshot.exists) fail('not-found', 'No such away mission.');
+        const missionData = requireSnapshotData(missionSnapshot, 'The away-mission state is malformed.');
+        parseP403MissionContext(missionData, missionId);
+        const record = missionData.lifecycleRecord as AwayMissionLifecycleRecord | undefined;
+        if (!record || !isRecord(record) || !safePublicProjection(record) ||
+            record.sessionId !== sessionId || record.lifecycle.missionId !== missionId) {
+          fail('failed-precondition', 'This away mission has no committed lifecycle record.');
+        }
+        return {
+          sessionId,
+          missionId,
+          siteCode: record.lifecycle.siteCode,
+          status: record.status,
+          rolls: committedSecretRolls(record),
+        };
+      });
+    },
   };
+}
+
+function parseSecretRollRequest(value: unknown): Readonly<{ sessionId: string; missionId: string; instanceId: string }> {
+  if (!isRecord(value) || !hasExactKeys(value, ['sessionId', 'missionId', 'instanceId'])) {
+    fail('invalid-argument', 'Invalid secret roll request.');
+  }
+  const sessionId = safePathSegment(value.sessionId);
+  const missionId = safePathSegment(value.missionId);
+  const instanceId = safePathSegment(value.instanceId);
+  if (!sessionId || !missionId || !instanceId) fail('invalid-argument', 'Invalid secret roll request.');
+  return { sessionId, missionId, instanceId };
+}
+
+/** Recover X from the committed 5X difficulty and check it against the printed critical offset. */
+function committedSecretRolls(record: AwayMissionLifecycleRecord): readonly AwayMissionSecretRoll[] {
+  const definition = missionCardForCode(record.lifecycle.siteCode);
+  const secretOpportunities = definition?.opportunities.filter(({ difficultyRule }) =>
+    difficultyRule?.kind === 'secretD6Difficulty') ?? [];
+  if (secretOpportunities.length === 0) fail('failed-precondition', 'This away mission has no secret roll.');
+  if (record.status === 'active' || !record.outcomes) return [];
+  return secretOpportunities.flatMap(({ id, difficultyRule }) => {
+    const outcome = record.outcomes!.find(({ opportunityId }) => opportunityId === id);
+    if (!outcome || outcome.difficulty === null) return [];
+    const roll = outcome.difficulty / difficultyRule!.successMultiplier;
+    if (!Number.isSafeInteger(roll) || roll < 1 || roll > 6 ||
+        outcome.criticalThreshold !== outcome.difficulty + difficultyRule!.criticalOffset) {
+      fail('failed-precondition', 'The committed secret roll is malformed.');
+    }
+    return [{ opportunityId: id, roll, difficulty: outcome.difficulty, criticalThreshold: outcome.criticalThreshold }];
+  });
 }
 
 type LifecycleTransaction = {
