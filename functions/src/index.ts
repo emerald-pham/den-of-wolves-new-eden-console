@@ -28205,13 +28205,20 @@ function wolfAttackDecisionSummary(
     commandAndControl = { status: 'passed', actors: executiveOfficers.map(actor) };
   } else if (currentStep !== WOLF_ATTACK_DECLARATION_STEP) {
     const completion = state.get('targetingCompletion');
-    const recorded = isRecord(completion) && completion.turn === turn ? completion.commandAndControl : undefined;
-    const status = recorded === 'redirected' || recorded === 'passed' || recorded === 'unavailable'
-      ? recorded : 'unavailable';
+    const current = isRecord(completion) && completion.turn === turn ? completion : undefined;
+    const recorded = current?.commandAndControl;
+    // The targeting completion records a reason only for a missing Executive
+    // Officer, so an `unavailable` record without one was uncharged, and a
+    // `damaged` record names the damage state (#627).
+    const recordedReason = current?.reason === 'no-configured-executive-officer' ||
+      current?.reason === 'no-current-executive-officer' ? current.reason : undefined;
+    const status = recorded === 'redirected' || recorded === 'passed' ? recorded : 'unavailable';
+    const reason = recorded === 'damaged' ? 'damaged'
+      : recorded === 'unavailable' ? recordedReason ?? 'uncharged'
+        : !executiveOfficerRoleConfigured ? 'no-configured-executive-officer' : 'no-current-executive-officer';
     commandAndControl = {
       status, actors: executiveOfficers.map(actor),
-      ...(status === 'unavailable' ? { reason: !executiveOfficerRoleConfigured
-        ? 'no-configured-executive-officer' : 'no-current-executive-officer' } : {}),
+      ...(status === 'unavailable' ? { reason } : {}),
     };
   } else if (!targeting) {
     commandAndControl = { status: 'waiting-for-force-field', actors: [], reason: 'waiting-for-force-field' };
