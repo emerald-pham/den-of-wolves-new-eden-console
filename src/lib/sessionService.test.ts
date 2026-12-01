@@ -4144,6 +4144,40 @@ it('does not let stale vessel replies clobber an interleaved authoritative snaps
   expect(useSessionStore.getState().session).toEqual(lockNewerSession);
 });
 
+it('drops a reply when the shown session changed while the request was in flight, even without a newer authority version (#461)', async () => {
+  // The reply was built against the session shown when the request left. A
+  // newer session that landed meanwhile without advancing the authority
+  // version (here written straight to the store) must not be patched over.
+  const sessionId = 'reply-basis';
+  const sent = {
+    ...session, id: sessionId, phase: 'active' as const, currentTurn: 1,
+    updatedAt: '2026-09-11T12:00:00.000Z',
+    shipConsoleLocks: { aegis: true }, vesselActionRevisions: { aegis: 1 },
+  };
+  const newer = { ...sent, updatedAt: '2026-09-11T12:01:00.000Z', shipConsoleLocks: { aegis: true }, vesselActionRevisions: { aegis: 4 } };
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity(sent, { ...player, sessionId, role: 'gm' as const });
+  useSessionStore.getState().setGmInstance({
+    id: 'bridge', sessionId, uid: 'u1', name: 'Bridge',
+    deviceLabel: 'Test browser', claimedAt: '2026-01-01T00:00:00.000Z',
+  });
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+
+  let finish!: (value: { data: { shipId: string; locked: boolean; revision: number } }) => void;
+  const lock = Object.assign(vi.fn(() => new Promise<{ data: { shipId: string; locked: boolean; revision: number } }>((resolve) => {
+    finish = resolve;
+  })), { stream: vi.fn() });
+  vi.mocked(httpsCallable).mockReturnValue(lock as never);
+  const locking = setShipConsoleLock('aegis', false);
+  await vi.waitFor(() => expect(lock).toHaveBeenCalled());
+  useSessionStore.getState().setSession(newer);
+  finish({ data: { shipId: 'aegis', locked: false, revision: 2 } });
+  await locking;
+
+  expect(useSessionStore.getState().session).toEqual(newer);
+});
+
 it('discards stale vessel notices after switching to another session', async () => {
   const sessionA = {
     ...session,
