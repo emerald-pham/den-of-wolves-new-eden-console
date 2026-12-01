@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { PdfNewsRelayAudit, subscribeGmPdfNewsRelayAudits } from '@/lib/firestore';
 import { PDF_ROLE_CONSOLE } from '@/data/pdfConsoles';
 import { findConsoleRole } from '@/data/roles';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import './PdfNewsRelayAuditLog.css';
 
 type Subscribe = typeof subscribeGmPdfNewsRelayAudits;
@@ -29,10 +30,12 @@ export default function PdfNewsRelayAuditLog({ sessionId, subscribe = defaultSub
   subscribe?: Subscribe;
 }>) {
   const [audits, setAudits] = useState<readonly PdfNewsRelayAudit[] | null | undefined>(undefined);
+  const resumeGeneration = useResumeGeneration();
   useEffect(() => {
     setAudits(undefined);
-    return subscribe(sessionId, setAudits);
   }, [sessionId, subscribe]);
+  // Reopens on each accepted resume: rules end this listener while the facilitator is expired.
+  useEffect(() => subscribe(sessionId, setAudits), [sessionId, subscribe, resumeGeneration]);
 
   return (
     <section className="gm-console__module cic-frame" aria-label="P.D.F. news relay record">

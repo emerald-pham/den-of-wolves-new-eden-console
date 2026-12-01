@@ -857,3 +857,97 @@ it('resolves the Wing Commander’s Starlight exploration choice once and replay
     expect(JSON.stringify(store.records.get(path))).not.toMatch(/10♦|bonusBreakdown|starlight/);
   }
 });
+
+const secretRollRequest = (uid: string, data: Fields = {}): { auth: { uid: string }; data: Fields } => ({
+  auth: { uid },
+  data: { sessionId: SESSION_ID, missionId: MISSION_ID, instanceId: 'gm-instance', ...data },
+});
+
+it('shows the committed K d6 only to a current GM of that session, through the same live GM authority', async () => {
+  // Worked from the printed K card: a d6 of 4 makes the difficulty 5X = 20 and the critical 5X + 10 = 30.
+  const { store } = await resolveSecretK(4);
+  const callables = dependencies(store);
+  store.records.set(`sessions/${SESSION_ID}/players/eve`, { role: 'player', connected: true });
+  store.records.set('sessions/session-2', { phase: 'active' });
+  store.records.set('sessions/session-2/players/gm2', { role: 'gm', connected: true });
+  store.records.set('sessions/session-2/gmInstances/gm2-instance', { uid: 'gm2', connected: true, active: true });
+  const writes = store.committedWrites.length;
+
+  await expect(callables.readAwayMissionSecretRoll(secretRollRequest('gm'))).resolves.toEqual({
+    sessionId: SESSION_ID,
+    missionId: MISSION_ID,
+    siteCode: 'K',
+    status: 'resolved',
+    rolls: [{ opportunityId: 'K-1', roll: 4, difficulty: 20, criticalThreshold: 30 }],
+  });
+  expect(store.committedWrites).toHaveLength(writes);
+
+  // The Mission Leader, another participant, a non-participant member, a stranger, another session's GM.
+  for (const [uid, instanceId] of [['alice', 'gm-instance'], ['bob', 'gm-instance'], ['eve', 'gm-instance'],
+    ['stranger', 'gm-instance'], ['gm2', 'gm2-instance']] as const) {
+    const denied = await callables.readAwayMissionSecretRoll(secretRollRequest(uid, { instanceId }))
+      .catch((error: unknown) => error);
+    expect(denied).toMatchObject({ code: 'permission-denied' });
+    expect(JSON.stringify(denied) + String((denied as Error).message)).not.toMatch(/\b(4|20|30)\b|secretD6/);
+  }
+  await expect(callables.readAwayMissionSecretRoll({ auth: null, data: secretRollRequest('gm').data }))
+    .rejects.toMatchObject({ code: 'unauthenticated' });
+  // A former GM (no longer the GM of this session) and a GM without a live instance are refused.
+  store.records.set(paths().gmInstance, { uid: 'gm', connected: true, active: false });
+  await expect(callables.readAwayMissionSecretRoll(secretRollRequest('gm'))).rejects.toMatchObject({ code: 'permission-denied' });
+  store.records.set(paths().gmInstance, { uid: 'gm', connected: true, active: true });
+  store.records.set(paths().gmPlayer, { role: 'player', connected: true });
+  await expect(callables.readAwayMissionSecretRoll(secretRollRequest('gm'))).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(store.committedWrites).toHaveLength(writes);
+});
+
+it('gives the GM no roll before one is committed and refuses missions that have no secret roll', async () => {
+  const kStore = seededStore();
+  const kCallables = dependencies(kStore);
+  await kCallables.commitAwayMissionLifecycleCommand(commandRequest('bob', {
+    type: 'requestExtraCards', requestId: 'start-lifecycle', expectedRevision: 0, count: 1,
+  }));
+  await expect(kCallables.readAwayMissionSecretRoll(secretRollRequest('gm'))).resolves.toMatchObject({
+    siteCode: 'K', status: 'active', rolls: [],
+  });
+
+  const dStore = seededStore({ siteCode: 'D' });
+  const dCallables = dependencies(dStore);
+  await dCallables.commitAwayMissionLifecycleCommand(commandRequest('bob', {
+    type: 'requestExtraCards', requestId: 'start-lifecycle', expectedRevision: 0, count: 1,
+  }));
+  await expect(dCallables.readAwayMissionSecretRoll(secretRollRequest('gm'))).rejects.toMatchObject({ code: 'failed-precondition' });
+});
+
+it.each(['resolved', 'complete'] as const)('redacts a pre-redaction K pointer of a %s mission once, inside the GM read, and keeps the mission replayable', async (stage) => {
+  const { store, commit, resolution, resolved } = await resolveSecretK(6);
+  const dropOff = commandRequest('alice', {
+    type: 'dropOff', requestId: 'legacy-drop-off', expectedRevision: currentRevision(store), shipId: 'aegis',
+  });
+  if (stage === 'complete') await commit(dropOff);
+  const pointerPaths = [paths().alicePointer, paths().bobPointer];
+  const redactedPointers = pointerPaths.map((path) => structuredClone(store.records.get(path)));
+  seedPreRedactionKPointers(store);
+  const { readAwayMissionSecretRoll } = dependencies(store);
+  const writes = store.committedWrites.length;
+
+  const reply = await readAwayMissionSecretRoll(secretRollRequest('gm'));
+  expect(reply.rolls).toEqual([{ opportunityId: 'K-1', roll: 6, difficulty: 30, criticalThreshold: 40 }]);
+  // Each participant pointer returns to exactly what a post-redaction command would have written.
+  expect(store.committedWrites.slice(writes).map(({ kind, path }) => ({ kind, path })))
+    .toEqual(pointerPaths.map((path) => ({ kind: 'update', path })));
+  expect(pointerPaths.map((path) => store.records.get(path))).toEqual(redactedPointers);
+
+  // An exact repeat has nothing left to rewrite.
+  const cleaned = store.committedWrites.length;
+  await expect(readAwayMissionSecretRoll(secretRollRequest('gm'))).resolves.toEqual(reply);
+  expect(store.committedWrites).toHaveLength(cleaned);
+
+  // The cleaned mission still replays (with its current redacted state) and finishes drop-off.
+  const replay = await commit(resolution);
+  expect(replay).toMatchObject({ status: 'replayed', requestId: resolved.requestId,
+    publicState: { outcomes: [expect.objectContaining({ difficulty: null, criticalThreshold: null })] } });
+  const delivered = await commit(dropOff);
+  expect(delivered.status).toBe(stage === 'complete' ? 'replayed' : 'committed');
+  expect(JSON.stringify(delivered)).not.toMatch(/"difficulty":30|"criticalThreshold":40/);
+});

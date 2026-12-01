@@ -2,6 +2,7 @@ import type { Shuttlecraft } from '@/data/shuttles';
 import { useEffect, useId, useState, type CSSProperties } from 'react';
 import { popShipConfetti } from '@/lib/sessionService';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 
 type PaperStyle = CSSProperties & Record<`--${string}`, string | number>;
 const PAPER = Array.from({ length: 32 }, (_, index) => ({
@@ -20,6 +21,7 @@ export default function PressConfetti({ shuttle }: {
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
   const pendingCommands = useSessionStore((state) => state.pendingCommands);
+  const resumeGeneration = useResumeGeneration();
   const [coverOpen, setCoverOpen] = useState(false);
   const [firing, setFiring] = useState(false);
   const [burst, setBurst] = useState(0);
@@ -51,7 +53,7 @@ export default function PressConfetti({ shuttle }: {
       active = false;
       unsubscribe();
     };
-  }, [session?.id, shuttle.id, shuttle.operatorShort]);
+  }, [resumeGeneration, session?.id, shuttle.id, shuttle.operatorShort]);
 
   useEffect(() => {
     if (burst === 0) return;

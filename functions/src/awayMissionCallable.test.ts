@@ -1531,6 +1531,45 @@ describe('production mission exploration application', () => {
     await expect(commitAwayMissionLifecycleCommand.run(command)).rejects.toMatchObject({ code: 'failed-precondition' });
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled(); expect(mock.create).not.toHaveBeenCalled();
   });
+
+  describe('mission reward drop-off to a ship that reached New Eden (#594)', () => {
+    // The resolved exploration fixture, its reveal applied, waiting at 5143 beside the whole fleet group.
+    async function resolvedMissionAwaitingDropOff() {
+      const reveal = seedResolvedExploration();
+      await expect(commitAwayMissionLifecycleCommand.run(reveal)).resolves.toMatchObject({ status: 'committed' });
+      const missionWrite = mock.update.mock.calls.find(([ref]) =>
+        ref.path === `sessions/s1/serverState/awayMissions/instances/${mock.discardMissionId}`)?.[1];
+      mock.discardMission = { ...mock.discardMission, ...missionWrite, coordinate: '5143' };
+      mock.missionStartSnapshots['arrival-exploration']!.coordinate = '5143';
+      for (const pointer of Object.values(mock.pointerDocuments)) pointer.coordinate = '5143';
+      for (const [ref, patch] of mock.update.mock.calls as [{ path: string }, Record<string, unknown>][]) {
+        if (ref.path.includes('/awayMissionHands/')) mock.documents[ref.path] = { ...mock.documents[ref.path], ...patch };
+      }
+      mock.update.mockClear(); mock.set.mockClear(); mock.create.mockClear();
+      return request({ sessionId: 's1', missionId: mock.discardMissionId, type: 'dropOff', shipId: 'aegis',
+        requestId: 'drop-off-aegis', expectedRevision: (missionWrite as { revision: number }).revision }, 'alice');
+    }
+
+    it('delivers the rewards to a ship still in play', async () => {
+      const dropOff = await resolvedMissionAwaitingDropOff();
+      await expect(commitAwayMissionLifecycleCommand.run(dropOff)).resolves.toMatchObject({ status: 'committed' });
+      expect(mock.update).toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1' }),
+        expect.objectContaining({ 'shipResources.aegis': expect.any(Object) }));
+    });
+
+    it.each(['ring', 'nebula'] as const)(
+      'refuses a pending delivery to a ship that reached New Eden by the %s, naming why, with no writes', async (via) => {
+        const dropOff = await resolvedMissionAwaitingDropOff();
+        mock.documents['sessions/s1'] = { ...sessionFields,
+          shipActionClosures: { aegis: { reason: 'reached-new-eden', via, cycle: 2 } } };
+        await expect(commitAwayMissionLifecycleCommand.run(dropOff)).rejects.toMatchObject({
+          code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+        expect(mock.update).not.toHaveBeenCalled();
+        expect(mock.set).not.toHaveBeenCalled();
+        expect(mock.create).not.toHaveBeenCalled();
+      },
+    );
+  });
 });
 
 function seedRejoinedMissionFixture() {

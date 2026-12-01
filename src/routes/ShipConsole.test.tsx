@@ -368,6 +368,49 @@ it('shows held-token trading on the current replacement ship without a historica
   });
 });
 
+it('reopens the fleet crew listener after an expired member’s listener is denied and shows current crew after the next accepted resume', async () => {
+  const current = useSessionStore.getState().me;
+  if (!current) throw new Error('Expected the player identity.');
+  useSessionStore.getState().setMe({
+    ...current,
+    assignedRoleId: 'admiral',
+    activeConsoleRoleId: 'admiral',
+    connectionGeneration: 2,
+  });
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  // A fake listener: once the rules deny it, it reports the error and delivers nothing more.
+  const listeners: Array<{ onPlayers: (players: readonly Player[]) => void; onError: () => void; ended: boolean }> = [];
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers, onError = () => undefined) => {
+    const listener = { onPlayers, onError, ended: false };
+    listeners.push(listener);
+    return () => { listener.ended = true; };
+  });
+  const open = () => listeners.filter((listener) => !listener.ended);
+  const bob = { ...current, uid: 'u2', displayName: 'Bob', connected: true, assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer' };
+  const carol = { ...current, uid: 'u3', displayName: 'Carol', connected: true, assignedRoleId: 'dione-engineer', replacementRoleId: 'comms-officer', replacementStatus: null, activeConsoleRoleId: null };
+
+  render(<MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}><Routes>
+    <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
+    <Route path="/console" element={<p>Fleet roster</p>} />
+  </Routes></MemoryRouter>);
+  await waitFor(() => expect(open()).not.toHaveLength(0));
+  act(() => open().forEach((listener) => listener.onPlayers([useSessionStore.getState().me!, bob])));
+  expect(await screen.findByRole('combobox', { name: 'Recipient' })).toBeInTheDocument();
+
+  // While every member is away the server expires this member and the rules deny the crew listener.
+  act(() => open().forEach((listener) => { listener.ended = true; listener.onError(); }));
+  await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Recipient' })).not.toBeInTheDocument());
+
+  // The accepted resume issues a new connection generation.
+  act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, connectionGeneration: 3 }));
+  // The listener module loads lazily; let a reopened listener attach before the server delivers.
+  await act(async () => { await Promise.resolve(); });
+  act(() => open().forEach((listener) => listener.onPlayers([useSessionStore.getState().me!, bob, carol])));
+
+  const recipient = await screen.findByRole('combobox', { name: 'Recipient' });
+  expect(within(recipient).getByRole('option', { name: 'Carol' })).toBeInTheDocument();
+});
+
 it('shows same-table trading from an active replacement role station', async () => {
   const current = useSessionStore.getState().me;
   if (!current) throw new Error('Expected the player identity.');

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { useConsoleAccess } from '@/lib/consoleAccess';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { phaseForSession } from '@/lib/turnPhase';
@@ -25,6 +26,7 @@ export default function DioneVipCards({
   const fleetGroupId = useSessionStore((state) => state.me?.fleetGroupId);
   const role = useSessionStore((state) => state.me?.role);
   const gmInstanceId = useSessionStore((state) => state.gmInstance?.id);
+  const resumeGeneration = useResumeGeneration();
   const access = useConsoleAccess();
   const commands = useCommandClient();
   const [hand, setHand] = useState<VipHand | null>(null);
@@ -43,6 +45,11 @@ export default function DioneVipCards({
     setCardId('');
     setRerollCardId('');
     setRerollDieIndex('');
+  }, [fleetGroupId, gmInstanceId, me?.sessionId, me?.uid, role, session?.id]);
+
+  // Reopens on each accepted resume: rules end these listeners while the
+  // member is expired. Choices in progress reset only on an identity change.
+  useEffect(() => {
     if (!session?.id || !me?.uid) {
       return undefined;
     }
@@ -63,7 +70,7 @@ export default function DioneVipCards({
       unsubscribeHand();
       unsubscribePlayers();
     };
-  }, [fleetGroupId, gmInstanceId, me?.sessionId, me?.uid, role, session?.id]);
+  }, [fleetGroupId, gmInstanceId, me?.sessionId, me?.uid, resumeGeneration, role, session?.id]);
 
   const currentPhase = session ? phaseForSession(session) : undefined;
   const coordination = currentPhase?.airspace.state === 'lifted';

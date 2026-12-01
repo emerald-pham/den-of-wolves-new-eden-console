@@ -14,6 +14,7 @@ import {
 import { phaseForSession } from '@/lib/turnPhase';
 import type { NormalizedCommandError } from '@/lib/commandErrors';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import HummingbirdHarvestChoices, { type HummingbirdHarvestAttempt } from './HummingbirdHarvestChoices';
 
 interface Props {
@@ -70,6 +71,7 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
   const [retryAttempt, setRetryAttempt] = useState<HummingbirdHarvestAttempt | null>(null);
   const retryAttemptRef = useRef<HummingbirdHarvestAttempt | null>(null);
   const subscriptionGeneration = useRef(0);
+  const resumeGeneration = useResumeGeneration();
   const sessionId = session?.id;
   const actorUid = me?.uid;
   const explorerEntitled = explorerIsEntitled(me) &&
@@ -95,13 +97,18 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
   }
 
   useEffect(() => {
-    const generation = ++subscriptionGeneration.current;
     harvestRef.current = null;
     setHarvest(null);
     setSelectedFoodDieIndex(null);
     setAttempt(null);
     setError('');
     setNotice('');
+  }, [actorUid, explorerEntitled, sessionId]);
+
+  // Reopens on each accepted resume: rules end this listener while the member
+  // is expired. A retryable attempt and the shown harvest are kept meanwhile.
+  useEffect(() => {
+    const generation = ++subscriptionGeneration.current;
     if (!sessionId || !actorUid || !explorerEntitled) return undefined;
     const unsubscribe = subscribeHummingbirdHarvest(
       sessionId,
@@ -117,7 +124,7 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
       if (subscriptionGeneration.current === generation) subscriptionGeneration.current += 1;
       unsubscribe();
     };
-  }, [actorUid, explorerEntitled, sessionId]);
+  }, [actorUid, explorerEntitled, resumeGeneration, sessionId]);
 
   useEffect(() => {
     setAttempt(null);

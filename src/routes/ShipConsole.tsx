@@ -28,6 +28,7 @@ import {
   type GmShipConsoleWriteGrantAuthority,
 } from '@/lib/sessionService';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { ConsoleAccessContext } from '@/lib/consoleAccess';
 import { JUMP_FLASH_MS } from '@/lib/jumpDrive';
 import { projectShipState } from '@/lib/shipStateProjection';
@@ -76,6 +77,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
   const fleetGroupId = useSessionStore((state) => state.me?.fleetGroupId);
+  const resumeGeneration = useResumeGeneration();
   const playerRole = useSessionStore((state) => state.me?.role);
   const sessionSnapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const connection = useSessionStore((state) => state.connection);
@@ -373,7 +375,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
       unsubscribeDamage();
       unsubscribeCrew?.();
     };
-  }, [fleetGroupId, gmInstanceId, me?.sessionId, me?.uid, playerRole, session?.id, ship]);
+  }, [fleetGroupId, gmInstanceId, me?.sessionId, me?.uid, playerRole, resumeGeneration, session?.id, ship]);
 
   useEffect(() => {
     if (burst === 0) return;

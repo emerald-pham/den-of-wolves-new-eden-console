@@ -1,0 +1,136 @@
+// #461 stories 15 and 18: a queued action's age limit counts the time until the
+// connection returned, not until the resume that replays it. When the
+// presence heartbeat reaches the server before a delayed resume, the action is
+// still replayed for the server to re-authorize, so the outcome does not
+// depend on which reply arrives first. The real session service and store
+// run; only the callable transport is fake.
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { useSessionStore } from '@/store/useSessionStore';
+import { returningScientist, scientistSession } from '@/test/stationLossReconnect';
+
+const server = vi.hoisted(() => ({
+  calls: [] as { name: string; data: Record<string, unknown> }[],
+  handlers: {} as Record<string, (data: Record<string, unknown>) => unknown>,
+}));
+
+vi.mock('firebase/auth', () => ({ signInAnonymously: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('firebase/functions', () => ({
+  httpsCallable: vi.fn((_functions: unknown, name: string) => async (data: Record<string, unknown>) => {
+    server.calls.push({ name, data });
+    const handler = server.handlers[name];
+    if (!handler) throw new Error(`Unexpected callable ${name}`);
+    return { data: await handler(data) };
+  }),
+}));
+vi.mock('./firebase', () => ({
+  auth: () => ({ currentUser: { uid: 'u1' } }),
+  functions: vi.fn(() => ({ kind: 'functions' })),
+}));
+
+const { connectAutomatically, refreshPresence } = await import('./sessionService');
+
+const session = { ...scientistSession, id: 'expiry-1' };
+const member = { ...returningScientist, sessionId: 'expiry-1' };
+const unavailable = () => {
+  throw Object.assign(new Error('backend unreachable'), { code: 'functions/unavailable' });
+};
+const grievanceCalls = () => server.calls.filter(({ name }) => name === 'submitCivilUnrestGrievance');
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Date.parse('2026-09-12T01:00:00.000Z'));
+  server.calls.length = 0;
+  server.handlers = {
+    refreshPresence: unavailable,
+    resumeSession: unavailable,
+    submitCivilUnrestGrievance: (data) => ({ status: 'committed', requestId: data.requestId }),
+  };
+  const state = useSessionStore.getState();
+  state.reset();
+  state.setIdentity(session, member);
+  state.setConnection('offline');
+});
+
+afterEach(() => vi.useRealTimers());
+
+it('replays a queued action when the heartbeat reached the server in time but the resume answered later', async () => {
+  useSessionStore.getState().enqueueCommand({
+    id: 'grievance-1', kind: 'submitCivilUnrestGrievance',
+    payload: { sessionId: 'expiry-1', requestId: 'req-grievance-1', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+      expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  });
+  // The backend is unreachable just after the action was queued.
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  // 5 s later the heartbeat reaches the server again; the resume is still delayed.
+  vi.advanceTimersByTime(5_000);
+  server.handlers.refreshPresence = () => ({ sessionId: 'expiry-1' });
+  await refreshPresence(undefined, { resumeOutstanding: true });
+
+  // The resume answers 16 s after the action was queued.
+  vi.advanceTimersByTime(10_500);
+  server.handlers.resumeSession = () => ({ session: { ...session, updatedAt: new Date().toISOString() }, player: member });
+  await connectAutomatically();
+
+  expect(grievanceCalls().map(({ data }) => data.requestId)).toEqual(['req-grievance-1']);
+  expect(useSessionStore.getState().pendingCommands).toEqual([]);
+});
+
+it('still expires a queued action when the connection only returned after the age limit', async () => {
+  useSessionStore.getState().enqueueCommand({
+    id: 'grievance-2', kind: 'submitCivilUnrestGrievance',
+    payload: { sessionId: 'expiry-1', requestId: 'req-grievance-2', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+      expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  });
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  vi.advanceTimersByTime(20_000);
+  server.handlers.resumeSession = () => ({ session: { ...session, updatedAt: new Date().toISOString() }, player: member });
+  await connectAutomatically();
+
+  expect(grievanceCalls()).toEqual([]);
+  expect(useSessionStore.getState().pendingCommands).toEqual([]);
+});
+
+it('keeps the connection-returned moment when a resume sent before it fails afterwards', async () => {
+  // Its own session: the authority cursor of 'expiry-1' already holds a later reply.
+  const own = { ...session, id: 'expiry-3' };
+  const ownMember = { ...member, sessionId: 'expiry-3' };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  useSessionStore.getState().enqueueCommand({
+    id: 'grievance-3', kind: 'submitCivilUnrestGrievance',
+    payload: { sessionId: 'expiry-3', requestId: 'req-grievance-3', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+      expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  });
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  // A resume leaves while the backend is away and is held in the network.
+  vi.advanceTimersByTime(1_000);
+  let dropHeldResume!: () => void;
+  server.handlers.resumeSession = () => new Promise((_resolve, reject) => {
+    dropHeldResume = () => reject(Object.assign(new Error('connection reset'), { code: 'functions/unavailable' }));
+  });
+  const heldReconnect = connectAutomatically();
+  await vi.waitFor(() => expect(server.calls.at(-1)?.name).toBe('resumeSession'));
+
+  // The heartbeat reaches the server; then the held resume is dropped.
+  vi.advanceTimersByTime(4_000);
+  server.handlers.refreshPresence = () => ({ sessionId: 'expiry-3' });
+  await refreshPresence(undefined, { resumeOutstanding: true });
+  vi.advanceTimersByTime(1_000);
+  dropHeldResume();
+  await heldReconnect;
+
+  // The next resume answers 16.5 s after the action was queued.
+  vi.advanceTimersByTime(10_000);
+  server.handlers.resumeSession = () => ({ session: { ...own, updatedAt: new Date().toISOString() }, player: ownMember });
+  await connectAutomatically();
+
+  expect(grievanceCalls().map(({ data }) => data.requestId)).toEqual(['req-grievance-3']);
+});

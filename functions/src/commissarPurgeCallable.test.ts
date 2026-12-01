@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { callableRequest } from './testing/requests';
 
 type Fields = Record<string, unknown>;
@@ -283,4 +283,35 @@ it('fails closed when either printed counter cannot accept the purge', async () 
   await expect(applyCommissarPurge.run(request({ ...purgeRequest, requestId: 'zero-unrest' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.documents.get(`sessions/${sessionId}`)?.shipSurvivors).toEqual({ icebreaker: 40000 });
+});
+
+describe('a ship that reached New Eden (#594)', () => {
+  const arrive = (via: 'ring' | 'nebula') => {
+    // Ring passage closes the ship without a vessel revision change, so an earlier consent still matches.
+    mock.documents.get(`sessions/${sessionId}`)!.shipActionClosures = {
+      icebreaker: { reason: 'reached-new-eden', via, cycle: 1 },
+    };
+  };
+
+  it.each(['ring', 'nebula'] as const)(
+    'refuses a purge on a consent the captain gave before the ship reached New Eden by the %s', async (via) => {
+      await consentCommissarPurge.run(request(consentRequest, captainUid));
+      arrive(via);
+      await expect(applyCommissarPurge.run(request(purgeRequest))).rejects.toMatchObject({
+        code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/),
+      });
+      expect(mock.documents.get(`sessions/${sessionId}`)).toMatchObject({
+        shipSurvivors: { icebreaker: 40000 }, shipUnrest: { icebreaker: 2 },
+      });
+      expect([...mock.documents.keys()].some((path) => path.includes('/pressLog/'))).toBe(false);
+    },
+  );
+
+  it('refuses a new consent for a ship that reached New Eden', async () => {
+    arrive('ring');
+    await expect(consentCommissarPurge.run(request(consentRequest, captainUid))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/),
+    });
+    expect(mock.documents.get(`sessions/${sessionId}/commissarPurgeState/current`)).toMatchObject({ consents: {} });
+  });
 });

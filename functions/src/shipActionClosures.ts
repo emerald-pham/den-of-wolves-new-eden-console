@@ -86,6 +86,16 @@ export function shipOutOfPlay(raw: unknown, shipId: string): boolean {
 }
 
 /**
+ * Whether a ship holds a well-formed closure recorded in `cycle` or later. A
+ * Wolf attack declared in that cycle keeps such a ship in its declared ring.
+ * A malformed record never qualifies, so the ship stays out of the ring.
+ */
+export function shipClosedSinceCycle(raw: unknown, shipId: string, cycle: number): boolean {
+  const closure = isRecord(raw) ? parseShipActionClosure(raw[shipId]) : undefined;
+  return closure !== undefined && closure.cycle >= cycle;
+}
+
+/**
  * The refusal for a ship whose fleet actions are closed, or undefined when it
  * may act. A stored entry that is not a well-formed closure fails closed.
  */
