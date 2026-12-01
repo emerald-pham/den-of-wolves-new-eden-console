@@ -1618,7 +1618,12 @@ describe('production mission exploration application', () => {
     it('lets the facilitator deliver a resolved mission that froze no drop-off ship at all (#605)', async () => {
       const dropOff = await resolvedMissionAwaitingDropOff();
       // No ship of the mission's group was at the mission's system when it resolved.
-      mock.discardMission = { ...mock.discardMission, legalDropOffShipIds: [] };
+      const stored = mock.discardMission as { lifecycleRecord: Record<string, unknown> };
+      mock.discardMission = { ...stored, lifecycleRecord: { ...stored.lifecycleRecord, legalDropOffShipIds: [] } };
+      // The leader's pointer projects the frozen list, as the resolving write left it.
+      for (const pointer of Object.values(mock.pointerDocuments) as Array<{ lifecyclePublicState: Record<string, unknown> }>) {
+        if (Array.isArray(pointer.lifecyclePublicState.legalDropOffShipIds)) pointer.lifecyclePublicState.legalDropOffShipIds = [];
+      }
       await expect(commitAwayMissionLifecycleCommand.run(facilitatorDropOff(dropOff, inPlayShipId)))
         .resolves.toMatchObject({ status: 'committed', publicState: { status: 'complete',
           custody: { status: 'dropped-off', holderUid: 'alice', shipId: inPlayShipId } } });
