@@ -88,3 +88,15 @@ it('offers no facilitator delivery while the leader still has a drop-off ship in
   render(<GmAwayMissionLifecycleWorkspace />);
   expect(screen.queryByRole('button', { name: 'Deliver mission rewards to selected ship' })).toBeNull();
 });
+it('lists the mission\'s own fleet group first and chooses its ship by default, keeping other groups (server review 10)', () => {
+  seedResolved({ aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 3 } });
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, activeVesselIds: ['aegis', 'dione', 'icebreaker', 'quellon'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', icebreaker: 'fleet-1', quellon: 'fleet-2' } } as never);
+  render(<GmAwayMissionLifecycleWorkspace />);
+  const choices = screen.getByRole('combobox', { name: 'Ship in play for the rewards' });
+  expect([...choices.querySelectorAll('option')].map((option) => option.textContent))
+    .toEqual(['ICEBREAKER', 'DIONE', 'QUELLON']);
+  fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));
+  expect(mocks.deliver).toHaveBeenCalledWith('icebreaker');
+});
