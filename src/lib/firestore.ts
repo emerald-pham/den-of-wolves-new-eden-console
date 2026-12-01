@@ -5381,7 +5381,15 @@ export function subscribeGmWolfAttackState(
   };
 }
 
-/** Subscribe to the stable server-projected attack status/result shared by active session members. */
+/** Reopen delays for a member-view listener that Firestore ended with an error (#610). */
+const WOLF_MEMBER_VIEW_REOPEN_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
+
+/**
+ * Subscribe to the stable server-projected attack status/result shared by active session members.
+ * Firestore ends a listener whose read is denied, for example while a returning member's presence
+ * is being restored after a reconnect. While the caller is still subscribed, the listener is
+ * reopened with a bounded backoff, and the reopened listener's server data is authoritative (#610).
+ */
 export function subscribeWolfAttackMemberView(
   sessionId: string,
   onView: (view: WolfAttackMemberView | null) => void,
@@ -5389,49 +5397,64 @@ export function subscribeWolfAttackMemberView(
   let subscribed = true;
   let latestRawRevision: number | undefined;
   let invalidatedThroughRevision: number | undefined;
-  const unsubscribe = onSnapshot(
-    doc(db(), `sessions/${sessionId}/wolfAttackAudience/current`),
-    { includeMetadataChanges: true },
-    (snapshot) => {
-      const value = snapshot.exists() ? snapshot.data() : null;
-      const rawRevision = typeof value === 'object' && value !== null && !Array.isArray(value) &&
-        Number.isSafeInteger((value as Record<string, unknown>).revision) &&
-        ((value as Record<string, unknown>).revision as number) >= 1
-        ? (value as Record<string, unknown>).revision as number
-        : undefined;
-      if (!subscribed) return;
-      if (snapshot.metadata?.fromCache === true) {
-        if (rawRevision !== undefined) latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision);
+  let unsubscribeListener: Unsubscribe = () => undefined;
+  let reopenTimer: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
+  const listen = () => {
+    unsubscribeListener = onSnapshot(
+      doc(db(), `sessions/${sessionId}/wolfAttackAudience/current`),
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        const value = snapshot.exists() ? snapshot.data() : null;
+        const rawRevision = typeof value === 'object' && value !== null && !Array.isArray(value) &&
+          Number.isSafeInteger((value as Record<string, unknown>).revision) &&
+          ((value as Record<string, unknown>).revision as number) >= 1
+          ? (value as Record<string, unknown>).revision as number
+          : undefined;
+        if (!subscribed) return;
+        if (snapshot.metadata?.fromCache === true) {
+          if (rawRevision !== undefined) latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision);
+          onView(null);
+          return;
+        }
+        failures = 0;
+        const valid = value !== null && rawRevision !== undefined && isWolfAttackMemberView(value) &&
+          value.sessionId === sessionId;
+        if (!valid) {
+          latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision ?? 0);
+          invalidatedThroughRevision = Math.max(invalidatedThroughRevision ?? 0, latestRawRevision);
+          onView(null);
+          return;
+        }
+        if (latestRawRevision !== undefined && rawRevision < latestRawRevision) return;
+        latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision);
+        if (invalidatedThroughRevision !== undefined && rawRevision <= invalidatedThroughRevision) {
+          onView(null);
+          return;
+        }
+        invalidatedThroughRevision = undefined;
+        onView(value as WolfAttackMemberView);
+      },
+      () => {
+        if (!subscribed) return;
         onView(null);
-        return;
-      }
-      const valid = value !== null && rawRevision !== undefined && isWolfAttackMemberView(value) &&
-        value.sessionId === sessionId;
-      if (!valid) {
-        latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision ?? 0);
-        invalidatedThroughRevision = Math.max(invalidatedThroughRevision ?? 0, latestRawRevision);
-        onView(null);
-        return;
-      }
-      if (latestRawRevision !== undefined && rawRevision < latestRawRevision) return;
-      latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision);
-      if (invalidatedThroughRevision !== undefined && rawRevision <= invalidatedThroughRevision) {
-        onView(null);
-        return;
-      }
-      invalidatedThroughRevision = undefined;
-      onView(value as WolfAttackMemberView);
-    },
-    () => {
-      if (subscribed) {
-        invalidatedThroughRevision = latestRawRevision ?? 0;
-        onView(null);
-      }
-    },
-  );
+        // The ended listener delivers nothing more. A reopened listener's server
+        // snapshot is current, including at the same revision.
+        const delay = WOLF_MEMBER_VIEW_REOPEN_DELAYS_MS[
+          Math.min(failures, WOLF_MEMBER_VIEW_REOPEN_DELAYS_MS.length - 1)]!;
+        failures += 1;
+        reopenTimer = setTimeout(() => {
+          reopenTimer = undefined;
+          if (subscribed) listen();
+        }, delay);
+      },
+    );
+  };
+  listen();
   return () => {
     subscribed = false;
-    unsubscribe();
+    if (reopenTimer !== undefined) clearTimeout(reopenTimer);
+    unsubscribeListener();
     onView(null);
   };
 }
