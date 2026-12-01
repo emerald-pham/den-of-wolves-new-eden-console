@@ -3950,7 +3950,6 @@ describe('immediate mutations require fresh server authority', () => {
     ['airspace extension', () => extendAirspaceWindow('restricted'), true],
     ['emergency timer interlock', () => setEmergencyTimerPaused(true), true],
     ['DRADIS contact', () => triggerDradisContact(), true],
-    ['console-role claim', () => selectConsoleRole('admiral'), true],
     ['console-role release', () => releaseConsoleRole(), true],
     ['presence heartbeat', () => refreshPresence(), false],
   ] as const)('does not call %s from a cache-backed session', async (_name, invoke, rejects) => {
@@ -3961,6 +3960,22 @@ describe('immediate mutations require fresh server authority', () => {
       await expect(pending).resolves.toBeUndefined();
     }
     expect(httpsCallable).not.toHaveBeenCalled();
+  });
+
+  // #461: a console-role claim from a cache-backed session used to be refused
+  // at once, and the console route dropped the refusal silently. It now waits
+  // for live state within a finite budget; it still sends nothing from cache.
+  it('does not call a console-role claim from a cache-backed session, and tells the player when live state does not return', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = selectConsoleRole('admiral');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(pending).resolves.toBeUndefined();
+      expect(httpsCallable).not.toHaveBeenCalled();
+      expect(useSessionStore.getState().communicationError).toMatchObject({ code: 'station-entry-incomplete' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

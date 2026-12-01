@@ -1,8 +1,9 @@
 // #461 stories 6-13: station entry from a console route (ship, shuttle and
-// union consoles all enter through `enterStation`) survives a brief loss of
+// union consoles) survives a brief loss of
 // server-fresh session state instead of giving up silently, takes at most one
 // seat, and tells the player when it cannot complete. The real session service
-// and store run; only the callable transport is fake.
+// and store run; only the callable transport is fake. Every console route
+// enters through `selectConsoleRole`.
 import { render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -29,7 +30,7 @@ vi.mock('./firebase', () => ({
   functions: vi.fn(() => ({ kind: 'functions' })),
 }));
 
-const { enterStation } = await import('./sessionService');
+const { selectConsoleRole: enterStation } = await import('./sessionService');
 
 const ROLE = 'shepherd-scientist';
 const session = { ...scientistSession, id: 'entry-1', setupRevision: 4 };
