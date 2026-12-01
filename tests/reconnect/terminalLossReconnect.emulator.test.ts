@@ -139,3 +139,65 @@ describe('F1 total fleet loss terminal authority', () => {
     expect(await fixtureRead(path)).toMatchObject({ phase: 'closed', debriefSnapshot: frozen });
   });
 });
+
+describe('F1 Pursuit 10 terminal authority', () => {
+  const pursuitSessionId = `pc10-6-terminal-pursuit-${process.pid}`;
+  const pursuitPath = `sessions/${pursuitSessionId}`;
+  const pursuitGm = (name: string, data: Record<string, unknown>) =>
+    callAs(gm, name, { sessionId: pursuitSessionId, instanceId: 'gm-browser', ...data });
+
+  beforeAll(async () => {
+    const member = (uid: string, role: string, roleId: string) => ({ uid, sessionId: pursuitSessionId, role, connected: true,
+      lastSeenAt: Timestamp.now(), fleetGroupId: 'fleet-1', assignedRoleId: roleId, seatId: roleId, activeConsoleRoleId: roleId });
+    await asFixture(async (firestore) => {
+      const seed = writeBatch(firestore);
+      // Pursuit stands at 9 and the only ship has already spent its emergency
+      // jump, so the cycle advance cannot open an emergency window.
+      seed.set(doc(firestore, pursuitPath), { phase: 'active', currentTurn: 3, turnLimit: 6, chartId: 'A', chartSelectionLocked: true,
+        activeRoleIds: ['wing-commander'], activeVesselIds: ['aegis'],
+        shipJumpStates: { aegis: { emergencyJumpUsed: true } },
+        turnPhase: { turn: 3, teamPhaseEndsAt: '2026-01-01T00:00:00.000Z', openAirspaceEndsAt: '2099-01-01T00:15:00.000Z',
+          airspace: { state: 'lifted', tickerActive: true, pressAccess: true } } });
+      seed.set(doc(firestore, `${pursuitPath}/players/${gm.uid}`), member(gm.uid, 'gm', 'admiral'));
+      seed.set(doc(firestore, `${pursuitPath}/gmInstances/gm-browser`), { uid: gm.uid, connected: true, lastSeenAt: Date.now() });
+      seed.set(doc(firestore, `${pursuitPath}/players/${memberUid}`), member(memberUid, 'player', 'wing-commander'));
+      seed.set(doc(firestore, `${pursuitPath}/fleetGroups/fleet-1`), { id: 'fleet-1', vesselIds: ['aegis'],
+        memberUids: [gm.uid, memberUid] });
+      seed.set(doc(firestore, `${pursuitPath}/serverState/navigation`), { revision: 5,
+        shipGalacticCoordinates: { aegis: '0000' }, shipNavigationLogs: { aegis: [] }, pursuitGroups: { 'fleet-1': 9 } });
+      await seed.commit();
+    });
+  });
+
+  it('commits the pursuit failure in the cycle advance, keeps it across reconnect and freezes it into the debrief', async () => {
+    await memberGoesOffline();
+    const advanced = await pursuitGm('advanceTurn', { requestId: 'pursuit-advance', expectedTurn: 3, overridePhaseTimer: true });
+    expect(advanced).toMatchObject({ ok: true });
+    const committed = await until(() => fixtureRead(pursuitPath), (value) => value?.phase === 'failure', 'pursuit failure');
+    expect(committed).toMatchObject({ phase: 'failure', currentTurn: 4,
+      gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 4 } });
+
+    await memberReconnects();
+    const after = new Recorder<GameSession>();
+    const errors: string[] = [];
+    const stop = subscribeSessionState(pursuitSessionId, memberUid, { sessionReadAudience: 'member',
+      onSession: after.push, onPlayer: () => undefined, onKicked: () => errors.push('kicked'),
+      onSeats: () => undefined, onError: () => errors.push('error') });
+    try {
+      const first = await after.next(() => true, 'first pursuit session after reconnect');
+      expect(after.events[first]).toMatchObject({ phase: 'failure', gameOutcome: { cause: 'pursuit-limit', cycle: 4 } });
+      expect(errors).toEqual([]);
+    } finally {
+      stop();
+    }
+    expect(await pursuitGm('advanceTurn', { requestId: 'pursuit-advance', expectedTurn: 3, overridePhaseTimer: true }))
+      .toEqual(advanced);
+    expect(await pursuitGm('advanceTurn', { requestId: 'pursuit-advance-again', expectedTurn: 4, overridePhaseTimer: true }))
+      .toMatchObject({ ok: false });
+    expect(await fixtureRead(pursuitPath)).toEqual(committed);
+    expect(await pursuitGm('beginSessionDebrief', { requestId: 'pursuit-debrief' }))
+      .toMatchObject({ ok: true, result: { phase: 'debrief', committed: true, cycle: 4, result: 'failure' } });
+    expect((await fixtureRead(pursuitPath))?.debriefSnapshot).toMatchObject({ source: 'failure-review',
+      cause: 'pursuit-limit', cycle: 4, outcome: { cause: 'pursuit-limit' } });
+  });
+});
