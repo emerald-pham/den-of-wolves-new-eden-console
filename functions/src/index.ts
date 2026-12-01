@@ -27814,15 +27814,17 @@ function wolfAttackDecisionSummary(
     let targetRing: WolfTargetRing;
     try { targetRing = configuredWolfTargetRingForAttack(session, state); } catch { targetRing = targeting.ring as WolfTargetRing; }
     const rawRoster = state.get('combatRoster');
-    let roster: readonly WolfCombatShip[];
+    let roster: readonly WolfCombatShip[] | undefined;
     try {
       roster = Array.isArray(rawRoster) ? rawRoster as readonly WolfCombatShip[] : wolfAttackInitialRoster(state, targeting);
-    } catch { roster = wolfCombatRoster(targeting); }
-    const parties = wolfBoardingPartyCounts(roster);
+    } catch { roster = undefined; }
+    // A malformed roster (such as carried damage that does not fit) is named, never
+    // replaced by an undamaged one (server review 15).
+    const parties = roster ? wolfBoardingPartyCounts(roster) : undefined;
     const choices = isRecord(state.get('boardingDefenceChoices')) ? state.get('boardingDefenceChoices') as Record<string, unknown> : {};
     const targets: Array<Record<string, unknown>> = [];
-    for (const target of targetRing) {
-      const boardingParties = parties[target];
+    for (const target of parties ? targetRing : []) {
+      const boardingParties = parties![target];
       if (boardingParties < 1) continue;
       const actors = players.filter((player) => player.get('role') === 'player' &&
         player.get('replacementStatus') == null && currentShipByUid.get(player.id) === target).map(actor);
@@ -27836,7 +27838,9 @@ function wolfAttackDecisionSummary(
       targets.push({ targetShipId: target, status: 'pending', actors, boardingParties,
         ...(actors.length === 0 ? { reason: 'no-current-crew-actor' } : {}) });
     }
-    boarding = { status: targets.some((entry) => entry.status === 'pending') ? 'pending' : 'resolved', targets };
+    boarding = parties
+      ? { status: targets.some((entry) => entry.status === 'pending') ? 'pending' : 'resolved', targets }
+      : { status: 'pending', reason: 'malformed-combat-roster', targets: [] };
   }
 
   const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, 'executive-officer', 'aegis');

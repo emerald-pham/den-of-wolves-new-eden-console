@@ -702,6 +702,8 @@ export interface WolfAttackDecisionSummary {
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
+    /** The server could not read a well-formed Wolf combat roster for this attack. */
+    reason?: 'malformed-combat-roster';
     targets: readonly Readonly<{
       targetShipId: WolfAttackTargetId;
       status: 'pending' | 'committed' | 'unavailable';

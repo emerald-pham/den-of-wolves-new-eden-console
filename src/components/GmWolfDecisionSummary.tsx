@@ -36,6 +36,7 @@ const REASON = {
   'automatic-progress-pending': 'The server is committing legal progress',
   'malformed-current-range': 'Current range details are awaiting a server refresh',
   'no-current-crew-actor': 'No current entitled crew member',
+  'malformed-combat-roster': 'The Wolf combat roster is malformed // review the attack record',
 } as const;
 
 const RANGE = { 'long-range': 'Long Range', 'medium-range': 'Medium Range', 'short-range': 'Short Range' } as const;
@@ -89,6 +90,7 @@ export default function GmWolfDecisionSummary({ summary, currentStep, players, a
         {boarding && <div role="group" aria-label="Boarding decisions">
           <strong>Boarding Action // Target crew</strong>
           <p>{boarding.status === 'resolved' ? 'Resolution committed' : 'Current crew choices'}</p>
+          {boarding.reason && <p>{REASON[boarding.reason]}</p>}
           {boarding.targets.map(target => <div className="gm-wolf-decisions__boarding" key={target.targetShipId}>
             <p>{shipName(target.targetShipId)} // {target.status === 'pending' ? 'Crew choice pending' : STATUS[target.status]}
               {' // '}{target.boardingParties} boarding {target.boardingParties === 1 ? 'party' : 'parties'}
