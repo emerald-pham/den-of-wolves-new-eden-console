@@ -133,6 +133,15 @@ ending (V2, H2) is out of scope.
   `npm run typecheck:functions-tests`, `npm run test:copy-consistency` and
   `git diff --check` pass. `npm run test:ticker:browser` passed (smoke
   shards plus normal and reduced lifecycle proofs).
+- Re-merged integration tip `675342f5` (Station lanes; conflicts in the
+  shared candidate-success outcome type/parser and `ShipConsole` resolved by
+  keeping the Station definitions and both panels; the Nebula endgame copy is
+  ordered before the generic candidate line). Then: unit and functions suites
+  699 files, 9841 pass and 5 fail, all in `src/config/implementationProgress.test.ts`
+  ("changelog 0.5.88 ... completed count is 703, but the ledger has 704"),
+  inherited from the tip's P630 tracker refresh; this lane changes none of its
+  inputs. Lint 0 errors, both builds, Functions test typecheck, copy contract
+  and `git diff --check` pass.
 - Emulator row 11 (Firestore only, through the reservation wrapper); no
   process remains. The row configuration stays with this worktree until it is
   removed.
