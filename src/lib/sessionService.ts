@@ -393,9 +393,15 @@ function shownSessionKey(): string | null {
   return session && me ? `${session.id}:${me.uid}` : null;
 }
 
-// Leaving or switching the shown session forgets its outage.
+// Leaving or switching the shown session forgets its outage. A live server
+// snapshot of the shown session is the server answering again too: the
+// session listener usually hears from the server well before the next
+// heartbeat or a held resume does.
 useSessionStore.subscribe((state, previous) => {
-  if (state.session?.id === previous.session?.id && state.me?.uid === previous.me?.uid) return;
+  if (state.session?.id === previous.session?.id && state.me?.uid === previous.me?.uid) {
+    if (selectHasLiveServerSnapshot(state) && !selectHasLiveServerSnapshot(previous)) noteServerAnswered();
+    return;
+  }
   serverUnreachable = false;
   outageEndedAt = null;
   outageSessionKey = null;
