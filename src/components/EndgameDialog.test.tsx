@@ -43,7 +43,7 @@ it('announces the committed candidate ending a member reads from its own session
   render(<main><EndgameDialog /></main>);
 
   expect(screen.getByRole('dialog', { name: 'Endgame evaluation' })).toHaveTextContent(
-    'Candidate P completed in Cycle 2 // Endgame evaluation active. Gameplay controls are frozen.',
+    'New Eden Station came online in Cycle 2 // Endgame evaluation active. Gameplay controls are frozen.',
   );
 });
 
