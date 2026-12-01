@@ -816,3 +816,18 @@ describe('A fleet that reaches New Eden by more than one route settles once (ser
       outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 6 } });
   });
 });
+
+describe('After the ending only a stored receipt replays a Ring crossing (server review 5)', () => {
+  it('refuses a fresh request for a crossed ship once the game has ended, writing no new receipt', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const original = await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    put('sessions/s1', { ...documents.get('sessions/s1')!, phase: 'debrief' });
+    const closed = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' }))))
+      .resolves.toEqual({ ...original, status: 'replayed' });
+    await expect(handlers.execute(request(ringAction('aegis-after-ending', 4, { action: 'ring-passage', shipId: 'aegis' }))))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...documents.entries()]).toEqual(closed);
+  });
+});
