@@ -21242,6 +21242,25 @@ async function jumpDamageConsequences(input: {
   };
 }
 
+/**
+ * The session as a jump's own damage write leaves it, for a pursuit-limit
+ * failure ledger recorded in the same write: the jumping ship counts at its
+ * population after the hit (#618 item 2), as a fleet ending's ledger does
+ * (srvfix3 finding 4).
+ */
+function sessionAfterJumpHit(
+  session: DocumentSnapshot,
+  shipId: string,
+  damageConsequences: Readonly<Record<string, unknown>>,
+): DocumentSnapshot {
+  const population = damageConsequences[`shipSurvivors.${shipId}`];
+  if (typeof population !== 'number') return session;
+  const stored = session.get('shipSurvivors');
+  return sessionWithFields(session, {
+    shipSurvivors: { ...(isRecord(stored) ? stored : {}), [shipId]: population },
+  });
+}
+
 /** Resolve one shipboard, coordinate-locked FTL jump. */
 export const jumpShip = onCall<{
   sessionId?: string;
@@ -21603,7 +21622,7 @@ export const jumpShip = onCall<{
             const terminalWindowPatch = pursuitFailure ? {
               phase: 'failure', gameOutcome: pursuitFailure,
               survivorOutcome: survivorOutcomeForSession(
-                change.sessionId, session,
+                change.sessionId, sessionAfterJumpHit(session, change.shipId, damageConsequences),
                 { ...shipDamage(session.get('shipDamage')), [change.shipId]: emergencyDamage },
                 currentTurn, now.toISOString(),
               ),
@@ -22760,7 +22779,7 @@ export const adjudicateFailedJump = onCall<{
         const terminalWindowPatch = pursuitFailure ? {
           phase: 'failure', gameOutcome: pursuitFailure,
           survivorOutcome: survivorOutcomeForSession(
-            change.sessionId, session,
+            change.sessionId, sessionAfterJumpHit(session, shipId, damageConsequences),
             { ...shipDamage(session.get('shipDamage')), [shipId]: nextDamage },
             currentTurn, occurredAt,
           ),
