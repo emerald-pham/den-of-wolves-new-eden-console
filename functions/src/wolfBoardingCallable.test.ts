@@ -901,7 +901,8 @@ it('keeps the drawn damage when the craft custody of a destroyed ship holds the 
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: false });
 
   // The facilitator fixes the custody; the attack resolves with the damage first drawn.
-  const { 'snn-press-shuttle': _forged, ...fixedControl } = fields(sessionPath).shuttleControl as Fields;
+  const fixedControl = { ...(fields(sessionPath).shuttleControl as Fields) };
+  delete fixedControl['snn-press-shuttle'];
   patch(sessionPath, { shuttleControl: fixedControl });
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
