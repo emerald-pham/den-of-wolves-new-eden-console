@@ -860,46 +860,51 @@ it('#611 holds a boarding whose destroyed ship carries a craft with a forged cus
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: false });
 });
 
-// b2srvfix finding 2: the hold must not depend on the damage dice. Holding after
-// the draws, and drawing again on the re-run the hold itself triggers, could
-// hold on a destroying draw and then resolve on a surviving one.
-it('holds a boarding over a forged craft custody record before any damage is drawn, whatever the dice', async () => {
-  let die = 0;
-  const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
-  const dioneRoster = wolfCombatRoster(dioneTargeting);
-  patch(attackPath, { calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1,
-    step: 'targeting', targeting: dioneTargeting }, combatRoster: dioneRoster,
-    rangeReceipts: (fields(attackPath).rangeReceipts as Fields[]).map((range) => ({ ...range,
-      targetSnapshot: dioneRoster.map(({ instanceId, target }) => ({ instanceId, target })) })) });
+// b2srvfix finding 2: a boarding hold must keep the damage the server drew.
+// The hold's own write re-fires the trigger; drawing again there (or on an
+// at-least-once redelivery) could hold on a destroying draw and then resolve
+// on a surviving one.
+it('keeps the drawn damage when the craft custody of a destroyed ship holds the boarding, and resolves with it after the fix', async () => {
   await commitSpecialFixture('commander-ruling');
+  // AEGIS has one Armoured Hull card (recycled while another card remains) and
+  // Storage left, so whether this attack destroys it depends on the dice.
+  const aegisLeft = new Set(['armoured-hull-i', 'storage']);
   const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  const controlBefore = structuredClone(fields(sessionPath).shuttleControl as Fields);
   patch(sessionPath, {
-    // Dione is undamaged: whether this attack destroys it depends on the dice.
-    shipDamage: { ...damage, dione: { damagedSystemIds: [], destroyed: false } },
+    shipDamage: { ...damage, aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => !aegisLeft.has(systemId)), destroyed: false } },
     shuttleDockings: [
       { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
-      { shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
     ],
-    shuttleControl: { ...(fields(sessionPath).shuttleControl as Fields), 'snn-press-shuttle': {
+    // A custody record naming a uid that never joined this session fails closed.
+    shuttleControl: { ...controlBefore, 'snn-press-shuttle': {
       shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'ghost', holderUid: 'ghost', revision: 1,
     } },
   });
   patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
-  const beforeDamage = structuredClone(fields(sessionPath).shipDamage);
-  entropy.randomInt.mockClear();
+  // Destroying dice: Storage first, then the last Armoured Hull, then the catastrophe.
+  entropy.randomInt.mockImplementation((_min: number, upperBound?: number) => (upperBound ?? 1) - 1);
 
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const held = structuredClone(fields(attackPath));
-  // The hold's own write re-fires the trigger; the re-run must not draw or resolve either.
-  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(held).toMatchObject({ status: 'declared', currentStep: 'boarding',
+    resolutionBlocker: { step: 'boarding', message: expect.stringMatching(/SNN Press Shuttle/) } });
 
-  expect(entropy.randomInt).not.toHaveBeenCalled();
+  // Surviving dice: always the recycled Armoured Hull. The re-run the hold
+  // triggers must neither redraw nor resolve.
+  entropy.randomInt.mockImplementation(() => 0);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(fields(attackPath)).toEqual(held);
-  expect(held).toMatchObject({ status: 'declared', currentStep: 'boarding' });
-  expect(held.resolutionBlocker).toMatchObject({
-    step: 'boarding', message: expect.stringMatching(/SNN Press Shuttle/), remedy: expect.stringMatching(/reclaim/i),
-  });
-  expect(fields(sessionPath).shipDamage).toEqual(beforeDamage);
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: false });
+
+  // The facilitator fixes the custody; the attack resolves with the damage first drawn.
+  const { 'snn-press-shuttle': _forged, ...fixedControl } = fields(sessionPath).shuttleControl as Fields;
+  patch(sessionPath, { shuttleControl: fixedControl });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
 });
 
 it('#603 keeps boarding open after the Ring repair consumed a boarding-support shuttle, and refuses a docked consumed one', async () => {
