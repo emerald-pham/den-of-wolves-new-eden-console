@@ -5,10 +5,11 @@
 // measures real layout boxes in Chromium.
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {mkdir} from 'node:fs/promises';
-import {resolve} from 'node:path';
+import {mkdir, mkdtemp} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
 import test, {after, before} from 'node:test';
-import {preview} from 'vite';
+import {createServer, preview} from 'vite';
 import {chromium} from 'playwright';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
@@ -915,4 +916,114 @@ test('at 320x844 with 200% text, the Commissar target-ship choice keeps the page
     problems.push(...await measurePageFit(page));
   }, {rootFontSize: '32px'});
   assert.deepEqual(problems, [], `Commissar target-ship overflow at 320x844, 32px root:\n${problems.join('\n')}`);
+});
+
+// Typography review of 0.5.89, findings F4 and L2: panels that read callables,
+// mounted for real through Vite (scripts/large-text-panels-harness.tsx) with
+// the candidate service replaced by a fixed workspace.
+const CANDIDATE_SERVICE_STUB = `
+const path = (code) => ({ code, coordinate: code === 'N' ? '6798' : '4888',
+  title: code === 'N' ? 'Ancient Jump Ring' : 'Ancient Space Station', blockers: [],
+  nextActor: 'Each ship crew chooses its next action.', materials: 10, materialsRequired: 10, researchCount: 5,
+  researchRequired: 5, shuttleCommitted: true, repaired: true, liberated: code === 'P', chargeCapacity: 12,
+  requiredCapacity: 18, reactorShipIds: code === 'P' ? ['icebreaker'] : [], activated: false, sabotaged: false,
+  completed: false, canSabotage: false, researchChoices: [], engineeringShuttles: [],
+  ships: [
+    { shipId: 'aegis', result: 'awaiting-choice', fuelCost: code === 'N' ? 5 : 0, reactorCapacity: code === 'P' ? 5 : 0, canAct: true, blocker: '' },
+    { shipId: 'refinery-124', result: code === 'N' ? 'crossed' : 'awaiting-choice', fuelCost: 5, reactorCapacity: 4, canAct: false,
+      blocker: 'Refinery-124 is short of fuel for the passage.' },
+  ] });
+export async function readCandidateWorkspace() {
+  return { type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6, revision: 3,
+    edition: 'home', editionLocked: true, paths: [path('N'), path('P')] };
+}
+export async function executeCandidateAttempt() { return { status: 'committed', summary: 'Committed.' }; }
+export function createCandidateAttempt(choice) { return { sessionId: 's1', requestId: 'r', ...choice }; }
+export function recoverCandidateAttempt() { return undefined; }
+export async function selectCandidateEdition() { return { status: 'committed', edition: 'home', revision: 1 }; }
+export class CandidateReadMovedError extends Error {}
+`;
+const PANELS_PAGE = '/__large-text-panels.html';
+const panelsHarness = {
+  name: 'large-text-panels-harness',
+  enforce: 'pre',
+  resolveId(source, importer) {
+    return importer && /CandidatePreparationPanel\.tsx$/.test(importer) && /lib\/candidateService(\.ts)?$/.test(source)
+      ? '\0large-text-candidate-service' : null;
+  },
+  load(id) {
+    return id === '\0large-text-candidate-service' ? CANDIDATE_SERVICE_STUB : null;
+  },
+  configureServer(server) {
+    server.middlewares.use(PANELS_PAGE, async (_request, response) => {
+      const page = '<!doctype html><html lang="en"><head><meta charset="UTF-8" />' +
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" /></head>' +
+        '<body><div id="root"></div></body></html>';
+      response.setHeader('Content-Type', 'text/html; charset=utf-8');
+      response.end(await server.transformIndexHtml(PANELS_PAGE, page));
+    });
+  },
+};
+
+// Opens one harness scene at a viewport with `rootFontSize` from the first layout, then runs `check`.
+async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize}) {
+  const cacheDir = await mkdtemp(join(tmpdir(), 'large-text-panels-vite-'));
+  const devServer = await createServer({
+    configFile: resolve('vite.config.ts'), cacheDir, logLevel: 'error', plugins: [panelsHarness],
+    server: {host: '127.0.0.1', port: 0, strictPort: false, hmr: false},
+  });
+  const context = await browser.newContext({viewport, deviceScaleFactor: 1, reducedMotion: 'reduce'});
+  try {
+    await devServer.listen();
+    const address = devServer.httpServer.address();
+    await context.addInitScript((size) => {
+      const apply = () => { document.documentElement.style.fontSize = size; };
+      if (document.documentElement) apply();
+      else new MutationObserver((_, observer) => {
+        if (!document.documentElement) return;
+        apply();
+        observer.disconnect();
+      }).observe(document, {childList: true});
+    }, rootFontSize);
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    await page.goto(`http://127.0.0.1:${address.port}${PANELS_PAGE}`);
+    await page.evaluate(async (scene) => {
+      const {mountLargeTextPanel} = await import('/scripts/large-text-panels-harness.tsx');
+      mountLargeTextPanel(document.getElementById('root'), scene);
+    }, scene);
+    await page.locator(ready).first().waitFor({state: 'visible', timeout: 30_000});
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    await check(page);
+    assert.deepEqual(pageErrors, [], `${scene} raised page errors`);
+  } finally {
+    await context.close();
+    await devServer.close();
+  }
+}
+
+const READABLE_TEXT = ['h1', 'h2', 'h3', 'h4', 'h5', 'p', 'li', 'label', 'strong', 'span', 'dt', 'dd', 'button', 'summary'].join(',');
+const unhyphenatedSplits = (splits) => splits
+  .filter(({breaks, hyphenationPoints}) => breaks.some((at) => !hyphenationPoints.includes(at)));
+
+test('at 320x844 with 200% text, the candidate preparation panel keeps whole words', async () => {
+  let split = [];
+  await withHarnessPanel('candidate', NARROW_PHONE, '.candidate-preparation h2', async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/candidate-preparation-320x844-root32.png`, fullPage: true});
+    split = unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.candidate-reveal-panel'));
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(split.map(shownSplit), [], 'Candidate panel words split at 320x844, 32px root');
+});
+
+test('at 320x844 with 200% text, the facilitator secret roll heading keeps whole words', async () => {
+  let split = [];
+  await withHarnessPanel('gm-secret-roll', NARROW_PHONE, 'section[aria-label="Facilitator secret roll"] h3', async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/gm-secret-roll-320x844-root32.png`, fullPage: true});
+    split = unhyphenatedSplits(await measureWordBreaks(page, 'h2, h3, h4', '.away-mission-lifecycle-workspace'));
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(split.map(shownSplit), [], 'Facilitator workspace headings split at 320x844, 32px root');
 });
