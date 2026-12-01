@@ -5,7 +5,8 @@ emulator row 1, then row 11 for the final runs (another task's browser test
 held row 1's Vite port). Built on the `session` lane's #461 work
 ([session.md](session.md), [session-listeners.md](session-listeners.md)),
 merged at integration tip 7f01121a6, then b07e26d09 (after the `bundle`
-lane's #593 split), then 7050de259, then f4285a5fb, then 7735e2026.
+lane's #593 split), then 7050de259, then f4285a5fb, then 7735e2026, then 3c62c549f (srvfix3, server only; focused
+checks rerun, proofs not rerun).
 
 Every functional change has a failing test committed before its code, in a
 separate commit. Red was observed for each before its fix. Proofs of existing
