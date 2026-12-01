@@ -301,7 +301,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
         await waitForAttack((state) => state?.currentStep === range || state?.status === 'resolved', `${range} ${number}`);
         if ((await attackState()).status === 'resolved') break;
         if (range !== 'long-range') {
-          const launched = (await attackState()).launchedCraftIds ?? [];
+          const launchChoices = (await attackState()).fighterLaunchChoices ?? {};
+          const launched = Object.keys(launchChoices).filter((sourceId) => launchChoices[sourceId]?.status === 'launched');
           for (const [sourceId, actor, read, commit] of [
             ['fighter-wing-alpha', wingCommander, 'getWolfFighterRangeActionChoice', 'commitWolfFighterRangeActionChoice'],
             ['pdf-escort-fighter-wing', pdfColonel, 'getWolfEscortRangeActionChoice', 'commitWolfEscortRangeActionChoice'],
