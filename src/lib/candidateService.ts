@@ -93,17 +93,29 @@ export function recoverCandidateAttempt(expectedGroupId: string): CandidateAttem
   return saved?.expectedGroupId === expectedGroupId &&
     (saved.instanceId === undefined || saved.instanceId === c.instanceId) ? saved : undefined;
 }
+/**
+ * Whether the live session no longer has the fleet group a saved request was
+ * made in (merged away), so no group can recover it (#618 item 3). Without a
+ * group map the group is treated as still present.
+ */
+function savedGroupGone(saved: CandidateAttempt): boolean {
+  const groups = useSessionStore.getState().session?.shipFleetGroupIds;
+  if (!record(groups) || Object.keys(groups).length === 0) return false;
+  return !Object.values(groups).includes(saved.expectedGroupId);
+}
 export function createCandidateAttempt(choice: Omit<CandidateAttempt, 'sessionId' | 'requestId' | 'instanceId'>): CandidateAttempt {
   requireFreshSessionAuthority('Reconnect before choosing a candidate action.');
   const c = context(choice.expectedGroupId);
   const saved = savedCandidateAttempt(c);
-  // The same GM slot can switch back to the saved request's fleet group and recover it (srvfix3 finding 6).
-  if (recoverCandidateAttempt(choice.expectedGroupId) || (saved && c.role === 'gm' && saved.instanceId === c.instanceId)) {
+  // The same GM slot can switch back to the saved request's fleet group and recover it (srvfix3 finding 6),
+  // unless that group was merged away.
+  if (recoverCandidateAttempt(choice.expectedGroupId) ||
+      (saved && c.role === 'gm' && saved.instanceId === c.instanceId && !savedGroupGone(saved))) {
     throw new ClientGuardError('Recover the original candidate request in its fleet group and GM connection before making a new choice.');
   }
-  // A player's request saved for another fleet group, or one from another GM slot, can never be recovered
-  // here (follow-up review 5). Its outcome stays on the server; the stale revision check refuses anything it
-  // already changed.
+  // A player's request saved for another fleet group, one from another GM slot, or one whose group was merged
+  // away can never be recovered here (follow-up review 5). Its outcome stays on the server; the stale revision
+  // check refuses anything it already changed.
   if (saved) { try { localStorage.removeItem(pendingKey(c.sessionId, c.uid)); } catch { /* Nothing to release. */ } }
   return { ...choice, sessionId: c.sessionId, requestId: crypto.randomUUID(), ...(c.instanceId ? { instanceId: c.instanceId } : {}) };
 }

@@ -2,35 +2,62 @@ import type { MouseEvent } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 
 /**
- * Whether the player chose a station on the chooser while the current
- * station-loss notice is up (#461 story 8). Only such a choice is deliberate:
- * a console route reached any other way while the notice is pending (the
- * route that was showing when the station was lost, the address bar, browser
+ * Whether the player chose a station on the chooser for the station-loss
+ * notice now shown (#461 story 8). Only such a choice is deliberate: a
+ * console route reached any other way while the notice is pending (the route
+ * that was showing when the station was lost, the address bar, browser
  * history) is the abandoned one, so App sends the player to the chooser and
  * station entry sends nothing. A deliberate choice goes ahead under the
  * notice, which stays until that station is active.
+ *
+ * The choice belongs to the notice it was made for (#618 item 5): a new
+ * station-loss notice needs a new choice. The same notice put back after a
+ * station entry's own interim notice keeps it (#615).
  */
-let deliberateChoice = false;
+type CommunicationNotice = ReturnType<typeof useSessionStore.getState>['communicationError'];
 
-const isStationLoss = (state: ReturnType<typeof useSessionStore.getState>) =>
-  state.communicationError?.kind === 'station-selection-required';
+let deliberateFor: CommunicationNotice = null;
 
+// A refused queued replay is reported inside the same notice (#461 stories
+// 22-23): that annotation is not a new notice, so the choice follows it.
 useSessionStore.subscribe((state, previous) => {
-  if (isStationLoss(state) !== isStationLoss(previous)) deliberateChoice = false;
+  const next = state.communicationError;
+  const prev = previous.communicationError;
+  if (deliberateFor === null || prev !== deliberateFor || next === prev) return;
+  if (next?.kind === 'station-selection-required' && next.queuedCommandNotCompleted === true &&
+      prev.queuedCommandNotCompleted !== true && next.code === prev.code && next.message === prev.message) {
+    deliberateFor = next;
+  }
 });
 
-/** A click on a link inside the chooser (or a ship's station overview) is a deliberate choice. */
+const stationLossNotice = (): CommunicationNotice => {
+  const notice = useSessionStore.getState().communicationError;
+  return notice?.kind === 'station-selection-required' ? notice : null;
+};
+
+/** Console routes a station link opens: ship, shuttle, union, Press and replacement stations. */
+const STATION_PATH = /^#?\/(ships|shuttles|union|replacement)\/|^#?\/press(\/|$)/;
+
+function isStationLink(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const href = target.closest('a[href]')?.getAttribute('href');
+  return href !== null && href !== undefined && STATION_PATH.test(href);
+}
+
+/** A click on a station link inside the chooser (or a ship's station overview) is a deliberate choice. */
 export function markDeliberateStationChoice(event: MouseEvent<HTMLElement>): void {
-  if (!(event.target instanceof Element) || !event.target.closest('a[href]')) return;
-  if (isStationLoss(useSessionStore.getState())) deliberateChoice = true;
+  if (!isStationLink(event.target)) return;
+  const notice = stationLossNotice();
+  if (notice) deliberateFor = notice;
 }
 
 /** Back on the chooser: the next station still has to be chosen there. */
 export function resetDeliberateStationChoice(): void {
-  deliberateChoice = false;
+  deliberateFor = null;
 }
 
 /** A station-loss notice is up and the player chose a station on the chooser for it. */
 export function deliberateStationChoicePending(): boolean {
-  return isStationLoss(useSessionStore.getState()) && deliberateChoice;
+  const notice = stationLossNotice();
+  return notice !== null && notice === deliberateFor;
 }

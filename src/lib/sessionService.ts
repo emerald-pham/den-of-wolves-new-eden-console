@@ -3317,9 +3317,19 @@ async function selectConsoleRoleAttempt(
     // A seat won by an earlier attempt of the same station entry is not
     // claimed again while the seat listener catches up (#461).
     if (!isGm && targetSeat?.status === 'open' && !progress.seatWon) {
+      const noticeBeforeClaim = useSessionStore.getState().communicationError;
       const disposition = await claimSeat(targetSeat.id);
       if (disposition !== 'applied') {
-        if (disposition === 'stale' && !authorityCheckpointIsCurrent(checkpoint)) return 'retry';
+        if (disposition === 'stale' && !authorityCheckpointIsCurrent(checkpoint)) {
+          // Not a lost station, so not this claim's generic stale notice:
+          // put back the notice it replaced, only if that notice is still
+          // the one shown, and claim again (#615).
+          const shown = useSessionStore.getState().communicationError;
+          if (shown !== noticeBeforeClaim && shown?.kind === 'stale-revision') {
+            useSessionStore.getState().setCommunicationError(noticeBeforeClaim);
+          }
+          return 'retry';
+        }
         if (disposition === 'stale') requireStationReselection(checkpoint);
         return 'done';
       }
