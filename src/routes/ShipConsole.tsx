@@ -9,6 +9,7 @@ import FleetAlertControl from '@/components/FleetAlertControl';
 import PursuitTracker from '@/components/PursuitTracker';
 import CandidateRevealPanel from '@/components/CandidateRevealPanel';
 import AncientStationReactorPanel from '@/components/AncientStationReactorPanel';
+import NebulaJumpPanel from '@/components/NebulaJumpPanel';
 import OverflowTicker from '@/components/OverflowTicker';
 import ResourceIcon from '@/components/ResourceIcon';
 import RoleAssignment from '@/components/RoleAssignment';
@@ -524,11 +525,14 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           observer={observer}
         />}
         {!hideLocationContents && !observer && session?.phase === 'active' && <AncientStationReactorPanel />}
+        {!hideLocationContents && !observer && <NebulaJumpPanel />}
         {gameplayFrozen && (
           <p className="ship-console__status" role="status">
             {session?.gameOutcome?.cause === 'total-fleet-loss'
               ? `All full fleet ships lost in Cycle ${session.gameOutcome.cycle} // Survivors, escape pods, and small craft remain available for endgame evaluation. Gameplay controls are frozen.`
-              : 'Final cycle complete // Endgame evaluation in progress. Gameplay controls are frozen.'}
+              : session?.gameOutcome?.cause === 'candidate-complete' && session.gameOutcome.candidateCode === 'O'
+                ? `New Eden reached through the Deep Nebula in Cycle ${session.gameOutcome.cycle} // Gameplay controls are frozen.`
+                : 'Final cycle complete // Endgame evaluation in progress. Gameplay controls are frozen.'}
           </p>
         )}
         <ShipSpecifications shipId={ship.id} shipName={ship.name} population={hideCensus ? undefined : population} />

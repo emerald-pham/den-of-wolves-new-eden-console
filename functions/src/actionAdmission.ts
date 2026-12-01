@@ -443,6 +443,18 @@ export const ACTION_ADMISSION = {
     callSite: 'Any active member of any role (no GM or console check); only after the ' +
       'airspace-closed timer ends and while the timer is not paused; idempotent once lifted.',
   },
+  attemptNebulaJump: {
+    actor: [['active-player', 'player-role'], ['active-player', 'verified-facilitator']],
+    wolfAttack: 'holds',
+    revision: 'required',
+    revisionFields: ['expectedRevision'],
+    callSite: 'Coordination Phase in an active session, the named ship usable (not in mutiny) and in a fleet ' +
+      'group that discovered the Deep Nebula; the ship must be at the Nebula, not destroyed, not already ' +
+      'jumped this cycle, with a charged undamaged Jump Drive and its printed long-jump fuel.',
+    actorAfterReceipt: 'An active configured role aboard the named ship (pending or historical replacement ' +
+      'refused), or for a facilitator the scoped GM ship console write grant for that ship; a crew member ' +
+      'who later lost the ship still reads back their own committed attempt.',
+  },
   beginShuttleTransit: {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
@@ -1110,6 +1122,16 @@ export const ACTION_ADMISSION = {
     callSite: 'Only the sole current Gorgoneion Captain replacement holder (no core console or ' +
       'seat, no pending replacement), Gorgoneion admitted and docked at an active host, before the ' +
       'first mission card is dealt and support unused; writes the caller\'s private view document.',
+  },
+  getNebulaJumpWorkspace: {
+    actor: [['active-player', 'player-role'], ['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read-only fleet-group projection: a player reads only their own current fleet group, a ' +
+      'facilitator names a group from a live owned GM instance; readable in every session phase so a ' +
+      'committed Deep Nebula result survives reconnect and the ending. Only the facilitator view carries ' +
+      'the private scouting modifier, earlier losses and calculations.',
   },
   getPdfEscortWingLaunch: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],

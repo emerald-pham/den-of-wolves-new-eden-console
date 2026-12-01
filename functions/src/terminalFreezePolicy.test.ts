@@ -49,6 +49,9 @@ const terminalFreezeExemptions = new Set([
   'getCommissarPurgeAuthority', 'getCurrentMemberSession', 'getWolfRangeActionChoice',
   'getWolfForceFieldChoice', 'getWolfBoardingDefenceChoice',
   'getWolfAmnestyView',
+  // The Deep Nebula workspace is a read-only projection that must keep each
+  // ship's committed attempt readable after a candidate ending closes play.
+  'getNebulaJumpWorkspace',
   // Current-GM acknowledgement only records handling of a prior committed
   // sabotage clue and emits its decorative notice; it must remain drainable
   // from the terminal/debrief view without reopening gameplay mutations.

@@ -8,6 +8,9 @@ function endgameCopy(session: GameSession): string {
   if (outcome?.cause === 'candidate-complete' && outcome.candidateCode === 'P') {
     return `New Eden Station came online in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
   }
+  if (outcome?.cause === 'candidate-complete' && outcome.candidateCode === 'O') {
+    return `New Eden reached through the Deep Nebula in Cycle ${outcome.cycle} // Gameplay controls are frozen.`;
+  }
   if (outcome?.cause === 'candidate-complete') {
     return `Candidate ${outcome.candidateCode} completed in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
   }
