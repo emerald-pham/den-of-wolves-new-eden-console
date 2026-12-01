@@ -722,7 +722,7 @@ it('#611 destroys Dione carrying the SNN Press shuttle nobody holds and parks it
   const draw = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/damageDraws/damage-destroyed-dione')?.[1];
   expect(draw).toMatchObject({ type: 'ship-destroyed', shipId: 'dione' });
   expect(draw).not.toHaveProperty('unheldCraftAtDestroyedHosts');
-  expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/damage-destroyed-dione', expect.objectContaining({
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-dione', expect.objectContaining({
     type: 'unheld-craft-at-destroyed-host', shipId: 'dione', eventId: 'damage-destroyed-dione',
     unheldCraftAtDestroyedHosts: {
       parked: [expect.objectContaining({ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis' })],
@@ -749,7 +749,7 @@ it('does not park an unheld craft on a ship of the group that has left play', as
 
   const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
   expect(session.shuttleDockings).toEqual([{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }]);
-  expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/damage-destroyed-dione', expect.objectContaining({
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-dione', expect.objectContaining({
     unheldCraftAtDestroyedHosts: { parked: [], stranded: ['snn-press-shuttle'] },
   }));
 });

@@ -3931,7 +3931,7 @@ describe('#611 jump damage handles a craft nobody holds as the Wolf attack does'
     const draw = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/damageDraws/damage-destroyed-dione')?.[1];
     expect(draw).toMatchObject({ type: 'ship-destroyed', shipId: 'dione' });
     expect(draw).not.toHaveProperty('unheldCraftAtDestroyedHosts');
-    expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/damage-destroyed-dione', expect.objectContaining({
+    expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-dione', expect.objectContaining({
       type: 'unheld-craft-at-destroyed-host', shipId: 'dione',
       unheldCraftAtDestroyedHosts: {
         parked: [expect.objectContaining({ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis' })],
