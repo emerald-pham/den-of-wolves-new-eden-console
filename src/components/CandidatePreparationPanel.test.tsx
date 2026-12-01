@@ -245,3 +245,9 @@ it('cannot restore private candidate calculations from a late read after positiv
   expect(screen.queryByRole('heading', { name: 'Deep Nebula' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Refresh candidate operations' })).toBeDisabled();
 });
+it('says what the N/O rules edition changes, including the Nebula, and when it locks (#586)', async () => {
+  render(<CandidatePreparationPanel />);
+  const selector = await screen.findByLabelText('N/O rules edition');
+  expect(selector).toHaveTextContent(
+    'Sets the Ring repair needs and the Deep Nebula reach mark: Home 9 with each earlier loss adding 1, Deluxe 8 with no loss bonus. Locks once Ring work or a Nebula long jump begins in any fleet group.');
+});
