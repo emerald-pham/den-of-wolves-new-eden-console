@@ -218,3 +218,62 @@ describe('R1.2 ordinary Ring repair transaction', () => {
     expect((documents.get('sessions/s1')!.shipResources as Record<string, Fields>).aegis).toMatchObject({ materials: 6 });
   });
 });
+
+/** A repaired Ring reached by both group ships; Shepherd's crew is the Captain. */
+function seedRepairedRing(fuel: Record<string, number>, ships: Fields = {}) {
+  discoverRing(['aegis', 'shepherd']);
+  const session = documents.get('sessions/s1')!;
+  const resources = structuredClone(session.shipResources) as Record<string, Fields>;
+  for (const [ship, value] of Object.entries(fuel)) resources[ship]!.fuel = value;
+  put('sessions/s1', { ...session, shipResources: resources });
+  put('sessions/s1/serverState/candidates', { revision: 3, edition: 'home', sites: { [RING]: {
+    code: 'N', coordinate: RING, groupId: 'fleet-1', materials: 10, researchIds: FIVE_TRACKS, shuttleId: 'philia',
+    repairedAt: '2026-10-05T11:00:00.000Z', ships, reactors: {} } } });
+}
+const fuelOf = (ship: string) => ((documents.get('sessions/s1')!.shipResources as Record<string, Fields>)[ship]!).fuel;
+
+describe('R2.1 per-ship Ring passage fuel', () => {
+  it('charges each crossing ship five of its own fuel once, down to an exact five-fuel ship', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 5 });
+
+    const aegis = await handlers.execute(request(ringAction('aegis-passage', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    const shepherd = await handlers.execute(request(ringAction('shepherd-passage', 4,
+      { action: 'ring-passage', shipId: 'shepherd' }), 'captain'));
+
+    expect(aegis).toMatchObject({ status: 'committed', outcome: 'crossed', fuelSpent: 5, remainingFuel: 15 });
+    expect(shepherd).toMatchObject({ status: 'committed', outcome: 'crossed', fuelSpent: 5, remainingFuel: 0 });
+    expect([fuelOf('aegis'), fuelOf('shepherd')]).toEqual([15, 0]);
+  });
+
+  it('leaves an unfuelled ship behind with its reason and no charge while a fuelled ship still crosses', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 4 });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('shepherd-short', 3,
+      { action: 'ring-passage', shipId: 'shepherd' }), 'captain'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'This ship needs five fuel for Ring passage and remains behind.' });
+    expect([...documents.entries()]).toEqual(before);
+
+    const workspace = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    expect((ringPath(workspace)!.ships as Fields[]).find(ship => ship.shipId === 'shepherd'))
+      .toMatchObject({ result: 'awaiting-choice', fuelCost: 5, blocker: 'Five fuel required.' });
+    await expect(handlers.execute(request(ringAction('aegis-passage', 3, { action: 'ring-passage', shipId: 'aegis' }))))
+      .resolves.toMatchObject({ status: 'committed', outcome: 'crossed' });
+    expect([fuelOf('aegis'), fuelOf('shepherd')]).toEqual([15, 4]);
+  });
+
+  it('never recharges a crossed ship for an exact retry or a fresh request, and refuses another crew\'s ship', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const choice = ringAction('aegis-once', 3, { action: 'ring-passage', shipId: 'aegis' });
+    const first = await handlers.execute(request(choice));
+
+    await expect(handlers.execute(request(choice))).resolves.toEqual({ ...first, status: 'replayed' });
+    await expect(handlers.execute(request(ringAction('aegis-again', 4, { action: 'ring-passage', shipId: 'aegis' }))))
+      .resolves.toMatchObject({ status: 'replayed', requestId: 'aegis-once', fuelSpent: 5, remainingFuel: 15 });
+    await expect(handlers.execute(request(ringAction('admiral-takes-shepherd', 4,
+      { action: 'ring-passage', shipId: 'shepherd' })))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Current ship authority is required.' });
+    expect([fuelOf('aegis'), fuelOf('shepherd')]).toEqual([15, 20]);
+    expect(documents.get('sessions/s1/serverState/candidates')).toMatchObject({ revision: 4 });
+  });
+});
