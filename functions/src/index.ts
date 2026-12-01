@@ -704,6 +704,7 @@ import {
   type WolfAttackStageState,
   wolfAttackBlocksNormalMovement,
   wolfPStationRepeatPending,
+  wolfAttackDeclarationRevision,
   pStationRepeatPlanForFinalization,
 } from './wolfAttackDeclaration';
 import {
@@ -25700,9 +25701,13 @@ export const declareWolfAttack = onCall<{
     requireWolfCommanderCycleDialForPursuit(preflight.commanderCycleAttack, preflightPursuit);
     requireCurrentAssignedWolfCommander(preflight.commanderCycleAttack, preflightPlayers);
   }
+  // A same-cycle repeat continues the resolved attack's revision.
+  const declaredRevision = wolfAttackDeclarationRevision(
+    preflightState.exists ? preflightState.data() : undefined, preflight.phase.turn,
+  );
   const preflightForceFieldChoice = wolfForceFieldChoiceAtDeclaration(
     preflightSession, preflightPlayers, preflightFleetGroups, preflight.targetRing,
-    preflight.phase.turn, 1, declaredAt,
+    preflight.phase.turn, declaredRevision, declaredAt,
   );
   const calculationReceipt = preflightForceFieldChoice.status === 'pending'
     ? wolfForceFieldPreTargetStageReceipt(
@@ -25718,7 +25723,7 @@ export const declareWolfAttack = onCall<{
     sessionId: declaration.sessionId,
     requestId: declaration.requestId,
     turn: preflight.phase.turn,
-    revision: 1,
+    revision: declaredRevision,
     currentStep: WOLF_ATTACK_DECLARATION_STEP,
     deadlineAt: preflight.phase.openAirspaceEndsAt,
     airspaceLocked: true,
@@ -25785,9 +25790,11 @@ export const declareWolfAttack = onCall<{
           requireCurrentAssignedWolfCommander(inputs.commanderCycleAttack, players);
         }
         const forceFieldChoice = wolfForceFieldChoiceAtDeclaration(
-          session, players, fleetGroups, inputs.targetRing, inputs.phase.turn, 1, declaredAt,
+          session, players, fleetGroups, inputs.targetRing, inputs.phase.turn, declaredRevision, declaredAt,
         );
         if (inputs.phase.turn !== preflight.phase.turn ||
+            wolfAttackDeclarationRevision(state.exists ? state.data() : undefined, inputs.phase.turn) !==
+              declaredRevision ||
             inputs.phase.openAirspaceEndsAt !== preflight.phase.openAirspaceEndsAt ||
             inputs.window.revision !== preflight.window.revision ||
             inputs.preparation.revision !== preflight.preparation.revision ||
@@ -25894,7 +25901,7 @@ export const declareWolfAttack = onCall<{
           ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
           ...(inputs.pStationSequence ? { pStationSequence: inputs.pStationSequence } : {}),
           ...(inputs.commanderCycleAttack ? { commanderCycleAttack: inputs.commanderCycleAttack } : {}),
-          revision: 1,
+          revision: declaredRevision,
           preparationRevision: inputs.preparation.revision,
           currentStep: WOLF_ATTACK_DECLARATION_STEP,
           deadlineAt: inputs.phase.openAirspaceEndsAt,
