@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it } from 'vitest';
 import type { ReactNode } from 'react';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
@@ -166,4 +166,18 @@ it('tells the crew of a cannibalised ship why it can no longer act', async () =>
   expect(panel).toHaveTextContent('This ship\'s Reactor is committed to the Station.');
   expect(panel).toHaveTextContent(
     'The ship was cannibalised for its Reactor and can no longer move, jump or use its consoles.');
+});
+
+it('loads the Station once the reloaded console regains live session authority', async () => {
+  // Y3.2: a cold reload renders from the cached session first; the panel must
+  // read the Station when the live server snapshot returns, not only on mount.
+  useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  transport.handle(() => view({ revision: 4, chargeCapacity: 7, shipCommitted: true }));
+  render(<AncientStationReactorPanel />, { wrapper: Commands });
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Ancient Space Station Reactor' }))
+    .not.toBeInTheDocument());
+
+  act(() => useSessionStore.getState().setSessionSnapshotFreshness('server'));
+  const panel = await screen.findByRole('region', { name: 'Ancient Space Station Reactor' });
+  expect(panel).toHaveTextContent('Station charge 7 of 18');
 });
