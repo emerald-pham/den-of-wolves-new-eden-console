@@ -153,7 +153,12 @@ export default defineConfig(({ mode, command }) => {
               './src/components/ShipNavigationMap.tsx',
               './src/components/Starmap.tsx',
             ],
-            'session-runtime': ['./src/lib/sessionService.ts', './src/lib/firestore.ts'],
+            // The session runtime is split along its import direction:
+            // sessionService imports the Firestore adapter, never the reverse,
+            // so the adapter and the modules both share sit in their own chunk.
+            // Each keeps headroom under the per-chunk budget.
+            'session-runtime': ['./src/lib/sessionService.ts'],
+            'session-firestore': ['./src/lib/firestore.ts'],
             // Deploy verification finds the site gate by this chunk's name.
             [SITE_ACCESS_CHUNK]: [`./${SITE_ACCESS_SOURCE}`],
             'react-vendor': ['react', 'react-dom', 'react-router-dom', 'zustand'],
@@ -162,6 +167,13 @@ export default defineConfig(({ mode, command }) => {
             'firebase-functions': ['firebase/functions'],
             'firebase-app-check': ['firebase/app-check'],
             'firebase-firestore': ['firebase/firestore'],
+            // Firestore's bundled third-party dependencies, kept beside the SDK
+            // chunk so neither nears the per-chunk budget.
+            'firestore-deps': [
+              're2js',
+              '@firebase/webchannel-wrapper/webchannel-blob',
+              '@firebase/webchannel-wrapper/bloom-blob',
+            ],
           },
         },
       },
