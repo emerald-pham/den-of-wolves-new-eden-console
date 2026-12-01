@@ -622,8 +622,10 @@ export const ACTION_ADMISSION = {
       'mismatch records and returns a stale reply. In-play refusal: a dropOff (prepareRewardDelivery, ' +
       'also the Boa reclamation route) refuses a destination ship out of the fleet\'s play and leaves ' +
       'the mission resolved for another legal ship (#594). facilitatorDropOff delivers to an active ' +
-      'ship in play, only when every ship the leader could choose at resolution is out of the ' +
-      'fleet\'s play (#598).',
+      'ship in play that is not destroyed, only when the leader has no legal drop-off ship left: the ' +
+      'mission froze no ship at resolution, or every ship it froze is out of the fleet\'s play or no ' +
+      'longer at the mission\'s system (#598, #605); otherwise it is refused and the leader\'s own ' +
+      'drop-off stands.',
     handlerAuthorization: 'The player path admits only a recorded mission participant (the Mission ' +
       'Leader for distributeExtraCard and dropOff), and openDiscards, addFacilitatorCards, resolve, ' +
       'exploreSystems and facilitatorDropOff are facilitator-only.',
@@ -1924,7 +1926,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Presence must already be fresh (isActiveSessionMember), so a lapsed lease must reconnect ' +
       'first; an instanceId, if sent, must be a live GM instance owned by the caller; selecting a ' +
       'console refuses pending replacement, escape state (role player) and a replacement role, and ' +
-      'needs the assigned role or seat (role player) or the Press rules.',
+      'needs the assigned role or seat (role player) or the Press rules. In a closed session (#615) a ' +
+      'heartbeat that sends no activeConsoleRoleId is a no-op that renews nothing and grants no ' +
+      'station, and one that sends activeConsoleRoleId (even null) is refused as terminal-session.',
   },
   relayPdfColonelNews: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
