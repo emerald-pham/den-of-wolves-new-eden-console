@@ -3184,6 +3184,36 @@ describe('Ancient Space Station repeat hold', () => {
   });
 });
 
+// #591: repairing the Ring consumes a standard Engineering Shuttle. It leaves
+// the docking ledger and never returns, but its earlier visits stay in the log.
+it('declares in a multi-group game after the Ring consumed an Engineering Shuttle, leaving that shuttle where it is', async () => {
+  const allDockings = initialShuttleDockingsForRoles(activeRoleIds);
+  const dockings = allDockings.filter((docking) => docking.shuttleId !== 'philia');
+  session({
+    shuttleDockings: dockings,
+    shuttleVisitLog: allDockings.map((docking) => ({
+      id: `${docking.shuttleId}-start`, shuttleId: docking.shuttleId, shipId: docking.shipId,
+      action: 'docked', occurredAt: docking.dockedAt,
+    })),
+    candidateCraftReservations: { philia: {
+      code: 'N', groupId: 'fleet-1', coordinate: '4271', sourceId: 'ring-repair-1', cycle: 1,
+    } },
+  });
+  navigation({ revision: 7, pursuitGroups: { 'fleet-1': 6, 'fleet-2': 8 } });
+  splitFleet();
+  dueWindow({ targetGroupId: 'fleet-2' });
+
+  await expect(declareWolfAttack.run(request({ ...baseData, requestId: 'after-ring-repair' })))
+    .resolves.toMatchObject({ status: 'committed', type: 'wolf-attack-declaration' });
+
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.parkedCraftIds).not.toContain('philia');
+  expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
+    .not.toContain('philia');
+  // Every other shuttle parks exactly where it was.
+  expect(mock.documents.get('sessions/s1')!.shuttleDockings).toEqual(dockings);
+});
+
 it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
   'leaves a ship that reached New Eden by the %s out of the Wolf target ring while the rest of the fleet stays targetable (#587)',
   async (_route, via) => {
@@ -3197,5 +3227,27 @@ it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
     expect(targeting.ring).toEqual(expectedRing);
     expect((targeting.rolls as Fields[]).every((roll) => roll.target !== 'shepherd')).toBe(true);
     expect(cryptoMock.randomInt.mock.calls.some(([upperBound]) => upperBound === 5)).toBe(true);
+  },
+);
+
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'parks an in-flight shuttle at the nearest ship in play, never at one that reached New Eden by the %s',
+  async (_route, via) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now());
+    inFlightStarlight();
+    mock.documents.get('sessions/s1')!.shipActionClosures = { aegis: { reason: 'reached-new-eden', via, cycle: 1 } };
+
+    await declareWolfAttack.run(request({ ...baseData, requestId: `park-transit-${via}` }));
+
+    expect(mock.documents.get('sessions/s1')!.shuttleDockings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ shuttleId: 'starlight', shipId: 'dione' }),
+    ]));
+    expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+      parkingDecisions: expect.arrayContaining([expect.objectContaining({
+        craftId: 'starlight', source: 'in-transit', hostShipId: 'dione', tiedHostIds: ['dione'],
+      })]),
+    });
+    vi.useRealTimers();
   },
 );
