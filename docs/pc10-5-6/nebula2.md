@@ -183,7 +183,7 @@ tracker refresh, inherited; this lane changes none of its inputs).
 `npm run test:copy-consistency`, `src/repositoryGuidance.test.ts` and
 `git diff --check` pass. `node scripts/check-bundle-size.mjs` passes:
 session-runtime 510,742 B of 512,000 B (was 509,992 B; the closure parser).
-`npm run test:ticker:browser`: see the report. `firestore.rules` and
+`npm run test:ticker:browser` passed (smoke shards plus the normal and reduced lifecycle proofs). `firestore.rules` and
 `security/threat-model.json` are unchanged, so the rules suite was not rerun.
 
 ## Assumptions (fail-closed)
