@@ -443,6 +443,18 @@ export const ACTION_ADMISSION = {
     callSite: 'Any active member of any role (no GM or console check); only after the ' +
       'airspace-closed timer ends and while the timer is not paused; idempotent once lifted.',
   },
+  attemptNebulaJump: {
+    actor: [['active-player', 'player-role'], ['active-player', 'verified-facilitator']],
+    wolfAttack: 'holds',
+    revision: 'required',
+    revisionFields: ['expectedRevision'],
+    callSite: 'Coordination Phase in an active session, the named ship usable (not in mutiny) and in a fleet ' +
+      'group that discovered the Deep Nebula; the ship must be at the Nebula, not destroyed, not already ' +
+      'jumped this cycle, with a charged undamaged Jump Drive and its printed long-jump fuel.',
+    actorAfterReceipt: 'An active configured role aboard the named ship (pending or historical replacement ' +
+      'refused), or for a facilitator the scoped GM ship console write grant for that ship; a crew member ' +
+      'who later lost the ship still reads back their own committed attempt.',
+  },
   beginShuttleTransit: {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',

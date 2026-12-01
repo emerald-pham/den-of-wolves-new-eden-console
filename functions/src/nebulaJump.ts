@@ -107,3 +107,19 @@ export function nebulaPriorLosses(state: NebulaJumpState, coordinate: string): n
   return Object.values(state.attempts)
     .filter((attempt) => attempt.coordinate === coordinate && attempt.outcome === 'lost').length;
 }
+
+export interface NebulaRollInput {
+  readonly die: number;
+  readonly scoutModifier: number;
+  readonly priorLosses: number;
+}
+
+/** One ship's server roll against the printed threshold. */
+export function resolveNebulaRoll(input: NebulaRollInput): Readonly<{ total: number; outcome: NebulaOutcome }> {
+  if (!Number.isSafeInteger(input.die) || input.die < 1 || input.die > 6 ||
+      !count(input.scoutModifier) || !count(input.priorLosses)) {
+    throw new Error('An authoritative server die and private modifiers are required.');
+  }
+  const total = input.die + input.scoutModifier + input.priorLosses;
+  return { total, outcome: total >= NEBULA_THRESHOLD ? 'reached' : 'lost' };
+}
