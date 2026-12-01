@@ -398,8 +398,16 @@ export function createCandidateCallables(d: Dependencies) {
             if (plan.reply.status === 'replayed') return { kind: 'no-op' as const, reply: plan.reply };
             if (world.actor.get('candidateDisposition') != null && !a.actor.gm) return precondition('This vessel already has a committed candidate disposition.');
             // A ship out of the fleet's play (it reached New Eden) takes no candidate action, even through the GM.
-            const closed = command.shipId && shipActionClosureRefusal(world.session.get('shipActionClosures'), command.shipId);
-            if (closed) return precondition(closed);
+            // Research comes from the Shepherd and a shuttle from its host ship, so each checks that ship (server review 6).
+            const dockings = world.session.get('shuttleDockings');
+            const shuttleHost = command.action === 'commit-engineering-shuttle' && Array.isArray(dockings)
+              ? dockings.find(docking => record(docking) && docking.shuttleId === command.shuttleId)?.shipId : undefined;
+            const actingShips = [command.shipId, command.action === 'contribute-research' ? 'shepherd' : undefined,
+              typeof shuttleHost === 'string' ? shuttleHost : undefined];
+            for (const shipId of actingShips) {
+              const closed = shipId && shipActionClosureRefusal(world.session.get('shipActionClosures'), shipId);
+              if (closed) return precondition(closed);
+            }
             if (command.shipId) await d.requireShipAuthority(tx, command.sessionId, uid, command.shipId, command.instanceId, false);
           } catch (error) { if (error instanceof HttpsError) throw error;
             return precondition(error instanceof Error ? error.message : 'Candidate authority could not be resolved.'); }
