@@ -208,3 +208,63 @@ it('restores the session when the resume asked for by a denied listener is accep
   await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
   expect(stationLossServer.callsTo('resumeSession').length).toBeLessThanOrEqual(resumesBefore + 2);
 }, 30_000);
+
+// Client review finding 2: closed history is read-only. A reloaded closed
+// session needs one resume and no presence renewal, whether this member's
+// presence had lapsed (heartbeats refused) or not; a facilitator who sees the
+// close live drops the GM claim and stops renewing presence.
+const closedStamp = '2026-09-12T00:20:00.000Z';
+const closedSession = {
+  ...scientistSession, phase: 'closed', joinCode: '',
+  debriefSnapshot: { type: 'session-debrief', version: 1, source: 'final-cycle', result: 'completed',
+    cause: 'final-cycle', cycle: 3, occurredAt: closedStamp, committedAt: closedStamp },
+} as unknown as typeof scientistSession;
+const closedMember = { ...returningScientist, seatId: null, activeConsoleRoleId: null };
+
+it.each([
+  ['whose presence lapsed', true],
+  ['still connected', false],
+] as const)('resumes a closed session once and renews no presence for a member %s', async (_label, expired) => {
+  stationLossServer.reset();
+  stationLossServer.resumeReply = { session: closedSession, player: closedMember };
+  useSessionStore.getState().setIdentity(closedSession, closedMember);
+  if (expired) {
+    stationLossServer.handlers.refreshPresence = () => {
+      throw Object.assign(new Error('Reconnect to the session first.'), { code: 'functions/permission-denied' });
+    };
+  }
+  vi.useFakeTimers();
+  render(<App />);
+
+  for (let second = 1; second <= 60; second += 1) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  }
+
+  expect(stationLossServer.callsTo('resumeSession')).toHaveLength(1);
+  expect(heartbeats()).toEqual([]);
+  expect(useSessionStore.getState().session?.phase).toBe('closed');
+}, 30_000);
+
+it('drops the facilitator claim and stops presence renewal when the shown session closes live', async () => {
+  const gmMember = { ...returningScientist, role: 'gm' as const, seatId: null, activeConsoleRoleId: null, assignedRoleId: null };
+  stationLossServer.reset();
+  stationLossServer.resumeReply = { session: scientistSession, player: gmMember };
+  useSessionStore.getState().setIdentity(scientistSession, gmMember);
+  useSessionStore.getState().setGmInstance({
+    id: 'bridge', sessionId: scientistSession.id, uid: gmMember.uid, name: 'Bridge',
+    deviceLabel: 'Test browser', claimedAt: '2026-09-12T00:00:00.000Z',
+  });
+  vi.useFakeTimers();
+  render(<App />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+
+  // The live session closes.
+  act(() => useSessionStore.getState().setSession(closedSession));
+  const heartbeatsAtClose = heartbeats().length;
+  for (let second = 1; second <= 30; second += 1) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  }
+
+  expect(useSessionStore.getState().gmInstance).toBeNull();
+  expect(heartbeats()).toHaveLength(heartbeatsAtClose);
+}, 30_000);
