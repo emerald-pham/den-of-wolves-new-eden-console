@@ -157,3 +157,12 @@ it('shows the committed Reactor after a reload when the lost acknowledgement had
   expect(transport.calls.filter(({ callable }) => callable === 'contributeAncientStationReactor')).toHaveLength(1);
   window.sessionStorage.clear();
 });
+
+it('tells the crew of a cannibalised ship why it can no longer act', async () => {
+  // #578: the server refuses the ship's other actions; its crew sees why in plain copy.
+  transport.handle(() => view({ revision: 4, chargeCapacity: 16, shipCommitted: true }));
+  render(<AncientStationReactorPanel />, { wrapper: Commands });
+  const panel = await screen.findByRole('region', { name: 'Ancient Space Station Reactor' });
+  expect(panel).toHaveTextContent(
+    'This ship\'s Reactor now powers the Station. The ship can no longer move, jump or use its consoles.');
+});

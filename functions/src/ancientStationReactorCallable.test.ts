@@ -160,6 +160,19 @@ it('replays the original contribution after the Station and the cycle moved on, 
   expect(mock.documents.get(stationPath)).toEqual(station);
 });
 
+it('records a contributing ship as cannibalised on the server for its other ship actions', async () => {
+  // #578: from the moment its Reactor is committed, the ship is cannibalised.
+  // The record is server-owned on the GM-only session root, beside its damage.
+  const reply = await contribute().run(request(command));
+  expect(mock.documents.get('sessions/s1')).toMatchObject({ shipCannibalisations: {
+    dione: { cycle: 2, requestId: 'reactor-dione-1', committedAt: expect.any(String) } } });
+  expect(mock.documents.get('sessions/s1')!.shipCannibalisations).not.toHaveProperty('aegis');
+  // The lost acknowledgement's replay records nothing more.
+  const session = structuredClone(mock.documents.get('sessions/s1'));
+  await expect(contribute().run(request(command))).resolves.toEqual({ ...reply, status: 'replayed' });
+  expect(mock.documents.get('sessions/s1')).toEqual(session);
+});
+
 it('counts a damaged Reactor at its reduced printed capacity', async () => {
   crew('icebreaker-crew', 'icebreaker-miner');
   await expect(contribute().run(request({ ...command, requestId: 'reactor-ice', shipId: 'icebreaker' },

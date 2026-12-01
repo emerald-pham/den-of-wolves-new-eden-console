@@ -62,6 +62,7 @@ const mock = vi.hoisted(() => ({
   wolfAttackState: undefined as Record<string, unknown> | undefined,
   arrivalPressureState: undefined as Record<string, unknown> | undefined,
   ancientStation: undefined as Record<string, unknown> | undefined,
+  cannibalisations: undefined as Record<string, unknown> | undefined,
   groupMessages: undefined as Record<string, unknown> | undefined,
   missionCraftCommitments: {} as Record<string, unknown>,
   smallShipStates: {} as Record<string, unknown>,
@@ -256,6 +257,7 @@ beforeEach(() => {
   mock.wolfAttackState = undefined;
   mock.arrivalPressureState = undefined;
   mock.ancientStation = undefined;
+  mock.cannibalisations = undefined;
   mock.groupMessages = undefined;
   mock.missionCraftCommitments = {};
   mock.smallShipStates = {};
@@ -459,6 +461,7 @@ beforeEach(() => {
           },
           shipUnrest: mock.unrest,
           shipMutinies: mock.mutinies,
+          ...(mock.cannibalisations === undefined ? {} : { shipCannibalisations: mock.cannibalisations }),
           shipResources: {
             aegis: { ore: 0, fuel: mock.fuel, food: 8, water: 6, materials: 1, securityTeams: 9 },
             dione: { ore: 0, fuel: mock.dioneFuel, food: 8, water: 6, materials: 1, securityTeams: 9 },
@@ -1349,6 +1352,20 @@ it('starts no Station arrival attack for a group jumping to a Station another gr
     path === 'sessions/s1/serverState/wolfArrivalPressure/groups/fleet-1')?.[1] as Record<string, unknown> | undefined;
   expect((pressure?.entries as Array<Record<string, unknown>> | undefined) ?? [])
     .not.toContainEqual(expect.objectContaining({ coordinate: '1964', status: 'operational' }));
+});
+
+it('refuses to move or jump a ship whose Reactor was cannibalised for the Station', async () => {
+  // #578: the server refuses the cannibalised ship's movement, whatever the client sends.
+  mock.cannibalisations = { aegis: { cycle: 1, requestId: 'reactor-aegis', committedAt: '2026-09-06T12:10:00.000Z' } };
+  for (const [label, callable] of [['jump', jumpShip], ['move', moveShipToLocation]] as const) {
+    mock.set.mockClear();
+    mock.update.mockClear();
+    await expect(callable.run(request({ ...data, requestId: `cannibalised-${label}`, destination: '5143' })), label)
+      .rejects.toMatchObject({ code: 'failed-precondition',
+        message: expect.stringMatching(/Reactor powers the Ancient Space Station/) });
+    expect(mock.set, label).not.toHaveBeenCalled();
+    expect(mock.update, label).not.toHaveBeenCalled();
+  }
 });
 
 it('uses the locked chart to preserve pursuit at the Level 5 Planet destination', async () => {
