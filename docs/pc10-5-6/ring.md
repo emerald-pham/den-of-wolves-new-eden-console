@@ -151,6 +151,27 @@ mixed ship results and sabotage. The sizes were 320×844, 844×390, 1440×900 an
 **Limit:** this is not a native gameplay run. It is not an actual-build
 typography review, and it is not the composed in-session layout.
 
+After merging the advanced integration tip (station lanes), with the Station
+exclusion applied: lint passes, both builds pass, the bundle check passes, the
+Functions test typecheck passes and `git diff --check` is clean. `npm test`:
+703/704 files and 9914/9919 tests pass. The 5 failures are all in
+`src/config/implementationProgress.test.ts` (catalog versus changelog totals).
+Every input of that test is identical to the integration tip, because this lane
+changes no catalog, changelog or tracker file. The failure comes from the
+integration's tracker snapshot refresh, and the orchestrator owns that metadata.
+The ticker gate was not rerun after this merge.
+
+## Integration repair: Station stays on its own path
+
+After merging the station lane, the integration had two Station paths: its
+own `serverState/ancientStation` liberation and Reactor path, and the imported
+candidate-path P branch. The candidate branch could offer a second Station
+Reactor contribution, counted in a separate store. The RED test is
+"Station P stays on its own Reactor path", committed alone. The fix makes the
+candidate callable ignore P discoveries, so it shows no P view and refuses any
+P action. Integration merge `a997a02d6`, test commit, then fix commit
+(see the lane log).
+
 ## Unresolved acceptance and limits
 
 - **Ending wiring:** `commitTerminal` belongs to the debrief family (E1). Until integration wires it, an action that would settle every active vessel fails closed and keeps its choices for an exact retry. In a single-group game that includes the final Ring sabotage. R2.3 is proven at the callable seam with an injected handler only.
