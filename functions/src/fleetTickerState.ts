@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 export type FleetTickerSource = 'automatic' | 'admiral' | 'press';
 export type FleetTickerTone = 'danger' | 'normal';
 export type FleetTickerGap = 'standard' | 'long';
@@ -33,6 +35,22 @@ export type FleetTickerState = Readonly<{
   queued: readonly FleetTickerMessage[];
   draining: readonly FleetTickerMessage[];
   dismissed: readonly FleetTickerDismissal[];
+  /**
+   * Present only while the fleet is split. Players may not communicate between
+   * the parts of a split fleet, so each part runs its own stream; the fields
+   * above stay the facilitator's combined stream.
+   */
+  split?: FleetTickerSplit;
+}>;
+
+/** One audience's stream: the same shape without a nested split. */
+export type FleetTickerStream = Omit<FleetTickerState, 'split'>;
+
+export type FleetTickerSplit = Readonly<{
+  /** Server-only key that keeps split message identities from revealing a count. */
+  salt: string;
+  sequence: number;
+  parts: Readonly<Record<string, FleetTickerStream>>;
 }>;
 
 export type FleetTickerTransmission = Readonly<{
@@ -44,6 +62,8 @@ export type FleetTickerTransmission = Readonly<{
   sourceId?: string;
   passCount?: number;
   expiresAt?: string;
+  /** While split, the fleet group whose part receives this copy; absent means every part. */
+  audienceGroupId?: string;
 }>;
 
 export const FLEET_TICKER_PRIORITIES = {
@@ -156,7 +176,7 @@ function queueMessages(
   return sortQueue([...retainedRequired, ...remaining]);
 }
 
-function pruneExpired(state: FleetTickerState, now: string): FleetTickerState {
+function pruneExpired(state: FleetTickerStream, now: string): FleetTickerStream {
   const nowMs = Date.parse(now);
   let current = state.current && (
     state.current.expiresAt === undefined || Date.parse(state.current.expiresAt) > nowMs
@@ -186,7 +206,7 @@ export function emptyFleetTickerState(): FleetTickerState {
 }
 
 /** Fail closed when a client or an old document supplies a malformed stream. */
-export function fleetTickerState(value: unknown): FleetTickerState {
+function parseStream(value: unknown): FleetTickerStream {
   if (!record(value)) return emptyFleetTickerState();
   const current = value.current === null || value.current === undefined
     ? null : message(value.current);
@@ -213,20 +233,17 @@ export function fleetTickerState(value: unknown): FleetTickerState {
   };
 }
 
-/** Project deadline expiry and queued promotion without authoring a mutation. */
-export function reconcileFleetTicker(value: unknown, now: string): FleetTickerState {
-  return pruneExpired(fleetTickerState(value), now);
-}
 
 function nextMessage(
   sessionId: string,
-  state: FleetTickerState,
+  state: FleetTickerStream,
   input: FleetTickerTransmission,
   now: string,
+  id?: string,
 ): FleetTickerMessage {
   const sequence = state.nextSequence + 1;
   return {
-    id: `${sessionId}:fleet-ticker:${sequence}`,
+    id: id ?? `${sessionId}:fleet-ticker:${sequence}`,
     sequence,
     source: input.source,
     priority: input.priority,
@@ -241,7 +258,7 @@ function nextMessage(
 }
 
 function withDraining(
-  state: FleetTickerState,
+  state: FleetTickerStream,
   outgoing: FleetTickerMessage | null,
 ): readonly FleetTickerMessage[] {
   return outgoing === null
@@ -266,12 +283,12 @@ function airspaceStateSourceId(sourceId: string | undefined): string | undefined
 }
 
 /** Retire generated ATC notices, optionally retaining the current phase source. */
-export function retireAirspaceFleetTicker(
+function retireAirspaceStream(
   value: unknown,
   now: string,
   keepSourceId?: string,
-): FleetTickerState {
-  const normalized = pruneExpired(fleetTickerState(value), now);
+): FleetTickerStream {
+  const normalized = pruneExpired(parseStream(value), now);
   const shouldRetire = (entry: FleetTickerMessage) => isAirspaceTickerMessage(entry) &&
     airspaceStateSourceId(entry.sourceId) !== keepSourceId;
   const currentTarget = normalized.current && shouldRetire(normalized.current)
@@ -302,18 +319,19 @@ export function retireAirspaceFleetTicker(
  * replaces the visible current message or waits behind it; sequence order is
  * deterministic because the caller runs this reducer inside one transaction.
  */
-export function publishFleetTicker(
+function publishStream(
   sessionId: string,
   value: unknown,
   input: FleetTickerTransmission,
   now: string,
-): FleetTickerState {
+  id?: string,
+): FleetTickerStream {
   // Only the latest phase bulletin may wait behind an alert. Preserve the
   // priorities of other sources and the visible outgoing text's drain.
   const normalized = isAirspaceTickerMessage(input)
-    ? retireAirspaceFleetTicker(value, now)
-    : pruneExpired(fleetTickerState(value), now);
-  const next = nextMessage(sessionId, normalized, input, now);
+    ? retireAirspaceStream(value, now)
+    : pruneExpired(parseStream(value), now);
+  const next = nextMessage(sessionId, normalized, input, now, id);
   const replaces = normalized.current !== null && input.priority >= normalized.current.priority;
   const current = replaces || normalized.current === null ? next : normalized.current;
   const preservedPress = replaces && normalized.current?.source === 'press'
@@ -334,13 +352,12 @@ export function publishFleetTicker(
 }
 
 /** Remove a queued item immediately, or let a visible item drain once. */
-export function dismissFleetTicker(
-  sessionId: string,
+function dismissStream(
   value: unknown,
   messageId: string,
   now: string,
-): FleetTickerState {
-  const normalized = pruneExpired(fleetTickerState(value), now);
+): FleetTickerStream {
+  const normalized = pruneExpired(parseStream(value), now);
   const queuedTarget = normalized.queued.find((entry) => entry.id === messageId);
   const queued = normalized.queued.filter((entry) => entry.id !== messageId);
   const currentTarget = normalized.current?.id === messageId ? normalized.current : null;
@@ -373,25 +390,24 @@ export function dismissFleetTicker(
 }
 
 /** Resolve a source-owned dismissal to the stream identity allocated by the server. */
-export function dismissFleetTickerSource(
-  sessionId: string,
+function dismissSourceStream(
   value: unknown,
   sourceId: string,
   now: string,
-): FleetTickerState {
-  const state = fleetTickerState(value);
+): FleetTickerStream {
+  const state = parseStream(value);
   const target = [state.current, ...state.queued, ...state.draining]
     .find((entry) => entry?.sourceId === sourceId);
-  return target ? dismissFleetTicker(sessionId, state, target.id, now) : state;
+  return target ? dismissStream(state, target.id, now) : state;
 }
 
 /** Recover active press copy from a pre-fix drain without reviving dismissed or expired notices. */
-export function recoverActivePressMessages(
+function recoverStream(
   value: unknown,
   activeSourceIds: readonly string[],
   now: string,
-): FleetTickerState {
-  const normalized = reconcileFleetTicker(value, now);
+): FleetTickerStream {
+  const normalized = pruneExpired(parseStream(value), now);
   const active = new Set(activeSourceIds);
   const represented = new Set(
     [normalized.current, ...normalized.queued]
@@ -407,8 +423,273 @@ export function recoverActivePressMessages(
     if (!prior || entry.sequence > prior.sequence) recovered.set(entry.sourceId, entry);
   }
   if (recovered.size === 0) return normalized;
-  return reconcileFleetTicker({
+  return pruneExpired(parseStream({
     ...normalized,
     queued: queueMessages(normalized.queued, [...recovered.values()], [...recovered.values()]),
+  }), now);
+}
+
+// ---------------------------------------------------------------------------
+// Split fleet audiences
+//
+// While the fleet is split each part keeps its own stream. A part's stream is
+// produced by exactly the same reducers as an unsplit fleet, fed only the
+// messages that part may receive, so every handoff rule in TICKER_BEHAVIOR.md
+// holds inside a part. The root fields remain the facilitator's combined view.
+// ---------------------------------------------------------------------------
+
+const FLEET_GROUP_ID = /^fleet-[1-9]\d*$/;
+const MAX_SPLIT_PARTS = 32;
+
+function parseSplit(value: unknown): FleetTickerSplit | undefined {
+  if (value === undefined) return undefined;
+  // A malformed split fails closed: no part reads another part's copy.
+  if (!record(value) || typeof value.salt !== 'string' || value.salt.length === 0 || value.salt.length > 128 ||
+      !record(value.parts)) {
+    return { salt: record(value) && typeof value.salt === 'string' ? value.salt : '', sequence: 0, parts: {} };
+  }
+  const parts = Object.fromEntries(Object.entries(value.parts)
+    .filter(([groupId, part]) => FLEET_GROUP_ID.test(groupId) && record(part))
+    .slice(0, MAX_SPLIT_PARTS)
+    .map(([groupId, part]) => [groupId, parseStream(part)]));
+  return { salt: value.salt, sequence: nonNegativeInteger(value.sequence), parts };
+}
+
+/** Fail closed when a client or an old document supplies a malformed stream. */
+export function fleetTickerState(value: unknown): FleetTickerState {
+  const stream = parseStream(value);
+  const split = record(value) ? parseSplit(value.split) : undefined;
+  return split ? { ...stream, split } : stream;
+}
+
+function streamOnly(state: FleetTickerState): FleetTickerStream {
+  const { split: _split, ...stream } = state;
+  void _split;
+  return stream;
+}
+
+/** Apply one per-stream reducer to the combined stream and to each part. */
+function mapStreams(
+  state: FleetTickerState,
+  reduce: (stream: FleetTickerStream, groupId: string | null) => FleetTickerStream,
+): FleetTickerState {
+  const root = reduce(streamOnly(state), null);
+  if (!state.split) return root;
+  const parts = Object.fromEntries(Object.entries(state.split.parts)
+    .map(([groupId, part]) => [groupId, reduce(part, groupId)]));
+  return { ...root, split: { ...state.split, parts } };
+}
+
+function inAudience(groupId: string | null, audienceGroupId: string | undefined): boolean {
+  return groupId === null || audienceGroupId === undefined || groupId === audienceGroupId;
+}
+
+/** Project deadline expiry and queued promotion without authoring a mutation. */
+export function reconcileFleetTicker(value: unknown, now: string): FleetTickerState {
+  return mapStreams(fleetTickerState(value), (stream) => pruneExpired(stream, now));
+}
+
+/**
+ * Retire generated ATC notices, optionally retaining the current phase source.
+ * With an audience, only the combined stream and that part change.
+ */
+export function retireAirspaceFleetTicker(
+  value: unknown,
+  now: string,
+  keepSourceId?: string,
+  audienceGroupId?: string,
+): FleetTickerState {
+  return mapStreams(fleetTickerState(value), (stream, groupId) => inAudience(groupId, audienceGroupId)
+    ? retireAirspaceStream(stream, now, keepSourceId) : stream);
+}
+
+/**
+ * Append one server-authored transmission. Priority decides whether it
+ * replaces the visible current message or waits behind it; sequence order is
+ * deterministic because the caller runs this reducer inside one transaction.
+ * While split, a transmission with an audience reaches only that part.
+ */
+export function publishFleetTicker(
+  sessionId: string,
+  value: unknown,
+  input: FleetTickerTransmission,
+  now: string,
+): FleetTickerState {
+  const state = fleetTickerState(value);
+  if (!state.split) return publishStream(sessionId, state, input, now);
+  return publishFleetTickerToStreams(sessionId, state, input, now,
+    (_stream, groupId) => inAudience(groupId, input.audienceGroupId));
+}
+
+/**
+ * Publish one transmission into the streams a caller selects (the combined
+ * stream is `null`). Every selected stream receives the same identity; while
+ * split that identity is keyed so a part cannot count other parts' messages.
+ */
+export function publishFleetTickerToStreams(
+  sessionId: string,
+  value: unknown,
+  input: FleetTickerTransmission,
+  now: string,
+  select: (stream: FleetTickerStream, groupId: string | null) => boolean,
+): FleetTickerState {
+  const state = fleetTickerState(value);
+  if (!state.split) return select(state, null) ? publishStream(sessionId, state, input, now) : state;
+  const sequence = state.split.sequence + 1;
+  const id = `${sessionId}:fleet-ticker:${createHmac('sha256', state.split.salt)
+    .update(String(sequence)).digest('hex').slice(0, 24)}`;
+  let published = false;
+  const next = mapStreams(state, (stream, groupId) => {
+    if (!select(stream, groupId)) return stream;
+    published = true;
+    return publishStream(sessionId, stream, input, now, id);
+  });
+  return published && next.split ? { ...next, split: { ...next.split, sequence } } : next;
+}
+
+/** Remove a queued item immediately, or let a visible item drain once. */
+export function dismissFleetTicker(
+  _sessionId: string,
+  value: unknown,
+  messageId: string,
+  now: string,
+): FleetTickerState {
+  return mapStreams(fleetTickerState(value), (stream) => dismissStream(stream, messageId, now));
+}
+
+/**
+ * Resolve a source-owned dismissal to the stream identity allocated by the
+ * server. With an audience, only the combined stream and that part change.
+ */
+export function dismissFleetTickerSource(
+  _sessionId: string,
+  value: unknown,
+  sourceId: string,
+  now: string,
+  audienceGroupId?: string,
+): FleetTickerState {
+  return mapStreams(fleetTickerState(value), (stream, groupId) => inAudience(groupId, audienceGroupId)
+    ? dismissSourceStream(stream, sourceId, now) : stream);
+}
+
+/** Recover active press copy from a pre-fix drain without reviving dismissed or expired notices. */
+export function recoverActivePressMessages(
+  value: unknown,
+  activeSourceIds: readonly string[],
+  now: string,
+): FleetTickerState {
+  // Each part recovers only from its own drain, so recovery never crosses parts.
+  return mapStreams(fleetTickerState(value), (stream) => recoverStream(stream, activeSourceIds, now));
+}
+
+/**
+ * The stream one reader may receive. An unsplit fleet reads the combined
+ * stream; while split a reader receives only its own part, and a part with
+ * no stream receives an empty one rather than any other part's copy.
+ */
+export function fleetTickerAudienceView(value: unknown, groupId: string): FleetTickerStream {
+  const state = fleetTickerState(value);
+  if (!state.split) return state;
+  return state.split.parts[groupId] ?? emptyFleetTickerState();
+}
+
+/** True when the reader's stream still carries a live copy from this source. */
+export function fleetTickerAudienceHasSource(value: unknown, groupId: string, sourceId: string): boolean {
+  const view = fleetTickerAudienceView(value, groupId);
+  return [view.current, ...view.queued].some((entry) => entry?.sourceId === sourceId);
+}
+
+function isRedAlertMessage(entry: FleetTickerMessage): boolean {
+  return entry.sourceId?.startsWith('red-alert:') === true;
+}
+
+/** Remove messages a part may not receive, promoting the next eligible copy. */
+function filteredStream(
+  stream: FleetTickerStream,
+  keep: (entry: FleetTickerMessage) => boolean,
+  now: string,
+): FleetTickerStream {
+  return pruneExpired({
+    ...stream,
+    current: stream.current && keep(stream.current) ? stream.current : null,
+    queued: stream.queued.filter(keep),
+    draining: stream.draining.filter(keep),
   }, now);
+}
+
+/** Union of parts that rejoin. A copy withdrawn in any of them stays withdrawn. */
+function mergeStreams(streams: readonly FleetTickerStream[], now: string): FleetTickerStream {
+  const [base, ...others] = streams;
+  if (!base) return emptyFleetTickerState();
+  if (others.length === 0) return base;
+  const withdrawn = new Set(streams.flatMap((stream) => stream.dismissed.map(({ id }) => id)));
+  const kept = filteredStream(base, (entry) => !withdrawn.has(entry.id), now);
+  const present = new Set([kept.current, ...kept.queued]
+    .filter((entry): entry is FleetTickerMessage => entry !== null).map(({ id }) => id));
+  const additions = sortQueue(others.flatMap((stream) => [stream.current, ...stream.queued])
+    .filter((entry): entry is FleetTickerMessage => entry !== null && !withdrawn.has(entry.id)))
+    .filter((entry) => {
+      if (present.has(entry.id)) return false;
+      present.add(entry.id);
+      return true;
+    })
+    .map((entry, index) => ({ ...entry, sequence: kept.nextSequence + index + 1 }));
+  const dismissedIds = new Set<string>();
+  const dismissed = streams.flatMap((stream) => stream.dismissed).filter((entry) => {
+    if (dismissedIds.has(entry.id)) return false;
+    dismissedIds.add(entry.id);
+    return true;
+  }).slice(-MAX_DISMISSED);
+  const nextSequence = kept.nextSequence + additions.length;
+  return pruneExpired({
+    ...kept,
+    revision: Math.max(...streams.map(({ revision }) => revision)) + 1,
+    nextSequence,
+    replayCursor: nextSequence,
+    queued: queueMessages(kept.queued, additions, additions.filter(({ source }) => source === 'press')),
+    dismissed,
+  }, now);
+}
+
+export type FleetTickerPartition = Readonly<{
+  /** Each resulting fleet group and the groups its ships or crew came from. */
+  groups: readonly Readonly<{ id: string; sourceGroupIds: readonly string[] }>[];
+  /** The part holding the Press Officer when a fleet first splits. */
+  pressGroupId?: string;
+  /** The part holding AEGIS (the Admiral's warning and Stand Down) when a fleet first splits. */
+  aegisGroupId?: string;
+  /** A fresh server-only key, used only when the fleet first splits. */
+  salt: string;
+}>;
+
+/**
+ * Follow a fleet partition. A first split seeds each part with the shared
+ * history, keeping Press copy with the Press Officer's part and the Admiral's
+ * copy with AEGIS's part. Further splits copy the part a group came from.
+ * Parts that rejoin merge; a fleet back in one group returns to the combined
+ * stream, because the communication restriction ends when the parts rejoin.
+ */
+export function repartitionFleetTicker(
+  value: unknown,
+  partition: FleetTickerPartition,
+  now: string,
+): FleetTickerState {
+  const state = fleetTickerState(value);
+  const root = streamOnly(state);
+  if (partition.groups.length <= 1) return root;
+  if (!state.split) {
+    const parts = Object.fromEntries(partition.groups.map(({ id }) => [id, filteredStream(root, (entry) =>
+      (entry.source !== 'press' || id === partition.pressGroupId) &&
+      (!isRedAlertMessage(entry) || id === partition.aegisGroupId), now)]));
+    return { ...root, split: { salt: partition.salt, sequence: 0, parts } };
+  }
+  const previous = state.split.parts;
+  const parts = Object.fromEntries(partition.groups.map(({ id, sourceGroupIds }) => {
+    // A continuing group keeps its own stream as the base of any merge.
+    const sources = [...new Set(sourceGroupIds)].sort((left, right) =>
+      Number(right === id) - Number(left === id) || left.localeCompare(right))
+      .flatMap((sourceId) => previous[sourceId] ? [previous[sourceId]!] : []);
+    return [id, mergeStreams(sources, now)];
+  }));
+  return { ...root, split: { ...state.split, parts } };
 }
