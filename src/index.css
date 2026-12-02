@@ -1458,7 +1458,7 @@ body {
   gap: 0.75rem;
 }
 .wolf-commander-panel__actions .cic-action-button,
-.wolf-commander-panel__actions .cic-text-button { font-size: 16px; }
+.wolf-commander-panel__actions .cic-text-button { font-size: 1rem; }
 .wolf-commander-panel__actions .cic-action-button { min-height: 44px; }
 
 .aegis-cnc-panel {
@@ -1497,7 +1497,7 @@ body {
 .aegis-cnc-panel__status {
   margin: 0;
   color: var(--cic-ink);
-  font: 14px/1.6 var(--cic-mono);
+  font: 0.875rem/1.6 var(--cic-mono);
   overflow-wrap: anywhere;
 }
 .aegis-cnc-panel__status { color: var(--cic-muted); }
@@ -1512,7 +1512,7 @@ body {
 .aegis-cnc-panel__targets legend {
   padding: 0 0.35rem;
   color: var(--cic-amber);
-  font: 16px/1.4 var(--cic-mono);
+  font: 1rem/1.4 var(--cic-mono);
 }
 .aegis-cnc-panel__targets label {
   display: flex;
@@ -1522,7 +1522,7 @@ body {
   min-height: 44px;
   border-bottom: 1px solid color-mix(in srgb, var(--cic-rule) 70%, transparent);
   color: var(--cic-ink);
-  font: 16px/1.4 var(--cic-mono);
+  font: 1rem/1.4 var(--cic-mono);
   cursor: pointer;
 }
 .aegis-cnc-panel__targets label:last-child { border-bottom: 0; }
@@ -1530,11 +1530,19 @@ body {
 .aegis-cnc-panel__targets span { min-width: 0; overflow-wrap: anywhere; }
 .aegis-cnc-panel__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65rem; }
 .aegis-cnc-panel__actions .cic-action-button,
-.aegis-cnc-panel__actions .cic-text-button { min-height: 44px; max-width: 100%; font-size: 16px; white-space: normal; }
+.aegis-cnc-panel__actions .cic-text-button { min-height: 44px; max-width: 100%; font-size: 1rem; white-space: normal; }
 
 @media (max-width: 36rem) {
-  .aegis-cnc-panel { margin: 0.5rem; padding: 0.75rem; }
+  /* On a phone at 200% text the revision line wraps, the gutters stop at their
+     default-text size, action buttons stop at 9.5vw, where an eight-letter word
+     (WARHEADS, SELECTED) still fits a 320 px phone in SF Mono, and target names
+     at 8.25vw (TRANSPORT). Both still double on a 390 px phone. */
+  .aegis-cnc-panel { margin: min(0.5rem, 8px); padding: min(0.75rem, 12px); }
   .aegis-cnc-panel__header { flex-direction: column; }
+  .aegis-cnc-panel__header > span { white-space: normal; }
+  .aegis-cnc-panel__targets { padding: min(0.75rem, 12px); }
+  .aegis-cnc-panel__targets label { gap: min(0.75rem, 12px); font-size: min(1rem, 8.25vw); }
+  .aegis-cnc-panel__actions .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 9.5vw); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -6585,6 +6593,11 @@ body {
   .gm-event-alert--critical { padding: min(0.75rem, 12px) min(1rem, 16px); font-size: min(0.72rem, 5vw); }
   .gm-wolf-preparation__field,
   .gm-wolf-preparation__check { font-size: min(0.66rem, 4.5vw); }
+  /* Safari keeps a checkbox at its set size, so on a phone the modifier checkbox
+     and its gap stop at their default-text size, leaving the label room for
+     COMMANDER at 200% text. */
+  .gm-wolf-preparation__check { gap: min(0.6rem, 9.6px); }
+  .gm-wolf-preparation__check input { width: min(1.2rem, 19.2px); height: min(1.2rem, 19.2px); }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }
