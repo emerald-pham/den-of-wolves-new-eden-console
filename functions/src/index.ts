@@ -1393,10 +1393,27 @@ export const selectCandidateEdition = onCall((request) => candidateCallables.sel
 export const getBoardingSecurityTeamLocations = onCall((request) =>
   getBoardingSecurityTeamLocationsCallable(request));
 
+/**
+ * #654: the active ship a small craft (or Voyage 33-0) is docked at, read from
+ * the same session snapshot as the command; a core ship or a craft without an
+ * active host has none.
+ */
+function pressLogCraftHostShipId(session: DocumentSnapshot): (vesselId: string) => string | undefined {
+  const active = activeVesselIdsForSession(session);
+  return vesselId => {
+    if (active.includes(vesselId)) return undefined;
+    const craftId = smallShipId(vesselId);
+    const host = vesselId === VOYAGE_33_ID
+      ? parseVoyage33MaintenanceState(session.get('voyage33Maintenance'))?.hostShipId
+      : craftId ? storedSmallShipState(session, craftId)?.hostShipId : undefined;
+    return typeof host === 'string' && active.includes(host) ? host : undefined;
+  };
+}
+
 /** Persist server-authoritative source events to the Press-only intake. */
-function writePressLogEvent(tx: DomainWriter, sessionId: string, event: PressLogEvent): void {
+function writePressLogEvent(tx: DomainWriter, sessionId: string, event: PressLogEvent, session: DocumentSnapshot): void {
   tx.set(db.doc(`sessions/${sessionId}/pressLog/${pressLogDocumentId(event)}`), {
-    ...event, audienceShipId: pressLogAudienceShipId(event),
+    ...event, audienceShipId: pressLogAudienceShipId(event, pressLogCraftHostShipId(session)),
   });
 }
 
@@ -10540,7 +10557,7 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
           sourcePopulationAfter: result.sourcePopulation,
           destinationPopulationBefore: result.destinationPopulation - result.amount,
           destinationPopulationAfter: result.destinationPopulation,
-        }));
+        }), session);
         writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'shuttle-survivor-evacuation',
           envelope: buildAuthoritativeEventEnvelope({
@@ -18913,7 +18930,7 @@ export const relayPdfColonelNews = onCall(async request => {
         if (data.handToPress) {
           writePressLogEvent(writes, data.sessionId, buildPdfNewsRelayPressLogEntry({
             sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
-          }));
+          }), session);
         }
         writes.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
           actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
@@ -21850,7 +21867,7 @@ async function jumpDamageConsequences(input: {
       recordedAt: occurredAt,
       fromPopulation: beforePopulation,
       toPopulation: nextPopulation,
-    }));
+    }), session);
   }
 
   const newlyDestroyed = !previousDamage.destroyed && nextDamage.destroyed;
@@ -29541,7 +29558,7 @@ async function reconcileWolfAttackBoarding(
       sourceId: `wolf-attack:${attackId}:${result.target}`,
       cause: 'ship-damage', vesselId: result.target, cycle: turn as number,
       recordedAt: committedAt, fromPopulation: previousPopulation, toPopulation: result.population,
-    }));
+    }), session);
   }
 
   for (const { death, eligibility, seat } of deathAuthorities) {
@@ -41995,7 +42012,7 @@ export const applyCommissarPurge = onCall<{
           populationAfter: populationResult.amount,
           unrestBefore: unrest,
           unrestAfter: unrestResult.amount,
-        }));
+        }), session);
         return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
@@ -43010,7 +43027,7 @@ export const addShipDamage = onCall<{
             recordedAt: stableOccurredAt!,
             fromPopulation: currentPopulation,
             toPopulation: nextPopulation,
-          }));
+          }), session);
         }
         writes.set(db.doc(`sessions/${change.sessionId}/damageDraws/${eventId}`), {
           type: 'ship-damage',
@@ -43222,7 +43239,7 @@ export const adjustShipPopulation = onCall<{
             recordedAt: recordedAt!,
             fromPopulation: population,
             toPopulation: result.amount,
-          }));
+          }), session);
         }
         const reply = {
           ...result,
@@ -43467,7 +43484,7 @@ export const applyShipCounterSteps = onCall<{
             recordedAt: recordedAt!,
             fromPopulation: population,
             toPopulation: result.amount,
-          }));
+          }), session);
         }
         const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
           revision, identity.requestId, 'counter-batch') };
@@ -45871,7 +45888,7 @@ export const runSmallShipMaintenance = onCall<{
             recordedAt: serverTime,
             fromPopulation: state.population,
             toPopulation: result.state.population,
-          }));
+          }), session);
         }
         writes.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'maintenance',
@@ -46201,7 +46218,7 @@ export const runVoyage33Maintenance = onCall<{
             recordedAt: serverTime,
             fromPopulation: state.population,
             toPopulation: result.state.population,
-          }));
+          }), session);
         }
         writes.set(db.doc(`sessions/${parsed.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'maintenance',
@@ -47115,7 +47132,7 @@ export const runMaintenance = onCall<{
           recordedAt: serverTime,
           fromPopulation: population,
           toPopulation: result.population,
-        }));
+        }), snapshot);
       }
       if (environmentalHazard && environmentalHistoryAuthority) {
         const nextNavigation = {
@@ -48032,7 +48049,7 @@ export const recordPresidentActionCommand = onCall<{
       text: data.text,
       cycle: sessionTurn(session.get('currentTurn')),
       recordedAt: serverTime,
-    }));
+    }), session);
     writes.set(
       eventRef,
       buildPrivacySafeEventRecord({
