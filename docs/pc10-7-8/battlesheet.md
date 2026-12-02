@@ -10,9 +10,16 @@ worktree `../dow-worktrees/lane-battlesheet`, from
 12-player native attack, see below).
 
 **Owner decision, 2026-12-01.** Option 1 of #628: the Admiral operates the
-AEGIS Battle Sheet whenever no Executive Officer is seated (8–12, 14 and 16
-players, and any table where the Executive Officer seat is vacant). Recorded
-as `PC10.7-628` in `docs/PRODUCT_MILESTONE_ASSUMPTIONS.md`.
+AEGIS Battle Sheet whenever no Executive Officer is seated (8–10, 12, 14 and
+16 players, and any table where the Executive Officer seat is vacant; the
+11-player preset seats an Executive Officer). Recorded as `PC10.7-628` in
+`docs/PRODUCT_MILESTONE_ASSUMPTIONS.md`.
+
+Later corrections by lane `bsfix` (independent risk review R1–R3) are in
+`docs/pc10-7-8/bsfix.md`: a replacement role now ends Battle Sheet operation
+and ownership, the Admiral's console follows the operator the server
+publishes rather than the seat list, and the locked-range hold below has no
+in-app recovery yet.
 
 ### What was built
 
@@ -94,8 +101,10 @@ Chosen reading, also in `PC10.7-628`:
 - Locked range dice stay bound to the player who locked them. If the operator
   changes before their targets are assigned, the former operator is refused
   by the console check and the new one by the lock owner check. The range
-  then holds for the facilitator's attack progress recovery; it is never
-  handed to someone else.
+  then holds; it is never handed to someone else. There is no in-app
+  recovery for that hold yet: the facilitator's attack progress recovery
+  (`advanceWolfAttackToLongRange`) only moves targeting to Long Range, so
+  the attack stays held. Follow-up: candidate #635.
 
 ### Commits
 
