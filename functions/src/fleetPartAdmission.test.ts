@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { admitFleetPart } from './fleetPartAdmission';
+import { admitFleetPart, admitSmallCraftCaptain } from './fleetPartAdmission';
 
 // Two parts after a split: AEGIS and Dione in one system, Icebreaker and
 // Shepherd in another. Cara was carried across by a scout taxi and berths on
@@ -44,5 +44,44 @@ describe('admitFleetPart', () => {
       .toEqual({ admitted: false, reason: 'actor-unplaced' });
     expect(admitFleetPart(split, { playerUid: 'alice' }, { shipIds: ['gorgoneion'] }))
       .toEqual({ admitted: false, reason: 'target-outside' });
+  });
+});
+
+// Fail-closed reading (#647; the rules are silent): a small craft belongs to
+// the part of the ship it is docked at, or, undocked, to the part whose ships
+// share its coordinate. Its Captain commands it only from that part.
+describe('admitSmallCraftCaptain', () => {
+  const coordinates = { aegis: '0000', dione: '0000', icebreaker: '5143', shepherd: '5143' };
+
+  it('admits a craft Captain in any part while the fleet is one part', () => {
+    expect(admitSmallCraftCaptain(undefined, 'cara', { hostShipId: 'aegis' })).toEqual({ admitted: true });
+    expect(admitSmallCraftCaptain(undefined, 'cara', undefined)).toEqual({ admitted: true });
+  });
+
+  it('places a docked craft with its host ship', () => {
+    expect(admitSmallCraftCaptain(split, 'alice', { hostShipId: 'dione' })).toEqual({ admitted: true });
+    expect(admitSmallCraftCaptain(split, 'cara', { hostShipId: 'dione' }))
+      .toEqual({ admitted: false, reason: 'target-outside' });
+  });
+
+  it('places an undocked craft with the part whose ships share its coordinate', () => {
+    expect(admitSmallCraftCaptain(split, 'cara', { coordinate: '5143', shipCoordinates: coordinates }))
+      .toEqual({ admitted: true });
+    expect(admitSmallCraftCaptain(split, 'alice', { coordinate: '5143', shipCoordinates: coordinates }))
+      .toEqual({ admitted: false, reason: 'target-outside' });
+  });
+
+  it('keeps every other named ship inside the craft\'s part', () => {
+    expect(admitSmallCraftCaptain(split, 'alice', { hostShipId: 'aegis' }, ['dione'])).toEqual({ admitted: true });
+    expect(admitSmallCraftCaptain(split, 'alice', { hostShipId: 'aegis' }, ['shepherd']))
+      .toEqual({ admitted: false, reason: 'target-outside' });
+  });
+
+  it('refuses during a split when the craft\'s part cannot be determined', () => {
+    expect(admitSmallCraftCaptain(split, 'alice', undefined)).toEqual({ admitted: false, reason: 'craft-unplaced' });
+    expect(admitSmallCraftCaptain(split, 'alice', { hostShipId: 'gorgoneion' }))
+      .toEqual({ admitted: false, reason: 'craft-unplaced' });
+    expect(admitSmallCraftCaptain(split, 'alice', { coordinate: '9999', shipCoordinates: coordinates }))
+      .toEqual({ admitted: false, reason: 'craft-unplaced' });
   });
 });

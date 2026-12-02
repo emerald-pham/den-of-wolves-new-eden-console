@@ -18,7 +18,18 @@ const mock = vi.hoisted(() => {
       data: () => fields,
     };
   };
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // A collection read lists the documents directly under its path (the fleet's parts, #647).
+  const collection = (path: string) => ({ path, collection: true });
+  const get = vi.fn(async (target: { path: string; collection?: boolean }) => {
+    if (target.collection) {
+      const prefix = `${target.path}/`;
+      const docs = [...documents.keys()]
+        .filter((path) => path.startsWith(prefix) && !path.slice(prefix.length).includes('/'))
+        .map(snapshot);
+      return { docs, size: docs.length };
+    }
+    return snapshot(target.path);
+  });
   const set = vi.fn((target: { path: string }, fields: Fields) => documents.set(target.path, { ...fields }));
   const update = vi.fn((target: { path: string }, fields: Fields) => {
     const current = { ...(documents.get(target.path) ?? {}) };
@@ -38,7 +49,7 @@ const mock = vi.hoisted(() => {
     documents.set(target.path, current);
   });
   const runTransaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({ get, set, update }));
-  return { documents, get, set, update, db: { doc: ref, runTransaction } };
+  return { documents, get, set, update, db: { doc: ref, collection, runTransaction } };
 });
 
 vi.mock('firebase-admin/firestore', () => ({
@@ -358,4 +369,18 @@ it('refuses a non-holder\'s first request with the Gorgoneion Captain refusal it
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.documents.has('sessions/s1/commandReceipts/non-holder-first')).toBe(false);
+});
+
+// The Gorgoneion Captain repairs the docked host only from that host's part of a
+// split fleet: a scout taxi that carried the Captain away leaves the drones
+// behind (#647).
+it('refuses Repair Drones from a Captain in another part of a split fleet than the docked craft (#647)', async () => {
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['crew-1'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['captain'] });
+
+  await expect(repairGorgoneionWithDrones.run(request(command)))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
 });

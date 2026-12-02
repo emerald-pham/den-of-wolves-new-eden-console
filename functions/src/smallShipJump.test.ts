@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { emptySmallShipState } from './smallShip';
 import { navigationStateDocumentPath } from './navigationProjection';
+import type { FleetGroupRecord } from './fleetGroups';
 import {
   createSmallShipJumpCallables,
   parseSmallShipMovementState,
@@ -125,7 +126,7 @@ it('preserves the navigation privacy map UID contract without treating a UID as 
   expect(parsed!.captainArrivalsByUid['__proto__']).toEqual(['5143']);
 });
 
-function seed(overrides: Stored = {}, captainUid = 'u1') {
+function seed(overrides: Stored = {}, captainUid = 'u1', fleetParts?: readonly FleetGroupRecord[]) {
   const db = new MemoryFirestore();
   db.documents.set(sessionPath, session(overrides));
   db.documents.set(navigationStateDocumentPath('s1'), {
@@ -162,6 +163,8 @@ function seed(overrides: Stored = {}, captainUid = 'u1') {
     db: db as never,
     requireSmallShipCaptainAuthority: requireSmallShipCaptainAuthority as never,
     requireSmallShipMode: () => undefined,
+    // The fleet's parts as the session's partition left them; undefined while it never split.
+    readFleetParts: async () => fleetParts,
     serverTimestamp: () => 'server-time',
     now: () => now,
   });
@@ -180,6 +183,26 @@ const jump = {
 
 describe('small-craft Jump Drive authority', () => {
   beforeEach(() => vi.restoreAllMocks());
+
+  it('refuses a jump from a Captain in another part of a split fleet than the docked craft (#647)', async () => {
+    const { db, callables } = seed({}, 'u1', [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['crew-a'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u1'] },
+    ]);
+
+    await expect(callables.jumpSmallShip(request(jump)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(db.writes).toEqual([]);
+  });
+
+  it('jumps a craft whose Captain stands in its own part of a split fleet (#647)', async () => {
+    const { callables } = seed({}, 'u1', [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['crew-d'] },
+    ]);
+
+    await expect(callables.jumpSmallShip(request(jump))).resolves.toMatchObject({ status: 'committed' });
+  });
 
   it('commits movement, host fuel, charge consumption, docking, and private arrival knowledge once', async () => {
     const { db, callables } = seed();
