@@ -272,13 +272,18 @@ test('accepted update exports, refreshes, and reopens without losing source fiel
 });
 
 test('closure requires accepted local evidence and not-planned remains unresolved', async () => {
-  const source = loadPromptCatalog({ source: sourceBytes });
+  // The fixture saves Prompt 181 at its record's initial status, so a real closeout of 181 never decides this test.
+  const fixtureBytes = Buffer.from(stableCatalogJson({
+    ...sourceCatalog,
+    prompts: sourceCatalog.prompts.map((prompt) => prompt.id === '181' ? { ...prompt, status: promptRecord().initialStatus } : prompt),
+  }));
+  const source = loadPromptCatalog({ source: fixtureBytes });
   const base = promptIssue({
     body: `${promptIssue().body}\n<!-- DOW-TRACKER-OWNED-START -->\nPrompt status: partial\nCompletion: reviewed-accepted\nEvidence references: ${evidenceReference}\n<!-- DOW-TRACKER-OWNED-END -->\n`,
     state: 'closed',
     state_reason: 'completed',
   });
-  const args = { sourceBytes, crosswalk: crosswalkFor([promptRecord()]) };
+  const args = { sourceBytes: fixtureBytes, crosswalk: crosswalkFor([promptRecord()]) };
   const accepted = await readGitHubPromptCatalog({ ...args, transport: fakeTransport([base]), cwd: process.cwd() });
   assert.equal(accepted.catalog.prompts.find(({ id }) => id === '181').status, 'done');
 
@@ -546,8 +551,11 @@ test('held future briefs remain held and do not acquire prompt completion state'
     transport: fakeTransport([issue]),
     crosswalk: crosswalkFor([record]),
   });
-  assert.equal(result.catalog.prompts.find(({ id }) => id === '651').status, 'missing');
-  assert.equal(result.catalog.prompts.find(({ id }) => id === '181').status, 'missing');
+  // Prompt statuses stay exactly as the saved catalog records them.
+  for (const promptId of ['651', '181']) {
+    assert.equal(result.catalog.prompts.find(({ id }) => id === promptId).status,
+      sourceCatalog.prompts.find(({ id }) => id === promptId).status);
+  }
 });
 
 test('refresh rejects drift in the imported future hold wording', async () => {
