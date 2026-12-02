@@ -80,3 +80,14 @@ export function reconcilePartitionMember(groups: readonly FleetGroupRecord[], ui
   const group = { ...initial, memberUids: [...initial.memberUids, uid] };
   return { group, groups: groups.map(current => current.id === group.id ? group : current) };
 }
+
+/**
+ * The groups whose ships still in play sit in more than one system (#646). The
+ * cycle may not leave the jump phase until a facilitator confirms the partition;
+ * a ship that has left play (destroyed, or holding a closure) never holds it.
+ */
+export function fleetGroupsAwaitingPartition(navigation: Pick<NavigationState, 'shipGalacticCoordinates'>,
+  groups: readonly FleetGroupRecord[], leftPlay: (shipId: string) => boolean): string[] {
+  return groups.filter(group => new Set(group.vesselIds.filter(shipId => !leftPlay(shipId))
+    .map(shipId => navigation.shipGalacticCoordinates[shipId])).size > 1).map(group => group.id);
+}

@@ -367,7 +367,7 @@ import {
 } from './resources';
 import { planShipStoreScavenge, requireScavengeInventories } from './shipStoreScavenge';
 import { activeVesselRecord, initialSessionComposition } from './sessionComposition';
-import { planFleetPartition, reconcilePartitionMember } from './fleetPartition';
+import { fleetGroupsAwaitingPartition, planFleetPartition, reconcilePartitionMember } from './fleetPartition';
 import {
   INITIAL_FLEET_GROUP_ID,
   fleetGroupMemberShipId,
@@ -23696,6 +23696,13 @@ export const advanceTurn = onCall<{
           advance.sessionId,
           session,
         );
+        // #646: a split takes effect at the jump, so the jump phase holds until it is confirmed.
+        if (pursuitAuthority && fleetGroupsAwaitingPartition(pursuitAuthority.navigation, pursuitAuthority.fleetGroups,
+          (shipId) => fleetGroupLeftPlay(session.get('shipActionClosures'), [shipId],
+            (id) => storedDamage[id]?.destroyed === true)).length > 0) {
+          throw new HttpsError('failed-precondition', FLEET_PARTITION_UNCONFIRMED,
+            { commandError: 'invalid-phase', reason: 'fleet-partition-unconfirmed' });
+        }
         // The declared hold has already refused an attack that blocks movement.
         const ordinaryAirspaceClosed = ordinaryAirspaceClosureWindow(activePhase) &&
           activePhase.timerPause === undefined &&
@@ -23735,6 +23742,10 @@ export const advanceTurn = onCall<{
     return reply;
   });
 });
+
+/** The cycle-advance refusal while a fleet group's ships sit in more than one system (#646). */
+const FLEET_PARTITION_UNCONFIRMED = 'Cycle advance held: a fleet group has ships in more than one system. ' +
+  'Confirm separated fleet groups in the fleet group panel, then advance the cycle.';
 
 /** Enqueue an authoritative ordinary-airspace deadline task after phase changes. */
 export const scheduleAirspaceClosureParking = createAirspaceClosureTaskScheduler();
