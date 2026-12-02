@@ -368,8 +368,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
     async function advanceCycle(cycle) {
       await serviceInterruptions(`before advancing cycle ${cycle}`);
       const result = await gmAccepted('advanceTurn', { requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
-      const s = await sessionData();
+      let s = await sessionData();
       record('facilitator advanced the cycle', { from: cycle, to: s.currentTurn, phase: s.phase, result: result?.phase ?? null });
+      if (s.phase === 'active' && s.pursuitEmergencyWindow) {
+        await resolvePursuitEmergency(s.currentTurn);
+        s = await sessionData();
+      }
       if (s.phase !== 'active') return s;
       const held = s.turnPhase?.timerPause;
       if (held) {
@@ -378,6 +382,59 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
           expectedCycle: cycle + 1, expectedPausedAt: held.pausedAt });
       }
       return sessionData();
+    }
+
+    // ---- Pursuit 10 at a cycle start (Player's Guide v1.1: +2 per turn, -1 per system from 0000; 10 ends the
+    // run unless the facilitator offers the once-per-game emergency jump, which is not mandatory). The table
+    // offers it from the GM's own projection, and one crew at the group's furthest system takes it deeper, to
+    // the nearest system that is not a Wolf site (L/M), the Level 5 Planet (G) or the Ion Nebula (I).
+    const { STAR_CHART_COORDINATES, jumpDistanceBetween } = require('../functions/lib/starChartGraph.js');
+    async function resolvePursuitEmergency(cycle) {
+      const projection = await entitledRead('gm', `sessions/${sessionId}/gmDiscovery/current`);
+      const emergencyWindow = projection.data?.pursuitEmergencyWindow;
+      assert.equal(emergencyWindow?.status, 'awaiting-gm-decision', 'The facilitator sees the pursuit emergency decision.');
+      const navBefore = await navigation();
+      const offer = { requestId: randomUUID(), expectedTurn: emergencyWindow.cycle, overridePhaseTimer: true,
+        pursuitEmergencyDecision: 'offer', expectedPursuitNavigationRevision: emergencyWindow.navigationRevision };
+      const offered = await gmAccepted('advanceTurn', offer);
+      assert.equal(offered.pursuitEmergencyWindow?.status, 'offered', 'The facilitator offers the emergency jump.');
+      const replayOffer = await call('gm', 'advanceTurn', { instanceId, ...offer });
+      const groups = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs
+        .filter((doc) => emergencyWindow.groupIds.includes(doc.id));
+      const { usable } = await readiness();
+      const depth = (coordinate) => jumpDistanceBetween('0000', coordinate);
+      const jumps = [];
+      for (const group of groups) {
+        const ships = group.get('vesselIds').filter((shipId) => SHIPS.includes(shipId) && usable(shipId));
+        const furthest = Math.max(...group.get('vesselIds').map((shipId) => depth(navBefore.shipGalacticCoordinates[shipId])));
+        const shipId = ships.find((id) => depth(navBefore.shipGalacticCoordinates[id]) === furthest);
+        const origin = navBefore.shipGalacticCoordinates[shipId];
+        const destination = STAR_CHART_COORDINATES
+          .filter((c) => depth(c) > furthest && !['L', 'M', 'G', 'I'].includes(organiserSitesForChart('A')[c]?.code))
+          .sort((a, b) => jumpDistanceBetween(origin, a) - jumpDistanceBetween(origin, b))[0];
+        const jumper = await crewFor(shipId, [JUMPER[shipId]]);
+        const request = { shipId, destination, emergency: true, requestId: randomUUID(), expectedRevision: await vesselRevision(shipId) };
+        const jumped = await accepted(jumper, 'jumpShip', request);
+        const replay = await accepted(jumper, 'jumpShip', request);
+        assert.deepEqual(replay, jumped, 'An exact emergency jump retry replays the committed jump.');
+        const after = await sessionData();
+        jumps.push({ groupId: group.id, shipId, actor: jumper, origin, destination, status: jumped.status,
+          emergency: jumped.emergency ?? null, damage: after.shipDamage?.[shipId] ?? null,
+          fuelAfter: after.shipResources?.[shipId]?.fuel ?? null });
+        await serviceInterruptions(`cycle ${cycle} ${shipId} emergency jump`);
+      }
+      const s = await sessionData();
+      const outcome = { cycle, window: { status: emergencyWindow.status, groupIds: emergencyWindow.groupIds,
+        navigationRevision: emergencyWindow.navigationRevision }, pursuitBefore: navBefore.pursuitGroups,
+        offerStatus: offered.pursuitEmergencyWindow.status,
+        offerReplay: replayOffer.status === 200 ? 'accepted' : replayOffer.error?.message ?? 'refused',
+        jumps, pursuitAfter: (await navigation()).pursuitGroups, windowAfter: s.pursuitEmergencyWindow ?? null, phase: s.phase };
+      (evidence.checks.pursuitEmergency ??= []).push(outcome);
+      record('pursuit 10: facilitator offered the emergency jump', { cycle, pursuitBefore: outcome.pursuitBefore,
+        jumps: jumps.map((j) => `${j.shipId}:${j.origin}->${j.destination}:${j.status}`), pursuitAfter: outcome.pursuitAfter,
+        windowAfter: outcome.windowAfter, phase: s.phase });
+      assert.equal(s.pursuitEmergencyWindow, undefined, 'The emergency jump takes the group below 10 and play resumes.');
+      return outcome;
     }
 
     // ---- G1.4 Scouting: the Shepherd Scientist's Endeavour long-range sensors, from the browser.
