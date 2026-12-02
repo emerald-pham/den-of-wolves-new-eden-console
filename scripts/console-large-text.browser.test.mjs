@@ -1896,3 +1896,25 @@ test('on a 320 px phone with 200% text and Safari\'s SF Mono width, the Wolf att
   }, {rootFontSize: '32px', sfMonoWidth: true});
   assert.deepEqual(split.map(shownSplit), [], 'Wolf attack preparation words split at 320x844, 32px root');
 });
+
+// Found follow-up #641: on the facilitator's console on a 320 px phone at 200% text,
+// the election's Eligible voters legend, the Wolf Cult section title (INTELLIGENCE) and
+// the New Eden preparation heading (PREPARATION) wrap between words, at Safari's SF Mono
+// width. As in #637, the console wraps anywhere on phones and these columns are narrow.
+test('on a 320 px phone with 200% text and Safari\'s SF Mono width, the facilitator\'s Eligible voters legend, Wolf Cult section title and New Eden preparation heading keep whole words (#641)', async () => {
+  let split = [];
+  let shown = [];
+  await withConsolePage(GM_WOLF_PREPARATION, NARROW_PHONE, async (page) => {
+    const selector = ['.presidential-election-workspace legend', '.gm-wolf-cult-intelligence > .gm-console__section-title',
+      '.candidate-preparation__header h2'].join(',');
+    shown = await page.evaluate((selector) => [...document.querySelectorAll(selector)]
+      .filter((element) => element.closest('.gm-console') && element.getBoundingClientRect().width > 2)
+      .map((element) => element.textContent.trim()), selector);
+    await page.locator('.gm-wolf-cult-intelligence').scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${EVIDENCE}/gm-wolf-cult-title-320x844-root32.png`});
+    split = unhyphenatedSplits(await measureWordBreaks(page, selector, '.gm-console'));
+  }, {rootFontSize: '32px', sfMonoWidth: true});
+  assert.deepEqual(shown, ['Eligible voters', 'Wolf Cult // private intelligence', 'New Eden preparation'],
+    'the facilitator console shows the three headings');
+  assert.deepEqual(split.map(shownSplit), [], 'facilitator console headings split at 320x844, 32px root');
+});
