@@ -990,7 +990,8 @@ const panelsHarness = {
 };
 
 // Opens one harness scene at a viewport with `rootFontSize` from the first layout, then runs `check`.
-async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize}) {
+// `sfMonoWidth` paints the monospace stack at SF Mono's advance, as withConsolePage does.
+async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sfMonoWidth = false}) {
   const cacheDir = await mkdtemp(join(tmpdir(), 'large-text-panels-vite-'));
   const devServer = await createServer({
     configFile: resolve('vite.config.ts'), cacheDir, logLevel: 'error', plugins: [panelsHarness],
@@ -1000,6 +1001,21 @@ async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize}) {
   try {
     await devServer.listen();
     const address = devServer.httpServer.address();
+    if (sfMonoWidth) {
+      await context.addInitScript((css) => {
+        const apply = () => {
+          const style = document.createElement('style');
+          style.textContent = css;
+          document.documentElement.append(style);
+        };
+        if (document.documentElement) apply();
+        else new MutationObserver((_, observer) => {
+          if (!document.documentElement) return;
+          apply();
+          observer.disconnect();
+        }).observe(document, {childList: true});
+      }, await sfMonoWidthFace());
+    }
     await context.addInitScript((size) => {
       const apply = () => { document.documentElement.style.fontSize = size; };
       if (document.documentElement) apply();
@@ -1022,6 +1038,7 @@ async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize}) {
       await document.fonts.ready;
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
     });
+    if (sfMonoWidth) await assertSfMonoWidth(page);
     await check(page);
     assert.deepEqual(pageErrors, [], `${scene} raised page errors`);
   } finally {
@@ -1671,4 +1688,92 @@ test('on 320 and 390 px phones with 200% text, the Wolf attack hold notice, Wolf
     }, {rootFontSize: '32px', sfMonoWidth: true});
   }
   assert.deepEqual(failures, [], `Wolf attack preparation words split at 200% text:\n${failures.join('\n')}`);
+});
+
+// Typography recheck of 0.5.90, finding B1: the Admiral reads the AEGIS Battle Sheet
+// (#628) inside the ship console's identity panel. At 200% text on a 320 px phone its
+// panels, and every heading, revision, paragraph and control in them, stay inside that
+// panel and the phone, at Safari's SF Mono width (the widest monospace face it paints).
+// Only the Battle Sheet is measured: the harness page also holds other panels.
+async function measureBattleSheetFit(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 40)}"`;
+    const frame = document.querySelector('.ship-console__identity');
+    const frameStyle = getComputedStyle(frame);
+    const frameBox = frame.getBoundingClientRect();
+    const right = Math.min(innerWidth, frameBox.right - parseFloat(frameStyle.borderRightWidth) - parseFloat(frameStyle.paddingRight));
+    for (const panel of frame.querySelectorAll('.aegis-cnc-panel')) {
+      for (const element of [panel, ...panel.querySelectorAll('h3, p, span, legend, label, button')]) {
+        const box = element.getBoundingClientRect();
+        if (box.width > 2 && box.right > right + 0.5) {
+          problems.push(`${describe(element)} ends at ${Math.round(box.right)}, past the ship console panel's content edge at ${Math.round(right)}`);
+        }
+      }
+    }
+    return problems;
+  });
+}
+
+test('at 320x844 with 200% text and Safari\'s SF Mono width, the AEGIS Battle Sheet panels stay inside the ship console and the phone', async () => {
+  let problems = [];
+  await withHarnessPanel('battle-sheet', NARROW_PHONE, '#aegis-cnc-title', async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/battle-sheet-320x844-root32.png`, fullPage: true});
+    problems = await measureBattleSheetFit(page);
+  }, {rootFontSize: '32px', sfMonoWidth: true});
+  assert.deepEqual(problems, [], `AEGIS Battle Sheet overflow at 320x844, 32px root:\n${problems.join('\n')}`);
+});
+
+// Typography recheck of 0.5.90, finding F5: like the scout-taxi courier button, the
+// Battle Sheet, the Wolf range choices, the Wolf Commander's actions and the
+// facilitator's decision summary are sized from the root font, so a player's 200%
+// text setting doubles them. Measured on a 390 px phone, in the same order on both loads.
+const BATTLE_SHEET_TEXT = ['.aegis-cnc-panel', '.wolf-range-action', '.gm-wolf-decisions']
+  .flatMap((panel) => [`${panel} p`, `${panel} h2`, `${panel} h3`, `${panel} span`, `${panel} strong`, `${panel} legend`,
+    `${panel} label`, `${panel} time`, `${panel} button`, `${panel} select`])
+  .concat('.wolf-commander-panel__actions button').join(',');
+const battleSheetTextSizes = (page) => page.evaluate((selector) => [...document.querySelectorAll(selector)]
+  .filter((element) => element.getBoundingClientRect().width > 0
+    && (/^(BUTTON|SELECT)$/.test(element.tagName) || [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())))
+  .map((element) => ({
+    text: `${element.tagName.toLowerCase()}.${String(element.className).split(' ')[0]} "${(element.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 32)}"`,
+    size: Number.parseFloat(getComputedStyle(element).fontSize),
+  })), BATTLE_SHEET_TEXT);
+
+test('the AEGIS Battle Sheet, Wolf range choices, Wolf Commander actions and facilitator decision text doubles with a 200% root font', async () => {
+  const sizes = {};
+  for (const rootFontSize of ['16px', '32px']) {
+    await withHarnessPanel('battle-sheet', PHONE, '#aegis-cnc-title', async (page) => {
+      sizes[rootFontSize] = await battleSheetTextSizes(page);
+    }, {rootFontSize});
+  }
+  const [atDefault, enlarged] = [sizes['16px'], sizes['32px']];
+  assert.ok(atDefault.length > 20, `the harness shows the Battle Sheet text (${atDefault.length} elements)`);
+  assert.deepEqual(enlarged.map(({text}) => text), atDefault.map(({text}) => text), 'both loads show the same text');
+  const fixed = atDefault.flatMap(({text, size}, index) => Math.abs(enlarged[index].size - 2 * size) > 0.05
+    ? [`${text}: ${size}px at a 16px root, ${enlarged[index].size}px at 32px`] : []);
+  assert.deepEqual(fixed, [], `Battle Sheet text that does not double:\n${fixed.join('\n')}`);
+});
+
+// Typography recheck of 0.5.90, finding F4 remainder: Safari and iOS keep a checkbox at
+// its set size inside a flex label, where Chromium shrinks it to give the text room
+// (measured in WebKit 2336: 38.4 px at a 32px root on a 320 px phone; Chromium 13.6 px),
+// and give it WebKit's 2 px side margins (Chromium's are 4 px and 3 px). This check lays
+// the Wolf modifier checkboxes out as WebKit does, at SF Mono's width, so the label text
+// gets the room it gets in Safari: 73 px at 320, where WebKit splits only COMMANDER.
+const WEBKIT_CHECKBOX_SIZING = '.gm-wolf-preparation__check input { flex-shrink: 0 !important; margin: 3px 2px !important; }';
+
+test('on a 320 px phone with 200% text, Safari\'s checkbox sizing and SF Mono width, Wolf modifier labels keep whole words', async () => {
+  let split = [];
+  await withConsolePage(GM_WOLF_PREPARATION, NARROW_PHONE, async (page) => {
+    await page.addStyleTag({content: WEBKIT_CHECKBOX_SIZING});
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const modifiers = page.locator('.gm-wolf-preparation__check').filter({hasText: 'Wolf Commander'});
+    await modifiers.first().scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${EVIDENCE}/gm-wolf-modifiers-webkit-checkbox-320x844-root32.png`});
+    // A compound written with a slash is not one word (see the hold notice check above).
+    split = unhyphenatedSplits(await measureWordBreaks(page, '.gm-wolf-preparation__check', '.gm-wolf-preparation'))
+      .filter(({word}) => !word.includes('/'));
+  }, {rootFontSize: '32px', sfMonoWidth: true});
+  assert.deepEqual(split.map(shownSplit), [], 'Wolf modifier labels split at 320x844, 32px root');
 });

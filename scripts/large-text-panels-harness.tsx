@@ -2,19 +2,29 @@
 // console-large-text.browser.test.mjs: the candidate discoveries and
 // preparation panel inside a ship's identity panel, and the facilitator away
 // mission workspace with its secret roll, and the shared focus dialog with a
-// role brief's facilitator call (#617). The check's Vite server replaces the
+// role brief's facilitator call (#617), and the AEGIS Battle Sheet panels the
+// Admiral or Executive Officer reads, the Wolf Commander's targeting panel and
+// the facilitator's attack decision summary, from prepared views (typography
+// review 0.5.90). The check's Vite server replaces the
 // candidate service with a fixed workspace; GM reads go to an in-memory
 // command transport, so no fleet link is needed.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { HashRouter } from 'react-router-dom';
+import AegisBattleSheetNotice from '../src/components/AegisBattleSheetNotice';
+import { AegisCommandAndControlPanelView } from '../src/components/AegisCommandAndControlPanel';
+import { AegisEnrichedWarheadPanelView } from '../src/components/AegisEnrichedWarheadPanel';
 import CandidateRevealPanel from '../src/components/CandidateRevealPanel';
 import FocusDialog from '../src/components/FocusDialog';
 import GmAwayMissionLifecycleWorkspace from '../src/components/GmAwayMissionLifecycleWorkspace';
+import GmWolfDecisionSummary from '../src/components/GmWolfDecisionSummary';
+import { WolfCommanderTargetingPanelView } from '../src/components/WolfCommanderTargetingPanel';
+import { WolfRangeActionPanelView } from '../src/components/WolfRangeActionPanel';
 import { createCommandClient } from '../src/lib/commandClient';
 import { CommandClientContext } from '../src/lib/commandClientContext';
 import { createInMemoryCommandTransport } from '../src/lib/inMemoryCommandTransport';
 import { useSessionStore } from '../src/store/useSessionStore';
+import type { WolfRangeActionChoiceView } from '../src/types/game';
 import '../src/index.css';
 import '../src/routes/arrival.css';
 
@@ -89,12 +99,71 @@ function focusDialogScene(): React.ReactElement {
   );
 }
 
-export function mountLargeTextPanel(host: HTMLElement, scene: 'candidate' | 'gm-secret-roll' | 'focus-dialog'): void {
+// The AEGIS Battle Sheet as the Admiral reads it with no Executive Officer seated
+// (#628), inside the ship console's identity panel as ShipConsole places it, then
+// the Wolf Commander's targeting panel and the facilitator's decision summary.
+// Callbacks do nothing: these views only show prepared choices.
+function battleSheetScene(): React.ReactElement {
+  const ignore = () => undefined;
+  const deadlineAt = '2026-12-01T12:10:00.000Z';
+  const range: WolfRangeActionChoiceView = {
+    type: 'wolf-range-action-choice-view', sessionId: 's1', turn: 2, revision: 4, currentStep: 'long-range',
+    range: 'long-range', choiceStatus: 'pending', deadlineAt,
+    eligibleActions: [{ actionId: 'missile-long', sourceId: 'aegis-missile-launchers', range: 'long-range' }],
+    hitSlots: [], contacts: [
+      { contactId: 'contact-1', targetShipId: 'aegis', available: true },
+      { contactId: 'contact-2', targetShipId: 'dione', available: true },
+    ],
+  };
+  const players = [{ uid: 'admiral-1', displayName: 'Rowan Admiral', sessionId: 's1', role: 'player' as const,
+    seatId: 'admiral', joinedAt: STAMP }];
+  return (
+    <>
+      <main className="ship-console ship-console--aegis ship-console--gameplay">
+        <section className="ship-console__identity" aria-labelledby="ship-name">
+          <h1 className="ship-console__name" id="ship-name"
+            style={{ '--ship-name-longest-word': 5 } as React.CSSProperties}>AEGIS</h1>
+          <AegisBattleSheetNotice />
+          <AegisEnrichedWarheadPanelView view={{ type: 'aegis-enriched-warhead-view', sessionId: 's1', attackId: 'attack-1',
+            turn: 2, revision: 4, choiceStatus: 'pending', eligible: true, oreCost: 5 }}
+            onChoose={ignore} onRefresh={ignore} />
+          <AegisCommandAndControlPanelView view={{ type: 'aegis-command-and-control-view', sessionId: 's1', turn: 2,
+            revision: 4, eligible: true, commanderAssigned: true, rerollsFinalized: true, targets: [
+              { rosterIndex: 0, shipId: 'wolf-fighter-wing' }, { rosterIndex: 1, shipId: 'wolf-assault-transport' },
+              { rosterIndex: 2, shipId: 'wolf-cruiser' }] }}
+            onRedirect={ignore} onPass={ignore} onRefresh={ignore} />
+          <WolfRangeActionPanelView view={range} onUseActions={ignore} onPass={ignore} onAssignTargets={ignore} />
+          <WolfRangeActionPanelView view={{ ...range, revision: 5, choiceStatus: 'targets-required',
+            hitSlots: [{ actionId: 'missile-long', count: 2 }] }}
+            onUseActions={ignore} onPass={ignore} onAssignTargets={ignore} />
+        </section>
+      </main>
+      <WolfCommanderTargetingPanelView view={{ type: 'wolf-commander-targeting-view', sessionId: 's1', turn: 2, revision: 3,
+        currentStep: 'targeting', rerollsFinalized: false, rolls: [
+          { rosterIndex: 0, shipId: 'wolf-fighter-wing', die: 2, target: 'dione' },
+          { rosterIndex: 1, shipId: 'wolf-assault-transport', die: 5, target: 'shepherd' }],
+        eligibleRerollIndexes: [0, 1], rerolledIndexes: [] }}
+        onReroll={ignore} onFinish={ignore} onRefresh={ignore} />
+      <GmWolfDecisionSummary currentStep="long-range" players={players} available summary={{
+        battleSheetOperator: 'admiral',
+        enrichedWarheads: { status: 'pending', actors: [{ uid: 'admiral-1', connected: true }] },
+        commander: { status: 'committed', actors: [] },
+        commandAndControl: { status: 'unavailable', actors: [], reason: 'no-current-admiral' },
+        forceField: { status: 'pending' },
+        range: { range: 'long-range', status: 'pending', actors: [{ uid: 'admiral-1', connected: true }], actionCount: 1 },
+      }} />
+    </>
+  );
+}
+
+export function mountLargeTextPanel(host: HTMLElement,
+  scene: 'candidate' | 'gm-secret-roll' | 'focus-dialog' | 'battle-sheet'): void {
   const transport = createInMemoryCommandTransport(() => {
     throw Object.assign(new Error('No reply in this harness.'), { code: 'functions/unavailable' });
   });
   const ui = scene === 'candidate' ? candidateScene()
-    : scene === 'focus-dialog' ? focusDialogScene() : gmSecretRollScene();
+    : scene === 'focus-dialog' ? focusDialogScene()
+      : scene === 'battle-sheet' ? battleSheetScene() : gmSecretRollScene();
   createRoot(host).render(
     <HashRouter>
       <CommandClientContext.Provider value={createCommandClient(transport)}>{ui}</CommandClientContext.Provider>
