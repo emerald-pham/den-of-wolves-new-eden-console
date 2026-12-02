@@ -10,6 +10,9 @@ import { emptyVoyage33MovementState } from './voyage33Movement';
 import { emptyVoyage33MaintenanceState } from './voyage33Maintenance';
 import { neighborsForCoordinate } from './starChartGraph';
 import { enterShuttleTransit, toPublicShuttleTransit, toShuttleTransitChain } from './shuttleTransit';
+import {
+  emptyFleetTickerState, fleetTickerAudienceView, publishFleetTicker, repartitionFleetTicker, type FleetTickerStream,
+} from './fleetTickerState';
 
 const mock = vi.hoisted(() => ({
   get: vi.fn(),
@@ -4200,4 +4203,96 @@ it('refuses a facilitator move while the pursuit emergency decision is open and 
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+// Split fleet ticker (ticket 644): while the fleet is split, players may not
+// communicate between its parts, so each part gets its own ticker stream.
+const tickerNow = '2026-09-06T12:00:00.000Z';
+const tickerAtc = {
+  source: 'automatic' as const, priority: 50, text: 'AIRSPACE CONTROL // AIRSPACE CLOSED',
+  tone: 'normal' as const, gap: 'long' as const, passCount: 1, sourceId: 'airspace:1:restricted',
+};
+const tickerTexts = (stream: FleetTickerStream) => [stream.current, ...stream.queued, ...stream.draining]
+  .filter((entry): entry is NonNullable<typeof entry> => entry !== null).map(({ text }) => text);
+
+/** Adds ticker and Press fields to the mocked session root. */
+function withSessionTickerFields(extra: Record<string, unknown>) {
+  const base = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (rawRef: unknown) => {
+    const result = await base(rawRef);
+    const path = typeof rawRef === 'string' ? rawRef
+      : typeof rawRef === 'object' && rawRef !== null && 'path' in rawRef ? String((rawRef as { path: unknown }).path) : '';
+    if (path !== 'sessions/s1') return result;
+    return { ...result, get: (key: string) => key in extra ? extra[key] : result.get(key),
+      data: () => ({ ...(result.data?.() ?? {}), ...extra }) };
+  });
+}
+
+it('gives each part its own ticker when the fleet splits, keeping Press and the Admiral with their part', async () => {
+  mock.coordinate = '1413';
+  let ticker = publishFleetTicker('s1', emptyFleetTickerState(), tickerAtc, tickerNow);
+  ticker = publishFleetTicker('s1', ticker, {
+    source: 'press', priority: 50, text: 'SNN // PRE-SPLIT REPORT', tone: 'normal', gap: 'long', sourceId: 'd1',
+  }, tickerNow);
+  ticker = publishFleetTicker('s1', ticker, {
+    source: 'admiral', priority: 80, text: 'ICSN ADMIRAL // RED ALERT', tone: 'danger', sourceId: 'red-alert:1',
+  }, tickerNow);
+  withSessionTickerFields({
+    fleetTicker: JSON.parse(JSON.stringify(ticker)), pressHolderUid: 'u1',
+    pressDispatch: { dispatches: [{ id: 'd1', text: 'SNN // PRE-SPLIT REPORT' }], revision: 1 },
+    fleetRedAlert: { active: true, revision: 1 },
+  });
+
+  await (jumpCallables as unknown as { confirmFleetPartition: { run: (request: unknown) => Promise<unknown> } })
+    .confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', expectedNavigationRevision: 0 }));
+
+  const update = mock.update.mock.calls.find(([path, fields]) => path === 'sessions/s1' &&
+    'fleetTicker' in (fields as Record<string, unknown>))?.[1] as Record<string, unknown>;
+  expect(update).toBeDefined();
+  expect(tickerTexts(fleetTickerAudienceView(update.fleetTicker, 'fleet-1'))).toEqual(expect.arrayContaining([
+    'SNN // PRE-SPLIT REPORT', 'ICSN ADMIRAL // RED ALERT',
+  ]));
+  const otherPart = tickerTexts(fleetTickerAudienceView(update.fleetTicker, 'fleet-2'));
+  expect(otherPart).not.toContain('SNN // PRE-SPLIT REPORT');
+  expect(otherPart).not.toContain('ICSN ADMIRAL // RED ALERT');
+});
+
+it('returns the rejoined fleet to one ticker carrying every still-active dispatch', async () => {
+  const vesselIds = [...mock.activeVesselIds];
+  const rightFleet = vesselIds.filter((id) => id !== 'aegis');
+  mock.coordinate = '1413';
+  mock.coordinates = Object.fromEntries(vesselIds.map((id) => [id, '1413']));
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'], memberShipIds: { u1: 'aegis' } },
+    { id: 'fleet-2', vesselIds: rightFleet, memberUids: ['u2'], memberShipIds: { u2: 'dione' } },
+  ];
+  mock.players = [
+    { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+    { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'icebreaker-miner' } },
+  ];
+  mock.pursuitGroups = { 'fleet-1': 2, 'fleet-2': 5 };
+  let ticker = repartitionFleetTicker(publishFleetTicker('s1', emptyFleetTickerState(), tickerAtc, tickerNow), {
+    groups: [{ id: 'fleet-1', sourceGroupIds: ['fleet-1'] }, { id: 'fleet-2', sourceGroupIds: ['fleet-1'] }],
+    pressGroupId: 'fleet-2', aegisGroupId: 'fleet-1', salt: 'salt-for-test',
+  }, tickerNow);
+  ticker = publishFleetTicker('s1', ticker, {
+    source: 'press', priority: 50, text: 'SNN // AWAY REPORT', tone: 'normal', gap: 'long',
+    sourceId: 'd2', audienceGroupId: 'fleet-2',
+  }, tickerNow);
+  withSessionTickerFields({
+    fleetTicker: JSON.parse(JSON.stringify(ticker)), pressHolderUid: 'u2',
+    // d3 was withdrawn everywhere it ran; only its stale record remains.
+    pressDispatch: { dispatches: [{ id: 'd2', text: 'SNN // AWAY REPORT' }, { id: 'd3', text: 'SNN // GONE' }], revision: 6 },
+  });
+
+  await (jumpCallables as unknown as { confirmFleetPartition: { run: (request: unknown) => Promise<unknown> } })
+    .confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', requestId: 'rejoin-ticker', expectedNavigationRevision: 0 }));
+
+  const update = mock.update.mock.calls.find(([path, fields]) => path === 'sessions/s1' &&
+    'fleetTicker' in (fields as Record<string, unknown>))?.[1] as Record<string, unknown>;
+  expect(update).toBeDefined();
+  const rejoined = fleetTickerAudienceView(update.fleetTicker, 'fleet-1');
+  expect(rejoined).toEqual(fleetTickerAudienceView(update.fleetTicker, 'fleet-2'));
+  expect(tickerTexts(rejoined)).toContain('SNN // AWAY REPORT');
+  expect(update.pressDispatch).toEqual({ dispatches: [{ id: 'd2', text: 'SNN // AWAY REPORT' }], revision: 7 });
 });
