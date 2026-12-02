@@ -119,18 +119,19 @@ fields are never copied to the member DTO.
 
 ### Focused commands and results
 
-After merging the integration tip `a84428297` (splitauth and splitlife; clean merge):
+After merging the integration tip `5676164ae` (splitauth, splitauth3, splitlife and
+ticker; both merges clean):
 
-- `npm run test:functions` (type-check included): 308 files, 6091 tests passed.
-- `npm run test:rules` on row 8: 189 passed.
+- `npm run test:functions` (type-check included): 311 files, 6141 tests passed.
+- `npm run test:rules` on row 8: 8 files, 193 passed.
 - Unit: `ShipPlot`, `ShipPlotLocalAuthority`, `sessionService`, `firestore`,
-  `GmConsole`, `App`, `FleetConsoleWorkspace.battleSheet`: 7 files, 785 passed.
-- `npm run lint`: 0 errors, 23 existing warnings. `npm run build` and
-  `npm run build --prefix functions`: clean. `git diff --check`: clean.
-- `npm run test:ticker:browser` (the session projection changed): passed, every
-  smoke case and both lifecycle proofs. An earlier run was stopped part-way when
-  the merge landed; it had failed nothing.
-- `npm run test:copy-consistency`: passed (before the merge).
+  `GmConsole`, `App`, `FleetConsoleWorkspace.battleSheet`: 7 files, 786 passed.
+- `npm run lint`: 0 errors, 24 warnings (none in files this lane touched).
+  `npm run build` and `npm run build --prefix functions`: clean.
+  `npm run test:copy-consistency`: passed. `git diff --check`: clean.
+- `npm run test:ticker:browser` (the session projection changed): passed, all 24
+  smoke cases and both lifecycle proofs. Earlier runs on pre-merge trees also
+  passed (one was stopped part-way when a merge landed; it had failed nothing).
 
 ### Changed deployment surface (for the independent risk review)
 
