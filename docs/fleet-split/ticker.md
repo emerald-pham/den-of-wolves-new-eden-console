@@ -83,8 +83,6 @@ New tests were appended to `jumpCallable.test.ts`, `PressDispatch.test.tsx` and
 
 ### Focused commands and results
 
-See "Final validation" below for the post-merge run.
-
 - `npm run test:functions`: 309 files, 6065 tests passed (pre-merge).
 - `npm run test:rules` on emulator row 7 (ports 8150/5071/9169): 8 files,
   192 tests passed, including `tests/rules/splitFleetBroadcast.rules.test.ts`
@@ -102,6 +100,25 @@ See "Final validation" below for the post-merge run.
   keeps the desk's mono font (9.92px, same as dispatch copy), no horizontal
   overflow, fonts loaded; absent for a whole fleet. No route, return control or
   navigation changed.
+
+- `npm run test:ticker:browser` (pre-merge, at `76a2904fc`): every
+  turn-zero and Press case at 320/390/844x390/1440 in normal and reduced
+  motion passed, plus the AEGIS and Stand Down two-pass lifecycle proofs and
+  their reduced-motion proof; harness self-test 47/47. The unsplit ticker is
+  unchanged.
+
+### Final validation (after merging the integration tip, `af674d9f6`)
+
+- Merge conflict only in `functions/src/jumpCallable.test.ts` (both lanes
+  appended tests); resolved by keeping both, no line removed.
+- `npm run test:functions`: 310 files, 6095 tests passed.
+- `npm run test:unit`: 425 files, 4447 tests passed.
+- `npm run lint`, `npm run build`, `npm run build --prefix functions`,
+  `node scripts/check-bundle-size.mjs`, `npm run test:copy-consistency`,
+  `git diff --check`: passed.
+- Not rerun: the rules suite and the ticker browser smoke. The merge brought
+  no change to `firestore.rules`, the member projection, the ticker, global
+  styles or app chrome.
 
 ### Gameplay and emulator proof, and its limits
 
