@@ -40,6 +40,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
+import { chooseReplacementCaptain } from './pc10-mutiny-recovery.mjs';
 
 const script = 'node scripts/test-pc10-7-base-game.emulator.mjs';
 const PLAYERS = 13;
@@ -210,8 +211,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         if (mutinyAttempts.has(attempt)) continue;
         mutinyAttempts.add(attempt);
         const prior = now.shipCommandCaptains?.[shipId];
-        const officer = roles.find((roleId) => shipForRole(roleId) === shipId &&
-          !escaped.has(f.byRole(roleId).localId) && f.byRole(roleId).localId !== prior);
+        const officer = chooseReplacementCaptain({ shipId, roles, shipForRole,
+          uidOf: (roleId) => f.byRole(roleId).localId, escapedUids: escaped, priorCaptainUid: prior });
         if (!officer) { handled.push({ field: 'mutiny', shipId, status: 'no-officer' }); continue; }
         await grant(shipId);
         const resolved = await call('gm', 'resolveShipMutiny', { requestId: randomUUID(), shipId,
