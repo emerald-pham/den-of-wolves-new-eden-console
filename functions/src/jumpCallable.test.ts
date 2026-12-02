@@ -4246,10 +4246,9 @@ describe('the cycle holds while a fleet group has ships in more than one system 
     }))).resolves.toMatchObject({ status: 'committed', groupIds: ['fleet-1', 'fleet-2'] });
     // Feed the confirmation's committed writes back as the stored state.
     const groupWrites = mock.set.mock.calls.filter(([path]) => String(path).startsWith('sessions/s1/fleetGroups/'));
-    mock.fleetGroups = groupWrites.map(([, fields]) => {
-      const { updatedAt: _updatedAt, ...group } = fields as Record<string, unknown>;
-      return group as typeof mock.fleetGroups[number];
-    });
+    mock.fleetGroups = groupWrites.map(([, fields]) => Object.fromEntries(
+      Object.entries(fields as Record<string, unknown>).filter(([key]) => key !== 'updatedAt'),
+    ) as typeof mock.fleetGroups[number]);
     const navigationWrite = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/serverState/navigation')?.[1];
     mock.pursuitGroups = (navigationWrite as { pursuitGroups: Record<string, number> }).pursuitGroups;
     mock.navigationRevision = (navigationWrite as { revision: number }).revision;
