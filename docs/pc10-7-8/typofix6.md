@@ -94,7 +94,7 @@ All on the final tree (the integration tip `e5df9332d` had not moved):
 - `npm run test:typography:release-gate`: 14 pass.
 - `npm run test:font-consistency`: 65 pass.
 - `npm run test:typography:browser`: passed (56 PC01 cases, 7 surfaces, 4 viewports).
-- `npm run test:ticker:browser`: see the lane report.
+- `npm run test:ticker:browser`: passed (smoke matrix and both lifecycle proofs), run on the final tree.
 - `npm run lint`: 0 errors, plus the 23 hook-dependency warnings that were already there.
   `npm run build` and `git diff --check` pass.
 
