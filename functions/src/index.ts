@@ -28484,7 +28484,7 @@ function wolfAttackDecisionSummary(
       ...(selectedActionCount === undefined ? {} : { selectedActionCount }),
       ...(status === 'pending' && actionCount === 0 ? { reason: 'automatic-progress-pending' } : {}),
       ...(status === 'pending' && actionCount !== undefined && actionCount > 0 && executiveOfficers.length === 0
-        ? { reason: noConfiguredOperator } : {}),
+        ? { reason: executiveOfficerRoleConfigured ? noCurrentOperator : noConfiguredOperator } : {}),
     };
   }
 

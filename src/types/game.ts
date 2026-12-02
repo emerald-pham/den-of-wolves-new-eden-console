@@ -715,7 +715,7 @@ export interface WolfAttackDecisionSummary {
     actionCount?: number;
     selectedActionCount?: number;
     reason?: 'automatic-progress-pending' | 'no-configured-executive-officer' | 'no-configured-admiral' |
-      'malformed-current-range';
+      'no-current-executive-officer' | 'no-current-admiral' | 'malformed-current-range';
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
