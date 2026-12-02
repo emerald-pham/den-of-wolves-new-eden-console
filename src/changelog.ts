@@ -35,6 +35,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       'Base games no longer count the expansion Capybara in their survivor reports.',
       'Console text uses a crisper monospace font on Apple devices, faction blue text is easier to read, and dialogs and the AEGIS console fit enlarged text.',
       'With no Executive Officer seated, the Admiral now fires the AEGIS weapons, uses Command and Control and enriched warheads, and takes the AEGIS boarding reroll in Wolf attacks.',
+      'A Wolf attack no longer waits for a Wing Commander, P.D.F. Colonel, Dione Engineer, Admiral or Executive Officer who has been given a new role.',
       '714 of 751 planned items are complete in the catalog snapshot used to build this release (95.07%).',
     ],
   },
