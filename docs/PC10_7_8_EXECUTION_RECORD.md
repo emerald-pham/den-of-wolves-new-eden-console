@@ -360,10 +360,35 @@ stay in the session scratchpad, outside the repository.
 | Rules suite, `npm run test:rules` | [b2srvfix](pc10-7-8/b2srvfix.md#commands-run), [capy2](pc10-7-8/capy2.md#c5-base-and-expansion-isolation-88-p585-how-this-slice-was-proved) | 2, 10 | Rules emulator | 186, then 187 passed |
 | Ticker browser gate, `npm run test:ticker:browser` | [b2clientfix](pc10-7-8/b2clientfix.md#validation), [typofix3](pc10-7-8/typofix3.md#validation) | none | Playwright | passed in both; not proven in uinext and misc under heavy load |
 
-The full Base game ran before #626 and #628, and the full Capybara runs before
-#628 and the later Wolf-hold repairs.
+The accepted lane runs above predate #626, #628 and the later Wolf-hold repairs;
+both full games were run again on the candidate, below.
 
-PENDING (orchestrator): the native rerun of the full Base game and the full Capybara game on the 0.5.90 candidate (lane rerun).
+**Full Base and Capybara games on the candidate ([rerun](pc10-7-8/rerun.md)).**
+Both full-game runners were run again, in one fresh session each on a clean
+tree, emulator row 2, real clock:
+
+- On `f11b7f658` the Base game first failed: with no fuel to jump in Cycles 4
+  and 5, pursuit reached 10 and the facilitator's emergency-jump decision
+  correctly paused play, which the runner did not handle. This follows #626's
+  corrected pursuit rule. A test-only runner change (`0c4294b45`) lets the
+  facilitator offer the jump and a crew member take it; no assertion changed.
+  Base then passed (session `RtvXGwqWPbUmJyM10jBC`).
+- On `3ab693e58` (with b2fix5, battlesheet, bsfix, bsfix2 and bsfix3) the full
+  Base game passed (session `o2fEpH7Jkh4C6XzI7Zs1`): the AEGIS took the
+  emergency jump at pursuit 10, and the game reached its final-cycle ending
+  with 105,110 survivors and closed; 652 calls, no browser errors.
+- On `e94d81ecc` (the same server code plus stylesheet and test changes) the
+  full Capybara game passed (session `u6QWVrSHqbfjPvu0D1c5`): C4A through H3 in
+  one session with 20 active players, the Capybara lost in the Nebula in
+  Cycle 4 with its retry replayed, the fleet won at the Deep Nebula in Cycle 5
+  with 169,250 survivors, and both facilitators raced the close with one
+  replay and an unchanged debrief.
+
+Later commits changed only stylesheets, a stylesheet import, tests and docs, so
+neither game was run again. Limits: local emulator runs with automated actors,
+one dice trajectory each; the Base runner's mutiny recovery offered the AEGIS's
+own printed captain, which the server correctly refused, so the AEGIS stayed
+in mutiny to the ending (a runner gap, not a product defect).
 
 **8-player Base sparse game with the Admiral as operator
 ([sparsefix](pc10-7-8/sparsefix.md)).** With #628 the Admiral operates the
