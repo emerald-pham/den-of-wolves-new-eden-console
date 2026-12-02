@@ -4185,3 +4185,19 @@ describe('an adjudicated jump whose hit causes a mutiny counts that ship out of 
     expect(session).toMatchObject({ phase: 'failure', gameOutcome: expect.objectContaining({ cause: 'pursuit-limit' }) });
   });
 });
+
+// b2fix5 R6: a facilitator move is refused while the emergency decision is
+// open, so a move never has an open window to carry forward or clear.
+it('refuses a facilitator move while the pursuit emergency decision is open and writes nothing (b2fix5 R6)', async () => {
+  mock.coordinate = '5143';
+  mock.pursuitGroups = { 'fleet-1': 10 };
+  mock.pursuitEmergencyWindow = {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1,
+    navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+  };
+
+  await expect(moveShipToLocation.run(request({ ...data, requestId: 'move-during-window', destination: '9997' })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
