@@ -3796,3 +3796,26 @@ it.each([
   expect(testState.documents.get(`sessions/s1/wolfAttackState/current/audit/${sourceId}-re-roled-lock`))
     .toMatchObject({ automaticSourceIds: [sourceId] });
 });
+
+// The shared owner predicate also decides the escort range owners: a re-roled
+// P.D.F. Colonel no longer holds the escort wing's range choice open.
+it('stops waiting on a launched escort wing range choice once the P.D.F. Colonel took a replacement role', async () => {
+  admitEscortRange();
+  const maliadesView = await getWolfEscortRangeActionChoice.run(request({
+    sessionId: 's1', sourceId: 'maliades', range: 'medium-range' }, 'engineer-1'));
+  await commitWolfEscortRangeActionChoice.run(request({
+    sessionId: 's1', sourceId: 'maliades', range: 'medium-range', requestId: 'maliades-medium-before-re-role',
+    expectedTurn: 1, expectedRevision: maliadesView.revision, actions: [{ kind: 'attack', targetContactId: 'contact-2' }],
+  }, 'engineer-1'));
+  // Control: a Colonel with no replacement role still holds the range open.
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+
+  reRoleAegisPlayer('colonel-1', 'comms-officer');
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view).not.toMatchObject({ reason: 'waiting' });
+  await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'escort-re-roled-lock',
+    expectedTurn: 1, expectedRevision: view.revision, range: 'medium-range', actionIds: [] }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/escort-re-roled-lock'))
+    .toMatchObject({ automaticSourceIds: ['pdf-escort-fighter-wing'] });
+});
