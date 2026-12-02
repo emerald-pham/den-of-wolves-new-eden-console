@@ -111,3 +111,11 @@ it('gives a facilitator reading through the projection the combined stream witho
   expect(wire).not.toContain('salt-for-test');
   expect(session.fleetTicker).not.toHaveProperty('split');
 });
+
+it('claims no limited reach while the stored ticker has not yet been split for the parts', async () => {
+  // A fleet split before this release keeps one stream until the next partition confirmation.
+  records['sessions/s1']!.fleetTicker = JSON.parse(JSON.stringify(
+    publishFleetTicker('s1', emptyFleetTickerState(), atc, now))) as Record<string, unknown>;
+  const { session } = await read(request('press'));
+  expect(session).not.toHaveProperty('broadcastAudience');
+});
