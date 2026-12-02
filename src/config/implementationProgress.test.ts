@@ -15,6 +15,31 @@ const catalog = JSON.parse(inputs.catalogSource) as {
   prompts: Array<{ id: string; status: string; changeClass: string; releases: string[]; evidenceIds: string }>;
   evidence: Array<Record<string, string>>;
 };
+type Prompts = Array<{ id: string; status: string }>;
+const tally = (prompts: Prompts) => {
+  const count = (status: string) => prompts.filter(row => row.status === status).length;
+  return {
+    done: count('done'), partial: count('partial'), active: count('in-progress'),
+    missing: count('missing'), blocked: count('blocked'), total: prompts.length,
+  };
+};
+/**
+ * The changelog as a release writes it: the current entry records the given catalog's counts. Tests start
+ * from this instead of the checked-in entry, which lags the catalog between a closeout and the next release.
+ */
+const releasedChangelog = (prompts: Prompts, override: Partial<{ percentage: string }> = {}) => {
+  const counts = tally(prompts);
+  const percentage = override.percentage ?? `${((counts.done / counts.total) * 100).toFixed(2)}%`;
+  return inputs.changelogSource.replace(/implementationProgress:\s*{[\s\S]*?}/, `implementationProgress: {
+      completed: ${counts.done}, total: ${counts.total}, percentage: '${percentage}',
+      done: ${counts.done}, partial: ${counts.partial}, active: ${counts.active}, missing: ${counts.missing}, blocked: ${counts.blocked},
+    }`);
+};
+const released = () => structuredClone(catalog) as unknown as { prompts: Prompts };
+const validate = (edited: { prompts: Prompts }, changelogSource: string) => validateImplementationProgress({
+  ...inputs, catalogSource: JSON.stringify(edited), changelogSource,
+});
+
 const pc09Ids = '471 472 473 580 605a 474 475 476 477 478 479 480 481 482 483 484 490 491 492 493 494 621 214 503a 506 508 513 514 516 517 519 520 521 521a 521b 524 645 523b 523c 524b 524c 524d 528 529 537 538 539 540 180'.split(' ');
 
 describe('catalog-backed implementation progress', () => {
@@ -52,7 +77,8 @@ describe('catalog-backed implementation progress', () => {
     expect(pc08?.implementationProgress).toMatchObject({
       completed: 654, total: 751, percentage: '87.08%', partial: 10, missing: 87,
     });
-    expect(catalog.prompts.filter(row => row.status === 'done' && !pc09Ids.includes(row.id))).toHaveLength(666);
+    expect(catalog.prompts.filter(row => row.status === 'done' && !pc09Ids.includes(row.id)))
+      .toHaveLength(tally(catalog.prompts).done - pc09Ids.length);
     expect(CHANGELOG.find(entry => entry.version === '0.5.65')?.implementationProgress?.completed).toBe(605);
     expect(CHANGELOG.find(entry => entry.version === '0.5.66')?.implementationProgress?.completed).toBe(605);
     expect(pc08?.implementationPrompts?.map(String)).not.toContain('605a');
@@ -70,16 +96,21 @@ describe('catalog-backed implementation progress', () => {
       completed: 703, total: 751, percentage: '93.61%',
       done: 703, partial: 6, active: 0, missing: 42, blocked: 0,
     });
-    expect(catalog.prompts.filter(row => row.status === 'done')).toHaveLength(715);
-    expect(catalog.prompts.filter(row => row.status === 'partial')).toHaveLength(15);
-    expect(catalog.prompts.filter(row => row.status === 'missing')).toHaveLength(21);
+    const now = tally(catalog.prompts);
+    const recorded = CHANGELOG[0]?.implementationProgress;
+    if (!recorded) throw new Error('Expected the current release entry to record its progress.');
+    expect(now.total).toBe(recorded.total);
+    expect(now.done).toBeGreaterThanOrEqual(recorded.done);
+    expect(now.done + now.partial + now.active).toBeGreaterThanOrEqual(recorded.done + recorded.partial + recorded.active);
     expect(catalog.prompts.find(row => row.id === '605a')?.evidenceIds.split(';'))
       .toContain('E-PC09-P605A-ACTIVATION-20261004');
   });
 
   it('derives the current summary from the catalog and requires the current changelog totals to match', () => {
-    const result = validateImplementationProgress(inputs);
+    const live = validateImplementationProgress(inputs);
+    const result = validate(released(), releasedChangelog(catalog.prompts));
 
+    expect(live.errors).toEqual([]);
     expect(result.errors).toEqual([]);
     expect(result.summary?.total).toBe(catalog.prompts.length);
     expect(formatImplementationProgress(result.summary)).toContain(
@@ -90,18 +121,18 @@ describe('catalog-backed implementation progress', () => {
       completed: result.summary?.complete,
       total: result.summary?.total,
       blocked: result.summary?.blocked,
+      state: 'current',
     });
   });
 
   it('accepts a one-field status edit and derives all lifecycle metadata from it', () => {
-    const edited = structuredClone(catalog) as unknown as {
-      prompts: Array<{ id: string; status: string }>;
-    };
+    const edited = released();
+    const changelogSource = releasedChangelog(edited.prompts);
     const target = edited.prompts[0];
     if (!target) throw new Error('Catalog fixture has no first prompt.');
-    const before = validateImplementationProgress({ ...inputs, catalogSource: JSON.stringify(edited) });
+    const before = validate(edited, changelogSource);
     target.status = target.status === 'done' ? 'partial' : 'done';
-    const after = validateImplementationProgress({ ...inputs, catalogSource: JSON.stringify(edited) });
+    const after = validate(edited, changelogSource);
 
     expect(before.errors).toEqual([]);
     expect(after.errors.join('\n')).toContain('changelog');
@@ -153,28 +184,6 @@ describe('catalog-backed implementation progress', () => {
   });
 
   describe('after a verified closeout, before the next release entry', () => {
-    type Prompts = Array<{ id: string; status: string }>;
-    const tally = (prompts: Prompts) => {
-      const count = (status: string) => prompts.filter(row => row.status === status).length;
-      return {
-        done: count('done'), partial: count('partial'), active: count('in-progress'),
-        missing: count('missing'), blocked: count('blocked'), total: prompts.length,
-      };
-    };
-    /** The changelog as a release writes it: the current entry records the given catalog's counts. */
-    const releasedChangelog = (prompts: Prompts, override: Partial<{ percentage: string }> = {}) => {
-      const counts = tally(prompts);
-      const percentage = override.percentage ?? `${((counts.done / counts.total) * 100).toFixed(2)}%`;
-      return inputs.changelogSource.replace(/implementationProgress:\s*{[\s\S]*?}/, `implementationProgress: {
-      completed: ${counts.done}, total: ${counts.total}, percentage: '${percentage}',
-      done: ${counts.done}, partial: ${counts.partial}, active: ${counts.active}, missing: ${counts.missing}, blocked: ${counts.blocked},
-    }`);
-    };
-    const released = () => structuredClone(catalog) as unknown as { prompts: Prompts };
-    const validate = (edited: { prompts: Prompts }, changelogSource: string) => validateImplementationProgress({
-      ...inputs, catalogSource: JSON.stringify(edited), changelogSource,
-    });
-
     it('reports a closeout since the release as awaiting the next release entry, not a mismatch', () => {
       const edited = released();
       const changelogSource = releasedChangelog(edited.prompts);
