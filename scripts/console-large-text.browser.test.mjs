@@ -1918,3 +1918,33 @@ test('on a 320 px phone with 200% text and Safari\'s SF Mono width, the facilita
     'the facilitator console shows the three headings');
   assert.deepEqual(split.map(shownSplit), [], 'facilitator console headings split at 320x844, 32px root');
 });
+
+// Found follow-up #642: the facilitator's election workspace on /gm takes its look from the
+// election screen's stylesheet, which only the election routes loaded. On a fresh /gm
+// load, with no visit to the election screen, it showed as unstyled browser controls.
+// The expected values are the election screen's own: a bordered grid panel, an uppercase
+// eyebrow, 0.68rem labels and legends, and 44 px fields.
+test('on a fresh load of /gm, the facilitator\'s election workspace is styled as the election screen styles it (#642)', async () => {
+  let look;
+  await withConsolePage({name: 'gm-election', route: '/gm', state: gmPreparedSession(),
+    ready: '.gm-console .presidential-election-workspace'}, DESKTOP, async (page) => {
+    await page.locator('.gm-console .presidential-election-workspace').scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${EVIDENCE}/gm-election-workspace-1440x900.png`});
+    look = await page.evaluate(() => {
+      const workspace = document.querySelector('.gm-console .presidential-election-workspace');
+      const style = (element) => getComputedStyle(element);
+      const legend = workspace.querySelector('legend');
+      const field = workspace.querySelector('select');
+      return {
+        display: style(workspace).display,
+        border: `${style(workspace).borderTopWidth} ${style(workspace).borderTopStyle}`,
+        eyebrow: style(workspace.querySelector(':scope > header > p:first-child')).textTransform,
+        legend: style(legend).fontSize,
+        label: style(workspace.querySelector('form label')).fontSize,
+        fieldHeight: Math.round(field.getBoundingClientRect().height) >= 44,
+      };
+    });
+  }, {});
+  assert.deepEqual(look, {display: 'grid', border: '1px solid', eyebrow: 'uppercase', legend: '10.88px', label: '10.88px',
+    fieldHeight: true}, 'the facilitator election workspace on a fresh /gm load');
+});
