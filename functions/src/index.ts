@@ -124,6 +124,7 @@ import {
   buildPresidentActionPressLogEntry,
   buildShuttleSurvivorTransferPressLogEntry,
   buildSurvivorChangePressLogEntry,
+  pressLogAudienceShipId,
   pressLogDocumentId,
   type PressLogEvent,
 } from './pressLogEvent';
@@ -1394,7 +1395,9 @@ export const getBoardingSecurityTeamLocations = onCall((request) =>
 
 /** Persist server-authoritative source events to the Press-only intake. */
 function writePressLogEvent(tx: DomainWriter, sessionId: string, event: PressLogEvent): void {
-  tx.set(db.doc(`sessions/${sessionId}/pressLog/${pressLogDocumentId(event)}`), { ...event });
+  tx.set(db.doc(`sessions/${sessionId}/pressLog/${pressLogDocumentId(event)}`), {
+    ...event, audienceShipId: pressLogAudienceShipId(event),
+  });
 }
 
 // Keep request bounds tied to the printed/domain catalogs. The resolver still
@@ -18670,7 +18673,19 @@ async function groupNoteAuthority(tx: Transaction, sessionId: string, uid: strin
   }
   try { ordinaryFleetCommunicationGroup(group.id, expectedGroupId); }
   catch { throw new HttpsError('permission-denied', 'Ordinary notes cannot cross fleet groups.'); }
+  // #649: a member who joined mid-split and holds no role or seat waits in the
+  // initial group only as a holding place; they belong to no part until the
+  // facilitator's role assignment places them with their ship (#646).
+  if (parsedGroups.length > 1 && isUnplacedSplitJoiner(player)) {
+    throw new HttpsError('permission-denied', 'Group notes open once the facilitator gives you a role in your part of the fleet.');
+  }
   return group;
+}
+
+/** A member with no role, replacement role, seat or console yet: a late joiner waiting to be placed. */
+function isUnplacedSplitJoiner(player: Pick<DocumentSnapshot, 'get'>): boolean {
+  return typeof player.get('assignedRoleId') !== 'string' && player.get('replacementRoleId') == null &&
+    typeof player.get('seatId') !== 'string' && typeof player.get('activeConsoleRoleId') !== 'string';
 }
 function storedGroupNotes(snapshot: DocumentSnapshot, groupId: string): readonly FleetGroupNote[] {
   if (!snapshot.exists) return [];
@@ -18846,6 +18861,14 @@ export const relayPdfColonelNews = onCall(async request => {
         if (data.handToPress && session.get('pressEnabled') === false) {
           throw commandError('failed-precondition',
             'The Press is not enabled. Relay without the Press hand-off.', 'conflict');
+        }
+        // #649: while the fleet is split, the hand-off reaches only a Press Officer in the Colonel's part.
+        const pressHolderUid = session.get('pressHolderUid');
+        if (data.handToPress && typeof pressHolderUid === 'string' && !admitFleetPart(
+          await readFleetParts(tx, data.sessionId, session), { playerUid: uid }, { playerUids: [pressHolderUid] },
+        ).admitted) {
+          throw commandError('failed-precondition',
+            'The Press Officer is with another part of the fleet. Relay without the Press hand-off.', 'conflict');
         }
         const cycle = sessionTurn(session.get('currentTurn'));
         const writes = recordCommandWrites();

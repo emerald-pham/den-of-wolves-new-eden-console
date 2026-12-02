@@ -203,6 +203,23 @@ export function buildPdfNewsRelayPressLogEntry(input: EventEnvelopeInput & Reado
   return { type: 'pdf-news-relay', ...envelope(input), text };
 }
 
+/**
+ * The ship whose part of a split fleet may read this entry (#649): the vessel
+ * whose survivors changed, the evacuation's source, the purged ship, the
+ * President's Dione and the P.D.F. Colonel's Refinery 124. The rules let the
+ * Press read an entry only while its audience ship is in the Press Officer's
+ * part, or while that part holds the whole fleet.
+ */
+export function pressLogAudienceShipId(event: PressLogEvent): string {
+  switch (event.type) {
+    case 'survivor-change': return event.vesselId;
+    case 'survivor-transfer': return event.sourceShipId;
+    case 'commissar-purge': return event.shipId;
+    case 'president-action': return 'dione';
+    case 'pdf-news-relay': return 'refinery-124';
+  }
+}
+
 /** Stable per-source document IDs make retries and transaction recovery idempotent. */
 export function pressLogDocumentId(event: PressLogEvent): string {
   const digest = createHash('sha256')
