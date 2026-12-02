@@ -1324,3 +1324,83 @@ it('finishes on the held draw after the facilitator hands an unpinned Pallas to 
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
   expect(entropy.randomInt).not.toHaveBeenCalled();
 });
+
+// b2fix5 R2: the broken craft is itself a boarding-support craft. Its ghost
+// holder leaves the Pallas out of support, so boarding completes and the draw
+// is held. Handing it to the Press Officer aboard AEGIS gives it a real holder,
+// which must not re-open boarding (a Pallas relocation) or change the draw.
+async function holdWithGhostHeldPallas(alsoBreakPress = false): Promise<void> {
+  completeBoardingFixture();
+  put(`${sessionPath}/players/press-1`, { uid: 'press-1', role: 'player', connected: true,
+    assignedRoleId: 'press-officer', activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1' });
+  const group = fields(`${sessionPath}/fleetGroups/fleet-1`);
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'],
+    memberUids: [...(group.memberUids as string[]), 'press-1'],
+    memberShipIds: { ...(group.memberShipIds as Fields), 'press-1': 'aegis' } });
+  const aegisLeft = new Set(['armoured-hull-i', 'storage']);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, {
+    activeRoleIds: ['executive-officer', 'press-officer'],
+    shipDamage: { ...damage, aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => !aegisLeft.has(systemId)), destroyed: false } },
+    shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    shuttleControl: {
+      pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo-1',
+        holderUid: 'ghost', revision: 3 },
+      ...(alsoBreakPress ? { 'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer',
+        ownerUid: 'commander-1', holderUid: 'commander-1', revision: 2 } } : {}),
+    },
+  });
+  storeVisitLogForCurrentDockings();
+  await special('commander-1', { kind: 'commander', targetShipId: null }, 'ghost-no-commander');
+  // The ghost-held Pallas is no boarding support, so no relocation is offered.
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'xo-1')))
+    .resolves.toMatchObject({ type: 'wolf-boarding-special-choice-unavailable' });
+  await crewDefence(0);
+  entropy.randomInt.mockImplementation((_min: number, upperBound?: number) => (upperBound ?? 1) - 1);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding' } });
+  expect(fields(attackPath).heldFinalization).toBeDefined();
+  put(`${sessionPath}/players/gm-1`, { uid: 'gm-1', role: 'gm', connected: true });
+  put(`${sessionPath}/gmInstances/gm-instance`, { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  // From here a fresh draw would always recycle the Armoured Hull and AEGIS would survive.
+  entropy.randomInt.mockReset().mockReturnValue(0);
+}
+
+it('finishes on the held draw when the remedy gives a ghost-held support craft a real holder', async () => {
+  await holdWithGhostHeldPallas();
+  await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-handoff-ghost-pallas',
+    instanceId: 'gm-instance', shuttleId: 'pallas', action: 'handoff', targetUid: 'press-1',
+    expectedRevision: 3 }, 'gm-1'));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
+  expect(fields(attackPath).boardingRelocationChoices ?? {}).not.toHaveProperty('pallas');
+  expect(visitsOf('pallas')).toEqual([['docked', 'aegis']]);
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+});
+
+it('offers no boarding choice while the hold stands after a remedy gives a support craft a real holder', async () => {
+  await holdWithGhostHeldPallas(true);
+  await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-handoff-ghost-pallas',
+    instanceId: 'gm-instance', shuttleId: 'pallas', action: 'handoff', targetUid: 'press-1',
+    expectedRevision: 3 }, 'gm-1'));
+  // The Press shuttle custody is still broken, so the hold stands.
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding' } });
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'press-1')))
+    .resolves.toMatchObject({ type: 'wolf-boarding-special-choice-unavailable' });
+  await expect(special('press-1', { kind: 'relocation', craftId: 'pallas', targetShipId: 'dione',
+    expectedControlRevision: 4 }, 'press-pallas-relocation')).rejects.toBeDefined();
+  expect((fields(sessionPath).shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'pallas'))
+    .toMatchObject({ shipId: 'aegis' });
+
+  await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-handoff-press',
+    instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'handoff', targetUid: 'press-1',
+    expectedRevision: 2 }, 'gm-1'));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+});
