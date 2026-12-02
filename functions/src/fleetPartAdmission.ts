@@ -1,4 +1,6 @@
-import type { FleetGroupRecord } from './fleetGroups';
+import { getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
+import { commandError } from './commandErrors';
+import { fleetGroupRecord, type FleetGroupRecord } from './fleetGroups';
 
 /**
  * One admission rule for every command that names another ship, player or
@@ -53,4 +55,36 @@ export function admitFleetPart(
   const inside = (targets.shipIds ?? []).every(shipId => part.vesselIds.includes(shipId)) &&
     (targets.playerUids ?? []).every(uid => part.memberUids.includes(uid));
   return inside ? { admitted: true } : { admitted: false, reason: 'target-outside' };
+}
+
+/** Refuse a command whose named target, or whose console's ship, is in another part of the fleet. */
+export function requireFleetPartAdmitted(
+  parts: readonly FleetGroupRecord[] | undefined,
+  anchor: FleetPartAnchor,
+  targets: FleetPartTargets,
+  refusal: string = FLEET_PART_TARGET_REFUSAL,
+): void {
+  if (!admitFleetPart(parts, anchor, targets).admitted) throw commandError('permission-denied', refusal, 'unauthorized');
+}
+
+/**
+ * The fleet's parts, read inside the caller's transaction, or undefined while
+ * the fleet has never split: before the first confirmed partition
+ * (`fleetPartitionRevision`) the fleet is one part and nothing more is read.
+ * A malformed partition marker or part fails closed.
+ */
+export async function readFleetParts(
+  tx: Transaction, sessionId: string, session: Pick<DocumentSnapshot, 'get'>,
+): Promise<readonly FleetGroupRecord[] | undefined> {
+  const marker = session.get('fleetPartitionRevision');
+  if (marker === undefined) return undefined;
+  if (!Number.isSafeInteger(marker) || (marker as number) < 1) {
+    throw commandError('failed-precondition', 'Fleet partition authority is malformed.', 'conflict');
+  }
+  const snapshots = await tx.get(getFirestore().collection(`sessions/${sessionId}/fleetGroups`));
+  const parts = snapshots.docs.map(snapshot => fleetGroupRecord(snapshot.data()));
+  if (parts.some(part => !part)) {
+    throw commandError('failed-precondition', 'Fleet group authority is malformed; refresh before continuing.', 'conflict');
+  }
+  return parts as FleetGroupRecord[];
 }

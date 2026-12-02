@@ -380,8 +380,8 @@ import {
 import { planFleetTaxiTransfer, planKnownSystemSharing, type FleetTaxiPayload } from './fleetGroupOperations';
 import {
   FLEET_PART_CONSOLE_REFUSAL,
-  FLEET_PART_TARGET_REFUSAL,
-  admitFleetPart,
+  readFleetParts,
+  requireFleetPartAdmitted,
   type FleetPartAnchor,
   type FleetPartTargets,
 } from './fleetPartAdmission';
@@ -8055,34 +8055,7 @@ function playerDenials(message: string): Readonly<Partial<Record<AdmissionDenial
   };
 }
 
-/**
- * The fleet's parts for the shared fleet-part admission (#647), or undefined
- * while the fleet has never split: before the first confirmed partition the
- * fleet is one part and nothing more is read. A malformed part fails closed.
- */
-async function readFleetParts(
-  tx: Transaction, sessionId: string, session: DocumentSnapshot,
-): Promise<readonly FleetGroupRecord[] | undefined> {
-  if (!hasFleetPartition(session)) return undefined;
-  const snapshots = await tx.get(db.collection(`sessions/${sessionId}/fleetGroups`));
-  const parts = snapshots.docs.map(snapshot => fleetGroupRecord(snapshot.data()));
-  if (parts.some(part => !part)) {
-    throw commandError('failed-precondition', 'Fleet group authority is malformed; refresh before continuing.', 'conflict');
-  }
-  return parts as FleetGroupRecord[];
-}
-
-/** Refuse a command whose named target, or whose console's ship, is in another part of the fleet (#647). */
-function requireFleetPartAdmitted(
-  parts: readonly FleetGroupRecord[] | undefined,
-  anchor: FleetPartAnchor,
-  targets: FleetPartTargets,
-  refusal: string = FLEET_PART_TARGET_REFUSAL,
-): void {
-  if (!admitFleetPart(parts, anchor, targets).admitted) throw commandError('permission-denied', refusal, 'unauthorized');
-}
-
-/** Read the parts, then apply the shared fleet-part admission. */
+/** Read the parts, then apply the shared fleet-part admission (#647). */
 async function requireFleetPart(
   tx: Transaction, sessionId: string, session: DocumentSnapshot,
   anchor: FleetPartAnchor, targets: FleetPartTargets, refusal?: string,
