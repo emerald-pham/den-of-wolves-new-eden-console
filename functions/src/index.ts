@@ -48682,8 +48682,11 @@ export const setFleetRedAlert = onCall<{
           ...(turnPhase ? { turnPhase } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        writeFleetTickerAudit(writes, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
-          fleetTicker.current?.id, serverTime);
+        // Every member can list session events, so a part's warning leaves no event there.
+        if (split === undefined) {
+          writeFleetTickerAudit(writes, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
+            fleetTicker.current?.id, serverTime);
+        }
       return { kind: 'commit', reply: fleetRedAlert, writes: writes.writes };
     };
     const { reply } = fingerprint
@@ -48752,7 +48755,10 @@ export const publishPressDispatch = onCall<{
       dispatches: pressDispatchesForAudience(pressDispatch.dispatches, fleetTicker, audienceGroupId) };
     // The ticker audit is written before the session update, as before.
     const writes = recordCommandWrites();
-    writeFleetTickerAudit(writes, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
+    // Every member can list session events, so a part's broadcast leaves no event there.
+    if (audienceGroupId === undefined) {
+      writeFleetTickerAudit(writes, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
+    }
     return { kind: 'commit', reply, writes: [...writes.writes, { kind: 'update', reference: ref, fields: {
       pressDispatch,
       fleetTicker,
@@ -48835,7 +48841,10 @@ export const dismissPressDispatch = onCall<{
       dispatches: pressDispatchesForAudience(pressDispatch.dispatches, fleetTicker, audienceGroupId) };
     // The ticker audit is written before the session update, as before.
     const writes = recordCommandWrites();
-    writeFleetTickerAudit(writes, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
+    // Every member can list session events, so a part's withdrawal leaves no event there.
+    if (audienceGroupId === undefined) {
+      writeFleetTickerAudit(writes, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
+    }
     return { kind: 'commit', reply, writes: [...writes.writes, { kind: 'update', reference: ref,
       fields: { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() } }] };
     };
