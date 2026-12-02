@@ -1175,6 +1175,7 @@ it('shows an update prompt without blocking the current session surface', async 
 
 it('reopens the personnel count when a member held for placement mid-split is given a role in the same group (#654)', async () => {
   // A mid-split joiner waits in fleet-1 with no role; the rules deny them the roster until they are placed.
+  useSessionStore.getState().setSession({ ...useSessionStore.getState().session!, phase: 'active', fleetPartitionRevision: 1 });
   useSessionStore.getState().setMe({ ...connectedPlayer('u1'), fleetGroupId: 'fleet-1', assignedRoleId: null, replacementRoleId: null });
   const listeners: Array<{ onPlayers: (players: readonly Player[]) => void; ended: boolean }> = [];
   vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
