@@ -32,7 +32,7 @@ test('generated views use one tracker-resolved catalog snapshot', async () => {
     const progress = await readFile(resolve(cwd, 'docs/IMPLEMENTATION_PROGRESS.md'), 'utf8');
     const plan = await readFile(resolve(cwd, 'docs/IMPLEMENTATION_PLAN.md'), 'utf8');
     const dependencies = await readFile(resolve(cwd, 'docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md'), 'utf8');
-    assert.match(progress, /714 done · 12 partial · 25 missing/);
+    assert.match(progress, /715 done · 16 partial · 20 missing/);
     assert.match(progress, /^\| 181 \| partial \|/m);
     assert.match(plan, /^- \[ \] Prompt 181$/m);
     assert.match(dependencies, /^\| 181 \|[^\n]*\| partial \|/m);
