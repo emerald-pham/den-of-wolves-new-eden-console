@@ -23115,9 +23115,19 @@ export const adjudicateFailedJump = onCall<{
         );
         // The left-play rule reads the ship as this jump's damage leaves it
         // (b2fix4 finding 6): a group whose last ship in play the hit destroyed
-        // never fails on pursuit.
+        // never fails on pursuit. Emergency eligibility reads the unrest and
+        // mutiny the hit writes too (b2fix5 R3): a ship it put in mutiny
+        // cannot take the emergency jump.
+        const storedUnrest = session.get('shipUnrest');
+        const storedMutinies = session.get('shipMutinies');
+        const mutinyAfterHit = damageConsequences[`shipMutinies.${shipId}`];
         const sessionAfterDamage = sessionWithFields(sessionAfterJumpHit(session, shipId, damageConsequences), {
           shipDamage: { ...shipDamage(session.get('shipDamage')), [shipId]: nextDamage },
+          shipUnrest: { ...(isRecord(storedUnrest) ? storedUnrest : {}),
+            [shipId]: damageConsequences[`shipUnrest.${shipId}`] },
+          ...(mutinyAfterHit !== undefined
+            ? { shipMutinies: { ...(isRecord(storedMutinies) ? storedMutinies : {}), [shipId]: mutinyAfterHit } }
+            : {}),
         });
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           sessionAfterDamage, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
