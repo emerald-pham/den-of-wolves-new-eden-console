@@ -1809,15 +1809,29 @@ async function measureWolfCommanderFit(page) {
         right: Math.min(innerWidth, box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)),
       };
     };
+    // Each content edge is measured inward from the role brief screen, not from the
+    // role brief's or panel's own box: a control wider than its column (REROLL SELECTED
+    // DICE, typography recheck of 0.5.90c) widens the brief past the phone, and the
+    // panel's and brief's own edges move out with it.
+    const inset = (outer, element) => {
+      const style = getComputedStyle(element);
+      return {
+        left: outer.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+        right: outer.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight),
+      };
+    };
     const panel = document.querySelector('.wolf-commander-panel');
-    const brief = contentEdges(panel.closest('.role-brief'));
-    const inner = contentEdges(panel);
+    const roleBrief = panel.closest('.role-brief');
+    const screen = contentEdges(roleBrief.closest('.role-brief-screen'));
+    const brief = inset(screen, roleBrief);
+    const inner = inset(brief, panel);
     const check = (element, {left, right}, where) => {
       const box = element.getBoundingClientRect();
       if (box.width <= 2) return;
       if (box.right > right + 0.5) problems.push(`${describe(element)} ends at ${Math.round(box.right)}, past ${where} at ${Math.round(right)}`);
       if (box.left < left - 0.5) problems.push(`${describe(element)} starts at ${Math.round(box.left)}, before ${where} at ${Math.round(left)}`);
     };
+    check(roleBrief, screen, 'the role brief screen\'s content edge');
     check(panel, brief, 'the role brief\'s content edge');
     for (const element of panel.querySelectorAll('h2, p, span, strong, small, legend, label, input, button, select')) {
       check(element, inner, 'the targeting panel\'s content edge');
