@@ -11,7 +11,7 @@ import {inflateSync} from 'node:zlib';
 import {join, resolve} from 'node:path';
 import test, {after, before} from 'node:test';
 import {createServer, preview} from 'vite';
-import {chromium} from 'playwright';
+import {chromium, webkit} from 'playwright';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -991,13 +991,14 @@ const panelsHarness = {
 
 // Opens one harness scene at a viewport with `rootFontSize` from the first layout, then runs `check`.
 // `sfMonoWidth` paints the monospace stack at SF Mono's advance, as withConsolePage does.
-async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sfMonoWidth = false}) {
+// `engine` opens the page in another launched browser (real WebKit) instead of Chromium.
+async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sfMonoWidth = false, engine = browser}) {
   const cacheDir = await mkdtemp(join(tmpdir(), 'large-text-panels-vite-'));
   const devServer = await createServer({
     configFile: resolve('vite.config.ts'), cacheDir, logLevel: 'error', plugins: [panelsHarness],
     server: {host: '127.0.0.1', port: 0, strictPort: false, hmr: false},
   });
-  const context = await browser.newContext({viewport, deviceScaleFactor: 1, reducedMotion: 'reduce'});
+  const context = await engine.newContext({viewport, deviceScaleFactor: 1, reducedMotion: 'reduce'});
   try {
     await devServer.listen();
     const address = devServer.httpServer.address();
@@ -1948,3 +1949,82 @@ test('on a fresh load of /gm, the facilitator\'s election workspace is styled as
   assert.deepEqual(look, {display: 'grid', border: '1px solid', eyebrow: 'uppercase', legend: '10.88px', label: '10.88px',
     fieldHeight: true}, 'the facilitator election workspace on a fresh /gm load');
 });
+
+// Found follow-up #643: in WebKit at 200% text on 320 and 390 px phones, the Battle
+// Sheet's Wolf range hit selects widen the page to about 495 px. WebKit lays out a
+// closed select's chosen text (Choose a live contact, about 415 px at 32 px) at its
+// full width and, unless the select itself clips, counts it as overflow of every
+// box around it, although it paints only what fits inside the select. Chromium always
+// clips a select (its computed overflow stays clip whatever the page sets), so in
+// Chromium this check measures what WebKit adds: unless a page rule in effect gives a
+// hit select a clipping overflow or paint containment, where its chosen text would end.
+async function measureWebKitSelectReach(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const pageClips = (element) => {
+      const clips = (style) => ['overflow', 'overflow-x', 'overflow-inline']
+        .some((property) => /^(hidden|clip|auto|scroll)\b/.test(style.getPropertyValue(property)))
+        || /\b(paint|strict|content)\b/.test(style.getPropertyValue('contain'));
+      const walk = (rules) => [...rules].some((rule) => {
+        if (rule instanceof CSSMediaRule) return matchMedia(rule.conditionText).matches && walk(rule.cssRules);
+        if (rule instanceof CSSSupportsRule || rule instanceof CSSLayerBlockRule) return walk(rule.cssRules);
+        return rule instanceof CSSStyleRule && element.matches(rule.selectorText) && clips(rule.style);
+      });
+      return clips(element.style) || [...document.styleSheets].some((sheet) => walk(sheet.cssRules));
+    };
+    for (const select of document.querySelectorAll('.ship-console__identity .wolf-range-action select')) {
+      const box = select.getBoundingClientRect();
+      if (box.width <= 2) continue;
+      const style = getComputedStyle(select);
+      if (pageClips(select)) continue;
+      const probe = document.createElement('span');
+      Object.assign(probe.style, {font: style.font, letterSpacing: style.letterSpacing, whiteSpace: 'pre',
+        position: 'absolute', visibility: 'hidden'});
+      probe.textContent = select.selectedOptions[0]?.textContent ?? '';
+      document.body.append(probe);
+      const reach = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)
+        + probe.getBoundingClientRect().width + parseFloat(style.paddingRight);
+      probe.remove();
+      if (reach > innerWidth + 0.5) {
+        problems.push(`select "${select.getAttribute('aria-label')}" (${Math.round(box.left)}-${Math.round(box.right)}) lets WebKit count "${probe.textContent}" out to ${Math.round(reach)}px`);
+      }
+    }
+    return problems;
+  });
+}
+
+test('on 320 and 390 px phones with 200% text, the Battle Sheet\'s Wolf range target choices leave WebKit no sideways scroll (#643)', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withHarnessPanel('battle-sheet', viewport, '.wolf-range-action__target-choice select', async (page) => {
+      const {scroll, reaching} = await measurePageScroll(page);
+      const problems = [...await measureWebKitSelectReach(page)];
+      if (scroll > 0) problems.push(`page scrolls ${scroll}px sideways: ${reaching.join('; ')}`);
+      if (problems.length > 0) failures.push(`${viewport.width}px:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(failures, [], `Battle Sheet hit selects at 200% text:\n${failures.join('\n')}`);
+});
+
+// The same scene in real WebKit, when it is installed (CI installs Chromium only).
+// CONSOLE_TEXT_WEBKIT_EXECUTABLE names a WebKit build when Playwright's own is missing.
+let webkitBrowser;
+try {
+  webkitBrowser = await webkit.launch(process.env.CONSOLE_TEXT_WEBKIT_EXECUTABLE
+    ? {executablePath: process.env.CONSOLE_TEXT_WEBKIT_EXECUTABLE} : {});
+} catch {
+  webkitBrowser = undefined;
+}
+after(async () => { await webkitBrowser?.close(); });
+
+test('in WebKit on 320 and 390 px phones with 200% text, the Battle Sheet page does not scroll sideways (#643)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const failures = [];
+    for (const viewport of [NARROW_PHONE, PHONE]) {
+      await withHarnessPanel('battle-sheet', viewport, '.wolf-range-action__target-choice select', async (page) => {
+        const scroll = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        if (scroll > 0) failures.push(`${viewport.width}px: page scrolls ${scroll}px sideways`);
+      }, {rootFontSize: '32px', engine: webkitBrowser});
+    }
+    assert.deepEqual(failures, [], `Battle Sheet in WebKit at 200% text:\n${failures.join('\n')}`);
+  });
