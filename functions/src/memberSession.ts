@@ -273,8 +273,9 @@ function projectBroadcastAudience(
   scope: MemberSessionScope,
   result: Record<string, unknown>,
 ): void {
-  if (scope.fleetSplit === true) result.broadcastAudience = { vesselIds: [...(scope.fleetGroupVesselIds ?? [])] };
   if (root.fleetTicker === undefined || fleetTickerState(root.fleetTicker).split === undefined) return;
+  // Name the reach only when broadcasts are actually confined to the reader's part.
+  if (scope.fleetSplit === true) result.broadcastAudience = { vesselIds: [...(scope.fleetGroupVesselIds ?? [])] };
   result.fleetTicker = fleetTickerAudienceView(root.fleetTicker, scope.groupId);
   const dispatch = record(root.pressDispatch);
   const dispatches = Array.isArray(dispatch.dispatches) ? dispatch.dispatches : [];
