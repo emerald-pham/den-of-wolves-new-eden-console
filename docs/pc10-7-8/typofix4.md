@@ -108,9 +108,16 @@ change only by the rem growth. The phone caps apply only at 36rem, 42rem and
 - `npm run test:typography:release-gate`: 14 pass.
 - `npm run test:typography:browser`: passed (56 PC01 cases, 7 surfaces,
   4 viewports).
-- `npm run test:ticker:browser`, `npm run lint`, `npm run build`,
-  `node scripts/check-bundle-size.mjs` and `git diff --check`: see the lane
-  report, run after merging the integration tip.
+- `npm run test:ticker:browser`: passed (smoke matrix and both lifecycle
+  proofs), before the merge.
+- `npx vitest run --project unit src/repositoryGuidance.test.ts`: 44 pass.
+  `npm run coordination:docs`: passed.
+- After merging the integration tip `e84b9a299`, this lane reran the large-text
+  file, font consistency and release gate with the same results. It also ran
+  `npm run lint` (0 errors; 23 hook-dependency warnings already there, in files
+  this lane does not touch), `npm run build`, `npm run build --prefix functions`
+  and `git diff --check`, which all pass. `node scripts/check-bundle-size.mjs`
+  passed on the lane build.
 
 ## Assumptions
 
