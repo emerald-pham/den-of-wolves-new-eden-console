@@ -1,0 +1,273 @@
+#!/usr/bin/env node
+// #651 (absorbing the #648 splitwolf follow-up): one native emulator Wolf attack
+// on a split fleet, driven through declaration, ranges and boarding. Only the
+// attacked part defends the attack and reads its member view; the other part's
+// crew are refused every defence and keep playing.
+//
+// Evidence class: normal authenticated local emulator gameplay on this
+// worktree's own row (Auth, Functions and Firestore emulators), production
+// callables through scripts/wolf-attack-driver.mjs (the PC07 complete attack:
+// real maintenance, replacements, declaration, force field, Wolf Commander,
+// launch decisions, Command and Control, ranges, boarding). 18 players, so
+// every core ship and captain is seated.
+//
+// The split: in Cycle 2 Coordination the facilitator moves Dione and Refinery
+// 124 one system away with the ordinary `moveShipToLocation` tool (as the PC07
+// split proof does) and confirms the partition with `confirmFleetPartition`.
+// The attacked part is the AEGIS (with the docked Gorgoneion), Icebreaker,
+// Shepherd and Quellon. The other part holds the two launch hosts outside the
+// AEGIS: the Maliades (Dione) and the P.D.F. Escort Wing (Refinery 124).
+// The attack window names the attacked part's fleet group, as the facilitator
+// must when the fleet is split.
+//
+// Disclosed shortcuts, as in the PC07 proof: the local GM access grant and the
+// driver's Team Phase clock acceleration. Dice are the server's.
+//
+// Run: `npm run emulators:configure -- auto` (never row 6 on this machine), then
+// `node scripts/test-pc10-split-wolf-attack.emulator.mjs`. Evidence JSON goes to
+// PC10_SPLIT_WOLF_EVIDENCE_DIR (default: OS temp dir).
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { enterReconnectRow, repository } from './pc10-3-reconnect-harness.mjs';
+
+const script = 'node scripts/test-pc10-split-wolf-attack.emulator.mjs';
+const OTHER_PART = ['dione', 'refinery-124'];
+const ATTACKED_PART = ['aegis', 'icebreaker', 'quellon', 'shepherd'];
+const DENIALS = ['FAILED_PRECONDITION', 'PERMISSION_DENIED', 'INVALID_ARGUMENT'];
+
+if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
+  const { createPc07AuthenticatedSession } = await import('./pc07-authenticated-session.mjs');
+  const { createWolfAttackDriver } = await import('./wolf-attack-driver.mjs');
+  const require = createRequire(join(repository, 'functions/package.json'));
+  const { STAR_CHART_COORDINATES, jumpDistanceBetween } = require('../functions/lib/starChartGraph.js');
+  const { organiserSitesForChart } = require('../functions/lib/starChartLookup.js');
+  const evidenceDirectory = process.env.PC10_SPLIT_WOLF_EVIDENCE_DIR ?? join(tmpdir(), 'pc10-split-wolf-attack');
+  await mkdir(evidenceDirectory, { recursive: true });
+  const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
+  const evidence = { kind: 'normal-authenticated-local-emulator-split-fleet-wolf-attack', sourceCommit: git('rev-parse', 'HEAD'),
+    worktreeClean: git('status', '--porcelain') === '', nodeVersion: process.version, project: process.env.VITE_FIREBASE_PROJECT_ID,
+    shortcuts: ['local GM access grant', 'Team Phase clock acceleration (wolf-attack-driver open)'],
+    startedAt: new Date().toISOString(), checks: {} };
+  const f = await createPc07AuthenticatedSession('PC10 split-fleet Wolf attack', 18, { keepAlive: true });
+  const { db, session, sessionId, gm, instanceId, call } = f;
+  const driver = createWolfAttackDriver(f);
+  evidence.sessionId = sessionId;
+  evidence.cohort = { authAccounts: 19, activePlayers: 18, facilitators: 1, browsers: 0, httpActors: 19, roster: f.roles };
+  const sessionData = async () => (await session.get()).data();
+  const navigationRef = db.doc(`sessions/${sessionId}/serverState/navigation`);
+  const groupOf = async (actor) => (await db.doc(`sessions/${sessionId}/players/${actor.localId}`).get()).get('fleetGroupId');
+  // An actor's own entitled read: the Firestore emulator REST API with its ID token, so the rules decide.
+  async function entitledRead(actor, path) {
+    const reply = await fetch(`http://127.0.0.1:${f.config.firestorePort}/v1/projects/${f.project}/databases/(default)/documents/${path}`,
+      { headers: { Authorization: `Bearer ${actor.idToken}` } });
+    const body = await reply.json().catch(() => ({}));
+    return { status: reply.status, fields: body.fields ?? null };
+  }
+  async function attempt(roleId, name, data) {
+    const actor = f.byRole(roleId);
+    const reply = await call(actor, name, { sessionId, ...data });
+    return { roleId, name, status: reply.status, ...(reply.status === 200 ? { result: reply.result }
+      : { error: reply.error?.status ?? null, message: reply.error?.message ?? null }) };
+  }
+  const refused = (probe) => probe.status !== 200 && DENIALS.includes(probe.error);
+  try {
+    // ---- Cycle 1 and the ordinary Cycle 2 setup (driver): maintenance, Gorgoneion docked at the AEGIS,
+    // the Gorgoneion Captain and Wolf Commander replacements, a deferred Cycle 1 attack.
+    const { captain, commander } = await driver.prepareCycleTwo();
+    await driver.open(2);
+
+    // ---- The split: Dione and Refinery 124 one system away, then the facilitator confirms the partition.
+    const origin = (await navigationRef.get()).get('shipGalacticCoordinates').aegis;
+    const sites = organiserSitesForChart('A');
+    const destination = STAR_CHART_COORDINATES.find((coordinate) => coordinate !== origin &&
+      jumpDistanceBetween(origin, coordinate) === 1 && !['L', 'M', 'P', 'G', 'I'].includes(sites[coordinate]?.code));
+    assert.ok(destination, 'The printed chart has a quiet neighbouring system.');
+    for (const shipId of OTHER_PART) {
+      await driver.command(gm, 'moveShipToLocation', { instanceId, requestId: randomUUID(), shipId, destination,
+        expectedRevision: (await sessionData()).vesselActionRevisions?.[shipId] ?? 0 });
+    }
+    const partitionRequest = { instanceId, requestId: randomUUID(), expectedNavigationRevision: (await navigationRef.get()).get('revision') };
+    const partition = await driver.command(gm, 'confirmFleetPartition', partitionRequest);
+    assert.deepEqual(await driver.command(gm, 'confirmFleetPartition', partitionRequest), partition, 'An exact partition retry replays.');
+    const groups = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs.map((doc) =>
+      ({ id: doc.id, vesselIds: [...doc.get('vesselIds')].sort() }));
+    const attacked = groups.find((group) => group.vesselIds.includes('aegis'));
+    const other = groups.find((group) => group.vesselIds.includes('dione'));
+    assert.equal(groups.length, 2, 'The fleet is split into two parts.');
+    assert.deepEqual(attacked.vesselIds, [...ATTACKED_PART].sort());
+    assert.deepEqual(other.vesselIds, [...OTHER_PART].sort());
+    assert.equal(await groupOf(f.byRole('dione-president')), other.id);
+    assert.equal(await groupOf(f.byRole('icebreaker-miner')), attacked.id);
+    evidence.checks.split = { origin, destination, partition, groups };
+    console.log(`[split] ${JSON.stringify(groups)}`);
+
+    // ---- Declaration against the attacked part: the window names its fleet group.
+    const before = await sessionData();
+    const window = (await db.doc(`sessions/${sessionId}/wolfAttackWindow/current`).get()).data();
+    await driver.command(gm, 'setWolfAttackWindow', { instanceId, requestId: randomUUID(), expectedRevision: window?.revision ?? 0,
+      status: 'due', targetGroupId: attacked.id });
+    const preparation = (await db.doc(`sessions/${sessionId}/wolfAttackPreparation/current`).get()).data();
+    const staged = await driver.command(gm, 'stageWolfAttackPreparation', { instanceId, requestId: randomUUID(),
+      expectedRevision: preparation?.revision ?? 0, turn: 2,
+      shipIds: [...Array(10).fill('wolf-fighter-wing'), ...Array(5).fill('wolf-assault-transport')],
+      targetMode: 'pre-rolled', targetAssignments: [], modifiers: [], notes: '' });
+    const declarationRequest = { instanceId, requestId: randomUUID(), expectedRevision: staged.revision };
+    const declared = await driver.command(gm, 'declareWolfAttack', declarationRequest);
+    assert.deepEqual(await driver.command(gm, 'declareWolfAttack', declarationRequest), declared, 'An exact declaration retry replays.');
+    const state = (await driver.stateRef.get()).data();
+    assert.deepEqual([...state.targetGroupVesselIds].sort(), attacked.vesselIds, 'The attack records the attacked part.');
+    assert.equal(state.audienceGroupId, attacked.id, 'The member attack view is scoped to the attacked part.');
+    evidence.checks.declaration = { turn: declared.turn, revision: declared.revision,
+      targetGroupVesselIds: state.targetGroupVesselIds, audienceGroupId: state.audienceGroupId,
+      targetRing: state.targetRing ?? state.configuredTargetRing ?? null };
+
+    // ---- Only the attacked part sees it: the member attack view by the rules.
+    await driver.until((s) => s?.currentStep !== 'declared', 'attack under way');
+    const audiencePath = `sessions/${sessionId}/wolfAttackAudience/current`;
+    let audience;
+    for (let i = 0; i < 40; i++) {
+      audience = await entitledRead(gm, audiencePath);
+      if (audience.status === 200) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    const views = {};
+    for (const roleId of ['icebreaker-miner', 'quellon-explorer', 'executive-officer', 'dione-president', 'dione-engineer',
+      'refinery-124-engineer', 'refinery-124-pdf-colonel']) {
+      const read = await entitledRead(f.byRole(roleId), audiencePath);
+      views[roleId] = { status: read.status, audienceGroupId: read.fields?.audienceGroupId?.stringValue ?? null };
+    }
+    evidence.checks.memberAttackView = { facilitator: audience.status, views };
+    assert.equal(audience.status, 200, 'The facilitator reads the attack view.');
+    for (const roleId of ['icebreaker-miner', 'quellon-explorer', 'executive-officer']) {
+      assert.equal(views[roleId].status, 200, `${roleId} in the attacked part sees the attack.`);
+      assert.equal(views[roleId].audienceGroupId, attacked.id);
+    }
+    for (const roleId of ['dione-president', 'dione-engineer', 'refinery-124-engineer', 'refinery-124-pdf-colonel']) {
+      assert.notEqual(views[roleId].status, 200, `${roleId} in the other part does not see the attack.`);
+    }
+
+    // ---- Only the attacked part defends: the other part's launch hosts are refused.
+    await driver.until((s) => s?.forceFieldChoice?.status === 'pending', 'Captain before targeting');
+    await driver.commitForceField(captain);
+    await driver.untilTargeting();
+    const outsideLaunches = [await attempt('refinery-124-pdf-colonel', 'getPdfEscortWingLaunch', {}),
+      await attempt('dione-engineer', 'getDioneMaliadesLaunch', {})];
+    evidence.checks.outsideLaunchReads = outsideLaunches.map(({ result, ...probe }) => ({ ...probe,
+      ...(result ? { eligible: result.eligible ?? null, reason: result.reason ?? null } : {}) }));
+    for (const probe of outsideLaunches) {
+      assert.ok(refused(probe) || probe.result?.eligible === false, `${probe.roleId} ${probe.name} cannot launch for the other part.`);
+    }
+    const registeredCraft = (await driver.stateRef.get()).get('battleTableCraftActions') ?? [];
+    assert.equal(registeredCraft.some((action) => ['maliades', 'pdf-escort-fighter-wing'].includes(action?.craftId)), false,
+      'Craft from the other part are not battle-table defenders.');
+    await driver.rerollAndFinishTargeting(commander, await driver.command(commander, 'getWolfCommanderTargeting', {}));
+    evidence.checks.launches = await driver.passEligibleFighterLaunches();
+    await driver.passCommandAndControl(f.byRole('executive-officer'));
+
+    // ---- The other part keeps playing while the attack resolves elsewhere.
+    const keepsPlaying = {};
+    const store = (await sessionData()).shipResources['refinery-124'];
+    const chacauControl = (await sessionData()).shuttleControl?.chacau?.revision ?? 0;
+    const load = await attempt('refinery-124-engineer', 'transferShuttleCargoCommand', { requestId: randomUUID(),
+      shuttleId: 'chacau', resourceId: 'fuel', direction: 'load', amount: 1, expectedControlRevision: chacauControl });
+    keepsPlaying.cargoLoad = { status: load.status, error: load.message ?? null, refineryFuelBefore: store.fuel };
+    if (load.status === 200) {
+      const unload = await attempt('refinery-124-engineer', 'transferShuttleCargoCommand', { requestId: randomUUID(),
+        shuttleId: 'chacau', resourceId: 'fuel', direction: 'unload', amount: 1,
+        expectedControlRevision: (await sessionData()).shuttleControl?.chacau?.revision ?? 0 });
+      keepsPlaying.cargoUnload = { status: unload.status, error: unload.message ?? null };
+    }
+    const note = await attempt('dione-president', 'sendFleetGroupMessage', { expectedGroupId: other.id, requestId: randomUUID(),
+      text: 'Dione and Refinery 124 hold here; the AEGIS group is under attack.' });
+    keepsPlaying.fleetGroupMessage = { status: note.status, error: note.message ?? null };
+    const notes = await attempt('refinery-124-captain', 'readFleetGroupMessages', { expectedGroupId: other.id });
+    keepsPlaying.fleetGroupMessageRead = { status: notes.status, count: notes.result?.messages?.length ?? null };
+    // Probe, not an assertion: ordinary shuttle movement inside the other part during the attack.
+    const departure = await attempt('dione-engineer', 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId: 'philia',
+      destinationShipId: 'refinery-124', expectedControlRevision: (await sessionData()).shuttleControl?.philia?.revision ?? 0,
+      expectedCycle: 2 });
+    keepsPlaying.movementProbe = { status: departure.status, error: departure.error ?? null, message: departure.message ?? null };
+    evidence.checks.otherPartKeepsPlaying = keepsPlaying;
+    console.log(`[other part] ${JSON.stringify(keepsPlaying)}`);
+    assert.equal(keepsPlaying.cargoLoad.status, 200, `Refinery 124 loads its own shuttle during the attack: ${load.message}`);
+    assert.equal(keepsPlaying.cargoUnload.status, 200, 'Refinery 124 unloads it again.');
+    assert.equal(keepsPlaying.fleetGroupMessage.status, 200, `Dione's crew message their own part: ${note.message}`);
+    assert.equal(keepsPlaying.fleetGroupMessageRead.status, 200);
+
+    // ---- Ranges: the attacked part's Executive Officer fires; the other part's escort holds no range.
+    evidence.checks.ranges = await driver.resolveRanges(f.byRole('executive-officer'));
+    const outsideRange = await attempt('refinery-124-pdf-colonel', 'getWolfEscortRangeActionChoice', {});
+    evidence.checks.outsideEscortRange = { status: outsideRange.status, error: outsideRange.error ?? null,
+      message: outsideRange.message ?? null, reason: outsideRange.result?.reason ?? null,
+      choiceStatus: outsideRange.result?.choiceStatus ?? null };
+
+    // ---- Boarding: only the attacked part's crews are offered a defence.
+    await driver.until((s) => s?.currentStep === 'boarding' || s?.status === 'resolved', 'boarding');
+    const boardingState = (await driver.stateRef.get()).data();
+    const boardingTargets = (boardingState.decisionSummary?.boarding?.targets ?? []).map(({ targetShipId }) => targetShipId);
+    const outsideBoarding = [];
+    for (const roleId of ['dione-captain', 'refinery-124-captain']) {
+      const probe = await attempt(roleId, 'getWolfBoardingDefenceChoice', {});
+      outsideBoarding.push({ roleId, status: probe.status, error: probe.error ?? null, message: probe.message ?? null,
+        choiceStatus: probe.result?.choiceStatus ?? null, reason: probe.result?.reason ?? null,
+        targetShipId: probe.result?.targetShipId ?? null });
+    }
+    evidence.checks.boardingOpen = { step: boardingState.currentStep, targets: boardingTargets, outsideBoarding };
+    for (const probe of outsideBoarding) {
+      assert.ok(probe.status !== 200 || probe.choiceStatus !== 'pending', `${probe.roleId} is not offered a boarding defence.`);
+      assert.ok(!OTHER_PART.includes(probe.targetShipId), `${probe.roleId} is never asked to defend its own ship.`);
+    }
+    evidence.checks.boarding = await driver.resolveBoarding();
+    await driver.untilResolved();
+
+    // ---- Resolution: the Wolves touched only the attacked part.
+    const resolved = (await driver.stateRef.get()).data();
+    const after = await sessionData();
+    const targeted = new Set();
+    JSON.stringify(resolved, (key, value) => {
+      if (key === 'targetShipId' && typeof value === 'string') targeted.add(value);
+      return value;
+    });
+    const otherPartAfter = Object.fromEntries(OTHER_PART.map((shipId) => [shipId, {
+      damageBefore: before.shipDamage?.[shipId] ?? null, damageAfter: after.shipDamage?.[shipId] ?? null,
+      survivorsBefore: before.shipSurvivors?.[shipId] ?? null, survivorsAfter: after.shipSurvivors?.[shipId] ?? null }]));
+    evidence.checks.resolution = { status: resolved.status, step: resolved.currentStep, targetedShipIds: [...targeted].sort(),
+      boardingTargets: (resolved.decisionSummary?.boarding?.targets ?? []).map(({ targetShipId, status }) => ({ targetShipId, status })),
+      attackedPartDamage: Object.fromEntries(ATTACKED_PART.map((shipId) => [shipId,
+        after.shipDamage?.[shipId]?.damagedSystemIds?.length ?? 0])), otherPartAfter };
+    assert.ok(targeted.size > 0, 'The resolved attack records its targets.');
+    for (const shipId of targeted) assert.ok(!OTHER_PART.includes(shipId), `${shipId} in the other part is never a Wolf target.`);
+    for (const shipId of OTHER_PART) {
+      assert.deepEqual(after.shipDamage?.[shipId] ?? null, before.shipDamage?.[shipId] ?? null, `${shipId} takes no damage.`);
+      assert.equal(after.shipSurvivors?.[shipId], before.shipSurvivors?.[shipId], `${shipId} loses no survivors.`);
+    }
+    // After the attack the other part moves again.
+    const released = await attempt('dione-engineer', 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId: 'philia',
+      destinationShipId: 'refinery-124', expectedControlRevision: (await sessionData()).shuttleControl?.philia?.revision ?? 0,
+      expectedCycle: 2 });
+    evidence.checks.otherPartMovementAfterResolution = { status: released.status, error: released.error ?? null,
+      message: released.message ?? null };
+    evidence.result = 'passed';
+  } catch (error) {
+    evidence.result = 'failed';
+    evidence.failure = error instanceof Error ? `${error.message}\n${error.stack}` : String(error);
+    const state = (await driver.stateRef.get().catch(() => undefined))?.data();
+    evidence.heldAt = { status: state?.status ?? null, currentStep: state?.currentStep ?? null,
+      resolutionBlocker: state?.resolutionBlocker ?? null, summary: state?.decisionSummary ?? null };
+    process.exitCode = 1;
+    console.error(evidence.failure);
+  } finally {
+    evidence.completedAt = new Date().toISOString();
+    evidence.actions = driver.actions;
+    evidence.heartbeatFailures = f.heartbeatFailures;
+    const path = join(evidenceDirectory, 'evidence.json');
+    await writeFile(path, `${JSON.stringify(evidence, null, 2)}\n`);
+    console.log(`[split-wolf] evidence: ${path} (${evidence.result})`);
+    await f.cleanup().catch(() => {});
+  }
+}
