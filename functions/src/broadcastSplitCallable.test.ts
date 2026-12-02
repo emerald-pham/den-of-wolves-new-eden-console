@@ -59,8 +59,9 @@ function splitTicker(): FleetTickerState {
 
 const sessionUpdate = () => mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as
   Record<string, unknown> | undefined;
+// One request helper serves three callables with different typed payloads.
 const request = (data: Record<string, unknown>) =>
-  ({ data: { sessionId: 's1', ...data }, auth: { uid: 'u1' } }) as CallableRequest<Record<string, unknown>>;
+  ({ data: { sessionId: 's1', ...data }, auth: { uid: 'u1' } }) as unknown as CallableRequest<never>;
 
 beforeEach(() => {
   Object.assign(mock, { post: 'press-officer', fleetGroupId: 'fleet-1' });
