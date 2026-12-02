@@ -11,7 +11,7 @@ import {inflateSync} from 'node:zlib';
 import {join, resolve} from 'node:path';
 import test, {after, before} from 'node:test';
 import {createServer, preview} from 'vite';
-import {chromium} from 'playwright';
+import {chromium, webkit} from 'playwright';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -311,7 +311,11 @@ before(async () => {
   const address = server.httpServer.address();
   assert.ok(address && typeof address !== 'string');
   origin = `http://127.0.0.1:${address.port}`;
-  browser = await chromium.launch({headless: true});
+  // Headless Chromium on Linux hints fonts fully and rounds every glyph advance to a whole
+  // pixel, so CI painted the SF Mono-width face at 0.620em instead of 0.618em. Fractional
+  // advances, as Chromium paints on macOS and as Safari lays text out, keep the measured widths
+  // faithful on every runner. The flag has no effect off Linux.
+  browser = await chromium.launch({headless: true, args: ['--font-render-hinting=none']});
 });
 
 after(async () => {
@@ -335,9 +339,10 @@ async function setRootFontSize(page, size) {
 // changes later and the container keeps its width.
 // `withoutChoices` leaves the named first-visit choices ('waiver', 'motion') unmade,
 // so their gates show. `sfMonoWidth` paints the monospace stack at SF Mono's advance,
-// as Safari and iOS do (see sfMonoWidthFace).
-async function withConsolePage(target, viewport, check, {rootFontSize, withoutChoices = [], sfMonoWidth = false} = {}) {
-  const context = await browser.newContext({viewport, deviceScaleFactor: 1,
+// as Safari and iOS do (see sfMonoWidthFace). `engine` is a launched browser (Chromium by default).
+async function withConsolePage(target, viewport, check,
+  {rootFontSize, withoutChoices = [], sfMonoWidth = false, engine = browser} = {}) {
+  const context = await engine.newContext({viewport, deviceScaleFactor: 1,
     serviceWorkers: 'block', reducedMotion: 'reduce'});
   try {
     if (sfMonoWidth) {
@@ -991,13 +996,14 @@ const panelsHarness = {
 
 // Opens one harness scene at a viewport with `rootFontSize` from the first layout, then runs `check`.
 // `sfMonoWidth` paints the monospace stack at SF Mono's advance, as withConsolePage does.
-async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sfMonoWidth = false}) {
+// `engine` opens the page in another launched browser (real WebKit) instead of Chromium.
+async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sfMonoWidth = false, engine = browser}) {
   const cacheDir = await mkdtemp(join(tmpdir(), 'large-text-panels-vite-'));
   const devServer = await createServer({
     configFile: resolve('vite.config.ts'), cacheDir, logLevel: 'error', plugins: [panelsHarness],
     server: {host: '127.0.0.1', port: 0, strictPort: false, hmr: false},
   });
-  const context = await browser.newContext({viewport, deviceScaleFactor: 1, reducedMotion: 'reduce'});
+  const context = await engine.newContext({viewport, deviceScaleFactor: 1, reducedMotion: 'reduce'});
   try {
     await devServer.listen();
     const address = devServer.httpServer.address();
@@ -1918,3 +1924,232 @@ test('on a 320 px phone with 200% text and Safari\'s SF Mono width, the facilita
     'the facilitator console shows the three headings');
   assert.deepEqual(split.map(shownSplit), [], 'facilitator console headings split at 320x844, 32px root');
 });
+
+// Found follow-up #642: the facilitator's election workspace on /gm takes its look from the
+// election screen's stylesheet, which only the election routes loaded. On a fresh /gm
+// load, with no visit to the election screen, it showed as unstyled browser controls.
+// The expected values are the election screen's own: a bordered grid panel, an uppercase
+// eyebrow, 0.68rem labels and legends, and 44 px fields.
+test('on a fresh load of /gm, the facilitator\'s election workspace is styled as the election screen styles it (#642)', async () => {
+  let look;
+  await withConsolePage({name: 'gm-election', route: '/gm', state: gmPreparedSession(),
+    ready: '.gm-console .presidential-election-workspace'}, DESKTOP, async (page) => {
+    await page.locator('.gm-console .presidential-election-workspace').scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${EVIDENCE}/gm-election-workspace-1440x900.png`});
+    look = await page.evaluate(() => {
+      const workspace = document.querySelector('.gm-console .presidential-election-workspace');
+      const style = (element) => getComputedStyle(element);
+      const legend = workspace.querySelector('legend');
+      const field = workspace.querySelector('select');
+      return {
+        display: style(workspace).display,
+        border: `${style(workspace).borderTopWidth} ${style(workspace).borderTopStyle}`,
+        eyebrow: style(workspace.querySelector(':scope > header > p:first-child')).textTransform,
+        legend: style(legend).fontSize,
+        label: style(workspace.querySelector('form label')).fontSize,
+        fieldHeight: Math.round(field.getBoundingClientRect().height) >= 44,
+      };
+    });
+  }, {});
+  assert.deepEqual(look, {display: 'grid', border: '1px solid', eyebrow: 'uppercase', legend: '10.88px', label: '10.88px',
+    fieldHeight: true}, 'the facilitator election workspace on a fresh /gm load');
+});
+
+// Found follow-up #643: in WebKit at 200% text on 320 and 390 px phones, the Battle
+// Sheet's Wolf range hit selects widen the page to about 495 px. WebKit lays out a
+// closed select's chosen text (Choose a live contact, about 415 px at 32 px) at its
+// full width and, unless the select itself clips, counts it as overflow of every
+// box around it, although it paints only what fits inside the select. Chromium always
+// clips a select (its computed overflow stays clip whatever the page sets), so in
+// Chromium this check measures what WebKit adds: unless a page rule in effect gives a
+// hit select a clipping overflow or paint containment, where its chosen text would end.
+async function measureWebKitSelectReach(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const pageClips = (element) => {
+      const clips = (style) => ['overflow', 'overflow-x', 'overflow-inline']
+        .some((property) => /^(hidden|clip|auto|scroll)\b/.test(style.getPropertyValue(property)))
+        || /\b(paint|strict|content)\b/.test(style.getPropertyValue('contain'));
+      const walk = (rules) => [...rules].some((rule) => {
+        if (rule instanceof CSSMediaRule) return matchMedia(rule.conditionText).matches && walk(rule.cssRules);
+        if (rule instanceof CSSSupportsRule || rule instanceof CSSLayerBlockRule) return walk(rule.cssRules);
+        return rule instanceof CSSStyleRule && element.matches(rule.selectorText) && clips(rule.style);
+      });
+      return clips(element.style) || [...document.styleSheets].some((sheet) => walk(sheet.cssRules));
+    };
+    for (const select of document.querySelectorAll('.ship-console__identity .wolf-range-action select')) {
+      const box = select.getBoundingClientRect();
+      if (box.width <= 2) continue;
+      const style = getComputedStyle(select);
+      if (pageClips(select)) continue;
+      const probe = document.createElement('span');
+      Object.assign(probe.style, {font: style.font, letterSpacing: style.letterSpacing, whiteSpace: 'pre',
+        position: 'absolute', visibility: 'hidden'});
+      probe.textContent = select.selectedOptions[0]?.textContent ?? '';
+      document.body.append(probe);
+      const reach = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)
+        + probe.getBoundingClientRect().width + parseFloat(style.paddingRight);
+      probe.remove();
+      if (reach > innerWidth + 0.5) {
+        problems.push(`select "${select.getAttribute('aria-label')}" (${Math.round(box.left)}-${Math.round(box.right)}) lets WebKit count "${probe.textContent}" out to ${Math.round(reach)}px`);
+      }
+    }
+    return problems;
+  });
+}
+
+test('on 320 and 390 px phones with 200% text, the Battle Sheet\'s Wolf range target choices leave WebKit no sideways scroll (#643)', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withHarnessPanel('battle-sheet', viewport, '.wolf-range-action__target-choice select', async (page) => {
+      const {scroll, reaching} = await measurePageScroll(page);
+      const problems = [...await measureWebKitSelectReach(page)];
+      if (scroll > 0) problems.push(`page scrolls ${scroll}px sideways: ${reaching.join('; ')}`);
+      if (problems.length > 0) failures.push(`${viewport.width}px:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(failures, [], `Battle Sheet hit selects at 200% text:\n${failures.join('\n')}`);
+});
+
+// The same scene in real WebKit, when it is installed (CI installs Chromium only).
+// CONSOLE_TEXT_WEBKIT_EXECUTABLE names a WebKit build when Playwright's own is missing.
+let webkitBrowser;
+try {
+  webkitBrowser = await webkit.launch(process.env.CONSOLE_TEXT_WEBKIT_EXECUTABLE
+    ? {executablePath: process.env.CONSOLE_TEXT_WEBKIT_EXECUTABLE} : {});
+} catch {
+  webkitBrowser = undefined;
+}
+after(async () => { await webkitBrowser?.close(); });
+
+test('in WebKit on 320 and 390 px phones with 200% text, the Battle Sheet page does not scroll sideways (#643)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const failures = [];
+    for (const viewport of [NARROW_PHONE, PHONE]) {
+      await withHarnessPanel('battle-sheet', viewport, '.wolf-range-action__target-choice select', async (page) => {
+        const scroll = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        if (scroll > 0) failures.push(`${viewport.width}px: page scrolls ${scroll}px sideways`);
+      }, {rootFontSize: '32px', engine: webkitBrowser});
+    }
+    assert.deepEqual(failures, [], `Battle Sheet in WebKit at 200% text:\n${failures.join('\n')}`);
+  });
+
+// Found follow-up #650: once the facilitator console loads the election stylesheet
+// (#642), its election workspace on a 320 px phone at 200% text splits words
+// (Presidential, Facilitator, Campaigning) and its selects cut off their chosen
+// text (Plurality, Prohibited, Current Office Remains), and the Elect a Vice
+// President checkbox sits on its own row above its label at every size.
+const GM_ELECTION = {name: 'gm-election', route: '/gm', state: gmPreparedSession(),
+  ready: '.gm-console .presidential-election-workspace'};
+const GM_ELECTION_WORKSPACE = '.gm-console .presidential-election-workspace';
+
+// Whether each visible select in the workspace shows its whole chosen text. A copy of
+// the select holding only that choice, styled as the select is, is laid out by the
+// engine outside the page. The choice reads in full when it fits the select on one
+// line, or when the select wraps it: then each of its words fits the select's width,
+// the copy at that width grows taller than one line, and the select is at least as
+// tall as that copy.
+async function measureChosenText(page, within) {
+  return page.evaluate((within) => {
+    const problems = [];
+    const copied = ['font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch', 'font-variant',
+      'line-height', 'letter-spacing', 'text-transform', 'box-sizing', 'appearance', '-webkit-appearance',
+      'white-space', 'overflow-wrap', 'word-break', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+      'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width',
+      'border-top-style', 'border-right-style', 'border-bottom-style', 'border-left-style'];
+    for (const select of document.querySelectorAll(`${within} select`)) {
+      const box = select.getBoundingClientRect();
+      if (getComputedStyle(select).display === 'none' || box.width <= 2) continue;
+      const style = getComputedStyle(select);
+      const copy = (text, width) => {
+        const probe = document.createElement('select');
+        probe.append(new Option(text));
+        for (const property of copied) probe.style.setProperty(property, style.getPropertyValue(property));
+        Object.assign(probe.style, {position: 'absolute', left: '0', top: '0', minWidth: '0', maxWidth: 'none',
+          minHeight: '0', height: 'auto', width: width === undefined ? 'auto' : `${width}px`});
+        document.body.append(probe);
+        const size = probe.getBoundingClientRect();
+        probe.remove();
+        return size;
+      };
+      const choice = select.selectedOptions[0]?.text ?? '';
+      const words = choice.split(/\s+/).filter(Boolean);
+      const oneLine = copy(choice).width <= box.width + 0.5;
+      const wordsFit = words.every((word) => copy(word).width <= box.width + 0.5);
+      const wrapped = copy(choice, box.width).height;
+      const wraps = wrapped > copy(words[0] ?? '', box.width).height + 0.5;
+      const tallEnough = box.height + 0.5 >= wrapped;
+      if (oneLine || (wordsFit && wraps && tallEnough)) continue;
+      const name = select.labels?.[0]?.firstChild?.textContent.trim() || select.getAttribute('aria-label') || select.id;
+      problems.push(`select "${name}" cuts "${choice}" (${Math.round(box.width)}x${Math.round(box.height)}px; `
+        + `one line needs ${Math.round(copy(choice).width)}px, words ${wordsFit ? 'fit' : 'do not fit'}, `
+        + `${wraps ? `wraps to ${Math.round(wrapped)}px` : 'does not wrap'})`);
+    }
+    return problems;
+  }, within);
+}
+
+// Where the Elect a Vice President checkbox sits against the first letter of its label.
+const viceCheckboxPlacement = (page) => page.evaluate((within) => {
+  const label = [...document.querySelectorAll(`${within} form label`)]
+    .find((element) => element.textContent.includes('Elect a Vice President'));
+  const checkbox = label.querySelector('input[type="checkbox"]').getBoundingClientRect();
+  const text = [...label.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.data.includes('Elect'));
+  const range = document.createRange();
+  const at = text.data.indexOf('Elect');
+  range.setStart(text, at);
+  range.setEnd(text, at + 1);
+  const letter = range.getBoundingClientRect();
+  return {
+    beside: letter.left >= checkbox.right - 0.5 && letter.top < checkbox.bottom && letter.bottom > checkbox.top,
+    checkbox: `${Math.round(checkbox.left)},${Math.round(checkbox.top)} ${Math.round(checkbox.width)}x${Math.round(checkbox.height)}`,
+    label: `${Math.round(letter.left)},${Math.round(letter.top)}`,
+  };
+}, GM_ELECTION_WORKSPACE);
+
+const ELECTION_TEXT = [READABLE_TEXT, 'legend'].join(',');
+async function electionWorkspaceProblems(page, viewport) {
+  const split = unhyphenatedSplits(await measureWordBreaks(page, ELECTION_TEXT, GM_ELECTION_WORKSPACE));
+  const placement = await viceCheckboxPlacement(page);
+  return [
+    ...split.map(shownSplit),
+    ...await measureChosenText(page, GM_ELECTION_WORKSPACE),
+    ...placement.beside ? [] : [`the Vice President checkbox (${placement.checkbox}) is not beside its label (${placement.label})`],
+  ].map((problem) => `${viewport.width}px: ${problem}`);
+}
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, the facilitator\'s election workspace keeps whole words and shows each chosen choice in full (#650)', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(GM_ELECTION, viewport, async (page) => {
+      await page.locator(GM_ELECTION_WORKSPACE).scrollIntoViewIfNeeded();
+      await page.locator(GM_ELECTION_WORKSPACE).screenshot({path: `${EVIDENCE}/gm-election-workspace-${viewport.width}x844-root32.png`});
+      failures.push(...await electionWorkspaceProblems(page, viewport));
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `facilitator election workspace at 200% text:\n${failures.join('\n')}`);
+});
+
+test('the facilitator\'s Elect a Vice President checkbox sits beside its label on phones, desktops and short landscape screens (#650)', async () => {
+  const failures = [];
+  for (const [viewport, rootFontSize] of [[NARROW_PHONE], [PHONE], [DESKTOP], [{width: 844, height: 390}], [NARROW_PHONE, '32px']]) {
+    await withConsolePage(GM_ELECTION, viewport, async (page) => {
+      const placement = await viceCheckboxPlacement(page);
+      if (!placement.beside) {
+        failures.push(`${viewport.width}x${viewport.height}${rootFontSize ? ` ${rootFontSize} root` : ''}: checkbox ${placement.checkbox}, label ${placement.label}`);
+      }
+    }, {rootFontSize});
+  }
+  assert.deepEqual(failures, [], `Elect a Vice President checkbox placement:\n${failures.join('\n')}`);
+});
+
+test('in WebKit on 320 and 390 px phones with 200% text, the facilitator\'s election workspace keeps whole words, shows each chosen choice in full and keeps its checkbox beside its label (#650)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const failures = [];
+    for (const viewport of [NARROW_PHONE, PHONE]) {
+      await withConsolePage(GM_ELECTION, viewport, async (page) => {
+        failures.push(...await electionWorkspaceProblems(page, viewport));
+      }, {rootFontSize: '32px', engine: webkitBrowser});
+    }
+    assert.deepEqual(failures, [], `facilitator election workspace in WebKit at 200% text:\n${failures.join('\n')}`);
+  });

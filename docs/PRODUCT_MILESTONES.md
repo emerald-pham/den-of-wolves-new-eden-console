@@ -1418,7 +1418,9 @@ candidate. It ships:
 - Pursuit that changes once per fleet-group jump by the change in distance
   from 0000, with the facilitator's emergency decision after every rise to 10.
 - The Admiral operating the AEGIS Battle Sheet when no Executive Officer is
-  seated (owner decision on #628).
+  seated (owner decision on #628), and attack choices that a replacement role
+  or a support-craft holder without its owner console no longer holds open
+  (#634, #638, #640).
 - Wolf attack holds the facilitator can see and remedy, which keep the dice
   already drawn, and craft that leave a destroyed or lost ship safely.
 - Endings that explain every route, stranded Reactor ships, and mission
@@ -1443,9 +1445,11 @@ Not met in this candidate:
 - #613, #617, #620 (its server release 2), #621, #530 and #522 are partly
   met, with their gaps in the record. #607 and #616 were not worked.
 
-Follow-ups #623–#625 and #629–#633 are filed for the next batch. The owner
-policy questions on the Level 5 Planet round trip and the pursuit clamp at 0
-stay open. Offline local play stays paused by the owner. The independent risk
-review of #628, the typography recheck, the native reruns on the candidate,
-exact-commit CI, deployment and gameplay on the live site are not yet
-verified.
+Follow-ups #623–#625, #629–#633, #635, #639, #651 and #652 are filed for the
+next batch, and the fleet-split work (#644–#649) is on its own branch. The
+owner policy questions on the Level 5 Planet round trip and the pursuit clamp
+at 0 stay open. Offline local play stays paused by the owner. The independent
+risk review of #628 and its repairs, the final typography sign-off, the native
+reruns of both full games on the candidate and a local run of every CI
+`verify` step all passed (see the record). Exact-commit CI, deployment and
+gameplay on the live site are not yet verified.
