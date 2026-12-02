@@ -3758,3 +3758,12 @@ it('treats the Dione Engineer seat as vacant for the Maliades launch once its pl
   expect(fighterLaunchChoice('maliades'))
     .toMatchObject({ status: 'unavailable', actorUid: 'server', reason: 'no-current-role-owner' });
 });
+
+it('names a configured Admiral away from the AEGIS console as absent, not unconfigured, in the range summary (#628 review nit)', async () => {
+  admiralOperatesBattleSheet();
+  put('sessions/s1/players/admiral-1', { ...testState.documents.get('sessions/s1/players/admiral-1')!,
+    activeConsoleRoleId: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+    decisionSummary: { range: { range: 'long-range', status: 'pending', actors: [], reason: 'no-current-admiral' } } });
+});
