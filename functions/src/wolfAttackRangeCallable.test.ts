@@ -3687,7 +3687,10 @@ it('does not wait at targeting for an Enriched Warheads choice from an Admiral w
   enrichedWarheadFixture();
   reRoleAegisPlayer('admiral-1', 'comms-officer');
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
-  expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.currentStep).not.toBe('targeting');
+  // The warhead hold returns before any other targeting progress, so past it
+  // the server records the uncharged fighter bays' automatic choices.
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ revision: 5,
+    decisionSummary: { battleSheetOperator: 'admiral', enrichedWarheads: { status: 'unavailable', actors: [] } } });
 });
 
 it('hands the Battle Sheet to the Admiral once the Executive Officer took a replacement role', async () => {
