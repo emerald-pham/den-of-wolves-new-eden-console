@@ -1182,8 +1182,11 @@ test('approved BP1 historical evidence round-trips through the exported reader u
     'E-AUDIT-629;E-CHECKPOINT-RECORDING-AUDIT-20260928;E-PC10-TICKETS-629;E-PC10-1-BP1-20261017');
   assert.equal(result.catalog.prompts.find(({ id }) => id === '651').evidenceIds,
     'E-AUDIT-651;E-PC10-TICKETS-651;E-PC10-RETRO-TICKETS-651;E-PC10-1-BP1-20261017');
-  assert.equal(result.catalog.prompts.find(({ id }) => id === '629').status, 'partial');
-  assert.equal(result.catalog.prompts.find(({ id }) => id === '651').status, 'missing');
+  // Statuses come back exactly as the saved catalog records them, whatever a later closeout set them to.
+  for (const promptId of ['629', '651']) {
+    assert.equal(result.catalog.prompts.find(({ id }) => id === promptId).status,
+      sourceCatalog.prompts.find(({ id }) => id === promptId).status);
+  }
   assert.deepEqual(result.issueStates, savedTrackerSnapshot.issueStates);
   assert.equal(result.trackerSnapshot.originSourceSha256,
     '8536b573f44cde0e480b12cf427c3bb5668f33d6564f393572964f1679086f3f');
@@ -1314,6 +1317,19 @@ async function openReadyBriefNumbers(count) {
   return (await openReadyBriefs(count)).map(({ number }) => number);
 }
 
+/** A prompt-acceptance issue the saved snapshot still records as open, so a closeout never removes it. */
+async function openPromptIssueNumber() {
+  const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
+  const snapshot = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-snapshot.json'), 'utf8'));
+  const states = new Map(snapshot.issueStates.map((state) => [state.migrationId, state]));
+  const numbers = crosswalk.records
+    .filter(({ migrationId }) => states.get(migrationId)?.recordKind === 'prompt-acceptance' && states.get(migrationId)?.state === 'open')
+    .map(({ issueNumber }) => issueNumber)
+    .sort((left, right) => left - right);
+  assert.ok(numbers.length > 0, 'the saved snapshot has an open prompt-acceptance issue');
+  return numbers[0];
+}
+
 /** Give one issue a new definition block, as an owner edit on GitHub would. */
 const withDefinition = (issues, number, definition) => issues.map((issue) => {
   if (issue.number !== number) return issue;
@@ -1367,9 +1383,10 @@ test('refresh --check passes on clean snapshots and writes nothing', async () =>
 });
 
 test('refresh --check names each kind of drift and writes nothing', async () => {
+  const [brief] = await openReadyBriefNumbers(1);
   const drifts = [
     [(issues) => withDefinition(issues, 26, editedPromptDefinition), () => /Saved GitHub catalog snapshot is stale; run refresh/],
-    [(issues) => issues.map((issue) => issue.number === 91 ? { ...issue, body: issue.body.replace(/^Readiness: .*$/m, 'Readiness: blocked') } : issue),
+    [(issues) => issues.map((issue) => issue.number === brief ? { ...issue, body: issue.body.replace(/^Readiness: .*$/m, 'Readiness: blocked') } : issue),
       () => /Saved GitHub tracker-state snapshot is stale; run refresh/],
     [(issues) => withDefinition(issues, firstRefinementNumber(issues), 'Edited on GitHub.'),
       () => /Saved definition snapshots are stale \(docs\/pc10-tickets\/[^,)]+\.md\); run refresh/],
@@ -1384,14 +1401,15 @@ test('refresh --check names each kind of drift and writes nothing', async () => 
 });
 
 test('update writes the same snapshot set a refresh of the same GitHub state writes', async () => {
+  const [brief] = await openReadyBriefs(1);
   await withTrackerCommands(async ({ command, read, saved, transport }) => {
-    const result = await command('update', { issue: ['91'], readiness: 'blocked' });
-    assert.equal(result.message, 'Updated DOW-BRIEF-16-R1 with verified GitHub readback.');
-    const comments = await transport.listComments(91);
+    const result = await command('update', { issue: [String(brief.number)], readiness: 'blocked' });
+    assert.equal(result.message, `Updated ${brief.migrationId} with verified GitHub readback.`);
+    const comments = await transport.listComments(brief.number);
     assert.equal(comments.length, 1);
     const trackerSnapshot = JSON.parse(await read('docs/tracker/github-snapshot.json'));
     assert.equal(trackerSnapshot.generatedAt, TRACKER_CLOCK);
-    assert.equal(trackerSnapshot.issueStates.find(({ migrationId }) => migrationId === 'DOW-BRIEF-16-R1').readiness, 'blocked');
+    assert.equal(trackerSnapshot.issueStates.find(({ migrationId }) => migrationId === brief.migrationId).readiness, 'blocked');
 
     const afterUpdate = await saved();
     await command('refresh');
@@ -1401,26 +1419,28 @@ test('update writes the same snapshot set a refresh of the same GitHub state wri
 });
 
 test('a malformed owner-authored state comment stops refresh and update before they write', async () => {
-  const initialComments = [[91, [{ id: 1, body: '<!-- DOW-TRACKER-STATE:v1 -->\n{broken', authorLogin: 'emerald-pham' }]]];
+  const [brief] = await openReadyBriefNumbers(1);
+  const initialComments = [[brief, [{ id: 1, body: '<!-- DOW-TRACKER-STATE:v1 -->\n{broken', authorLogin: 'emerald-pham' }]]];
   await withTrackerCommands(async ({ command, saved, transport }) => {
     const before = await saved();
     await assert.rejects(command('refresh'), /tracker-owned state comment is malformed/);
-    await assert.rejects(command('update', { issue: ['91'], readiness: 'blocked' }), /tracker-owned state comment is malformed/);
+    await assert.rejects(command('update', { issue: [String(brief)], readiness: 'blocked' }), /tracker-owned state comment is malformed/);
     assert.deepEqual(await saved(), before);
     assert.deepEqual(transport.calls, []);
-    assert.equal((await transport.listComments(91)).length, 1);
+    assert.equal((await transport.listComments(brief)).length, 1);
   }, { initialComments });
 });
 
 test('an update whose evidence path is missing fails before any GitHub write', async () => {
+  const [brief] = await openReadyBriefNumbers(1);
   await withTrackerCommands(async ({ command, saved, transport }) => {
     const before = await saved();
     await assert.rejects(command('update', {
-      issue: ['91'], 'close-as': 'completed', reviewed: true, accepted: true, evidence: ['docs/no-such-report.md#result'],
-    }), /Evidence for #91 must be reviewed, accepted local references/);
+      issue: [String(brief)], 'close-as': 'completed', reviewed: true, accepted: true, evidence: ['docs/no-such-report.md#result'],
+    }), new RegExp(`Evidence for #${brief} must be reviewed, accepted local references`));
     assert.deepEqual(await saved(), before);
     assert.deepEqual(transport.calls, []);
-    assert.deepEqual(await transport.listComments(91), []);
+    assert.deepEqual(await transport.listComments(brief), []);
   });
 });
 
@@ -1542,12 +1562,14 @@ test('a multi-issue update rejects missing or invalid evidence for any listed is
 });
 
 test('one shared evidence reference applies to every listed issue', async () => {
+  const briefs = await openReadyBriefNumbers(2);
   await withTrackerCommands(async ({ command, transport: github }) => {
     await command('update', {
-      issue: ['91', '92'], 'close-as': 'completed', reviewed: true, accepted: true,
+      issue: briefs.map(String), 'close-as': 'completed', reviewed: true, accepted: true,
       evidence: ['docs/PC10_4_EXECUTION_RECORD.md#acceptance-matrix'],
     });
-    for (const number of [91, 92]) {
+    for (const number of briefs) {
+      assert.deepEqual([(await github.getIssue(number)).state], ['closed'], `#${number} is closed`);
       const [comment] = await github.listComments(number);
       assert.equal(stateSet(comment)['Evidence references'], 'docs/PC10_4_EXECUTION_RECORD.md#acceptance-matrix');
     }
@@ -1556,13 +1578,14 @@ test('one shared evidence reference applies to every listed issue', async () => 
 
 test('a batch that fails part-way keeps the landed updates, refreshes the snapshot and names where it stopped', async () => {
   const [first, second] = await openReadyBriefNumbers(2);
+  const prompt = await openPromptIssueNumber();
   await withTrackerCommands(async ({ command, transport: github }) => {
     await assert.rejects(command('update', {
-      issue: [`${first},26,${second}`], 'close-as': 'completed', reviewed: true, accepted: true, evidence: ['docs/README.md#tracker'],
-    }), new RegExp(`Updated #${first} and refreshed the snapshot, then stopped at #26 \\(later issues were not attempted\\): ` +
+      issue: [`${first},${prompt},${second}`], 'close-as': 'completed', reviewed: true, accepted: true, evidence: ['docs/README.md#tracker'],
+    }), new RegExp(`Updated #${first} and refreshed the snapshot, then stopped at #${prompt} \\(later issues were not attempted\\): ` +
       'Prompt completion requires a reviewed status update'));
-    const states = Object.fromEntries(await Promise.all([first, second, 26].map(async (number) => [number, (await github.getIssue(number)).state])));
-    assert.deepEqual(states, { 26: 'open', [first]: 'closed', [second]: 'open' });
+    const states = Object.fromEntries(await Promise.all([first, second, prompt].map(async (number) => [number, (await github.getIssue(number)).state])));
+    assert.deepEqual(states, { [prompt]: 'open', [first]: 'closed', [second]: 'open' });
     assert.deepEqual(await commentedIssues(github), [first]);
 
     await command('refresh', { check: true });
