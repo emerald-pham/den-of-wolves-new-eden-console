@@ -205,12 +205,35 @@ function parseChangelogEntries(source, applicationVersion, errors) {
   });
 }
 
+function formatCounts({ done, partial, missing }) {
+  return `${done} done · ${partial} partial · ${missing} missing`;
+}
+
+/**
+ * A verified closeout moves prompts forward (missing or blocked → partial or in-progress → done) after the
+ * release that recorded the counts. Such a gap is expected until the next release entry records the catalog;
+ * any other difference, or a release record that is not self-consistent, is a real mismatch.
+ */
+function isCloseoutSinceRelease(recorded, current) {
+  const fields = ['completed', 'total', 'done', 'partial', 'active', 'missing', 'blocked'];
+  if (!fields.every((field) => Number.isInteger(recorded[field]) && recorded[field] >= 0)) return false;
+  const recordedSum = recorded.done + recorded.partial + recorded.active + recorded.missing + recorded.blocked;
+  const recordedPercentage = recorded.total === 0 ? null : `${((recorded.done / recorded.total) * 100).toFixed(2)}%`;
+  return recorded.total === current.total
+    && recorded.completed === recorded.done
+    && recordedSum === recorded.total
+    && recorded.percentage === recordedPercentage
+    && current.done >= recorded.done
+    && current.done + current.partial + current.active >= recorded.done + recorded.partial + recorded.active;
+}
+
 function validateReleaseProgressMetadata({
   entries,
   applicationVersion,
   headline,
   statusCounts,
   errors,
+  notices = [],
 }) {
   const entry = entries.find((candidate) => candidate.version === applicationVersion);
   if (!entry) {
@@ -223,6 +246,7 @@ function validateReleaseProgressMetadata({
     return null;
   }
 
+  const mismatches = [];
   const expectedCounts = {
     completed: statusCounts.done,
     total: headline.total,
@@ -235,7 +259,7 @@ function validateReleaseProgressMetadata({
   for (const [field, expected] of Object.entries(expectedCounts)) {
     const actual = progress[field];
     if (actual !== expected) {
-      errors.push(
+      mismatches.push(
         `changelog ${applicationVersion} implementation progress ${field} count is ${String(actual)}, ` +
         `but the ledger has ${expected}`,
       );
@@ -243,19 +267,43 @@ function validateReleaseProgressMetadata({
   }
 
   if (typeof progress.percentage !== 'string' || !/^\d+\.\d{2}%$/.test(progress.percentage)) {
-    errors.push(
+    mismatches.push(
       `changelog ${applicationVersion} implementation progress percentage must use two decimals`,
     );
   } else {
     const expectedPercentage = `${((statusCounts.done / headline.total) * 100).toFixed(2)}%`;
     if (progress.percentage !== expectedPercentage) {
-      errors.push(
+      mismatches.push(
         `changelog ${applicationVersion} implementation progress percentage is ${progress.percentage}, ` +
         `but the ledger has ${expectedPercentage}`,
       );
     }
   }
-  return { version: applicationVersion, ...progress };
+
+  const current = {
+    total: headline.total,
+    done: statusCounts.done,
+    partial: statusCounts.partial,
+    active: statusCounts['in-progress'],
+    missing: statusCounts.missing,
+  };
+  let state = 'current';
+  if (mismatches.length > 0 && isCloseoutSinceRelease(progress, current)) {
+    state = 'closeout-awaiting-release-entry';
+    notices.push(
+      `changelog ${applicationVersion} records ${formatCounts(progress)}; the catalog now has ${formatCounts(current)}. ` +
+      'This is a closeout since that release, awaiting the next release entry, not a mismatch: ' +
+      'the next release entry must record the catalog counts.',
+    );
+  } else if (mismatches.length > 0) {
+    state = 'mismatch';
+    errors.push(
+      ...mismatches,
+      `changelog ${applicationVersion} implementation progress is a real mismatch: ` +
+      'no closeout since that release explains the difference from the catalog',
+    );
+  }
+  return { version: applicationVersion, ...progress, state };
 }
 
 function validateChangelogCoverage({
@@ -608,8 +656,9 @@ function validateCatalogBackedProgress({
   releaseFragment = null,
 } = {}) {
   const errors = [];
+  const notices = [];
   const inputs = catalogProgressInputs(catalogSource, errors);
-  if (!inputs) return { errors, summary: null };
+  if (!inputs) return { errors, notices, summary: null };
   const { catalog, summary } = inputs;
   const changelogEntries = parseChangelogEntries(changelogSource, applicationVersion, errors);
   const releaseProgress = validateReleaseProgressMetadata({
@@ -618,6 +667,7 @@ function validateCatalogBackedProgress({
     headline: { total: summary.total },
     statusCounts: summary.counts,
     errors,
+    notices,
   });
   if (requiredPrompt !== null && requiredPrompt !== undefined) {
     const prompt = normalizePromptId(requiredPrompt);
@@ -642,6 +692,7 @@ function validateCatalogBackedProgress({
   }
   return {
     errors,
+    notices,
     releaseProgress,
     ...(fragmentValidation ? { validatedFragment: fragmentValidation.fragment } : {}),
     summary: {
@@ -678,6 +729,7 @@ export function validateImplementationProgress({
     });
   }
   const errors = [];
+  const notices = [];
   if (typeof progressSource !== 'string' || typeof planSource !== 'string') {
     return { errors: ['progressSource and planSource must be text'], summary: null };
   }
@@ -709,6 +761,7 @@ export function validateImplementationProgress({
     headline,
     statusCounts,
     errors,
+    notices,
   });
 
   const fragmentCandidate = validatedFragment ?? releaseFragment;
@@ -831,6 +884,7 @@ export function validateImplementationProgress({
 
   return {
     errors,
+    notices,
     releaseProgress,
     ...(fragmentValidation ? { validatedFragment: fragmentValidation.fragment } : {}),
     summary: {
@@ -878,6 +932,7 @@ function main() {
     throw new Error(`Implementation progress validation failed:\n- ${result.errors.join('\n- ')}`);
   }
   console.log(formatImplementationProgress(result.summary));
+  for (const notice of result.notices ?? []) console.log(`Notice: ${notice}`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

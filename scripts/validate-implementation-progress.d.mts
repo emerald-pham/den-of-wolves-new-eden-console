@@ -16,7 +16,11 @@ export interface ReleaseFragmentValidationResult {
 
 export interface ImplementationProgressValidationResult {
   readonly errors: readonly string[];
-  readonly releaseProgress?: Readonly<Record<string, unknown>> | null;
+  /** Non-blocking findings, such as a closeout since the release that awaits the next release entry. */
+  readonly notices?: readonly string[];
+  readonly releaseProgress?: (Readonly<Record<string, unknown>> & {
+    readonly state: 'current' | 'closeout-awaiting-release-entry' | 'mismatch';
+  }) | null;
   readonly validatedFragment?: Readonly<Record<string, unknown>>;
   readonly summary: ImplementationProgressSummary | null;
 }
