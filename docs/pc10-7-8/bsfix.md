@@ -42,11 +42,12 @@ Commander and Colonel launches waited with no choice recorded; the Maliades
 choice was recorded with the owner's eligibility reason `uncharged`, not
 `no-current-role-owner`). Fixed by the shared predicate in `1109251be`. The
 implementation commit is shared with R1 because it is one predicate; the test
-commits are separate per claim. The same predicate also decides the
-Highwall/Boa support owners and the Ace source commander, so a re-roled
-Icebreaker Miner, Capybara Recycler or source commander also stops owning
-those. Players with no replacement role are unchanged (whole Functions suite
-green). Player note: one line in the top 0.5.90 entry (`355703663`).
+commits are separate per claim. The same predicate also feeds the escort and
+fighter range owner checks, the Ace source commander check and the Highwall/Boa
+ambiguity check, none of which this lane tested. It did not cover the
+Highwall/Boa range choice itself, which waits on the shuttle's custody holder
+through a separate check: correction, see [lane bsfix2](bsfix2.md) (#638).
+Players with no replacement role are unchanged (whole Functions suite green). Player note: one line in the top 0.5.90 entry (`355703663`).
 
 ## R2 No in-app recovery for a held locked range (docs)
 
