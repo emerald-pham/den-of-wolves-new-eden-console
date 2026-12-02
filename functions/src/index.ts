@@ -27358,9 +27358,10 @@ type AegisBattleSheetOperatorRoleId = 'executive-officer' | 'admiral';
 /**
  * Fail closed: the Executive Officer seat counts as filled while its seat
  * record is claimed or held, or while any unkicked player record with no
- * pending replacement is still bound to it (disconnected, away from the
- * console or off AEGIS included). A dead Executive Officer awaiting a new role
- * has an open seat and a pending replacement, so no longer holds it.
+ * pending or applied replacement role is still bound to it (disconnected,
+ * away from the console or off AEGIS included). A dead Executive Officer
+ * awaiting a new role, or one already given a replacement role, has an open
+ * seat and no longer holds it.
  */
 function aegisExecutiveOfficerSeated(
   executiveOfficerSeat: DocumentSnapshot | undefined,
@@ -27370,7 +27371,7 @@ function aegisExecutiveOfficerSeated(
   if (executiveOfficerSeat?.exists && (executiveOfficerSeat.get('status') === 'claimed' ||
       (typeof holderUid === 'string' && holderUid.length > 0))) return true;
   return players.some((player) => player.get('role') === 'player' && !isKickedRecord(player) &&
-    player.get('replacementStatus') == null &&
+    replacementAuthorityAllowsRole(player.get('replacementRoleId'), 'executive-officer', player.get('replacementStatus')) &&
     boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === 'executive-officer');
 }
 
