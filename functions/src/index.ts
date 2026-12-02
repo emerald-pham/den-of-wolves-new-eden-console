@@ -765,7 +765,7 @@ import {
   type WolfBoardingCraftAuthority,
   type WolfBoardingCraftAuthorityInput,
 } from './wolfBoardingSupport';
-import { nextWolfBoardingStage, type WolfBoardingProtocolInput } from './wolfBoardingProtocol';
+import { nextWolfBoardingStage, type WolfBoardingProtocolInput, type WolfBoardingProtocolStage } from './wolfBoardingProtocol';
 import {
   boaWolfRangeActions,
   gorgoneionWolfRangeActions,
@@ -7419,7 +7419,9 @@ function retainedShuttleTransitionForDestruction(
         // Phase action (b2fix4 finding 7); the hold admits it at once.
         `destroyed with it aboard. ${remedyTiming === 'wolf-attack-hold' ? 'Have' : 'In the Coordination Phase, have'} ` +
         "the facilitator use Hand off control in Shuttle control to give it to a connected player in its printed " +
-        "owner's fleet group. It docks at that player's ship." +
+        // During a Wolf hold the handoff changes custody only (b2fix5 R1).
+        `owner's fleet group. ${remedyTiming === 'wolf-attack-hold'
+          ? 'The craft stays docked where it is.' : "It docks at that player's ship."}` +
         (remedyTiming === 'wolf-attack-hold' ? '' : ' Then try again.'),
       'conflict',
     );
@@ -7684,6 +7686,8 @@ export const transferShuttleControlCommand = onCall<{
   const wolfAttackRef = db.doc('sessions/' + data.sessionId + '/wolfAttackState/current');
   let custodyHeldAttack = false;
   let heldDestroyedShipIds: ReadonlySet<string> = new Set();
+  // A facilitator's handoff that is a Wolf custody hold's remedy (b2fix5 R1).
+  let remedyTransfer = false;
   const committed = await db.runTransaction(async tx => {
     const [session, actor, players, instance, wolfAttack] = await Promise.all([
       tx.get(sessionRef),
@@ -7739,7 +7743,7 @@ export const transferShuttleControlCommand = onCall<{
           // facilitator's transfer is its remedy, so it is admitted then, but
           // only for a craft aboard a ship the held draw destroys.
           const dockings = session.get('shuttleDockings');
-          const remedyTransfer = actorIsFacilitator && Array.isArray(dockings) && dockings.some((docking) =>
+          remedyTransfer = actorIsFacilitator && Array.isArray(dockings) && dockings.some((docking) =>
             isRecord(docking) && docking.shuttleId === data.shuttleId &&
             typeof docking.shipId === 'string' && heldDestroyedShipIds.has(docking.shipId));
           if (remedyTransfer) requireActiveGameplayPhase(session);
@@ -7828,7 +7832,7 @@ export const transferShuttleControlCommand = onCall<{
             'conflict',
           );
         }
-        let docking;
+        let docking: ReturnType<typeof resolveHolderBasedDocking>;
         try {
           docking = resolveHolderBasedDocking({
             shuttleId: data.shuttleId,
@@ -7851,6 +7855,14 @@ export const transferShuttleControlCommand = onCall<{
             cause instanceof Error ? cause.message : 'Holder-based shuttle docking failed.',
             'conflict',
           );
+        }
+        // A hold's remedy changes custody only (b2fix5 R1): the craft stays at
+        // its current dock and no visit is written. Moving it would change the
+        // boarding inputs the held Wolf draw was made with and draw again. The
+        // recipient must still have a ship the craft could dock at.
+        if (remedyTransfer) {
+          docking = { previousHostShipId: docking.previousHostShipId, hostShipId: docking.previousHostShipId,
+            dockings: rawDockings };
         }
         const storedQuarantine = session.get('quarantineDocking');
         const quarantine = parseQuarantineDockingState(storedQuarantine);
@@ -7964,6 +7976,28 @@ function wolfAttackHeldOnCraftCustody(state: DocumentSnapshot): boolean {
   const blocker = state.exists ? state.get('resolutionBlocker') : undefined;
   return state.exists === true && state.get('status') === 'declared' && isRecord(blocker) &&
     blocker.step === 'boarding' && blocker.revision === state.get('revision');
+}
+
+/**
+ * The boarding defence a custody-held Wolf draw was made with, for the current
+ * attack, or undefined when no draw is held (b2fix5 R2). It is read back from
+ * the held draw's stored fingerprint string, which keeps its exact shape, so
+ * the re-run fingerprint matches while every other draw input is unchanged.
+ * While it stands, boarding is closed: a remedy that changes craft custody
+ * must not re-open a boarding choice or feed a new defence into the draw.
+ */
+function heldWolfBoardingDefence(state: DocumentSnapshot): readonly WolfBoardingDefence[] | undefined {
+  const held = state.exists ? state.get('heldFinalization') : undefined;
+  if (!isRecord(held) || held.attackId !== state.get('attackId') || typeof held.drawFingerprint !== 'string') {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(held.drawFingerprint);
+    return isRecord(parsed) && Array.isArray(parsed.boardingDefence)
+      ? parsed.boardingDefence as readonly WolfBoardingDefence[] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The ships the draw kept by a custody-held boarding destroys; empty when none is kept. */
@@ -21282,11 +21316,12 @@ export const moveShipToLocation = onCall<{
           tx, change.sessionId, pursuitFleetGroups, change.shipId,
         );
         // Movement can raise pursuit (#626): a move that brings a group to 10
-        // gets the same decision as a jump (b2fix4 finding 5), and an open
-        // window is carried forward rather than dropped.
+        // gets the same decision as a jump (b2fix4 finding 5). A move is
+        // refused while a window is open (requireActionPhase), so there is
+        // never one to carry forward or clear here (b2fix5 R6).
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           session, nextNavigation, pursuitFleetGroups, cycle, navigationRevision,
-          now.toISOString(), undefined, pursuitEmergencyWindowState(session, storedNavigation),
+          now.toISOString(), undefined,
         );
         const pursuitFailure = movementDecision.terminal ? {
           type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
@@ -21339,7 +21374,7 @@ export const moveShipToLocation = onCall<{
           voyage33Movement: FieldValue.delete(),
           ...(movementDecision.window ? {
             pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
-          } : movementDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+          } : {}),
           ...terminalWindowPatch,
           ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
           updatedAt: FieldValue.serverTimestamp(),
@@ -21353,7 +21388,6 @@ export const moveShipToLocation = onCall<{
           ...(movementDecision.window ? {
             pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
           } : {}),
-          ...(movementDecision.cleared ? { pursuitEmergencyWindowCleared: true } : {}),
           ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
           ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
             identity.requestId, 'move-ship'),
@@ -23081,9 +23115,19 @@ export const adjudicateFailedJump = onCall<{
         );
         // The left-play rule reads the ship as this jump's damage leaves it
         // (b2fix4 finding 6): a group whose last ship in play the hit destroyed
-        // never fails on pursuit.
+        // never fails on pursuit. Emergency eligibility reads the unrest and
+        // mutiny the hit writes too (b2fix5 R3): a ship it put in mutiny
+        // cannot take the emergency jump.
+        const storedUnrest = session.get('shipUnrest');
+        const storedMutinies = session.get('shipMutinies');
+        const mutinyAfterHit = damageConsequences[`shipMutinies.${shipId}`];
         const sessionAfterDamage = sessionWithFields(sessionAfterJumpHit(session, shipId, damageConsequences), {
           shipDamage: { ...shipDamage(session.get('shipDamage')), [shipId]: nextDamage },
+          shipUnrest: { ...(isRecord(storedUnrest) ? storedUnrest : {}),
+            [shipId]: damageConsequences[`shipUnrest.${shipId}`] },
+          ...(mutinyAfterHit !== undefined
+            ? { shipMutinies: { ...(isRecord(storedMutinies) ? storedMutinies : {}), [shipId]: mutinyAfterHit } }
+            : {}),
         });
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           sessionAfterDamage, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
@@ -27303,17 +27347,77 @@ type WolfAttackFinalizationCache = {
 
 type WolfAttackDecisionActorProjection = Readonly<{ uid: string; connected: boolean }>;
 
-function currentWolfAegisExecutiveOfficers(
+/**
+ * #628 owner decision, 2026-12-01: the Executive Officer operates the AEGIS
+ * Battle Sheet (Command and Control, enriched warheads, the range weapons and
+ * the boarding reroll) while one is seated; with that seat vacant, the
+ * Admiral does. Authority is read again at every Battle Sheet read and commit.
+ */
+type AegisBattleSheetOperatorRoleId = 'executive-officer' | 'admiral';
+
+/**
+ * Fail closed: the Executive Officer seat counts as filled while its seat
+ * record is claimed or held, or while any unkicked player record with no
+ * pending or applied replacement role is still bound to it (disconnected,
+ * away from the console or off AEGIS included). A dead Executive Officer
+ * awaiting a new role, or one already given a replacement role, has an open
+ * seat and no longer holds it.
+ */
+function aegisExecutiveOfficerSeated(
+  executiveOfficerSeat: DocumentSnapshot | undefined,
+  players: readonly DocumentSnapshot[],
+): boolean {
+  const holderUid = executiveOfficerSeat?.exists ? executiveOfficerSeat.get('holderUid') : undefined;
+  if (executiveOfficerSeat?.exists && (executiveOfficerSeat.get('status') === 'claimed' ||
+      (typeof holderUid === 'string' && holderUid.length > 0))) return true;
+  return players.some((player) => player.get('role') === 'player' && !isKickedRecord(player) &&
+    replacementAuthorityAllowsRole(player.get('replacementRoleId'), 'executive-officer', player.get('replacementStatus')) &&
+    boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === 'executive-officer');
+}
+
+function aegisBattleSheetOperatorRoleId(
+  executiveOfficerSeat: DocumentSnapshot | undefined,
+  players: readonly DocumentSnapshot[],
+): AegisBattleSheetOperatorRoleId {
+  return aegisExecutiveOfficerSeated(executiveOfficerSeat, players) ? 'executive-officer' : 'admiral';
+}
+
+function aegisExecutiveOfficerSeatRef(sessionId: string) {
+  return db.doc(`sessions/${sessionId}/seats/executive-officer`);
+}
+
+/** Read the Executive Officer seat in the caller's transaction and name who operates the Battle Sheet now. */
+async function readAegisBattleSheetOperator(
+  tx: Transaction,
+  sessionId: string,
+  players: readonly DocumentSnapshot[],
+): Promise<AegisBattleSheetOperatorRoleId> {
+  return aegisBattleSheetOperatorRoleId(await tx.get(aegisExecutiveOfficerSeatRef(sessionId)), players);
+}
+
+function isAegisBattleSheetOperatorRoleId(value: unknown): value is AegisBattleSheetOperatorRoleId {
+  return value === 'executive-officer' || value === 'admiral';
+}
+
+/** The refusal a caller hears when they do not hold the console that operates the Battle Sheet now. */
+function aegisBattleSheetConsoleRefusal(operatorRoleId: AegisBattleSheetOperatorRoleId): string {
+  return operatorRoleId === 'admiral'
+    ? 'The active AEGIS Admiral console is required while no Executive Officer is seated.'
+    : 'The active AEGIS Executive Officer console is required.';
+}
+
+function currentWolfAegisBattleSheetOperators(
   players: readonly DocumentSnapshot[],
   fleetGroupSnapshots: readonly DocumentSnapshot[],
+  operatorRoleId: AegisBattleSheetOperatorRoleId,
 ): readonly DocumentSnapshot[] {
   const groups = fleetGroupSnapshots.flatMap((snapshot) => {
     const group = fleetGroupRecord(snapshot.data());
     return group ? [group] : [];
   });
   return players.filter((player) => {
-    if (player.get('role') !== 'player' || player.get('activeConsoleRoleId') !== 'executive-officer' ||
-        boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== 'executive-officer') return false;
+    if (player.get('role') !== 'player' || player.get('activeConsoleRoleId') !== operatorRoleId ||
+        boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== operatorRoleId) return false;
     const groupId = player.get('fleetGroupId');
     return typeof groupId === 'string' && fleetGroupMemberShipId(groups, player.id, groupId) === 'aegis';
   });
@@ -27360,7 +27464,9 @@ function currentWolfRoleOwners(
     return group ? [group] : [];
   });
   return players.filter((player) => {
-    if (player.get('role') !== 'player' || player.get('replacementStatus') != null ||
+    // A pending or applied replacement role ends ownership of the original seat's choices.
+    if (player.get('role') !== 'player' ||
+        !replacementAuthorityAllowsRole(player.get('replacementRoleId'), roleId, player.get('replacementStatus')) ||
         isKickedRecord(player) || playerEscapeState(player) ||
         boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== roleId) return false;
     const groupId = player.get('fleetGroupId');
@@ -27658,7 +27764,11 @@ function wolfRangeSupportAvailability(input: Readonly<{
     const group = typeof holderGroupId === 'string'
       ? fleetGroups.map((snapshot) => fleetGroupRecord(snapshot.data())).find((candidate) => candidate?.id === holderGroupId)
       : undefined;
-    const holderIsCurrent = !!holder && holder.get('role') === 'player' && holder.get('replacementStatus') == null &&
+    // A pending or applied replacement role ends the holder's range choice, as for the role's owners.
+    // Only the owner console can commit the choice, so a holder bound to another console is not waited for.
+    const holderIsCurrent = !!holder && holder.get('role') === 'player' &&
+      replacementAuthorityAllowsRole(holder.get('replacementRoleId'), roleId, holder.get('replacementStatus')) &&
+      boundCoreConsoleRole(holder.get('assignedRoleId'), holder.get('seatId')) === roleId &&
       !isKickedRecord(holder) && playerEscapeState(holder) === undefined && !!group &&
       fleetGroupMemberShipId([group], holder.id, group.id) === custody.hostShipId;
     const ownerUid = holderIsCurrent ? custody.holderUid : undefined;
@@ -28224,6 +28334,7 @@ function wolfAttackDecisionSummary(
   state: DocumentSnapshot,
   players: readonly DocumentSnapshot[],
   fleetGroupSnapshots: readonly DocumentSnapshot[],
+  battleSheetOperator: AegisBattleSheetOperatorRoleId,
 ): Record<string, unknown> | undefined {
   const turn = state.get('turn');
   if (!Number.isSafeInteger(turn) || (turn as number) < 1) return undefined;
@@ -28248,8 +28359,11 @@ function wolfAttackDecisionSummary(
   });
   const commanders = players.filter((player) => player.get('role') === 'player' &&
     player.get('replacementRoleId') === 'wolf-commander');
-  const executiveOfficers = currentWolfAegisExecutiveOfficers(players, fleetGroupSnapshots);
-  const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes('executive-officer');
+  // The Battle Sheet operator: the seated Executive Officer, or the Admiral with that seat vacant (#628).
+  const executiveOfficers = currentWolfAegisBattleSheetOperators(players, fleetGroupSnapshots, battleSheetOperator);
+  const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
+  const noConfiguredOperator = battleSheetOperator === 'admiral' ? 'no-configured-admiral' : 'no-configured-executive-officer';
+  const noCurrentOperator = battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
   const actorForUid = (uid: unknown): WolfAttackDecisionActorProjection | undefined =>
     typeof uid === 'string' ? (() => {
       const player = players.find((candidate) => candidate.id === uid);
@@ -28318,11 +28432,12 @@ function wolfAttackDecisionSummary(
     // Officer, so an `unavailable` record without one was uncharged, and a
     // `damaged` record names the damage state (#627).
     const recordedReason = current?.reason === 'no-configured-executive-officer' ||
-      current?.reason === 'no-current-executive-officer' ? current.reason : undefined;
+      current?.reason === 'no-current-executive-officer' || current?.reason === 'no-configured-admiral' ||
+      current?.reason === 'no-current-admiral' ? current.reason : undefined;
     const status = recorded === 'redirected' || recorded === 'passed' ? recorded : 'unavailable';
     const reason = recorded === 'damaged' ? 'damaged'
       : recorded === 'unavailable' ? recordedReason ?? 'uncharged'
-        : !executiveOfficerRoleConfigured ? 'no-configured-executive-officer' : 'no-current-executive-officer';
+        : !executiveOfficerRoleConfigured ? noConfiguredOperator : noCurrentOperator;
     commandAndControl = {
       status, actors: executiveOfficers.map(actor),
       ...(status === 'unavailable' ? { reason } : {}),
@@ -28334,9 +28449,9 @@ function wolfAttackDecisionSummary(
   } else if (commander.status === 'pending' || commander.status === 'waiting-for-force-field') {
     commandAndControl = { status: 'waiting-for-commander', actors: executiveOfficers.map(actor), reason: 'waiting-for-commander' };
   } else if (!executiveOfficerRoleConfigured) {
-    commandAndControl = { status: 'unavailable', actors: [], reason: 'no-configured-executive-officer' };
+    commandAndControl = { status: 'unavailable', actors: [], reason: noConfiguredOperator };
   } else if (executiveOfficers.length === 0) {
-    commandAndControl = { status: 'unavailable', actors: [], reason: 'no-current-executive-officer' };
+    commandAndControl = { status: 'unavailable', actors: [], reason: noCurrentOperator };
   } else if (!aegisCommandAndControlChargeState(session, turn as number)) {
     commandAndControl = { status: 'unavailable', actors: executiveOfficers.map(actor), reason: 'uncharged' };
   } else {
@@ -28347,7 +28462,7 @@ function wolfAttackDecisionSummary(
         ? { status: 'unavailable', actors: executiveOfficers.map(actor), reason: 'damage-unknown' }
         : { status: 'pending', actors: executiveOfficers.map(actor),
           ...(!executiveOfficers.some((player) => isActiveSessionMember(player))
-            ? { reason: 'executive-officer-disconnected' } : {}) };
+            ? { reason: battleSheetOperator === 'admiral' ? 'admiral-disconnected' : 'executive-officer-disconnected' } : {}) };
   }
 
   let range: Record<string, unknown> | undefined;
@@ -28373,7 +28488,7 @@ function wolfAttackDecisionSummary(
       ...(selectedActionCount === undefined ? {} : { selectedActionCount }),
       ...(status === 'pending' && actionCount === 0 ? { reason: 'automatic-progress-pending' } : {}),
       ...(status === 'pending' && actionCount !== undefined && actionCount > 0 && executiveOfficers.length === 0
-        ? { reason: 'no-configured-executive-officer' } : {}),
+        ? { reason: executiveOfficerRoleConfigured ? noCurrentOperator : noConfiguredOperator } : {}),
     };
   }
 
@@ -28411,13 +28526,14 @@ function wolfAttackDecisionSummary(
       : { status: 'pending', reason: 'malformed-combat-roster', targets: [] };
   }
 
-  const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, 'executive-officer', 'aegis');
+  const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis');
   let warheadStatus: 'pending' | 'enriched' | 'passed' | 'unavailable' = 'unavailable';
   try { warheadStatus = currentAegisEnrichedWarheads(state) ??
     (currentStep === WOLF_ATTACK_DECLARATION_STEP && warheadOwners.length > 0 &&
-      sessionActiveRoleIds(session).includes('executive-officer') && aegisEnrichedWarheadAvailable(session, turn as number)
+      sessionActiveRoleIds(session).includes(battleSheetOperator) && aegisEnrichedWarheadAvailable(session, turn as number)
       ? 'pending' : 'unavailable'); } catch { /* malformed authority remains unavailable */ }
   return {
+    battleSheetOperator,
     commander,
     commandAndControl,
     forceField,
@@ -28475,6 +28591,7 @@ async function reconcileWolfAttackBoarding(
   finalizationCache: { current?: WolfAttackFinalizationCache },
   windowProjection: DocumentSnapshot,
   preparationProjection: DocumentSnapshot,
+  battleSheetOperator: AegisBattleSheetOperatorRoleId,
 ): Promise<void> {
   const turn = state.get('turn');
   const revision = state.get('revision');
@@ -28484,7 +28601,9 @@ async function reconcileWolfAttackBoarding(
       !Number.isSafeInteger(revision) || (revision as number) < 1) return;
 
   let boardingSnapshot: WolfBoardingProtocolSnapshot;
-  try { boardingSnapshot = wolfBoardingProtocolSnapshot(session, state, players, fleetGroupSnapshots); } catch { return; }
+  try {
+    boardingSnapshot = wolfBoardingProtocolSnapshot(session, state, players, fleetGroupSnapshots, battleSheetOperator);
+  } catch { return; }
   const { inputs, protocol, stage, supportCraft } = boardingSnapshot;
   const { targetRing, receipt: targeting, roster } = inputs;
   const currentTurn = inputs.turn;
@@ -28553,7 +28672,10 @@ async function reconcileWolfAttackBoarding(
     return;
   }
   if (stage.kind !== 'complete') return;
-  const boardingDefence = wolfBoardingResolutionChoices(
+  // A held draw keeps the boarding defence it was made with (b2fix5 R2), so a
+  // custody remedy (a new support-craft holder) never changes it.
+  const heldBoardingDefence = heldWolfBoardingDefence(state);
+  const boardingDefence = heldBoardingDefence ?? wolfBoardingResolutionChoices(
     session, state, inputs, supportCraft, protocol.attackedTargets,
     protocol.militiaUidByTarget, commanderTarget, true,
   );
@@ -28564,7 +28686,7 @@ async function reconcileWolfAttackBoarding(
       throw new Error('A boarding result requested a random draw outside its committed dice receipts.');
     });
   } catch { return; }
-  if (commanderTarget && boardingResolution.length > 0 &&
+  if (!heldBoardingDefence && commanderTarget && boardingResolution.length > 0 &&
       boardingResolution.every(({ survivingBoardingParties }) => survivingBoardingParties === 0) &&
       state.get('boardingCommanderRulingRequiredTarget') === undefined) {
     const nextRevision = currentRevision + 1;
@@ -28821,7 +28943,7 @@ async function reconcileWolfAttackBoarding(
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
       remedy: 'Fix the craft custody named above: in Shuttle control, the facilitator uses Hand off control to ' +
         "give it to a connected player in its printed owner's fleet group, which is allowed while this hold " +
-        "stands. The craft docks at that player's ship, and the attack finishes as soon as that is done.",
+        "stands. The craft stays docked where it is, and the attack finishes as soon as that is done.",
       ...(heldFinalization ? {} : {
         keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt } },
       }) });
@@ -29154,7 +29276,8 @@ async function reconcileWolfAttackBoarding(
     boardingRerollAvailability: {
       aegis: protocol.rerollChoices.aegis !== undefined ? { status: 'committed' }
         : (protocol.diceCounts.aegis ?? 0) > 0 && protocol.aegisRerollActorUid === undefined
-          ? { status: 'unavailable', reason: 'no-current-executive-officer' } : { status: 'not-required' },
+          ? { status: 'unavailable', reason: boardingSnapshot.battleSheetOperator === 'admiral'
+            ? 'no-current-admiral' : 'no-current-executive-officer' } : { status: 'not-required' },
     },
     boardingChoices: choices, rangeReceipts: ranges, createdAt: FieldValue.serverTimestamp(),
   });
@@ -29203,7 +29326,8 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     ]);
     if (!session.exists || !state.exists || state.get('status') !== 'declared' ||
         state.get('airspaceLocked') !== true) return;
-    const decisionSummary = wolfAttackDecisionSummary(session, state, players.docs, fleetGroups.docs);
+    const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
+    const decisionSummary = wolfAttackDecisionSummary(session, state, players.docs, fleetGroups.docs, battleSheetOperator);
     const summaryChanged = decisionSummary && JSON.stringify(state.get('decisionSummary')) !== JSON.stringify(decisionSummary);
     // Boarding can still read the current casualty alert audience. Defer this
     // projection write until those reads finish, preserving Firestore ordering.
@@ -29220,8 +29344,8 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     if (state.get('currentStep') === WOLF_ATTACK_DECLARATION_STEP) {
       let warheadStatus: ReturnType<typeof currentAegisEnrichedWarheads>;
       try { warheadStatus = currentAegisEnrichedWarheads(state); } catch { return; }
-      const warheadOwner = sessionActiveRoleIds(session).includes('executive-officer') &&
-        currentWolfRoleOwners(players.docs, fleetGroups.docs, 'executive-officer', 'aegis').length > 0;
+      const warheadOwner = sessionActiveRoleIds(session).includes(battleSheetOperator) &&
+        currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis').length > 0;
       if (!warheadStatus && warheadOwner && aegisEnrichedWarheadAvailable(session, turn as number)) return;
       const currentCalculation = state.get('calculationReceipt');
       const forceFieldChoice = state.get('forceFieldChoice');
@@ -29301,8 +29425,9 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
       const isDamaged = aegisCommandAndControlDamageState(session);
       if (isDamaged === 'unknown') return;
       const isCharged = aegisCommandAndControlChargeState(session, inputs.turn);
-      const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes('executive-officer');
-      const hasCurrentExecutiveOfficer = currentWolfAegisExecutiveOfficers(players.docs, fleetGroups.docs).length > 0;
+      const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
+      const hasCurrentExecutiveOfficer =
+        currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, battleSheetOperator).length > 0;
       const canRedirect = executiveOfficerRoleConfigured && hasCurrentExecutiveOfficer && isCharged &&
         isDamaged === 'undamaged' && inputs.receipt.rolls.length > 0 &&
         !usedRedirect && !passCommitted;
@@ -29357,8 +29482,11 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
       const commandAndControl = usedRedirect ? 'redirected' as const : passCommitted ? 'passed' as const
         : !executiveOfficerRoleConfigured || !hasCurrentExecutiveOfficer ? 'unavailable' as const
           : isCharged ? isDamaged : 'unavailable' as const;
-      const unavailableReason = !executiveOfficerRoleConfigured ? 'no-configured-executive-officer'
-        : !hasCurrentExecutiveOfficer ? 'no-current-executive-officer' : undefined;
+      const unavailableReason = !executiveOfficerRoleConfigured
+        ? battleSheetOperator === 'admiral' ? 'no-configured-admiral' : 'no-configured-executive-officer'
+        : !hasCurrentExecutiveOfficer
+          ? battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer'
+          : undefined;
       tx.update(stateRef, {
         revision: nextRevision,
         currentStep: 'long-range',
@@ -29384,7 +29512,7 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     const step = state.get('currentStep');
     if (step === 'boarding') {
       await reconcileWolfAttackBoarding(tx, sessionId, session, state, players.docs, fleetGroups.docs,
-        finalizationCache, windowProjection, preparationProjection);
+        finalizationCache, windowProjection, preparationProjection, battleSheetOperator);
       if (summaryChanged) tx.update(stateRef, { decisionSummary, updatedAt: FieldValue.serverTimestamp() });
       return;
     }
@@ -29403,9 +29531,9 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     // Entitled source holders remain pending while disconnected or away from
     // the console. Only absent/ineligible holders become automatic passes.
     if (rangeBundles.status === 'waiting' || rangeBundles.status === 'unsupported') return;
-    const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes('executive-officer');
+    const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
     const hasCurrentExecutiveOfficer = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis') &&
-      currentWolfRoleOwners(players.docs, fleetGroups.docs, 'executive-officer', 'aegis').length > 0;
+      currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis').length > 0;
     const fixedTargets = rangeBundles.actionTargets;
     const needsExecutiveAssignments = inputs.actions.length > 0 || rangeBundles.actions.some(({ actionId }) => !fixedTargets[actionId]);
     if (hasCurrentExecutiveOfficer && needsExecutiveAssignments) return;
@@ -29433,7 +29561,9 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     if (!nextStep) return;
     const rangeDecisions = isRecord(state.get('rangeDecisions')) ? state.get('rangeDecisions') : {};
     const committedAt = new Date().toISOString();
-    const unavailableReason = !executiveOfficerRoleConfigured ? 'no-configured-executive-officer' : 'no-current-executive-officer';
+    const unavailableReason = battleSheetOperator === 'admiral'
+      ? !executiveOfficerRoleConfigured ? 'no-configured-admiral' : 'no-current-admiral'
+      : !executiveOfficerRoleConfigured ? 'no-configured-executive-officer' : 'no-current-executive-officer';
     const automaticStatus = applied.receipt.dice.length > 0 || applied.receipt.targetShifts.length > 0
       ? 'auto-resolved' : 'auto-passed';
     const memberResults = Array.isArray(state.get('memberResults')) ? [...state.get('memberResults')] : [];
@@ -29441,7 +29571,10 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
       memberResults.push({
         status: 'committed', range: step, sourceId: 'aegis-weapons', targetId: 'aegis', bearing: null,
         contactReference: 'AEGIS weapons',
-        effect: `AEGIS ${step.replace('-range', ' Range')} weapons unavailable; no current Executive Officer can choose them`,
+        effect: `AEGIS ${step === 'long-range' ? 'Long' : step === 'medium-range' ? 'Medium' : 'Short'} Range weapons ` +
+          (battleSheetOperator === 'admiral'
+            ? 'unavailable; no Admiral aboard AEGIS can choose them'
+            : 'unavailable; no current Executive Officer can choose them'),
         outcome: { damage: 0 }, serverTime: committedAt,
       });
     }
@@ -29714,11 +29847,14 @@ export const advanceWolfAttackToLongRange = onCall<{
           );
         }
         const warheadGroups = await tx.get(db.collection(`sessions/${change.sessionId}/fleetGroups`));
+        const warheadOperator = await readAegisBattleSheetOperator(tx, change.sessionId, players.docs);
         if (currentAegisEnrichedWarheads(state) === null &&
-            sessionActiveRoleIds(session).includes('executive-officer') &&
-            currentWolfRoleOwners(players.docs, warheadGroups.docs, 'executive-officer', 'aegis').length > 0 &&
+            sessionActiveRoleIds(session).includes(warheadOperator) &&
+            currentWolfRoleOwners(players.docs, warheadGroups.docs, warheadOperator, 'aegis').length > 0 &&
             aegisEnrichedWarheadAvailable(session, inputs.turn)) {
-          throw commandError('failed-precondition', 'The current Executive Officer must enrich warheads or pass before Long Range.', 'invalid-phase');
+          throw commandError('failed-precondition', warheadOperator === 'admiral'
+            ? 'The Admiral must enrich warheads or pass before Long Range.'
+            : 'The current Executive Officer must enrich warheads or pass before Long Range.', 'invalid-phase');
         }
         currentAegisCommandAndControlRedirect(
           state.get('commandAndControl'), inputs, state.get('commanderRerollCompletion'),
@@ -30148,11 +30284,16 @@ function currentRoleForAmnestyShip(player: DocumentSnapshot, targetShipId: strin
     ? captainRole : undefined;
 }
 
-function requireAegisExecutiveOfficerPlayer(player: DocumentSnapshot, uid: string): void {
+/** The caller holds the active, seat-bound console of the role operating the AEGIS Battle Sheet now (#628). */
+function requireAegisBattleSheetOperatorPlayer(
+  player: DocumentSnapshot,
+  uid: string,
+  operatorRoleId: AegisBattleSheetOperatorRoleId,
+): void {
   if (!callerRecordMeets(['active-player', 'player-role'], player, uid) ||
-      player.get('activeConsoleRoleId') !== 'executive-officer' ||
-      boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== 'executive-officer') {
-    throw new HttpsError('permission-denied', 'The active AEGIS Executive Officer console is required.');
+      player.get('activeConsoleRoleId') !== operatorRoleId ||
+      boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== operatorRoleId) {
+    throw new HttpsError('permission-denied', aegisBattleSheetConsoleRefusal(operatorRoleId));
   }
   requirePlayerShipActionAuthority(player);
 }
@@ -30266,12 +30407,12 @@ function aegisWolfRangeConsoleAdmission(
   sessionId: string,
   uid: string,
   player: DocumentSnapshot,
-  roleId: 'executive-officer' | 'wing-commander',
+  roleId: AegisBattleSheetOperatorRoleId | 'wing-commander',
 ) {
   return {
-    ...boundConsoleAdmission(uid, player, roleId, roleId === 'executive-officer'
-      ? 'The active AEGIS Executive Officer console is required.'
-      : 'The active AEGIS Wing Commander console is required.'),
+    ...boundConsoleAdmission(uid, player, roleId, roleId === 'wing-commander'
+      ? 'The active AEGIS Wing Commander console is required.'
+      : aegisBattleSheetConsoleRefusal(roleId)),
     // After the console: a pending replacement, then an escaping player, then the berth, as before.
     authorize: () => requireAegisAttackBerth(tx, sessionId, player, uid),
   };
@@ -30487,7 +30628,7 @@ type AegisCommandAndControlUse = Readonly<{
   turn: number;
   revision: number;
   actorUid: string;
-  actorRoleId: 'executive-officer';
+  actorRoleId: AegisBattleSheetOperatorRoleId;
   requestId: string;
   rosterIndex: number;
   shipId: string;
@@ -30499,7 +30640,7 @@ type AegisCommandAndControlPass = Readonly<{
   turn: number;
   revision: number;
   actorUid: string;
-  actorRoleId: 'executive-officer';
+  actorRoleId: AegisBattleSheetOperatorRoleId;
   requestId: string;
   commanderCompletion: 'finished' | 'no-commander';
 }>;
@@ -30587,7 +30728,7 @@ function aegisCommandAndControlUse(value: unknown): AegisCommandAndControlUse | 
   ].includes(key)) || !Number.isSafeInteger(value.turn) || (value.turn as number) < 1 ||
       !Number.isSafeInteger(value.revision) || (value.revision as number) < 1 ||
       typeof value.actorUid !== 'string' || value.actorUid.length === 0 ||
-      value.actorRoleId !== 'executive-officer' || typeof value.requestId !== 'string' ||
+      !isAegisBattleSheetOperatorRoleId(value.actorRoleId) || typeof value.requestId !== 'string' ||
       !isCanonicalRequestId(value.requestId) || !Number.isSafeInteger(value.rosterIndex) ||
       (value.rosterIndex as number) < 0 || typeof value.shipId !== 'string' || value.shipId.length === 0 ||
       (value.commanderCompletion !== 'finished' && value.commanderCompletion !== 'no-commander')) return null;
@@ -30595,7 +30736,7 @@ function aegisCommandAndControlUse(value: unknown): AegisCommandAndControlUse | 
     turn: value.turn as number,
     revision: value.revision as number,
     actorUid: value.actorUid,
-    actorRoleId: 'executive-officer',
+    actorRoleId: value.actorRoleId,
     requestId: value.requestId,
     rosterIndex: value.rosterIndex as number,
     shipId: value.shipId,
@@ -30610,12 +30751,12 @@ function aegisCommandAndControlPass(value: unknown): AegisCommandAndControlPass 
   ].includes(key)) || value.action !== 'pass' || !Number.isSafeInteger(value.turn) ||
       (value.turn as number) < 1 || !Number.isSafeInteger(value.revision) || (value.revision as number) < 1 ||
       typeof value.actorUid !== 'string' || value.actorUid.length === 0 ||
-      value.actorRoleId !== 'executive-officer' || typeof value.requestId !== 'string' ||
+      !isAegisBattleSheetOperatorRoleId(value.actorRoleId) || typeof value.requestId !== 'string' ||
       !isCanonicalRequestId(value.requestId) ||
       (value.commanderCompletion !== 'finished' && value.commanderCompletion !== 'no-commander')) return null;
   return {
     action: 'pass', turn: value.turn as number, revision: value.revision as number,
-    actorUid: value.actorUid, actorRoleId: 'executive-officer', requestId: value.requestId,
+    actorUid: value.actorUid, actorRoleId: value.actorRoleId, requestId: value.requestId,
     commanderCompletion: value.commanderCompletion,
   };
 }
@@ -31257,7 +31398,7 @@ export const getAegisCommandAndControl = onCall<{ sessionId?: unknown }>(async r
       tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(playersRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireAegisExecutiveOfficerPlayer(player, uid);
+    requireAegisBattleSheetOperatorPlayer(player, uid, await readAegisBattleSheetOperator(tx, sessionId, players.docs));
     const groupId = currentPlayerFleetGroupId(player);
     const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
     requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
@@ -31396,11 +31537,13 @@ export const applyAegisCommandAndControl = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const targeting = aegisCommandAndControlTargeting(session, state);
+    // #628: the role operating the Battle Sheet now; its console is the one admitted.
+    const operatorRoleId = await readAegisBattleSheetOperator(tx, change.sessionId, players.docs);
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'applyAegisCommandAndControl',
-        actor: coreConsoleActor(uid, player, 'executive-officer'),
-        denialWording: consoleHolderDenials('The active AEGIS Executive Officer console is required.'),
+        actor: coreConsoleActor(uid, player, operatorRoleId),
+        denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
         authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid),
         preconditions: () => {
           requireActiveGameplayPhase(session);
@@ -31482,7 +31625,7 @@ export const applyAegisCommandAndControl = onCall<{
           turn: inputs.turn,
           revision: nextRevision,
           actorUid: uid,
-          actorRoleId: 'executive-officer',
+          actorRoleId: operatorRoleId,
           requestId: change.requestId,
           rosterIndex: change.rosterIndex,
           shipId: selected.shipId,
@@ -31529,7 +31672,7 @@ export const applyAegisCommandAndControl = onCall<{
               turn: inputs.turn,
               revision: nextRevision,
               actorUid: uid,
-              actorRoleId: 'executive-officer',
+              actorRoleId: operatorRoleId,
               requestId: change.requestId,
               rosterIndex: change.rosterIndex,
               shipId: selected.shipId,
@@ -31578,11 +31721,13 @@ export const passAegisCommandAndControl = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const targeting = aegisCommandAndControlTargeting(session, state);
+    // #628: the role operating the Battle Sheet now; its console is the one admitted.
+    const operatorRoleId = await readAegisBattleSheetOperator(tx, change.sessionId, players.docs);
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'passAegisCommandAndControl',
-        actor: coreConsoleActor(uid, player, 'executive-officer'),
-        denialWording: consoleHolderDenials('The active AEGIS Executive Officer console is required.'),
+        actor: coreConsoleActor(uid, player, operatorRoleId),
+        denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
         authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid),
         preconditions: () => {
           requireActiveGameplayPhase(session);
@@ -31653,7 +31798,7 @@ export const passAegisCommandAndControl = onCall<{
           turn: inputs.turn,
           revision: nextRevision,
           actorUid: uid,
-          actorRoleId: 'executive-officer',
+          actorRoleId: operatorRoleId,
           requestId: change.requestId,
           commanderCompletion,
         };
@@ -31695,7 +31840,7 @@ export const passAegisCommandAndControl = onCall<{
               turn: inputs.turn,
               revision: nextRevision,
               actorUid: uid,
-              actorRoleId: 'executive-officer',
+              actorRoleId: operatorRoleId,
               requestId: change.requestId,
               commanderCompletion,
               createdAt: FieldValue.serverTimestamp(),
@@ -31731,7 +31876,7 @@ function currentAegisEnrichedWarheads(state: DocumentSnapshot): 'enriched' | 'pa
       !Number.isSafeInteger(marker.revision) || (marker.revision as number) < 1 ||
       (marker.revision as number) > Number(state.get('revision')) ||
       typeof marker.actorUid !== 'string' || marker.actorUid.length < 1 ||
-      marker.actorRoleId !== 'executive-officer' || !isCanonicalRequestId(marker.requestId)) {
+      !isAegisBattleSheetOperatorRoleId(marker.actorRoleId) || !isCanonicalRequestId(marker.requestId)) {
     throw commandError('failed-precondition', 'The attack-scoped enriched warhead receipt is malformed.', 'conflict');
   }
   return marker.status as 'enriched' | 'passed' | 'unavailable';
@@ -31791,12 +31936,13 @@ export const getAegisEnrichedWarheadChoice = onCall<{ sessionId?: unknown }>(asy
   }
   const { sessionId } = requireSessionRequest(raw);
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, state] = await Promise.all([
+    const [session, player, state, players] = await Promise.all([
       tx.get(db.doc(`sessions/${sessionId}`)), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
       tx.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
+      tx.get(db.collection(`sessions/${sessionId}/players`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireAegisExecutiveOfficerPlayer(player, uid);
+    requireAegisBattleSheetOperatorPlayer(player, uid, await readAegisBattleSheetOperator(tx, sessionId, players.docs));
     const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
     requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
     requireActiveGameplayPhase(session);
@@ -31829,16 +31975,19 @@ export const commitAegisEnrichedWarheadChoice = onCall<{
     'Refresh the current attack-start warhead choice before committing.', 'stale-revision');
   const committedRevision = change.expectedRevision + 1;
   return db.runTransaction(async (tx: Transaction): Promise<AegisEnrichedWarheadResult> => {
-    const [session, player, state] = await Promise.all([
+    const [session, player, state, players] = await Promise.all([
       tx.get(sessionRef), tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)), tx.get(stateRef),
+      tx.get(db.collection(`sessions/${change.sessionId}/players`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const startInputs = readOnce(() => aegisEnrichedWarheadStartInputs(session, state));
+    // #628: the role operating the Battle Sheet now; its console is the one admitted.
+    const operatorRoleId = await readAegisBattleSheetOperator(tx, change.sessionId, players.docs);
     const outcome = await runCommandReceipt(tx, db, {
       admission: {
         action: 'commitAegisEnrichedWarheadChoice',
-        actor: coreConsoleActor(uid, player, 'executive-officer'),
-        denialWording: consoleHolderDenials('The active AEGIS Executive Officer console is required.'),
+        actor: coreConsoleActor(uid, player, operatorRoleId),
+        denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
         authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid),
         preconditions: () => requireUsableShip(session, 'aegis'),
         wolfAttackException: () => { startInputs(); },
@@ -31862,7 +32011,7 @@ export const commitAegisEnrichedWarheadChoice = onCall<{
         if (!Number.isSafeInteger(revision)) throw commandError('failed-precondition', 'Attack revision limit reached.', 'conflict');
         const marker = { status: choice === 'enrich' ? 'enriched' as const : 'passed' as const,
           attackId: inputs.attackId, turn: inputs.turn, revision, oreCost: choice === 'enrich' ? 5 : 0,
-          actorUid: uid, actorRoleId: 'executive-officer', requestId: change.requestId };
+          actorUid: uid, actorRoleId: operatorRoleId, requestId: change.requestId };
         const view: AegisEnrichedWarheadView = { type: 'aegis-enriched-warhead-view', sessionId: change.sessionId,
           attackId: inputs.attackId, turn: inputs.turn, revision, choiceStatus: marker.status, eligible: false, oreCost: 5 };
         const result: AegisEnrichedWarheadResult = { type: 'aegis-enriched-warhead-result', status: 'committed',
@@ -32692,7 +32841,7 @@ export const getWolfRangeActionChoice = onCall<{ sessionId?: unknown }>(async (r
       tx.get(playersRef), tx.get(fleetGroupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireAegisExecutiveOfficerPlayer(player, uid);
+    requireAegisBattleSheetOperatorPlayer(player, uid, await readAegisBattleSheetOperator(tx, sessionId, players.docs));
     const groupId = currentPlayerFleetGroupId(player);
     const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
     requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
@@ -32766,10 +32915,12 @@ export const commitWolfRangeActionChoice = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const rangeInputs = () => requireWolfRangeState(session, state, range);
     const staleChoice = () => commandError('failed-precondition', 'The Wolf range choice is stale. Refresh the current attack.', 'stale-revision');
+    // #628: the role operating the Battle Sheet now; its console is the one admitted.
+    const operatorRoleId = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'commitWolfRangeActionChoice',
-        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, 'executive-officer'),
+        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, operatorRoleId),
         preconditions: () => requireUsableShip(session, 'aegis'),
         // The declared attack at the requested range step.
         wolfAttackException: () => { rangeInputs(); },
@@ -32856,7 +33007,7 @@ export const commitWolfRangeActionChoice = onCall<{
         const committedAt = new Date().toISOString();
         const decision = {
           status: resolvesImmediately ? 'committed' : 'locked', range, actorUid: uid,
-          actorRoleId: 'executive-officer', requestId, actionIds: committedActionIds,
+          actorRoleId: operatorRoleId, requestId, actionIds: committedActionIds,
           weaponActionIds, lock: locked,
           ...(resolvesImmediately ? { assignments: immediateAssignments, receipt: committedReceipt, committedAt } : {}),
         };
@@ -32901,7 +33052,7 @@ export const commitWolfRangeActionChoice = onCall<{
         if (resolvesImmediately) persistWolfEscortState(writes, sessionRef, pdfWingRef, appliedStates?.escortState, appliedStates?.fighterState, session, state);
         writes.set(auditRef, {
           type: 'wolf-range-action-choice', range, turn: inputs.turn, revision: nextRevision,
-          actorUid: uid, actorRoleId: 'executive-officer', requestId,
+          actorUid: uid, actorRoleId: operatorRoleId, requestId,
           actionIds: [...committedActionIds], weaponActionIds: [...actionIds],
           result: resolvesImmediately && passed ? 'passed' : 'dice-locked',
           hitSlots,
@@ -32961,10 +33112,12 @@ export const assignWolfRangeTargets = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const rangeInputs = () => requireWolfRangeState(session, state, range);
     const staleView = () => commandError('failed-precondition', 'The Wolf target view is stale. Refresh before assigning hits.', 'stale-revision');
+    // #628: the role operating the Battle Sheet now; its console is the one admitted.
+    const operatorRoleId = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'assignWolfRangeTargets',
-        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, 'executive-officer'),
+        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, operatorRoleId),
         preconditions: () => requireUsableShip(session, 'aegis'),
         // The declared attack at the requested range step.
         wolfAttackException: () => { rangeInputs(); },
@@ -33132,7 +33285,7 @@ export const assignWolfRangeTargets = onCall<{
         persistWolfEscortState(writes, sessionRef, pdfWingRef, appliedStates.escortState, appliedStates.fighterState, session, state);
         writes.set(auditRef, {
           type: 'wolf-range-target-assignment', range, turn: inputs.turn, revision: nextRevision,
-          fromStep: range, toStep: nextStep, actorUid: uid, actorRoleId: 'executive-officer', requestId,
+          fromStep: range, toStep: nextStep, actorUid: uid, actorRoleId: operatorRoleId, requestId,
           assignments: assignments.map(({ actionId, targetInstanceIds }) => ({ actionId, targetInstanceIds })),
           receipt: applied.receipt, automaticSourceIds: rangeBundles.automaticSourceIds,
           deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
@@ -34699,6 +34852,8 @@ type WolfBoardingProtocolSnapshot = Readonly<{
   playerShipByUid: ReadonlyMap<string, string>;
   stage: ReturnType<typeof nextWolfBoardingStage>;
   protocol: WolfBoardingProtocolInput;
+  /** Who may take the AEGIS boarding reroll on the Battle Sheet (#628). */
+  battleSheetOperator: AegisBattleSheetOperatorRoleId;
 }>;
 
 // Availability follows the current assignment and authoritative berth, not console presence.
@@ -34774,6 +34929,7 @@ function wolfBoardingProtocolSnapshot(
   state: DocumentSnapshot,
   players: readonly DocumentSnapshot[],
   fleetGroupSnapshots: readonly DocumentSnapshot[],
+  battleSheetOperator: AegisBattleSheetOperatorRoleId,
 ): WolfBoardingProtocolSnapshot {
   const inputs = wolfBoardingDefenceInputs(session, state);
   const { supportCraft, playerShipByUid } = wolfBoardingCurrentAuthority(session, players, fleetGroupSnapshots);
@@ -34828,12 +34984,16 @@ function wolfBoardingProtocolSnapshot(
     }
     if (militia[0]) militiaUidByTarget[target] = militia[0].id;
   }
+  // The AEGIS reroll belongs to the Battle Sheet operator aboard AEGIS: the
+  // seated Executive Officer, or the Admiral with that seat vacant (#628).
   const executiveOfficers = players.filter((player) => currentRolePlayer(player) &&
     player.get('replacementRoleId') == null &&
-    boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === 'executive-officer' &&
+    boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === battleSheetOperator &&
     playerShipByUid.get(player.id) === 'aegis');
   if (executiveOfficers.length > 1) {
-    throw commandError('failed-precondition', 'More than one current AEGIS Executive Officer is assigned.', 'conflict');
+    throw commandError('failed-precondition', battleSheetOperator === 'admiral'
+      ? 'More than one current AEGIS Admiral is assigned.'
+      : 'More than one current AEGIS Executive Officer is assigned.', 'conflict');
   }
   const pallas = supportCraft.find(({ shuttleId }) => shuttleId === 'pallas');
   const relocationCraft = supportCraft.filter((craft): craft is WolfBoardingCraftAuthority &
@@ -34874,7 +35034,10 @@ function wolfBoardingProtocolSnapshot(
       actorUid: commanderRuling.actorUid as string, text: commanderRuling.text as string,
     } } : {}),
   };
-  return { state, inputs, supportCraft, playerShipByUid, protocol, stage: nextWolfBoardingStage(protocol) };
+  // A held Wolf draw closes boarding (b2fix5 R2): no stage re-opens while it stands.
+  const stage: WolfBoardingProtocolStage = heldWolfBoardingDefence(state)
+    ? { kind: 'complete' } : nextWolfBoardingStage(protocol);
+  return { state, inputs, supportCraft, playerShipByUid, protocol, stage, battleSheetOperator };
 }
 
 function wolfBoardingSecurityTeams(session: DocumentSnapshot, targetShipId: string): number {
@@ -34940,12 +35103,14 @@ export const getWolfBoardingDefenceChoice = onCall<{ sessionId?: unknown }>(asyn
       tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(playersRef), tx.get(groupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    // #628: the AEGIS reroll belongs to whoever operates the Battle Sheet now.
+    const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
     if (!player.exists) throw new HttpsError('permission-denied', 'Join the session first.');
     const groupId = currentPlayerFleetGroupId(player);
     const groupSnapshot = groups.docs.find((group) => group.id === groupId);
     if (!groupSnapshot) throw new HttpsError('permission-denied', 'The current ship berth is unavailable.');
     const berth = requireWolfBoardingPlayerBerth(player, uid, groupSnapshot);
-    const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs);
+    const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator);
     const inputs = snapshot.inputs;
     if (!inputs.targetRing.includes(berth.targetShipId)) {
       throw new HttpsError('permission-denied', 'This ship is not an active Wolf attack target.');
@@ -35021,8 +35186,10 @@ export const commitWolfBoardingDefenceChoice = onCall<{
       tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(playersRef), tx.get(groupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    // #628: the AEGIS reroll belongs to whoever operates the Battle Sheet now.
+    const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
     let boarding: ReturnType<typeof wolfBoardingProtocolSnapshot> | undefined;
-    const boardingSnapshot = () => boarding ??= wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs);
+    const boardingSnapshot = () => boarding ??= wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator);
     const staleChoice = () => commandError('failed-precondition', 'The boarding choice is stale. Refresh the current attack.', 'stale-revision');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
@@ -35224,7 +35391,9 @@ export const getWolfBoardingSpecialChoice = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     if (!player.exists) throw new HttpsError('permission-denied', 'Join the session first.');
-    const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs);
+    // #628: the AEGIS reroll belongs to whoever operates the Battle Sheet now.
+    const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
+    const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator);
     const stage = snapshot.stage;
     const committedRelocation = player.get('role') === 'player' && isActiveSessionMember(player)
       ? wolfBoardingCommittedRelocationFor(state, uid, snapshot.inputs.turn, snapshot.supportCraft) : undefined;
@@ -35284,7 +35453,7 @@ export const getWolfBoardingSpecialChoice = onCall<{
           doubleDiceAvailable: boardingParties > availableSecurityTeams } };
     }
     if (stage.kind === 'aegis-reroll') {
-      requireAegisExecutiveOfficerPlayer(player, uid);
+      requireAegisBattleSheetOperatorPlayer(player, uid, battleSheetOperator);
       const groupId = currentPlayerFleetGroupId(player);
       const group = groups.docs.find((candidate) => candidate.id === groupId);
       if (!group) throw new HttpsError('permission-denied', 'A current AEGIS berth is required for boarding rerolls.');
@@ -35300,19 +35469,23 @@ export const getWolfBoardingSpecialChoice = onCall<{
 });
 
 /**
- * The console a boarding special choice names: the AEGIS Executive Officer
- * console for an AEGIS reroll. Every other kind is a replacement role,
+ * The console a boarding special choice names: the console of the role
+ * operating the AEGIS Battle Sheet (#628) for an AEGIS reroll. Every other kind is a replacement role,
  * shuttle custody or a facilitator ruling, checked by its own authority.
  */
-function boardingSpecialConsoleHolderUid(player: DocumentSnapshot, uid: string, kind: unknown): string | undefined {
-  return kind === 'reroll' && player.get('activeConsoleRoleId') === 'executive-officer' ? uid : undefined;
+function boardingSpecialConsoleHolderUid(
+  player: DocumentSnapshot, uid: string, kind: unknown, battleSheetOperator: AegisBattleSheetOperatorRoleId,
+): string | undefined {
+  return kind === 'reroll' && player.get('activeConsoleRoleId') === battleSheetOperator ? uid : undefined;
 }
 
 /** Each boarding special choice kind keeps the refusal its own authority always gave. */
-function boardingSpecialDenialWording(kind: unknown, source: unknown): Readonly<Partial<Record<AdmissionDenial, string>>> {
+function boardingSpecialDenialWording(
+  kind: unknown, source: unknown, battleSheetOperator: AegisBattleSheetOperatorRoleId,
+): Readonly<Partial<Record<AdmissionDenial, string>>> {
   const refusal = kind === 'commander' ? 'Only the active Wolf Commander player may use this action.'
     : kind === 'commander-ruling' ? FACILITATOR_INSTANCE_REQUIRED
-    : kind === 'reroll' && source === 'aegis' ? 'The active AEGIS Executive Officer console is required.'
+    : kind === 'reroll' && source === 'aegis' ? aegisBattleSheetConsoleRefusal(battleSheetOperator)
     : 'An active player with current boarding authority is required.';
   return {
     ...Object.fromEntries((['kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-gm-role',
@@ -35397,13 +35570,15 @@ export const commitWolfBoardingSpecialChoice = onCall<{
       readPresentedGmInstance(tx, sessionId, typeof raw.instanceId === 'string' ? raw.instanceId : undefined),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    // #628: the AEGIS reroll belongs to whoever operates the Battle Sheet now.
+    const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
     let boarding: ReturnType<typeof wolfBoardingProtocolSnapshot> | undefined;
-    const boardingSnapshot = () => boarding ??= wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs);
+    const boardingSnapshot = () => boarding ??= wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator);
     const staleChoice = () => commandError('failed-precondition', 'The boarding choice is stale. Refresh the current attack.', 'stale-revision');
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'commitWolfBoardingSpecialChoice',
-        actor: { uid, player, facilitatorInstance, consoleHolderUid: boardingSpecialConsoleHolderUid(player, uid, kind), now: new Date() },
+        actor: { uid, player, facilitatorInstance, consoleHolderUid: boardingSpecialConsoleHolderUid(player, uid, kind, battleSheetOperator), now: new Date() },
         // Each choice kind keeps its own authority, in its own order, escape included.
         authorize: async () => {
           if (kind === 'commander') {
@@ -35412,9 +35587,11 @@ export const commitWolfBoardingSpecialChoice = onCall<{
           } else if (kind === 'relocation' || kind === 'reroll' && choice.source === 'pallas') {
             requireWolfBoardingSpecialPlayer(player, uid);
           } else if (kind === 'reroll' && choice.source === 'aegis') {
-            requireAegisExecutiveOfficerPlayer(player, uid);
+            requireAegisBattleSheetOperatorPlayer(player, uid, battleSheetOperator);
             if (player.get('replacementRoleId') != null) {
-              throw new HttpsError('permission-denied', 'The current AEGIS Executive Officer assignment is required.');
+              throw new HttpsError('permission-denied', battleSheetOperator === 'admiral'
+                ? 'The current AEGIS Admiral assignment is required.'
+                : 'The current AEGIS Executive Officer assignment is required.');
             }
             const group = groups.docs.find((candidate) => candidate.id === currentPlayerFleetGroupId(player));
             if (!group) throw new HttpsError('permission-denied', 'A current AEGIS berth is required.');
@@ -35432,7 +35609,7 @@ export const commitWolfBoardingSpecialChoice = onCall<{
             await requireFacilitatorInstance(tx, sessionId, uid, raw.instanceId as string);
           }
         },
-        denialWording: boardingSpecialDenialWording(kind, choice.source),
+        denialWording: boardingSpecialDenialWording(kind, choice.source, battleSheetOperator),
         preconditions: () => {
           if (typeof state.get('attackId') !== 'string' || !state.get('attackId')) {
             throw commandError('failed-precondition', 'The current boarding attack identity is unavailable.', 'stale-revision');
@@ -35595,7 +35772,7 @@ export const commitWolfBoardingSpecialChoice = onCall<{
             if (stage.kind !== 'aegis-reroll' || stage.actorUid !== uid || target !== 'aegis') {
               throw commandError('failed-precondition', 'The AEGIS reroll window is not currently open.', 'invalid-phase');
             }
-            requireAegisExecutiveOfficerPlayer(player, uid);
+            requireAegisBattleSheetOperatorPlayer(player, uid, battleSheetOperator);
             const groupId = currentPlayerFleetGroupId(player);
             const group = groups.docs.find((candidate) => candidate.id === groupId);
             if (!group) throw new HttpsError('permission-denied', 'A current AEGIS berth is required.');

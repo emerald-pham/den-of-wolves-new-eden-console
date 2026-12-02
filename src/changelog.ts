@@ -34,6 +34,8 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       'Returning players get back into their station reliably, the station chooser links keep working while a station-loss notice is shown, and a facilitator release clears the old seat.',
       'Base games no longer count the expansion Capybara in their survivor reports.',
       'Console text uses a crisper monospace font on Apple devices, faction blue text is easier to read, and dialogs and the AEGIS console fit enlarged text.',
+      'With no Executive Officer seated, the Admiral now fires the AEGIS weapons, uses Command and Control and enriched warheads, and takes the AEGIS boarding reroll in Wolf attacks.',
+      'A Wolf attack no longer waits for a Wing Commander, P.D.F. Colonel, Dione Engineer, Admiral, Executive Officer, Icebreaker Miner or Capybara Recycler who has been given a new role, nor for a Highwall or Boa held by anyone other than its Miner or Recycler.',
       '714 of 751 planned items are complete in the catalog snapshot used to build this release (95.07%).',
     ],
   },

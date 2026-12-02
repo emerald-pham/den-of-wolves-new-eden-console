@@ -1644,11 +1644,14 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
     'waiting-for-commander', 'waiting-for-force-field'];
   const commandReasons = ['no-configured-executive-officer', 'executive-officer-disconnected',
     'no-current-executive-officer', 'waiting-for-commander', 'waiting-for-force-field',
-    'no-targets', 'uncharged', 'damaged', 'damage-unknown'];
+    'no-targets', 'uncharged', 'damaged', 'damage-unknown',
+    'no-configured-admiral', 'no-current-admiral', 'admiral-disconnected'];
   const forceStatuses = ['pending', 'selected', 'passed', 'unavailable', 'not-needed'];
   const forceReasons = ['no-current-captain', 'ambiguous-current-captain', 'gorgoneion-not-admitted',
     'projector-not-ready', 'captain-berth-unavailable', 'not-recorded'];
-  if (!onlyKeys(raw, ['commander', 'commandAndControl', 'forceField', 'range', 'boarding', 'enrichedWarheads']) ||
+  if (!onlyKeys(raw, ['battleSheetOperator', 'commander', 'commandAndControl', 'forceField', 'range', 'boarding', 'enrichedWarheads']) ||
+      (raw.battleSheetOperator !== undefined && raw.battleSheetOperator !== 'executive-officer' &&
+        raw.battleSheetOperator !== 'admiral') ||
       !commander || !commandAndControl || !forceField || !commanderActors || !commandActors ||
       !commanderStatuses.includes(String(commander.status)) || !commandStatuses.includes(String(commandAndControl.status)) ||
       !forceStatuses.includes(String(forceField.status)) ||
@@ -1673,7 +1676,8 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
     const range = record(raw.range, ['range', 'status', 'actors', 'actionCount', 'selectedActionCount', 'reason']);
     const rangeActors = range ? actors(range.actors) : null;
     const rangeStatuses = ['pending', 'targets-required', 'committed', 'passed', 'unavailable', 'auto-passed'];
-    const rangeReasons = ['automatic-progress-pending', 'no-configured-executive-officer', 'malformed-current-range'];
+    const rangeReasons = ['automatic-progress-pending', 'no-configured-executive-officer', 'no-configured-admiral',
+      'no-current-executive-officer', 'no-current-admiral', 'malformed-current-range'];
     if (!range || !rangeActors || !ranges.includes(String(range.range)) || !rangeStatuses.includes(String(range.status)) ||
         (range.actionCount !== undefined && (!Number.isSafeInteger(range.actionCount) || (range.actionCount as number) < 0)) ||
         (range.selectedActionCount !== undefined && (!Number.isSafeInteger(range.selectedActionCount) ||
@@ -1720,6 +1724,8 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
   }
 
   return {
+    ...(raw.battleSheetOperator === 'executive-officer' || raw.battleSheetOperator === 'admiral'
+      ? { battleSheetOperator: raw.battleSheetOperator } : {}),
     commander: {
       status: commander.status as WolfAttackDecisionSummary['commander']['status'], actors: commanderActors,
       ...(commander.reason === undefined ? {} : { reason: commander.reason as NonNullable<WolfAttackDecisionSummary['commander']['reason']> }),

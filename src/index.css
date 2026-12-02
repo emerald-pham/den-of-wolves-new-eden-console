@@ -1458,7 +1458,7 @@ body {
   gap: 0.75rem;
 }
 .wolf-commander-panel__actions .cic-action-button,
-.wolf-commander-panel__actions .cic-text-button { font-size: 16px; }
+.wolf-commander-panel__actions .cic-text-button { font-size: 1rem; }
 .wolf-commander-panel__actions .cic-action-button { min-height: 44px; }
 
 .aegis-cnc-panel {
@@ -1497,7 +1497,7 @@ body {
 .aegis-cnc-panel__status {
   margin: 0;
   color: var(--cic-ink);
-  font: 14px/1.6 var(--cic-mono);
+  font: 0.875rem/1.6 var(--cic-mono);
   overflow-wrap: anywhere;
 }
 .aegis-cnc-panel__status { color: var(--cic-muted); }
@@ -1512,7 +1512,7 @@ body {
 .aegis-cnc-panel__targets legend {
   padding: 0 0.35rem;
   color: var(--cic-amber);
-  font: 16px/1.4 var(--cic-mono);
+  font: 1rem/1.4 var(--cic-mono);
 }
 .aegis-cnc-panel__targets label {
   display: flex;
@@ -1522,7 +1522,7 @@ body {
   min-height: 44px;
   border-bottom: 1px solid color-mix(in srgb, var(--cic-rule) 70%, transparent);
   color: var(--cic-ink);
-  font: 16px/1.4 var(--cic-mono);
+  font: 1rem/1.4 var(--cic-mono);
   cursor: pointer;
 }
 .aegis-cnc-panel__targets label:last-child { border-bottom: 0; }
@@ -1530,11 +1530,19 @@ body {
 .aegis-cnc-panel__targets span { min-width: 0; overflow-wrap: anywhere; }
 .aegis-cnc-panel__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65rem; }
 .aegis-cnc-panel__actions .cic-action-button,
-.aegis-cnc-panel__actions .cic-text-button { min-height: 44px; max-width: 100%; font-size: 16px; white-space: normal; }
+.aegis-cnc-panel__actions .cic-text-button { min-height: 44px; max-width: 100%; font-size: 1rem; white-space: normal; }
 
 @media (max-width: 36rem) {
-  .aegis-cnc-panel { margin: 0.5rem; padding: 0.75rem; }
+  /* On a phone at 200% text the revision line wraps, the gutters stop at their
+     default-text size, action buttons stop at 9.5vw, where an eight-letter word
+     (WARHEADS, SELECTED) still fits a 320 px phone in SF Mono, and target names
+     at 8.25vw (TRANSPORT). Both still double on a 390 px phone. */
+  .aegis-cnc-panel { margin: min(0.5rem, 8px); padding: min(0.75rem, 12px); }
   .aegis-cnc-panel__header { flex-direction: column; }
+  .aegis-cnc-panel__header > span { white-space: normal; }
+  .aegis-cnc-panel__targets { padding: min(0.75rem, 12px); }
+  .aegis-cnc-panel__targets label { gap: min(0.75rem, 12px); font-size: min(1rem, 8.25vw); }
+  .aegis-cnc-panel__actions .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 9.5vw); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3068,7 +3076,8 @@ body {
 
 .fleet-card--aegis {
   --ship-accent: var(--cic-faction-icn);
-  /* The nation line uses the faction's text shade (ticket 612). */
+  /* Its text (the nation line, console status and action arrow) uses the
+     faction's text shade (ticket 612). */
   --ship-accent-text: var(--cic-faction-icn-text);
 }
 .fleet-card--dione { --ship-accent: var(--cic-faction-fas); }
@@ -3129,12 +3138,14 @@ body {
 .fleet-card__nation { color: var(--ship-accent-text, var(--ship-accent)); }
 
 /* A ship name stops growing where a 10-letter word (ICEBREAKER, GORGONEION)
-   still fits its panel, so enlarged text never pushes it out of the card. 6.2em
-   is ten monospace advances with the 0.02em letter spacing. Default text is
-   unchanged: every card panel is wider than that word at its clamp size. */
+   still fits its panel, so enlarged text never pushes it out of the card. 6.5em
+   is ten advances of the widest face in the monospace stack (SF Mono, which
+   Safari and iOS paint for ui-monospace, at 0.618em) with the 0.02em letter
+   spacing, rounded up. Default text is unchanged: every card panel is wider than
+   that word at its clamp size. */
 .fleet-card__name {
   color: var(--cic-ink);
-  font: 400 min(clamp(1.8rem, 4vw, 3.1rem), 100cqi / 6.2)/0.95 var(--cic-display);
+  font: 400 min(clamp(1.8rem, 4vw, 3.1rem), 100cqi / 6.5)/0.95 var(--cic-display);
   letter-spacing: 0.02em;
   text-transform: uppercase;
 }
@@ -3152,7 +3163,7 @@ body {
 
 .fleet-card__action::after {
   content: " →";
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
 }
 
 .fleet-card__console-list {
@@ -3191,7 +3202,7 @@ body {
 
 .fleet-card__console-status,
 .role-card__status {
-  color: var(--ship-accent, var(--cic-cyan));
+  color: var(--ship-accent-text, var(--ship-accent, var(--cic-cyan)));
   font: 0.6rem/1.4 var(--cic-mono);
   letter-spacing: 0.1em;
   text-align: right;
@@ -3321,14 +3332,16 @@ body {
 }
 
 /* The title shrinks until its longest word fits the identity panel, so a ship
-   name never splits mid-word, at load or after a rotation or resize. 0.62em is a
-   monospace advance (0.6em) plus the 0.01em letter spacing, rounded up. */
+   name never splits mid-word, at load or after a rotation or resize. 0.64em is
+   the widest advance in the monospace stack (SF Mono, which Safari and iOS paint
+   for ui-monospace, at 0.618em; Menlo and DejaVu Sans Mono are 0.602em) plus the
+   0.01em letter spacing, rounded up. */
 .ship-console__name {
   --ship-name-size: clamp(3.3rem, 12vw, 8.5rem);
   overflow-wrap: anywhere;
   margin: 0;
   color: var(--cic-ink);
-  font: 400 min(var(--ship-name-size), 100cqi / (0.62 * var(--ship-name-longest-word, 1)))/0.82 var(--cic-display);
+  font: 400 min(var(--ship-name-size), 100cqi / (0.64 * var(--ship-name-longest-word, 1)))/0.82 var(--cic-display);
   letter-spacing: 0.01em;
   text-transform: uppercase;
   text-shadow: 0 0 24px color-mix(in srgb, var(--ship-accent) 36%, transparent);
@@ -3618,7 +3631,10 @@ body {
 
 .jump-drive__eyebrow { margin: 0; color: var(--ship-accent-text, var(--ship-accent)); }
 .jump-drive__mode { color: var(--cic-cyan-hot); font-size: 0.56rem; text-align: right; }
-.jump-drive__readout { flex: 1 1 7rem; min-width: 6rem; }
+/* The readout is never narrower than its coordinates: when they and the digit
+   bank no longer fit side by side (a desktop at 200% text), the bank moves to
+   the next row instead of sitting over the digits. */
+.jump-drive__readout { flex: 1 1 7rem; min-width: min-content; }
 .jump-drive__label { display: block; }
 
 .jump-drive__value {
@@ -3627,6 +3643,7 @@ body {
   color: var(--cic-amber);
   font: 400 clamp(2rem, 8vw, 3.4rem)/0.9 var(--cic-display);
   letter-spacing: 0.16em;
+  overflow-wrap: normal;
   text-shadow: 0 0 12px color-mix(in srgb, var(--cic-amber) 48%, transparent);
 }
 
@@ -5896,8 +5913,11 @@ body {
   white-space: normal;
 }
 
+/* Page tabs keep whole words: a tab never shrinks below its longest word, and
+   tabs that no longer fit side by side move to another row. */
 .console-workspace__nav {
   display: flex;
+  flex-wrap: wrap;
   border-top: 1px solid var(--cic-rule);
   border-bottom: 1px solid var(--cic-rule);
 }
@@ -5905,6 +5925,7 @@ body {
 .console-workspace__nav button {
   min-height: 44px;
   flex: 1 1 0;
+  overflow-wrap: normal;
   border: 0;
   border-right: 1px solid var(--cic-rule);
   border-radius: var(--cic-radius);
@@ -6526,6 +6547,11 @@ body {
   /* Maintenance action words (REFUELLING, RECLAMATION) stay whole on a 320px
      phone: the button text stops growing at 6vw, above its default size. */
   .maintenance-controls .cic-action-button { font-size: min(0.72rem, 6vw); }
+  /* Ship-system values (OPERATIONAL, MAINTENANCE) and maintenance choice labels
+     (CONSTRUCTION BAY, WATER RECLAMATION) stop at 7.5vw, where a 12-letter word
+     still fits a 320px phone in the widest monospace face (SF Mono). */
+  .aegis-system dd,
+  .maintenance-controls label { font-size: min(0.875rem, 7.5vw); }
   .aegis-ration-table th { overflow-wrap: normal; }
   /* In the AEGIS console on a 320px phone at 200% text, the jump drive title
      (CONTROL), its coordinate readout and the Commissar purge action
@@ -6555,6 +6581,23 @@ body {
   /* The station search shows its whole hint (Search ship or console) at 320px:
      its inset stops at its default-text size and its text at 5.5vw (ticket 612). */
   .fleet-roster__filter input { padding-inline: min(0.8rem, 12.8px); font-size: min(0.8rem, 5.5vw); }
+  /* The facilitator's Wolf attack preparation on a 320px phone at 200% text: its
+     nested gutters stop at their default-text size, the hold notice text stops
+     at 5vw (FACILITATOR) and the Wolf card and modifier labels at 4.5vw
+     (STRIKECARRIER), where each word still fits in the widest monospace face
+     (SF Mono). */
+  .gm-console__grid { gap: min(1rem, 16px); padding: min(1rem, 16px); }
+  .gm-console__module { padding: min(1rem, 16px); }
+  .gm-wolf-preparation { padding: min(0.8rem, 12.8px); }
+  .gm-wolf-preparation__fieldset { padding: min(0.7rem, 11.2px); }
+  .gm-event-alert--critical { padding: min(0.75rem, 12px) min(1rem, 16px); font-size: min(0.72rem, 5vw); }
+  .gm-wolf-preparation__field,
+  .gm-wolf-preparation__check { font-size: min(0.66rem, 4.5vw); }
+  /* Safari keeps a checkbox at its set size, so on a phone the modifier checkbox
+     and its gap stop at their default-text size, leaving the label room for
+     COMMANDER at 200% text. */
+  .gm-wolf-preparation__check { gap: min(0.6rem, 9.6px); }
+  .gm-wolf-preparation__check input { width: min(1.2rem, 19.2px); height: min(1.2rem, 19.2px); }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }

@@ -4133,3 +4133,71 @@ describe('an adjudicated jump that destroys its group\'s last ship never fails t
     expect(session).not.toHaveProperty('phase', 'failure');
   });
 });
+
+// b2fix5 R3: the after-movement decision also reads the unrest and mutiny the
+// jump's own hit writes. A ship the hit drives into mutiny cannot take the
+// emergency jump, so with no other ship able to, the pursuit limit ends the game.
+describe('an adjudicated jump whose hit causes a mutiny counts that ship out of the emergency jump (b2fix5 R3)', () => {
+  const resolvedMutiny = { status: 'resolved', revision: 1, triggerUnrest: 8, triggeredAt: '2026-09-06T11:00:00.000Z',
+    reduction: 1, recoveryRequestId: 'captain-recovery', recoveredAt: '2026-09-06T11:30:00.000Z' };
+  it.each([
+    { label: 'unrest rising to 8', unrest: 6, mutinies: {} },
+    { label: 'a renewed rise after a recovered mutiny', unrest: 8, mutinies: { aegis: resolvedMutiny } },
+  ])('records the pursuit-limit failure on $label', async ({ unrest, mutinies }) => {
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral', 'dione-captain'];
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.pursuitGroups = { 'fleet-1': 9, 'fleet-2': 2 };
+    mock.coordinate = '5143';
+    mock.coordinates = { dione: '9997' };
+    mock.survivors = { aegis: 750, dione: 100_000 };
+    mock.unrest = { aegis: unrest };
+    mock.mutinies = mutinies;
+    mock.fuel = 1;
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'mutiny-failure' } };
+    mock.jumpFailures = {
+      'mutiny-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'mutiny-failure', shipId: 'aegis', origin: '5143', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+
+    // Wrong location: back to 0000, which raises fleet 1 to 10; the hit empties the AEGIS.
+    const reply = await adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'mutiny-adjudication',
+      expectedRevision: 0, failureRequestId: 'mutiny-failure', destination: '0000', consequence: 'full-d6-damage',
+    }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({ 'shipSurvivors.aegis': 0, 'shipUnrest.aegis': unrest + 2,
+      'shipMutinies.aegis': expect.objectContaining({ status: 'active' }) });
+    expect(session['shipDamage.aegis']).toMatchObject({ destroyed: false });
+    expect(reply).not.toHaveProperty('pursuitEmergencyWindow');
+    expect(reply).toMatchObject({ gameOutcome: { cause: 'pursuit-limit', cycle: 1 } });
+    expect(session).toMatchObject({ phase: 'failure', gameOutcome: expect.objectContaining({ cause: 'pursuit-limit' }) });
+  });
+});
+
+// b2fix5 R6: a facilitator move is refused while the emergency decision is
+// open, so a move never has an open window to carry forward or clear.
+it('refuses a facilitator move while the pursuit emergency decision is open and writes nothing (b2fix5 R6)', async () => {
+  mock.coordinate = '5143';
+  mock.pursuitGroups = { 'fleet-1': 10 };
+  mock.pursuitEmergencyWindow = {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1,
+    navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+  };
+
+  await expect(moveShipToLocation.run(request({ ...data, requestId: 'move-during-window', destination: '9997' })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});

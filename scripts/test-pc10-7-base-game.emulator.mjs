@@ -3,10 +3,11 @@
 // emulator session of the ordinary app, played from setup through a genuine
 // ending and the entitled debrief, with no reset or replacement session.
 //
-// Cohort: 13 players, the smallest printed table with all six core ships whose
-// AEGIS Battle Sheet has an owner (Dione is used from 12; the Executive Officer
-// first appears at 13, and the product marks AEGIS weapons unavailable without
-// one; one Wolf agent at 8–13). One facilitator. Two real
+// Cohort: 13 players, the smallest printed table with all six core ships and
+// an Executive Officer to operate the AEGIS Battle Sheet (Dione is used from 12;
+// the Executive Officer first appears at 13; with no Executive Officer seated
+// the Admiral operates the Battle Sheet instead, #628; one Wolf agent at 8–13).
+// One facilitator. Two real
 // browser members join through the ordinary landing page: the Admiral and the
 // Shepherd Scientist; their own commands go through their page's Firebase SDK.
 // The facilitator and the other ten crew are authenticated HTTP actors calling

@@ -32,10 +32,21 @@ export interface WolfAttackMemberView {
   readonly deadlineAt: string;
   readonly serverTime: string;
   readonly visibility: 'members';
+  /**
+   * #628 review R3: the console the server lets operate the AEGIS Battle Sheet
+   * now, published only while the attack is declared.
+   */
+  readonly battleSheetOperator?: WolfAttackBattleSheetOperator;
   readonly redaction: readonly [
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
   readonly results: readonly WolfAttackMemberResult[];
+}
+
+export type WolfAttackBattleSheetOperator = 'executive-officer' | 'admiral';
+
+function battleSheetOperator(value: unknown): value is WolfAttackBattleSheetOperator {
+  return value === 'executive-officer' || value === 'admiral';
 }
 
 const OUTCOME_FIELDS = new Set([
@@ -172,6 +183,9 @@ export function projectWolfAttackMemberView(input: Readonly<{
     deadlineAt: state.deadlineAt,
     serverTime: input.serverTime,
     visibility: 'members',
+    ...(state.status === 'declared' && record(state.decisionSummary) &&
+      battleSheetOperator(state.decisionSummary.battleSheetOperator)
+      ? { battleSheetOperator: state.decisionSummary.battleSheetOperator } : {}),
     ...(remainingThreatCount === undefined ? {} : { remainingThreatCount, returningThreatCount }),
     redaction: REDACTED_FIELDS,
     results: Object.freeze(projectedResults as WolfAttackMemberResult[]),
@@ -184,7 +198,7 @@ export function isWolfAttackMemberView(value: unknown): value is WolfAttackMembe
   const allowed = new Set([
     'type', 'schemaVersion', 'sessionId', 'attackId', 'turn', 'revision', 'status', 'phase',
     'currentStep', 'range', 'deadlineAt', 'serverTime', 'visibility', 'remainingThreatCount',
-    'returningThreatCount', 'redaction', 'results',
+    'returningThreatCount', 'battleSheetOperator', 'redaction', 'results',
   ]);
   const hasRemainingThreatCount = Object.hasOwn(value, 'remainingThreatCount');
   const hasReturningThreatCount = Object.hasOwn(value, 'returningThreatCount');
@@ -198,6 +212,8 @@ export function isWolfAttackMemberView(value: unknown): value is WolfAttackMembe
     WOLF_ATTACK_PUBLIC_STEPS.includes(value.currentStep as WolfAttackPublicStep) &&
     value.range === publicRange(value.currentStep as WolfAttackPublicStep) &&
     validInstant(value.deadlineAt) && validInstant(value.serverTime) && value.visibility === 'members' &&
+    (!Object.hasOwn(value, 'battleSheetOperator') ||
+      (value.status === 'declared' && battleSheetOperator(value.battleSheetOperator))) &&
     hasRemainingThreatCount === hasReturningThreatCount &&
     (!hasRemainingThreatCount || (value.status === 'resolved' &&
       Number.isSafeInteger(value.remainingThreatCount) && (value.remainingThreatCount as number) >= 0 &&

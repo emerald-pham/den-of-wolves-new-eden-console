@@ -678,6 +678,11 @@ export interface WolfForceFieldPrivateStatus {
 }
 
 export interface WolfAttackDecisionSummary {
+  /**
+   * #628: who operates the AEGIS Battle Sheet: the seated Executive Officer,
+   * or the Admiral while no Executive Officer is seated.
+   */
+  readonly battleSheetOperator?: 'executive-officer' | 'admiral';
   readonly enrichedWarheads?: Readonly<{
     status: 'pending' | 'enriched' | 'passed' | 'unavailable';
     actors: readonly WolfAttackDecisionActor[];
@@ -694,7 +699,8 @@ export interface WolfAttackDecisionSummary {
     actors: readonly WolfAttackDecisionActor[];
     reason?: 'no-configured-executive-officer' | 'executive-officer-disconnected' |
       'no-current-executive-officer' | 'waiting-for-commander' | 'waiting-for-force-field' |
-      'no-targets' | 'uncharged' | 'damaged' | 'damage-unknown';
+      'no-targets' | 'uncharged' | 'damaged' | 'damage-unknown' |
+      'no-configured-admiral' | 'no-current-admiral' | 'admiral-disconnected';
   }>;
   readonly forceField: Readonly<{
     status: 'pending' | 'selected' | 'passed' | 'unavailable' | 'not-needed';
@@ -708,7 +714,8 @@ export interface WolfAttackDecisionSummary {
     actors: readonly WolfAttackDecisionActor[];
     actionCount?: number;
     selectedActionCount?: number;
-    reason?: 'automatic-progress-pending' | 'no-configured-executive-officer' | 'malformed-current-range';
+    reason?: 'automatic-progress-pending' | 'no-configured-executive-officer' | 'no-configured-admiral' |
+      'no-current-executive-officer' | 'no-current-admiral' | 'malformed-current-range';
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
@@ -757,6 +764,8 @@ export interface WolfAttackMemberView {
   readonly deadlineAt: string;
   readonly serverTime: string;
   readonly visibility: 'members';
+  /** #628 review R3: the console the server lets operate the AEGIS Battle Sheet, while declared. */
+  readonly battleSheetOperator?: 'executive-officer' | 'admiral';
   /** Aggregate only; never disclose surviving Wolf classes, IDs, or targets. */
   readonly remainingThreatCount?: number;
   readonly returningThreatCount?: number;

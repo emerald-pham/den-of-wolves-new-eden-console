@@ -1404,3 +1404,48 @@ unrelated successful prefixes are stitched together. This activation changes
 no completion status, acceptance, checkpoint membership or the 751-prompt
 endpoint, and grants no 0.9.x/1.0.0 version authorization. The PC10.7 and
 PC10.8 release gates are unchanged.
+
+### PC10.7 and PC10.8 release candidate — 2026-12-01
+
+Version 0.5.90 is the combined PC10.7 and PC10.8 release candidate, built as
+one integration branch (`integration/pc10-7-8-20261201`) from the 0.5.89
+candidate. It ships:
+
+- One full Base game, and one full Capybara game that continues to the Deep
+  Nebula ending, each played in one fresh session from setup through the
+  closed debrief; plus sparse rosters, dropout recovery and races between
+  optional facilitators for both.
+- Pursuit that changes once per fleet-group jump by the change in distance
+  from 0000, with the facilitator's emergency decision after every rise to 10.
+- The Admiral operating the AEGIS Battle Sheet when no Executive Officer is
+  seated (owner decision on #628).
+- Wolf attack holds the facilitator can see and remedy, which keep the dice
+  already drawn, and craft that leave a destroyed or lost ship safely.
+- Endings that explain every route, stranded Reactor ships, and mission
+  rewards the facilitator can always deliver.
+- Station entry that survives React StrictMode and races with a resume, and a
+  facilitator release that clears the old seat.
+- Base games counting only their own survivors, and typography, contrast and
+  200%-text repairs to dialogs, the Roles screen and the AEGIS and GM consoles.
+
+The catalog reads 714/751 (95.07%) after P550–P559 moved to done on the
+verified 0.5.89 deployment.
+
+Per-ticket acceptance, the server, client and bounded risk reviews with their
+repairs, the verifications, the typography review, native emulator and
+real-browser proofs, recorded assumptions and the owner policy questions are
+in the [PC10.7 + PC10.8 execution record](PC10_7_8_EXECUTION_RECORD.md).
+
+Not met in this candidate:
+
+- C5 (#315–#319) is met at its test boundary, but P585's played Base and
+  expansion isolation scenario is still owed.
+- #613, #617, #620 (its server release 2), #621, #530 and #522 are partly
+  met, with their gaps in the record. #607 and #616 were not worked.
+
+Follow-ups #623–#625 and #629–#633 are filed for the next batch. The owner
+policy questions on the Level 5 Planet round trip and the pursuit clamp at 0
+stay open. Offline local play stays paused by the owner. The independent risk
+review of #628, the typography recheck, the native reruns on the candidate,
+exact-commit CI, deployment and gameplay on the live site are not yet
+verified.

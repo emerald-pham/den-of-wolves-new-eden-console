@@ -169,6 +169,18 @@ describe('Wolf attack audience projection', () => {
     expect(isWolfAttackMemberView(view)).toBe(true);
   });
 
+  it('names the server\'s AEGIS Battle Sheet operator to members while the attack is declared (#628 review R3)', () => {
+    for (const battleSheetOperator of ['executive-officer', 'admiral'] as const) {
+      const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+        state: { ...hiddenAttack, decisionSummary: { battleSheetOperator, commander: { status: 'pending' } } },
+        serverTime: '2026-10-02T19:40:00.000Z' });
+      expect(view).toMatchObject({ battleSheetOperator });
+      expect(JSON.stringify(view)).not.toMatch(/commander/);
+      expect(isWolfAttackMemberView(view)).toBe(true);
+      expect(isWolfAttackMemberView({ ...view, battleSheetOperator: 'wing-commander' })).toBe(false);
+    }
+  });
+
   it('fails closed on malformed private state and rejects injected hidden fields', () => {
     expect(() => projectWolfAttackMemberView({
       sessionId: 'session-1',

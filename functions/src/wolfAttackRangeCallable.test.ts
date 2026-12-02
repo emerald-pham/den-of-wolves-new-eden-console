@@ -100,6 +100,7 @@ import { initialFighterWingCounts } from './fighterWings';
 import { beginPdfEscortWingAttack, initialPdfEscortWingState, launchPdfEscortWing } from './pdfEscortWingState';
 import { initialMaliadesState, launchMaliades } from './maliadesState';
 import { projectPdfEscortWingMemberView } from './pdfEscortWingProjection';
+import { recommendedRoleIds } from './roleConfiguration';
 
 const targeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => 0);
 
@@ -3510,3 +3511,422 @@ it.each(['ring', 'nebula'] as const)(
     await expect(getPdfFighterAceCombatView.run(request({ sessionId: 's1' }, 'ace-current'))).resolves.toEqual(declared);
   },
 );
+
+// #628 owner decision (2026-12-01): the Admiral operates the AEGIS Battle Sheet
+// whenever no Executive Officer is seated; while one is seated, only the
+// Executive Officer may.
+function seatAegisPlayer(uid: string, roleId: string, fields: Fields = {}): void {
+  put(`sessions/s1/players/${uid}`, { uid, role: 'player', connected: true, assignedRoleId: roleId,
+    seatId: roleId, activeConsoleRoleId: roleId, fleetGroupId: 'fleet-1', ...fields });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...new Set([...(group.memberUids as string[]), uid])],
+    memberShipIds: { ...(group.memberShipIds as Fields), [uid]: 'aegis' } });
+}
+
+/** A 12-player table: no Executive Officer seat; the Admiral and Wing Commander are aboard AEGIS. */
+function admiralOperatesBattleSheet(): void {
+  testState.documents.delete('sessions/s1/players/xo-1');
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: [], memberShipIds: {} });
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, activeRoleIds: ['admiral', 'wing-commander'] });
+  seatAegisPlayer('admiral-1', 'admiral');
+  seatAegisPlayer('wc-1', 'wing-commander');
+}
+
+function lockLongRange(uid: string, requestId: string) {
+  return commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId, expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'] }, uid));
+}
+
+it('lets the seated Admiral read, lock and assign AEGIS Long Range fire when no Executive Officer is seated (#628)', async () => {
+  admiralOperatesBattleSheet();
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' }, 'admiral-1'))).toMatchObject({
+    type: 'wolf-range-action-choice-view', range: 'long-range', choiceStatus: 'pending',
+    eligibleActions: [{ actionId: 'aegis-missile-launchers-long' }] });
+  expect(await lockLongRange('admiral-1', 'admiral-long-lock')).toMatchObject({ choiceStatus: 'targets-required' });
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.rangeDecisions).toMatchObject({
+    'long-range': { status: 'locked', actorUid: 'admiral-1', actorRoleId: 'admiral' } });
+  const applied = await assignWolfRangeTargets.run(request({ sessionId: 's1', requestId: 'admiral-long-assign',
+    expectedTurn: 1, expectedRevision: 5, range: 'long-range',
+    assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }] }, 'admiral-1'));
+  expect(applied).toMatchObject({ status: 'committed', currentStep: 'medium-range' });
+});
+
+it('refuses the Admiral every Battle Sheet range action while an Executive Officer is seated, even away from the console (#628)', async () => {
+  seatAegisPlayer('admiral-1', 'admiral');
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!,
+    connected: false, activeConsoleRoleId: null });
+  await expect(getWolfRangeActionChoice.run(request({ sessionId: 's1' }, 'admiral-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(lockLongRange('admiral-1', 'admiral-while-xo-seated'))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'The active AEGIS Executive Officer console is required.' });
+  expect(testState.documents.has('sessions/s1/commandReceipts/admiral-while-xo-seated')).toBe(false);
+  expect(testState.update).not.toHaveBeenCalled();
+});
+
+it('treats a claimed Executive Officer seat record as seated even with no bound player record (#628)', async () => {
+  admiralOperatesBattleSheet();
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-elsewhere' });
+  await expect(lockLongRange('admiral-1', 'admiral-claimed-seat')).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(testState.update).not.toHaveBeenCalled();
+});
+
+it('refuses any other AEGIS role the Battle Sheet when the Admiral operates it (#628)', async () => {
+  admiralOperatesBattleSheet();
+  await expect(getWolfRangeActionChoice.run(request({ sessionId: 's1' }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(lockLongRange('wc-1', 'wing-commander-battle-sheet'))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/Admiral/) });
+  await expect(commitAegisEnrichedWarheadChoice.run(request({ sessionId: 's1', requestId: 'wc-warheads',
+    expectedTurn: 1, expectedRevision: 4, choice: 'pass' }, 'wc-1'))).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(testState.update).not.toHaveBeenCalled();
+});
+
+it('hands the Battle Sheet to the Admiral once the Executive Officer seat is vacated mid-attack (#628)', async () => {
+  seatAegisPlayer('admiral-1', 'admiral');
+  await expect(lockLongRange('admiral-1', 'admiral-before-vacancy')).rejects.toMatchObject({ code: 'permission-denied' });
+  // The Executive Officer died in an earlier boarding: their seat is open and they await a new role.
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!,
+    replacementRoleId: null, replacementStatus: 'awaiting-re-role', activeConsoleRoleId: null, seatId: null });
+  expect(await lockLongRange('admiral-1', 'admiral-after-vacancy')).toMatchObject({ choiceStatus: 'targets-required' });
+});
+
+it('holds the Admiral\'s locked hits, assignable by no one, when an Executive Officer is seated before targets are assigned (#628)', async () => {
+  admiralOperatesBattleSheet();
+  await lockLongRange('admiral-1', 'admiral-lock-then-seat');
+  seatAegisPlayer('xo-1', 'executive-officer');
+  const assign = (uid: string, requestId: string) => assignWolfRangeTargets.run(request({ sessionId: 's1', requestId,
+    expectedTurn: 1, expectedRevision: 5, range: 'long-range',
+    assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }] }, uid));
+  await expect(assign('admiral-1', 'admiral-assign-after-seat')).rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(assign('xo-1', 'xo-assign-admiral-lock')).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    currentStep: 'long-range', revision: 5, rangeDecisions: { 'long-range': { status: 'locked', actorUid: 'admiral-1' } } });
+});
+
+it('lets the Admiral buy enriched warheads with no Executive Officer seated and records the Admiral as the buyer (#628)', async () => {
+  admiralOperatesBattleSheet();
+  enrichedWarheadFixture();
+  expect(await getAegisEnrichedWarheadChoice.run(request({ sessionId: 's1' }, 'admiral-1')))
+    .toMatchObject({ choiceStatus: 'pending', eligible: true });
+  await commitAegisEnrichedWarheadChoice.run(request({ sessionId: 's1', requestId: 'admiral-enrich',
+    expectedTurn: 1, expectedRevision: 4, choice: 'enrich' }, 'admiral-1'));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.enrichedWarheads)
+    .toMatchObject({ status: 'enriched', actorUid: 'admiral-1', actorRoleId: 'admiral' });
+});
+
+it('waits for the Admiral at a charged range and names the Admiral as the Battle Sheet operator (#628)', async () => {
+  admiralOperatesBattleSheet();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    currentStep: 'long-range', revision: 4,
+    decisionSummary: { battleSheetOperator: 'admiral',
+      range: { range: 'long-range', status: 'pending', actors: [{ uid: 'admiral-1', connected: true }] } },
+  });
+});
+
+it('names the Executive Officer as the Battle Sheet operator while one is seated (#628)', async () => {
+  seatAegisPlayer('admiral-1', 'admiral');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    decisionSummary: { battleSheetOperator: 'executive-officer',
+      range: { actors: [{ uid: 'xo-1', connected: true }] } },
+  });
+});
+
+it('marks AEGIS weapons unavailable, naming the Admiral, when neither an Executive Officer nor the Admiral is aboard (#628)', async () => {
+  admiralOperatesBattleSheet();
+  testState.documents.delete('sessions/s1/players/admiral-1');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'medium-range',
+    rangeDecisions: { 'long-range': { status: 'unavailable', reason: 'no-current-admiral' } } });
+  expect(projectWolfAttackMemberView({ sessionId: 's1', state, serverTime: new Date().toISOString() }).results)
+    .toEqual([expect.objectContaining({ effect: 'AEGIS Long Range weapons unavailable; no Admiral aboard AEGIS can choose them' })]);
+});
+
+it('offers the AEGIS boarding reroll to the Admiral when no Executive Officer is seated, and to no other role (#628)', async () => {
+  openBoardingFixture();
+  admiralOperatesBattleSheet();
+  const defence = await getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'admiral-1'));
+  await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'admiral-boarding-defence',
+    expectedTurn: 1, expectedRevision: defence.revision, targetShipId: 'aegis', securityTeams: 2 }, 'admiral-1'));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const rerollView = await getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'admiral-1'));
+  expect(rerollView).toMatchObject({ choice: { kind: 'reroll', source: 'aegis', targetShipId: 'aegis' } });
+  const pass = { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: [] };
+  await expect(commitWolfBoardingSpecialChoice.run(request({ sessionId: 's1', requestId: 'wc-aegis-reroll',
+    expectedTurn: 1, expectedRevision: rerollView.revision, choice: pass }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await commitWolfBoardingSpecialChoice.run(request({ sessionId: 's1', requestId: 'admiral-aegis-reroll',
+    expectedTurn: 1, expectedRevision: rerollView.revision, choice: pass }, 'admiral-1'));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.boardingRerollChoices)
+    .toMatchObject({ aegis: expect.anything() });
+});
+
+// Independent risk review of #628: assignReplacementRole clears seatId and
+// activeConsoleRoleId but keeps assignedRoleId and the AEGIS berth, so a
+// re-roled player must stop counting as the Battle Sheet operator or owner.
+function reRoleAegisPlayer(uid: string, replacementRoleId: string): void {
+  put(`sessions/s1/players/${uid}`, { ...testState.documents.get(`sessions/s1/players/${uid}`)!,
+    replacementRoleId, replacementStatus: null, activeConsoleRoleId: null, seatId: null });
+}
+
+it('lets AEGIS Long Range become unavailable when the only Admiral at a 12-player table took a replacement role', async () => {
+  admiralOperatesBattleSheet();
+  reRoleAegisPlayer('admiral-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    rangeDecisions: { 'long-range': { status: 'unavailable', reason: 'no-current-admiral' } } });
+});
+
+it('does not wait at targeting for an Enriched Warheads choice from an Admiral who took a replacement role', async () => {
+  admiralOperatesBattleSheet();
+  enrichedWarheadFixture();
+  reRoleAegisPlayer('admiral-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  // The warhead hold returns before any other targeting progress, so past it
+  // the server records the uncharged fighter bays' automatic choices.
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ revision: 5,
+    decisionSummary: { battleSheetOperator: 'admiral', enrichedWarheads: { status: 'unavailable', actors: [] } } });
+});
+
+it('hands the Battle Sheet to the Admiral once the Executive Officer took a replacement role', async () => {
+  seatAegisPlayer('admiral-1', 'admiral');
+  reRoleAegisPlayer('xo-1', 'comms-officer');
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  expect(await lockLongRange('admiral-1', 'admiral-after-xo-re-role')).toMatchObject({ choiceStatus: 'targets-required' });
+});
+
+// #634: a replacement role also ends a player's ownership of the Wing
+// Commander, P.D.F. Colonel and Dione Engineer fighter launch choices; the
+// attack then treats that seat as vacant instead of waiting for it.
+function escortSourcesAwaitingLaunch(): void {
+  const session = testState.documents.get('sessions/s1')!;
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  const attackId = attack.attackId as string;
+  put('sessions/s1/serverState/pdfEscortWing', { ...beginPdfEscortWingAttack(initialPdfEscortWingState(), {
+    expectedRevision: 0, attackId, attackCycle: 1 }) });
+  // A 13-player table: the printed preset seats the P.D.F. Colonel and the Dione Engineer.
+  put('sessions/s1', { ...session, maliadesState: initialMaliadesState(),
+    activeRoleIds: [...recommendedRoleIds(13)],
+    maintenanceCycles: { ...(session.maintenanceCycles as Fields), 'refinery-124': { turn: 1, step: 0, revision: 9,
+      results: { '5': 'Reactor powered up.', '7': 'Maintenance cycle complete.' }, charges: ['fighter-bay'], refuelled: [],
+      completedAt: '2026-09-22T12:00:00.000Z' } },
+    shuttleControl: { maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'engineer-1', holderUid: 'engineer-1', revision: 0 } },
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false }, dione: { damagedSystemIds: [], destroyed: false } } });
+  for (const [uid, roleId] of [['colonel-1', 'refinery-124-pdf-colonel'], ['engineer-1', 'dione-engineer']]) {
+    put(`sessions/s1/players/${uid}`, { uid, role: 'player', connected: true,
+      assignedRoleId: roleId, seatId: roleId, activeConsoleRoleId: roleId, fleetGroupId: 'fleet-1' });
+  }
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: ['xo-1', 'colonel-1', 'engineer-1'],
+    memberShipIds: { 'xo-1': 'aegis', 'colonel-1': 'refinery-124', 'engineer-1': 'dione' } });
+  put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'targeting',
+    battleTableCraftActions: [{ craftId: 'pdf-escort-fighter-wing', kind: 'fighter-wing', ownerRoleId: 'refinery-124-pdf-colonel' },
+      { craftId: 'maliades', kind: 'shuttle', ownerRoleId: 'dione-engineer' }] });
+}
+
+function fighterLaunchChoice(sourceId: string): Fields | undefined {
+  const choices = testState.documents.get('sessions/s1/wolfAttackState/current')!.fighterLaunchChoices as
+    Record<string, Fields> | undefined;
+  return choices?.[sourceId];
+}
+
+it('treats the Wing Commander seat as vacant for fighter launches once its player took a replacement role (#634)', async () => {
+  wingCommanderWithOnlyAlphaCharged();
+  reRoleAegisPlayer('wc-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fighterLaunchChoice('fighter-wing-alpha'))
+    .toMatchObject({ status: 'unavailable', actorUid: 'server', reason: 'no-current-role-owner' });
+});
+
+it('treats the P.D.F. Colonel seat as vacant for the escort wing launch once its player took a replacement role (#634)', async () => {
+  escortSourcesAwaitingLaunch();
+  reRoleAegisPlayer('colonel-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fighterLaunchChoice('pdf-escort-fighter-wing'))
+    .toMatchObject({ status: 'unavailable', actorUid: 'server', reason: 'no-current-role-owner' });
+});
+
+it('treats the Dione Engineer seat as vacant for the Maliades launch once its player took a replacement role (#634)', async () => {
+  escortSourcesAwaitingLaunch();
+  reRoleAegisPlayer('engineer-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fighterLaunchChoice('maliades'))
+    .toMatchObject({ status: 'unavailable', actorUid: 'server', reason: 'no-current-role-owner' });
+});
+
+it('names a configured Admiral away from the AEGIS console as absent, not unconfigured, in the range summary (#628 review nit)', async () => {
+  admiralOperatesBattleSheet();
+  put('sessions/s1/players/admiral-1', { ...testState.documents.get('sessions/s1/players/admiral-1')!,
+    activeConsoleRoleId: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+    decisionSummary: { range: { range: 'long-range', status: 'pending', actors: [], reason: 'no-current-admiral' } } });
+});
+
+// #638: a Highwall or Boa range choice waits on the shuttle's custody holder
+// only while that holder has no replacement role. A re-roled holder can no
+// longer open the source console, so the support action has no current owner.
+it.each([
+  { sourceId: 'highwall', holderUid: 'miner-1', others: [['gorgoneion-missile-array', 'gorg-captain-1'], ['boa', 'recycler-1']] },
+  { sourceId: 'boa', holderUid: 'recycler-1', others: [['highwall', 'miner-1'], ['gorgoneion-missile-array', 'gorg-captain-1']] },
+] as const)('stops waiting on a $sourceId custody holder who took a replacement role (#638)', async ({ sourceId, holderUid, others }) => {
+  admitRangeSupportChoices();
+  for (const [otherSourceId, uid] of others) {
+    const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: otherSourceId,
+      range: 'short-range' }, uid));
+    await commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: otherSourceId,
+      range: 'short-range', requestId: `pass-${otherSourceId}`, expectedTurn: 1,
+      expectedRevision: view.revision, use: false }, uid));
+  }
+  // Control: a holder with no replacement role still holds the range open.
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+
+  reRoleAegisPlayer(holderUid, 'comms-officer');
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view).not.toMatchObject({ reason: 'waiting' });
+  const locked = await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: `${sourceId}-re-roled-lock`,
+    expectedTurn: 1, expectedRevision: view.revision, range: 'short-range', actionIds: [] }));
+  expect(locked).toMatchObject({ currentStep: 'boarding' });
+  expect(testState.documents.get(`sessions/s1/wolfAttackState/current/audit/${sourceId}-re-roled-lock`))
+    .toMatchObject({ automaticSourceIds: [sourceId] });
+});
+
+// The shared owner predicate also decides the escort range owners: a re-roled
+// P.D.F. Colonel no longer holds the escort wing's range choice open.
+it('stops waiting on a launched escort wing range choice once the P.D.F. Colonel took a replacement role', async () => {
+  admitEscortRange();
+  const maliadesView = await getWolfEscortRangeActionChoice.run(request({
+    sessionId: 's1', sourceId: 'maliades', range: 'medium-range' }, 'engineer-1'));
+  await commitWolfEscortRangeActionChoice.run(request({
+    sessionId: 's1', sourceId: 'maliades', range: 'medium-range', requestId: 'maliades-medium-before-re-role',
+    expectedTurn: 1, expectedRevision: maliadesView.revision, actions: [{ kind: 'attack', targetContactId: 'contact-2' }],
+  }, 'engineer-1'));
+  // Control: a Colonel with no replacement role still holds the range open.
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+
+  reRoleAegisPlayer('colonel-1', 'comms-officer');
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view).not.toMatchObject({ reason: 'waiting' });
+  await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'escort-re-roled-lock',
+    expectedTurn: 1, expectedRevision: view.revision, range: 'medium-range', actionIds: [] }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/escort-re-roled-lock'))
+    .toMatchObject({ automaticSourceIds: ['pdf-escort-fighter-wing'] });
+});
+
+// #640: shuttle custody can pass to any connected player, but only the
+// shuttle owner's console can commit its range choice. The range waits on a
+// custody holder only while that holder is bound to the owner console.
+function passOtherSupportSources(others: readonly (readonly [string, string])[]): Promise<void> {
+  return others.reduce(async (previous, [otherSourceId, uid]) => {
+    await previous;
+    const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: otherSourceId,
+      range: 'short-range' }, uid));
+    await commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: otherSourceId,
+      range: 'short-range', requestId: `pass-${otherSourceId}`, expectedTurn: 1,
+      expectedRevision: view.revision, use: false }, uid));
+  }, Promise.resolve());
+}
+
+function handShuttleTo(sourceId: 'highwall' | 'boa', holderUid: string): void {
+  const session = testState.documents.get('sessions/s1')!;
+  const control = session.shuttleControl as Record<string, Fields>;
+  put('sessions/s1', { ...session, shuttleControl: { ...control,
+    [sourceId]: { ...control[sourceId], holderUid, revision: (control[sourceId]!.revision as number) + 1 } } });
+}
+
+it.each([
+  { sourceId: 'highwall', ownerUid: 'miner-1', holderUid: 'ice-captain-1', holderRoleId: 'icebreaker-captain',
+    hostShipId: 'icebreaker', others: [['gorgoneion-missile-array', 'gorg-captain-1'], ['boa', 'recycler-1']] },
+  { sourceId: 'boa', ownerUid: 'recycler-1', holderUid: 'capy-captain-1', holderRoleId: 'capybara-captain',
+    hostShipId: 'capybara', others: [['highwall', 'miner-1'], ['gorgoneion-missile-array', 'gorg-captain-1']] },
+] as const)('stops waiting on a $sourceId custody holder who is not bound to its owner console (#640)',
+  async ({ sourceId, ownerUid, holderUid, holderRoleId, hostShipId, others }) => {
+    admitRangeSupportChoices();
+    await passOtherSupportSources(others);
+    // Control: an owner-role holder away from the console is still waited for.
+    put(`sessions/s1/players/${ownerUid}`, { ...testState.documents.get(`sessions/s1/players/${ownerUid}`)!,
+      activeConsoleRoleId: null });
+    expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+      .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+
+    put(`sessions/s1/players/${holderUid}`, { uid: holderUid, role: 'player', connected: true,
+      assignedRoleId: holderRoleId, seatId: holderRoleId, activeConsoleRoleId: holderRoleId, fleetGroupId: 'fleet-1' });
+    const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+    put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: [...(group.memberUids as string[]), holderUid],
+      memberShipIds: { ...(group.memberShipIds as Fields), [holderUid]: hostShipId } });
+    handShuttleTo(sourceId, holderUid);
+    // The holder cannot open the owner console, so the source has no current owner.
+    await expect(commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId,
+      range: 'short-range', requestId: `${sourceId}-holder-pass`, expectedTurn: 1, expectedRevision: 7,
+      use: false }, holderUid))).rejects.toMatchObject({ code: 'permission-denied' });
+    const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+    expect(view).not.toMatchObject({ reason: 'waiting' });
+    const locked = await commitWolfRangeActionChoice.run(request({ sessionId: 's1',
+      requestId: `${sourceId}-off-console-holder-lock`, expectedTurn: 1, expectedRevision: view.revision,
+      range: 'short-range', actionIds: [] }));
+    expect(locked).toMatchObject({ currentStep: 'boarding' });
+    expect(testState.documents.get(`sessions/s1/wolfAttackState/current/audit/${sourceId}-off-console-holder-lock`))
+      .toMatchObject({ automaticSourceIds: [sourceId] });
+  });
+
+it('still waits on the Icebreaker Miner holding a Highwall docked at Dione (#640)', async () => {
+  admitRangeSupportChoices();
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, shuttleDockings: [
+    { shuttleId: 'highwall', shipId: 'dione', dockedAt: '2026-10-02T12:00:00.000Z' },
+    { shuttleId: 'boa', shipId: 'capybara', dockedAt: '2026-10-02T12:00:00.000Z' },
+  ] });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberShipIds: { ...(group.memberShipIds as Fields), 'miner-1': 'dione' } });
+  await passOtherSupportSources([['gorgoneion-missile-array', 'gorg-captain-1'], ['boa', 'recycler-1']]);
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+  const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall',
+    range: 'short-range' }, 'miner-1'));
+  expect(view).toMatchObject({ eligible: true, actorRoleId: 'icebreaker-miner' });
+});
+
+// The shared owner predicate also decides the AEGIS fighter range owner: a
+// re-roled Wing Commander no longer holds a launched wing's range choice open.
+it('stops waiting on a launched AEGIS wing range choice once the Wing Commander took a replacement role', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  for (const [sourceId, uid] of [['pdf-escort-fighter-wing', 'colonel-1'], ['maliades', 'engineer-1']]) {
+    await commitWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId, range: 'medium-range',
+      requestId: `pass-${sourceId}`, expectedTurn: 1, expectedRevision: testState.documents.get(f.path)!.revision,
+      actions: [] }, uid));
+  }
+  // Control: a Wing Commander with no replacement role still holds the range open.
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+
+  reRoleAegisPlayer('wc-1', 'comms-officer');
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view).not.toMatchObject({ reason: 'waiting' });
+  await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'wing-re-roled-lock',
+    expectedTurn: 1, expectedRevision: view.revision, range: 'medium-range', actionIds: [] }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/wing-re-roled-lock'))
+    .toMatchObject({ automaticSourceIds: expect.arrayContaining(['fighter-wing-alpha']) });
+});
+
+// The shared owner predicate also decides the Ace source commander. Console
+// activation refuses a re-roled player today, so this models a stored record
+// that kept the Wing Commander console after the replacement: the Ace action
+// must still refuse that commander's earlier permission.
+it('refuses a Fighter Ace action whose source Wing Commander took a replacement role after granting permission', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
+  put('sessions/s1/players/wc-1', { ...testState.documents.get('sessions/s1/players/wc-1')!,
+    replacementRoleId: 'comms-officer', replacementStatus: null });
+  const saved = structuredClone([...testState.documents]);
+  await expect(commitPdfFighterAceCombat.run(request(f.actionPayload(), 'ace-current')))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/source commander/i) });
+  expect([...testState.documents]).toEqual(saved);
+});
