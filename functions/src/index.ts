@@ -379,6 +379,13 @@ import {
 } from './fleetGroups';
 import { planFleetTaxiTransfer, planKnownSystemSharing, type FleetTaxiPayload } from './fleetGroupOperations';
 import {
+  FLEET_PART_CONSOLE_REFUSAL,
+  FLEET_PART_TARGET_REFUSAL,
+  admitFleetPart,
+  type FleetPartAnchor,
+  type FleetPartTargets,
+} from './fleetPartAdmission';
+import {
   ROLE_OWNED_CRAFT_CATALOG,
   battleTableCraftActionsForParkedCraft,
   type BattleTableCraftActionRegistration,
@@ -7700,6 +7707,7 @@ export const transferShuttleControlCommand = onCall<{
     heldDestroyedShipIds = custodyHeldAttack ? shipsDestroyedByHeldWolfDraw(wolfAttack) : new Set();
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const actorIsFacilitator = actor.get('role') === 'gm';
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // The printed owner is decided before the receipt; the manifest and control only for a new command.
     let printed: ShuttleControlOwner | undefined;
     let control: ReturnType<typeof initialShuttleControl> | null | undefined;
@@ -7855,6 +7863,12 @@ export const transferShuttleControlCommand = onCall<{
             cause instanceof Error ? cause.message : 'Holder-based shuttle docking failed.',
             'conflict',
           );
+        }
+        // #647: the owner, the craft's current dock, its new dock and the new
+        // holder stay in one part of a split fleet; a facilitator is exempt.
+        if (!actorIsFacilitator) {
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: [docking.previousHostShipId, docking.hostShipId], playerUids: [target.id] });
         }
         // A hold's remedy changes custody only (b2fix5 R1): the craft stays at
         // its current dock and no visit is written. Moving it would change the
@@ -8039,6 +8053,54 @@ function playerDenials(message: string): Readonly<Partial<Record<AdmissionDenial
     'missing-player': message, 'kicked': message, 'disconnected': message, 'stale-presence': message,
     'not-player-role': message,
   };
+}
+
+/**
+ * The fleet's parts for the shared fleet-part admission (#647), or undefined
+ * while the fleet has never split: before the first confirmed partition the
+ * fleet is one part and nothing more is read. A malformed part fails closed.
+ */
+async function readFleetParts(
+  tx: Transaction, sessionId: string, session: DocumentSnapshot,
+): Promise<readonly FleetGroupRecord[] | undefined> {
+  if (!hasFleetPartition(session)) return undefined;
+  const snapshots = await tx.get(db.collection(`sessions/${sessionId}/fleetGroups`));
+  const parts = snapshots.docs.map(snapshot => fleetGroupRecord(snapshot.data()));
+  if (parts.some(part => !part)) {
+    throw commandError('failed-precondition', 'Fleet group authority is malformed; refresh before continuing.', 'conflict');
+  }
+  return parts as FleetGroupRecord[];
+}
+
+/** Refuse a command whose named target, or whose console's ship, is in another part of the fleet (#647). */
+function requireFleetPartAdmitted(
+  parts: readonly FleetGroupRecord[] | undefined,
+  anchor: FleetPartAnchor,
+  targets: FleetPartTargets,
+  refusal: string = FLEET_PART_TARGET_REFUSAL,
+): void {
+  if (!admitFleetPart(parts, anchor, targets).admitted) throw commandError('permission-denied', refusal, 'unauthorized');
+}
+
+/** Read the parts, then apply the shared fleet-part admission. */
+async function requireFleetPart(
+  tx: Transaction, sessionId: string, session: DocumentSnapshot,
+  anchor: FleetPartAnchor, targets: FleetPartTargets, refusal?: string,
+): Promise<void> {
+  requireFleetPartAdmitted(await readFleetParts(tx, sessionId, session), anchor, targets, refusal);
+}
+
+/**
+ * A player's role console works only while its ship is in the player's own
+ * part of the fleet: a player a scout taxi carried away cannot run the console
+ * left behind (#647). Facilitators stand at every table and are exempt.
+ */
+async function requireConsoleShipInFleetPart(
+  tx: Transaction, sessionId: string, session: DocumentSnapshot, player: DocumentSnapshot, shipId: string,
+): Promise<void> {
+  if (player.get('role') === 'gm') return;
+  await requireFleetPart(tx, sessionId, session, { playerUid: player.id }, { shipIds: [shipId] },
+    FLEET_PART_CONSOLE_REFUSAL);
 }
 
 /** The caller's current fleet group, read before admission so a new command can check it without another read. */
