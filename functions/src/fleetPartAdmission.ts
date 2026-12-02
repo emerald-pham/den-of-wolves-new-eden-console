@@ -35,7 +35,7 @@ export type FleetPartDecision =
 
 /** The player-facing refusal for a target in another part of the fleet. */
 export const FLEET_PART_TARGET_REFUSAL =
-  'That is with another part of the fleet. Choose a ship or player in your part; only a scout taxi crosses between parts.';
+  'That ship or player is with another part of the fleet. Choose one in the same part; only a scout taxi crosses between parts.';
 
 /** The player-facing refusal for a role console whose ship is in another part. */
 export const FLEET_PART_CONSOLE_REFUSAL =
@@ -76,12 +76,23 @@ export function requireFleetPartAdmitted(
 export async function readFleetParts(
   tx: Transaction, sessionId: string, session: Pick<DocumentSnapshot, 'get'>,
 ): Promise<readonly FleetGroupRecord[] | undefined> {
+  return readFleetPartsWith(path => tx.get(getFirestore().collection(path)), sessionId, session);
+}
+
+/** A reader for the fleet-group collection, for a module that is handed its own database. */
+export type FleetPartCollectionReader =
+  (path: string) => Promise<Readonly<{ docs: readonly Readonly<{ data(): unknown }>[] }>>;
+
+/** As `readFleetParts`, through a caller-supplied collection reader. */
+export async function readFleetPartsWith(
+  readCollection: FleetPartCollectionReader, sessionId: string, session: Pick<DocumentSnapshot, 'get'>,
+): Promise<readonly FleetGroupRecord[] | undefined> {
   const marker = session.get('fleetPartitionRevision');
   if (marker === undefined) return undefined;
   if (!Number.isSafeInteger(marker) || (marker as number) < 1) {
     throw commandError('failed-precondition', 'Fleet partition authority is malformed.', 'conflict');
   }
-  const snapshots = await tx.get(getFirestore().collection(`sessions/${sessionId}/fleetGroups`));
+  const snapshots = await readCollection(`sessions/${sessionId}/fleetGroups`);
   const parts = snapshots.docs.map(snapshot => fleetGroupRecord(snapshot.data()));
   if (parts.some(part => !part)) {
     throw commandError('failed-precondition', 'Fleet group authority is malformed; refresh before continuing.', 'conflict');

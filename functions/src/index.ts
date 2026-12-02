@@ -8069,10 +8069,9 @@ async function requireFleetPart(
  * left behind (#647). Facilitators stand at every table and are exempt.
  */
 async function requireConsoleShipInFleetPart(
-  tx: Transaction, sessionId: string, session: DocumentSnapshot, player: DocumentSnapshot, shipId: string,
+  tx: Transaction, sessionId: string, session: DocumentSnapshot, uid: string, shipId: string,
 ): Promise<void> {
-  if (player.get('role') === 'gm') return;
-  await requireFleetPart(tx, sessionId, session, { playerUid: player.id }, { shipIds: [shipId] },
+  await requireFleetPart(tx, sessionId, session, { playerUid: uid }, { shipIds: [shipId] },
     FLEET_PART_CONSOLE_REFUSAL);
 }
 
@@ -13149,6 +13148,13 @@ export const assignReplacementRole = onCall<{
       step: async (): Promise<CommandStepResult<ReplacementMutationResult>> => {
     const { role, activeVesselIds } = requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
     if (eligibility.get('eligible') !== true) throw noLiveEligibility();
+        // #647: a replacement role's ship (a small craft's host) is in the player's own part of a split fleet.
+        if (role.vesselId !== undefined) {
+          const craft = smallShipId(role.vesselId);
+          const roleShip = craft ? storedSmallShipState(authority.session, craft)?.hostShipId ?? role.vesselId : role.vesselId;
+          requireFleetPartAdmitted(await readFleetParts(tx, assignment.sessionId, authority.session),
+            { playerUid: assignment.targetUid }, { shipIds: [roleShip] });
+        }
         const writes = recordCommandWrites();
         if (replacementRoleIsOccupied(players.docs, assignment.targetUid, role)) {
           throw commandError('failed-precondition', 'That replacement role is already assigned.', 'conflict');
@@ -14032,6 +14038,7 @@ export const resolveArrestPosse = onCall<{
       tx.get(playersRef), tx.get(caseRef),
     ]);
     const turn = sessionTurn(authority.session.get('currentTurn'));
+    const fleetParts = await readFleetParts(tx, command.sessionId, authority.session);
     const calculation = current.exists ? current.data() : undefined;
     const calculated = isArrestPosseCalculationResult(calculation, command.sessionId) &&
       calculation.targetUid === command.targetUid ? calculation : undefined;
@@ -14096,6 +14103,8 @@ export const resolveArrestPosse = onCall<{
         if (command.presentPlayerUids.some((presentUid) => !livePlayerUids.has(presentUid))) {
           throw commandError('failed-precondition', 'Every posse member must be a current connected player.', 'conflict');
         }
+        // #647: a posse must be present, so every member stands in the target's part of a split fleet.
+        requireFleetPartAdmitted(fleetParts, { playerUid: command.targetUid }, { playerUids: command.presentPlayerUids });
         const outcome = resolveArrestOutcome(calculated.requiredPlayers, command.presentPlayerUids.length);
         const oldCaseRevision = currentCase.exists ? currentCase.get('revision') as number : 0;
         if (oldCaseRevision >= Number.MAX_SAFE_INTEGER || turn >= Number.MAX_SAFE_INTEGER && outcome === 'arrested') {
@@ -14398,6 +14407,7 @@ export const attestVipHostVisit = onCall<{
       readFacilitatorActor(tx, sessionId, uid, instanceId), tx.get(visitRef), tx.get(grantRef),
       tx.get(playersRef),
     ]);
+    const fleetParts = await readFleetParts(tx, sessionId, authority.session);
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'attestVipHostVisit',
@@ -14432,6 +14442,8 @@ export const attestVipHostVisit = onCall<{
         if (hosts.length !== 1 || hosts[0]!.id === uid) {
           throw commandError('failed-precondition', 'A single active VIP Host must be present for the GM attestation.', 'conflict');
         }
+        // #647: the Host visits only a ship in their own part of a split fleet.
+        requireFleetPartAdmitted(fleetParts, { playerUid: hosts[0]!.id }, { shipIds: [shipId] });
         if (visit.exists || existingGrant.exists) {
           throw commandError('failed-precondition', 'The VIP Host has already used this cycle’s Team Time visit.', 'conflict');
         }
@@ -36940,6 +36952,7 @@ export const startWolfConsoleVisit = onCall<{
       tx.get(actionRef),
     ]);
     const { session } = authority;
+    const fleetParts = await readFleetParts(tx, observation.sessionId, session);
     const cycle = sessionTurn(session.get('currentTurn'));
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
@@ -36985,6 +36998,8 @@ export const startWolfConsoleVisit = onCall<{
     if (!activeVesselIdsForSession(session).includes(observation.targetShipId)) {
       throw commandError('failed-precondition', 'The target ship is not active.', 'conflict');
     }
+    // #647: the Wolf must stand at the console, inside its own part of a split fleet.
+    requireFleetPartAdmitted(fleetParts, { playerUid: observation.targetUid }, { shipIds: [observation.targetShipId] });
     const currentDamage = shipDamage(session.get('shipDamage'))[observation.targetShipId] ?? {
       damagedSystemIds: [], destroyed: false,
     };
@@ -37131,6 +37146,7 @@ export const resolveWolfConsoleSabotage = onCall<{
       tx.get(suspicionHistoryRef), tx.get(playerNoticeFeedRef),
     ]);
     const { session } = authority;
+    const fleetParts = await readFleetParts(tx, submission.sessionId, session);
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'resolveWolfConsoleSabotage',
@@ -37155,6 +37171,9 @@ export const resolveWolfConsoleSabotage = onCall<{
         visit.get('status') !== 'observing' || visit.get('visitId') !== submission.visitId) {
       throw commandError('failed-precondition', 'The console visit is unavailable.', 'conflict');
     }
+    // #647: a Wolf a scout taxi carried away is no longer at the console it visited.
+    requireFleetPartAdmitted(fleetParts, { playerUid: String(visit.get('actorUid')) },
+      { shipIds: [String(visit.get('targetShipId'))] });
     requireActiveGameplayPhase(session);
     const cycle = sessionTurn(session.get('currentTurn'));
     if (cycle < 1 || cycle !== submission.expectedCycle || visit.get('cycle') !== cycle) {
@@ -40720,6 +40739,7 @@ async function requireShipCounterAuthority(
       roleShipId(ownRole) !== shipId) {
     throw new HttpsError('permission-denied', 'An active role aboard this ship is required.');
   }
+  await requireConsoleShipInFleetPart(tx, sessionId, session, uid, shipId);
 }
 
 function hasGmShipConsoleWriteGrant(
@@ -40779,6 +40799,8 @@ async function requireConsoleAuthority(
        !activeRoleIds.includes(targetRole))) {
     throw new HttpsError('permission-denied', 'That console role is not active.');
   }
+  const consoleShipId = shipForRole(targetRole);
+  if (consoleShipId) await requireConsoleShipInFleetPart(tx, sessionId, session, player.id, consoleShipId);
   if (ownRole === targetRole && shipForRole(targetRole)) return;
   if (!shipForRole(targetRole) || shipForRole(ownRole) !== shipForRole(targetRole)) {
     throw new HttpsError('permission-denied', 'A role aboard this ship is required.');
@@ -41200,6 +41222,7 @@ async function requireShipCrewAuthority(
       roleShipId(ownRole) !== shipId) {
     throw new HttpsError('permission-denied', 'An active role aboard this ship is required.');
   }
+  await requireConsoleShipInFleetPart(tx, sessionId, session, uid, shipId);
 }
 
 /**
@@ -45203,6 +45226,7 @@ export const setSmallShipDocking = onCall<{
     const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
     const { session, player } = command;
     const prior = await tx.get(requestRef);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     requireSmallShipMode(session, id);
     const parsedCurrent = storedSmallShipState(session, id);
     if (hasStoredSmallShipState(session, id) && !parsedCurrent) {
@@ -45239,6 +45263,11 @@ export const setSmallShipDocking = onCall<{
             );
           }
           requireSmallShipDockingPhase(session);
+          // #647: an attached craft re-docks only with a host in its current host's part
+          // of a split fleet. A detached craft keeps its own coordinate rule.
+          if (data.docked && current.hostShipId !== null) {
+            requireFleetPartAdmitted(fleetParts, { shipId: current.hostShipId }, { shipIds: [authorityHost] });
+          }
         },
         revision: {
           current: current.dockingRevision,
