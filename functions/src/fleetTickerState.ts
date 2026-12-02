@@ -51,6 +51,8 @@ export type FleetTickerSplit = Readonly<{
   salt: string;
   sequence: number;
   parts: Readonly<Record<string, FleetTickerStream>>;
+  /** The part holding AEGIS, which the Admiral's warning and Stand Down reach. */
+  aegisGroupId?: string;
 }>;
 
 export type FleetTickerTransmission = Readonly<{
@@ -452,7 +454,9 @@ function parseSplit(value: unknown): FleetTickerSplit | undefined {
     .filter(([groupId, part]) => FLEET_GROUP_ID.test(groupId) && record(part))
     .slice(0, MAX_SPLIT_PARTS)
     .map(([groupId, part]) => [groupId, parseStream(part)]));
-  return { salt: value.salt, sequence: nonNegativeInteger(value.sequence), parts };
+  return { salt: value.salt, sequence: nonNegativeInteger(value.sequence), parts,
+    ...(typeof value.aegisGroupId === 'string' && FLEET_GROUP_ID.test(value.aegisGroupId)
+      ? { aegisGroupId: value.aegisGroupId } : {}) };
 }
 
 /** Fail closed when a client or an old document supplies a malformed stream. */
@@ -682,11 +686,12 @@ export function repartitionFleetTicker(
   const state = fleetTickerState(value);
   const root = streamOnly(state);
   if (partition.groups.length <= 1) return root;
+  const aegis = partition.aegisGroupId === undefined ? {} : { aegisGroupId: partition.aegisGroupId };
   if (!state.split) {
     const parts = Object.fromEntries(partition.groups.map(({ id }) => [id, filteredStream(root, (entry) =>
       (entry.source !== 'press' || id === partition.pressGroupId) &&
       (!isRedAlertMessage(entry) || id === partition.aegisGroupId), now)]));
-    return { ...root, split: { salt: partition.salt, sequence: 0, parts } };
+    return { ...root, split: { salt: partition.salt, sequence: 0, parts, ...aegis } };
   }
   const previous = state.split.parts;
   const parts = Object.fromEntries(partition.groups.map(({ id, sourceGroupIds }) => {
@@ -696,5 +701,7 @@ export function repartitionFleetTicker(
       .flatMap((sourceId) => previous[sourceId] ? [previous[sourceId]!] : []);
     return [id, mergeStreams(sources, now)];
   }));
-  return { ...root, split: { ...state.split, parts } };
+  const { aegisGroupId: _previousAegis, ...kept } = state.split;
+  void _previousAegis;
+  return { ...root, split: { ...kept, parts, ...aegis } };
 }
