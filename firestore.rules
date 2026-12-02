@@ -312,6 +312,59 @@ service cloud.firestore {
           || (currentGroup.mergedGroupIds is list && historyGroupId in currentGroup.mergedGroupIds));
     }
 
+    // While the fleet is split, players may not communicate between its parts
+    // (#649). A fleet that has never been split keeps every member read below
+    // exactly as before. Once it has split, a member reads a record only for
+    // ships in their own current part (the server-owned fleet group named by
+    // their player record, which must also list them), or every record while
+    // that part holds the whole fleet again after a rejoin.
+    function fleetNeverSplit(sessionId) {
+      return !('fleetPartitionRevision' in get(
+        /databases/$(database)/documents/sessions/$(sessionId)
+      ).data);
+    }
+
+    function readerPart(sessionId) {
+      return get(
+        /databases/$(database)/documents/sessions/$(sessionId)/fleetGroups/$(get(
+          /databases/$(database)/documents/sessions/$(sessionId)/players/$(uid())
+        ).data.fleetGroupId)
+      ).data;
+    }
+
+    function isReaderPartMember(sessionId) {
+      return get(
+          /databases/$(database)/documents/sessions/$(sessionId)/players/$(uid())
+        ).data.fleetGroupId is string
+        && readerPart(sessionId).memberUids is list
+        && uid() in readerPart(sessionId).memberUids
+        && readerPart(sessionId).vesselIds is list;
+    }
+
+    function readerPartHoldsWholeFleet(sessionId) {
+      let session = get(/databases/$(database)/documents/sessions/$(sessionId)).data;
+      return isReaderPartMember(sessionId)
+        && session.activeVesselIds is list
+        && session.activeVesselIds.size() > 0
+        && readerPart(sessionId).vesselIds.hasAll(session.activeVesselIds);
+    }
+
+    function readerSeesWholeFleet(sessionId) {
+      return fleetNeverSplit(sessionId) || readerPartHoldsWholeFleet(sessionId);
+    }
+
+    function readerPartHasShip(sessionId, shipId) {
+      return isReaderPartMember(sessionId)
+        && shipId is string
+        && shipId in readerPart(sessionId).vesselIds;
+    }
+
+    function readerPartHasAnyShip(sessionId, shipIds) {
+      return isReaderPartMember(sessionId)
+        && shipIds is list
+        && readerPart(sessionId).vesselIds.hasAny(shipIds);
+    }
+
     function isCurrentSameTableTradePlayer(sessionId) {
       let player = get(
         /databases/$(database)/documents/sessions/$(sessionId)/players/$(uid())
@@ -820,8 +873,15 @@ service cloud.firestore {
         }
       }
 
+      // While the fleet is split (#649), a member reads the seats of ships in
+      // their own part and their own seat; a part that holds the whole fleet,
+      // or a fleet that never split, reads every seat as before.
       match /seats/{seatId} {
-        allow get, list: if isMember(sessionId);
+        allow get, list: if isGm(sessionId)
+          || (isMember(sessionId)
+            && (readerSeesWholeFleet(sessionId)
+              || readerPartHasShip(sessionId, resource.data.factionId)
+              || resource.data.holderUid == uid()));
         // Seat claims are adjudicated server-side; races must not be resolvable
         // by whoever's write lands first.
         allow write: if false;
@@ -1243,9 +1303,16 @@ service cloud.firestore {
         allow write: if false;
       }
 
-      // Only the separately authored player report is member-readable.
+      // Only the separately authored player report is member-readable. A
+      // report written while the fleet is split names its audience ships (the
+      // Dione and the affected ships, #649); only their parts may read it.
       match /crisisReports/{reportId} {
-        allow get: if reportId == 'current' && isMember(sessionId);
+        allow get: if reportId == 'current' && (isGm(sessionId)
+          || (isMember(sessionId)
+            && (resource == null
+              || !('audienceShipIds' in resource.data)
+              || readerSeesWholeFleet(sessionId)
+              || readerPartHasAnyShip(sessionId, resource.data.audienceShipIds))));
         allow list, write: if false;
       }
 
@@ -1292,9 +1359,17 @@ service cloud.firestore {
       }
 
       // Public grievances contain only each team's own text and revision.
-      // Private text never enters this projection.
+      // Private text never enters this projection. The fleet-wide list is
+      // member-readable only while the reader sees the whole fleet; during a
+      // split (#649) each part reads the per-ship copies of its own ships.
       match /civilUnrestPublic/{projectionId} {
-        allow get: if projectionId == 'current' && isMember(sessionId);
+        allow get: if (projectionId == 'current'
+            && (isGm(sessionId) || (isMember(sessionId) && readerSeesWholeFleet(sessionId))))
+          || (projectionId.matches('ship-[a-z0-9-]{1,40}')
+            && (isGm(sessionId)
+              || (isMember(sessionId)
+                && (readerSeesWholeFleet(sessionId)
+                  || readerPartHasShip(sessionId, projectionId.split('ship-')[1])))));
         allow list, write: if false;
       }
 
@@ -1421,13 +1496,19 @@ service cloud.firestore {
         allow list, write: if false;
       }
 
+      // Session events are the facilitator's log (#649): no member reader
+      // depends on them, and they name ships across a split fleet.
       match /events/{eventId} {
-        allow get, list: if isMember(sessionId);
+        allow get, list: if isGm(sessionId);
         allow write: if false;
       }
 
+      // While the fleet is split (#649) the Press reads only entries whose
+      // audience ship is in the Press Officer's own part.
       match /pressLog/{entryId} {
-        allow get, list: if isPressLogReader(sessionId);
+        allow get, list: if isPressLogReader(sessionId)
+          && (readerSeesWholeFleet(sessionId)
+            || readerPartHasShip(sessionId, resource.data.audienceShipId));
         allow write: if false;
       }
 
@@ -1636,8 +1717,13 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // While the fleet is split (#649) a member reads only the damage cards
+      // drawn for ships in their own part.
       match /damageDraws/{drawId} {
-        allow get, list: if isMember(sessionId);
+        allow get, list: if isGm(sessionId)
+          || (isMember(sessionId)
+            && (readerSeesWholeFleet(sessionId)
+              || readerPartHasShip(sessionId, resource.data.shipId)));
         allow write: if false;
       }
 
