@@ -13174,7 +13174,9 @@ export const assignReplacementRole = onCall<{
     const { role, activeVesselIds } = requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
     if (eligibility.get('eligible') !== true) throw noLiveEligibility();
         // #647: a replacement role's ship (a small craft's host) is in the player's own part of a split fleet.
-        if (role.vesselId !== undefined) {
+        // #646: a late joiner who has never held a role has no part yet; it is placed with its ship below.
+        const lateJoiner = typeof target.get('assignedRoleId') !== 'string' && target.get('replacementRoleId') == null;
+        if (role.vesselId !== undefined && !lateJoiner) {
           const craft = smallShipId(role.vesselId);
           const roleShip = craft ? storedSmallShipState(authority.session, craft)?.hostShipId ?? role.vesselId : role.vesselId;
           requireFleetPartAdmitted(await readFleetParts(tx, assignment.sessionId, authority.session),
