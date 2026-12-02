@@ -2713,6 +2713,78 @@ it('opens one pursuit emergency decision when pursuit reaches 10 and blocks late
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+it('names the paused part on the session root when one part of a split fleet reaches the pursuit end (#655)', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:20:07.000Z'));
+  mock.currentTurn = 2;
+  mock.activeVesselIds = ['aegis', 'dione', 'shepherd'];
+  mock.activeRoleIds = ['admiral', 'dione-captain', 'shepherd-captain'];
+  mock.turnPhase = {
+    turn: 2,
+    teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+  };
+  mock.navigation = {
+    revision: 8,
+    shipGalacticCoordinates: { aegis: '5143', dione: '5143', shepherd: '1096' },
+    shipNavigationLogs: { aegis: [], dione: [], shepherd: [] },
+    pursuitGroups: { 'fleet-1': 8, 'fleet-2': 4 },
+  };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['dione', 'aegis'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+  ];
+  mock.discoveryPlayers = [
+    { id: 'u1', fields: { fleetGroupId: 'fleet-1', assignedRoleId: 'aegis-captain' } },
+    { id: 'u2', fields: { fleetGroupId: 'fleet-2', assignedRoleId: 'shepherd-captain' } },
+  ];
+
+  await advanceTurn.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'advance-test-split-pursuit-pause', expectedTurn: 2,
+  }));
+
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    currentTurn: 3,
+    pursuitEmergencyWindow: expect.objectContaining({ status: 'awaiting-gm-decision' }),
+    pursuitEmergencyPausedShipIds: ['aegis', 'dione'],
+  }));
+});
+
+it('names no part when the whole fleet reaches the pursuit end together (#655)', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:20:07.000Z'));
+  mock.currentTurn = 2;
+  mock.activeVesselIds = ['aegis', 'shepherd'];
+  mock.activeRoleIds = ['admiral', 'shepherd-captain'];
+  mock.turnPhase = {
+    turn: 2,
+    teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+  };
+  mock.navigation = {
+    revision: 8,
+    shipGalacticCoordinates: { aegis: '5143', shepherd: '5143' },
+    shipNavigationLogs: { aegis: [], shepherd: [] },
+    pursuitGroups: { 'fleet-1': 8 },
+  };
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['u1', 'u2'] }];
+  mock.discoveryPlayers = [
+    { id: 'u1', fields: { fleetGroupId: 'fleet-1', assignedRoleId: 'aegis-captain' } },
+    { id: 'u2', fields: { fleetGroupId: 'fleet-1', assignedRoleId: 'shepherd-captain' } },
+  ];
+
+  await advanceTurn.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'advance-test-whole-pursuit-pause', expectedTurn: 2,
+  }));
+
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    pursuitEmergencyWindow: expect.objectContaining({ status: 'awaiting-gm-decision' }),
+    pursuitEmergencyPausedShipIds: 'delete-field',
+  }));
+});
+
 it('blocks a cycle transition when stored pursuit authority is malformed', async () => {
   mock.currentTurn = 1;
   mock.activeVesselIds = ['dione'];
