@@ -159,6 +159,17 @@ export function commandErrorCode(cause: unknown): string {
  * unless the server supplies an explicit taxonomy detail; a missing session,
  * ship, seat, or phase must not be guessed from a message.
  */
+/** The facilitator's reason and remedy when the server holds the cycle for an unconfirmed fleet partition (#646). */
+export const FLEET_PARTITION_HOLD = {
+  reason: 'A fleet group has ships in more than one system.',
+  remedy: 'Confirm separated fleet groups in the fleet group panel, then advance the cycle.',
+} as const;
+
+/** Whether the server refused a cycle advance until the separated fleet groups are confirmed. */
+export function isFleetPartitionHold(cause: unknown): boolean {
+  return rawCode(cause) === 'failed-precondition' && details(cause)?.reason === 'fleet-partition-unconfirmed';
+}
+
 export function normalizeCommandError(cause: unknown): NormalizedCommandError {
   const code = rawCode(cause);
   const explicit = detailKind(cause);
@@ -169,6 +180,8 @@ export function normalizeCommandError(cause: unknown): NormalizedCommandError {
   const message = code === 'failed-precondition' &&
     details(cause)?.reason === 'capybara-damage-deck-exhausted'
     ? 'Capybara’s damage deck is exhausted. Ask the facilitator to rule on the next damage result.'
+    : isFleetPartitionHold(cause)
+    ? `Cycle advance held: a fleet group has ships in more than one system. ${FLEET_PARTITION_HOLD.remedy}`
     : kind === 'unknown' && !isFirebaseCode &&
     typeof cause === 'object' && cause !== null && 'message' in cause &&
     typeof cause.message === 'string'

@@ -2209,6 +2209,46 @@ it('allows a ship officer and assigned joint engineer, but denies another ship',
   await expect(runMaintenance.run(request({ ...data, shipId: 'shepherd' }))).rejects.toMatchObject({ code: 'permission-denied' });
 });
 
+// #647: a scout taxi carried the Admiral (u1) from AEGIS's part to Dione's part.
+// While the fleet is split, the AEGIS console left behind no longer works from
+// Dione; the same command still works in a fleet that never split.
+function taxiedAdmiralMaintenance(split: boolean) {
+  mock.activeRoleIds = recommendedRoleIds(14);
+  const groups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: [] as string[] },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u1'], memberShipIds: { u1: 'dione' } },
+  ];
+  mock.get.mockImplementation(async (path: string) => path.includes('/maintenanceRequests/')
+    ? { exists: false, get: () => undefined }
+    : path === 'sessions/s1/serverState/navigation'
+      ? { exists: true, data: () => mock.navigation, get: (key: string) => mock.navigation?.[key] }
+      : path === 'sessions/s1/fleetGroups'
+        ? { docs: groups.map((group) => ({ id: group.id, exists: true, data: () => group,
+          get: (key: string) => (group as Record<string, unknown>)[key] })) }
+        : ({
+    exists: true,
+    id: path.split('/').at(-1),
+    get: (key: string) => path.includes('/players/')
+      ? ({ connected: true, role: 'player', activeConsoleRoleId: 'admiral', fleetGroupId: split ? 'fleet-2' : 'fleet-1' } as Record<string, unknown>)[key]
+      : ({ activeRoleIds: mock.activeRoleIds, turnPhase: mock.turnPhase, chartId: 'A', chartSelectionLocked: true,
+        ...(split ? { fleetPartitionRevision: 1 } : {}) } as Record<string, unknown>)[key],
+  }));
+}
+
+it('refuses a role console whose ship a scout taxi left in another part of a split fleet (#647)', async () => {
+  taxiedAdmiralMaintenance(true);
+  await expect(runMaintenance.run(request({ ...data, instanceId: undefined, requestId: 'maintenance-remote-console' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('keeps the same role console working in a fleet that never split (#647 control)', async () => {
+  taxiedAdmiralMaintenance(false);
+  await expect(runMaintenance.run(request({ ...data, instanceId: undefined, requestId: 'maintenance-unsplit-console' })))
+    .resolves.toMatchObject({ step: 1 });
+});
+
 it('accepts the paired Joint Engineering console identity for its maintenance workspace', async () => {
   mock.activeRoleIds = recommendedRoleIds(14);
   mock.get.mockImplementation(async (path: string) => path.includes('/maintenanceRequests/')
