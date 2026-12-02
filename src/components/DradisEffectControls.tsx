@@ -16,7 +16,7 @@ interface DradisEffectDefinition {
  * While the fleet is split, the ships of the part holding the DRADIS perspective
  * ship, which is the part a contact reaches (#655). Undefined for one fleet.
  */
-export function dradisContactPartShipNames(
+function dradisContactPartShipNames(
   shipFleetGroupIds: Readonly<Record<string, string>> | undefined,
   activeVesselIds: readonly string[] | undefined,
   viewerShipId: string | undefined,
