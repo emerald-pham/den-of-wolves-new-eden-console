@@ -1917,13 +1917,14 @@ describe('session header', () => {
 });
 
 describe('events', () => {
-  it('can be read by members but not forged by clients', async () => {
+  it('can be read by facilitators only and not forged by clients (#649)', async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), `${SESSION}/events/confetti-1`), {
         type: 'ship-confetti', shipId: 'aegis', shipName: 'AEGIS', actorName: 'Alice',
       });
     });
-    await assertSucceeds(getDoc(doc(as('alice'), `${SESSION}/events/confetti-1`)));
+    await assertSucceeds(getDoc(doc(as('gm1'), `${SESSION}/events/confetti-1`)));
+    await assertFails(getDoc(doc(as('alice'), `${SESSION}/events/confetti-1`)));
     await assertFails(setDoc(doc(as('alice'), `${SESSION}/events/confetti-2`), {
       type: 'ship-confetti', shipId: 'aegis',
     }));
