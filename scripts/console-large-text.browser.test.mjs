@@ -1866,3 +1866,19 @@ test('the Wolf Commander targeting panel text doubles with a 200% root font (#63
     ? [`${text}: ${size}px at a 16px root, ${enlarged[index].size}px at 32px`] : []);
   assert.deepEqual(fixed, [], `Wolf Commander targeting text that does not double:\n${fixed.join('\n')}`);
 });
+
+// Found follow-up #637: on a 320 px phone at 200% text, the facilitator's Wolf attack
+// preparation status and hints (Declaration, transcription), its fieldset legends
+// (Configured preparation markers) and its Save and Declare Wolf attack actions wrap
+// between words, at Safari's SF Mono width. A break after a written hyphen
+// (Source-owned) is allowed.
+test('on a 320 px phone with 200% text and Safari\'s SF Mono width, the Wolf attack preparation hints, legends and actions keep whole words (#637)', async () => {
+  let split = [];
+  await withConsolePage(GM_WOLF_PREPARATION, NARROW_PHONE, async (page) => {
+    await page.locator('.gm-wolf-preparation').scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${EVIDENCE}/gm-wolf-preparation-320x844-root32.png`, fullPage: true});
+    split = unhyphenatedSplits(await measureWordBreaks(page, ['.gm-wolf-preparation > p', '.gm-wolf-preparation legend',
+      '.gm-wolf-preparation .gm-turn-control__actions button'].join(','), '.gm-wolf-preparation'));
+  }, {rootFontSize: '32px', sfMonoWidth: true});
+  assert.deepEqual(split.map(shownSplit), [], 'Wolf attack preparation words split at 320x844, 32px root');
+});
