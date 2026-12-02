@@ -1454,6 +1454,33 @@ it('keeps Advance and Skip available for every numbered cycle', async () => {
   expect(advanceTurn).toHaveBeenCalledWith({ skipTurnStartAnnouncement: true });
 });
 
+it('holds the cycle control with a reason and remedy while the fleet partition is unconfirmed (#646)', async () => {
+  const user = userEvent.setup();
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 2 });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(advanceTurn).mockRejectedValue(Object.assign(new Error('private server text'), {
+    code: 'functions/failed-precondition',
+    details: { commandError: 'invalid-phase', reason: 'fleet-partition-unconfirmed' },
+  }));
+  renderConsole();
+
+  const turnControls = await screen.findByRole('region', { name: /cycle controls/i });
+  expect(within(turnControls).queryByRole('region', { name: 'Cycle advance hold' })).not.toBeInTheDocument();
+  await user.click(within(turnControls).getByRole('button', { name: 'Advance to Cycle 3' }));
+
+  const hold = await within(turnControls).findByRole('region', { name: 'Cycle advance hold' });
+  expect(within(hold).getByText('Cycle held // fleet partition unconfirmed')).toBeVisible();
+  expect(within(hold).getByText('A fleet group has ships in more than one system.')).toBeVisible();
+  expect(within(hold).getByText('Confirm separated fleet groups in the fleet group panel, then advance the cycle.')).toBeVisible();
+
+  vi.mocked(advanceTurn).mockResolvedValue(undefined);
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 3 });
+  await waitFor(() => expect(within(turnControls).queryByRole('region', { name: 'Cycle advance hold' })).not.toBeInTheDocument());
+});
+
 it('offers local and shared replay controls for the current turn transmission', async () => {
   const user = userEvent.setup();
   const activeSession = useSessionStore.getState().session;

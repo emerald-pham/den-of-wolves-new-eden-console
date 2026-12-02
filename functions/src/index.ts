@@ -367,7 +367,9 @@ import {
 } from './resources';
 import { planShipStoreScavenge, requireScavengeInventories } from './shipStoreScavenge';
 import { activeVesselRecord, initialSessionComposition } from './sessionComposition';
-import { planFleetPartition, reconcilePartitionMember } from './fleetPartition';
+import {
+  fleetGroupsAwaitingPartition, planFleetPartition, planMemberPlacement, reconcilePartitionMember,
+} from './fleetPartition';
 import {
   INITIAL_FLEET_GROUP_ID,
   fleetGroupMemberShipId,
@@ -13091,6 +13093,29 @@ function requireReplacementCandidate(
   return { role, activeVesselIds };
 }
 
+/**
+ * Where a replacement role moves its holder while the fleet is separated (#646):
+ * into the group that holds the role's ship, or its docked host's. Undefined
+ * when the fleet is not separated, the role has no ship or the group is unchanged.
+ */
+function replacementGroupPlacement(session: DocumentSnapshot, groupSnapshots: { readonly docs?: readonly DocumentSnapshot[] },
+  uid: string, vesselId: string | undefined) {
+  if (!vesselId || !hasFleetPartition(session)) return undefined;
+  const activeVesselIds = activeVesselIdsForSession(session);
+  const small = activeVesselIds.includes(vesselId) ? undefined : smallShipId(vesselId);
+  const shipId = small ? storedSmallShipState(session, small)?.hostShipId ?? undefined : vesselId;
+  if (!shipId) return undefined;
+  const groups = (groupSnapshots.docs ?? []).map((snapshot) => {
+    const group = fleetGroupRecord(snapshot.data());
+    if (!group || group.id !== snapshot.id) {
+      throw commandError('failed-precondition', 'The stored fleet-group authority is malformed.', 'conflict');
+    }
+    return group;
+  });
+  const placement = planMemberPlacement(groups, uid, shipId);
+  return placement ? { ...placement, partitionRevision: session.get('fleetPartitionRevision') as number } : undefined;
+}
+
 /** Assign one source-defined replacement role after an explicit eligibility decision. */
 export const assignReplacementRole = onCall<{
   sessionId?: unknown;
@@ -13169,7 +13194,9 @@ export const assignReplacementRole = onCall<{
     const { role, activeVesselIds } = requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
     if (eligibility.get('eligible') !== true) throw noLiveEligibility();
         // #647: a replacement role's ship (a small craft's host) is in the player's own part of a split fleet.
-        if (role.vesselId !== undefined) {
+        // #646: a late joiner who has never held a role has no part yet; it is placed with its ship below.
+        const lateJoiner = typeof target.get('assignedRoleId') !== 'string' && target.get('replacementRoleId') == null;
+        if (role.vesselId !== undefined && !lateJoiner) {
           const craft = smallShipId(role.vesselId);
           const roleShip = craft ? storedSmallShipState(authority.session, craft)?.hostShipId ?? role.vesselId : role.vesselId;
           requireFleetPartAdmitted(await readFleetParts(tx, assignment.sessionId, authority.session),
@@ -13223,23 +13250,41 @@ export const assignReplacementRole = onCall<{
         const rawNavigationRevision = storedNavigation.get('revision');
         const navigationRevision = typeof rawNavigationRevision === 'number' &&
           Number.isSafeInteger(rawNavigationRevision) && rawNavigationRevision >= 0 ? rawNavigationRevision : 0;
+        // #646: a split fleet places the member in the group that holds the new role's ship.
+        const placement = replacementGroupPlacement(authority.session, fleetGroupSnapshots, assignment.targetUid, role.vesselId);
+        const placedGroupId = (uid: string, field: string, value: unknown) =>
+          placement && uid === assignment.targetUid && field === 'fleetGroupId' ? placement.to.id : value;
         const candidateReveals = currentGroupCandidateReveals(
           assignment.sessionId,
           authority.session,
           storedNavigation,
           navigation,
-          players.docs ?? [],
-          fleetGroupSnapshots.docs ?? [],
+          placement ? (players.docs ?? []).map(player => ({ ...player, exists: player.exists, id: player.id,
+            get: (field: string) => placedGroupId(player.id, field, player.get(field)) } as DocumentSnapshot))
+            : players.docs ?? [],
+          placement ? (fleetGroupSnapshots.docs ?? []).map(snapshot => {
+            const placed = [placement.from, placement.to].find(group => group.id === snapshot.id);
+            return placed ? transactionDocumentSnapshot(placed.id, `sessions/${assignment.sessionId}/fleetGroups/${placed.id}`,
+              { ...placed }) : snapshot;
+          }) : fleetGroupSnapshots.docs ?? [],
           assignment.targetUid,
         );
-        const targetGroupId = target.get('fleetGroupId');
+        const targetGroupId = placedGroupId(assignment.targetUid, 'fleetGroupId', target.get('fleetGroupId'));
         const targetGroupSnapshot = typeof targetGroupId === 'string'
           ? fleetGroupSnapshots.docs?.find((snapshot) => snapshot.id === targetGroupId)
           : undefined;
-        const targetGroup = targetGroupSnapshot ? fleetGroupRecord(targetGroupSnapshot.data()) : undefined;
+        const targetGroup = placement ? placement.to
+          : targetGroupSnapshot ? fleetGroupRecord(targetGroupSnapshot.data()) : undefined;
+        for (const group of placement ? [placement.from, placement.to] : []) {
+          writes.update(db.doc(`sessions/${assignment.sessionId}/fleetGroups/${group.id}`), {
+            memberUids: [...group.memberUids], memberShipIds: { ...group.memberShipIds },
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
         writePlayerDiscoveryProjection(
           writes, playerDiscoveryProjectionRef(assignment.sessionId, assignment.targetUid),
-          { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId : target.get(field) },
+          { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId
+            : placedGroupId(assignment.targetUid, field, target.get(field)) },
           navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
           targetGroup?.memberShipIds?.[assignment.targetUid],
         );
@@ -13249,6 +13294,7 @@ export const assignReplacementRole = onCall<{
           activeConsoleRoleId: null,
           seatId: null,
           ...(target.get('escapeState') !== undefined ? { escapeState: null } : {}),
+          ...(placement ? { fleetGroupId: placement.to.id } : {}),
         });
         if (targetSeatRef) writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
         writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
@@ -13274,7 +13320,11 @@ export const assignReplacementRole = onCall<{
           recordedAt: result.recordedAt,
           createdAt: FieldValue.serverTimestamp(),
         });
-        writes.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.update(sessionRef, {
+          setupRevision: result.setupRevision,
+          ...(placement ? { fleetPartitionRevision: placement.partitionRevision + 1 } : {}),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
         writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'replacement-assignment',
           payload: { actorUid: uid, requestId: assignment.requestId, revision: result.revision },
@@ -23773,6 +23823,13 @@ export const advanceTurn = onCall<{
           advance.sessionId,
           session,
         );
+        // #646: a split takes effect at the jump, so the jump phase holds until it is confirmed.
+        if (pursuitAuthority && fleetGroupsAwaitingPartition(pursuitAuthority.navigation, pursuitAuthority.fleetGroups,
+          (shipId) => fleetGroupLeftPlay(session.get('shipActionClosures'), [shipId],
+            (id) => storedDamage[id]?.destroyed === true)).length > 0) {
+          throw new HttpsError('failed-precondition', FLEET_PARTITION_UNCONFIRMED,
+            { commandError: 'invalid-phase', reason: 'fleet-partition-unconfirmed' });
+        }
         // The declared hold has already refused an attack that blocks movement.
         const ordinaryAirspaceClosed = ordinaryAirspaceClosureWindow(activePhase) &&
           activePhase.timerPause === undefined &&
@@ -23812,6 +23869,10 @@ export const advanceTurn = onCall<{
     return reply;
   });
 });
+
+/** The cycle-advance refusal while a fleet group's ships sit in more than one system (#646). */
+const FLEET_PARTITION_UNCONFIRMED = 'Cycle advance held: a fleet group has ships in more than one system. ' +
+  'Confirm separated fleet groups in the fleet group panel, then advance the cycle.';
 
 /** Enqueue an authoritative ordinary-airspace deadline task after phase changes. */
 export const scheduleAirspaceClosureParking = createAirspaceClosureTaskScheduler();
