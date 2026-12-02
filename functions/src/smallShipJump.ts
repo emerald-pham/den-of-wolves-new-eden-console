@@ -729,13 +729,22 @@ export function createSmallShipJumpCallables(dependencies: SmallShipJumpCallable
         const chart = requireLockedChart(session);
         const turn = currentTurn(session);
         const hostShipId = state.hostShipId;
-        const [navigation, movementSnapshot, discovery] = await Promise.all([
+        const [navigation, movementSnapshot, discovery, fleetParts] = await Promise.all([
           tx.get(dependencies.db.doc(navigationStateDocumentPath(parsed.sessionId))),
           tx.get(dependencies.db.doc(smallShipMovementDocumentPath(parsed.sessionId, parsed.smallShipId))),
           viewer === 'captain'
             ? tx.get(dependencies.db.doc(`sessions/${parsed.sessionId}/playerDiscoveries/${uid}`))
             : Promise.resolve(undefined),
+          dependencies.readFleetParts(tx, parsed.sessionId, session),
         ]);
+        // #649: the Captain's read-only workspace follows the craft's part, as the jump does (#647).
+        if (viewer === 'captain') {
+          const coordinates = navigation.exists ? navigation.get('shipGalacticCoordinates') : undefined;
+          const detachedAt = movementStateFromDocument(movementSnapshot, parsed.sessionId, parsed.smallShipId, null)?.coordinate;
+          requireSmallCraftCaptainAdmitted(fleetParts, uid, hostShipId !== null ? { hostShipId }
+            : typeof detachedAt === 'string' && coordinates !== null && typeof coordinates === 'object'
+              ? { coordinate: detachedAt, shipCoordinates: coordinates as Record<string, string> } : undefined);
+        }
         const currentCoordinate = hostShipId === null
           ? undefined
           : hostCoordinateFromNavigation(navigation, requireActiveHost(session, state, hostShipId));

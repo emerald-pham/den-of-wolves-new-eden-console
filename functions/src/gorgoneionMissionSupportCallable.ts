@@ -146,10 +146,18 @@ export function createGorgoneionMissionSupportCallables(
         const deckSnapshot = requireDocumentSnapshot(deckRead);
         requireCurrentCaptain(actor, players.docs, actorUid);
         if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+        const fleetParts = await readFleetPartsWith(
+          async (path) => requirePlayerQuery(await transaction.get(dependencies.db.collection(path))),
+          sessionId, session,
+        );
         const context = requireCurrentMissionSupportContext(session, actor, deckSnapshot);
         if (hasSupportAction(context.deckData)) {
           failClosed('Gorgoneion mission support has already been used.');
         }
+        // #649: the deck cards are shown only while support could be applied:
+        // the one shared mission deck reaches every part of a split fleet.
+        requireFleetPartAdmitted(fleetParts, { shipId: context.hostShipId },
+          { shipIds: (fleetParts ?? []).flatMap((part) => part.vesselIds) }, GORGONEION_SPLIT_FLEET);
         const reply = projectionReply(sessionId, actorUid, context);
         // Older production starts omitted the zero cursor. The callable
         // validates that legacy deck as undealt, but the private read rules

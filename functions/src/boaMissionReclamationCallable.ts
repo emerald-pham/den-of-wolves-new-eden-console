@@ -301,6 +301,14 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
           dependencies.db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`),
         ), 'The current fleet group');
         const context = requireBoaActor(session, actor, group, actorUid);
+        // #649: the read-only workspace follows the Capybara Recycler console rule of #647.
+        requireFleetPartAdmitted(await readFleetPartsWith(async (path) => {
+          const read = await transaction.get(dependencies.db.collection(path));
+          if (!isRecord(read) || !Array.isArray(read.docs)) {
+            throw new HttpsError('failed-precondition', 'Fleet group authority is unavailable; refresh before continuing.');
+          }
+          return read as unknown as QuerySnapshot;
+        }, sessionId, session), { playerUid: actorUid }, { shipIds: ['capybara'] }, FLEET_PART_CONSOLE_REFUSAL);
         const [navigation, opportunitiesRead, choicesRead] = await Promise.all([
           transaction.get(dependencies.db.doc(`sessions/${sessionId}/serverState/navigation`)),
           transaction.get(dependencies.db.collection(`sessions/${sessionId}/missionOpportunities`)),

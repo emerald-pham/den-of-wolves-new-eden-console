@@ -382,6 +382,7 @@ import {
 import { planFleetTaxiTransfer, planKnownSystemSharing, type FleetTaxiPayload } from './fleetGroupOperations';
 import {
   FLEET_PART_CONSOLE_REFUSAL,
+  admitFleetPart,
   readFleetParts,
   requireFleetPartAdmitted,
   requireSmallCraftCaptainAdmitted,
@@ -40801,22 +40802,27 @@ function commissarPurgeAuthorityProjection(
   player: DocumentSnapshot,
   state: StoredCommissarPurgeState,
   revisions?: Readonly<Record<string, number>>,
+  fleetParts?: readonly FleetGroupRecord[],
 ): Record<string, unknown> | null {
   if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], player, new Date()) ||
       player.get('replacementStatus') != null) return null;
   const revision = commissarPurgeProjectionRevision(session, revisions);
+  // #649: while the fleet is split, a purge view shows only ships in the viewer's own part.
+  const inViewerPart = (shipId: string) =>
+    admitFleetPart(fleetParts, { playerUid: player.id }, { shipIds: [shipId] }).admitted;
   if (player.get('replacementRoleId') === 'commissar' && player.get('activeConsoleRoleId') === null) {
     return {
       type: 'commissar-purge-authority',
       sessionId: session.id,
       role: 'commissar',
       revision,
-      consents: Object.fromEntries(Object.entries(state.consents).map(([shipId, consent]) => [shipId, {
-        turn: consent.turn,
-        captainRoleId: consent.captainRoleId,
-        vesselRevision: consent.vesselRevision,
-      }])),
-      ledger: state.ledger,
+      consents: Object.fromEntries(Object.entries(state.consents).filter(([shipId]) => inViewerPart(shipId))
+        .map(([shipId, consent]) => [shipId, {
+          turn: consent.turn,
+          captainRoleId: consent.captainRoleId,
+          vesselRevision: consent.vesselRevision,
+        }])),
+      ledger: Object.fromEntries(Object.entries(state.ledger).filter(([shipId]) => inViewerPart(shipId))),
     };
   }
   const roleId = player.get('activeConsoleRoleId');
@@ -40826,7 +40832,7 @@ function commissarPurgeAuthorityProjection(
     replacementAuthorityAllowsRole(
       player.get('replacementRoleId'), roleId, player.get('replacementStatus'),
     ));
-  if (!shipId) return null;
+  if (!shipId || !inViewerPart(shipId)) return null;
   const consent = state.consents[shipId];
   const currentTurn = sessionTurn(session.get('currentTurn'));
   const currentRevision = revisions?.[shipId] ?? vesselActionRevision(session, shipId);
@@ -40856,9 +40862,10 @@ function writeCommissarPurgeAuthorityViews(
   players: { readonly docs: readonly DocumentSnapshot[] },
   state: StoredCommissarPurgeState,
   revisions?: Readonly<Record<string, number>>,
+  fleetParts?: readonly FleetGroupRecord[],
 ): void {
   for (const player of players.docs) {
-    const projection = commissarPurgeAuthorityProjection(session, player, state, revisions);
+    const projection = commissarPurgeAuthorityProjection(session, player, state, revisions, fleetParts);
     if (projection) tx.set(commissarPurgeAuthorityRef(sessionId, player.id), projection);
   }
 }
@@ -41669,7 +41676,7 @@ export const consentCommissarPurge = onCall<{
         writeCommissarPurgeAuthorityViews(writes, consent.sessionId, session, players, {
           consents,
           ledger,
-        });
+        }, undefined, fleetParts);
         const result = {
           status: (alreadyConsented ? 'already-consented' : 'committed') as 'already-consented' | 'committed',
           consented: true,
@@ -41821,7 +41828,7 @@ export const applyCommissarPurge = onCall<{
         });
         writeCommissarPurgeAuthorityViews(writes, purge.sessionId, session, players, nextState, {
           [purge.shipId]: currentRevision + 1,
-        });
+        }, fleetParts);
         const result = {
           status: 'committed' as const,
           shipId: purge.shipId,
@@ -41868,8 +41875,15 @@ export const getCommissarPurgeAuthority = onCall<{
       throw new HttpsError('permission-denied', 'Join the session first.');
     }
     const state = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
-    const projection = commissarPurgeAuthorityProjection(session, player, state);
-    if (!projection) throw new HttpsError('permission-denied', 'The current Commissar or captain role is required.');
+    const fleetParts = await readFleetParts(tx, authorityRequest.sessionId, session);
+    const projection = commissarPurgeAuthorityProjection(session, player, state, undefined, fleetParts);
+    if (!projection) {
+      // #649: a captain's console whose ship is in another part of a split fleet shows nothing.
+      if (fleetParts && commissarPurgeAuthorityProjection(session, player, state)) {
+        throw commandError('permission-denied', FLEET_PART_CONSOLE_REFUSAL, 'unauthorized');
+      }
+      throw new HttpsError('permission-denied', 'The current Commissar or captain role is required.');
+    }
     tx.set(commissarPurgeAuthorityRef(authorityRequest.sessionId, uid), projection);
     return projection;
   });
