@@ -1,0 +1,56 @@
+import type { FleetGroupRecord } from './fleetGroups';
+
+/**
+ * One admission rule for every command that names another ship, player or
+ * craft, or that runs on a role console's ship (#647). While the fleet is
+ * split, each part of the fleet is one fleet group, and players may not reach
+ * across parts: the only path between parts is the scout taxi, which moves
+ * players and fuel through its own planned transfer.
+ *
+ * The rule reads no state. Callers pass the parsed fleet groups (undefined
+ * while the fleet has never split), the anchor whose part decides (the acting
+ * player, or a ship for an action recorded about that ship), and the named
+ * targets. A craft is named by the ship it is docked at.
+ *
+ * - One part (undefined, or at most one group): every target is admitted,
+ *   exactly as before the split existed.
+ * - During a split, the anchor must belong to exactly one part, and every
+ *   target ship and player must be in that part. Anything unplaced fails closed.
+ *
+ * Facilitator direct edits do not call this rule: a facilitator stands at
+ * every table.
+ */
+export type FleetPartAnchor = Readonly<{ playerUid: string }> | Readonly<{ shipId: string }>;
+
+export type FleetPartTargets = Readonly<{
+  shipIds?: readonly string[];
+  playerUids?: readonly string[];
+}>;
+
+export type FleetPartDecision =
+  | Readonly<{ admitted: true }>
+  | Readonly<{ admitted: false; reason: 'actor-unplaced' | 'target-outside' }>;
+
+/** The player-facing refusal for a target in another part of the fleet. */
+export const FLEET_PART_TARGET_REFUSAL =
+  'That is with another part of the fleet. Choose a ship or player in your part; only a scout taxi crosses between parts.';
+
+/** The player-facing refusal for a role console whose ship is in another part. */
+export const FLEET_PART_CONSOLE_REFUSAL =
+  'Your console’s ship is with another part of the fleet. Take a scout taxi back aboard to use it.';
+
+export function admitFleetPart(
+  groups: readonly FleetGroupRecord[] | undefined,
+  anchor: FleetPartAnchor,
+  targets: FleetPartTargets,
+): FleetPartDecision {
+  if (!groups || groups.length <= 1) return { admitted: true };
+  const parts = 'playerUid' in anchor
+    ? groups.filter(group => group.memberUids.includes(anchor.playerUid))
+    : groups.filter(group => group.vesselIds.includes(anchor.shipId));
+  const part = parts.length === 1 ? parts[0] : undefined;
+  if (!part) return { admitted: false, reason: 'actor-unplaced' };
+  const inside = (targets.shipIds ?? []).every(shipId => part.vesselIds.includes(shipId)) &&
+    (targets.playerUids ?? []).every(uid => part.memberUids.includes(uid));
+  return inside ? { admitted: true } : { admitted: false, reason: 'target-outside' };
+}
