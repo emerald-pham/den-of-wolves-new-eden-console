@@ -20991,31 +20991,58 @@ export const kickPlayer = onCall(async (request) => {
   });
 });
 
-/** Start one shared DRADIS transit from an active, named GM browser. */
+/**
+ * Start one shared DRADIS transit from an active, named GM browser. While the
+ * fleet is split it reaches only the part holding the GM's DRADIS perspective
+ * ship (#648).
+ */
 export const triggerDradisContact = onCall<{
   sessionId?: string;
   instanceId?: string;
+  viewerShipId?: string;
 }>(async (request) => {
   const uid = requireSignedInUid(request.auth);
   const action = requireGmInstanceRequest(request.data ?? {});
+  const viewerShipId: unknown = request.data?.viewerShipId;
+  if (viewerShipId !== undefined && (typeof viewerShipId !== 'string' || !/^[\w-]{1,80}$/.test(viewerShipId))) {
+    throw new HttpsError('invalid-argument', 'The DRADIS perspective ship is invalid.');
+  }
   const sessionRef = db.doc(`sessions/${action.sessionId}`);
   const playerRef = db.doc(`sessions/${action.sessionId}/players/${uid}`);
   const instanceRef = db.doc(`sessions/${action.sessionId}/gmInstances/${action.instanceId}`);
+  const groupsRef = db.collection(`sessions/${action.sessionId}/fleetGroups`);
   const triggeredAt = Timestamp.now();
 
   await db.runTransaction(async (tx) => {
-    const [session, player, instance] = await Promise.all([
+    const [session, player, instance, groupSnapshots] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(instanceRef),
+      tx.get(groupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     if (!isLiveGmInstance(instance, player, uid)) {
       throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
     }
     requireActiveGameplayPhase(session);
+    const groups = groupSnapshots.docs.map((snapshot) => fleetGroupRecord(snapshot.data()));
+    if (groups.some((group) => !group)) {
+      throw new HttpsError('failed-precondition', 'The fleet groups are malformed.');
+    }
+    let part: Record<string, unknown> = {};
+    if (groups.length > 1) {
+      const group = typeof viewerShipId === 'string'
+        ? groups.find((candidate) => candidate!.vesselIds.includes(viewerShipId)) : undefined;
+      if (!group) {
+        throw new HttpsError('invalid-argument', 'Choose a DRADIS perspective ship in one part of the split fleet.');
+      }
+      part = { dradisContactGroupId: group.id };
+    } else if (session.get('dradisContactGroupId') !== undefined) {
+      part = { dradisContactGroupId: FieldValue.delete() };
+    }
     tx.update(sessionRef, {
       dradisContactTriggeredAt: triggeredAt,
+      ...part,
       updatedAt: FieldValue.serverTimestamp(),
     });
   });

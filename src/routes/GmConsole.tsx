@@ -2625,7 +2625,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
           </button>
         ))}
       </div>
-      {expanded && <DradisEffectControls expanded />}
+      {expanded && <DradisEffectControls expanded viewerShipId={viewer?.id} />}
     </div>
   );
 

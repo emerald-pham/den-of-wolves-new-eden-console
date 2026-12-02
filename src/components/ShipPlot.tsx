@@ -269,7 +269,7 @@ export default function ShipPlot({
               >
                 Close DRADIS
               </button>
-              {showGmEffects && <DradisEffectControls expanded={expanded} />}
+              {showGmEffects && <DradisEffectControls expanded={expanded} viewerShipId={effectiveViewerId} />}
               <GalacticOrientationCompass />
             </>
           ) : (

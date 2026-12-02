@@ -6,7 +6,8 @@ interface DradisEffectDefinition {
   readonly id: string;
   readonly label: string;
   readonly pendingLabel: string;
-  readonly trigger: () => Promise<void>;
+  /** Receives the expanded DRADIS perspective ship (#648). */
+  readonly trigger: (viewerShipId?: string) => Promise<void>;
 }
 
 /** One registry feeds every expanded DRADIS surface. Add future effects here. */
@@ -19,7 +20,11 @@ const DRADIS_EFFECTS: readonly DradisEffectDefinition[] = [
   },
 ];
 
-export default function DradisEffectControls({ expanded }: { expanded: boolean }) {
+export default function DradisEffectControls({ expanded, viewerShipId }: {
+  expanded: boolean;
+  /** The DRADIS perspective ship; on a split fleet an effect reaches only its part (#648). */
+  viewerShipId?: string | undefined;
+}) {
   const isGm = useSessionStore(selectIsGm);
   const connection = useSessionStore((state) => state.connection);
   const phase = useSessionStore((state) => state.session?.phase);
@@ -32,7 +37,7 @@ export default function DradisEffectControls({ expanded }: { expanded: boolean }
     if (connection !== 'live' || gameplayFrozen || pendingEffect !== null) return;
     setPendingEffect(effect.id);
     try {
-      await effect.trigger();
+      await effect.trigger(viewerShipId);
     } catch {
       // The session service publishes the actionable communications error.
     } finally {

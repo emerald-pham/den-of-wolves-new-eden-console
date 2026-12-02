@@ -1,6 +1,8 @@
 import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { memberSessionProjection, memberSessionScope } from './memberSession';
+import { navigationStateDocumentPath } from './navigationProjection';
+import { isPursuitEmergencyWindowAuthority } from './pursuitEmergencyWindow';
 import { sessionDebriefProjection } from './sessionDebrief';
 
 function wire(value: unknown): unknown {
@@ -123,7 +125,20 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         departure.get('fleetGroupId') === scope.groupId &&
         ['requested', 'in-transit'].includes(String(departure.get('status')))
           ? [departure.id] : []);
-      const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid') };
+      // #648: the parts a DRADIS contact or a pursuit emergency concern. The root
+      // marker carries no part, so the protected navigation authority names the
+      // parts at risk; a split fleet whose authority is unreadable shows no part.
+      let pursuitEmergencyGroupIds: readonly string[] | undefined;
+      if (session.get('pursuitEmergencyWindow') !== undefined) {
+        const navigation = await tx.get(db.doc(navigationStateDocumentPath(sessionId)));
+        const authority = navigation.exists ? navigation.get('pursuitEmergencyWindow') : undefined;
+        pursuitEmergencyGroupIds = isPursuitEmergencyWindowAuthority(authority) ? [...authority.groupIds]
+          : groups.docs.length > 1 ? [] : undefined;
+      }
+      const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid'),
+        ...(session.get('dradisContactGroupId') !== undefined
+          ? { dradisContactGroupId: session.get('dradisContactGroupId') } : {}),
+        ...(pursuitEmergencyGroupIds ? { pursuitEmergencyGroupIds } : {}) };
       return {
         type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
         connectionGeneration: actor.get('connectionGeneration') ?? 1,
