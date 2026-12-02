@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildCommissarPurgePressLogEntry,
+  buildPdfNewsRelayPressLogEntry,
   buildPresidentActionPressLogEntry,
   buildShuttleSurvivorTransferPressLogEntry,
   buildSurvivorChangePressLogEntry,
+  pressLogAudienceShipId,
   pressLogDocumentId,
 } from './pressLogEvent';
 
@@ -101,6 +103,25 @@ describe('Press log event contract', () => {
       cycle: 3,
       recordedAt,
     });
+  });
+
+  it('names the ship whose part of a split fleet may read each entry (#649)', () => {
+    const envelope = { cycle: 3, recordedAt };
+    expect(pressLogAudienceShipId(buildSurvivorChangePressLogEntry({
+      ...envelope, sourceId: 'a', cause: 'ship-damage', vesselId: 'shepherd', fromPopulation: 5, toPopulation: 4,
+    }))).toBe('shepherd');
+    expect(pressLogAudienceShipId(buildShuttleSurvivorTransferPressLogEntry({
+      ...envelope, sourceId: 'b', shuttleId: 'endeavour', sourceShipId: 'quellon', destinationShipId: 'icebreaker',
+      amount: 1, sourcePopulationBefore: 5, sourcePopulationAfter: 4, destinationPopulationBefore: 1, destinationPopulationAfter: 2,
+    }))).toBe('quellon');
+    expect(pressLogAudienceShipId(buildCommissarPurgePressLogEntry({
+      ...envelope, sourceId: 'c', shipId: 'icebreaker', populationBefore: 5, populationAfter: 4, unrestBefore: 2, unrestAfter: 1,
+    }))).toBe('icebreaker');
+    expect(pressLogAudienceShipId(buildPresidentActionPressLogEntry({
+      ...envelope, sourceId: 'd', actionKind: 'address', text: 'Hold course.',
+    }))).toBe('dione');
+    expect(pressLogAudienceShipId(buildPdfNewsRelayPressLogEntry({ ...envelope, sourceId: 'e', text: 'Wolves sighted.' })))
+      .toBe('refinery-124');
   });
 
   it('assigns a deterministic, safe document id to each source event', () => {
