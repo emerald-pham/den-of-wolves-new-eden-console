@@ -384,6 +384,7 @@ import {
   FLEET_PART_CONSOLE_REFUSAL,
   readFleetParts,
   requireFleetPartAdmitted,
+  requireSmallCraftCaptainAdmitted,
   type FleetPartAnchor,
   type FleetPartTargets,
 } from './fleetPartAdmission';
@@ -1265,6 +1266,7 @@ const smallShipJumpCallables = createSmallShipJumpCallables({
   db,
   requireSmallShipCaptainAuthority,
   requireSmallShipMode,
+  readFleetParts,
   serverTimestamp: () => FieldValue.serverTimestamp(),
   now: () => new Date(),
 });
@@ -45519,6 +45521,7 @@ export const runSmallShipMaintenance = onCall<{
     command: FacilitatorActor<DocumentSnapshot | undefined>,
     hostAuthority: (() => SmallShipState) | undefined,
     stableRolls: readonly number[] = [],
+    fleetParts?: readonly FleetGroupRecord[],
   ) => ({
     ...smallShipReceipt(uid, data.sessionId, data.requestId, fingerprint, (reply) => reply.status === 'committed'
       ? { eventId: `small-maintenance-${data.requestId}`, serverRolls: randomStep ? stableRolls : null } : {}),
@@ -45528,7 +45531,11 @@ export const runSmallShipMaintenance = onCall<{
       denialWording: smallShipCaptainDenials(id),
       authorize: () => {
         requirePlayerReplacementSettled(command.player);
-        hostAuthority?.();
+        const state = hostAuthority?.();
+        // A craft Captain works the craft only from its host's part of a split fleet (#647).
+        if (state && command.player.get('role') !== 'gm') {
+          requireSmallCraftCaptainAdmitted(fleetParts, uid, { hostShipId: state.hostShipId! });
+        }
       },
     },
   });
@@ -45550,8 +45557,11 @@ export const runSmallShipMaintenance = onCall<{
   return db.runTransaction(async tx => {
     const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
     const { session, player } = command;
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     let docked: SmallShipState | undefined;
-    const envelope = maintenanceCommand(command, () => (docked = requireDockedSmallShipState(session, id)), stableRolls);
+    const envelope = maintenanceCommand(
+      command, () => (docked = requireDockedSmallShipState(session, id)), stableRolls, fleetParts,
+    );
     const { reply } = await runCommandReceipt(tx, db, {
       ...envelope,
       admission: {
@@ -46125,6 +46135,7 @@ export const runVulcanAdditionalLabour = onCall<{
       readPresentedGmInstance(tx, data.sessionId, data.instanceId),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // Vulcan is read before the receipt and the target cycle only for a new command.
     let state: SmallShipState | undefined;
     let currentTarget: MaintenanceCycle | undefined;
@@ -46144,7 +46155,13 @@ export const runVulcanAdditionalLabour = onCall<{
           uid, player, facilitatorInstance, consoleHolderUid: vulcanCaptainHolderUid(player, uid), now: new Date(),
         },
         denialWording: VULCAN_LABOUR_DENIAL_WORDING,
-        authorize: () => { state = requireVulcanLabourAuthority(player, session); },
+        authorize: () => {
+          state = requireVulcanLabourAuthority(player, session);
+          // The Captain, Vulcan's host and the labour's target share one part of a split fleet (#647).
+          if (player.get('role') !== 'gm') {
+            requireSmallCraftCaptainAdmitted(fleetParts, uid, { hostShipId: state.hostShipId! }, [data.targetShipId]);
+          }
+        },
         preconditions: () => {
           if (isSmallShipInMutiny(vulcan())) {
             throw commandError(

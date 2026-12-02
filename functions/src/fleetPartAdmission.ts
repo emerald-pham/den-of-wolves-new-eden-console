@@ -31,7 +31,7 @@ export type FleetPartTargets = Readonly<{
 
 export type FleetPartDecision =
   | Readonly<{ admitted: true }>
-  | Readonly<{ admitted: false; reason: 'actor-unplaced' | 'target-outside' }>;
+  | Readonly<{ admitted: false; reason: 'actor-unplaced' | 'target-outside' | 'craft-unplaced' }>;
 
 /** The player-facing refusal for a target in another part of the fleet. */
 export const FLEET_PART_TARGET_REFUSAL =
@@ -55,6 +55,49 @@ export function admitFleetPart(
   const inside = (targets.shipIds ?? []).every(shipId => part.vesselIds.includes(shipId)) &&
     (targets.playerUids ?? []).every(uid => part.memberUids.includes(uid));
   return inside ? { admitted: true } : { admitted: false, reason: 'target-outside' };
+}
+
+/** Where a small craft is: docked at a host ship, or alone at a chart coordinate. */
+export type SmallCraftPlacement =
+  | Readonly<{ hostShipId: string }>
+  | Readonly<{ coordinate: string; shipCoordinates: Readonly<Record<string, string>> }>;
+
+/**
+ * A small-craft Captain commands the craft only from the craft's own part of
+ * the fleet. The rules are silent on where a craft stands, so this is the
+ * fail-closed reading: a docked craft belongs to its host's part; an undocked
+ * craft belongs to the part whose ships share its coordinate; a craft whose
+ * part cannot be determined is refused during a split. `otherShipIds` are any
+ * further ships the command reaches, which must be in the same part.
+ */
+export function admitSmallCraftCaptain(
+  groups: readonly FleetGroupRecord[] | undefined,
+  captainUid: string,
+  placement: SmallCraftPlacement | undefined,
+  otherShipIds: readonly string[] = [],
+): FleetPartDecision {
+  if (!groups || groups.length <= 1) return { admitted: true };
+  const craftShipIds = !placement ? [] : 'hostShipId' in placement
+    ? [placement.hostShipId]
+    : Object.keys(placement.shipCoordinates)
+      .filter(shipId => placement.shipCoordinates[shipId] === placement.coordinate);
+  const craftParts = groups.filter(group => craftShipIds.some(shipId => group.vesselIds.includes(shipId)));
+  const craftPart = craftParts.length === 1 ? craftParts[0] : undefined;
+  if (!craftPart) return { admitted: false, reason: 'craft-unplaced' };
+  const anchorShipId = craftShipIds.find(shipId => craftPart.vesselIds.includes(shipId))!;
+  return admitFleetPart(groups, { playerUid: captainUid }, { shipIds: [anchorShipId, ...otherShipIds] });
+}
+
+/** Refuse a craft Captain's command from outside the craft's part of a split fleet. */
+export function requireSmallCraftCaptainAdmitted(
+  parts: readonly FleetGroupRecord[] | undefined,
+  captainUid: string,
+  placement: SmallCraftPlacement | undefined,
+  otherShipIds: readonly string[] = [],
+): void {
+  if (!admitSmallCraftCaptain(parts, captainUid, placement, otherShipIds).admitted) {
+    throw commandError('permission-denied', FLEET_PART_CONSOLE_REFUSAL, 'unauthorized');
+  }
 }
 
 /** Refuse a command whose named target, or whose console's ship, is in another part of the fleet. */

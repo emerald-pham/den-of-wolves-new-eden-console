@@ -15,6 +15,8 @@ import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import { requireSignedInUid } from './actor';
 import { readOnce } from './commandReceiptAdapters';
+import type { FleetGroupRecord } from './fleetGroups';
+import { requireSmallCraftCaptainAdmitted } from './fleetPartAdmission';
 
 type Data = Record<string, unknown>;
 type MovementDatabase = Pick<Firestore, 'doc' | 'runTransaction'>;
@@ -34,6 +36,10 @@ export interface SmallShipJumpCallableDependencies {
     smallShipId: SmallShipId,
   ) => Promise<{ readonly player: Pick<DocumentSnapshot, 'get'>; readonly session: DocumentSnapshot }>;
   readonly requireSmallShipMode: (session: DocumentSnapshot, smallShipId: SmallShipId) => void;
+  /** The fleet's parts, or undefined while the fleet has never split (#647). */
+  readonly readFleetParts: (
+    tx: Transaction, sessionId: string, session: DocumentSnapshot,
+  ) => Promise<readonly FleetGroupRecord[] | undefined>;
   readonly serverTimestamp: () => unknown;
   readonly now: () => Date;
 }
@@ -516,8 +522,9 @@ export function createJumpSmallShipCallable(dependencies: SmallShipJumpCallableD
         );
         if (!authority.session.exists) throw new HttpsError('not-found', 'No such session.');
         const session = authority.session;
-        const [navigation, movementSnapshot, discovery] = await Promise.all([
+        const [navigation, movementSnapshot, discovery, fleetParts] = await Promise.all([
           tx.get(navigationRef), tx.get(movementRef), tx.get(discoveryRef),
+          dependencies.readFleetParts(tx, parsed.sessionId, session),
         ]);
         // A new jump's craft, cycle and host, checked before the Wolf-attack hold.
         let ready: Readonly<{ turn: number; state: SmallShipState; hostShipId: string }> | undefined;
@@ -549,6 +556,8 @@ export function createJumpSmallShipCallable(dependencies: SmallShipJumpCallableD
               const turn = coordinationTurn(session);
               const state = smallShipState(session, parsed.smallShipId);
               const hostShipId = requireActiveHost(session, state, parsed.hostShipId);
+              // Only the Captain jumps, and only from the docked craft's part of a split fleet (#647).
+              requireSmallCraftCaptainAdmitted(fleetParts, uid, { hostShipId });
               try {
                 requireMissionCraftMovementAvailable(
                   session.get('missionCraftCommitments'), [parsed.smallShipId, hostShipId],
