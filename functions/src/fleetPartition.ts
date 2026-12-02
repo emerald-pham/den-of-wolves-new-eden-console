@@ -91,3 +91,18 @@ export function fleetGroupsAwaitingPartition(navigation: Pick<NavigationState, '
   return groups.filter(group => new Set(group.vesselIds.filter(shipId => !leftPlay(shipId))
     .map(shipId => navigation.shipGalacticCoordinates[shipId])).size > 1).map(group => group.id);
 }
+
+/**
+ * Move a member whose role now stands on another ship into the group holding that
+ * ship (#646). Returns undefined when they already share it, or no group holds it.
+ */
+export function planMemberPlacement(groups: readonly FleetGroupRecord[], uid: string, shipId: string) {
+  const from = groups.find(group => group.memberUids.includes(uid));
+  const to = groups.find(group => group.vesselIds.includes(shipId));
+  if (!from || !to || from.id === to.id) return undefined;
+  const fromShipIds = Object.fromEntries(Object.entries(from.memberShipIds ?? {}).filter(([member]) => member !== uid));
+  return {
+    from: { ...from, memberUids: from.memberUids.filter(member => member !== uid), memberShipIds: fromShipIds },
+    to: { ...to, memberUids: [...to.memberUids, uid], memberShipIds: { ...(to.memberShipIds ?? {}), [uid]: shipId } },
+  };
+}
