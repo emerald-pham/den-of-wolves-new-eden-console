@@ -152,6 +152,69 @@ describe('catalog-backed implementation progress', () => {
     expect(result.fragment.validated).toBe(true);
   });
 
+  describe('after a verified closeout, before the next release entry', () => {
+    type Prompts = Array<{ id: string; status: string }>;
+    const tally = (prompts: Prompts) => {
+      const count = (status: string) => prompts.filter(row => row.status === status).length;
+      return {
+        done: count('done'), partial: count('partial'), active: count('in-progress'),
+        missing: count('missing'), blocked: count('blocked'), total: prompts.length,
+      };
+    };
+    /** The changelog as a release writes it: the current entry records the given catalog's counts. */
+    const releasedChangelog = (prompts: Prompts, override: Partial<{ percentage: string }> = {}) => {
+      const counts = tally(prompts);
+      const percentage = override.percentage ?? `${((counts.done / counts.total) * 100).toFixed(2)}%`;
+      return inputs.changelogSource.replace(/implementationProgress:\s*{[\s\S]*?}/, `implementationProgress: {
+      completed: ${counts.done}, total: ${counts.total}, percentage: '${percentage}',
+      done: ${counts.done}, partial: ${counts.partial}, active: ${counts.active}, missing: ${counts.missing}, blocked: ${counts.blocked},
+    }`);
+    };
+    const released = () => structuredClone(catalog) as unknown as { prompts: Prompts };
+    const validate = (edited: { prompts: Prompts }, changelogSource: string) => validateImplementationProgress({
+      ...inputs, catalogSource: JSON.stringify(edited), changelogSource,
+    });
+
+    it('reports a closeout since the release as awaiting the next release entry, not a mismatch', () => {
+      const edited = released();
+      const changelogSource = releasedChangelog(edited.prompts);
+      const atRelease = validate(edited, changelogSource);
+      const target = edited.prompts.find(row => row.status === 'missing');
+      if (!target) throw new Error('Catalog fixture has no missing prompt to close.');
+      target.status = 'done';
+
+      const afterCloseout = validate(edited, changelogSource);
+
+      expect(atRelease.errors).toEqual([]);
+      expect(atRelease.releaseProgress?.state).toBe('current');
+      expect(afterCloseout.errors).toEqual([]);
+      expect(afterCloseout.releaseProgress?.state).toBe('closeout-awaiting-release-entry');
+      expect(afterCloseout.notices?.join('\n')).toMatch(
+        new RegExp(`changelog ${inputs.applicationVersion.replaceAll('.', '\\.')} .*closeout.*next release entry`),
+      );
+    });
+
+    it('reports a count that no closeout since the release explains as a real mismatch', () => {
+      const reopened = released();
+      const changelogSource = releasedChangelog(reopened.prompts);
+      const target = reopened.prompts.find(row => row.status === 'done');
+      if (!target) throw new Error('Catalog fixture has no done prompt to reopen.');
+      target.status = 'missing';
+      const ahead = released();
+      const closed = ahead.prompts.find(row => row.status === 'missing');
+      if (!closed) throw new Error('Catalog fixture has no missing prompt to close.');
+      const miswritten = releasedChangelog(ahead.prompts, { percentage: '1.00%' });
+      closed.status = 'done';
+
+      for (const result of [validate(reopened, changelogSource), validate(ahead, miswritten)]) {
+        expect(result.releaseProgress?.state).toBe('mismatch');
+        expect(result.errors.join('\n')).toContain('but the ledger has');
+        expect(result.errors.join('\n')).toContain('real mismatch');
+        expect(result.notices ?? []).toEqual([]);
+      }
+    });
+  });
+
   it('reads the catalog as an explicit input while preserving historical changelog text', () => {
     expect(inputs.catalogSource).toContain('"schemaVersion"');
     expect(inputs.changelogSource).toBe(
