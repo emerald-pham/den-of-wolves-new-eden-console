@@ -1172,3 +1172,25 @@ it('shows an update prompt without blocking the current session surface', async 
   expect(screen.getByRole('button', { name: /apply update/i })).toBeVisible();
   expect(screen.getByRole('button', { name: /settings/i })).toBeVisible();
 });
+
+it('reopens the personnel count when a member held for placement mid-split is given a role in the same group (#654)', async () => {
+  // A mid-split joiner waits in fleet-1 with no role; the rules deny them the roster until they are placed.
+  useSessionStore.getState().setMe({ ...connectedPlayer('u1'), fleetGroupId: 'fleet-1', assignedRoleId: null, replacementRoleId: null });
+  const listeners: Array<{ onPlayers: (players: readonly Player[]) => void; ended: boolean }> = [];
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
+    const listener = { onPlayers, ended: false };
+    listeners.push(listener);
+    return () => { listener.ended = true; };
+  });
+  const open = () => listeners.filter((listener) => !listener.ended);
+  render(<MemoryRouter><AppHeader /></MemoryRouter>);
+  await act(async () => { await Promise.resolve(); });
+  act(() => open().forEach((listener) => { listener.ended = true; listener.onPlayers([]); }));
+
+  // The facilitator places them with a ship that fleet-1 holds: the group does not change.
+  act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, replacementRoleId: 'admiral' }));
+  await act(async () => { await Promise.resolve(); });
+  act(() => open().forEach((listener) => listener.onPlayers([connectedPlayer('u1'), connectedPlayer('u2')])));
+
+  expect(await screen.findByText('2 connected to CIC')).toBeVisible();
+});
