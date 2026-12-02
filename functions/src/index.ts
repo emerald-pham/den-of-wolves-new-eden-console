@@ -39196,6 +39196,7 @@ export const popShipConfetti = onCall<{
       grantRef ? tx.get(grantRef) : null,
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, activation.sessionId, session);
     const activeRoleIds = (session.get('activeRoleIds') as string[] | undefined) ??
       DEFAULT_ACTIVE_ROLE_IDS;
     const connectedOfficerRoles = confettiConnectedOfficerRoles(connectedPlayers, activeRoleIds, shipId);
@@ -39222,6 +39223,11 @@ export const popShipConfetti = onCall<{
         requireActiveGameplayPhase(session);
         if (shipId !== 'snn-press-shuttle' && !activeVesselIdsForSession(session).includes(shipId)) {
           throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
+        }
+        // A ship's dispenser is fired at its own table: a player in another part
+        // of a split fleet cannot reach it (#647). Facilitators stay exempt.
+        if (shipId !== 'snn-press-shuttle' && player.get('role') !== 'gm') {
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [shipId] }, FLEET_PART_CONSOLE_REFUSAL);
         }
         if (shipId === 'snn-press-shuttle' && session.get('pressEnabled') === false) {
           throw new HttpsError('permission-denied', 'Press is disabled.');
