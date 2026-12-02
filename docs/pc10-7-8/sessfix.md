@@ -421,4 +421,3 @@ landscape, since nothing rendered changed. `npm run test:rules` not run:
   block.
 - **`refreshPresence` admission row text** (`functions/src/actionAdmission.ts`)
   does not mention the closed-session no-op. Documentation only.
-
