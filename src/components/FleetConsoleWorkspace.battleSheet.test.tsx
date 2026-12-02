@@ -82,10 +82,14 @@ beforeEach(() => {
 });
 
 it('gives the Admiral the Battle Sheet, in plain words, when the Executive Officer seat is vacant', async () => {
+  mocks.subscribe.mockImplementation((_sessionId: string, onView: (view: WolfAttackMemberView | null) => void) => {
+    onView({ ...targeting, battleSheetOperator: 'admiral' } as WolfAttackMemberView);
+    return () => undefined;
+  });
   admiralAtTable([seat('admiral', 'claimed', 'admiral-1'), seat('executive-officer', 'locked', null)]);
   const user = userEvent.setup();
   renderAdmiralConsole();
-  expect(screen.getByRole('heading', { name: 'AEGIS Battle Sheet' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: 'AEGIS Battle Sheet' })).toBeVisible();
   expect(screen.getByText('No Executive Officer is seated, so you fire the AEGIS weapons and use Command and Control.')).toBeVisible();
   await user.click(await screen.findByRole('radio', { name: 'Wolf Cruiser' }));
   await user.click(screen.getByRole('button', { name: /pass command and control/i }));
