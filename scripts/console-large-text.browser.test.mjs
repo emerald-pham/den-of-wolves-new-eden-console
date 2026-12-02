@@ -1691,10 +1691,11 @@ test('on 320 and 390 px phones with 200% text, the Wolf attack hold notice, Wolf
 });
 
 // Typography recheck of 0.5.90, finding B1: the Admiral reads the AEGIS Battle Sheet
-// (#628) inside the ship console's identity panel. At 200% text on a 320 px phone its
-// panels, and every heading, revision, paragraph and control in them, stay inside that
-// panel and the phone, at Safari's SF Mono width (the widest monospace face it paints).
-// Only the Battle Sheet is measured: the harness page also holds other panels.
+// (#628) inside the ship console's identity panel. At 200% text on 320 and 390 px phones
+// its panels and Wolf range choices, and every heading, revision, paragraph and control
+// in them, stay inside that panel and the phone and keep whole words, at Safari's SF Mono
+// width (the widest monospace face it paints). Only the Battle Sheet is measured: the
+// harness page also holds other panels.
 async function measureBattleSheetFit(page) {
   return page.evaluate(() => {
     const problems = [];
@@ -1703,8 +1704,8 @@ async function measureBattleSheetFit(page) {
     const frameStyle = getComputedStyle(frame);
     const frameBox = frame.getBoundingClientRect();
     const right = Math.min(innerWidth, frameBox.right - parseFloat(frameStyle.borderRightWidth) - parseFloat(frameStyle.paddingRight));
-    for (const panel of frame.querySelectorAll('.aegis-cnc-panel')) {
-      for (const element of [panel, ...panel.querySelectorAll('h3, p, span, legend, label, button')]) {
+    for (const panel of frame.querySelectorAll('.aegis-cnc-panel, .wolf-range-action')) {
+      for (const element of [panel, ...panel.querySelectorAll('h2, h3, p, span, legend, label, button, select')]) {
         const box = element.getBoundingClientRect();
         if (box.width > 2 && box.right > right + 0.5) {
           problems.push(`${describe(element)} ends at ${Math.round(box.right)}, past the ship console panel's content edge at ${Math.round(right)}`);
@@ -1722,6 +1723,20 @@ test('at 320x844 with 200% text and Safari\'s SF Mono width, the AEGIS Battle Sh
     problems = await measureBattleSheetFit(page);
   }, {rootFontSize: '32px', sfMonoWidth: true});
   assert.deepEqual(problems, [], `AEGIS Battle Sheet overflow at 320x844, 32px root:\n${problems.join('\n')}`);
+});
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, the AEGIS Battle Sheet and its Wolf range choices fit and keep whole words', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withHarnessPanel('battle-sheet', viewport, '#aegis-cnc-title', async (page) => {
+      // A slash compound or a timestamp is not one word (see the hold notice check).
+      const split = unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT.concat(', legend, time'), '.ship-console__identity'))
+        .filter(({word}) => !word.includes('/') && !/\d{4}-/.test(word));
+      const problems = [...await measureBattleSheetFit(page), ...split.map(shownSplit)];
+      if (problems.length > 0) failures.push(`${viewport.width}px:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `AEGIS Battle Sheet at 200% text:\n${failures.join('\n')}`);
 });
 
 // Typography recheck of 0.5.90, finding F5: like the scout-taxi courier button, the
