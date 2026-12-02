@@ -17,7 +17,11 @@ from `integration/fleet-split-20261202` at `a40c7c471`. The lifecycle rows of th
   It uses the same pursuit authority that `advanceTurn` already reads, so a session without
   pursuit authority (legacy) is unchanged.
 - **Placement follows the ship.** `assignReplacementRole` now moves the holder into the group that
-  holds the new role's ship while the fleet is separated (`fleetPartitionRevision` present). A
+  holds the new role's ship while the fleet is separated (`fleetPartitionRevision` present).
+  After the merge with lane `splitauth` (#647), a member who has held a role is refused a ship in
+  another part, so in practice the move applies to a **late joiner**: a player with no assigned or
+  replacement role, who waits in `fleet-1` after joining. Only that player skips the #647 part
+  check, and is then placed with the ship. A
   small-ship role (for example the Gorgoneion Captain) uses its docked host's group. The move
   removes the member and their berth from the old group, adds them with the new ship as their
   berth, updates the player's `fleetGroupId` and bumps `fleetPartitionRevision`. The player's
@@ -44,6 +48,10 @@ from `integration/fleet-split-20261202` at `a40c7c471`. The lifecycle rows of th
 | `0f9f47a5f` | test | Client mapping of the hold reason, and the GM Console hold notice |
 | `6dac609da` | test | Lint repair in the `8b7fc3a00` test (unused binding); behaviour unchanged |
 | `8828f3310` | code | Client mapping and the GM Console hold notice |
+| `161862fe2` | merge | Integration tip `a63b04755` (lane `splitauth`, #647) |
+| `1854f20b1` | test | Reconciled with #647: the dead-captain rows now belong to #647's refusal; the late-joiner rows (Dione, Gorgoneion docked at the Dione) failed first against #647's part check |
+| `ede1401c5` | code | A late joiner with no role history skips the #647 part check and is placed with its ship |
+| `82715a4fe` | test | Fixture simplification for the functions-test type check; behaviour unchanged |
 
 ### Tests added (reasons)
 
@@ -52,19 +60,23 @@ from `integration/fleet-split-20261202` at `a40c7c471`. The lifecycle rows of th
   refuse → `confirmFleetPartition` → advance flow, feeding the confirmation's writes back as stored
   state (failed first); an unsplit fleet, a destroyed ship and a ship that reached New Eden left
   in another system (regression guards, passed before and after).
-- `functions/src/replacementCallable.test.ts`: three cross-part placements (failed first: the
-  player kept the old group) and one same-group replacement whose player write is exactly the old
-  shape (guard).
+- `functions/src/replacementCallable.test.ts`: two late-joiner placements (failed first, before
+  the merge because the player kept `fleet-1`, and again after it because #647 refused them), and
+  one same-group replacement whose player write is exactly the old shape (guard). The cross-part
+  rows for a player with a role history were removed from this lane's own test after the merge,
+  because #647's test now owns that refusal. That edit was in its own test commit (`1854f20b1`).
 - `src/lib/commandErrors.test.ts`: the reason maps to the reason and remedy text (failed first).
 - `src/routes/GmConsole.test.tsx`: a refused advance shows the hold region in Cycle control, and
   the region clears when the cycle changes (failed first).
 
-No existing test was changed, skipped or deleted. One added test was edited in its own test-only
-commit for lint.
+No test that existed before this lane was changed, skipped or deleted. This lane's own added tests
+were edited only in test-only commits: for lint (`6dac609da`), for the #647 reconciliation
+(`1854f20b1`) and for the type check (`82715a4fe`).
 
 ### Focused commands and results
 
-- `npm run test:functions`: 306 files, 6053 tests passed (includes the functions-test type check).
+- `npm run test:functions`: after the merge, 307 files and 6072 tests passed (includes the
+  functions-test type check). Before the merge: 306 files, 6053 tests.
 - `npx vitest run --project unit src/lib/commandErrors.test.ts src/routes/GmConsole.test.tsx`: 192 passed.
 - `npm test`: 731 files, 10497 tests passed (before the integration merge).
 - `npm run lint`: 0 errors (23 existing warnings).
@@ -108,10 +120,13 @@ link. No gameplay or emulator run was made.
    (existing behaviour) until the facilitator assigns its role, which moves it to its ship's part.
    A returning member already keeps their group. A player record without a group cannot reach the
    join path, because the existing membership check refuses it.
-4. **A cross-part replacement is placed, not refused.** The ticket asks that a replacement member
-   be placed in their ship's group. Lane `splitauth` (#647) may decide to refuse a replacement on
-   another part's ship. If it does, that refusal runs first, and this placement covers only
-   permitted assignments.
+4. **Only a late joiner crosses to its ship's part.** The ticket asks that a new or replacement
+   member be placed in their ship's group. Lane `splitauth` (#647) refuses a replacement on another
+   part's ship. Both hold after the merge. A member who has held a role carries their part's
+   knowledge, so a cross-part replacement stays refused, and their replacement is always in their
+   own group. A player with no assigned or replacement role has no part yet (`fleet-1` is only a
+   holding place), so the #647 check skips them and they are placed with their ship. Without
+   that exemption, a late joiner could never be given a role outside `fleet-1`.
 
 ### Unresolved acceptance
 
