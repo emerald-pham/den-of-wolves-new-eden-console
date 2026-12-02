@@ -5979,7 +5979,7 @@ it('#628 review nit: delivers a range summary waiting for a configured operator 
   for (const [battleSheetOperator, reason] of [['admiral', 'no-current-admiral'],
     ['executive-officer', 'no-current-executive-officer']] as const) {
     const summary = { battleSheetOperator, commander: { status: 'no-commander', actors: [] },
-      forceField: { status: 'not-needed' },
+      commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
       range: { range: 'long-range', status: 'pending', actors: [], actionCount: 1, reason } };
     send({ ...state, decisionSummary: summary });
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
