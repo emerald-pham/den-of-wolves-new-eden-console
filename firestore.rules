@@ -289,7 +289,8 @@ service cloud.firestore {
         && resource.data.fleetGroupId is string
         && resource.data.fleetGroupId == get(
           /databases/$(database)/documents/sessions/$(sessionId)/players/$(uid())
-        ).data.fleetGroupId;
+        ).data.fleetGroupId
+        && !readerAwaitsPlacement(sessionId);
     }
 
     // A committed same-system rejoin moves historical group event authority
@@ -309,7 +310,8 @@ service cloud.firestore {
         && currentGroup.memberUids is list
         && uid() in currentGroup.memberUids
         && (historyGroupId == currentGroupId
-          || (currentGroup.mergedGroupIds is list && historyGroupId in currentGroup.mergedGroupIds));
+          || (currentGroup.mergedGroupIds is list && historyGroupId in currentGroup.mergedGroupIds))
+        && !readerAwaitsPlacement(sessionId);
     }
 
     // While the fleet is split, players may not communicate between its parts
@@ -332,13 +334,37 @@ service cloud.firestore {
       ).data;
     }
 
+    // #654: a member who joined mid-split with no role, replacement role, seat
+    // or console waits in a holding area. The server keeps them in the initial
+    // group only as a holding place (#646), so while the fleet is split they
+    // belong to no part and read no part's roster or records until the
+    // facilitator's role assignment places them with their ship. Once one part
+    // holds the whole fleet again they read as any member does.
+    function readerAwaitsPlacement(sessionId) {
+      let session = get(/databases/$(database)/documents/sessions/$(sessionId)).data;
+      let player = get(
+        /databases/$(database)/documents/sessions/$(sessionId)/players/$(uid())
+      ).data;
+      return player.role == 'player'
+        && 'fleetPartitionRevision' in session
+        && !(player.get('assignedRoleId', null) is string)
+        && player.get('replacementRoleId', null) == null
+        && !(player.get('seatId', null) is string)
+        && !(player.get('activeConsoleRoleId', null) is string)
+        && !(session.activeVesselIds is list
+          && session.activeVesselIds.size() > 0
+          && readerPart(sessionId).vesselIds is list
+          && readerPart(sessionId).vesselIds.hasAll(session.activeVesselIds));
+    }
+
     function isReaderPartMember(sessionId) {
       return get(
           /databases/$(database)/documents/sessions/$(sessionId)/players/$(uid())
         ).data.fleetGroupId is string
         && readerPart(sessionId).memberUids is list
         && uid() in readerPart(sessionId).memberUids
-        && readerPart(sessionId).vesselIds is list;
+        && readerPart(sessionId).vesselIds is list
+        && !readerAwaitsPlacement(sessionId);
     }
 
     function readerPartHoldsWholeFleet(sessionId) {
@@ -760,6 +786,8 @@ service cloud.firestore {
         // server-owned fleet group; a stale group pointer therefore fails
         // closed instead of leaving old operational data readable.
         allow get, list: if isGm(sessionId) || isCurrentOperationalMember(sessionId);
+        // A member held for placement (#654) still reads their own record.
+        allow get: if playerUid == uid() && isMember(sessionId);
 
         // Join and resume are server-authoritative: knowing a session document
         // id must never be enough to register yourself as a member.
@@ -1309,12 +1337,13 @@ service cloud.firestore {
 
       // Only the separately authored player report is member-readable. A
       // report written while the fleet is split names its audience ships (the
-      // Dione and the affected ships, #649); only their parts may read it.
+      // Dione and the affected ships, #649); only their parts may read it. A
+      // member held for placement (#654) reads no report, even an older one.
       match /crisisReports/{reportId} {
         allow get: if reportId == 'current' && (isGm(sessionId)
           || (isMember(sessionId)
             && (resource == null
-              || !('audienceShipIds' in resource.data)
+              || (!('audienceShipIds' in resource.data) && !readerAwaitsPlacement(sessionId))
               || readerSeesWholeFleet(sessionId)
               || readerPartHasAnyShip(sessionId, resource.data.audienceShipIds))));
         allow list, write: if false;
