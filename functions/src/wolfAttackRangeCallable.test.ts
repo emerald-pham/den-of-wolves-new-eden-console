@@ -3893,3 +3893,40 @@ it('still waits on the Icebreaker Miner holding a Highwall docked at Dione (#640
     range: 'short-range' }, 'miner-1'));
   expect(view).toMatchObject({ eligible: true, actorRoleId: 'icebreaker-miner' });
 });
+
+// The shared owner predicate also decides the AEGIS fighter range owner: a
+// re-roled Wing Commander no longer holds a launched wing's range choice open.
+it('stops waiting on a launched AEGIS wing range choice once the Wing Commander took a replacement role', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  for (const [sourceId, uid] of [['pdf-escort-fighter-wing', 'colonel-1'], ['maliades', 'engineer-1']]) {
+    await commitWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId, range: 'medium-range',
+      requestId: `pass-${sourceId}`, expectedTurn: 1, expectedRevision: testState.documents.get(f.path)!.revision,
+      actions: [] }, uid));
+  }
+  // Control: a Wing Commander with no replacement role still holds the range open.
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+
+  reRoleAegisPlayer('wc-1', 'comms-officer');
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view).not.toMatchObject({ reason: 'waiting' });
+  await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'wing-re-roled-lock',
+    expectedTurn: 1, expectedRevision: view.revision, range: 'medium-range', actionIds: [] }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/wing-re-roled-lock'))
+    .toMatchObject({ automaticSourceIds: expect.arrayContaining(['fighter-wing-alpha']) });
+});
+
+// The shared owner predicate also decides the Ace source commander. Console
+// activation refuses a re-roled player today, so this models a stored record
+// that kept the Wing Commander console after the replacement: the Ace action
+// must still refuse that commander's earlier permission.
+it('refuses a Fighter Ace action whose source Wing Commander took a replacement role after granting permission', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
+  put('sessions/s1/players/wc-1', { ...testState.documents.get('sessions/s1/players/wc-1')!,
+    replacementRoleId: 'comms-officer', replacementStatus: null });
+  const saved = structuredClone([...testState.documents]);
+  await expect(commitPdfFighterAceCombat.run(request(f.actionPayload(), 'ace-current')))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/source commander/i) });
+  expect([...testState.documents]).toEqual(saved);
+});
