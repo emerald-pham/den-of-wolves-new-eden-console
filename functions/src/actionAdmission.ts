@@ -55,6 +55,18 @@ import type { ActorRequirement } from './actor';
  *   requires it exactly for such a row.
  */
 
+/*
+ * Fleet-part admission (#647). Beyond its row, while the fleet is split every
+ * command that names another ship, player or craft, or that runs on a role
+ * console's ship, also applies the one shared rule in `fleetPartAdmission.ts`:
+ * the target must be in the actor's current part of the fleet (a fleet group).
+ * Facilitator direct edits are exempt; a facilitator command that records a
+ * player's physical action (a posse, a VIP Host visit, a Wolf console visit, a
+ * small craft re-docking) checks the player's or craft's part instead. A fleet
+ * that never split reads nothing more and behaves as before. The rows' call-site
+ * sentences predate this rule and do not repeat it.
+ */
+
 export type AdmissionPath = readonly ActorRequirement[];
 
 export type WolfAttackHold = 'holds' | 'allowed' | Readonly<{ exception: string }>;

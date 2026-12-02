@@ -16,6 +16,10 @@ vi.mock('firebase-admin/firestore', () => ({
     collection: (path: string) => ({ path }),
     runTransaction: async (callback: (tx: unknown) => unknown) => callback({
       get: async (ref: { path: string }) => {
+        if (ref.path === 'sessions/s1/fleetGroups') {
+          return { docs: [...mock.documents].filter(([path]) => path.startsWith('sessions/s1/fleetGroups/'))
+            .map(([path, fields]) => snapshot(fields, path)) };
+        }
         const stored = mock.documents.get(ref.path);
         if (stored) return snapshot(stored, ref.path);
         if (ref.path === 'sessions/s1') return snapshot(sessionFields, ref.path);
@@ -374,6 +378,32 @@ describe('transferVipCard', () => {
     sessionFields.turnPhase = {
       turn: 1, airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     };
+  });
+
+  it('refuses a hand-over to a player in another part of a split fleet (#647)', async () => {
+    mock.documents.set('sessions/s1/serverState/vipCards', {
+      revision: 1,
+      cards: [
+        { id: 'party-deck', name: 'Party Deck', ownerUid: 'alice', status: 'available' },
+        ...['spa-deck', 'gaming-deck', 'casino-deck', 'theatre-deck', 'restaurant-deck', 'art-deck', 'family-fun-deck', 'theme-park-deck']
+          .map(id => ({ id, name: id, ownerUid: null, status: 'available' })),
+      ],
+    });
+    // Alice stays with Dione; Bob rode a scout taxi to AEGIS in the other part.
+    mock.documents.set('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['dione'], memberUids: ['alice'] });
+    mock.documents.set('sessions/s1/fleetGroups/fleet-2', {
+      id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['bob'], memberShipIds: { bob: 'aegis' },
+    });
+    sessionFields.fleetPartitionRevision = 1;
+    try {
+      await expect(transferVipCard.run(request({
+        sessionId: 's1', requestId: 'split-transfer', cardId: 'party-deck', targetUid: 'bob', expectedRevision: 1,
+      }, 'alice'))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+      expect(mock.set).not.toHaveBeenCalled();
+      expect(mock.documents.has('sessions/s1/vipHands/bob')).toBe(false);
+    } finally {
+      delete sessionFields.fleetPartitionRevision;
+    }
   });
 
   it('writes both private owner projections and rejects the former owner', async () => {

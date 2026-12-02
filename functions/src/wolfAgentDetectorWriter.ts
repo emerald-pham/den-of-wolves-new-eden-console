@@ -9,6 +9,7 @@ import { endeavourScientistAdmissionWording, requireShepherdGroupMember } from '
 import { endeavourResearchTrack } from './endeavourResearch';
 import { requireEndeavourScienceDeviceBuilt } from './endeavourScienceDevices';
 import { parseWolfAgentDetectorState, reserveWolfAgentDetectorTest } from './endeavourWolfAgentDetector';
+import { readFleetParts, requireFleetPartAdmitted } from './fleetPartAdmission';
 import { detectorReportedWolf } from './pc09SpecialistMechanics';
 import { turnPhaseState } from './turnZero';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
@@ -142,6 +143,7 @@ export const runWolfAgentDetectorTest = onCall<{
       tx.get(researchRef), tx.get(constructionRef), tx.get(stateRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, command.sessionId, session);
     const currentTurn = session.get('currentTurn') as number;
     const researchProgress = research.exists ? research.data() : {};
     const stateData = state.exists ? state.data() : undefined;
@@ -195,6 +197,8 @@ export const runWolfAgentDetectorTest = onCall<{
               payload.type !== 'loyalty' || typeof payload.kind !== 'string') {
             throw new HttpsError('failed-precondition', 'That target has no current private loyalty record.');
           }
+          // #647: the Scientist tests only a player in their own part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { playerUids: [command.targetUid] });
         },
         revision: {
           current: parseWolfAgentDetectorState(stateData)?.revision ?? -1,
