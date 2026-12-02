@@ -16144,6 +16144,9 @@ export const transitionCrisis = onCall<{
     ]);
     const currentRevision = current.exists && Number.isSafeInteger(current.get('revision')) &&
       (current.get('revision') as number) >= 0 ? current.get('revision') as number : 0;
+    // #649: a report written while the fleet is split reaches only the parts of its audience ships.
+    const fleetParts = authority.session.exists
+      ? await readFleetParts(tx, crisis.sessionId, authority.session) : undefined;
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'transitionCrisis',
@@ -16381,6 +16384,8 @@ export const transitionCrisis = onCall<{
         const civilUnrestPublicRef = db.doc(`sessions/${crisis.sessionId}/civilUnrestPublic/current`);
         const civilUnrestCurrentRefs = CIVIL_UNREST_SHIP_IDS.map((shipId) =>
           db.doc(`sessions/${crisis.sessionId}/civilUnrestGrievances/${shipId}`));
+        const civilUnrestPublicShipRefs = CIVIL_UNREST_SHIP_IDS.map((shipId) =>
+          db.doc(`sessions/${crisis.sessionId}/civilUnrestPublic/ship-${shipId}`));
         const civilUnrestShips = activeVesselIdsForSession(authority.session)
           .filter((shipId) => CIVIL_UNREST_SHIP_IDS.includes(shipId as (typeof CIVIL_UNREST_SHIP_IDS)[number]))
           .map((shipId) => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId);
@@ -16402,12 +16407,14 @@ export const transitionCrisis = onCall<{
             writes.delete(civilUnrestResolutionRef);
           }
           writes.delete(civilUnrestPublicRef);
+          civilUnrestPublicShipRefs.forEach((ref) => writes.delete(ref));
           civilUnrestCurrentRefs.forEach((ref) => writes.delete(ref));
         } else {
           if (crisis.state === 'closed') {
             // Retire the current grievance projections while preserving their GM-only
             // audit subcollections under the deleted parent documents.
             writes.delete(civilUnrestPublicRef);
+            civilUnrestPublicShipRefs.forEach((ref) => writes.delete(ref));
             civilUnrestCurrentRefs.forEach((ref) => writes.delete(ref));
             // A resolution is current only while its debated crisis is live. Its
             // history and facilitator audit remain immutable for later review.
@@ -16431,6 +16438,9 @@ export const transitionCrisis = onCall<{
               ...(approachingResponse && approachingResponse.crisisId === crisis.crisisId
                 ? { approachingVesselResponse: publicApproachingVesselResponse(approachingResponse) } : {}),
               body: `${playerReport.body}${deliveryPressure ? `\n\nFacilitator delivery pressure: ${deliveryPressure === 'increase' ? 'increase urgency' : deliveryPressure === 'decrease' ? 'decrease urgency' : 'hold steady'}.` : ''}`,
+              ...(fleetParts && fleetParts.length > 1
+                ? { audienceShipIds: crisisReportAudienceShipIds(authority.session, crisisKind, disease?.affectedShipIds) }
+                : {}),
               updatedAt: FieldValue.serverTimestamp(),
           });
           }
@@ -16992,6 +17002,24 @@ function isApproachingVesselResponseResult(value: unknown, sessionId: string): v
     Array.isArray(result.coordinationActions) && result.coordinationActions.every((action) => typeof action === 'string');
 }
 
+/**
+ * While the fleet is split, players may not communicate between its parts. The
+ * rules are silent on crises, so the fail-closed reading (#649) is that a crisis
+ * report reaches the part holding the Dione, where the President answers it,
+ * and the parts of the ships it affects: an outbreak's ships, or every ship
+ * whose team Civil Unrest asks for a grievance.
+ */
+function crisisReportAudienceShipIds(
+  session: DocumentSnapshot, crisisKind: string, outbreakShipIds: readonly string[] | undefined,
+): string[] {
+  const active = activeVesselIdsForSession(session);
+  const affected = crisisKind === 'disease-outbreak' ? outbreakShipIds ?? []
+    : crisisKind === 'civil-unrest'
+      ? active.filter((shipId) => CIVIL_UNREST_SHIP_IDS.includes(shipId as (typeof CIVIL_UNREST_SHIP_IDS)[number]))
+      : [];
+  return [...new Set(['dione', ...affected])].filter((shipId) => active.includes(shipId)).sort();
+}
+
 /** Record a private reality adjudication and the bounded fleet-facing response to Approaching Vessel. */
 export const recordApproachingVesselResponse = onCall<{
   sessionId?: unknown;
@@ -17513,6 +17541,7 @@ export const submitCivilUnrestGrievance = onCall<{
     const currentRef = shipId === undefined ? undefined : currentRefFor(shipId);
     const current = currentRef === undefined ? undefined : await tx.get(currentRef);
     const currentRevision = current?.exists ? current.get('revision') as number : 0;
+    const fleetParts = session.exists ? await readFleetParts(tx, grievance.sessionId, session) : undefined;
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'submitCivilUnrestGrievance',
@@ -17538,6 +17567,8 @@ export const submitCivilUnrestGrievance = onCall<{
     if (!shipId) {
       throw commandError('permission-denied', 'Choose one active ship in your current team assignment.', 'unauthorized');
     }
+    // #649: a team speaks for its ship only from that ship's part of a split fleet.
+    requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [shipId] });
         },
         preconditions: () => {
     if (current?.exists && (
@@ -17616,6 +17647,16 @@ export const submitCivilUnrestGrievance = onCall<{
       state: crisis.get('state'), revision: grievance.expectedCrisisRevision,
       grievances: nextPublicGrievances, updatedAt: FieldValue.serverTimestamp(),
     });
+    // #649: the same public grievance as a per-ship copy, which the rules let
+    // only the ship's own part read while the fleet is split.
+    const publicShipRef = db.doc(`sessions/${grievance.sessionId}/civilUnrestPublic/ship-${shipId}`);
+    if (grievance.visibility === 'public') {
+      writes.set(publicShipRef, {
+        type: 'civil-unrest-public-ship', sessionId: grievance.sessionId, crisisId: grievance.crisisId,
+        state: crisis.get('state'), revision: grievance.expectedCrisisRevision,
+        shipId, text: grievance.text, grievanceRevision: revision, updatedAt: FieldValue.serverTimestamp(),
+      });
+    } else writes.delete(publicShipRef);
     return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
@@ -48359,6 +48400,7 @@ export const castPresidentialBallot = onCall<{
       tx.get(ballotRef), tx.get(auditRef),
     ]);
     const election = electionSnap.exists ? storedElection(electionSnap.data(), base.sessionId) : undefined;
+    const fleetParts = session.exists ? await readFleetParts(tx, base.sessionId, session) : undefined;
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'castPresidentialBallot',
@@ -48382,6 +48424,8 @@ export const castPresidentialBallot = onCall<{
             throw commandError('failed-precondition', 'Ballots are available only during the configured Team cycles.', 'invalid-phase');
           }
           if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
+          // #649, fail closed: while the fleet is split, the election belongs to the part holding the Dione.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, SPLIT_FLEET_BALLOT_REFUSAL);
         },
         denialWording: politicsActorWording('Only a current connected player may submit a ballot.'),
         revision: {
@@ -48424,6 +48468,10 @@ export const castPresidentialBallot = onCall<{
     return reply;
   });
 });
+
+/** The refusal for a ballot from a part of a split fleet without the Dione (#649). */
+const SPLIT_FLEET_BALLOT_REFUSAL =
+  'While the fleet is split, ballots are cast only in the part of the fleet with the Dione.';
 
 /** Tally server-owned ballots and commit the elected session offices once. */
 export const resolvePresidentialElection = onCall<{
