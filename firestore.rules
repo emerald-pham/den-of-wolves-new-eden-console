@@ -1347,6 +1347,7 @@ service cloud.firestore {
       match /civilUnrestGrievances/{shipId} {
         allow get: if isGm(sessionId)
           || (isCurrentCivilUnrestTeamMember(sessionId, shipId)
+            && (readerSeesWholeFleet(sessionId) || readerPartHasShip(sessionId, shipId))
             && resource.data.sessionId == sessionId
             && resource.data.shipId == shipId
             && isCurrentCivilUnrestLifecycle(sessionId, resource.data.crisisId));
