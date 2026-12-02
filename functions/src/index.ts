@@ -7419,7 +7419,9 @@ function retainedShuttleTransitionForDestruction(
         // Phase action (b2fix4 finding 7); the hold admits it at once.
         `destroyed with it aboard. ${remedyTiming === 'wolf-attack-hold' ? 'Have' : 'In the Coordination Phase, have'} ` +
         "the facilitator use Hand off control in Shuttle control to give it to a connected player in its printed " +
-        "owner's fleet group. It docks at that player's ship." +
+        // During a Wolf hold the handoff changes custody only (b2fix5 R1).
+        `owner's fleet group. ${remedyTiming === 'wolf-attack-hold'
+          ? 'The craft stays docked where it is.' : "It docks at that player's ship."}` +
         (remedyTiming === 'wolf-attack-hold' ? '' : ' Then try again.'),
       'conflict',
     );
@@ -7684,6 +7686,8 @@ export const transferShuttleControlCommand = onCall<{
   const wolfAttackRef = db.doc('sessions/' + data.sessionId + '/wolfAttackState/current');
   let custodyHeldAttack = false;
   let heldDestroyedShipIds: ReadonlySet<string> = new Set();
+  // A facilitator's handoff that is a Wolf custody hold's remedy (b2fix5 R1).
+  let remedyTransfer = false;
   const committed = await db.runTransaction(async tx => {
     const [session, actor, players, instance, wolfAttack] = await Promise.all([
       tx.get(sessionRef),
@@ -7739,7 +7743,7 @@ export const transferShuttleControlCommand = onCall<{
           // facilitator's transfer is its remedy, so it is admitted then, but
           // only for a craft aboard a ship the held draw destroys.
           const dockings = session.get('shuttleDockings');
-          const remedyTransfer = actorIsFacilitator && Array.isArray(dockings) && dockings.some((docking) =>
+          remedyTransfer = actorIsFacilitator && Array.isArray(dockings) && dockings.some((docking) =>
             isRecord(docking) && docking.shuttleId === data.shuttleId &&
             typeof docking.shipId === 'string' && heldDestroyedShipIds.has(docking.shipId));
           if (remedyTransfer) requireActiveGameplayPhase(session);
@@ -7828,7 +7832,7 @@ export const transferShuttleControlCommand = onCall<{
             'conflict',
           );
         }
-        let docking;
+        let docking: ReturnType<typeof resolveHolderBasedDocking>;
         try {
           docking = resolveHolderBasedDocking({
             shuttleId: data.shuttleId,
@@ -7851,6 +7855,14 @@ export const transferShuttleControlCommand = onCall<{
             cause instanceof Error ? cause.message : 'Holder-based shuttle docking failed.',
             'conflict',
           );
+        }
+        // A hold's remedy changes custody only (b2fix5 R1): the craft stays at
+        // its current dock and no visit is written. Moving it would change the
+        // boarding inputs the held Wolf draw was made with and draw again. The
+        // recipient must still have a ship the craft could dock at.
+        if (remedyTransfer) {
+          docking = { previousHostShipId: docking.previousHostShipId, hostShipId: docking.previousHostShipId,
+            dockings: rawDockings };
         }
         const storedQuarantine = session.get('quarantineDocking');
         const quarantine = parseQuarantineDockingState(storedQuarantine);
@@ -28821,7 +28833,7 @@ async function reconcileWolfAttackBoarding(
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
       remedy: 'Fix the craft custody named above: in Shuttle control, the facilitator uses Hand off control to ' +
         "give it to a connected player in its printed owner's fleet group, which is allowed while this hold " +
-        "stands. The craft docks at that player's ship, and the attack finishes as soon as that is done.",
+        "stands. The craft stays docked where it is, and the attack finishes as soon as that is done.",
       ...(heldFinalization ? {} : {
         keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt } },
       }) });
