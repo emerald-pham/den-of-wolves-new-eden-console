@@ -279,7 +279,24 @@ The Battle Sheet operator rule changes callable authorization for nine Battle
 Sheet reads and commits and the Wolf attack lifecycle
 ([battlesheet](pc10-7-8/battlesheet.md#changed-authority-checks-for-the-independent-review)).
 
-PENDING (orchestrator): the independent risk review of #628, its findings and any repairs.
+An independent reviewer (not an implementer) reviewed the change at
+`a687a96e4`, then verified each repair round.
+
+| Round | Findings | Repair |
+|---|---|---|
+| Review of [battlesheet](pc10-7-8/battlesheet.md) | **Blocker:** a player given a replacement role still counted as holding their old Battle Sheet role, so at 12 players every later attack waited for an Admiral who could never open the console, and a re-roled Executive Officer kept the Admiral out. **Should-fix:** the ruling promised a facilitator recovery for locked range dice that does not exist; the Admiral's console read the seat records, so it could show the sheet while the server refused every action. Nits: stale admission wording, wrong player counts, a misleading "No Admiral configured" reason. | [bsfix](pc10-7-8/bsfix.md): the operator and the shared attack-owner check both apply the replacement-role rule; the operator is projected to members and the console renders from it; the ruling now says the range stays held (follow-up #635); nits fixed. The shared check also closes #634 (Wing Commander, P.D.F. Colonel and Dione Engineer). |
+| Recheck of bsfix | Nothing blocking. **Should-fix:** a re-roled Highwall or Boa custody holder still held a range open (#638). **Should-fix (deployment):** see the deployment note below (#639). Nit: the shared check's other paths were untested. | [bsfix2](pc10-7-8/bsfix2.md): the custody-holder check applies the replacement-role rule; the reviewer agreed that its own suggested repair would have dropped the rightful holder of a Highwall docked elsewhere. One escort test added. |
+| Verification of bsfix2 | Nothing blocking. **Should-fix:** a holder handed the craft by the facilitator, but without its owner console, still held the range open (#640). Nit: fighter range and Ace paths untested. | [bsfix3](pc10-7-8/bsfix3.md): the holder must hold the shuttle's owner console; fighter range and Ace source-commander tests added. |
+| Verification of bsfix3 | **Nothing blocks release.** Every new test fails on the pre-fix code; no new reads, authorization or transaction problems. | None needed. |
+
+**Deployment note (#639).** The deploy script publishes every changed Function
+before Firestore rules and Hosting. 0.5.90 adds `battleSheetOperator` to the
+member Wolf attack view and widens the rules to accept it, so if a Wolf attack
+is live while the release deploys, members cannot read that attack's view
+until the rules land. Tabs opened before 0.5.90 also reject the new key and
+the facilitator summary's new reasons until they reload. Both clear on their
+own (rules) or with a reload. #639 decides the deploy order for releases like
+this one.
 
 ### Independent typography review (0.5.90 candidate)
 
@@ -302,11 +319,13 @@ PENDING (orchestrator): the typography recheck of the typofix3 repairs and the A
 
 ### Governance verdict
 
-No `firestore.rules`, `security/threat-model.json`, threat-model digest,
-workflow or package script changed in the batch, and no client write was
-added. Authority changes for the reviews: the facilitator's transfer during a
+One `firestore.rules` change: member reads of the Wolf attack view now accept
+a `battleSheetOperator` key whose value is only `executive-officer` or
+`admiral` (bsfix, independently reviewed); client writes to that document stay
+denied. No `security/threat-model.json`, threat-model digest, workflow or
+package script changed in the batch, and no client write was added. Authority changes for the reviews: the facilitator's transfer during a
 held boarding (b2srvfix finding 6, narrowed by b2fix3 finding 2 and b2fix5
-R1), the Battle Sheet operator rule (#628), the new facilitator-only read
+R1), the Battle Sheet operator rule (#628) and the replacement-role owner checks (#634, #638, #640), the new facilitator-only read
 `readFacilitatorDropOffShips` (#620), and the closed-session presence refusal
 and seat release pointer (#615). No callable or trigger was renamed or removed.
 
@@ -341,7 +360,18 @@ The full Base game ran before #626 and #628, and the full Capybara runs before
 
 PENDING (orchestrator): the native rerun of the full Base game and the full Capybara game on the 0.5.90 candidate (lane rerun).
 
-PENDING (orchestrator): the 8-player Base sparse game rerun with the Admiral operating the AEGIS Battle Sheet (lane sparsefix).
+**8-player Base sparse game with the Admiral as operator
+([sparsefix](pc10-7-8/sparsefix.md)).** With #628 the Admiral operates the
+Battle Sheet at this table, and the unchanged runner stalled at Medium Range
+on `a687a96e4` (session `FbfhriPH0WbSkxapcCNL`), as #628 intends. After a
+test-only runner change that reads the operator from the server's decision
+summary, the run passed on `59d4aa559` (emulator row 4, real clock; sparse
+session `EXBbnHfkwPR55HpD9qJk`, zero-eligible session `fgSQrcVAOidK9qEUzPHh`):
+the Admiral fired at all three ranges and took the AEGIS boarding reroll, each
+recorded as `admiral`, and every base2 check held. Limits: Command and Control
+was uncharged and no warheads were available in that scene, and no ship was
+destroyed. The later replacement-role repairs (bsfix, bsfix2, bsfix3) do not
+touch this table, where no role is replaced.
 
 ## Recorded assumptions
 

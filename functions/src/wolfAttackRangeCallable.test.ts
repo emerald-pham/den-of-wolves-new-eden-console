@@ -3819,3 +3819,114 @@ it('stops waiting on a launched escort wing range choice once the P.D.F. Colonel
   expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/escort-re-roled-lock'))
     .toMatchObject({ automaticSourceIds: ['pdf-escort-fighter-wing'] });
 });
+
+// #640: shuttle custody can pass to any connected player, but only the
+// shuttle owner's console can commit its range choice. The range waits on a
+// custody holder only while that holder is bound to the owner console.
+function passOtherSupportSources(others: readonly (readonly [string, string])[]): Promise<void> {
+  return others.reduce(async (previous, [otherSourceId, uid]) => {
+    await previous;
+    const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: otherSourceId,
+      range: 'short-range' }, uid));
+    await commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: otherSourceId,
+      range: 'short-range', requestId: `pass-${otherSourceId}`, expectedTurn: 1,
+      expectedRevision: view.revision, use: false }, uid));
+  }, Promise.resolve());
+}
+
+function handShuttleTo(sourceId: 'highwall' | 'boa', holderUid: string): void {
+  const session = testState.documents.get('sessions/s1')!;
+  const control = session.shuttleControl as Record<string, Fields>;
+  put('sessions/s1', { ...session, shuttleControl: { ...control,
+    [sourceId]: { ...control[sourceId], holderUid, revision: (control[sourceId]!.revision as number) + 1 } } });
+}
+
+it.each([
+  { sourceId: 'highwall', ownerUid: 'miner-1', holderUid: 'ice-captain-1', holderRoleId: 'icebreaker-captain',
+    hostShipId: 'icebreaker', others: [['gorgoneion-missile-array', 'gorg-captain-1'], ['boa', 'recycler-1']] },
+  { sourceId: 'boa', ownerUid: 'recycler-1', holderUid: 'capy-captain-1', holderRoleId: 'capybara-captain',
+    hostShipId: 'capybara', others: [['highwall', 'miner-1'], ['gorgoneion-missile-array', 'gorg-captain-1']] },
+] as const)('stops waiting on a $sourceId custody holder who is not bound to its owner console (#640)',
+  async ({ sourceId, ownerUid, holderUid, holderRoleId, hostShipId, others }) => {
+    admitRangeSupportChoices();
+    await passOtherSupportSources(others);
+    // Control: an owner-role holder away from the console is still waited for.
+    put(`sessions/s1/players/${ownerUid}`, { ...testState.documents.get(`sessions/s1/players/${ownerUid}`)!,
+      activeConsoleRoleId: null });
+    expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+      .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+
+    put(`sessions/s1/players/${holderUid}`, { uid: holderUid, role: 'player', connected: true,
+      assignedRoleId: holderRoleId, seatId: holderRoleId, activeConsoleRoleId: holderRoleId, fleetGroupId: 'fleet-1' });
+    const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+    put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: [...(group.memberUids as string[]), holderUid],
+      memberShipIds: { ...(group.memberShipIds as Fields), [holderUid]: hostShipId } });
+    handShuttleTo(sourceId, holderUid);
+    // The holder cannot open the owner console, so the source has no current owner.
+    await expect(commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId,
+      range: 'short-range', requestId: `${sourceId}-holder-pass`, expectedTurn: 1, expectedRevision: 7,
+      use: false }, holderUid))).rejects.toMatchObject({ code: 'permission-denied' });
+    const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+    expect(view).not.toMatchObject({ reason: 'waiting' });
+    const locked = await commitWolfRangeActionChoice.run(request({ sessionId: 's1',
+      requestId: `${sourceId}-off-console-holder-lock`, expectedTurn: 1, expectedRevision: view.revision,
+      range: 'short-range', actionIds: [] }));
+    expect(locked).toMatchObject({ currentStep: 'boarding' });
+    expect(testState.documents.get(`sessions/s1/wolfAttackState/current/audit/${sourceId}-off-console-holder-lock`))
+      .toMatchObject({ automaticSourceIds: [sourceId] });
+  });
+
+it('still waits on the Icebreaker Miner holding a Highwall docked at Dione (#640)', async () => {
+  admitRangeSupportChoices();
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, shuttleDockings: [
+    { shuttleId: 'highwall', shipId: 'dione', dockedAt: '2026-10-02T12:00:00.000Z' },
+    { shuttleId: 'boa', shipId: 'capybara', dockedAt: '2026-10-02T12:00:00.000Z' },
+  ] });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberShipIds: { ...(group.memberShipIds as Fields), 'miner-1': 'dione' } });
+  await passOtherSupportSources([['gorgoneion-missile-array', 'gorg-captain-1'], ['boa', 'recycler-1']]);
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+  const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall',
+    range: 'short-range' }, 'miner-1'));
+  expect(view).toMatchObject({ eligible: true, actorRoleId: 'icebreaker-miner' });
+});
+
+// The shared owner predicate also decides the AEGIS fighter range owner: a
+// re-roled Wing Commander no longer holds a launched wing's range choice open.
+it('stops waiting on a launched AEGIS wing range choice once the Wing Commander took a replacement role', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  for (const [sourceId, uid] of [['pdf-escort-fighter-wing', 'colonel-1'], ['maliades', 'engineer-1']]) {
+    await commitWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId, range: 'medium-range',
+      requestId: `pass-${sourceId}`, expectedTurn: 1, expectedRevision: testState.documents.get(f.path)!.revision,
+      actions: [] }, uid));
+  }
+  // Control: a Wing Commander with no replacement role still holds the range open.
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+
+  reRoleAegisPlayer('wc-1', 'comms-officer');
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view).not.toMatchObject({ reason: 'waiting' });
+  await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'wing-re-roled-lock',
+    expectedTurn: 1, expectedRevision: view.revision, range: 'medium-range', actionIds: [] }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/wing-re-roled-lock'))
+    .toMatchObject({ automaticSourceIds: expect.arrayContaining(['fighter-wing-alpha']) });
+});
+
+// The shared owner predicate also decides the Ace source commander. Console
+// activation refuses a re-roled player today, so this models a stored record
+// that kept the Wing Commander console after the replacement: the Ace action
+// must still refuse that commander's earlier permission.
+it('refuses a Fighter Ace action whose source Wing Commander took a replacement role after granting permission', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
+  put('sessions/s1/players/wc-1', { ...testState.documents.get('sessions/s1/players/wc-1')!,
+    replacementRoleId: 'comms-officer', replacementStatus: null });
+  const saved = structuredClone([...testState.documents]);
+  await expect(commitPdfFighterAceCombat.run(request(f.actionPayload(), 'ace-current')))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/source commander/i) });
+  expect([...testState.documents]).toEqual(saved);
+});

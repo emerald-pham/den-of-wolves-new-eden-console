@@ -27765,8 +27765,10 @@ function wolfRangeSupportAvailability(input: Readonly<{
       ? fleetGroups.map((snapshot) => fleetGroupRecord(snapshot.data())).find((candidate) => candidate?.id === holderGroupId)
       : undefined;
     // A pending or applied replacement role ends the holder's range choice, as for the role's owners.
+    // Only the owner console can commit the choice, so a holder bound to another console is not waited for.
     const holderIsCurrent = !!holder && holder.get('role') === 'player' &&
       replacementAuthorityAllowsRole(holder.get('replacementRoleId'), roleId, holder.get('replacementStatus')) &&
+      boundCoreConsoleRole(holder.get('assignedRoleId'), holder.get('seatId')) === roleId &&
       !isKickedRecord(holder) && playerEscapeState(holder) === undefined && !!group &&
       fleetGroupMemberShipId([group], holder.id, group.id) === custody.hostShipId;
     const ownerUid = holderIsCurrent ? custody.holderUid : undefined;
