@@ -13,7 +13,9 @@ const mock = vi.hoisted(() => {
   };
   const get = vi.fn(async (target: { path: string }) => {
     if (target.path.endsWith('/missionOpportunities') ||
-        target.path.endsWith('/boaMissionReclamationChoices')) {
+        target.path.endsWith('/boaMissionReclamationChoices') ||
+        // A fleet-group collection read answers with every stored group (#647).
+        target.path.endsWith('/fleetGroups')) {
       const prefix = `${target.path}/`;
       return { docs: [...documents.keys()].filter((path) => path.startsWith(prefix))
         .map((path) => snapshot(path)) };
@@ -161,6 +163,20 @@ describe('Boa mission reclamation callables', () => {
     expect(mock.documents.get(`sessions/s1/boaMissionReclamationChoices/${ARRIVAL}`)).toMatchObject({
       status: 'selected', opportunityTaskId: 'L-2', revision: 2,
     });
+  });
+
+  // #647: a scout taxi carried the Recycler and Boa to AEGIS's part; Capybara stayed behind.
+  it('refuses a Boa mission choice from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+    mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', memberUids: [ACTOR], vesselIds: ['aegis'], memberShipIds: { [ACTOR]: 'aegis' },
+    });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', memberUids: [], vesselIds: ['capybara'] });
+    await expect(callables.chooseBoaMissionReclamationOpportunity(request({ ...command, requestId: 'boa-remote-console' })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.create).not.toHaveBeenCalled();
   });
 
   it('rejects a player who does not hold the Boa without writing', async () => {

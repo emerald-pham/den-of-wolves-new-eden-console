@@ -138,6 +138,22 @@ it('rejects a relay addressed to another fleet group', async () => {
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
+it('refuses a relay from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  // #647: the Colonel now stands aboard AEGIS in fleet-2; the P.D.F. Colonel console stayed with Refinery 124 in fleet-1.
+  Object.assign(mock.documents.get('sessions/s1')!, { fleetPartitionRevision: 1 });
+  Object.assign(mock.documents.get('sessions/s1/players/colonel')!, { fleetGroupId: 'fleet-2' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['refinery-124'], memberUids: ['engineer'],
+    memberShipIds: { engineer: 'refinery-124' } });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['admiral', 'colonel'],
+    memberShipIds: { admiral: 'aegis', colonel: 'aegis' } });
+  const before = snapshotAll();
+
+  await expect(calls.relayPdfColonelNews.run(request({ ...relay, expectedGroupId: 'fleet-2' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.writes).not.toHaveBeenCalled();
+  expect(snapshotAll()).toEqual(before);
+});
+
 it('rejects a relay during an active Wolf attack and allows it once normal movement reopens', async () => {
   put('sessions/s1/wolfAttackState/current', { type: 'wolf-attack-state', status: 'declared', currentStep: 'medium-range',
     airspaceLocked: true });

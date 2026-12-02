@@ -17,7 +17,10 @@ const mock = vi.hoisted(() => {
     };
   };
   const ref = (path: string) => ({ path, id: path.split('/').at(-1) ?? '' });
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  const get = vi.fn(async (target: { path: string; collection?: boolean }) => target.collection
+    ? { docs: [...documents.keys()].filter((path) => path.startsWith(`${target.path}/`) &&
+      !path.slice(target.path.length + 1).includes('/')).map(snapshot) }
+    : snapshot(target.path));
   const create = vi.fn((target: { path: string }, fields: Fields) => {
     if (documents.has(target.path)) throw new Error('already exists');
     documents.set(target.path, { ...fields });
@@ -26,7 +29,8 @@ const mock = vi.hoisted(() => {
     documents.set(target.path, { ...fields });
   });
   const runTransaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({ get, create, set }));
-  return { documents, get, create, set, runTransaction, db: { doc: ref, runTransaction } };
+  const collection = (path: string) => ({ path, collection: true });
+  return { documents, get, create, set, runTransaction, db: { doc: ref, collection, runTransaction } };
 });
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
@@ -111,6 +115,23 @@ it('denies a new Hummingbird scout request while its home ship is in mutiny', as
     targetCoordinate: '5143',
   }, 'explorer'))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.documents.has('sessions/s1/scoutRequests/scout-mutiny')).toBe(false);
+});
+
+it('refuses a scout request from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  // #647: the Explorer now stands aboard Shepherd in fleet-2; the Hummingbird entitlement is anchored on Quellon in fleet-1.
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  mock.documents.get('sessions/s1/players/explorer')!.fleetGroupId = 'fleet-2';
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'quellon'], memberUids: ['wing', 'comms'],
+    memberShipIds: { wing: 'aegis', comms: 'aegis' } });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['scientist', 'explorer'],
+    memberShipIds: { scientist: 'shepherd', explorer: 'shepherd' } });
+
+  await expect(requestScout.run(request({
+    sessionId: 's1', requestId: 'scout-cross-part', entitlementId: 'hummingbird', targetCoordinate: '5143',
+  }, 'explorer'))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.create).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.documents.has('sessions/s1/scoutRequests/scout-cross-part')).toBe(false);
 });
 
 it.each([

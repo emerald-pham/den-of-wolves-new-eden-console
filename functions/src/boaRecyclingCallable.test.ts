@@ -15,7 +15,12 @@ const mock = vi.hoisted(() => {
     return { exists: fields !== undefined, id: path.split('/').at(-1) ?? '', ref: ref(path),
       get: (field: string) => fields?.[field], data: () => fields };
   };
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // A fleet-group collection read answers with every stored group (#647).
+  const collection = (path: string) => ({ docs: [...documents.keys()]
+    .filter((key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/'))
+    .map(snapshot) });
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? collection(target.path) : snapshot(target.path));
   const set = vi.fn((target: { path: string }, fields: Fields) => documents.set(target.path, { ...fields }));
   const update = vi.fn((target: { path: string }, fields: Fields) => {
     const current = { ...(documents.get(target.path) ?? {}) };
@@ -142,6 +147,20 @@ it.each([
   } else {
     await expect(recycleWithBoa.run(request(data, uid))).rejects.toMatchObject({ code: 'permission-denied' });
   }
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+// #647: a scout taxi carried the Recycler and Boa to AEGIS's part; Capybara stayed behind.
+it('refuses Boa recycling from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['capybara'], memberUids: [] });
+  put('sessions/s1/fleetGroups/fleet-2', {
+    id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['holder'], memberShipIds: { holder: 'aegis' },
+  });
+  mock.documents.get('sessions/s1/players/holder')!.fleetGroupId = 'fleet-2';
+  await expect(recycleWithBoa.run(request({ ...command, requestId: 'boa-remote-console' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });

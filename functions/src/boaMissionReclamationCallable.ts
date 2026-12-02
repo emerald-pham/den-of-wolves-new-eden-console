@@ -12,6 +12,10 @@ import { laterCycleMissionOpportunityIds, missionOpportunityDocumentPath, missio
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
 import { isActiveSessionMember, requireSignedInUid } from './actor';
 import { createBoaChoiceStore, type BoaChoiceTransaction } from './boaChoiceStore';
+import {
+  FLEET_PART_CONSOLE_REFUSAL, readFleetPartsWith, requireFleetPartAdmitted,
+} from './fleetPartAdmission';
+import type { FleetGroupRecord } from './fleetGroups';
 import type {
   BoaMissionReclamationChoiceReply,
   BoaMissionReclamationLapsedChoice,
@@ -405,6 +409,21 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
       const groupRead = typeof rawGroupId === 'string' && GROUP_ID.test(rawGroupId)
         ? await transaction.get(dependencies.db.doc(`sessions/${command.sessionId}/fleetGroups/${rawGroupId}`))
         : undefined;
+      // #647: the fleet's parts, read up front and refusing nothing here, like the reads above.
+      let fleetParts: Readonly<{ parts?: readonly FleetGroupRecord[]; refusal?: unknown }>;
+      try {
+        const session = isRecord(sessionRead) && typeof sessionRead.get === 'function'
+          ? sessionRead as unknown as BoaMissionReclamationCallableSnapshot : undefined;
+        fleetParts = { parts: session && await readFleetPartsWith(async (path) => {
+          const read = await transaction.get(dependencies.db.collection(path));
+          if (!isRecord(read) || !Array.isArray(read.docs)) {
+            throw new HttpsError('failed-precondition', 'Fleet group authority is unavailable; refresh before continuing.');
+          }
+          return read as unknown as QuerySnapshot;
+        }, command.sessionId, session) };
+      } catch (refusal) {
+        fleetParts = { refusal };
+      }
       // The Recycler, Boa holder and fleet group rule, read once and refusing nothing
       // here: the module runs it after the receipt, as the declared after-receipt rule.
       let recycler: Readonly<{ context?: ActorContext; refusal?: unknown }> | undefined;
@@ -418,7 +437,12 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
               throw new HttpsError('permission-denied', 'Choose a current fleet group before using Boa.');
             }
             const group = requireDocument(groupRead, 'The current fleet group');
-            recycler = { context: requireBoaActor(session, actor, group, actorUid) };
+            const context = requireBoaActor(session, actor, group, actorUid);
+            // #647: the Capybara Recycler console works only from Capybara's part of a split fleet.
+            if (fleetParts.refusal !== undefined) throw fleetParts.refusal;
+            requireFleetPartAdmitted(fleetParts.parts, { playerUid: actorUid }, { shipIds: ['capybara'] },
+              FLEET_PART_CONSOLE_REFUSAL);
+            recycler = { context };
           } catch (refusal) {
             recycler = { refusal };
           }

@@ -19,7 +19,12 @@ const mock = vi.hoisted(() => {
     };
   };
   const ref = (path: string) => ({ path, id: path.split('/').at(-1) ?? '' });
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // A fleet-group collection read answers with every stored group (#647).
+  const collection = (path: string) => ({ docs: [...documents.keys()]
+    .filter((key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/'))
+    .map(snapshot) });
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? collection(target.path) : snapshot(target.path));
   const set = vi.fn((target: { path: string }, fields: Fields) => {
     documents.set(target.path, { ...fields });
   });
@@ -33,7 +38,7 @@ const mock = vi.hoisted(() => {
     documents.set(target.path, current);
   });
   const runTransaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({ get, update, set }));
-  return { documents, get, update, set, runTransaction, db: { doc: ref, runTransaction } };
+  return { documents, get, update, set, runTransaction, db: { doc: ref, collection: ref, runTransaction } };
 });
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
@@ -130,6 +135,22 @@ it('denies a fresh Hummingbird harvest roll before RNG when Quellon is in mutiny
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(cryptoMock.randomInt).not.toHaveBeenCalled();
   expect(mock.documents.has('sessions/s1/hummingbirdHarvests/u1')).toBe(false);
+});
+
+// #647: a scout taxi carried the Explorer to AEGIS's part, where Hummingbird is docked; Quellon stayed behind.
+it('refuses a Hummingbird harvest roll from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  dockHummingbirdWithPeer();
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['quellon'], memberUids: [] });
+  put('sessions/s1/fleetGroups/fleet-2', {
+    id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u1'], memberShipIds: { u1: 'aegis' },
+  });
+  mock.documents.get('sessions/s1/players/u1')!.fleetGroupId = 'fleet-2';
+  await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'hummingbird-remote-console' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
 });
 
 it('rolls private server dice once and replays the exact roll without new randomness', async () => {

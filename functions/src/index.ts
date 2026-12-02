@@ -9091,6 +9091,7 @@ export const repairConsolesFromPhilia = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     const repairRejected = (cause: unknown) => commandError(
       'failed-precondition',
       cause instanceof Error ? cause.message : 'Philia repair was rejected.',
@@ -9212,7 +9213,11 @@ export const repairConsolesFromPhilia = onCall<{
         action: 'repairConsolesFromPhilia',
         actor: coreConsoleActor(uid, actor, 'dione-engineer'),
         denialWording: consoleHolderDenials('The active Dione Engineer console is required.'),
-        authorize: () => requireConsoleCrewSettled(actor),
+        authorize: () => {
+          requireConsoleCrewSettled(actor);
+          // #647: the Dione Engineer console works only from Dione's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, FLEET_PART_CONSOLE_REFUSAL);
+        },
         // The repair revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
         revision: {
@@ -9321,6 +9326,7 @@ export const repairConsolesFromMacaw = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // Everything a new repair checks, through its compare-and-set, in the order it always ran.
     const assessed = readOnce((): UnstoredStaleAssessment<CoordinationRepairStaleReply<'macaw'>, Readonly<{
       fresh: Exclude<ReturnType<typeof resolveMacawRepair>, { status: 'stale' }>; currentCycle: number;
@@ -9424,7 +9430,11 @@ export const repairConsolesFromMacaw = onCall<{
           consoleHolderUid: actor.get('activeConsoleRoleId') === 'capybara-captain' ? uid : undefined,
         },
         denialWording: consoleHolderDenials('Only a connected Macaw holder may repair consoles.'),
-        authorize: () => requireConsoleCrewSettled(actor),
+        authorize: () => {
+          requireConsoleCrewSettled(actor);
+          // #647: the Capybara Captain console, and Capybara's Scrap, stay in Capybara's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['capybara'] }, FLEET_PART_CONSOLE_REFUSAL);
+        },
         revision: unstoredStaleRevision(assessed),
       },
       fingerprint: fingerprint as CommandFingerprint,
@@ -9504,6 +9514,7 @@ export const recycleWithBoa = onCall<{
     const [session, actor] = await Promise.all([tx.get(sessionRef), tx.get(actorRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     const recyclingRejected = (cause: unknown) => commandError(
       'failed-precondition',
       cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
@@ -9641,6 +9652,8 @@ export const recycleWithBoa = onCall<{
               'failed-precondition', 'Only the current Capybara Recycler holding Boa may recycle resources.', 'conflict',
             );
           }
+          // #647: the Capybara Recycler console works only from Capybara's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['capybara'] }, FLEET_PART_CONSOLE_REFUSAL);
         },
         // The recycling revision, then the control revision and cycle: any moved
         // on gives the unstored stale reply.
@@ -9767,6 +9780,7 @@ export const repairConsolesFromChacau = onCall(async request => {
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // Everything a new repair checks before its compare-and-set, in the order it
     // always ran, in stages: the declared Engineer and holder rule runs between them.
     const coordination = readOnce(() => {
@@ -9905,6 +9919,9 @@ export const repairConsolesFromChacau = onCall(async request => {
           if (authority().control.holderUid !== uid) {
             throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
           }
+          // #647: the Refinery 124 Engineer console works only from Refinery 124's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['refinery-124'] },
+            FLEET_PART_CONSOLE_REFUSAL);
         },
         // The repair revision, then the cycle and control revision: any moved on
         // gives the unstored stale reply.
@@ -10103,6 +10120,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // Everything a new upgrade checks before its compare-and-set, in the order it
     // always ran, in two stages: the declared Scientist and holder rule runs between them.
     const authority = readOnce(() => {
@@ -10238,6 +10256,8 @@ export const upgradeEndeavourFieldTargets = onCall<{
           if (control.holderUid !== uid) {
             throw new HttpsError('permission-denied', 'Only the current Endeavour holder may upgrade consoles.');
           }
+          // #647: the Shepherd Scientist console works only from Shepherd's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['shepherd'] }, FLEET_PART_CONSOLE_REFUSAL);
         },
         // The upgrade revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
@@ -15314,6 +15334,7 @@ export const grantPdfFighterAcePermission = onCall<{
       tx.get(playersRef), tx.get(fleetGroupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, sessionId, session);
     // The open range this permission is for; a closed or moved-on range reads as a stale view.
     const openRange = readOnce(() => {
       const roster = pdfFighterAceTargetRoster(session, state);
@@ -15333,7 +15354,12 @@ export const grantPdfFighterAcePermission = onCall<{
         denialWording: consoleHolderDenials(sourceId === 'pdf-escort-fighter-wing'
           ? 'The active P.D.F. Colonel console is required.'
           : 'The active AEGIS Wing Commander console is required.'),
-        authorize: () => requireConsoleCrewSettled(officer),
+        authorize: () => {
+          requireConsoleCrewSettled(officer);
+          // #647: the source officer's console works only from its ship's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: [sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis'] }, FLEET_PART_CONSOLE_REFUSAL);
+        },
         preconditions: () => {
           requireActiveGameplayPhase(session);
           requireUsableShip(session, sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis');
@@ -18789,6 +18815,10 @@ export const relayPdfColonelNews = onCall(async request => {
         },
         authorize: async () => {
           requirePlayerReplacementSettled(actor);
+          // #647: the P.D.F. Colonel console works only from Refinery 124's part of a split fleet.
+          const session = await tx.get(db.doc(`sessions/${data.sessionId}`));
+          requireFleetPartAdmitted(await readFleetParts(tx, data.sessionId, session), { playerUid: uid },
+            { shipIds: ['refinery-124'] }, FLEET_PART_CONSOLE_REFUSAL);
           group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
         },
         denialWording: {
@@ -25578,6 +25608,7 @@ export const respondToWolfAmnesty = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const current = offerSnapshot.exists ? wolfAmnestyStoredOffer(offerSnapshot.data()) : undefined;
+    const fleetParts = await readFleetParts(tx, sessionId, session);
     const captainRole = current && (current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`);
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
@@ -25599,6 +25630,9 @@ export const respondToWolfAmnesty = onCall<{
           if (current.targetUid !== uid) {
             throw new HttpsError('permission-denied', 'Only the current captain of the offered ship may respond.');
           }
+          // #647: the captain answers from the offered ship's console, inside its part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [current.targetShipId] },
+            FLEET_PART_CONSOLE_REFUSAL);
         },
         denialWording: {
           ...politicsActorWording('An active ship captain is required to respond to amnesty.'),
@@ -44319,6 +44353,7 @@ export const requestScout = onCall<{
       throw commandError('failed-precondition', 'The current scouting cycle is unavailable.', 'invalid-phase');
     }
     const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
+    const fleetParts = await readFleetParts(tx, sessionId, session);
     const cadenceRef = scoutCadenceRef(sessionId, cycle as number, entitlementId);
     const cadenceSnapshot = await tx.get(cadenceRef);
     let cadence: ReturnType<typeof parseScoutCadence>;
@@ -44349,7 +44384,12 @@ export const requestScout = onCall<{
       admission: {
         action: 'requestScout',
         actor: { uid, player: actor, consoleHolderUid: entitlement ? uid : undefined, now: new Date() },
-        authorize: () => requirePlayerReplacementSettled(actor),
+        authorize: () => {
+          requirePlayerReplacementSettled(actor);
+          // #647: a scout entitlement's console works only from its anchor ship's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [entitlement!.anchorShipId] },
+            FLEET_PART_CONSOLE_REFUSAL);
+        },
         denialWording: {
           'missing-player': connected, 'kicked': connected, 'disconnected': connected,
           'stale-presence': connected, 'not-player-role': connected,
@@ -44590,6 +44630,9 @@ async function requireHummingbirdExplorerAuthority(
   if (!activeVesselIdsForSession(session).includes('quellon')) {
     throw commandError('failed-precondition', 'Quellon is not active in this session.', 'conflict');
   }
+  // #647: the Quellon Explorer console works only from Quellon's part of a split fleet.
+  requireFleetPartAdmitted(await readFleetParts(tx, sessionId, session), { playerUid: uid }, { shipIds: ['quellon'] },
+    FLEET_PART_CONSOLE_REFUSAL);
   if (!hostShipId || !activeVesselIdsForSession(session).includes(hostShipId)) {
     throw commandError('failed-precondition', 'Hummingbird must be docked with an active fleet ship.', 'conflict');
   }
