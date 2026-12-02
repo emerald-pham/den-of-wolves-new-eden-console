@@ -41437,6 +41437,7 @@ export const consentCommissarPurge = onCall<{
       tx.get(db.collection(`sessions/${consent.sessionId}/players`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, consent.sessionId, session);
     let captainRoleId = '';
     const currentRevision = vesselActionRevision(session, consent.shipId);
     const envelope = () => vesselActionEnvelope(
@@ -41455,6 +41456,8 @@ export const consentCommissarPurge = onCall<{
           requireActiveGameplayPhase(session);
           requireTurnOneForGameplay(session);
           requireShipInPlay(session, consent.shipId);
+          // #647: a captain consents only from aboard their ship's part of the fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [consent.shipId] }, FLEET_PART_CONSOLE_REFUSAL);
         },
         revision: {
           current: currentRevision,
@@ -41528,6 +41531,7 @@ export const applyCommissarPurge = onCall<{
       tx.get(commissarPurgeStateRef(purge.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, purge.sessionId, session);
     const currentRevision = vesselActionRevision(session, purge.shipId);
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
@@ -41544,6 +41548,8 @@ export const applyCommissarPurge = onCall<{
           // A consent the captain gave before the ship left play (Ring passage
           // keeps its vessel revision) no longer lets the purge change it.
           requireShipInPlay(session, purge.shipId);
+          // #647: the Commissar purges only a ship in their own part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [purge.shipId] });
         },
         revision: {
           current: currentRevision,
@@ -47090,6 +47096,7 @@ export const transferVipCard = onCall<{
       readPresentedGmInstance(tx, data.sessionId, data.instanceId),
     ]);
     if (!snapshot.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, data.sessionId, snapshot);
     // The deck is read before the transfer and parsed only once a new command
     // reaches its revision, so a malformed deck never blocks a replay.
     let deck: VipDeckState | undefined;
@@ -47113,6 +47120,10 @@ export const transferVipCard = onCall<{
         preconditions: () => {
           if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], target, new Date())) {
             throw commandError('failed-precondition', 'The target player is not connected.', 'conflict');
+          }
+          // #647: a card changes hands only inside one part of a split fleet.
+          if (player.get('role') !== 'gm') {
+            requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { playerUids: [data.targetUid] });
           }
           requireTurnOneForGameplay(snapshot);
           requireActionPhase(snapshot, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player');
@@ -47758,6 +47769,7 @@ export const recordPresidentialVisit = onCall<{
   return db.runTransaction(async tx => {
     const actor = await readPresidentOfficeActor(tx, data.sessionId, uid, data.instanceId);
     const session = await tx.get(sessionRef);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     let currentCapital: PoliticalCapitalState | undefined;
     // Parsed once here; malformed capital is refused in order, after the ship checks.
     try {
@@ -47790,6 +47802,8 @@ export const recordPresidentialVisit = onCall<{
       throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
     }
     requireShipInPlay(session, data.shipId);
+    // #647: the President visits only a ship in their own part of a split fleet.
+    if (actor.player.get('role') !== 'gm') requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [data.shipId] });
     if (currentUnrest <= 0) {
       throw commandError('failed-precondition', 'This ship has no unrest to reduce.', 'conflict');
     }
