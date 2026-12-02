@@ -125,7 +125,8 @@ All on the final tree. The integration tip `91075c425` had not moved.
 - `npm run lint`: 0 errors, plus the 23 hook-dependency warnings that were already
   there. `npm run build`, `node scripts/check-bundle-size.mjs` and `git diff --check`
   pass.
-- `npm run test:ticker:browser`: run after the final merge. See the lane report.
+- `npm run test:ticker:browser`: passed (smoke matrix and both lifecycle proofs), run on the
+  final tree after merging the integration tip (`91075c425`, unchanged).
 
 ## Assumptions
 
