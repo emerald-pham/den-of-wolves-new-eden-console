@@ -334,11 +334,27 @@ async function setRootFontSize(page, size) {
 // does: Chromium does not re-evaluate a rem container query when only the root font
 // changes later and the container keeps its width.
 // `withoutChoices` leaves the named first-visit choices ('waiver', 'motion') unmade,
-// so their gates show.
-async function withConsolePage(target, viewport, check, {rootFontSize, withoutChoices = []} = {}) {
+// so their gates show. `sfMonoWidth` paints the monospace stack at SF Mono's advance,
+// as Safari and iOS do (see sfMonoWidthFace).
+async function withConsolePage(target, viewport, check, {rootFontSize, withoutChoices = [], sfMonoWidth = false} = {}) {
   const context = await browser.newContext({viewport, deviceScaleFactor: 1,
     serviceWorkers: 'block', reducedMotion: 'reduce'});
   try {
+    if (sfMonoWidth) {
+      await context.addInitScript((css) => {
+        const apply = () => {
+          const style = document.createElement('style');
+          style.textContent = css;
+          document.documentElement.append(style);
+        };
+        if (document.documentElement) apply();
+        else new MutationObserver((_, observer) => {
+          if (!document.documentElement) return;
+          apply();
+          observer.disconnect();
+        }).observe(document, {childList: true});
+      }, await sfMonoWidthFace());
+    }
     if (rootFontSize) {
       await context.addInitScript((size) => {
         const apply = () => { document.documentElement.style.fontSize = size; };
@@ -369,6 +385,7 @@ async function withConsolePage(target, viewport, check, {rootFontSize, withoutCh
     page.on('pageerror', (error) => pageErrors.push(error.message));
     await page.goto(`${origin}/#${target.route}`);
     await page.locator(target.ready).first().waitFor({state: 'visible', timeout: 15_000});
+    if (sfMonoWidth) await assertSfMonoWidth(page);
     await check(page);
     assert.deepEqual(pageErrors, [], `${target.name} raised page errors`);
   } finally {
@@ -1414,4 +1431,244 @@ test('at 320x844 with 200% text, the Icebreaker ship route keeps whole words and
       ...(await splitTitleWords(page)).map(shownSplit));
   }, {rootFontSize: '32px'});
   assert.deepEqual(problems, [], `Icebreaker ship route at 320x844, 32px root:\n${problems.join('\n')}`);
+});
+
+// Typography review 0.5.90, finding 1: Safari and iOS paint `ui-monospace`, first in the
+// monospace stack, as SF Mono, whose advance is 0.618em; Chromium paints Menlo (macOS)
+// or DejaVu Sans Mono (Linux) at 0.602em. These checks lay the pages out at SF Mono's
+// width in Chromium: a local monospace face, scaled with `size-adjust` until it
+// advances 0.618em, replaces the stack. 0.618em is SF Mono measured in WebKit on macOS.
+const SF_MONO_ADVANCE = 0.618;
+const LOCAL_MONO = ['Menlo-Regular', 'Menlo Regular', 'DejaVuSansMono', 'DejaVu Sans Mono',
+  'LiberationMono', 'Liberation Mono'].map((name) => `local("${name}")`).join(', ');
+let sfMonoCss;
+
+// The stylesheet that swaps the monospace stack for the scaled local face.
+async function sfMonoWidthFace() {
+  if (sfMonoCss) return sfMonoCss;
+  const page = await browser.newPage();
+  try {
+    const advance = await page.evaluate(async (source) => {
+      const face = new FontFace('Local mono probe', source);
+      document.fonts.add(await face.load());
+      const probe = document.createElement('span');
+      Object.assign(probe.style, {font: '100px "Local mono probe"', whiteSpace: 'pre'});
+      probe.textContent = 'ICEBREAKER';
+      document.body.append(probe);
+      return probe.getBoundingClientRect().width / 1000;
+    }, LOCAL_MONO);
+    assert.ok(advance > 0.55 && advance < 0.65, `a local monospace face (advance ${advance}em)`);
+    sfMonoCss = `@font-face { font-family: "SF Mono width"; src: ${LOCAL_MONO}; ` +
+      `size-adjust: ${(SF_MONO_ADVANCE / advance * 100).toFixed(3)}%; }\n` +
+      ':root { --cic-mono: "SF Mono width", monospace !important; }';
+    return sfMonoCss;
+  } finally {
+    await page.close();
+  }
+}
+
+// The page really paints its monospace text at SF Mono's advance.
+async function assertSfMonoWidth(page) {
+  const advance = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const probe = document.createElement('span');
+    Object.assign(probe.style, {font: '100px var(--cic-mono)', whiteSpace: 'pre', letterSpacing: '0'});
+    probe.textContent = 'ICEBREAKER';
+    document.body.append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    return width / 1000;
+  });
+  assert.ok(Math.abs(advance - SF_MONO_ADVANCE) < 0.002,
+    `the page paints monospace at SF Mono's ${SF_MONO_ADVANCE}em advance (painted ${advance.toFixed(4)}em)`);
+}
+
+const SHIP_TITLE_CASES = [
+  ...[NARROW_PHONE, {width: 375, height: 812}, PHONE].map((viewport) => ({viewport, rootFontSize: '16px'})),
+  ...[NARROW_PHONE, PHONE, DESKTOP].map((viewport) => ({viewport, rootFontSize: '32px'})),
+];
+
+test('with Safari\'s SF Mono width, ship titles keep whole words on phones and desktops at default and 200% text', async () => {
+  const failures = [];
+  for (const target of [AEGIS_CONSOLE, ICEBREAKER_PAGE]) {
+    for (const {viewport, rootFontSize} of SHIP_TITLE_CASES) {
+      await withConsolePage(target, viewport, async (page) => {
+        const split = await measureWordBreaks(page, '.ship-console__name', '.ship-console');
+        if (split.length > 0) {
+          await page.screenshot({path: `${EVIDENCE}/sf-mono-${target.name}-${viewport.width}x${viewport.height}-${rootFontSize}.png`});
+          failures.push(`${target.name} ${viewport.width}x${viewport.height} ${rootFontSize}: ${split.map(shownSplit).join(', ')}`);
+        }
+      }, {rootFontSize, sfMonoWidth: true});
+    }
+  }
+  assert.deepEqual(failures, [], `Ship titles split with SF Mono's width:\n${failures.join('\n')}`);
+});
+
+// The Roles screen with the Icebreaker card: ICEBREAKER is the longest word a fleet-card name holds.
+const ROLES_WITH_ICEBREAKER = {
+  ...ROLES_PAGE, name: 'roles-with-icebreaker', state: (() => {
+    const state = preparedSession('admiral');
+    state.session.activeVesselIds.push('icebreaker');
+    state.session.activeRoleIds.push('icebreaker-captain');
+    return state;
+  })(),
+};
+
+test('with Safari\'s SF Mono width at 200% text, each fleet-card ship name stays inside its panel on 320 and 390 px phones', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(ROLES_WITH_ICEBREAKER, viewport, async (page) => {
+      await page.screenshot({path: `${EVIDENCE}/sf-mono-roles-${viewport.width}x${viewport.height}-root32.png`, fullPage: true});
+      const names = await page.evaluate(() => [...document.querySelectorAll('.fleet-card__name')].map((name) => {
+        const panel = name.closest('.fleet-card__content');
+        const style = getComputedStyle(panel);
+        const box = panel.getBoundingClientRect();
+        const content = {left: box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+          right: box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)};
+        const range = document.createRange();
+        range.selectNodeContents(name);
+        const text = range.getBoundingClientRect();
+        return {name: name.textContent.trim(), lines: range.getClientRects().length,
+          text: [Math.round(text.left), Math.round(text.right)], content: [Math.round(content.left), Math.round(content.right)]};
+      }));
+      assert.ok(names.some(({name}) => /icebreaker/i.test(name)), 'the Roles screen shows the Icebreaker card');
+      for (const {name, text, content} of names) {
+        if (text[0] < content[0] - 0.5 || text[1] > content[1] + 0.5) {
+          failures.push(`${viewport.width}px "${name}" spans ${text.join('-')} outside its panel content ${content.join('-')}`);
+        }
+      }
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `Fleet-card names past their panels with SF Mono's width:\n${failures.join('\n')}`);
+});
+
+// The console page tabs, ship-system values (OPERATIONAL, and MAINTENANCE in their rules)
+// and maintenance choice labels (HYDROPONICS, WATER RECLAMATION, CONSTRUCTION BAY) keep
+// whole words at SF Mono's width.
+const CONSOLE_WORDS = ['.console-workspace__nav button', '.aegis-system dd', '.maintenance-controls label'].join(',');
+const CONSOLE_WORD_CASES = [
+  {viewport: NARROW_PHONE, rootFontSize: '16px'},
+  {viewport: NARROW_PHONE, rootFontSize: '32px'},
+  {viewport: PHONE, rootFontSize: '32px'},
+];
+
+test('with Safari\'s SF Mono width on 320 and 390 px phones, console tabs, system values and maintenance labels keep whole words', async () => {
+  const failures = [];
+  for (const target of [AEGIS_CONSOLE, ICEBREAKER_PAGE]) {
+    for (const {viewport, rootFontSize} of CONSOLE_WORD_CASES) {
+      await withConsolePage(target, viewport, async (page) => {
+        const split = unhyphenatedSplits(await measureWordBreaks(page, CONSOLE_WORDS));
+        if (split.length > 0) {
+          await page.screenshot({path: `${EVIDENCE}/sf-mono-words-${target.name}-${viewport.width}x${viewport.height}-${rootFontSize}.png`, fullPage: true});
+          failures.push(`${target.name} ${viewport.width}x${viewport.height} ${rootFontSize}: ${split.map(shownSplit).join(', ')}`);
+        }
+      }, {rootFontSize, sfMonoWidth: true});
+    }
+  }
+  assert.deepEqual(failures, [], `Console words split with SF Mono's width:\n${failures.join('\n')}`);
+});
+
+// Typography review 0.5.90, finding 2: on the Roles screen the AEGIS card's console
+// status (HELD BY YOU) and its action arrow are ICN-blue text, so each must reach the
+// 4.5:1 its nation line holds (#612).
+test('the Roles screen AEGIS card\'s ICN-blue console status and action arrow have readable contrast', async () => {
+  const failures = [];
+  const checked = new Set();
+  for (const viewport of [DESKTOP, NARROW_PHONE]) {
+    await withConsolePage(ROLES_PAGE, viewport, async (page) => {
+      await page.locator('.fleet-card--aegis .fleet-card__console-status').first().waitFor({state: 'visible', timeout: 15_000});
+      await page.screenshot({path: `${EVIDENCE}/roles-blue-text-${viewport.width}x${viewport.height}-root16.png`, fullPage: true});
+      for (const probe of await measureBlueTextContrast(page, '.fleet-card--aegis')) {
+        checked.add(probe.label.replace(/ ".*$/, ''));
+        if (probe.lowest < MIN_TEXT_CONTRAST) {
+          failures.push(`${viewport.width}x${viewport.height} ${probe.label} in rgb(${probe.rgb.map(Math.round).join(', ')}) ` +
+            `reaches only ${probe.lowest.toFixed(2)}:1`);
+        }
+      }
+    });
+  }
+  for (const part of ['span.fleet-card__console-status', 'span.fleet-card__action::after']) {
+    assert.ok([...checked].some((label) => label.startsWith(part)), `the AEGIS card shows ${part} in ICN blue (checked ${[...checked].join(', ')})`);
+  }
+  assert.deepEqual(failures, [], `AEGIS card blue text below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
+});
+
+// Typography review 0.5.90, finding 3: the jump drive's coordinate readout (0000) stays
+// inside its readout and clear of the digit steppers, on a desktop at 200% text.
+async function measureCoordinateReadout(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const span = (box) => `${Math.round(box.left)}-${Math.round(box.right)}x${Math.round(box.top)}-${Math.round(box.bottom)}`;
+    for (const drive of document.querySelectorAll('.console-workspace .jump-drive')) {
+      const value = drive.querySelector('.jump-drive__value');
+      if (!value) continue;
+      const range = document.createRange();
+      range.selectNodeContents(value);
+      const text = range.getBoundingClientRect();
+      const readout = value.closest('.jump-drive__readout').getBoundingClientRect();
+      if (text.left < readout.left - 0.5 || text.right > readout.right + 0.5) {
+        problems.push(`"${value.textContent.trim()}" spans ${span(text)} outside its readout ${span(readout)}`);
+      }
+      for (const digit of drive.querySelectorAll('.jump-drive__digit')) {
+        const box = digit.getBoundingClientRect();
+        if (text.right > box.left + 0.5 && text.left < box.right - 0.5 && text.bottom > box.top + 0.5 && text.top < box.bottom - 0.5) {
+          problems.push(`"${value.textContent.trim()}" ${span(text)} overlaps a digit stepper ${span(box)}`);
+        }
+      }
+    }
+    return problems;
+  });
+}
+
+test('at 1440x900 with 200% text, the AEGIS jump drive coordinate readout stays clear of the digit steppers', async () => {
+  let problems = [];
+  for (const sfMonoWidth of [false, true]) {
+    await withConsolePage(AEGIS_CONSOLE, DESKTOP, async (page) => {
+      await page.locator('.jump-drive').first().screenshot({path: `${EVIDENCE}/admiral-jump-drive-1440x900-root32${sfMonoWidth ? '-sf-mono' : ''}.png`});
+      problems.push(...(await measureCoordinateReadout(page)).map((problem) => `${sfMonoWidth ? 'SF Mono width: ' : ''}${problem}`));
+    }, {rootFontSize: '32px', sfMonoWidth});
+  }
+  assert.deepEqual(problems, [], `AEGIS coordinate readout at 1440x900, 32px root:\n${problems.join('\n')}`);
+});
+
+// Typography review 0.5.90, finding 4: on a phone at 200% text the facilitator's Wolf
+// attack preparation keeps a readable width, so its hold notice and Wolf card labels keep
+// whole words. The hold notice comes from the live facilitator feed, which a prepared
+// offline session cannot reach, so the check places the markup GmConsole renders for it
+// (class names, label and three paragraphs, with the boarding hold's server copy) where
+// GmConsole renders it: after the Declare Wolf attack actions.
+const WOLF_ATTACK_HOLD = '<section class="gm-event-alert gm-event-alert--critical" aria-label="Wolf attack hold">' +
+  '<p>Attack held // boarding</p>' +
+  '<p>Craft fighter-wing-alpha has no eligible holder in fleet group fleet-1 after AEGIS was destroyed.</p>' +
+  '<p>Fix the craft custody named above: in Shuttle control, the facilitator uses Hand off control to give it ' +
+  'to its printed owner or a connected player in their fleet group, which is allowed while this hold stands. ' +
+  'The attack finishes as soon as that is done.</p></section>';
+const GM_WOLF_PREPARATION = {name: 'gm-wolf-preparation', route: '/gm', state: gmPreparedSession(), ready: '.gm-wolf-preparation'};
+
+test('on 320 and 390 px phones with 200% text, the Wolf attack hold notice, Wolf card labels and modifier choices keep whole words', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(GM_WOLF_PREPARATION, viewport, async (page) => {
+      const placed = await page.evaluate((markup) => {
+        const actions = [...document.querySelectorAll('.gm-wolf-preparation button')]
+          .find((button) => /Declare Wolf attack/.test(button.textContent))?.closest('.gm-turn-control__actions');
+        actions?.insertAdjacentHTML('afterend', markup);
+        return Boolean(actions);
+      }, WOLF_ATTACK_HOLD);
+      assert.ok(placed, 'the Wolf attack preparation shows its Declare Wolf attack actions');
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const hold = page.locator('[aria-label="Wolf attack hold"]');
+      await hold.scrollIntoViewIfNeeded();
+      await page.screenshot({path: `${EVIDENCE}/gm-wolf-hold-${viewport.width}x${viewport.height}-root32.png`});
+      // A compound written with a slash (ENGINEERING/SERVICE, 19 letters) is not one
+      // word, and the engine offers no break after its slash, so it may break within.
+      const split = unhyphenatedSplits(await measureWordBreaks(page,
+        '[aria-label="Wolf attack hold"] p, .gm-wolf-preparation__cards label, .gm-wolf-preparation__check',
+        '.gm-wolf-preparation')).filter(({word}) => !word.includes('/'));
+      const width = Math.round((await hold.boundingBox()).width);
+      if (split.length > 0) failures.push(`${viewport.width}px (hold notice ${width}px wide): ${split.map(shownSplit).join(', ')}`);
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `Wolf attack preparation words split at 200% text:\n${failures.join('\n')}`);
 });
