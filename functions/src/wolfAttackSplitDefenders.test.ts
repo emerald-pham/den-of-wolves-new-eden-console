@@ -334,3 +334,19 @@ it('does not hold boarding for a Pallas relocation from the other part', async (
     expectedTurn: 1, expectedRevision: view.revision, targetShipId: 'icebreaker', securityTeams: 1 }, 'ice-captain-1'));
   expect(read(ATTACK).boardingRelocationChoices).toBeUndefined();
 });
+
+it('tells the facilitator that AEGIS is in the other part, not that it has no operator (#655)', async () => {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer'],
+    maintenanceCycles: { aegis: { ...(session.maintenanceCycles as Fields).aegis as Fields,
+      charges: ['missile-launchers', 'point-defence-lasers', 'command-and-control'] } } });
+  put(ATTACK, { ...read(ATTACK), currentStep: 'targeting' });
+  splitFleet();
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  const summary = read(ATTACK).decisionSummary as Record<string, Fields>;
+  expect(summary.commandAndControl).toMatchObject({ status: 'unavailable', reason: 'aegis-in-other-part' });
+  expect(JSON.stringify(summary)).not.toContain('no-current-executive-officer');
+});
