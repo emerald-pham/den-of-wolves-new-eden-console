@@ -523,8 +523,11 @@ it.each(['removed', 'kicked', 'replaced', 'wrong-berth'].flatMap(change => [fals
     : change === 'kicked' ? { kickedAt: '2026-10-03T12:00:00.000Z' } : { replacementRoleId: 'doctor' });
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  // #628: a removed or kicked Executive Officer leaves the seat vacant, so the
+  // Admiral operates the Battle Sheet; with no Admiral aboard, the reason names the Admiral.
   expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({
-    boardingRerollAvailability: { aegis: { status: 'unavailable', reason: 'no-current-executive-officer' } } });
+    boardingRerollAvailability: { aegis: { status: 'unavailable', reason: change === 'removed' || change === 'kicked'
+      ? 'no-current-admiral' : 'no-current-executive-officer' } } });
   expect((fields(attackPath).boardingRerollChoices as Fields).pallas).toEqual(committedPallas);
   const before = structuredClone([...testState.documents.values()]);
   const draws = entropy.randomInt.mock.calls.length;
