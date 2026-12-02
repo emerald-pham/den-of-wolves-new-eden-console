@@ -107,11 +107,13 @@ New tests were appended to `jumpCallable.test.ts`, `PressDispatch.test.tsx` and
   their reduced-motion proof; harness self-test 47/47. The unsplit ticker is
   unchanged.
 
-### Final validation (after merging the integration tip, `af674d9f6`)
+### Final validation (after merging the integration tip; latest merge `ae627113d`)
 
 - Merge conflict only in `functions/src/jumpCallable.test.ts` (both lanes
   appended tests); resolved by keeping both, no line removed.
-- `npm run test:functions`: 310 files, 6095 tests passed.
+- `npm run test:functions`: 310 files, 6095 tests passed; after the second
+  merge (Functions and docs only), 310 files, 6107 tests passed, with lint and
+  the Functions build passing again.
 - `npm run test:unit`: 425 files, 4447 tests passed.
 - `npm run lint`, `npm run build`, `npm run build --prefix functions`,
   `node scripts/check-bundle-size.mjs`, `npm run test:copy-consistency`,
