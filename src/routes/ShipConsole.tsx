@@ -354,6 +354,8 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           code: 'gm-damage-log-link',
           message: 'The damage draw log could not be refreshed.',
         }),
+        // #649: only this ship's cards, which the rules allow inside a split fleet's part.
+        undefined, ship.id,
       );
       unsubscribe = subscribeShipConfetti(
         session.id,

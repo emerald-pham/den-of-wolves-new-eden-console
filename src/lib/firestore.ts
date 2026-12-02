@@ -24,6 +24,7 @@ import { parsePdfEscortWingMemberView } from './pdfEscortWingProjection';
 import { parsePresidentialElectionProjection, parsePresidentialOfficesProjection } from './presidentialElectionProjection';
 import { parseVoyage33MovementState } from '../../functions/src/voyage33Movement';
 import { isWolfAttackMemberView } from '../../functions/src/wolfAttackAudience';
+import { readerFleetPartShipIds } from './fleetPart';
 import {
   ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION,
   type ActionAuditAction,
@@ -4080,6 +4081,33 @@ export function subscribeSessionState(
       readonly assignedRoleId?: string | null; readonly activeConsoleRoleId?: string | null }) => JSON.stringify([
     actor.fleetGroupId, actor.connectionGeneration ?? 1, actor.assignedRoleId ?? null, actor.activeConsoleRoleId ?? null,
   ]);
+  // Seats: a facilitator reads every seat at once. A member's seat listener
+  // starts with each accepted projection and restarts when their part changes:
+  // while the fleet is split (#649) the rules give a member only the seats of
+  // ships in their own part, so the query names those ships.
+  let stopSeats: Unsubscribe = () => undefined;
+  let seatAudienceKey: string | undefined;
+  const startSeats = (partShipIds: readonly string[] | undefined): Unsubscribe => {
+    const key = partShipIds ? JSON.stringify(partShipIds) : '*';
+    if (key !== seatAudienceKey) {
+      seatAudienceKey = key;
+      stopSeats();
+      stopSeats = () => undefined;
+      if (partShipIds && partShipIds.length === 0) handlers.onSeats([]);
+      else {
+        const seats = collection(database, `sessions/${sessionId}/seats`);
+        stopSeats = onSnapshot(partShipIds ? query(seats, where('factionId', 'in', [...partShipIds])) : seats,
+          { includeMetadataChanges: true }, (snapshot) => {
+            if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
+            if (snapshot.metadata?.fromCache === true && sessionSnapshotAuthority.hasServerSessionAuthority) return;
+            handlers.onSeats(snapshot.docs
+              .map((seat) => seatFrom(sessionId, seat.id, seat.data()))
+              .filter((seat) => seat.roleId !== 'press-officer'));
+          }, onError);
+      }
+    }
+    return () => stopSeats();
+  };
   const startMemberSessionFeed = (): Unsubscribe => {
     const read = (payload: { readonly sessionId: string }) =>
       callableCommandTransport.call('getCurrentMemberSession', payload);
@@ -4126,6 +4154,7 @@ export function subscribeSessionState(
             // writer did not advance its timestamp. A changed callable cursor fences it.
             if (acceptServerSessionAuthority(sessionSnapshotAuthority, session, undefined, false, true)) {
               handlers.onSession(session);
+              startSeats(readerFleetPartShipIds(session));
               memberSessionConfirmed = true;
               handlers.onSessionFreshness?.(true);
               publishPendingMemberDiscovery();
@@ -4300,13 +4329,7 @@ export function subscribeSessionState(
         onError();
       },
     )] : []),
-    onSnapshot(collection(database, `sessions/${sessionId}/seats`), { includeMetadataChanges: true }, (snapshot) => {
-      if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
-      if (snapshot.metadata?.fromCache === true && sessionSnapshotAuthority.hasServerSessionAuthority) return;
-      handlers.onSeats(snapshot.docs
-        .map((seat) => seatFrom(sessionId, seat.id, seat.data()))
-        .filter((seat) => seat.roleId !== 'press-officer'));
-    }, onError),
+    handlers.sessionReadAudience === 'member' ? () => stopSeats() : startSeats(undefined),
     ...(handlers.onPrivateLoyalty ? [unsubscribePrivateLoyalty = onSnapshot(
       doc(database, `sessions/${sessionId}/secrets/loyalty-${uid}`),
       { includeMetadataChanges: true },
@@ -6181,6 +6204,56 @@ export function subscribeCivilUnrestPublic(
   return () => { subscribed = false; unsubscribe(); };
 }
 
+const CIVIL_UNREST_PUBLIC_SHIP_IDS = ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'] as const;
+
+/**
+ * While the fleet is split (#649) the fleet-wide public list is facilitator-only;
+ * a member reads the per-ship public copies of the civil-unrest ships in their
+ * own part and sees them as one projection once every copy has answered.
+ */
+export function subscribeCivilUnrestPublicShips(
+  sessionId: string,
+  crisisId: string,
+  shipIds: readonly string[],
+  onProjection: (projection: CivilUnrestPublicProjection | null) => void,
+  onError: () => void = () => undefined,
+): Unsubscribe {
+  let subscribed = true;
+  const ships = CIVIL_UNREST_PUBLIC_SHIP_IDS.filter((shipId) => shipIds.includes(shipId));
+  const copies = new Map<string, { state: CivilUnrestPublicProjection['state']; revision: number;
+    grievance: CivilUnrestPublicProjection['grievances'][number] } | null>();
+  const publish = () => {
+    if (copies.size < ships.length) return;
+    const present = ships.flatMap((shipId) => { const copy = copies.get(shipId); return copy ? [copy] : []; });
+    const latest = present.reduce<typeof present[number] | undefined>((best, copy) =>
+      !best || copy.revision > best.revision ? copy : best, undefined);
+    onProjection(latest ? { sessionId, crisisId, state: latest.state, revision: latest.revision,
+      grievances: present.map((copy) => copy.grievance) } : null);
+  };
+  if (ships.length === 0) onProjection(null);
+  const unsubscribes = ships.map((shipId) => onSnapshot(
+    doc(db(), `sessions/${sessionId}/civilUnrestPublic/ship-${shipId}`),
+    { includeMetadataChanges: true },
+    (snapshot) => {
+      if (!subscribed || snapshot.metadata?.fromCache === true) return;
+      const raw = snapshot.exists() ? recordValue(snapshot.data()) : undefined;
+      const revision = nonNegativeInteger(raw?.revision);
+      const grievanceRevision = nonNegativeInteger(raw?.grievanceRevision);
+      copies.set(shipId, raw && raw.type === 'civil-unrest-public-ship' && raw.sessionId === sessionId &&
+        raw.crisisId === crisisId && raw.shipId === shipId && isCrisisStateName(raw.state) &&
+        ['delivered', 'debated', 'escalated'].includes(raw.state) && revision !== undefined &&
+        typeof raw.text === 'string' && raw.text.trim() && raw.text.length <= 2000 &&
+        grievanceRevision !== undefined && grievanceRevision >= 1
+        ? { state: raw.state as CivilUnrestPublicProjection['state'], revision,
+          grievance: { shipId, text: raw.text, revision: grievanceRevision } }
+        : null);
+      publish();
+    },
+    () => { if (subscribed) { onProjection(null); onError(); } },
+  ));
+  return () => { subscribed = false; unsubscribes.forEach((unsubscribe) => unsubscribe()); };
+}
+
 export function subscribeCivilUnrestGrievance(
   sessionId: string,
   shipId: string,
@@ -6326,21 +6399,26 @@ export function subscribeGmCivilUnrestResolution(
   };
 }
 
+/**
+ * The damage-card log: the facilitator reads every ship's draws; a ship console
+ * names its ship, because while the fleet is split (#649) the rules give a
+ * member only the draws of ships in their own part. A ship's draws are sorted
+ * here, which needs no composite index.
+ */
 export function subscribeDamageDraws(
   sessionId: string,
   onDraws: (draws: readonly DamageDraw[]) => void,
   onError: () => void = () => undefined,
   suppliedAuthority?: SessionSnapshotAuthority,
+  shipId?: string,
 ): Unsubscribe {
   let subscribed = true;
   let hasServerSnapshot = false;
   onDraws([]);
+  const draws = collection(db(), `sessions/${sessionId}/damageDraws`);
   const unsubscribe = onSnapshot(
-    query(
-      collection(db(), `sessions/${sessionId}/damageDraws`),
-      orderBy('createdAt', 'desc'),
-      limit(30),
-    ),
+    shipId === undefined ? query(draws, orderBy('createdAt', 'desc'), limit(30))
+      : query(draws, where('shipId', '==', shipId)),
     { includeMetadataChanges: true },
     (snapshot) => {
       if (!subscribed) return;
@@ -6350,7 +6428,7 @@ export function subscribeDamageDraws(
         projectionSessionAuthority(sessionId, suppliedAuthority)?.hasServerSessionAuthority
       )) return;
       if (!fromCache) hasServerSnapshot = true;
-      onDraws(snapshot.docs.flatMap<DamageDraw>((draw) => {
+      const parsed = snapshot.docs.flatMap<DamageDraw>((draw) => {
         const data = draw.data();
         const drawId = parseEntityId('event', draw.id);
         const drawSessionId = parseEntityId('session', sessionId);
@@ -6381,7 +6459,9 @@ export function subscribeDamageDraws(
           recycled: data.recycled === true,
           createdAt: iso(data.createdAt),
         }];
-      }));
+      });
+      onDraws(shipId === undefined ? parsed
+        : [...parsed].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)).slice(0, 30));
     },
     () => {
       if (!subscribed) return;
