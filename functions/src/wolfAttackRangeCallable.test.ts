@@ -3767,3 +3767,55 @@ it('names a configured Admiral away from the AEGIS console as absent, not unconf
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
     decisionSummary: { range: { range: 'long-range', status: 'pending', actors: [], reason: 'no-current-admiral' } } });
 });
+
+// #638: a Highwall or Boa range choice waits on the shuttle's custody holder
+// only while that holder has no replacement role. A re-roled holder can no
+// longer open the source console, so the support action has no current owner.
+it.each([
+  { sourceId: 'highwall', holderUid: 'miner-1', others: [['gorgoneion-missile-array', 'gorg-captain-1'], ['boa', 'recycler-1']] },
+  { sourceId: 'boa', holderUid: 'recycler-1', others: [['highwall', 'miner-1'], ['gorgoneion-missile-array', 'gorg-captain-1']] },
+] as const)('stops waiting on a $sourceId custody holder who took a replacement role (#638)', async ({ sourceId, holderUid, others }) => {
+  admitRangeSupportChoices();
+  for (const [otherSourceId, uid] of others) {
+    const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: otherSourceId,
+      range: 'short-range' }, uid));
+    await commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: otherSourceId,
+      range: 'short-range', requestId: `pass-${otherSourceId}`, expectedTurn: 1,
+      expectedRevision: view.revision, use: false }, uid));
+  }
+  // Control: a holder with no replacement role still holds the range open.
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+
+  reRoleAegisPlayer(holderUid, 'comms-officer');
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view).not.toMatchObject({ reason: 'waiting' });
+  const locked = await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: `${sourceId}-re-roled-lock`,
+    expectedTurn: 1, expectedRevision: view.revision, range: 'short-range', actionIds: [] }));
+  expect(locked).toMatchObject({ currentStep: 'boarding' });
+  expect(testState.documents.get(`sessions/s1/wolfAttackState/current/audit/${sourceId}-re-roled-lock`))
+    .toMatchObject({ automaticSourceIds: [sourceId] });
+});
+
+// The shared owner predicate also decides the escort range owners: a re-roled
+// P.D.F. Colonel no longer holds the escort wing's range choice open.
+it('stops waiting on a launched escort wing range choice once the P.D.F. Colonel took a replacement role', async () => {
+  admitEscortRange();
+  const maliadesView = await getWolfEscortRangeActionChoice.run(request({
+    sessionId: 's1', sourceId: 'maliades', range: 'medium-range' }, 'engineer-1'));
+  await commitWolfEscortRangeActionChoice.run(request({
+    sessionId: 's1', sourceId: 'maliades', range: 'medium-range', requestId: 'maliades-medium-before-re-role',
+    expectedTurn: 1, expectedRevision: maliadesView.revision, actions: [{ kind: 'attack', targetContactId: 'contact-2' }],
+  }, 'engineer-1'));
+  // Control: a Colonel with no replacement role still holds the range open.
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .toMatchObject({ type: 'wolf-range-action-choice-unavailable', reason: 'waiting' });
+
+  reRoleAegisPlayer('colonel-1', 'comms-officer');
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view).not.toMatchObject({ reason: 'waiting' });
+  await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'escort-re-roled-lock',
+    expectedTurn: 1, expectedRevision: view.revision, range: 'medium-range', actionIds: [] }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/escort-re-roled-lock'))
+    .toMatchObject({ automaticSourceIds: ['pdf-escort-fighter-wing'] });
+});

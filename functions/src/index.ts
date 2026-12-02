@@ -27764,7 +27764,9 @@ function wolfRangeSupportAvailability(input: Readonly<{
     const group = typeof holderGroupId === 'string'
       ? fleetGroups.map((snapshot) => fleetGroupRecord(snapshot.data())).find((candidate) => candidate?.id === holderGroupId)
       : undefined;
-    const holderIsCurrent = !!holder && holder.get('role') === 'player' && holder.get('replacementStatus') == null &&
+    // A pending or applied replacement role ends the holder's range choice, as for the role's owners.
+    const holderIsCurrent = !!holder && holder.get('role') === 'player' &&
+      replacementAuthorityAllowsRole(holder.get('replacementRoleId'), roleId, holder.get('replacementStatus')) &&
       !isKickedRecord(holder) && playerEscapeState(holder) === undefined && !!group &&
       fleetGroupMemberShipId([group], holder.id, group.id) === custody.hostShipId;
     const ownerUid = holderIsCurrent ? custody.holderUid : undefined;
