@@ -1497,7 +1497,8 @@ export const ACTION_ADMISSION = {
       'expectedOrigin',
     ],
     callSite: 'Same small-ship Captain replacement authority as the workspace; the current host ' +
-      'coordinate is compared with expectedOrigin like a revision.',
+      'coordinate is compared with expectedOrigin like a revision.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: the injected small-ship Captain authority (an active ' +
       'player; a pending replacement, then an escaping player, refused; a live GM instance or the craft\'s ' +
       'Captain replacement role), then only the entitled Captain, never a GM, may jump.',
@@ -1697,7 +1698,8 @@ export const ACTION_ADMISSION = {
       'is not connected (canOperateRole), with replacement authority allowing it; officer ' +
       'dispensers may need a second connected officer\'s approval; Press shuttle needs the active ' +
       'Press Officer holder with no core station. GM path: live instance plus a ship console write ' +
-      'grant for that ship. AEGIS dispenser disabled; one use per ship except Press.',
+      'grant for that ship. AEGIS dispenser disabled; one use per ship except Press.' +
+      ' While the fleet is split (#647), a player may fire only a dispenser on a ship in their current part of the fleet; the Press shuttle and the GM path are unchanged.',
     handlerAuthorization: 'Before the Press receipt, as before: a pending replacement, a GM\'s ship ' +
       'write grant, active gameplay, the ship, the Press holder or console rule, a spent dispenser ' +
       'and the role\'s firing decision.',
@@ -2111,7 +2113,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the current Gorgoneion Captain replacement role (replacementRoleId ' +
       '\'gorgoneion-captain\', no pending replacementStatus, no seat or active console); Gorgoneion ' +
       'must be admitted, docked at the expected host and not in mutiny; live unpaused Coordination ' +
-      'window only; no GM path.',
+      'window only; no GM path.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
       'Captain refusal (permission-denied), then anyone but the current Gorgoneion Captain replacement.',
   },
@@ -2141,7 +2144,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the current Warrior Captain replacement role (replacementRoleId ' +
       '\'warrior-captain\', no pending replacementStatus, no seat or active console); Warrior must be ' +
       'admitted, docked at the expected host and not in mutiny; live unpaused Coordination window ' +
-      'only; no GM path.',
+      'only; no GM path.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
       'Captain refusal (permission-denied), then anyone but the current Warrior Captain replacement.',
   },
@@ -2453,7 +2457,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path must hold the small-craft Captain replacement role for that craft ' +
       '(replacementRoleId, activeConsoleRoleId null, no pending replacement); GM path needs no ' +
       'scoped ship grant; craft docked with an active host and not in mutiny; Maintenance action ' +
-      'phase.',
+      'phase.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part); the GM path is exempt.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement is refused, and the craft must be ' +
       'well formed and docked with an active host, except when a retry\'s receipt binds the host it was ' +
       'committed with.',
@@ -2488,7 +2493,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision', 'targetExpectedRevision'],
     callSite: 'Player path must hold the Vulcan Captain replacement role (activeConsoleRoleId ' +
       'null; pending replacement refused by requirePlayerShipActionAuthority); GM path needs no ' +
-      'scoped grant; Vulcan docked with an active host and not in mutiny; Transfer action phase.',
+      'scoped grant; Vulcan docked with an active host and not in mutiny; Transfer action phase.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part), and so must the target ship; the GM path is exempt.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement is refused, and Vulcan must be ' +
       'well-formed and docked with an active fleet host.',
   },
@@ -2891,7 +2897,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the sole current base Capybara Captain replacement role holder ' +
       '(replacementRoleId \'capybara-small-captain\', no pending replacementStatus, no seat or active ' +
       'console); base-capybara vessel mode, small ship admitted, docked at the expected host and ' +
-      'not in mutiny; live unpaused Coordination window only; no GM path.',
+      'not in mutiny; live unpaused Coordination window only; no GM path.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player, or anyone but the sole ' +
       'current base Capybara Captain replacement, hears the Captain refusal (permission-denied).',
   },
