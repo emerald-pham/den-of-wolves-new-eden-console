@@ -336,3 +336,29 @@ it('keeps both airspace-window countdowns at the lower left of compact and expan
   const css = readFileSync('src/index.css', 'utf8');
   expect(css).toMatch(/\.turn-phase-timer\[data-tone=['"]blue['"]\][^}]*color:\s*var\(--cic-cyan-hot\)/);
 });
+
+// #648: the expanded DRADIS names its perspective ship with the contact, so a
+// split fleet's contact reaches only the part holding that ship.
+it('triggers an unknown contact from the expanded DRADIS perspective ship (#648)', async () => {
+  const user = userEvent.setup();
+  const session = {
+    id: 's1', name: 'Table one', joinCode: '4821', phase: 'active' as const, ownerUid: 'u1',
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  useSessionStore.getState().setIdentity(session, {
+    uid: 'u1', sessionId: 's1', displayName: 'GM', role: 'gm', seatId: null,
+    joinedAt: '2026-01-01T00:00:00.000Z',
+  });
+  useSessionStore.getState().setGmInstance({
+    id: 'gm-1', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
+    deviceLabel: 'Mac / Chrome', claimedAt: '2026-01-01T00:00:00.000Z',
+  });
+  useSessionStore.getState().setConnection('live');
+  vi.mocked(triggerDradisContact).mockResolvedValue(undefined);
+  render(<ShipPlot hostile={false} aboard viewerId="icebreaker" ambientSession={session} />);
+
+  await user.click(screen.getByRole('button', { name: /zoom into dradis/i }));
+  const effects = screen.getByRole('region', { name: /gm dradis effects/i });
+  await user.click(within(effects).getByRole('button', { name: /trigger unknown contact/i }));
+  expect(triggerDradisContact).toHaveBeenCalledWith('icebreaker');
+});

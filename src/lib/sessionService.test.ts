@@ -6230,3 +6230,16 @@ describe('Fighter rebuild after combat losses', () => {
   });
 
 });
+
+// #648: while the fleet is split, a DRADIS contact reaches only the part that
+// holds the facilitator's DRADIS perspective ship.
+it('sends the facilitator\'s DRADIS perspective ship with an unknown contact (#648)', async () => {
+  prepareHackingAckGm();
+  const callable = Object.assign(vi.fn(async () => ({ data: { triggeredAt: '2026-10-03T12:00:00.000Z' } })),
+    { stream: vi.fn() });
+  vi.mocked(httpsCallable).mockReturnValue(callable as never);
+
+  await triggerDradisContact('icebreaker');
+  expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'triggerDradisContact');
+  expect(callable.mock.calls[0]).toEqual([{ sessionId: 's1', instanceId: 'instance-1', viewerShipId: 'icebreaker' }]);
+});

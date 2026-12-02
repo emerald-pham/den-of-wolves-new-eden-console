@@ -288,3 +288,34 @@ describe('how a ship reached New Eden in the member session (#587)', () => {
     expect(value.shipActionClosures).toEqual({ shepherd: { reason: 'reached-new-eden', via: 'ring', cycle: 4 } });
   });
 });
+
+// #648: while the fleet is split, the DRADIS contact alarm and the pursuit
+// emergency marker reach only the parts they concern. With no part recorded
+// (an unsplit fleet) every member sees them, as before.
+describe('split fleet alarms', () => {
+  const marker = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2,
+    openedAt: '2026-10-02T12:00:00.000Z' };
+  const scope = (groupId: string) => ({ groupId, vesselIds: groupId === 'fleet-1' ? ['aegis'] : ['shepherd'] });
+
+  it('shows a DRADIS contact only to the part it was triggered for', () => {
+    const contact = { ...root, dradisContactTriggeredAt: '2026-10-02T12:00:00.000Z' };
+    const split = { ...contact, dradisContactGroupId: 'fleet-1' };
+    expect(memberSessionProjection(split, scope('fleet-1'))).toHaveProperty('dradisContactTriggeredAt');
+    expect(memberSessionProjection(split, scope('fleet-2'))).not.toHaveProperty('dradisContactTriggeredAt');
+    expect(memberSessionProjection(split, { groupId: 'gm', vesselIds: ['aegis', 'shepherd'] }))
+      .toHaveProperty('dradisContactTriggeredAt');
+    expect(memberSessionProjection(contact, scope('fleet-2'))).toHaveProperty('dradisContactTriggeredAt');
+    expect(memberSessionProjection(split, scope('fleet-1'))).not.toHaveProperty('dradisContactGroupId');
+  });
+
+  it('shows the pursuit emergency marker only to the parts at risk', () => {
+    const paused = { ...root, pursuitEmergencyWindow: marker };
+    const split = { ...paused, pursuitEmergencyGroupIds: ['fleet-1'] };
+    expect(memberSessionProjection(split, scope('fleet-1'))).toHaveProperty('pursuitEmergencyWindow');
+    expect(memberSessionProjection(split, scope('fleet-2'))).not.toHaveProperty('pursuitEmergencyWindow');
+    expect(memberSessionProjection({ ...paused, pursuitEmergencyGroupIds: [] }, scope('fleet-1')))
+      .not.toHaveProperty('pursuitEmergencyWindow');
+    expect(memberSessionProjection(paused, scope('fleet-2'))).toHaveProperty('pursuitEmergencyWindow');
+    expect(memberSessionProjection(split, scope('fleet-1'))).not.toHaveProperty('pursuitEmergencyGroupIds');
+  });
+});
