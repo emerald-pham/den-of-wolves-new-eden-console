@@ -559,4 +559,33 @@ that hard-coded issues #91–#94 as open briefs, which the 0.5.89 closeout had
 closed; a test-only commit (`170f9fee6`) makes them pick still-open briefs
 from the saved snapshot. Only this record changed after the final run.
 
-PENDING (orchestrator): the pull request, its CI result, the merge, the Deploy workflow run, the live `build-version.json`, the issues closed on this evidence and the prompt status.
+**Pull request and CI.** [#653](https://github.com/emerald-pham/den-of-wolves-new-eden-console/pull/653)
+opened from `integration/pc10-7-8-20261201` with native auto-merge (merge
+commit). The first `verify` run, at `e1d93feef`, failed in the large-text
+check: on Linux, headless Chromium hinted fonts fully and rounded every glyph
+advance to a whole pixel, so the SF Mono-width face painted 0.620em and the
+width guard stopped twelve SF Mono-width checks before any layout was
+measured. A test-only commit (`4fe695c16`) launches that check's Chromium
+with `--font-render-hinting=none`; no assertion changed. `verify`,
+`closing-keywords` and `deploy-targets` then passed at `4fe695c16`.
+
+**Merge and deploy.** Auto-merge merged #653 at 2026-12-02 04:51 UTC as
+`6cfe25a58`. The `push` Deploy run 46812901698 on that commit succeeded
+(targets selected, the verified tree reused, deploy green), and
+`https://dow-new-eden-console.web.app/build-version.json` reports `0.5.90`.
+Gameplay on the live site was not played.
+
+**Tracker.** Closed through the tracker with this record as evidence: briefs
+G1 #122, G2 #123, G3 #124, C4A #86, C4B #87, C4 #85, H1 #125, H2 #126, H3 #127
+and V2 #117, and the PC10.3 parents L1 #99, L2 #100, L3 #101 and T2 #103,
+whose children are all closed. P648 (#70) is done; P584 (#56), P641 (#67) and
+P642 (#68) are partial because PT2 #135 is still open, and P585 (#57) is
+partial because C5's played scenario is owed, so C5 #88 stays open. The
+catalog reads 715/751. Closed with evidence comments: the refinement children
+G1.1–G3.3, C4A.1–C4.4, H3.1–H3.3 and C5.1–C5.5 (met at their test boundary;
+the remaining gap lives on #88), the PC10.3 leftovers #242, #244, #247 and
+#252, and the met candidates #605, #606, #608–#612, #614, #615, #618, #622,
+#626–#628, #634, #636–#638 and #640–#643 and #650. #596 stays open: the
+fleet-split work found that a Wolf attack on a split fleet stalls at
+targeting, fixed by #648 on `integration/fleet-split-20261202` and not yet
+released.
