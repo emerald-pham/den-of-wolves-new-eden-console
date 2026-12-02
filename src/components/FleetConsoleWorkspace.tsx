@@ -16,6 +16,7 @@ import WolfBoardingSpecialChoicePanel from './WolfBoardingSpecialChoicePanel';
 import WolfEscortRangeActionPanel from './WolfEscortRangeActionPanel';
 import { useSessionStore } from '@/store/useSessionStore';
 import { aegisBattleSheetOperator } from '@/lib/aegisBattleSheet';
+import AegisBattleSheetNotice from './AegisBattleSheetNotice';
 
 interface Props {
   readonly ship: Ship;
@@ -96,11 +97,7 @@ export default function FleetConsoleWorkspace({
         shipState={shipState}
       />
       {admiralOperatesBattleSheet && <>
-        <section className="aegis-cnc-panel cic-frame" aria-labelledby="aegis-battle-sheet-title">
-          <header className="aegis-cnc-panel__header"><div><p>Wolf attack // AEGIS defense</p>
-            <h3 id="aegis-battle-sheet-title">AEGIS Battle Sheet</h3></div></header>
-          <p className="aegis-cnc-panel__guidance">No Executive Officer is seated, so you fire the AEGIS weapons and use Command and Control.</p>
-        </section>
+        <AegisBattleSheetNotice />
         <AegisEnrichedWarheadPanel consoleLocked={projectedConsoleLock} operator="admiral" />
         <AegisCommandAndControlPanel consoleLocked={projectedConsoleLock} operator="admiral" />
         {writable && <WolfRangeActionPanel operator="admiral" />}
