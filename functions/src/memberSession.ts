@@ -207,6 +207,15 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
       : root.currentMemberIsPresident === true;
   } else { delete result.presidentialOffices;delete result.currentMemberIsPresident; }
   const currentMemberIsPresident = result.currentMemberIsPresident === true;
+  // #648: on a split fleet the DRADIS contact and the pursuit emergency marker
+  // reach only their parts. With no part recorded every member sees them.
+  if (scope.groupId !== 'gm') {
+    if (root.dradisContactGroupId !== undefined && root.dradisContactGroupId !== scope.groupId) {
+      delete result.dradisContactTriggeredAt;
+    }
+    if (root.pursuitEmergencyGroupIds !== undefined && (!Array.isArray(root.pursuitEmergencyGroupIds) ||
+        !root.pursuitEmergencyGroupIds.includes(scope.groupId))) delete result.pursuitEmergencyWindow;
+  }
   result.pressClaimed = root.pressClaimed === true || typeof root.pressHolderUid === 'string';
   for (const key of MEMBER_VESSEL_MAP_FIELDS) result[key] = selectedMap(root[key], ships);
   result.smallShipStates = selectedMap(smallShips, ships);

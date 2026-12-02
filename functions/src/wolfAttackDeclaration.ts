@@ -64,6 +64,8 @@ export interface WolfAttackStageState {
   /** The selected independent pursuit scope is private attack authority. */
   readonly targetGroupId?: string;
   readonly targetGroupVesselIds?: readonly string[];
+  /** #648: on a split fleet, the attacked part, the only members who may read the attack view. */
+  readonly audienceGroupId?: string;
   readonly threatSiteCode?: WolfAttackCompositionKind;
   readonly threatSourceId?: string;
   /** A P Station repeat's survivor damage from the attack it follows, by roster index. */

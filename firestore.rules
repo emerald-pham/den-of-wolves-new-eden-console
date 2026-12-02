@@ -1260,8 +1260,12 @@ service cloud.firestore {
             'type', 'schemaVersion', 'sessionId', 'attackId', 'turn', 'revision',
             'status', 'phase', 'currentStep', 'range', 'deadlineAt', 'serverTime',
             'visibility', 'redaction', 'results', 'remainingThreatCount', 'returningThreatCount',
-            'battleSheetOperator'
+            'battleSheetOperator', 'audienceGroupId'
           ]) &&
+          // #648: on a split fleet only the attacked part (and facilitators) read the view.
+          (!('audienceGroupId' in resource.data) ||
+            (resource.data.audienceGroupId is string &&
+              (isGm(sessionId) || isCurrentFleetGroupHistoryReader(sessionId, resource.data.audienceGroupId)))) &&
           // Which console the server lets operate the AEGIS Battle Sheet; never a uid.
           (!('battleSheetOperator' in resource.data) ||
             resource.data.battleSheetOperator in ['executive-officer', 'admiral']) &&

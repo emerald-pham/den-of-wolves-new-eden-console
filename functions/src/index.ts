@@ -14920,12 +14920,13 @@ function requireAceSourceOfficerAndSameFleet(
   aceUid: string,
   fleetGroups: readonly DocumentSnapshot[],
   players: readonly DocumentSnapshot[],
+  attack: DocumentSnapshot,
 ): void {
   const roleId = sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124-pdf-colonel' : 'wing-commander';
   const shipId = sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis';
   if (sourceId === 'pdf-escort-fighter-wing') requirePdfColonel(officer);
   else requireAegisWingCommanderPlayer(officer, officerUid);
-  const owners = currentWolfRoleOwners(players, fleetGroups, roleId, shipId);
+  const owners = currentWolfRoleOwners(players, fleetGroups, roleId, shipId, attack);
   if (owners.length !== 1 || owners[0]?.id !== officerUid ||
       currentPlayerShipInGroups(officer, officerUid, fleetGroups) !== shipId) {
     throw new HttpsError('permission-denied', 'The current source commander must be aboard the fighter source host.');
@@ -15048,7 +15049,7 @@ function pdfFighterAceTargetRoster(
   const calculation = state.get('calculationReceipt');
   const receipt = isRecord(calculation) && (calculation.step === WOLF_ATTACK_DECLARATION_STEP ||
     state.get('status') === 'resolved' && calculation.type === 'wolf-combat-calculation')
-    ? parseWolfTargetingReceipt(calculation.targeting) : undefined;
+    ? parseWolfTargetingReceipt(calculation.targeting, wolfAttackReceiptRing(session, state)) : undefined;
   if (!receipt) throw commandError('failed-precondition', 'The current Fighter Ace target contacts are unavailable.', 'conflict');
   let ring: WolfTargetRing;
   try { ring = configuredWolfTargetRingForAttack(session, state); } catch {
@@ -15265,7 +15266,7 @@ export const getPdfFighterAcePermissionView = onCall<{
   let aceAvailable = false;
   if (ace && currentPlayerShipInGroups(ace, ace.id, fleetGroups.docs) === 'refinery-124' &&
       currentPlayerFleetGroupId(ace) === currentPlayerFleetGroupId(officer)) {
-    requireAceSourceOfficerAndSameFleet(sourceId, officer, ace, uid, ace.id, fleetGroups.docs, players.docs);
+    requireAceSourceOfficerAndSameFleet(sourceId, officer, ace, uid, ace.id, fleetGroups.docs, players.docs, state);
     aceAvailable = true;
   }
   const view = pdfFighterAcePermissionView(sessionId, session, state, pdfWing, sourceId, aceAvailable);
@@ -15392,7 +15393,7 @@ export const grantPdfFighterAcePermission = onCall<{
           throw commandError('failed-precondition', 'There is no unique current P.D.F. Fighter Ace available.', 'conflict');
         }
         const ace = aceOwners[0]!;
-        requireAceSourceOfficerAndSameFleet(sourceId, officer, ace, uid, ace.id, fleetGroups.docs, players.docs);
+        requireAceSourceOfficerAndSameFleet(sourceId, officer, ace, uid, ace.id, fleetGroups.docs, players.docs, state);
         const source = pdfFighterAceSourceState(session, state, pdfWing, sourceId);
         if (fighterAceOrdinaryChoiceIndexes(state, sourceId, current.range).includes(fighterIndex)) {
           throw commandError('failed-precondition', 'This fighter already has an ordinary range action.', 'conflict');
@@ -15650,7 +15651,7 @@ export const commitPdfFighterAceCombat = onCall<{
           const sourceOfficer = players.docs.find((candidate) => candidate.id === boundPermission.actorUid);
           if (!sourceOfficer) throw new HttpsError('permission-denied', 'The source commander is no longer current.');
           requireAceSourceOfficerAndSameFleet(sourceId, sourceOfficer, player, boundPermission.actorUid, uid,
-            fleetGroups.docs, players.docs);
+            fleetGroups.docs, players.docs, state);
           const source = pdfFighterAceSourceState(session, state, pdfWing, sourceId);
           if (source.snapshot.fighters <= fighterIndex) {
             throw commandError('failed-precondition', 'The authorized fighter slot is no longer available.', 'stale-revision');
@@ -21252,31 +21253,58 @@ export const kickPlayer = onCall(async (request) => {
   });
 });
 
-/** Start one shared DRADIS transit from an active, named GM browser. */
+/**
+ * Start one shared DRADIS transit from an active, named GM browser. While the
+ * fleet is split it reaches only the part holding the GM's DRADIS perspective
+ * ship (#648).
+ */
 export const triggerDradisContact = onCall<{
   sessionId?: string;
   instanceId?: string;
+  viewerShipId?: string;
 }>(async (request) => {
   const uid = requireSignedInUid(request.auth);
   const action = requireGmInstanceRequest(request.data ?? {});
+  const viewerShipId: unknown = request.data?.viewerShipId;
+  if (viewerShipId !== undefined && (typeof viewerShipId !== 'string' || !/^[\w-]{1,80}$/.test(viewerShipId))) {
+    throw new HttpsError('invalid-argument', 'The DRADIS perspective ship is invalid.');
+  }
   const sessionRef = db.doc(`sessions/${action.sessionId}`);
   const playerRef = db.doc(`sessions/${action.sessionId}/players/${uid}`);
   const instanceRef = db.doc(`sessions/${action.sessionId}/gmInstances/${action.instanceId}`);
+  const groupsRef = db.collection(`sessions/${action.sessionId}/fleetGroups`);
   const triggeredAt = Timestamp.now();
 
   await db.runTransaction(async (tx) => {
-    const [session, player, instance] = await Promise.all([
+    const [session, player, instance, groupSnapshots] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(instanceRef),
+      tx.get(groupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     if (!isLiveGmInstance(instance, player, uid)) {
       throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
     }
     requireActiveGameplayPhase(session);
+    const groups = groupSnapshots.docs.map((snapshot) => fleetGroupRecord(snapshot.data()));
+    if (groups.some((group) => !group)) {
+      throw new HttpsError('failed-precondition', 'The fleet groups are malformed.');
+    }
+    let part: Record<string, unknown> = {};
+    if (groups.length > 1) {
+      const group = typeof viewerShipId === 'string'
+        ? groups.find((candidate) => candidate!.vesselIds.includes(viewerShipId)) : undefined;
+      if (!group) {
+        throw new HttpsError('invalid-argument', 'Choose a DRADIS perspective ship in one part of the split fleet.');
+      }
+      part = { dradisContactGroupId: group.id };
+    } else if (session.get('dradisContactGroupId') !== undefined) {
+      part = { dradisContactGroupId: FieldValue.delete() };
+    }
     tx.update(sessionRef, {
       dradisContactTriggeredAt: triggeredAt,
+      ...part,
       updatedAt: FieldValue.serverTimestamp(),
     });
   });
@@ -26429,6 +26457,23 @@ function requirePreparationForSelectedAttack(
   }
 }
 
+/**
+ * #648: while the fleet is split, only the attacked part's ships defend a Wolf
+ * attack. An attack with no stored part is defended by every active ship, as
+ * before; a malformed part defends with no ship (fail closed).
+ */
+function wolfAttackDefends(attack: DocumentSnapshot, shipId: string): boolean {
+  const part = attack.get('targetGroupVesselIds');
+  return part === undefined || (Array.isArray(part) && part.includes(shipId));
+}
+
+/** A defender's command from a ship in another part of a split fleet is refused (#648). */
+function requireWolfAttackDefenderShip(attack: DocumentSnapshot, shipId: string): void {
+  if (!wolfAttackDefends(attack, shipId)) {
+    throw new HttpsError('permission-denied', 'Only ships in the attacked part of the fleet can defend this attack.');
+  }
+}
+
 function wolfAttackActiveVesselIds(session: DocumentSnapshot): readonly string[] {
   const stored = session.get('activeVesselIds');
   if (!Array.isArray(stored) || stored.length === 0 ||
@@ -26486,6 +26531,11 @@ function configuredWolfTargetRingForGroup(
     throw commandError('failed-precondition', 'The selected fleet group has no valid combat targets.', 'conflict');
   }
   return ring;
+}
+
+/** The attack's configured ring for reading its receipt (#648), or none when the authority cannot supply one. */
+function wolfAttackReceiptRing(session: DocumentSnapshot, state: DocumentSnapshot): WolfTargetRing | undefined {
+  try { return configuredWolfTargetRingForAttack(session, state); } catch { return undefined; }
 }
 
 /** The target ring an attack's stored receipt was declared with, or none when it has no receipt yet. */
@@ -27458,6 +27508,9 @@ export const declareWolfAttack = onCall<{
           ...(inputs.carryover ? { carryover: inputs.carryover } : {}),
           targetGroupId: inputs.targetGroupId,
           targetGroupVesselIds: [...inputs.targetGroupVesselIds],
+          // #648: while the fleet is split, only the attacked part reads the member attack view.
+          ...(wolfAttackActiveVesselIds(session).some((shipId) => !inputs.targetGroupVesselIds.includes(shipId))
+            ? { audienceGroupId: inputs.targetGroupId } : {}),
           ...(inputs.window.threatSiteCode ? { threatSiteCode: inputs.window.threatSiteCode } : {}),
           ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
           ...(inputs.pStationSequence ? { pStationSequence: inputs.pStationSequence } : {}),
@@ -27687,7 +27740,10 @@ function currentWolfAegisBattleSheetOperators(
   players: readonly DocumentSnapshot[],
   fleetGroupSnapshots: readonly DocumentSnapshot[],
   operatorRoleId: AegisBattleSheetOperatorRoleId,
+  attack: DocumentSnapshot,
 ): readonly DocumentSnapshot[] {
+  // #648: AEGIS in another part of a split fleet has no Battle Sheet operator for this attack.
+  if (!wolfAttackDefends(attack, 'aegis')) return [];
   const groups = fleetGroupSnapshots.flatMap((snapshot) => {
     const group = fleetGroupRecord(snapshot.data());
     return group ? [group] : [];
@@ -27735,7 +27791,10 @@ function currentWolfRoleOwners(
   fleetGroupSnapshots: readonly DocumentSnapshot[],
   roleId: string,
   vesselId: string,
+  attack: DocumentSnapshot,
 ): readonly DocumentSnapshot[] {
+  // #648: a source ship in another part of a split fleet has no owner for this attack.
+  if (!wolfAttackDefends(attack, vesselId)) return [];
   const groups = fleetGroupSnapshots.flatMap((snapshot) => {
     const group = fleetGroupRecord(snapshot.data());
     return group ? [group] : [];
@@ -27846,8 +27905,9 @@ function wolfFighterLaunchGateState(input: Readonly<{
 
   const activeRoles = sessionActiveRoleIds(session);
   const activeVessels = wolfAttackActiveVesselIds(session);
-  if (activeRoles.includes('wing-commander') && activeVessels.includes('aegis')) {
-    const owners = currentWolfRoleOwners(players, fleetGroups, 'wing-commander', 'aegis');
+  // #648: a source in another part of a split fleet takes no part in this attack.
+  if (activeRoles.includes('wing-commander') && activeVessels.includes('aegis') && wolfAttackDefends(attack, 'aegis')) {
+    const owners = currentWolfRoleOwners(players, fleetGroups, 'wing-commander', 'aegis', attack);
     for (const wingId of ['fighter-wing-alpha', 'fighter-wing-bravo'] as const) {
       const view = aegisFighterWingLaunchView(session.id, session, attack, wingId);
       consider(wingId, 'wing-commander', view.eligible, view.launched, owners.length > 0,
@@ -27864,14 +27924,15 @@ function wolfFighterLaunchGateState(input: Readonly<{
     battleActions.some((action) => isRecord(action) && action.craftId === craftId &&
       action.kind === kind && action.ownerRoleId === ownerRoleId);
 
-  if (registered('pdf-escort-fighter-wing', 'fighter-wing', 'refinery-124-pdf-colonel')) {
-    const owners = currentWolfRoleOwners(players, fleetGroups, 'refinery-124-pdf-colonel', 'refinery-124');
+  if (registered('pdf-escort-fighter-wing', 'fighter-wing', 'refinery-124-pdf-colonel') &&
+      wolfAttackDefends(attack, 'refinery-124')) {
+    const owners = currentWolfRoleOwners(players, fleetGroups, 'refinery-124-pdf-colonel', 'refinery-124', attack);
     const view = pdfEscortWingLaunchView(session.id, session, attack, pdfWing);
     consider('pdf-escort-fighter-wing', 'refinery-124-pdf-colonel', view.eligible, view.launched,
       owners.length > 0, view.reason ?? 'source-ineligible');
   }
-  if (registered('maliades', 'shuttle', 'dione-engineer')) {
-    const owners = currentWolfRoleOwners(players, fleetGroups, 'dione-engineer', 'dione');
+  if (registered('maliades', 'shuttle', 'dione-engineer') && wolfAttackDefends(attack, 'dione')) {
+    const owners = currentWolfRoleOwners(players, fleetGroups, 'dione-engineer', 'dione', attack);
     const view = dioneMaliadesLaunchView(session.id, session, attack);
     consider('maliades', 'dione-engineer', view.eligible, view.launched,
       owners.length > 0, view.reason ?? 'source-ineligible');
@@ -28033,9 +28094,11 @@ function wolfRangeSupportAvailability(input: Readonly<{
       isRecord(action) && action.craftId === sourceId && action.kind === 'shuttle' && action.ownerRoleId === roleId);
     if (!activeRoles.includes(roleId) || !registered) return empty(roleId);
     if (!activeVessels.includes(vesselId)) return empty(roleId);
-    const owners = currentWolfRoleOwners(players, fleetGroups, roleId, vesselId);
+    const owners = currentWolfRoleOwners(players, fleetGroups, roleId, vesselId, attack);
     if (owners.length > 1) throw commandError('failed-precondition', `The ${sourceId} source owner is ambiguous.`, 'conflict');
     const custody = wolfRangeSupportShuttleHost(session, sourceId, roleId);
+    // #648: a support craft docked in another part of a split fleet takes no part in this attack.
+    if (!wolfAttackDefends(attack, custody.hostShipId)) return empty(roleId);
     const holder = players.find((player) => player.id === custody.holderUid);
     const holderGroupId = holder?.get('fleetGroupId');
     const group = typeof holderGroupId === 'string'
@@ -28066,6 +28129,7 @@ function wolfRangeSupportAvailability(input: Readonly<{
     smallShipId: 'gorgoneion', expansion: session.get('expansion'), capybaraEnabled: session.get('capybaraEnabled') });
   const smallShip = storedSmallShipState(session, 'gorgoneion');
   if (!admitted || !smallShip?.hostShipId) return { ...empty(roleId), applicable: true };
+  if (!wolfAttackDefends(attack, smallShip.hostShipId)) return empty(roleId);
   const captains = currentWolfGorgoneionCaptains(players);
   if (captains.length > 1) throw commandError('failed-precondition', 'The Gorgoneion Captain is ambiguous.', 'conflict');
   const captain = captains[0];
@@ -28099,8 +28163,9 @@ function collectWolfEscortRangeChoices(input: Readonly<{
   const maliadesActive = maliades.attackId === attackId && maliades.attackCycle === input.turn && maliades.launched && !maliades.destroyed;
   if ((pdfActive && launchChoices['pdf-escort-fighter-wing']?.status !== 'launched') ||
       (maliadesActive && launchChoices.maliades?.status !== 'launched')) return { status: 'unsupported' };
-  const colonels = currentWolfRoleOwners(input.players, input.fleetGroups, 'refinery-124-pdf-colonel', 'refinery-124');
-  const engineers = currentWolfRoleOwners(input.players, input.fleetGroups, 'dione-engineer', 'dione');
+  const colonels = currentWolfRoleOwners(input.players, input.fleetGroups, 'refinery-124-pdf-colonel', 'refinery-124',
+    input.attack);
+  const engineers = currentWolfRoleOwners(input.players, input.fleetGroups, 'dione-engineer', 'dione', input.attack);
   const control = parseShuttleControl(input.session.get('shuttleControl'));
   if (colonels.length > 1 || engineers.length > 1 || (maliadesActive && !control?.maliades)) return { status: 'unsupported' };
   return collectWolfEscortRange({ attackId, turn: input.turn, range: input.range,
@@ -28365,7 +28430,7 @@ function collectWolfAegisFighterRangeChoices(input: Readonly<{
   const launchWindowOpen = sessionActiveRoleIds(input.session).includes('wing-commander') &&
     wolfAttackActiveVesselIds(input.session).includes('aegis');
   const owners = launchWindowOpen
-    ? currentWolfRoleOwners(input.players, input.fleetGroups, 'wing-commander', 'aegis') : [];
+    ? currentWolfRoleOwners(input.players, input.fleetGroups, 'wing-commander', 'aegis', input.attack) : [];
   const launchedWings = (['fighter-wing-alpha', 'fighter-wing-bravo'] as const)
     .filter((wingId) => rawCombat.wings[wingId].launched && rawCombat.wings[wingId].fighters > 0);
   if (launchedWings.length === 0) {
@@ -28619,7 +28684,7 @@ function wolfAttackDecisionSummary(
   const calculation = state.get('calculationReceipt');
   const preTargetForceField = isRecord(calculation) && calculation.step === 'pre-target-force-field';
   const targeting = isRecord(calculation) && calculation.step === WOLF_ATTACK_DECLARATION_STEP
-    ? parseWolfTargetingReceipt(calculation.targeting) : undefined;
+    ? parseWolfTargetingReceipt(calculation.targeting, wolfAttackReceiptRing(session, state)) : undefined;
   const groups = fleetGroupSnapshots.flatMap((snapshot) => {
     const group = fleetGroupRecord(snapshot.data());
     return group ? [group] : [];
@@ -28637,7 +28702,7 @@ function wolfAttackDecisionSummary(
   const commanders = players.filter((player) => player.get('role') === 'player' &&
     player.get('replacementRoleId') === 'wolf-commander');
   // The Battle Sheet operator: the seated Executive Officer, or the Admiral with that seat vacant (#628).
-  const executiveOfficers = currentWolfAegisBattleSheetOperators(players, fleetGroupSnapshots, battleSheetOperator);
+  const executiveOfficers = currentWolfAegisBattleSheetOperators(players, fleetGroupSnapshots, battleSheetOperator, state);
   const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
   const noConfiguredOperator = battleSheetOperator === 'admiral' ? 'no-configured-admiral' : 'no-configured-executive-officer';
   const noCurrentOperator = battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
@@ -28803,11 +28868,11 @@ function wolfAttackDecisionSummary(
       : { status: 'pending', reason: 'malformed-combat-roster', targets: [] };
   }
 
-  const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis');
+  const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state);
   let warheadStatus: 'pending' | 'enriched' | 'passed' | 'unavailable' = 'unavailable';
   try { warheadStatus = currentAegisEnrichedWarheads(state) ??
     (currentStep === WOLF_ATTACK_DECLARATION_STEP && warheadOwners.length > 0 &&
-      sessionActiveRoleIds(session).includes(battleSheetOperator) && aegisEnrichedWarheadAvailable(session, turn as number)
+      sessionActiveRoleIds(session).includes(battleSheetOperator) && aegisEnrichedWarheadAvailable(session, turn as number, state)
       ? 'pending' : 'unavailable'); } catch { /* malformed authority remains unavailable */ }
   return {
     battleSheetOperator,
@@ -29622,8 +29687,8 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
       let warheadStatus: ReturnType<typeof currentAegisEnrichedWarheads>;
       try { warheadStatus = currentAegisEnrichedWarheads(state); } catch { return; }
       const warheadOwner = sessionActiveRoleIds(session).includes(battleSheetOperator) &&
-        currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis').length > 0;
-      if (!warheadStatus && warheadOwner && aegisEnrichedWarheadAvailable(session, turn as number)) return;
+        currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state).length > 0;
+      if (!warheadStatus && warheadOwner && aegisEnrichedWarheadAvailable(session, turn as number, state)) return;
       const currentCalculation = state.get('calculationReceipt');
       const forceFieldChoice = state.get('forceFieldChoice');
       if (isRecord(currentCalculation) && currentCalculation.step === 'pre-target-force-field') {
@@ -29704,7 +29769,7 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
       const isCharged = aegisCommandAndControlChargeState(session, inputs.turn);
       const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
       const hasCurrentExecutiveOfficer =
-        currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, battleSheetOperator).length > 0;
+        currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, battleSheetOperator, state).length > 0;
       const canRedirect = executiveOfficerRoleConfigured && hasCurrentExecutiveOfficer && isCharged &&
         isDamaged === 'undamaged' && inputs.receipt.rolls.length > 0 &&
         !usedRedirect && !passCommitted;
@@ -29810,7 +29875,7 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     if (rangeBundles.status === 'waiting' || rangeBundles.status === 'unsupported') return;
     const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
     const hasCurrentExecutiveOfficer = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis') &&
-      currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis').length > 0;
+      currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state).length > 0;
     const fixedTargets = rangeBundles.actionTargets;
     const needsExecutiveAssignments = inputs.actions.length > 0 || rangeBundles.actions.some(({ actionId }) => !fixedTargets[actionId]);
     if (hasCurrentExecutiveOfficer && needsExecutiveAssignments) return;
@@ -30127,8 +30192,8 @@ export const advanceWolfAttackToLongRange = onCall<{
         const warheadOperator = await readAegisBattleSheetOperator(tx, change.sessionId, players.docs);
         if (currentAegisEnrichedWarheads(state) === null &&
             sessionActiveRoleIds(session).includes(warheadOperator) &&
-            currentWolfRoleOwners(players.docs, warheadGroups.docs, warheadOperator, 'aegis').length > 0 &&
-            aegisEnrichedWarheadAvailable(session, inputs.turn)) {
+            currentWolfRoleOwners(players.docs, warheadGroups.docs, warheadOperator, 'aegis', state).length > 0 &&
+            aegisEnrichedWarheadAvailable(session, inputs.turn, state)) {
           throw commandError('failed-precondition', warheadOperator === 'admiral'
             ? 'The Admiral must enrich warheads or pass before Long Range.'
             : 'The current Executive Officer must enrich warheads or pass before Long Range.', 'invalid-phase');
@@ -30303,7 +30368,7 @@ function wolfCommanderTargetingInputs(
   if (!isRecord(rawCalculationReceipt) || rawCalculationReceipt.step !== WOLF_ATTACK_DECLARATION_STEP) {
     throw commandError('failed-precondition', 'The Wolf targeting receipt is unavailable.', 'conflict');
   }
-  const receipt = parseWolfTargetingReceipt(rawCalculationReceipt.targeting);
+  const receipt = parseWolfTargetingReceipt(rawCalculationReceipt.targeting, wolfAttackReceiptRing(session, state));
   if (!receipt) {
     throw commandError('failed-precondition', 'The Wolf targeting receipt is malformed.', 'conflict');
   }
@@ -30612,11 +30677,11 @@ function requireConsoleCrewSettled(player: DocumentSnapshot): void {
 
 /** The console checks an AEGIS attack action's row cannot express: a settled crew member and a current AEGIS berth. */
 async function requireAegisAttackBerth(
-  tx: Transaction, sessionId: string, player: DocumentSnapshot, uid: string,
+  tx: Transaction, sessionId: string, player: DocumentSnapshot, uid: string, attack: DocumentSnapshot,
 ): Promise<void> {
   requireConsoleCrewSettled(player);
   const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
-  requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+  requireAegisExecutiveOfficerCurrentBerth(player, uid, group, attack);
 }
 
 function requireAegisWingCommanderPlayer(player: DocumentSnapshot, uid: string): void {
@@ -30654,6 +30719,7 @@ function requireWolfFighterLaunchCurrentBerth(
   uid: string,
   groupSnapshot: DocumentSnapshot,
   sourceId: WolfEscortSourceId,
+  attack: DocumentSnapshot,
 ): void {
   const groupId = currentPlayerFleetGroupId(player);
   const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
@@ -30662,6 +30728,7 @@ function requireWolfFighterLaunchCurrentBerth(
       fleetGroupMemberShipId([group], uid, groupId) !== shipId) {
     throw new HttpsError('permission-denied', 'The fighter launch owner must be aboard the current host ship.');
   }
+  requireWolfAttackDefenderShip(attack, shipId);
 }
 
 /**
@@ -30685,26 +30752,30 @@ function aegisWolfRangeConsoleAdmission(
   uid: string,
   player: DocumentSnapshot,
   roleId: AegisBattleSheetOperatorRoleId | 'wing-commander',
+  attack: DocumentSnapshot,
 ) {
   return {
     ...boundConsoleAdmission(uid, player, roleId, roleId === 'wing-commander'
       ? 'The active AEGIS Wing Commander console is required.'
       : aegisBattleSheetConsoleRefusal(roleId)),
     // After the console: a pending replacement, then an escaping player, then the berth, as before.
-    authorize: () => requireAegisAttackBerth(tx, sessionId, player, uid),
+    authorize: () => requireAegisAttackBerth(tx, sessionId, player, uid, attack),
   };
 }
 
+/** A current AEGIS berth, with AEGIS in the attacked part of a split fleet (#648). */
 function requireAegisExecutiveOfficerCurrentBerth(
   player: DocumentSnapshot,
   uid: string,
   groupSnapshot: DocumentSnapshot,
+  attack: DocumentSnapshot,
 ): void {
   const groupId = currentPlayerFleetGroupId(player);
   const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
   if (!group || group.id !== groupId || fleetGroupMemberShipId([group], uid, groupId) !== 'aegis') {
     throw new HttpsError('permission-denied', 'Current AEGIS berth authority is required for this attack action.');
   }
+  requireWolfAttackDefenderShip(attack, 'aegis');
 }
 
 function assignedWolfCommanderUidsFromPlayers(players: {
@@ -31678,7 +31749,7 @@ export const getAegisCommandAndControl = onCall<{ sessionId?: unknown }>(async r
     requireAegisBattleSheetOperatorPlayer(player, uid, await readAegisBattleSheetOperator(tx, sessionId, players.docs));
     const groupId = currentPlayerFleetGroupId(player);
     const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-    requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+    requireAegisExecutiveOfficerCurrentBerth(player, uid, group, state);
     requireActiveGameplayPhase(session);
     requireUsableShip(session, 'aegis');
     const commanderUids = assignedWolfCommanderUidsFromPlayers(players);
@@ -31821,7 +31892,7 @@ export const applyAegisCommandAndControl = onCall<{
         action: 'applyAegisCommandAndControl',
         actor: coreConsoleActor(uid, player, operatorRoleId),
         denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
-        authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid),
+        authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid, state),
         preconditions: () => {
           requireActiveGameplayPhase(session);
           requireUsableShip(session, 'aegis');
@@ -32005,7 +32076,7 @@ export const passAegisCommandAndControl = onCall<{
         action: 'passAegisCommandAndControl',
         actor: coreConsoleActor(uid, player, operatorRoleId),
         denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
-        authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid),
+        authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid, state),
         preconditions: () => {
           requireActiveGameplayPhase(session);
           requireUsableShip(session, 'aegis');
@@ -32159,7 +32230,9 @@ function currentAegisEnrichedWarheads(state: DocumentSnapshot): 'enriched' | 'pa
   return marker.status as 'enriched' | 'passed' | 'unavailable';
 }
 
-function aegisEnrichedWarheadAvailable(session: DocumentSnapshot, turn: number): boolean {
+function aegisEnrichedWarheadAvailable(session: DocumentSnapshot, turn: number, attack: DocumentSnapshot): boolean {
+  // #648: AEGIS in another part of a split fleet buys no warheads for this attack.
+  if (!wolfAttackDefends(attack, 'aegis')) return false;
   const rawCycles = session.get('maintenanceCycles');
   const cycle = parseMaintenanceCycle(isRecord(rawCycles) ? rawCycles.aegis : undefined);
   const rawDamage = session.get('shipDamage');
@@ -32198,7 +32271,7 @@ function aegisEnrichedWarheadView(sessionId: string, session: DocumentSnapshot, 
   let eligible = false;
   if (!committed) {
     try { const inputs = aegisEnrichedWarheadStartInputs(session, state);
-      eligible = aegisEnrichedWarheadAvailable(session, inputs.turn); } catch { /* closed or paused */ }
+      eligible = aegisEnrichedWarheadAvailable(session, inputs.turn, state); } catch { /* closed or paused */ }
   }
   return { type: 'aegis-enriched-warhead-view', sessionId, attackId, turn, revision,
     choiceStatus: committed ?? (eligible ? 'pending' : 'unavailable'), eligible, oreCost: 5 };
@@ -32221,7 +32294,7 @@ export const getAegisEnrichedWarheadChoice = onCall<{ sessionId?: unknown }>(asy
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     requireAegisBattleSheetOperatorPlayer(player, uid, await readAegisBattleSheetOperator(tx, sessionId, players.docs));
     const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
-    requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+    requireAegisExecutiveOfficerCurrentBerth(player, uid, group, state);
     requireActiveGameplayPhase(session);
     requireUsableShip(session, 'aegis');
     return aegisEnrichedWarheadView(sessionId, session, state);
@@ -32265,7 +32338,7 @@ export const commitAegisEnrichedWarheadChoice = onCall<{
         action: 'commitAegisEnrichedWarheadChoice',
         actor: coreConsoleActor(uid, player, operatorRoleId),
         denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
-        authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid),
+        authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid, state),
         preconditions: () => requireUsableShip(session, 'aegis'),
         wolfAttackException: () => { startInputs(); },
         revision: attackViewRevision(() => startInputs().revision, staleChoice),
@@ -32281,7 +32354,7 @@ export const commitAegisEnrichedWarheadChoice = onCall<{
       step: (): CommandStepResult<AegisEnrichedWarheadResult> => {
         const inputs = startInputs();
         if (change.expectedTurn !== inputs.turn || currentAegisEnrichedWarheads(state) !== null) throw staleChoice();
-        if (!aegisEnrichedWarheadAvailable(session, inputs.turn)) {
+        if (!aegisEnrichedWarheadAvailable(session, inputs.turn, state)) {
           throw commandError('failed-precondition', 'Enriched Warheads requires charged, undamaged missile launchers and five ore.', 'invalid-phase');
         }
         const revision = inputs.revision + 1;
@@ -32546,7 +32619,7 @@ export const getAegisFighterWingLaunch = onCall<{ sessionId?: unknown; wingId?: 
     requireAegisWingCommanderPlayer(player, uid);
     const groupId = currentPlayerFleetGroupId(player);
     const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-    requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+    requireAegisExecutiveOfficerCurrentBerth(player, uid, group, attack);
     requireUsableShip(session, 'aegis');
     requireActiveGameplayPhase(session);
     return aegisFighterWingLaunchView(sessionId, session, attack, wingId);
@@ -32596,7 +32669,7 @@ export const launchAegisFighterWing = onCall<{
         action: 'launchAegisFighterWing',
         actor: coreConsoleActor(uid, player, 'wing-commander'),
         denialWording: consoleHolderDenials('The active AEGIS Wing Commander console is required.'),
-        authorize: () => requireAegisAttackBerth(tx, sessionId, player, uid),
+        authorize: () => requireAegisAttackBerth(tx, sessionId, player, uid, attack),
         preconditions: () => {
           requireActiveGameplayPhase(session);
           requireUsableShip(session, 'aegis');
@@ -32897,8 +32970,9 @@ function requireWolfRangeState(
   if (!isRecord(calculationReceipt) || calculationReceipt.step !== WOLF_ATTACK_DECLARATION_STEP) {
     throw commandError('failed-precondition', 'The private Wolf targeting receipt is unavailable.', 'conflict');
   }
-  const receipt = parseWolfTargetingReceipt(calculationReceipt.targeting);
-  if (!receipt || JSON.stringify(receipt.ring) !== JSON.stringify(configuredWolfTargetRingForAttack(session, state))) {
+  const configuredRing = configuredWolfTargetRingForAttack(session, state);
+  const receipt = parseWolfTargetingReceipt(calculationReceipt.targeting, configuredRing);
+  if (!receipt || JSON.stringify(receipt.ring) !== JSON.stringify(configuredRing)) {
     throw commandError('failed-precondition', 'The active Wolf targeting receipt is malformed or stale.', 'conflict');
   }
   const rawRoster = state.get('combatRoster');
@@ -32914,6 +32988,11 @@ function requireWolfRangeState(
   let effectiveRoster: readonly WolfCombatShip[];
   try { effectiveRoster = wolfCombatProgressionRoster(state, receipt, range, roster as readonly WolfCombatShip[]); }
   catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'The current private Wolf roster is malformed.', 'conflict'); }
+  // #648: AEGIS in another part of a split fleet fires no weapons in this attack.
+  if (!wolfAttackDefends(state, 'aegis')) {
+    return { attackId, turn: turn as number, revision: revision as number, deadlineAt, receipt,
+      roster: effectiveRoster, actions: [] };
+  }
   const damageRoot = session.get('shipDamage');
   const rawDamage = isRecord(damageRoot) ? damageRoot.aegis : undefined;
   const knownDamageIds = new Set((SHIP_DAMAGE_DECKS.aegis ?? []).map(({ systemId }) => systemId));
@@ -33121,7 +33200,7 @@ export const getWolfRangeActionChoice = onCall<{ sessionId?: unknown }>(async (r
     requireAegisBattleSheetOperatorPlayer(player, uid, await readAegisBattleSheetOperator(tx, sessionId, players.docs));
     const groupId = currentPlayerFleetGroupId(player);
     const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-    requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+    requireAegisExecutiveOfficerCurrentBerth(player, uid, group, state);
     requireUsableShip(session, 'aegis');
     const step = state.get('currentStep');
     if (!isWolfCombatRange(step)) {
@@ -33197,7 +33276,7 @@ export const commitWolfRangeActionChoice = onCall<{
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'commitWolfRangeActionChoice',
-        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, operatorRoleId),
+        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, operatorRoleId, state),
         preconditions: () => requireUsableShip(session, 'aegis'),
         // The declared attack at the requested range step.
         wolfAttackException: () => { rangeInputs(); },
@@ -33394,7 +33473,7 @@ export const assignWolfRangeTargets = onCall<{
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'assignWolfRangeTargets',
-        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, operatorRoleId),
+        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, operatorRoleId, state),
         preconditions: () => requireUsableShip(session, 'aegis'),
         // The declared attack at the requested range step.
         wolfAttackException: () => { rangeInputs(); },
@@ -33675,7 +33754,7 @@ export const getWolfFighterRangeActionChoice = onCall<{
     requireAegisWingCommanderPlayer(player, uid);
     const groupId = currentPlayerFleetGroupId(player);
     const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-    requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+    requireAegisExecutiveOfficerCurrentBerth(player, uid, group, attack);
     requireUsableShip(session, 'aegis');
     const inputs = requireWolfRangeState(session, attack, range);
     return wolfFighterRangeActionView(sessionId, session, attack, range, inputs, wingId);
@@ -33740,7 +33819,7 @@ export const commitWolfFighterRangeActionChoice = onCall<{
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'commitWolfFighterRangeActionChoice',
-        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, 'wing-commander'),
+        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, 'wing-commander', attack),
         preconditions: () => requireUsableShip(session, 'aegis'),
         // The declared attack at the requested range step; the step checks the wing launched.
         wolfAttackException: () => { rangeInputs(); },
@@ -34944,7 +35023,7 @@ function wolfBoardingDefenceInputs(
   }
   const calculation = state.get('calculationReceipt');
   const receipt = isRecord(calculation) && calculation.step === WOLF_ATTACK_DECLARATION_STEP
-    ? parseWolfTargetingReceipt(calculation.targeting) : undefined;
+    ? parseWolfTargetingReceipt(calculation.targeting, targetRing) : undefined;
   if (!receipt || JSON.stringify(receipt.ring) !== JSON.stringify(targetRing)) {
     throw commandError('failed-precondition', 'The committed Wolf targeting receipt is malformed or stale.', 'conflict');
   }
@@ -35209,7 +35288,10 @@ function wolfBoardingProtocolSnapshot(
   battleSheetOperator: AegisBattleSheetOperatorRoleId,
 ): WolfBoardingProtocolSnapshot {
   const inputs = wolfBoardingDefenceInputs(session, state);
-  const { supportCraft, playerShipByUid } = wolfBoardingCurrentAuthority(session, players, fleetGroupSnapshots);
+  const current = wolfBoardingCurrentAuthority(session, players, fleetGroupSnapshots);
+  const { playerShipByUid } = current;
+  // #648: a support craft docked in another part of a split fleet neither relocates nor rerolls.
+  const supportCraft = current.supportCraft.filter(({ hostShipId }) => wolfAttackDefends(state, hostShipId));
   const assignedCommanders = players.filter((player) => currentRolePlayer(player) &&
     player.get('replacementRoleId') === 'wolf-commander').map((player) => player.id);
   if (assignedCommanders.length > 1) {
@@ -35734,7 +35816,7 @@ export const getWolfBoardingSpecialChoice = onCall<{
       const groupId = currentPlayerFleetGroupId(player);
       const group = groups.docs.find((candidate) => candidate.id === groupId);
       if (!group) throw new HttpsError('permission-denied', 'A current AEGIS berth is required for boarding rerolls.');
-      requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+      requireAegisExecutiveOfficerCurrentBerth(player, uid, group, snapshot.state);
       return wolfBoardingRerollView(snapshot, sessionId, 'aegis', 'aegis');
     }
     if (stage.kind === 'pallas-reroll') {
@@ -35872,7 +35954,7 @@ export const commitWolfBoardingSpecialChoice = onCall<{
             }
             const group = groups.docs.find((candidate) => candidate.id === currentPlayerFleetGroupId(player));
             if (!group) throw new HttpsError('permission-denied', 'A current AEGIS berth is required.');
-            requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+            requireAegisExecutiveOfficerCurrentBerth(player, uid, group, state);
           } else if (kind === 'militia') {
             requireWolfBoardingSpecialPlayer(player, uid);
             if (player.get('replacementRoleId') !== 'rosal-militia-leader') {
@@ -36053,7 +36135,7 @@ export const commitWolfBoardingSpecialChoice = onCall<{
             const groupId = currentPlayerFleetGroupId(player);
             const group = groups.docs.find((candidate) => candidate.id === groupId);
             if (!group) throw new HttpsError('permission-denied', 'A current AEGIS berth is required.');
-            requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+            requireAegisExecutiveOfficerCurrentBerth(player, uid, group, state);
           } else {
             if (stage.kind !== 'pallas-reroll' || stage.actorUid !== uid || stage.target !== target) {
               throw commandError('failed-precondition', 'The Pallas reroll window is not currently open.', 'invalid-phase');
@@ -36404,6 +36486,7 @@ export const getDioneMaliadesLaunch = onCall<{ sessionId?: unknown }>(async requ
   requireDioneEngineer(player);
   requireActiveGameplayPhase(session);
   requireUsableShip(session, 'dione');
+  requireWolfAttackDefenderShip(state, 'dione');
   return dioneMaliadesLaunchView(sessionId, session, state);
 });
 
@@ -36454,7 +36537,8 @@ export const launchDioneMaliades = onCall<{
         action: 'launchDioneMaliades',
         actor: coreConsoleActor(uid, player, 'dione-engineer'),
         denialWording: consoleHolderDenials('The active Dione Engineer console is required.'),
-        authorize: () => requireConsoleCrewSettled(player),
+        // #648: then the Dione must be in the attacked part of a split fleet.
+        authorize: () => { requireConsoleCrewSettled(player); requireWolfAttackDefenderShip(state, 'dione'); },
         preconditions: () => {
           requireUsableShip(session, 'dione');
           requireActiveGameplayPhase(session);
@@ -36724,6 +36808,7 @@ export const getPdfEscortWingLaunch = onCall<{ sessionId?: unknown }>(async requ
   requirePdfColonel(player);
   requireActiveGameplayPhase(session);
   requireUsableShip(session, 'refinery-124');
+  requireWolfAttackDefenderShip(attack, 'refinery-124');
   return pdfEscortWingLaunchView(sessionId, session, attack, wing);
 });
 
@@ -36775,7 +36860,8 @@ export const launchPdfEscortWing = onCall<{
         action: 'launchPdfEscortWing',
         actor: coreConsoleActor(uid, player, 'refinery-124-pdf-colonel'),
         denialWording: consoleHolderDenials('The active P.D.F. Colonel console is required.'),
-        authorize: () => requireConsoleCrewSettled(player),
+        // #648: then Refinery 124 must be in the attacked part of a split fleet.
+        authorize: () => { requireConsoleCrewSettled(player); requireWolfAttackDefenderShip(attack, 'refinery-124'); },
         preconditions: () => {
           requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
           requireUsableShip(session, 'refinery-124');
@@ -36971,18 +37057,18 @@ export const passWolfFighterLaunchChoice = onCall<{
           requireConsoleCrewSettled(player);
           const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
           if (aegisWing) {
-            requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+            requireAegisExecutiveOfficerCurrentBerth(player, uid, group, attack);
             requireActiveGameplayPhase(session);
             requireUsableShip(session, 'aegis');
             launchView = aegisFighterWingLaunchView(sessionId, session, attack, sourceId);
           } else if (sourceId === 'pdf-escort-fighter-wing') {
-            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId);
+            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
             requireActiveGameplayPhase(session);
             requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
             requireUsableShip(session, 'refinery-124');
             launchView = pdfEscortWingLaunchView(sessionId, session, attack, pdfWing);
           } else {
-            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId);
+            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
             requireActiveGameplayPhase(session);
             requireUsableShip(session, 'dione');
             launchView = dioneMaliadesLaunchView(sessionId, session, attack);

@@ -8374,7 +8374,8 @@ export async function assignWolfRangeTargets(
   }
 }
 
-export async function triggerDradisContact(): Promise<void> {
+/** While the fleet is split, the contact reaches only the part holding the perspective ship (#648). */
+export async function triggerDradisContact(viewerShipId?: string): Promise<void> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
     throw new ClientGuardError('Claim GM before triggering a DRADIS contact.');
@@ -8383,13 +8384,14 @@ export async function triggerDradisContact(): Promise<void> {
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
   const call = commandCallable<
-    { sessionId: string; instanceId: string },
+    { sessionId: string; instanceId: string; viewerShipId?: string },
     { triggeredAt: string }
   >('triggerDradisContact');
   try {
     const reply = await call({
       sessionId: store.session.id,
       instanceId: store.gmInstance.id,
+      ...(viewerShipId ? { viewerShipId } : {}),
     });
     if (authorityCheckpointIsCurrent(checkpoint)) {
       dispatchSessionPatch(store.session, {

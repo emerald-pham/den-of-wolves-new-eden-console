@@ -185,3 +185,39 @@ it('E2.2 does not relax disconnected reads while the session is still live', asy
   records['sessions/s1/players/u1'] = { ...records['sessions/s1/players/u1']!, connected: false };
   await expect(read(request())).rejects.toMatchObject({ code: 'permission-denied' });
 });
+
+// #648: the pursuit emergency marker on the session root carries no part. The
+// reader takes the parts at risk from the protected navigation authority, and
+// fails closed for a split fleet when that authority is unreadable.
+it('projects the pursuit emergency marker only to a part at risk (#648)', async () => {
+  const marker = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2,
+    openedAt: '2026-10-02T12:00:00.000Z' };
+  records['sessions/s1']!.pursuitEmergencyWindow = marker;
+  const authority = (groupIds: string[]) => ({ pursuitEmergencyWindow: { ...marker, navigationRevision: 3, groupIds } });
+  records['sessions/s1/serverState/navigation'] = authority(['fleet-1']);
+  expect((await read(request())).session).not.toHaveProperty('pursuitEmergencyWindow');
+  records['sessions/s1/serverState/navigation'] = authority(['fleet-1', 'fleet-2']);
+  expect((await read(request())).session.pursuitEmergencyWindow).toEqual(marker);
+  delete records['sessions/s1/serverState/navigation'];
+  expect((await read(request())).session).not.toHaveProperty('pursuitEmergencyWindow');
+
+  // One fleet: the marker reaches every member, as before.
+  delete records['sessions/s1/fleetGroups/fleet-1'];
+  records['sessions/s1/fleetGroups/fleet-2'] = { id: 'fleet-2', vesselIds: ['aegis', 'shepherd'], memberUids: ['u1'] };
+  expect((await read(request())).session.pursuitEmergencyWindow).toEqual(marker);
+});
+
+// #648: the DRADIS contact's part is read from the stored session root, which
+// the production public parser does not copy.
+it('projects a DRADIS contact only to the part it was triggered for (#648)', async () => {
+  projectSession.mockImplementation((source, sessionId) => {
+    const publicFields = { ...source.data() as Record<string, unknown> };
+    delete publicFields.dradisContactGroupId;
+    return { ...publicFields, id: sessionId };
+  });
+  Object.assign(records['sessions/s1']!, { dradisContactTriggeredAt: '2026-10-02T12:00:00.000Z',
+    dradisContactGroupId: 'fleet-1' });
+  expect((await read(request())).session).not.toHaveProperty('dradisContactTriggeredAt');
+  records['sessions/s1']!.dradisContactGroupId = 'fleet-2';
+  expect((await read(request())).session).toHaveProperty('dradisContactTriggeredAt');
+});
