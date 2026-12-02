@@ -21,13 +21,16 @@ export function deploymentBatches(deployOnly) {
     throw new Error('Only unique Hosting, Firestore, and named Function targets are permitted.');
   }
   const functions = targets.filter(target => target.startsWith('functions:'));
-  const surfaces = targets.filter(target => !target.startsWith('functions:'));
   const batches = [];
+  // #639: Firestore rules land first, so a key the new Functions start writing
+  // is already readable through the new rules. Rules must therefore accept what
+  // both the old and the new Functions write (README "Deploy order").
+  if (targets.includes('firestore')) batches.push(['firestore']);
   for (let index = 0; index < functions.length; index += FUNCTIONS_PER_BATCH) {
     batches.push(functions.slice(index, index + FUNCTIONS_PER_BATCH));
   }
   // Publish the web release after all selected backend updates have succeeded.
-  if (surfaces.length) batches.push(surfaces);
+  if (targets.includes('hosting')) batches.push(['hosting']);
   return batches;
 }
 
