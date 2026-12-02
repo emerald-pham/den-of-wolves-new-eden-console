@@ -82,10 +82,14 @@ beforeEach(() => {
 });
 
 it('gives the Admiral the Battle Sheet, in plain words, when the Executive Officer seat is vacant', async () => {
+  mocks.subscribe.mockImplementation((_sessionId: string, onView: (view: WolfAttackMemberView | null) => void) => {
+    onView({ ...targeting, battleSheetOperator: 'admiral' } as WolfAttackMemberView);
+    return () => undefined;
+  });
   admiralAtTable([seat('admiral', 'claimed', 'admiral-1'), seat('executive-officer', 'locked', null)]);
   const user = userEvent.setup();
   renderAdmiralConsole();
-  expect(screen.getByRole('heading', { name: 'AEGIS Battle Sheet' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: 'AEGIS Battle Sheet' })).toBeVisible();
   expect(screen.getByText('No Executive Officer is seated, so you fire the AEGIS weapons and use Command and Control.')).toBeVisible();
   await user.click(await screen.findByRole('radio', { name: 'Wolf Cruiser' }));
   await user.click(screen.getByRole('button', { name: /pass command and control/i }));
@@ -105,5 +109,20 @@ it('shows no Battle Sheet to the Admiral before the seat list has loaded', () =>
   admiralAtTable([]);
   renderAdmiralConsole();
   expect(screen.queryByRole('heading', { name: 'AEGIS Battle Sheet' })).not.toBeInTheDocument();
+  expect(mocks.getCnc).not.toHaveBeenCalled();
+});
+
+it('keeps the Battle Sheet off the Admiral\'s console while the server still seats a disconnected Executive Officer (#628 review R3)', async () => {
+  // A presence lapse opens the seat record, but the server keeps the bound
+  // Executive Officer seated and refuses the Admiral every Battle Sheet action.
+  mocks.subscribe.mockImplementation((_sessionId: string, onView: (view: WolfAttackMemberView | null) => void) => {
+    onView({ ...targeting, battleSheetOperator: 'executive-officer' } as WolfAttackMemberView);
+    return () => undefined;
+  });
+  admiralAtTable([seat('admiral', 'claimed', 'admiral-1'), seat('executive-officer', 'open', null)]);
+  renderAdmiralConsole();
+  expect(await screen.findByText('Admiral console')).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'AEGIS Battle Sheet' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/No Executive Officer is seated/)).not.toBeInTheDocument();
   expect(mocks.getCnc).not.toHaveBeenCalled();
 });

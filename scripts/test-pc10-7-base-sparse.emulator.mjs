@@ -10,7 +10,9 @@
 //     Icebreaker union engineer stay vacant), one facilitator, no Press. The
 //     server's automatic Wolf policy draws from those six only. The six play
 //     Cycle 1 (maintenance, jump, mission, the printed Turn 1 attack) and Cycle
-//     2 maintenance (G3.1). Mid-lane, the P.D.F. Colonel (with an unsent news
+//     2 maintenance (G3.1). There is no Executive Officer at 8, so the Admiral
+//     operates the AEGIS Battle Sheet (#628) whenever the server offers it.
+//     Mid-lane, the P.D.F. Colonel (with an unsent news
 //     relay draft) and the Quellon / Refinery union engineer (with resolved
 //     maintenance dice) lose the backend in their real browsers; the server's
 //     natural presence lease expires them while the rest of the table plays on;
@@ -946,15 +948,90 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
           if (passed.status === 200) decided.add(sourceId);
           attack.launches.push({ sourceId, roleId, decision: 'hold', status: passed.status, error: passed.error?.message ?? null });
         }
+        // #628: whoever the server names as the AEGIS Battle Sheet operator (the Admiral when no Executive Officer
+        // is seated) holds back any Enriched Warheads it is offered and passes Command and Control, as the
+        // full-table runner's Executive Officer does. The operator comes from the facilitator's decision summary.
+        const operator = s?.decisionSummary?.battleSheetOperator ?? null;
+        if (operator) attack.battleSheetOperator ??= operator;
+        if (operator && ready(operator)) {
+          if (!decided.has('enriched-warheads')) {
+            const warhead = await S.call(operator, 'getAegisEnrichedWarheadChoice', {});
+            attack.enrichedWarheadView ??= { roleId: operator, status: warhead.status, choiceStatus: warhead.result?.choiceStatus ?? null,
+              error: warhead.error?.message ?? null };
+            if (warhead.status === 200 && warhead.result.eligible && warhead.result.choiceStatus === 'pending') {
+              const passed = await S.call(operator, 'commitAegisEnrichedWarheadChoice', { requestId: randomUUID(),
+                expectedTurn: warhead.result.turn, expectedRevision: warhead.result.revision, choice: 'pass' });
+              if (passed.status === 200) decided.add('enriched-warheads');
+              attack.enrichedWarheads = { roleId: operator, decision: 'pass', status: passed.status, error: passed.error?.message ?? null };
+            } else if (warhead.status === 200 && warhead.result.choiceStatus !== 'pending') decided.add('enriched-warheads');
+          }
+          if (!decided.has('command-and-control')) {
+            const cnc = await S.call(operator, 'getAegisCommandAndControl', {});
+            attack.commandAndControlView ??= { roleId: operator, status: cnc.status, eligible: cnc.result?.eligible ?? null,
+              reason: cnc.result?.reason ?? cnc.error?.message ?? null };
+            if (cnc.status === 200 && cnc.result.eligible) {
+              const passed = await S.call(operator, 'passAegisCommandAndControl', { requestId: randomUUID(),
+                expectedTurn: s.turn, expectedRevision: cnc.result.revision });
+              if (passed.status === 200) decided.add('command-and-control');
+              attack.commandAndControl = { roleId: operator, decision: 'pass', status: passed.status, error: passed.error?.message ?? null };
+            }
+          }
+        }
         await delay(500);
+      }
+      // No Executive Officer is seated at this table, so the server names the Admiral as the Battle Sheet operator.
+      attack.battleSheetOperator ??= (await attackState())?.decisionSummary?.battleSheetOperator ?? null;
+      assert.equal(attack.battleSheetOperator, 'admiral', 'The facilitator summary names the Admiral as the Battle Sheet operator.');
+      {
+        const afterTargeting = await attackState();
+        if (attack.commandAndControl?.status === 200) {
+          attack.commandAndControl.actorRoleId = afterTargeting?.commandAndControlPass?.actorRoleId ?? null;
+          assert.equal(attack.commandAndControl.actorRoleId, 'admiral', 'The Command and Control pass records the Admiral.');
+        }
+        if (attack.enrichedWarheads?.status === 200) {
+          attack.enrichedWarheads.actorRoleId = afterTargeting?.enrichedWarheads?.actorRoleId ?? null;
+          assert.equal(attack.enrichedWarheads.actorRoleId, 'admiral', 'The Enriched Warheads choice records the Admiral.');
+        }
       }
       const STEPS = ['long-range', 'medium-range', 'short-range', 'boarding'];
       for (const range of ['long-range', 'medium-range', 'short-range']) {
         const reached = await waitFor(attackState, (s) => s?.status === 'resolved' || STEPS.indexOf(s?.currentStep) >= STEPS.indexOf(range), range);
         if (reached.status === 'resolved' || reached.currentStep === 'boarding') break;
         if (reached.currentStep !== range) { attack.ranges.push({ range, status: 'resolved-by-server-before-opening' }); continue; }
-        // No Executive Officer at 8 players: nobody owns the AEGIS Battle Sheet, so the server resolves each range.
-        attack.ranges.push({ range, status: 'opened' });
+        // The operator fires every AEGIS weapon the server offers at this range and assigns hits to the first live contacts.
+        const operator = reached.decisionSummary?.battleSheetOperator ?? attack.battleSheetOperator;
+        const owner = await firstOffered([operator], 'getWolfRangeActionChoice', {}, (view) => Array.isArray(view.eligibleActions));
+        if (!owner) { attack.ranges.push({ range, owner: null }); continue; }
+        const actionIds = owner.view.eligibleActions.map(({ actionId }) => actionId);
+        if (actionIds.length === 0) {
+          // Nothing charged and undamaged fires at this range; the server resolves it on its own.
+          attack.ranges.push({ range, owner: owner.roleId, actionIds, status: 'no-eligible-action' });
+          continue;
+        }
+        const reply = await S.call(owner.roleId, 'commitWolfRangeActionChoice', { requestId: randomUUID(), expectedTurn: reached.turn,
+          expectedRevision: owner.view.revision, range, actionIds });
+        if (reply.status !== 200) {
+          // Like the console, re-read: a range the server already closed is not a failed choice.
+          const current = await attackState();
+          if (current?.currentStep !== range) {
+            attack.ranges.push({ range, owner: owner.roleId, actionIds, status: 'closed-before-choice', reason: reply.error?.message ?? null });
+            continue;
+          }
+          assert.fail(`${owner.roleId} commitWolfRangeActionChoice: ${reply.error?.message}`);
+        }
+        const entry = { range, owner: owner.roleId, actionIds, status: reply.result.choiceStatus };
+        if (reply.result.choiceStatus === 'targets-required') {
+          const view = await S.accepted(owner.roleId, 'getWolfRangeActionChoice', {});
+          const live = view.contacts.filter((contact) => contact.available).map(({ contactId }) => contactId);
+          const assignments = view.hitSlots.map(({ actionId, count }) => ({ actionId, contactIds: live.slice(0, Math.min(count, live.length)) }));
+          await S.accepted(owner.roleId, 'assignWolfRangeTargets', { requestId: randomUUID(), expectedTurn: reached.turn,
+            expectedRevision: view.revision, range, assignments });
+          entry.hits = view.hitSlots.map(({ actionId, count }) => ({ actionId, count }));
+        }
+        const decision = (await attackState())?.rangeDecisions?.[range];
+        entry.actorRoleId = decision?.actorRoleId ?? null;
+        assert.equal(entry.actorRoleId, 'admiral', `The ${range} decision records the Admiral.`);
+        attack.ranges.push(entry);
       }
       await waitFor(attackState, (s) => s?.currentStep === 'boarding' || s?.status === 'resolved', 'boarding');
       let idle = 0;
@@ -1006,6 +1083,13 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
         await delay(300);
       }
       const resolved = await attackState();
+      const aegisReroll = resolved.boardingRerollChoices?.aegis;
+      if (aegisReroll) {
+        // The AEGIS boarding reroll belongs to the Battle Sheet operator: here the Admiral.
+        attack.aegisReroll = { actor: aegisReroll.actorUid === S.actors.admiral.localId ? 'admiral' : 'other',
+          dieIndexes: aegisReroll.dieIndexes ?? null };
+        assert.equal(attack.aegisReroll.actor, 'admiral', 'The AEGIS boarding reroll was taken by the Admiral.');
+      }
       attack.result = { status: resolved.status, revision: resolved.revision,
         survivingWolfShips: (resolved.calculationReceipt?.survivingWolfShips ?? []).length,
         shipDamage: Object.fromEntries(Object.entries((await S.data()).shipDamage ?? {})

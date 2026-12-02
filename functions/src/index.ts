@@ -27358,9 +27358,10 @@ type AegisBattleSheetOperatorRoleId = 'executive-officer' | 'admiral';
 /**
  * Fail closed: the Executive Officer seat counts as filled while its seat
  * record is claimed or held, or while any unkicked player record with no
- * pending replacement is still bound to it (disconnected, away from the
- * console or off AEGIS included). A dead Executive Officer awaiting a new role
- * has an open seat and a pending replacement, so no longer holds it.
+ * pending or applied replacement role is still bound to it (disconnected,
+ * away from the console or off AEGIS included). A dead Executive Officer
+ * awaiting a new role, or one already given a replacement role, has an open
+ * seat and no longer holds it.
  */
 function aegisExecutiveOfficerSeated(
   executiveOfficerSeat: DocumentSnapshot | undefined,
@@ -27370,7 +27371,7 @@ function aegisExecutiveOfficerSeated(
   if (executiveOfficerSeat?.exists && (executiveOfficerSeat.get('status') === 'claimed' ||
       (typeof holderUid === 'string' && holderUid.length > 0))) return true;
   return players.some((player) => player.get('role') === 'player' && !isKickedRecord(player) &&
-    player.get('replacementStatus') == null &&
+    replacementAuthorityAllowsRole(player.get('replacementRoleId'), 'executive-officer', player.get('replacementStatus')) &&
     boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === 'executive-officer');
 }
 
@@ -27463,7 +27464,9 @@ function currentWolfRoleOwners(
     return group ? [group] : [];
   });
   return players.filter((player) => {
-    if (player.get('role') !== 'player' || player.get('replacementStatus') != null ||
+    // A pending or applied replacement role ends ownership of the original seat's choices.
+    if (player.get('role') !== 'player' ||
+        !replacementAuthorityAllowsRole(player.get('replacementRoleId'), roleId, player.get('replacementStatus')) ||
         isKickedRecord(player) || playerEscapeState(player) ||
         boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== roleId) return false;
     const groupId = player.get('fleetGroupId');
@@ -28481,7 +28484,7 @@ function wolfAttackDecisionSummary(
       ...(selectedActionCount === undefined ? {} : { selectedActionCount }),
       ...(status === 'pending' && actionCount === 0 ? { reason: 'automatic-progress-pending' } : {}),
       ...(status === 'pending' && actionCount !== undefined && actionCount > 0 && executiveOfficers.length === 0
-        ? { reason: noConfiguredOperator } : {}),
+        ? { reason: executiveOfficerRoleConfigured ? noCurrentOperator : noConfiguredOperator } : {}),
     };
   }
 

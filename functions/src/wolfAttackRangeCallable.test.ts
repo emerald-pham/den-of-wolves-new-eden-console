@@ -100,6 +100,7 @@ import { initialFighterWingCounts } from './fighterWings';
 import { beginPdfEscortWingAttack, initialPdfEscortWingState, launchPdfEscortWing } from './pdfEscortWingState';
 import { initialMaliadesState, launchMaliades } from './maliadesState';
 import { projectPdfEscortWingMemberView } from './pdfEscortWingProjection';
+import { recommendedRoleIds } from './roleConfiguration';
 
 const targeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => 0);
 
@@ -3592,7 +3593,7 @@ it('hands the Battle Sheet to the Admiral once the Executive Officer seat is vac
   expect(await lockLongRange('admiral-1', 'admiral-after-vacancy')).toMatchObject({ choiceStatus: 'targets-required' });
 });
 
-it('holds the Admiral\'s locked hits for recovery when an Executive Officer is seated before targets are assigned (#628)', async () => {
+it('holds the Admiral\'s locked hits, assignable by no one, when an Executive Officer is seated before targets are assigned (#628)', async () => {
   admiralOperatesBattleSheet();
   await lockLongRange('admiral-1', 'admiral-lock-then-seat');
   seatAegisPlayer('xo-1', 'executive-officer');
@@ -3663,4 +3664,106 @@ it('offers the AEGIS boarding reroll to the Admiral when no Executive Officer is
     expectedTurn: 1, expectedRevision: rerollView.revision, choice: pass }, 'admiral-1'));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.boardingRerollChoices)
     .toMatchObject({ aegis: expect.anything() });
+});
+
+// Independent risk review of #628: assignReplacementRole clears seatId and
+// activeConsoleRoleId but keeps assignedRoleId and the AEGIS berth, so a
+// re-roled player must stop counting as the Battle Sheet operator or owner.
+function reRoleAegisPlayer(uid: string, replacementRoleId: string): void {
+  put(`sessions/s1/players/${uid}`, { ...testState.documents.get(`sessions/s1/players/${uid}`)!,
+    replacementRoleId, replacementStatus: null, activeConsoleRoleId: null, seatId: null });
+}
+
+it('lets AEGIS Long Range become unavailable when the only Admiral at a 12-player table took a replacement role', async () => {
+  admiralOperatesBattleSheet();
+  reRoleAegisPlayer('admiral-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    rangeDecisions: { 'long-range': { status: 'unavailable', reason: 'no-current-admiral' } } });
+});
+
+it('does not wait at targeting for an Enriched Warheads choice from an Admiral who took a replacement role', async () => {
+  admiralOperatesBattleSheet();
+  enrichedWarheadFixture();
+  reRoleAegisPlayer('admiral-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  // The warhead hold returns before any other targeting progress, so past it
+  // the server records the uncharged fighter bays' automatic choices.
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ revision: 5,
+    decisionSummary: { battleSheetOperator: 'admiral', enrichedWarheads: { status: 'unavailable', actors: [] } } });
+});
+
+it('hands the Battle Sheet to the Admiral once the Executive Officer took a replacement role', async () => {
+  seatAegisPlayer('admiral-1', 'admiral');
+  reRoleAegisPlayer('xo-1', 'comms-officer');
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  expect(await lockLongRange('admiral-1', 'admiral-after-xo-re-role')).toMatchObject({ choiceStatus: 'targets-required' });
+});
+
+// #634: a replacement role also ends a player's ownership of the Wing
+// Commander, P.D.F. Colonel and Dione Engineer fighter launch choices; the
+// attack then treats that seat as vacant instead of waiting for it.
+function escortSourcesAwaitingLaunch(): void {
+  const session = testState.documents.get('sessions/s1')!;
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  const attackId = attack.attackId as string;
+  put('sessions/s1/serverState/pdfEscortWing', { ...beginPdfEscortWingAttack(initialPdfEscortWingState(), {
+    expectedRevision: 0, attackId, attackCycle: 1 }) });
+  // A 13-player table: the printed preset seats the P.D.F. Colonel and the Dione Engineer.
+  put('sessions/s1', { ...session, maliadesState: initialMaliadesState(),
+    activeRoleIds: [...recommendedRoleIds(13)],
+    maintenanceCycles: { ...(session.maintenanceCycles as Fields), 'refinery-124': { turn: 1, step: 0, revision: 9,
+      results: { '5': 'Reactor powered up.', '7': 'Maintenance cycle complete.' }, charges: ['fighter-bay'], refuelled: [],
+      completedAt: '2026-09-22T12:00:00.000Z' } },
+    shuttleControl: { maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'engineer-1', holderUid: 'engineer-1', revision: 0 } },
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false }, dione: { damagedSystemIds: [], destroyed: false } } });
+  for (const [uid, roleId] of [['colonel-1', 'refinery-124-pdf-colonel'], ['engineer-1', 'dione-engineer']]) {
+    put(`sessions/s1/players/${uid}`, { uid, role: 'player', connected: true,
+      assignedRoleId: roleId, seatId: roleId, activeConsoleRoleId: roleId, fleetGroupId: 'fleet-1' });
+  }
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: ['xo-1', 'colonel-1', 'engineer-1'],
+    memberShipIds: { 'xo-1': 'aegis', 'colonel-1': 'refinery-124', 'engineer-1': 'dione' } });
+  put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'targeting',
+    battleTableCraftActions: [{ craftId: 'pdf-escort-fighter-wing', kind: 'fighter-wing', ownerRoleId: 'refinery-124-pdf-colonel' },
+      { craftId: 'maliades', kind: 'shuttle', ownerRoleId: 'dione-engineer' }] });
+}
+
+function fighterLaunchChoice(sourceId: string): Fields | undefined {
+  const choices = testState.documents.get('sessions/s1/wolfAttackState/current')!.fighterLaunchChoices as
+    Record<string, Fields> | undefined;
+  return choices?.[sourceId];
+}
+
+it('treats the Wing Commander seat as vacant for fighter launches once its player took a replacement role (#634)', async () => {
+  wingCommanderWithOnlyAlphaCharged();
+  reRoleAegisPlayer('wc-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fighterLaunchChoice('fighter-wing-alpha'))
+    .toMatchObject({ status: 'unavailable', actorUid: 'server', reason: 'no-current-role-owner' });
+});
+
+it('treats the P.D.F. Colonel seat as vacant for the escort wing launch once its player took a replacement role (#634)', async () => {
+  escortSourcesAwaitingLaunch();
+  reRoleAegisPlayer('colonel-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fighterLaunchChoice('pdf-escort-fighter-wing'))
+    .toMatchObject({ status: 'unavailable', actorUid: 'server', reason: 'no-current-role-owner' });
+});
+
+it('treats the Dione Engineer seat as vacant for the Maliades launch once its player took a replacement role (#634)', async () => {
+  escortSourcesAwaitingLaunch();
+  reRoleAegisPlayer('engineer-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fighterLaunchChoice('maliades'))
+    .toMatchObject({ status: 'unavailable', actorUid: 'server', reason: 'no-current-role-owner' });
+});
+
+it('names a configured Admiral away from the AEGIS console as absent, not unconfigured, in the range summary (#628 review nit)', async () => {
+  admiralOperatesBattleSheet();
+  put('sessions/s1/players/admiral-1', { ...testState.documents.get('sessions/s1/players/admiral-1')!,
+    activeConsoleRoleId: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+    decisionSummary: { range: { range: 'long-range', status: 'pending', actors: [], reason: 'no-current-admiral' } } });
 });

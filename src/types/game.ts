@@ -715,7 +715,7 @@ export interface WolfAttackDecisionSummary {
     actionCount?: number;
     selectedActionCount?: number;
     reason?: 'automatic-progress-pending' | 'no-configured-executive-officer' | 'no-configured-admiral' |
-      'malformed-current-range';
+      'no-current-executive-officer' | 'no-current-admiral' | 'malformed-current-range';
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
@@ -764,6 +764,8 @@ export interface WolfAttackMemberView {
   readonly deadlineAt: string;
   readonly serverTime: string;
   readonly visibility: 'members';
+  /** #628 review R3: the console the server lets operate the AEGIS Battle Sheet, while declared. */
+  readonly battleSheetOperator?: 'executive-officer' | 'admiral';
   /** Aggregate only; never disclose surviving Wolf classes, IDs, or targets. */
   readonly remainingThreatCount?: number;
   readonly returningThreatCount?: number;
