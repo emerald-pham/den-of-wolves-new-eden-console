@@ -27464,7 +27464,9 @@ function currentWolfRoleOwners(
     return group ? [group] : [];
   });
   return players.filter((player) => {
-    if (player.get('role') !== 'player' || player.get('replacementStatus') != null ||
+    // A pending or applied replacement role ends ownership of the original seat's choices.
+    if (player.get('role') !== 'player' ||
+        !replacementAuthorityAllowsRole(player.get('replacementRoleId'), roleId, player.get('replacementStatus')) ||
         isKickedRecord(player) || playerEscapeState(player) ||
         boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== roleId) return false;
     const groupId = player.get('fleetGroupId');
