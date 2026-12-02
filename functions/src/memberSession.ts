@@ -14,7 +14,7 @@ import { parseMaliadesState } from './maliadesState';
 import { maliadesOperationalView } from './maliadesOperationalView';
 import { publicShipActionClosures } from './shipActionClosures';
 import {
-  fleetTickerAudienceHasSource, fleetTickerAudienceView, fleetTickerState,
+  combinedFleetTicker, fleetTickerAudienceHasSource, fleetTickerAudienceView, fleetTickerState,
 } from './fleetTickerState';
 
 export interface MemberSessionScope {
@@ -255,6 +255,9 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   result.confettiUsedShipIds = (Array.isArray(root.confettiUsedShipIds) ? root.confettiUsedShipIds : [])
     .filter(id => ships.has(String(id)) || craft.has(String(id)));
   if (scope.groupId !== 'gm') projectBroadcastAudience(root, scope, result);
+  else if (root.fleetTicker !== undefined && fleetTickerState(root.fleetTicker).split !== undefined) {
+    result.fleetTicker = combinedFleetTicker(root.fleetTicker);
+  }
   result.memberSessionScope = { groupId: scope.groupId, vesselIds: [...ships], craftIds: [...craft] };
   return result;
 }
