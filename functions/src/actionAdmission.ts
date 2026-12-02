@@ -684,7 +684,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision', 'expectedControlRevision'],
     callSite: 'By choice kind: commander needs the Wolf Commander replacement; relocation and ' +
       'Pallas reroll need current Pallas/Chepu custody (holder and control revision); AEGIS reroll ' +
-      'needs the EO console aboard AEGIS with no replacement role; militia needs the Rosal Militia ' +
+      'needs the AEGIS Battle Sheet operator console (the Executive Officer while one is seated, ' +
+      'otherwise the Admiral; #628) aboard AEGIS with no replacement role; militia needs the Rosal Militia ' +
       'Leader replacement berthed at the target; commander-ruling needs a verified facilitator ' +
       'instance; the caller must be the current stage actor; expectedTurn must also match.',
     openQuestion: 'Militia path is listed without console-holder because it is a replacement-role ' +
@@ -1300,8 +1301,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Any caller with a player record (no presence, role or kick check) gets a no-choice ' +
       'result for complete, lock-rolls and defence stages or when not the stage actor; choice views ' +
       'need the stage actor: Wolf Commander replacement, Pallas/Chepu shuttle holder or Pallas ' +
-      'reroll holder, Rosal Militia Leader replacement berthed at the target, or AEGIS EO console ' +
-      'aboard AEGIS; the commander-ruling view needs a verified facilitator instance.',
+      'reroll holder, Rosal Militia Leader replacement berthed at the target, or the AEGIS Battle ' +
+      'Sheet operator console (Executive Officer while seated, otherwise Admiral; #628) aboard AEGIS; ' +
+      'the commander-ruling view needs a verified facilitator instance.',
     openQuestion: 'The [] path admits any player record, even kicked or stale, but returns only a ' +
       'no-choice reason; the commander and militia read paths do not call ' +
       'requirePlayerShipActionAuthority, so escape is refused only through the stage actor set.',
