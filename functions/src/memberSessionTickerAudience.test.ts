@@ -100,3 +100,14 @@ it('projects an unsplit fleet\'s ticker, dispatches and alert unchanged', async 
     expect(session).not.toHaveProperty('broadcastAudience');
   }
 });
+
+it('gives a facilitator reading through the projection the combined stream without the split key', async () => {
+  records['sessions/s1/players/gm'] = { connected: true, role: 'gm', connectionGeneration: 1 };
+  const { session } = await read(request('gm'));
+  const wire = JSON.stringify(session.fleetTicker);
+
+  expect(wire).toContain('SNN // CONVOY SIGHTED');
+  expect(wire).toContain('ICSN ADMIRAL // RED ALERT');
+  expect(wire).not.toContain('salt-for-test');
+  expect(session.fleetTicker).not.toHaveProperty('split');
+});
