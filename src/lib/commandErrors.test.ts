@@ -88,6 +88,18 @@ describe('normalizeCommandError', () => {
     }).message).toBe('Another command won this update. Refresh the live state and retry.');
   });
 
+  it('gives the unconfirmed fleet partition hold its reason and remedy (#646)', () => {
+    expect(normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'invalid-phase', reason: 'fleet-partition-unconfirmed' },
+    })).toMatchObject({
+      kind: 'invalid-phase',
+      message: 'Cycle advance held: a fleet group has ships in more than one system. ' +
+        'Confirm separated fleet groups in the fleet group panel, then advance the cycle.',
+    });
+  });
+
   it('preserves a bounded structured retry hint without exposing server text', () => {
     expect(normalizeCommandError({
       code: 'functions/resource-exhausted',
