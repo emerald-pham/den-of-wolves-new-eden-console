@@ -3664,3 +3664,34 @@ it('offers the AEGIS boarding reroll to the Admiral when no Executive Officer is
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.boardingRerollChoices)
     .toMatchObject({ aegis: expect.anything() });
 });
+
+// Independent risk review of #628: assignReplacementRole clears seatId and
+// activeConsoleRoleId but keeps assignedRoleId and the AEGIS berth, so a
+// re-roled player must stop counting as the Battle Sheet operator or owner.
+function reRoleAegisPlayer(uid: string, replacementRoleId: string): void {
+  put(`sessions/s1/players/${uid}`, { ...testState.documents.get(`sessions/s1/players/${uid}`)!,
+    replacementRoleId, replacementStatus: null, activeConsoleRoleId: null, seatId: null });
+}
+
+it('lets AEGIS Long Range become unavailable when the only Admiral at a 12-player table took a replacement role', async () => {
+  admiralOperatesBattleSheet();
+  reRoleAegisPlayer('admiral-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    rangeDecisions: { 'long-range': { status: 'unavailable', reason: 'no-current-admiral' } } });
+});
+
+it('does not wait at targeting for an Enriched Warheads choice from an Admiral who took a replacement role', async () => {
+  admiralOperatesBattleSheet();
+  enrichedWarheadFixture();
+  reRoleAegisPlayer('admiral-1', 'comms-officer');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.currentStep).not.toBe('targeting');
+});
+
+it('hands the Battle Sheet to the Admiral once the Executive Officer took a replacement role', async () => {
+  seatAegisPlayer('admiral-1', 'admiral');
+  reRoleAegisPlayer('xo-1', 'comms-officer');
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  expect(await lockLongRange('admiral-1', 'admiral-after-xo-re-role')).toMatchObject({ choiceStatus: 'targets-required' });
+});
