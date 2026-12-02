@@ -311,7 +311,11 @@ before(async () => {
   const address = server.httpServer.address();
   assert.ok(address && typeof address !== 'string');
   origin = `http://127.0.0.1:${address.port}`;
-  browser = await chromium.launch({headless: true});
+  // Headless Chromium on Linux hints fonts fully and rounds every glyph advance to a whole
+  // pixel, so CI painted the SF Mono-width face at 0.620em instead of 0.618em. Fractional
+  // advances, as Chromium paints on macOS and as Safari lays text out, keep the measured widths
+  // faithful on every runner. The flag has no effect off Linux.
+  browser = await chromium.launch({headless: true, args: ['--font-render-hinting=none']});
 });
 
 after(async () => {
