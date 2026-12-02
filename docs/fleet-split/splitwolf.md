@@ -119,14 +119,18 @@ fields are never copied to the member DTO.
 
 ### Focused commands and results
 
-- `npm run test:functions` (type-check included): 307 files, 6063 tests passed.
+After merging the integration tip `a84428297` (splitauth and splitlife; clean merge):
+
+- `npm run test:functions` (type-check included): 308 files, 6091 tests passed.
 - `npm run test:rules` on row 8: 189 passed.
 - Unit: `ShipPlot`, `ShipPlotLocalAuthority`, `sessionService`, `firestore`,
-  `GmConsole`, `App`, `FleetConsoleWorkspace.battleSheet`: 7 files, 784 passed.
+  `GmConsole`, `App`, `FleetConsoleWorkspace.battleSheet`: 7 files, 785 passed.
 - `npm run lint`: 0 errors, 23 existing warnings. `npm run build` and
-  `npm run build --prefix functions`: clean. `npm run test:copy-consistency`:
-  passed. `git diff --check`: clean.
-- `npm run test:ticker:browser`: see the final checks below.
+  `npm run build --prefix functions`: clean. `git diff --check`: clean.
+- `npm run test:ticker:browser` (the session projection changed): passed, every
+  smoke case and both lifecycle proofs. An earlier run was stopped part-way when
+  the merge landed; it had failed nothing.
+- `npm run test:copy-consistency`: passed (before the merge).
 
 ### Changed deployment surface (for the independent risk review)
 
