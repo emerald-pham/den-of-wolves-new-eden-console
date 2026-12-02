@@ -14,8 +14,12 @@ import AegisFighterWingLaunchPanel from './AegisFighterWingLaunchPanel';
 import WolfFighterRangeActionPanel from './WolfFighterRangeActionPanel';
 import WolfBoardingSpecialChoicePanel from './WolfBoardingSpecialChoicePanel';
 import WolfEscortRangeActionPanel from './WolfEscortRangeActionPanel';
+import { useEffect, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { aegisBattleSheetOperator } from '@/lib/aegisBattleSheet';
+import { subscribeWolfAttackMemberView } from '@/lib/firestore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
+import type { WolfAttackMemberView } from '@/types/game';
 import AegisBattleSheetNotice from './AegisBattleSheetNotice';
 
 interface Props {
@@ -48,11 +52,21 @@ export default function FleetConsoleWorkspace({
   writable = false,
   shipState,
 }: Props) {
-  const seats = useSessionStore((state) => state.seats);
+  const sessionId = useSessionStore((state) => state.session?.id);
+  const resumeGeneration = useResumeGeneration();
+  const [attackView, setAttackView] = useState<WolfAttackMemberView | null>(null);
+  const admiralConsole = ship.workspace === 'aegis' && role?.id === 'admiral';
+  // #628 review R3: follow the operator the server publishes, not the seat records.
+  // Reopens on each accepted resume: rules end this listener while the member is expired.
+  useEffect(() => {
+    setAttackView(null);
+    if (!admiralConsole || !sessionId) return;
+    return subscribeWolfAttackMemberView(sessionId, setAttackView);
+  }, [admiralConsole, sessionId, resumeGeneration]);
   if (!role || !ship.roles.some(candidate => candidate.id === role.id)) return null;
   // #628: the Admiral operates the AEGIS Battle Sheet while no Executive Officer is seated.
-  const admiralOperatesBattleSheet = ship.workspace === 'aegis' && role.id === 'admiral' &&
-    aegisBattleSheetOperator(seats) === 'admiral';
+  const admiralOperatesBattleSheet = admiralConsole && attackView?.sessionId === sessionId &&
+    aegisBattleSheetOperator(attackView) === 'admiral';
   const projectedCoordinate = shipState ? shipState.galacticCoordinate : galacticCoordinate;
   const projectedFuel = shipState ? shipState.resources?.fuel ?? 0 : fuel;
   const projectedDamage = shipState ? shipState.damage : damage;
