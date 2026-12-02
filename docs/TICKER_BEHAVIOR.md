@@ -25,6 +25,48 @@ replays an outdated airspace state. Existing source prefixes identify ATC,
 Press, and Aegis; an Admiral warning and Aegis Stand Down are the same source
 for priority purposes.
 
+## Split fleet audiences
+
+While the fleet is split (more than one fleet group), each part keeps its own
+pursuit score and players may not communicate between the parts (Facilitator's
+Guide, split fleet). The ticker therefore runs **one stream per part**. Each
+part's stream is produced by exactly the same pool, priority and handoff rules
+as an unsplit fleet, fed only the messages that part may receive, so every rule
+below holds inside each part. A fleet that has never split keeps its single
+stream unchanged.
+
+| Source | While split | Reading |
+| --- | --- | --- |
+| Press | Only the Press Officer's part | Ship-originated news; the rules forbid communication between parts |
+| Admiral warning and AEGIS Stand Down | Only the part holding AEGIS | Ship-originated; follows its source |
+| ATC at Cycle 0 | Every part | The fleet cannot be split at Cycle 0 |
+| ATC airspace change (`AIRSPACE CLOSED` / `AIRSPACE OPEN`) | Every part, as one copy each | Facilitators announce phase and cycle changes to the whole room; the server keeps one shared cycle clock |
+| ATC Wolf attack closure and reopening | Every part | When facilitators declare a Wolf attack, all players dock their shuttles; the server keeps one shared attack airspace state |
+| Fleet clocks on hold, emergency timer pause | Every part | Facilitator clock control, not player communication |
+| Finale credits | Every part | End of the game for the whole room |
+
+- **At the split** each part starts from the shared history it has already
+  seen, except that Press copy stays only in the Press Officer's part and the
+  Admiral's copy only in AEGIS's part. A part left without an eligible message
+  receives the current ATC status.
+- **A further split** copies the stream of the part the new group's ships came
+  from.
+- **Withdrawing** a dispatch changes only the Press Officer's part. Press may
+  withdraw only a dispatch running in its own part; a copy left running in
+  another part (after a scout taxi or a further split) keeps running there.
+- **Rejoining** parts merge: the reunited stream carries every dispatch still
+  running in either part, and a dispatch withdrawn in any of them stays
+  withdrawn. A fleet back in one group returns to the single stream. The rules
+  restrict communication only between separate fleets; once the parts rejoin
+  the players share one table and talk freely.
+- **Privacy.** The stored streams sit on the facilitator-only session root.
+  Players receive only their own part through the current-member projection,
+  with only the dispatches on that part. Message identities are keyed so a part
+  cannot count another part's messages. A part's broadcast never moves the
+  shared airspace flag and writes no entry to the session event stream that
+  every member can list. Facilitators see the combined stream.
+- While split, the Press console names the ships its dispatches reach.
+
 ## The pool and the visible track are separate
 
 The **eligible pool** contains the messages that may enter next. The **visible
