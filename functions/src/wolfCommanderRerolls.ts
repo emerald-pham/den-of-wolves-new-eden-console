@@ -1,6 +1,7 @@
 import {
   CORE_WOLF_TARGET_RING,
   EXPANDED_WOLF_TARGET_RING,
+  isPrintedOrderWolfTargetRing,
   type WolfTargetRing,
   type WolfTargetingReceipt,
   type WolfTargetingRollReceipt,
@@ -98,8 +99,17 @@ function parseRoll(value: unknown, rosterIndex: number, ring: WolfTargetRing): W
 }
 
 /** Parse only the targeting receipt fields needed by the next private action. */
-export function parseWolfTargetingReceipt(value: unknown): WolfTargetingReceipt | undefined {
-  if (!isRecord(value) || !isTargetRing(value.ring) || !Array.isArray(value.rolls) ||
+/**
+ * A receipt over a split part's ring (#648) is accepted only against the
+ * attack's own configured ring, so no caller can widen it to an arbitrary subset.
+ */
+export function parseWolfTargetingReceipt(
+  value: unknown,
+  configuredRing?: WolfTargetRing,
+): WolfTargetingReceipt | undefined {
+  const ringAccepted = isRecord(value) && (isTargetRing(value.ring) || (configuredRing !== undefined &&
+    isPrintedOrderWolfTargetRing(configuredRing) && JSON.stringify(value.ring) === JSON.stringify(configuredRing)));
+  if (!isRecord(value) || !ringAccepted || !Array.isArray(value.rolls) ||
       value.rolls.length === 0 || value.modifierOrder === undefined ||
       JSON.stringify(value.modifierOrder) !== JSON.stringify([
         'commander-reroll', 'target-shift', 'command-and-control-redirect',

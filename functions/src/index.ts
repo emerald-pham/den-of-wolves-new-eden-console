@@ -14891,7 +14891,7 @@ function pdfFighterAceTargetRoster(
   const calculation = state.get('calculationReceipt');
   const receipt = isRecord(calculation) && (calculation.step === WOLF_ATTACK_DECLARATION_STEP ||
     state.get('status') === 'resolved' && calculation.type === 'wolf-combat-calculation')
-    ? parseWolfTargetingReceipt(calculation.targeting) : undefined;
+    ? parseWolfTargetingReceipt(calculation.targeting, wolfAttackReceiptRing(session, state)) : undefined;
   if (!receipt) throw commandError('failed-precondition', 'The current Fighter Ace target contacts are unavailable.', 'conflict');
   let ring: WolfTargetRing;
   try { ring = configuredWolfTargetRingForAttack(session, state); } catch {
@@ -26211,6 +26211,11 @@ function configuredWolfTargetRingForGroup(
   return ring;
 }
 
+/** The attack's configured ring for reading its receipt (#648), or none when the authority cannot supply one. */
+function wolfAttackReceiptRing(session: DocumentSnapshot, state: DocumentSnapshot): WolfTargetRing | undefined {
+  try { return configuredWolfTargetRingForAttack(session, state); } catch { return undefined; }
+}
+
 /** The target ring an attack's stored receipt was declared with, or none when it has no receipt yet. */
 function declaredWolfAttackRing(state: DocumentSnapshot): readonly string[] {
   const calculation = state.get('calculationReceipt');
@@ -28342,7 +28347,7 @@ function wolfAttackDecisionSummary(
   const calculation = state.get('calculationReceipt');
   const preTargetForceField = isRecord(calculation) && calculation.step === 'pre-target-force-field';
   const targeting = isRecord(calculation) && calculation.step === WOLF_ATTACK_DECLARATION_STEP
-    ? parseWolfTargetingReceipt(calculation.targeting) : undefined;
+    ? parseWolfTargetingReceipt(calculation.targeting, wolfAttackReceiptRing(session, state)) : undefined;
   const groups = fleetGroupSnapshots.flatMap((snapshot) => {
     const group = fleetGroupRecord(snapshot.data());
     return group ? [group] : [];
@@ -30026,7 +30031,7 @@ function wolfCommanderTargetingInputs(
   if (!isRecord(rawCalculationReceipt) || rawCalculationReceipt.step !== WOLF_ATTACK_DECLARATION_STEP) {
     throw commandError('failed-precondition', 'The Wolf targeting receipt is unavailable.', 'conflict');
   }
-  const receipt = parseWolfTargetingReceipt(rawCalculationReceipt.targeting);
+  const receipt = parseWolfTargetingReceipt(rawCalculationReceipt.targeting, wolfAttackReceiptRing(session, state));
   if (!receipt) {
     throw commandError('failed-precondition', 'The Wolf targeting receipt is malformed.', 'conflict');
   }
@@ -32620,8 +32625,9 @@ function requireWolfRangeState(
   if (!isRecord(calculationReceipt) || calculationReceipt.step !== WOLF_ATTACK_DECLARATION_STEP) {
     throw commandError('failed-precondition', 'The private Wolf targeting receipt is unavailable.', 'conflict');
   }
-  const receipt = parseWolfTargetingReceipt(calculationReceipt.targeting);
-  if (!receipt || JSON.stringify(receipt.ring) !== JSON.stringify(configuredWolfTargetRingForAttack(session, state))) {
+  const configuredRing = configuredWolfTargetRingForAttack(session, state);
+  const receipt = parseWolfTargetingReceipt(calculationReceipt.targeting, configuredRing);
+  if (!receipt || JSON.stringify(receipt.ring) !== JSON.stringify(configuredRing)) {
     throw commandError('failed-precondition', 'The active Wolf targeting receipt is malformed or stale.', 'conflict');
   }
   const rawRoster = state.get('combatRoster');
@@ -34667,7 +34673,7 @@ function wolfBoardingDefenceInputs(
   }
   const calculation = state.get('calculationReceipt');
   const receipt = isRecord(calculation) && calculation.step === WOLF_ATTACK_DECLARATION_STEP
-    ? parseWolfTargetingReceipt(calculation.targeting) : undefined;
+    ? parseWolfTargetingReceipt(calculation.targeting, targetRing) : undefined;
   if (!receipt || JSON.stringify(receipt.ring) !== JSON.stringify(targetRing)) {
     throw commandError('failed-precondition', 'The committed Wolf targeting receipt is malformed or stale.', 'conflict');
   }
