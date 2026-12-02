@@ -88,7 +88,7 @@ it('hands only the relayed text to the Press intake when the Colonel explicitly 
   expect(entries).toHaveLength(1);
   const entry = mock.documents.get(entries[0]!)!;
   expect(entry).toEqual({ type: 'pdf-news-relay', sourceId: 'pdf-news-relay:relay-1', cycle: 2,
-    recordedAt: expect.any(String), text: 'Wolves sighted beyond the outer marker.' });
+    recordedAt: expect.any(String), text: 'Wolves sighted beyond the outer marker.', audienceShipId: 'refinery-124' });
   expect(JSON.stringify(entry)).not.toMatch(/colonel|fleet-1/);
   expect(mock.documents.get('sessions/s1/pdfNewsRelayAudits/relay-1')).toMatchObject({ handedToPress: true });
 });
