@@ -29,6 +29,8 @@ import LiveChangeRegion from '@/components/LiveChangeRegion';
 import DecisionAttribution from '@/components/DecisionAttribution';
 import RoleConsoleTemplate from '@/components/RoleConsoleTemplate';
 import { PresidentialElectionWorkspaceView } from '@/components/PresidentialElectionWorkspace';
+// The election workspace's look; without it /gm depends on the election screen loading first.
+import './presidential-office.css';
 import { ApproachingVesselResponseWorkspaceView } from '@/components/ApproachingVesselResponseWorkspace';
 import ResourceIcon from '@/components/ResourceIcon';
 import { DRADIS_RESIZE_MS } from '@/components/dradisMotion';
@@ -2977,6 +2979,14 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   {wolfDeclarationMutation ? 'Declaring Wolf attack…' : 'Declare Wolf attack'}
                 </button>
               </div>
+              {wolfAttackState?.status === 'declared' && wolfAttackState.resolutionBlocker &&
+                wolfAttackState.resolutionBlocker.revision === wolfAttackState.revision && (
+                <section className="gm-event-alert gm-event-alert--critical" aria-label="Wolf attack hold">
+                  <p>Attack held // {wolfAttackState.resolutionBlocker.step ?? wolfAttackState.currentStep}</p>
+                  <p>{wolfAttackState.resolutionBlocker.message}</p>
+                  {wolfAttackState.resolutionBlocker.remedy && <p>{wolfAttackState.resolutionBlocker.remedy}</p>}
+                </section>
+              )}
               {wolfAttackState?.currentStep === 'targeting' && (
                 <WolfAttackRecoveryControl available={wolfStageAdvanceAvailable} busy={wolfStageAdvanceMutation}
                   reason={wolfRecoveryReason} confirmed={wolfRecoveryConfirmed}

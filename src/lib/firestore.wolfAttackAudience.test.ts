@@ -134,3 +134,40 @@ it('withdraws malformed audience data without a raw revision and waits for a new
   callbacks[0]?.(snapshot({ ...memberView, revision: 5 }));
   expect(onView).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 5 }));
 });
+
+// #610: Firestore ends a listener when its read is denied, for example while a
+// returning member's presence is being restored after a reconnect. The member
+// view must reopen and show the current attack again, or a returning Executive
+// Officer's locked Long Range panel disappears until the next attack revision.
+it('#610 reopens the member view after its listener ends with an error and shows the same revision again', async () => {
+  vi.useFakeTimers();
+  try {
+    const callbacks: Array<(snapshot: unknown) => void> = [];
+    const errors: Array<(error: unknown) => void> = [];
+    vi.mocked(onSnapshot).mockReset();
+    vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, next: unknown, error: unknown) => {
+      callbacks.push(next as (snapshot: unknown) => void);
+      errors.push(error as (error: unknown) => void);
+      return vi.fn();
+    }) as never);
+    const onView = vi.fn();
+    const unsubscribe = subscribeWolfAttackMemberView('s1', onView);
+
+    callbacks[0]?.(snapshot(memberView));
+    errors[0]?.({ code: 'permission-denied' });
+    expect(onView).toHaveBeenLastCalledWith(null);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onSnapshot).toHaveBeenCalledTimes(2);
+    callbacks[1]?.(snapshot(memberView));
+    expect(onView).toHaveBeenLastCalledWith(memberView);
+
+    // Once the caller unsubscribes, an ended listener is not reopened.
+    errors[1]?.({ code: 'unavailable' });
+    unsubscribe();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onSnapshot).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

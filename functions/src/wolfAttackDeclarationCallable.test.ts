@@ -3107,6 +3107,36 @@ it.each(['pdf-escort-fighter-wing', 'maliades'] as const)(
     expect(mock.update).not.toHaveBeenCalled(); expect(mock.set).not.toHaveBeenCalled();
   });
 
+// PC10.8 capy native run: the Dione Engineer's pass was the last targeting
+// choice, so the server moved the attack to Long Range before the exact retry
+// arrived. The retry must return the committed receipt, as the AEGIS and PDF
+// sources already do, and the console read must not fail.
+it.each(['pass', 'launch'] as const)(
+  'replays a committed Maliades %s after the attack leaves targeting', async (action) => {
+    await declareThenSeatDioneEngineer();
+    fleetGroup('fleet-1', { memberShipIds: { u1: 'dione' } });
+    const payload = action === 'pass'
+      ? { sessionId: 's1', requestId: 'maliades-last-pass', sourceId: 'maliades', expectedTurn: 1, expectedRevision: 1 }
+      : { sessionId: 's1', requestId: 'maliades-last-launch', expectedTurn: 1, expectedRevision: 1 };
+    const run = () => action === 'pass'
+      ? passWolfFighterLaunchChoice.run(request(payload)) : launchDioneMaliades.run(request(payload));
+    const committed = await run();
+    expect(committed).toMatchObject({ status: 'committed', revision: 2 });
+    const attack = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+    put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'long-range', revision: 3 });
+    mock.set.mockClear();
+    await expect(run()).resolves.toEqual({ ...committed, status: 'replayed' });
+    // No second choice, launch, audit or receipt: only the existing progress projection may refresh.
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+      revision: 3, fighterLaunchChoices: attack.fighterLaunchChoices ?? {},
+      ...(attack.launchedCraftIds ? { launchedCraftIds: attack.launchedCraftIds } : {}),
+    });
+    await expect(getDioneMaliadesLaunch.run(request({ sessionId: 's1' }))).resolves.toMatchObject({
+      type: 'dione-maliades-launch-view', eligible: false,
+    });
+  });
+
 it.each((['pdf-escort-fighter-wing', 'maliades'] as const).flatMap(sourceId =>
   (['fresh', 'replay'] as const).flatMap(attempt =>
     ['wrong-berth', 'removed-member', 'mismatched-group', 'missing-group', 'absent-host']
@@ -3272,10 +3302,17 @@ it('ends a fully settled fleet with its Ring success on the next cycle advance, 
     expect.objectContaining({ groupId: 'fleet-1', requirements: [{ id: 'N-requirements', status: 'met' }],
       path: ['aegis', 'dione', 'icebreaker'].map((shipId) =>
         ({ action: 'ring-passage', result: 'crossed', shipId, audience: 'members' })), losses: [] }),
-    expect.objectContaining({ groupId: 'fleet-2', requirements: [],
+    // #609: the Station never activated, so its route is explained with its unmet charge and the three
+    // Reactor ships are stranded losses.
+    expect.objectContaining({ groupId: 'fleet-2',
+      requirements: [{ id: 'P-liberation', status: 'met' }, { id: 'P-reactor-charge-18', status: 'unmet' }],
       path: ['quellon', 'shepherd', 'refinery-124'].map((shipId) =>
-        ({ action: 'contribute-reactor', result: 'completed', shipId, audience: 'members' })), losses: [] }),
+        ({ action: 'contribute-reactor', result: 'completed', shipId, audience: 'members' })),
+      losses: ['quellon', 'shepherd', 'refinery-124'].map((shipId) =>
+        ({ shipId, reason: 'reactor-given-to-station', audience: 'members' })) }),
   ]);
+  expect(stored.survivorOutcome).toMatchObject({ survivingShipIds: ['aegis', 'dione', 'icebreaker'],
+    lostOrDestroyedShipIds: ['quellon', 'refinery-124', 'shepherd'] });
 });
 
 // #591: repairing the Ring consumes a standard Engineering Shuttle. It leaves
@@ -3345,3 +3382,28 @@ it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
     vi.useRealTimers();
   },
 );
+
+// #605: the rules send craft with a Wolf Attack icon to the battle table, but say nothing of craft left with a
+// ship that has left the fleet. Fail closed: a craft whose ship reached New Eden is not at the battle.
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'leaves the Highwall, docked at an Icebreaker that reached New Eden by the %s, off the battle table (#605)',
+  async (_route, via) => {
+    session({ shipActionClosures: { icebreaker: { reason: 'reached-new-eden', via, cycle: 1 } } });
+
+    await declareWolfAttack.run(request({ ...baseData, requestId: `battle-table-arrived-${via}` }));
+
+    const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+    expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
+      .toEqual(['fighter-wing-alpha', 'fighter-wing-bravo', 'maliades']);
+  },
+);
+
+it('leaves the fighter wings of an AEGIS that reached New Eden off the battle table (#605)', async () => {
+  session({ shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 1 } } });
+
+  await declareWolfAttack.run(request({ ...baseData, requestId: 'battle-table-arrived-aegis' }));
+
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
+    .toEqual(['maliades', 'highwall']);
+});

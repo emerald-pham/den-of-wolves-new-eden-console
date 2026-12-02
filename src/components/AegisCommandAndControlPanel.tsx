@@ -9,6 +9,7 @@ import {
 import type { AegisCommandAndControlView, WolfAttackMemberView } from '@/types/game';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { aegisBattleSheetOperatorName, type AegisBattleSheetOperator } from '@/lib/aegisBattleSheet';
 
 function displayName(value: string): string {
   return value.split('-').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
@@ -125,22 +126,26 @@ export default function AegisCommandAndControlPanel({
   sessionId: suppliedSessionId,
   consoleLocked = false,
   subscribe = subscribeWolfAttackMemberView,
+  operator = 'executive-officer',
 }: Readonly<{
   sessionId?: string;
   consoleLocked?: boolean;
   subscribe?: typeof subscribeWolfAttackMemberView;
+  /** #628: the console operating the AEGIS Battle Sheet. */
+  operator?: AegisBattleSheetOperator;
 }> = {}) {
-  const authority = useWolfAttackChoiceAuthority('executive-officer', suppliedSessionId, !consoleLocked);
+  const authority = useWolfAttackChoiceAuthority(operator, suppliedSessionId, !consoleLocked);
+  const operatorName = aegisBattleSheetOperatorName(operator);
   const { memberView, view, busy, message, error, refresh, runMutation } = useWolfAttackChoiceController({
     authority,
-    actor: 'executive-officer',
+    actor: operator,
     expectedStep: isTargetingStep,
     read: getAegisCommandAndControl,
     readMatches: aegisReadMatches,
     subscribe,
     readFailureMessage: 'Could not refresh Command and Control.',
     refreshAfterMutation: false,
-    mutationFailureMessage: 'The Executive Officer choice could not be committed. Refresh before retrying.',
+    mutationFailureMessage: `The ${operatorName} choice could not be committed. Refresh before retrying.`,
   });
   const sessionId = authority.sessionId;
 
@@ -155,7 +160,7 @@ export default function AegisCommandAndControlPanel({
   );
   if (!authority.ready) return (
     <section className="aegis-cnc-panel cic-frame" aria-label="Command and Control">
-      <p className="aegis-cnc-panel__status" role="status">Reconnect to the live Executive Officer authority before showing Wolf targets.</p>
+      <p className="aegis-cnc-panel__status" role="status">Reconnect to the live {operatorName} authority before showing Wolf targets.</p>
     </section>
   );
   if (!memberView || memberView.currentStep !== 'targeting') return null;

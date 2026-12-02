@@ -8,13 +8,15 @@ vi.mock('firebase/functions', () => ({ httpsCallable: () => transport.call }));
 vi.mock('./firebase', () => ({ functions: () => ({}) }));
 const gmInstance = { id: 'original-gm-instance', uid: 'actor', sessionId: 's1', name: 'GM',
   deviceLabel: 'test', claimedAt: '2026-10-05T10:00:00.000Z' };
+// The client-shape Ring path: these tests compare the projection with it, and
+// the client keeps no Station (P) fields (#620 release 1; candidateService.test.ts
+// covers a reply that still carries them).
 const publicPath = {
   code: 'N', coordinate: '6798', title: 'Ancient Jump Ring', blockers: [], nextActor: 'Each ship chooses its passage.',
   materials: 0, materialsRequired: 10, researchCount: 0, researchRequired: 5,
-  shuttleCommitted: false, repaired: false, liberated: false, chargeCapacity: 0, requiredCapacity: 18,
-  reactorShipIds: [], activated: false, sabotaged: false, completed: false, canSabotage: false,
+  shuttleCommitted: false, repaired: false, sabotaged: false, completed: false, canSabotage: false,
   researchChoices: [], engineeringShuttles: [],
-  ships: [{ shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, reactorCapacity: 0, canAct: true, blocker: '' }],
+  ships: [{ shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' }],
 };
 const workspace = { type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6,
   revision: 1, edition: 'home', editionLocked: true, paths: [publicPath] };

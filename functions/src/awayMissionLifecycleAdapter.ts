@@ -423,8 +423,7 @@ export function applyAwayMissionLifecycleCommand(
       break;
     }
     case 'dropOff':
-      if (record.rewards?.some(reward => reward.effects.some(({ kind }) => kind === 'exploreStarSystems') &&
-          !record.explorationAppliedOpportunityIds?.includes(reward.opportunityId))) return { status: 'denied' };
+      if (dropOffAwaitsExplorationReveal(record)) return { status: 'denied' };
       if (record.status !== 'resolved' || authority.actorUid !== record.lifecycle.leaderUid ||
           !isNonEmptyString(command.shipId) || !record.legalDropOffShipIds.includes(command.shipId) ||
           !authority.legalDropOffShipIds.includes(command.shipId)) return { status: 'denied' };
@@ -433,8 +432,7 @@ export function applyAwayMissionLifecycleCommand(
       nextCustody = { status: 'dropped-off', holderUid: record.lifecycle.leaderUid, shipId: command.shipId };
       break;
     case 'facilitatorDropOff':
-      if (record.rewards?.some(reward => reward.effects.some(({ kind }) => kind === 'exploreStarSystems') &&
-          !record.explorationAppliedOpportunityIds?.includes(reward.opportunityId))) return { status: 'denied' };
+      if (dropOffAwaitsExplorationReveal(record)) return { status: 'denied' };
       if (!authority.isActiveGm || record.status !== 'resolved' || !isNonEmptyString(command.shipId) ||
           !authority.legalDropOffShipIds.includes(command.shipId)) return { status: 'denied' };
       nextLifecycle = record.lifecycle;
@@ -566,6 +564,12 @@ function projectPublicState(
       ? record.legalDropOffShipIds
       : [],
   };
+}
+
+/** A resolved mission's rewards cannot be dropped off until every exploration reveal is applied. */
+export function dropOffAwaitsExplorationReveal(record: AwayMissionLifecycleRecord): boolean {
+  return record.rewards?.some(reward => reward.effects.some(({ kind }) => kind === 'exploreStarSystems') &&
+    !record.explorationAppliedOpportunityIds?.includes(reward.opportunityId)) ?? false;
 }
 
 /** Team-phase rollover leaves a running mission and its committed craft active. */

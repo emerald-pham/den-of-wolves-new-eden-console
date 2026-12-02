@@ -451,6 +451,41 @@ it('parks from the authoritative transit route atomically and safely replays the
   expect(mock.documents.has(transitPath)).toBe(false);
 });
 
+type TaskRun = { run: (request: unknown) => Promise<void> };
+
+it('#608 waits out a delivery a few seconds early and parks at the deadline without an error', async () => {
+  vi.setSystemTime(new Date(closedAtMs - 2_000));
+  seedSession();
+  seedTransit();
+  const task = closureTaskPlan();
+
+  let settled: 'resolved' | 'rejected' | undefined;
+  const run = (parkShuttlesAtAirspaceClosure as TaskRun).run(callableRequest(task.taskId))
+    .then(() => { settled = 'resolved'; }, (error: unknown) => { settled = 'rejected'; throw error; });
+  await vi.advanceTimersByTimeAsync(2_000);
+  await run;
+
+  expect(settled).toBe('resolved');
+  expect(mock.documents.has(transitPath)).toBe(false);
+  expect((mock.documents.get(sessionPath)!.shuttleVisitLog as Fields[]).at(-1)).toMatchObject({
+    shuttleId: 'starlight', action: 'docked', occurredAt: closedAt,
+  });
+  expect(mock.queue.enqueue).not.toHaveBeenCalled();
+});
+
+it('#608 asks Cloud Tasks to retry a much earlier delivery quietly, without parking', async () => {
+  vi.setSystemTime(new Date(closedAtMs - 120_000));
+  seedSession();
+  seedTransit();
+  const task = closureTaskPlan();
+
+  // An HttpsError is answered with a retryable status and is not logged as an unhandled error.
+  await expect((parkShuttlesAtAirspaceClosure as TaskRun).run(callableRequest(task.taskId)))
+    .rejects.toMatchObject({ code: 'unavailable', message: expect.stringMatching(/wake time/) });
+  expect(mock.documents.get(transitPath)?.status).toBe('in-transit');
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('reschedules a stale deadline task for a live extension without waiting for a client', async () => {
   seedSession(phase({ openAirspaceEndsAt: new Date(closedAtMs + 5 * 60_000).toISOString() }));
   const oldTask = closureTaskPlan();

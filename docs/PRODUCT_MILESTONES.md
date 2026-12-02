@@ -1376,3 +1376,80 @@ Not met in this candidate:
 Follow-ups #605–#618 are filed for the next batch. Offline local play stays
 paused by the owner. Exact-commit CI, deployment and gameplay on the live
 site are not yet verified.
+
+## PC10.7 and PC10.8 execution activated together — 2026-12-01
+
+PC10.5 and PC10.6 went up for release as 0.5.89 (#619). The owner's standing
+instruction of 2026-12-01 was: "once this is all done, immediately grab the
+next set of tickets to take live and take them live, forever, until done
+please." This activates execution for **PC10.7 — Complete Base game** and
+**PC10.8 — Complete Capybara game and Nebula ending** together, as one
+integration branch (`integration/pc10-7-8-20261201`) and one release
+candidate:
+
+- PC10.7: briefs G1, G2 and G3 (#122, #123, #124) and their refinement
+  children.
+- PC10.8: briefs C4A, C4B, C4, C5, H1, H2, H3 and V2 (#86, #87, #85, #88,
+  #125, #126, #127, #117) and their refinement children.
+
+The batch also carries the follow-up candidates #605–#618 filed during the
+previous batch, and L3.1 (#247). PC10.9 keeps its paused execution. Every
+held future brief stays held, and offline local play stays paused by the
+owner. No new ticket is created: activation changes the existing brief
+issues' own execution fields through the tracker writer.
+
+The full-game claims stay continuous. G1→G2 and the C4A→C4B→C4/H1→H2
+composition each run in one fresh authenticated session, and no
+unrelated successful prefixes are stitched together. This activation changes
+no completion status, acceptance, checkpoint membership or the 751-prompt
+endpoint, and grants no 0.9.x/1.0.0 version authorization. The PC10.7 and
+PC10.8 release gates are unchanged.
+
+### PC10.7 and PC10.8 release candidate — 2026-12-01
+
+Version 0.5.90 is the combined PC10.7 and PC10.8 release candidate, built as
+one integration branch (`integration/pc10-7-8-20261201`) from the 0.5.89
+candidate. It ships:
+
+- One full Base game, and one full Capybara game that continues to the Deep
+  Nebula ending, each played in one fresh session from setup through the
+  closed debrief; plus sparse rosters, dropout recovery and races between
+  optional facilitators for both.
+- Pursuit that changes once per fleet-group jump by the change in distance
+  from 0000, with the facilitator's emergency decision after every rise to 10.
+- The Admiral operating the AEGIS Battle Sheet when no Executive Officer is
+  seated (owner decision on #628), and attack choices that a replacement role
+  or a support-craft holder without its owner console no longer holds open
+  (#634, #638, #640).
+- Wolf attack holds the facilitator can see and remedy, which keep the dice
+  already drawn, and craft that leave a destroyed or lost ship safely.
+- Endings that explain every route, stranded Reactor ships, and mission
+  rewards the facilitator can always deliver.
+- Station entry that survives React StrictMode and races with a resume, and a
+  facilitator release that clears the old seat.
+- Base games counting only their own survivors, and typography, contrast and
+  200%-text repairs to dialogs, the Roles screen and the AEGIS and GM consoles.
+
+The catalog reads 714/751 (95.07%) after P550–P559 moved to done on the
+verified 0.5.89 deployment.
+
+Per-ticket acceptance, the server, client and bounded risk reviews with their
+repairs, the verifications, the typography review, native emulator and
+real-browser proofs, recorded assumptions and the owner policy questions are
+in the [PC10.7 + PC10.8 execution record](PC10_7_8_EXECUTION_RECORD.md).
+
+Not met in this candidate:
+
+- C5 (#315–#319) is met at its test boundary, but P585's played Base and
+  expansion isolation scenario is still owed.
+- #613, #617, #620 (its server release 2), #621, #530 and #522 are partly
+  met, with their gaps in the record. #607 and #616 were not worked.
+
+Follow-ups #623–#625, #629–#633, #635, #639, #651 and #652 are filed for the
+next batch, and the fleet-split work (#644–#649) is on its own branch. The
+owner policy questions on the Level 5 Planet round trip and the pursuit clamp
+at 0 stay open. Offline local play stays paused by the owner. The independent
+risk review of #628 and its repairs, the final typography sign-off, the native
+reruns of both full games on the candidate and a local run of every CI
+`verify` step all passed (see the record). Exact-commit CI, deployment and
+gameplay on the live site are not yet verified.

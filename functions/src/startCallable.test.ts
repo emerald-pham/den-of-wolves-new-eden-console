@@ -128,7 +128,7 @@ function liveGmInstanceFields(fields: Record<string, unknown> = {}) {
 }
 
 function provisionProductionRoster(
-  playerCount: 8 | 19 | 20,
+  playerCount: 8 | 13 | 19 | 20,
   options: {
     readonly press?: 'claimed' | 'unclaimed' | 'disabled' | 'multiple' | 'stale';
     readonly extraGm?: boolean;
@@ -952,6 +952,38 @@ it.each([
   });
   expect(mock.set.mock.calls.some(([ref]) => ref.path.endsWith('/secrets/loyalty-press-21'))).toBe(false);
 });
+
+// C5.5: the expansion side of this boundary is the 19/20 matrix above. A base
+// roster at 13 sits on the Wolf-count edge, so a counted Press holder or GM
+// instance would turn one Wolf into two. The claimed Press holder stays in the
+// eligible pool with private loyalty (owner policy); nothing else changes.
+it.each(['claimed', 'unclaimed', 'disabled'] as const)(
+  'keeps a base 13-player roster at one Wolf and 13 counted players with %s Press and an extra GM',
+  async (press) => {
+    provisionProductionRoster(13, { press, extraGm: true });
+
+    await expect(startGame.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: `start-13-${press}`, expectedSetupRevision: 0,
+    }))).resolves.toMatchObject({
+      status: 'committed',
+      setupReceipt: expect.objectContaining({
+        playerCount: 13,
+        wolfCount: 1,
+        wolfRule: 'one-wolf-at-8-13',
+        resultCount: press === 'claimed' ? 14 : 13,
+        excludedGmCount: 2,
+      }),
+    });
+    const receipt = mock.set.mock.calls.find(([ref]) => ref.path.endsWith(`/secrets/setup-receipt-start-13-${press}`))?.[1];
+    const rosterIds = receipt?.payload.rosterIds as string[];
+    expect(rosterIds).toHaveLength(13);
+    expect(rosterIds.filter((roleId) => roleId.startsWith('capybara'))).toEqual([]);
+    const loyaltyPaths = mock.set.mock.calls.map(([ref]) => ref.path as string)
+      .filter((path) => path.includes('/secrets/loyalty-'));
+    expect(loyaltyPaths).toHaveLength(press === 'claimed' ? 14 : 13);
+    expect(loyaltyPaths.some((path) => path.endsWith('/loyalty-u1') || path.endsWith('/loyalty-gm-observer'))).toBe(false);
+  },
+);
 
 it('rejects a stale Press pointer with a precise Press readiness reason and no writes', async () => {
   provisionProductionRoster(20, { press: 'stale' });

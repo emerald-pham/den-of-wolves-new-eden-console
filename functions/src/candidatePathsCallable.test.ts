@@ -819,11 +819,42 @@ describe('An open candidate panel learns of another member\'s contribution (#602
   });
 });
 
+describe('An open candidate panel learns of an N/O rules edition change (#606)', () => {
+  const editionChoice = (requestId: string, edition: 'home' | 'deluxe') => request({ sessionId: 's1', requestId,
+    expectedRevision: 0, expectedGroupId: 'fleet-1', instanceId: 'instance1', edition }, 'gm');
+
+  it('moves the session header timestamp in the same commit as the edition change, and nothing else', async () => {
+    put('sessions/s1', { ...documents.get('sessions/s1')!, updatedAt: 'before-edition' });
+    const before = structuredClone(documents.get('sessions/s1')!);
+
+    await expect(handlers.selectEdition(editionChoice('edition-header', 'deluxe')))
+      .resolves.toMatchObject({ status: 'committed', revision: 1, edition: 'deluxe' });
+
+    // The header carries no candidate content, only the fact that the session moved.
+    expect(documents.get('sessions/s1')).toEqual({ ...before, updatedAt: 'server-time' });
+  });
+
+  it('leaves the session header alone when the edition does not change or a retry replays', async () => {
+    put('sessions/s1', { ...documents.get('sessions/s1')!, updatedAt: 'before-edition' });
+
+    await expect(handlers.selectEdition(editionChoice('edition-same', 'home')))
+      .resolves.toMatchObject({ status: 'committed', revision: 0 });
+    expect(documents.get('sessions/s1')!.updatedAt).toBe('before-edition');
+
+    await handlers.selectEdition(editionChoice('edition-change', 'deluxe'));
+    put('sessions/s1', { ...documents.get('sessions/s1')!, updatedAt: 'after-commit' });
+    await expect(handlers.selectEdition(editionChoice('edition-change', 'deluxe')))
+      .resolves.toMatchObject({ status: 'replayed' });
+    expect(documents.get('sessions/s1')!.updatedAt).toBe('after-commit');
+  });
+});
+
 describe('A fleet that reaches New Eden by more than one route settles once (server review 1)', () => {
   it.each([
-    ['reached New Eden by the Nebula', { reason: 'reached-new-eden', via: 'nebula', cycle: 5 }],
-    ['gave its Reactor to the Station', { reason: 'reactor-given-to-station', cycle: 5 }],
-  ])('ends the game in success when the other group\'s only ship %s before the Ring group settles', async (_label, closure) => {
+    // #609: the success names the route of the fleet's earliest arrival, so the earlier Nebula arrival names O.
+    ['reached New Eden by the Nebula', { reason: 'reached-new-eden', via: 'nebula', cycle: 5 }, 'O'],
+    ['gave its Reactor to the Station', { reason: 'reactor-given-to-station', cycle: 5 }, 'N'],
+  ])('ends the game in success when the other group\'s only ship %s before the Ring group settles', async (_label, closure, code) => {
     seedRepairedRing({ aegis: 20, shepherd: 20 });
     addSecondFleetGroup();
     put('sessions/s1', { ...documents.get('sessions/s1')!, shipActionClosures: { gemini: closure } });
@@ -833,7 +864,7 @@ describe('A fleet that reaches New Eden by more than one route settles once (ser
 
     expect(commitTerminal).toHaveBeenCalledTimes(1);
     expect(commitTerminal.mock.calls[0]![3]).toMatchObject({ source: 'candidate',
-      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 6 } });
+      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: code, cycle: 6 } });
   });
 });
 
@@ -895,5 +926,52 @@ describe('Only the facilitator read loads the private calculation audits (server
     const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
 
     expect(gm.privateCalculations).toEqual([expect.objectContaining({ requestId: 'aegis-crossing' })]);
+  });
+});
+
+describe('A mixed-route Ring ending explains every route and names the first arrival (#609)', () => {
+  it('explains the other group\'s earlier Nebula arrival with its server die for the facilitator only, and names the Nebula', async () => {
+    const { sessionDebriefProjection } = await import('./sessionDebrief');
+    const wired = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
+      requireShipAuthority, commitTerminal: realCommitTerminal, serverTimestamp: () => 'server-time' });
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    addSecondFleetGroup();
+    // Fleet 2's Gemini reached New Eden by the Nebula in cycle 5, a cycle before the Ring crossing.
+    put('sessions/s1', { ...documents.get('sessions/s1')!,
+      shipActionClosures: { gemini: { reason: 'reached-new-eden', via: 'nebula', cycle: 5 } } });
+    put('sessions/s1/serverState/nebulaJumps', { revision: 1, attempts: { gemini: {
+      shipId: 'gemini', groupId: 'fleet-2', coordinate: '0408', requestId: 'nebula-gemini', actorUid: 'pilot', cycle: 5,
+      outcome: 'reached', die: 5, scoutModifier: 4, priorLosses: 0, total: 9, threshold: 9, fuelSpent: 3,
+      remainingFuel: 7, committedAt: '2026-10-05T09:00:00.000Z' } } });
+    await wired.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    await wired.execute(request(sabotage('final-sabotage', 4), 'gm'));
+
+    const session = documents.get('sessions/s1')!;
+    expect(session).toMatchObject({ phase: 'debrief', gameOutcome: { result: 'success', candidateCode: 'O', cycle: 6 } });
+    expect(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['gemini'] }))
+      .toMatchObject({ candidate: { code: 'O', groups: [{ requirements: [{ id: 'O-requirements', status: 'met' }],
+        rolls: [{ id: 'gemini', result: 'success' }],
+        path: [{ action: 'nebula-jump', result: 'reached', shipId: 'gemini', fuelSpent: 3 }] }] } });
+    expect(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'shepherd'] }))
+      .toMatchObject({ candidate: { groups: [{ requirements: [{ id: 'N-requirements', status: 'met' }],
+        losses: [{ shipId: 'shepherd', reason: 'left-behind' }] }] } });
+    expect(JSON.stringify(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['gemini'] })))
+      .not.toMatch(/face/);
+    expect(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true })).toMatchObject({
+      candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-2',
+        rolls: expect.arrayContaining([{ id: 'gemini-die', face: 5, result: 'success', audience: 'gm' }]) })]) } });
+  });
+});
+
+describe('The candidate path keeps no dead Station P authority (#613)', () => {
+  it('reads no Station liberation record for a workspace read or a candidate action', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    // The Station keeps its own Reactor path (contributeAncientStationReactor), so the candidate path never
+    // builds a Station site and needs no liberation authority.
+    expect(transactionReads).not.toContain('sessions/s1/serverState/candidateStationLiberations');
   });
 });

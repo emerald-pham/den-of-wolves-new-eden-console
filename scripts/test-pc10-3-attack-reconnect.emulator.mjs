@@ -67,6 +67,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { boundedTeardown } from './proof-teardown.mjs';
 import { emulatorEnvironment, enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/test-pc10-3-attack-reconnect.emulator.mjs';
@@ -135,9 +136,14 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
         evidence.completedAt = new Date().toISOString();
         await writeFile(join(evidenceDirectory, 'pc10-3-attack-reconnect.json'), `${JSON.stringify(evidence, null, 2)}\n`);
       } finally {
-        await browser?.close();
-        if (f) { await f.cleanup(); await f.db.terminate(); }
-        await app?.stop();
+        // #610: every step is bounded and the dev server is always stopped.
+        evidence.teardown = await boundedTeardown([
+          { name: 'browser.close', timeoutMs: 30_000, run: () => browser?.close() },
+          { name: 'session cleanup', timeoutMs: 60_000, run: () => f?.cleanup() },
+          { name: 'firestore terminate', timeoutMs: 15_000, run: () => f?.db.terminate() },
+          { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
+        ], { log: console.log });
+        await writeFile(join(evidenceDirectory, 'teardown.json'), `${JSON.stringify(evidence.teardown, null, 2)}\n`).catch(() => {});
       }
     });
 
@@ -198,6 +204,19 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
       await eo.page.screenshot({ path: join(evidenceDirectory, 'eo-dice-locked.png'), fullPage: true });
       record('eo-console-locked-long-range-dice', evidence.lock);
 
+      // #610 diagnosis: every range-choice read reply the EO page receives from
+      // here on, so a missing hit-slot legend can be traced to the server reply
+      // or to the page.
+      const eoRangeReads = [];
+      eo.page.on('response', async response => {
+        if (!new URL(response.url()).pathname.endsWith('/getWolfRangeActionChoice')) return;
+        const body = await response.json().catch(() => null);
+        eoRangeReads.push({ at: Date.now(), httpStatus: response.status(),
+          revision: body?.result?.revision ?? null, choiceStatus: body?.result?.choiceStatus ?? null,
+          hitSlots: body?.result?.hitSlots ?? null, error: body?.error?.message ?? null });
+      });
+      evidence.eoRangeReads = eoRangeReads;
+
       // Story 41 + 42: the EO drops, reloads from its cache while away, and returns.
       await eo.partition();
       await eo.reload();
@@ -221,6 +240,16 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
         return shown.length > 0;
       }, 30_000).catch(() => {});
       evidence.eoEmptyLegendReadsMs = emptyLegendReads;
+      if ((await legends(eo)).length === 0) {
+        evidence.eoMissingLegends = {
+          panelHtml: await rangePanel(eo).first().innerHTML().catch(() => null),
+          state: await eo.observe().then(s => ({ connection: s.connection, freshness: s.freshness, hash: s.hash }))
+            .catch(error => ({ error: error.message })),
+          attack: await attack().then(a => ({ revision: a.revision, currentStep: a.currentStep,
+            longRange: a.rangeDecisions?.['long-range']?.status })),
+        };
+        await eo.page.screenshot({ path: join(evidenceDirectory, 'eo-missing-legends.png'), fullPage: true });
+      }
       assert.deepEqual(await legends(eo), lockedLegends, 'After the reconnect the same locked dice are shown.');
       assert.equal(await rangePanel(eo).getByRole('button', { name: 'Use selected actions' }).count(), 0,
         'After the reconnect the locked range offers no new choice.');

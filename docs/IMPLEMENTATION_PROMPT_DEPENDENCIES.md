@@ -705,16 +705,16 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 547 | NEW | missing | 545;111 | none | none | none | none | none | none | none | E-AUDIT-547;E-PC10-TICKETS-547 | M3;M11;M13 | Fuel each Ring passage. |
 | 548 | NEW | missing | 546;547 | none | none | none | none | none | none | none | E-AUDIT-548;E-PC10-TICKETS-548 | M3;M11;M13 | Resolve Ring passage. |
 | 549 | NEW | missing | 548;485 | none | none | none | none | none | none | none | E-AUDIT-549;E-PC10-TICKETS-549 | M3;M11;M13 | Record blocked Wolf pursuit through the Ring. |
-| 550 | NEW | missing | 328;332 | none | none | none | none | none | none | none | E-AUDIT-550;E-PC10-TICKETS-550 | M3;M11;M13 | Accumulate Deep Nebula scouting. |
-| 551 | NEW | missing | 550;287-304 | none | none | none | none | none | none | none | E-AUDIT-551;E-PC10-TICKETS-551 | M3;M11;M13 | Attempt a Deep Nebula jump. |
-| 552 | NEW | missing | 551;140d | none | none | none | none | none | none | none | E-AUDIT-552;E-PC10-TICKETS-552 | M3;M11;M13 | Lose a ship in the Deep Nebula. |
-| 553 | DECISION | missing | 551;552 | none | none | none | none | none | none | none | E-AUDIT-553;E-PC10-TICKETS-553 | M3;M11;M13 | Reach the Deep Nebula threshold. |
-| 554 | NEW | missing | 551;553 | none | none | none | none | none | none | none | E-AUDIT-554;E-PC10-TICKETS-554 | M3;M11;M13 | Prevent repeat Nebula attempts. |
-| 555 | NEW | missing | 493;432 | none | none | none | none | none | none | none | E-AUDIT-555;E-PC10-TICKETS-555 | M3;M11;M13 | Trigger Ancient Space Station arrival combat. |
-| 556 | NEW | missing | 555 | none | none | none | none | none | none | none | E-AUDIT-556;E-PC10-TICKETS-556 | M3;M11;M13 | Repeat Station combat while Wolves survive. |
-| 557 | NEW | missing | 556 | none | none | none | none | none | none | none | E-AUDIT-557;E-PC10-TICKETS-557 | M3;M11;M13 | Liberate the Ancient Space Station. |
-| 558 | NEW | missing | 557 | none | none | none | none | none | none | none | E-AUDIT-558;E-PC10-TICKETS-558 | M3;M11;M13 | Validate Station Reactor contributions. |
-| 559 | NEW | missing | 558 | none | none | none | none | none | none | none | E-AUDIT-559;E-PC10-TICKETS-559 | M3;M11;M13 | Power New Eden Station. |
+| 550 | NEW | done | 328;332 | none | none | none | none | none | none | none | E-AUDIT-550;E-PC10-TICKETS-550 | M3;M11;M13 | Accumulate Deep Nebula scouting. |
+| 551 | NEW | done | 550;287-304 | none | none | none | none | none | none | none | E-AUDIT-551;E-PC10-TICKETS-551 | M3;M11;M13 | Attempt a Deep Nebula jump. |
+| 552 | NEW | done | 551;140d | none | none | none | none | none | none | none | E-AUDIT-552;E-PC10-TICKETS-552 | M3;M11;M13 | Lose a ship in the Deep Nebula. |
+| 553 | DECISION | done | 551;552 | none | none | none | none | none | none | none | E-AUDIT-553;E-PC10-TICKETS-553 | M3;M11;M13 | Reach the Deep Nebula threshold. |
+| 554 | NEW | done | 551;553 | none | none | none | none | none | none | none | E-AUDIT-554;E-PC10-TICKETS-554 | M3;M11;M13 | Prevent repeat Nebula attempts. |
+| 555 | NEW | done | 493;432 | none | none | none | none | none | none | none | E-AUDIT-555;E-PC10-TICKETS-555 | M3;M11;M13 | Trigger Ancient Space Station arrival combat. |
+| 556 | NEW | done | 555 | none | none | none | none | none | none | none | E-AUDIT-556;E-PC10-TICKETS-556 | M3;M11;M13 | Repeat Station combat while Wolves survive. |
+| 557 | NEW | done | 556 | none | none | none | none | none | none | none | E-AUDIT-557;E-PC10-TICKETS-557 | M3;M11;M13 | Liberate the Ancient Space Station. |
+| 558 | NEW | done | 557 | none | none | none | none | none | none | none | E-AUDIT-558;E-PC10-TICKETS-558 | M3;M11;M13 | Validate Station Reactor contributions. |
+| 559 | NEW | done | 558 | none | none | none | none | none | none | none | E-AUDIT-559;E-PC10-TICKETS-559 | M3;M11;M13 | Power New Eden Station. |
 | 560 | NEW | done | 105 | none | none | none | none | none | none | none | E-AUDIT-560;E-560-TERMINAL-FREEZE | M3;M11;M13 | Freeze play at pursuit failure. |
 | 561 | NEW | done | 560 | none | none | none | none | none | none | none | E-AUDIT-561;E-561-TOTAL-FLEET-LOSS | M3;M11;M13 | Distinguish total fleet loss. |
 | 562 | NEW | done | 561;140e | none | none | none | none | none | none | none | E-AUDIT-562;E-562-SURVIVOR-OUTCOME | M3;M11;M13 | Aggregate real survivor outcomes. |

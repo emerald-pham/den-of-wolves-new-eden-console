@@ -1,11 +1,10 @@
 import JointEngineeringWorkspace from '@/components/JointEngineeringWorkspace';
-import { useEffect, useRef } from 'react';
-import { cancelStationEntry } from '@/lib/stationEntryGeneration';
+import { useEffect } from 'react';
+import { useConsoleStationEntry } from '@/lib/useConsoleStationEntry';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { DEFAULT_ACTIVE_ROLE_IDS, findConsoleRole } from '@/data/roles';
 import { isJointEngineeringRoleAvailable } from '@/data/rolePresets';
 import { ConsoleAccessContext } from '@/lib/consoleAccess';
-import { selectConsoleRole } from '@/lib/sessionService';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
 
 export default function JointEngineeringConsole() {
@@ -24,20 +23,17 @@ export default function JointEngineeringConsole() {
     roleEnabled && !gameplayFrozen && (isGm || !me.activeConsoleRoleId || me.activeConsoleRoleId === role.id),
   );
 
-  // Leaving this console ends the station entry it started (client review finding 3).
-  const enteredRoleRef = useRef<string | null>(null);
-  useEffect(() => () => {
-    if (enteredRoleRef.current) cancelStationEntry(enteredRoleRef.current);
-  }, []);
+  // Leaving this console ends the station entry it started (client review
+  // finding 3); a StrictMode remount does not (#618).
+  const enterStation = useConsoleStationEntry();
   useEffect(() => {
     if (!role || !canClaimRole) return;
     if (
       session?.setupRevision !== undefined &&
       !seats.some((seat) => (seat.roleId ?? seat.id) === role.id)
     ) return;
-    enteredRoleRef.current = role.id;
-    void selectConsoleRole(role.id).catch(() => undefined);
-  }, [canClaimRole, role, seats, session?.setupRevision]);
+    enterStation(role.id);
+  }, [canClaimRole, enterStation, role, seats, session?.setupRevision]);
 
   if (!session || !me) return <Navigate to="/" replace />;
   if (

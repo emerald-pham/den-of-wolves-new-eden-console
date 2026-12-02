@@ -24,6 +24,12 @@ module.exports = {
         'no-restricted-syntax': ['error', {
           selector: 'CallExpression:matches([callee.name=/^(execSync|execFileSync|spawnSync)$/], [callee.property.name=/^(execSync|execFileSync|spawnSync)$/]):not(:function[async=true]:has(AwaitExpression NewExpression[callee.name="Promise"] Identifier[name=/^(setTimeout|setImmediate)$/]) CallExpression)',
           message: 'Synchronous subprocess work blocks the vitest worker. Yield first in an async test (await new Promise((resolve) => setTimeout(resolve, 0))), use the async API, or allowlist a short call with "// eslint-disable-next-line no-restricted-syntax -- <reason>".',
+        }, {
+          // #530: a test that awaits wall-clock time races the code's own real
+          // timers, and under full-suite load the race is lost. Drive the
+          // timers with vi.useFakeTimers() and vi.advanceTimersByTimeAsync().
+          selector: 'AwaitExpression NewExpression[callee.name="Promise"] CallExpression[callee.name="setTimeout"][arguments.1.value>=100]',
+          message: 'A test that sleeps on real time races the code under load. Use vi.useFakeTimers() and advance the clock instead.',
         }],
       },
     },

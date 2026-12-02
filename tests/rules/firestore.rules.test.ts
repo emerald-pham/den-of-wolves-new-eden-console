@@ -1447,6 +1447,29 @@ describe('session header', () => {
     await assertFails(getDocFromServer(doc(as('alice'), audiencePath)));
   });
 
+  it('lets members read which console operates the AEGIS Battle Sheet, and nothing else in that field (#628 review R3)', async () => {
+    const audiencePath = `${SESSION}/wolfAttackAudience/current`;
+    const declaredAudience = {
+      type: 'wolf-attack-member-view', schemaVersion: 1, sessionId: 's1', attackId: 'attack-1',
+      turn: 1, revision: 2, status: 'declared', phase: 'active', currentStep: 'targeting', range: null,
+      deadlineAt: '2026-10-03T12:10:00.000Z', serverTime: '2026-10-03T12:00:00.000Z',
+      visibility: 'members', redaction: ['composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state'],
+      results: [],
+    };
+    for (const battleSheetOperator of ['executive-officer', 'admiral']) {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), audiencePath), { ...declaredAudience, battleSheetOperator });
+      });
+      await assertSucceeds(getDocFromServer(doc(as('alice'), audiencePath)));
+    }
+    for (const battleSheetOperator of ['wing-commander', { uid: 'xo-1' }]) {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), audiencePath), { ...declaredAudience, battleSheetOperator });
+      });
+      await assertFails(getDocFromServer(doc(as('alice'), audiencePath)));
+    }
+  });
+
   it('lets current members observe an absent attack audience before its first server creation', async () => {
     const audiencePath = `${SESSION}/wolfAttackAudience/current`;
     for (const uid of ['alice', 'press', 'gm1']) {
@@ -3218,6 +3241,25 @@ describe('complete server-owned denial matrix', () => {
     await assertSucceeds(getDoc(doc(as('gm1'), `${SESSION}/shuttleControlAudit/handoff-1`)));
   });
 
+  // Where unheld craft parked off a destroyed ship reveals other fleet groups'
+  // ships, so it lives in the GM-only audit, not the member-readable damage draw.
+  it('keeps the record of unheld craft parked off a destroyed ship from members', async () => {
+    const path = `${SESSION}/shuttleControlAudit/damage-destroyed-dione`;
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), path), {
+        type: 'unheld-craft-at-destroyed-host', shipId: 'dione', eventId: 'damage-destroyed-dione',
+        unheldCraftAtDestroyedHosts: {
+          parked: [{ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis', tiedHostIds: [] }],
+          stranded: [],
+        },
+      });
+    });
+    await assertFails(getDoc(doc(as('alice'), path)));
+    await assertFails(getDocs(collection(as('alice'), `${SESSION}/shuttleControlAudit`)));
+    await assertSucceeds(getDoc(doc(as('gm1'), path)));
+    await assertSucceeds(getDocs(collection(as('gm1'), `${SESSION}/shuttleControlAudit`)));
+  });
+
   it('denies signed-out and stranger reads of private session collections', async () => {
     const signedOut = env.unauthenticatedContext().firestore();
     const stranger = as('stranger');
@@ -3549,6 +3591,30 @@ describe('permissioned dismantling target inbox', () => {
       await assertFails(getDoc(doc(as('targetDione'), capybaraInbox)));
       await assertFails(getDoc(doc(as('gm1'), capybaraInbox)));
       await assertFails(getDoc(doc(as('observer'), capybaraInbox)));
+    });
+
+    // C5 authenticated read pair: the expansion Capybara's private ship record
+    // is entitled to its own crew only. The base small-ship "Capybara Captain"
+    // (same display name, replacement role on capybara-small) is denied, and
+    // the expansion crew is denied once the session selects the base variant.
+    it('keeps the expansion Capybara inbox from the same-name base small-ship Captain and from a base session', async () => {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), `${SESSION}/players/baseCapybaraCaptain`), {
+          uid: 'baseCapybaraCaptain', role: 'player', connected: true, assignedRoleId: null,
+          replacementRoleId: 'capybara-small-captain', replacementStatus: null, escapeState: null,
+        });
+      });
+      await assertSucceeds(getDoc(doc(as('recycler'), capybaraInbox)));
+      await assertFails(getDoc(doc(as('baseCapybaraCaptain'), capybaraInbox)));
+
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await updateDoc(doc(ctx.firestore(), SESSION), {
+          expansion: 'base',
+          activeRoleIds: ['dione-captain', 'icebreaker-captain'],
+          activeVesselIds: ['dione', 'icebreaker'],
+        });
+      });
+      await assertFails(getDoc(doc(as('recycler'), capybaraInbox)));
     });
 
     it.each([

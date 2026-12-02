@@ -207,8 +207,8 @@ function MissionPanel({
     {leadsResolvedMission && closedDropOffs.map(({ shipId, closure }) => (
       <p key={shipId} role="status">{shipActionClosureDropOffStatus(closure, shipId.toUpperCase())}</p>
     ))}
-    {leadsResolvedMission && closedDropOffs.length > 0 && presented.legalDropOffShipIds.length === 0 && (
-      // #598: the server lets a facilitator finish the mission at a ship in play.
+    {leadsResolvedMission && presented.legalDropOffShipIds.length === 0 && (
+      // #598, #605: the server lets a facilitator finish the mission at a ship in play.
       <p role="status">No ship you can reach is still in play // A facilitator delivers these rewards to a ship in play.</p>
     )}
     <AwayMissionLifecyclePanel

@@ -97,3 +97,21 @@ export async function holdCallable(member, name, timeout = 30_000) {
     },
   };
 }
+
+/** The app's presence heartbeat interval (src/App.tsx PRESENCE_HEARTBEAT_INTERVAL_MS). */
+const PRESENCE_HEARTBEAT_INTERVAL_MS = 10_000;
+/** How long before the reloaded page's first heartbeat tick the heartbeat-first case heals. */
+const HEARTBEAT_FIRST_HEAL_LEAD_MS = 4_000;
+
+/**
+ * How long a heartbeat-first proof waits, still partitioned, before healing.
+ * The app starts its heartbeat interval when the page mounts, so the first
+ * heartbeat after a reload is at least 10 s after `pageLoadedAt`. Healing
+ * 4 s before that tick lets the heartbeat answer within seconds of the return
+ * instead of 10 s after it, so the held resume keeps most of the 15 s
+ * queued-action window. The queued action is still well inside the window
+ * when the connection returns (about 6 s after the reload).
+ */
+export function heartbeatFirstHealDelayMs({ pageLoadedAt, now }) {
+  return Math.max(0, pageLoadedAt + PRESENCE_HEARTBEAT_INTERVAL_MS - HEARTBEAT_FIRST_HEAL_LEAD_MS - now);
+}

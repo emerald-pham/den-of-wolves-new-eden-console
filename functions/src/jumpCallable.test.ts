@@ -82,6 +82,8 @@ const mock = vi.hoisted(() => ({
   commandReceiptRecord: undefined as Record<string, unknown> | undefined,
   singlePlayerDemo: undefined as Record<string, unknown> | undefined,
   jumpFailures: {} as Record<string, Record<string, unknown>>,
+  /** #611: optional session shuttle fields; left out of the session when undefined. */
+  shuttleFields: undefined as Record<string, unknown> | undefined,
   pursuitEmergencyWindow: undefined as Record<string, unknown> | undefined,
   transactionRetries: 0,
   randomInt: vi.fn(() => 6),
@@ -277,6 +279,7 @@ beforeEach(() => {
   mock.commandReceiptRecord = undefined;
   mock.singlePlayerDemo = undefined;
   mock.jumpFailures = {};
+  mock.shuttleFields = undefined;
   mock.pursuitEmergencyWindow = undefined;
   mock.transactionRetries = 0;
   mock.randomInt.mockReset();
@@ -329,6 +332,10 @@ beforeEach(() => {
         data: fields === undefined ? undefined : () => fields,
         get: (key: string) => fields?.[key],
       };
+    }
+    // The route records a settled-fleet ending explains (#609): absent in these cases, as in a fresh session.
+    if (path === 'sessions/s1/serverState/candidates' || path === 'sessions/s1/serverState/nebulaJumps') {
+      return { exists: false, id: path.split('/').at(-1), ref: { path }, data: () => undefined, get: () => undefined };
     }
     if (path === 'sessions/s1/serverState/ancientStation') {
       const fields = mock.ancientStation;
@@ -475,6 +482,7 @@ beforeEach(() => {
           systemHistory: mock.systemHistory,
           scoutedCoordinatesByShip: mock.scoutedCoordinatesByShip,
           pursuitGroups: mock.pursuitGroups,
+          ...mock.shuttleFields,
           maintenanceCycles: {
             aegis: { turn: mock.currentTurn, charges: mock.charges, results: {} },
             dione: { turn: mock.currentTurn, charges: mock.dioneCharges, results: {} },
@@ -697,6 +705,24 @@ it('denies destroyed ships before movement or jump can change navigation state',
     message: expect.stringMatching(/destroyed ships cannot move or jump/i),
   });
   expect(mock.update).not.toHaveBeenCalled();
+});
+
+// C5.3: this fixture is a base roster with Capybara enabled (no expansion
+// ship in activeVesselIds), so the same-name expansion Capybara has no jump
+// legality, payment or group movement here.
+it('refuses to jump or move the expansion Capybara in a base session, without writes', async () => {
+  mock.grantedShipId = 'capybara';
+  for (const [callable, requestId] of [[jumpShip, 'base-capybara-jump'], [moveShipToLocation, 'base-capybara-move']] as const) {
+    await expect(callable.run(request({
+      ...data, shipId: 'capybara', requestId, destination: '5143',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: expect.stringMatching(/not active in this session/i),
+    });
+  }
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.randomInt).not.toHaveBeenCalled();
 });
 
 it('adjusts protected pursuit from the server chart depth through facilitator movement and ship jumps', async () => {
@@ -1895,7 +1921,11 @@ it('applies a charged intact Icebreaker Ram Scoop to a successful emergency FTL 
   );
 });
 
-it('keeps an emergency jump subject to the ship one-jump-per-cycle guard', async () => {
+// b2fix4 finding 3: the emergency jump is once per game per ship, regardless
+// of fuel or charge; the once-per-cycle limit is the ordinary jump's. This test
+// pinned the earlier reading (refused after a same-cycle jump) and now pins the
+// rule: a ship that already jumped this cycle may take the offered emergency jump.
+it('lets a ship that already jumped this cycle take the offered pursuit-10 emergency jump', async () => {
   mock.charges = [];
   mock.fuel = 0;
   mock.pursuitGroups = { 'fleet-1': 10 };
@@ -1907,12 +1937,22 @@ it('keeps an emergency jump subject to the ship one-jump-per-cycle guard', async
 
   await expect(jumpShip.run(request({
     ...data, requestId: 'second-jump-same-cycle', destination: '5143', emergency: true,
+  }))).resolves.toMatchObject({
+    status: 'jumped', emergency: true, shipId: 'aegis', destination: '5143',
+    state: { lastJumpTurn: 1, emergencyJumpUsed: true },
+  });
+});
+
+it('still refuses a second ordinary jump in the same cycle', async () => {
+  mock.jumpStates = { aegis: { lastJumpTurn: 1 } };
+
+  await expect(jumpShip.run(request({
+    ...data, requestId: 'second-ordinary-jump-same-cycle', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
     message: expect.stringMatching(/already jumped this cycle/i),
   });
   expect(mock.update).not.toHaveBeenCalled();
-  expect(mock.randomInt).not.toHaveBeenCalled();
 });
 
 it('requires the active facilitator offer before a pursuit-10 emergency jump', async () => {
@@ -3764,4 +3804,400 @@ describe('a settled-fleet ledger counts the destroyed ship at its population aft
         survivingShipIds: ['dione'], lostOrDestroyedShipIds: ['aegis'] }),
     });
   });
+});
+
+describe('a pursuit-limit failure ledger counts the ship at its population after the jump hit (#618 item 2)', () => {
+  it('counts the AEGIS after the casualty its adjudicated damage took on the jump that ended the game', async () => {
+    // The AEGIS, the fleet's only ship, is at pursuit 10 with no emergency jump left. Its adjudicated
+    // jump arrives at the Level 5 Survivable Planet, where pursuit does not fall, so the game fails;
+    // one damage card hits Storage first.
+    mock.activeVesselIds = ['aegis'];
+    mock.activeRoleIds = ['admiral'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] }];
+    mock.players = [{ id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } }];
+    mock.pursuitGroups = { 'fleet-1': 10 };
+    mock.survivors = { aegis: 2_500 };
+    mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage'), destroyed: false } };
+    mock.coordinate = '4454';
+    mock.fuel = 1;
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'limit-failure', emergencyJumpUsed: true } };
+    mock.jumpFailures = {
+      'limit-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'limit-failure', shipId: 'aegis', origin: '4454', destination: '6964',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+    mock.randomInt.mockReturnValue(1);
+
+    await adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'limit-adjudication',
+      expectedRevision: 0, failureRequestId: 'limit-failure', destination: '6964', consequence: 'full-d6-damage',
+    }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    // The Storage hit moved the AEGIS from 2,500 to 2,000 people before the pursuit failure was recorded.
+    expect(session).toMatchObject({
+      'shipSurvivors.aegis': 2_000,
+      'shipDamage.aegis': expect.objectContaining({ destroyed: false }),
+      phase: 'failure',
+      gameOutcome: expect.objectContaining({ result: 'failure', cause: 'pursuit-limit' }),
+      survivorOutcome: expect.objectContaining({ fleetShipPopulation: 2_000, finalSurvivors: 2_000 }),
+    });
+  });
+
+  it('counts the AEGIS after its emergency jump damage when another group at the limit then fails the game', async () => {
+    // Both groups are at pursuit 10. The AEGIS takes fleet 1's emergency jump; fleet 2's Shepherd has
+    // already spent its own, so the game fails. The jump damages the Jump Drive and Storage, the AEGIS's
+    // last undamaged systems: 2,500 people become 1,500.
+    mock.activeVesselIds = ['aegis', 'shepherd'];
+    mock.activeRoleIds = ['admiral', 'shepherd-captain'];
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.charges = [];
+    mock.fuel = 0;
+    mock.pursuitGroups = { 'fleet-1': 10, 'fleet-2': 10 };
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+      navigationRevision: 0, groupIds: ['fleet-1', 'fleet-2'], openedAt: '2026-09-06T12:10:07.000Z',
+    };
+    mock.jumpStates = { shepherd: { emergencyJumpUsed: true } };
+    mock.survivors = { aegis: 2_500, shepherd: 40_000 };
+    mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage' && systemId !== 'jump-drive'), destroyed: false } };
+
+    await jumpShip.run(request({ ...data, requestId: 'emergency-then-limit', destination: '5143', emergency: true }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({
+      'shipSurvivors.aegis': 1_500,
+      phase: 'failure',
+      gameOutcome: expect.objectContaining({ result: 'failure', cause: 'pursuit-limit' }),
+      survivorOutcome: expect.objectContaining({ fleetShipPopulation: 41_500, finalSurvivors: 41_500 }),
+    });
+  });
+});
+
+describe('#611 jump damage handles a craft nobody holds as the Wolf attack does', () => {
+  // b2srvfix finding 7: a ship that has left play is no host, even at the destination.
+  it('leaves the Press shuttle at the wreck when the only ship at the destination has left play', async () => {
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] }];
+    mock.grantedShipId = 'dione';
+    mock.coordinate = '9997';
+    mock.damage = { dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage'), destroyed: false } };
+    mock.dioneFuel = 1;
+    mock.jumpStates = { dione: { lastFailureRequestId: 'press-failure' } };
+    mock.jumpFailures = {
+      'press-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'press-failure', shipId: 'dione', origin: '0000', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+    mock.cannibalisations = { aegis: { reason: 'reached-new-eden', cycle: 1, via: 'ring' } };
+    mock.shuttleFields = {
+      shuttleDockings: [{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }],
+      shuttleControl: {},
+    };
+    mock.randomInt.mockReturnValue(6);
+
+    await jumpCallables.adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'press-adjudication-closed',
+      expectedRevision: 0, failureRequestId: 'press-failure', destination: '9997', consequence: 'full-d6-damage',
+    }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({ 'shipDamage.dione': expect.objectContaining({ destroyed: true }) });
+    expect(session.shuttleDockings).toEqual([{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }]);
+  });
+
+  it('parks the SNN Press shuttle on a living ship at the destination when jump damage destroys Dione', async () => {
+    // An 18-player roster without the optional Press Officer: the Press shuttle
+    // starts at Dione and nobody holds it. The AEGIS already waits at 9997.
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] }];
+    mock.grantedShipId = 'dione';
+    mock.coordinate = '9997';
+    mock.damage = { dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage'), destroyed: false } };
+    mock.dioneFuel = 1;
+    mock.jumpStates = { dione: { lastFailureRequestId: 'press-failure' } };
+    mock.jumpFailures = {
+      'press-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'press-failure', shipId: 'dione', origin: '0000', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+    mock.shuttleFields = {
+      shuttleDockings: [{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }],
+      shuttleControl: {},
+      shuttleVisitLog: [
+        { id: 'initial-snn', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked', occurredAt: 'SESSION START' },
+      ],
+    };
+    mock.randomInt.mockReturnValue(6);
+
+    await jumpCallables.adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'press-adjudication',
+      expectedRevision: 0, failureRequestId: 'press-failure', destination: '9997', consequence: 'full-d6-damage',
+    }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({ 'shipDamage.dione': expect.objectContaining({ destroyed: true }) });
+    expect(session.shuttleDockings).toEqual([expect.objectContaining({ shuttleId: 'snn-press-shuttle', shipId: 'aegis' })]);
+    expect(session.shuttleControl ?? {}).not.toHaveProperty('snn-press-shuttle');
+    expect(session.retainedShuttles ?? {}).not.toHaveProperty('snn-press-shuttle');
+    // Members read damage draws; which ships share the destination is facilitator-only.
+    const draw = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/damageDraws/damage-destroyed-dione')?.[1];
+    expect(draw).toMatchObject({ type: 'ship-destroyed', shipId: 'dione' });
+    expect(draw).not.toHaveProperty('unheldCraftAtDestroyedHosts');
+    expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-dione', expect.objectContaining({
+      type: 'unheld-craft-at-destroyed-host', shipId: 'dione',
+      unheldCraftAtDestroyedHosts: {
+        parked: [expect.objectContaining({ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis' })],
+        stranded: [],
+      },
+    }));
+  });
+});
+
+describe('pursuit changes once per fleet-group jump, by the distance the group gained (#626)', () => {
+  const navigationPursuit = () => (mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/serverState/navigation')?.[1] as Record<string, unknown> | undefined)?.pursuitGroups;
+
+  it.each(['a facilitator move', 'a ship jump', 'an adjudicated failed jump'] as const)(
+    'leaves pursuit unchanged when %s follows the group into a system it already reached', async (route) => {
+      // Dione already jumped the group one system out; its score was recalculated then.
+      mock.coordinates = { dione: '5143' };
+      mock.pursuitGroups = { 'fleet-1': 1 };
+      if (route === 'a facilitator move') {
+        await expect(moveShipToLocation.run(request({ ...data, requestId: 'follow-move', destination: '5143' })))
+          .resolves.toMatchObject({ destination: '5143' });
+      } else if (route === 'a ship jump') {
+        await expect(jumpShip.run(request({ ...data, requestId: 'follow-jump', destination: '5143' })))
+          .resolves.toMatchObject({ status: 'jumped', destination: '5143' });
+      } else {
+        mock.jumpStates = { aegis: { lastFailureRequestId: 'follow-failure' } };
+        mock.jumpFailures = { 'follow-failure': {
+          type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+          requestId: 'follow-failure', shipId: 'aegis', origin: '0000', destination: '5143',
+          failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: mock.fuel,
+        } };
+        await expect(adjudicateFailedJump.run(request({
+          sessionId: 's1', instanceId: 'bridge', requestId: 'follow-adjudication', expectedRevision: 0,
+          failureRequestId: 'follow-failure', destination: '5143', consequence: 'full-d6-damage',
+        }))).resolves.toMatchObject({ status: 'jumped', destination: '5143' });
+      }
+      expect(navigationPursuit()).toEqual({ 'fleet-1': 1 });
+    },
+  );
+
+  it('reduces pursuit by one when the group goes one system deeper, not by the full depth again', async () => {
+    mock.coordinate = '5143';
+    mock.coordinates = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, '5143']));
+    // Cycle 3 at depth 1: 6 - 1 = 5. At depth 2 it is 6 - 2 = 4.
+    mock.pursuitGroups = { 'fleet-1': 5 };
+    await expect(moveShipToLocation.run(request({ ...data, requestId: 'deeper-move', destination: '9997' })))
+      .resolves.toMatchObject({ destination: '9997' });
+    expect(navigationPursuit()).toEqual({ 'fleet-1': 4 });
+  });
+});
+
+// b2fix4 finding 3: a mid-cycle movement that raises a group to pursuit 10
+// opens the facilitator's emergency decision whatever order the ships jumped
+// in. A ship that already jumped this cycle, including the one that just
+// moved, can still take its once-per-game emergency jump.
+describe('a movement rise to pursuit 10 offers the emergency decision after other ships jumped (b2fix4 finding 3)', () => {
+  it('opens the decision, not a failure, when every other ship of the group already jumped this cycle', async () => {
+    mock.coordinate = '5143';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.jumpStates = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, { lastJumpTurn: 1 }]));
+
+    const reply = await jumpShip.run(request({ ...data, requestId: 'retreat-to-start', destination: '0000' }));
+
+    expect(reply).toMatchObject({ status: 'jumped', destination: '0000',
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1 } });
+    expect(reply).not.toHaveProperty('gameOutcome');
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
+  });
+
+  it('opens the decision when only the ship that just moved has its emergency jump left', async () => {
+    mock.coordinate = '5143';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.jumpStates = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, { emergencyJumpUsed: true }]));
+
+    const reply = await jumpShip.run(request({ ...data, requestId: 'last-emergency-left', destination: '0000' }));
+
+    expect(reply).toMatchObject({ status: 'jumped',
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1 } });
+    expect(reply).not.toHaveProperty('gameOutcome');
+  });
+});
+
+// b2fix4 finding 5: a facilitator move that raises a group to pursuit 10 runs
+// the same after-movement decision as a jump, so play never continues under a
+// "game over" pursuit track with no decision.
+describe('a facilitator move that raises a group to pursuit 10 opens the decision (b2fix4 finding 5)', () => {
+  const navigationWrite = () => mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/serverState/navigation')?.[1] as Record<string, unknown> | undefined;
+
+  it('opens the facilitator emergency decision', async () => {
+    mock.coordinate = '5143';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+
+    const reply = await moveShipToLocation.run(request({ ...data, requestId: 'move-back-to-start', destination: '0000' }));
+
+    expect(reply).toMatchObject({ destination: '0000',
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1 } });
+    expect(reply).not.toHaveProperty('gameOutcome');
+    expect(navigationWrite()).toMatchObject({ pursuitGroups: { 'fleet-1': 10 },
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', groupIds: ['fleet-1'] } });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      pursuitEmergencyWindow: expect.objectContaining({ status: 'awaiting-gm-decision' }),
+    }));
+  });
+
+  it('records the pursuit-limit failure when no ship of the group can take an emergency jump', async () => {
+    mock.coordinate = '5143';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.jumpStates = Object.fromEntries(['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, { emergencyJumpUsed: true }]));
+
+    const reply = await moveShipToLocation.run(request({ ...data, requestId: 'move-back-no-emergency', destination: '0000' }));
+
+    // The reply's phase is its action envelope's; the outcome and the session say the game ended.
+    expect(reply).toMatchObject({ gameOutcome: { cause: 'pursuit-limit', cycle: 1 } });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      phase: 'failure', gameOutcome: expect.objectContaining({ cause: 'pursuit-limit' }),
+    }));
+  });
+});
+
+// b2fix4 finding 6: the left-play rule reads the session with the jump's own
+// damage applied, so an adjudicated jump that raises its group to 10 and
+// destroys the group's last ship in play records no pursuit-limit failure.
+describe('an adjudicated jump that destroys its group\'s last ship never fails the game on pursuit (b2fix4 finding 6)', () => {
+  it('exempts the group the jump damage took out of play', async () => {
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral', 'dione-captain'];
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.pursuitGroups = { 'fleet-1': 9, 'fleet-2': 2 };
+    mock.coordinate = '5143';
+    mock.coordinates = { dione: '9997' };
+    mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage'), destroyed: false } };
+    mock.fuel = 1;
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'retreat-failure', emergencyJumpUsed: true } };
+    mock.jumpFailures = {
+      'retreat-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'retreat-failure', shipId: 'aegis', origin: '5143', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+    mock.randomInt.mockReturnValue(6);
+
+    // Wrong location: back to 0000, which raises fleet 1 to 10; the damage destroys the AEGIS.
+    const reply = await adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'retreat-adjudication',
+      expectedRevision: 0, failureRequestId: 'retreat-failure', destination: '0000', consequence: 'full-d6-damage',
+    }));
+
+    expect(reply).not.toHaveProperty('gameOutcome');
+    expect(reply).not.toHaveProperty('pursuitEmergencyWindow');
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({ 'shipDamage.aegis': expect.objectContaining({ destroyed: true }) });
+    expect(session).not.toHaveProperty('gameOutcome');
+    expect(session).not.toHaveProperty('phase', 'failure');
+  });
+});
+
+// b2fix5 R3: the after-movement decision also reads the unrest and mutiny the
+// jump's own hit writes. A ship the hit drives into mutiny cannot take the
+// emergency jump, so with no other ship able to, the pursuit limit ends the game.
+describe('an adjudicated jump whose hit causes a mutiny counts that ship out of the emergency jump (b2fix5 R3)', () => {
+  const resolvedMutiny = { status: 'resolved', revision: 1, triggerUnrest: 8, triggeredAt: '2026-09-06T11:00:00.000Z',
+    reduction: 1, recoveryRequestId: 'captain-recovery', recoveredAt: '2026-09-06T11:30:00.000Z' };
+  it.each([
+    { label: 'unrest rising to 8', unrest: 6, mutinies: {} },
+    { label: 'a renewed rise after a recovered mutiny', unrest: 8, mutinies: { aegis: resolvedMutiny } },
+  ])('records the pursuit-limit failure on $label', async ({ unrest, mutinies }) => {
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral', 'dione-captain'];
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.pursuitGroups = { 'fleet-1': 9, 'fleet-2': 2 };
+    mock.coordinate = '5143';
+    mock.coordinates = { dione: '9997' };
+    mock.survivors = { aegis: 750, dione: 100_000 };
+    mock.unrest = { aegis: unrest };
+    mock.mutinies = mutinies;
+    mock.fuel = 1;
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'mutiny-failure' } };
+    mock.jumpFailures = {
+      'mutiny-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'mutiny-failure', shipId: 'aegis', origin: '5143', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+
+    // Wrong location: back to 0000, which raises fleet 1 to 10; the hit empties the AEGIS.
+    const reply = await adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'mutiny-adjudication',
+      expectedRevision: 0, failureRequestId: 'mutiny-failure', destination: '0000', consequence: 'full-d6-damage',
+    }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({ 'shipSurvivors.aegis': 0, 'shipUnrest.aegis': unrest + 2,
+      'shipMutinies.aegis': expect.objectContaining({ status: 'active' }) });
+    expect(session['shipDamage.aegis']).toMatchObject({ destroyed: false });
+    expect(reply).not.toHaveProperty('pursuitEmergencyWindow');
+    expect(reply).toMatchObject({ gameOutcome: { cause: 'pursuit-limit', cycle: 1 } });
+    expect(session).toMatchObject({ phase: 'failure', gameOutcome: expect.objectContaining({ cause: 'pursuit-limit' }) });
+  });
+});
+
+// b2fix5 R6: a facilitator move is refused while the emergency decision is
+// open, so a move never has an open window to carry forward or clear.
+it('refuses a facilitator move while the pursuit emergency decision is open and writes nothing (b2fix5 R6)', async () => {
+  mock.coordinate = '5143';
+  mock.pursuitGroups = { 'fleet-1': 10 };
+  mock.pursuitEmergencyWindow = {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1,
+    navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+  };
+
+  await expect(moveShipToLocation.run(request({ ...data, requestId: 'move-during-window', destination: '9997' })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });

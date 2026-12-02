@@ -5,7 +5,7 @@
 // whole attack at targeting. The panel uses the real session module on the
 // in-memory command transport; only the Firestore listener and the Firebase SDK
 // are replaced.
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
@@ -59,7 +59,18 @@ beforeEach(() => {
   store.setSessionSnapshotFreshness('server');
 });
 
-afterEach(() => restoreTransport());
+afterEach(() => {
+  restoreTransport();
+  vi.useRealTimers();
+});
+
+/**
+ * Let the panel's own retry timers run for this long. The panel paces raced
+ * reads with real timers; fake ones keep the test from racing them under load.
+ */
+async function elapse(ms: number): Promise<void> {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
 
 it('reads Command and Control again by itself when a newer session snapshot raced the first read', async () => {
   let reads = 0;
@@ -69,21 +80,25 @@ it('reads Command and Control again by itself when a newer session snapshot race
     if (reads === 1) acceptNewerSnapshot();
     return ready();
   });
+  vi.useFakeTimers();
   render(<AegisCommandAndControlPanel />);
 
-  expect(await screen.findByRole('button', { name: 'Pass Command and Control' })).toBeEnabled();
+  await elapse(1_000);
+  expect(screen.getByRole('button', { name: 'Pass Command and Control' })).toBeEnabled();
   expect(screen.queryByText(/session or authority changed/)).not.toBeInTheDocument();
 });
 
 it('stops after a bounded number of raced reads and leaves the refresh action to the player', async () => {
   transport.handle(() => { acceptNewerSnapshot(); return ready(); });
+  vi.useFakeTimers();
   render(<AegisCommandAndControlPanel />);
 
-  expect(await screen.findByText('The AEGIS Executive Officer session or authority changed before this response arrived.'))
+  await elapse(1_000);
+  expect(screen.getByText('The AEGIS Executive Officer session or authority changed before this response arrived.'))
     .toBeVisible();
   expect(screen.getByRole('button', { name: 'Refresh Command and Control' })).toBeEnabled();
   const attempts = transport.calls.length;
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await elapse(1_500);
   expect(transport.calls.length).toBe(attempts);
   expect(attempts).toBeLessThanOrEqual(3);
 });

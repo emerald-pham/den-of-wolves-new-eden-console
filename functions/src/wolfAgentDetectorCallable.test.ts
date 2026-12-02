@@ -200,3 +200,32 @@ it('replays a detector test receipt and its audit as the previous release (0.5.8
   expect(mock.set).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
 });
+
+// #522 shares the holder wording and Shepherd group check with the other
+// Scientist actions. The detector keeps its own admission (the open question in
+// actionAdmission.ts), so each refusal keeps its code and wording.
+it.each([
+  ['a pending replacement', () => Object.assign(mock.documents.get('sessions/s1/players/u1')!, { replacementStatus: 'pending' }),
+    'permission-denied', 'Only the current Shepherd Scientist can use the detector.'],
+  ['another selected console', () => Object.assign(mock.documents.get('sessions/s1/players/u1')!, { activeConsoleRoleId: 'admiral' }),
+    'permission-denied', 'Only the current Shepherd Scientist can use the detector.'],
+  ['another Endeavour holder', () => Object.assign(mock.documents.get('sessions/s1')!, {
+    shuttleControl: { endeavour: { ownerRoleId: 'shepherd-scientist', holderUid: 'u2' } },
+  }), 'permission-denied', 'The Scientist must hold the Endeavour.'],
+  ['a missing fleet group pointer', () => Object.assign(mock.documents.get('sessions/s1/players/u1')!, { fleetGroupId: 7 }),
+    'failed-precondition', 'The current Shepherd fleet state is unavailable.'],
+  ['a group without the Scientist', () => put('sessions/s1/fleetGroups/fleet-1', {
+    id: 'fleet-1', vesselIds: ['shepherd'], memberUids: ['u2'],
+  }), 'permission-denied', 'The Scientist is outside the current Shepherd group.'],
+] as const)('refuses %s with the detector wording before rolling', async (_label, mutate, code, message) => {
+  mutate();
+  await expect(runWolfAgentDetectorTest.run(request())).rejects.toMatchObject({ code, message });
+  expect(random.randomInt).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('admits a Scientist whose fleet group id is outside the fleet-N form, as before', async () => {
+  Object.assign(mock.documents.get('sessions/s1/players/u1')!, { fleetGroupId: 'shepherd-group' });
+  put('sessions/s1/fleetGroups/shepherd-group', { id: 'shepherd-group', vesselIds: ['shepherd'], memberUids: ['u1', 'u2'] });
+  await expect(runWolfAgentDetectorTest.run(request())).resolves.toMatchObject({ status: 'committed' });
+});

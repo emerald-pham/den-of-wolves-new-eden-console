@@ -6,7 +6,8 @@ import { caughtErrorMessage } from '@/lib/commandClient';
 import { sessionSnapshotAuthorityFor, sessionSnapshotAuthorityVersion } from '@/lib/sessionSnapshotAuthority';
 
 export type WolfAttackChoiceActor =
-  | 'gorgoneion-captain' | 'wolf-commander' | 'executive-officer' | 'wing-commander' | 'ship-crew' | 'facilitator';
+  | 'gorgoneion-captain' | 'wolf-commander' | 'executive-officer' | 'admiral' | 'wing-commander' | 'ship-crew' |
+  'facilitator';
 
 export interface WolfAttackChoiceAuthority {
   readonly sessionId?: string;
@@ -44,8 +45,8 @@ function authorityFor(
     ? me?.replacementRoleId === 'gorgoneion-captain'
     : actor === 'wolf-commander'
       ? me?.replacementRoleId === 'wolf-commander'
-      : actor === 'executive-officer'
-        ? me?.activeConsoleRoleId === 'executive-officer'
+      : actor === 'executive-officer' || actor === 'admiral'
+        ? me?.activeConsoleRoleId === actor
         : actor === 'wing-commander'
           ? me?.activeConsoleRoleId === 'wing-commander'
           : true);

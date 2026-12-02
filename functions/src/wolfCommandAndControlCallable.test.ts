@@ -621,3 +621,131 @@ it.each([
     fighterLaunchChoices: { maliades: { status: 'unavailable', actorUid: 'server', reason: 'uncharged' } },
   });
 });
+
+it('#611 holds targeting on a malformed Dione maintenance record and tells the facilitator how to continue', async () => {
+  currentGame({ commander: false });
+  makeMaliadesLaunchable();
+  const group = mock.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  mock.documents.set('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...(group.memberUids as string[]), 'dione-1'],
+    memberShipIds: { ...(group.memberShipIds as Fields), 'dione-1': 'dione' } });
+  mock.documents.set('sessions/s1/players/dione-1', { ...mock.documents.get('sessions/s1/players/dione-1')!,
+    fleetGroupId: 'fleet-1' });
+  const sessionFields = mock.documents.get('sessions/s1')!;
+  // A charge ledger that is not a list: genuinely malformed, so it still fails closed.
+  mock.documents.set('sessions/s1', { ...sessionFields, maintenanceCycles: {
+    ...(sessionFields.maintenanceCycles as Fields),
+    dione: { turn: 1, step: 7, revision: 9, results: { '5': 'Reactor powered up.' }, charges: 'fighter-bay', refuelled: [] },
+  } });
+  await passAegisCommandAndControl.run(request({
+    sessionId: 's1', requestId: 'pass-cnc-611', expectedTurn: 1, expectedRevision: 1,
+  }));
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const held = structuredClone(mock.documents.get('sessions/s1/wolfAttackState/current')!);
+  // The hold is recorded once; another trigger run writes nothing new.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toEqual(held);
+  expect(state.currentStep).toBe('targeting');
+  expect(state.resolutionBlocker).toMatchObject({
+    revision: state.revision, turn: 1, step: 'targeting',
+    message: expect.stringMatching(/Dione maintenance/),
+    remedy: expect.stringMatching(/Attack progress recovery/),
+  });
+});
+
+it.each([
+  ['uncharged', { maintenanceCycles: { aegis: {
+    turn: 1, step: 7, revision: 2, results: { '5': 'Reactor powered up.' }, charges: [], refuelled: [],
+  } } }],
+  ['damaged', { shipDamage: { aegis: { damagedSystemIds: ['command-and-control'], destroyed: false } } }],
+] as const)('#627 after targeting, the facilitator summary says C&C was %s while the Executive Officer is aboard',
+  async (reason, sessionFields) => {
+    currentGame({ commander: false });
+    session({ ...sessionFields, turnPhase: {
+      turn: 1, teamPhaseEndsAt: '2026-01-01T00:00:00.000Z', openAirspaceEndsAt: '2026-01-01T00:10:00.000Z',
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    } });
+    for (let run = 0; run < 3; run += 1) await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+    expect(state.currentStep).not.toBe('targeting');
+    expect((state.decisionSummary as Fields | undefined)?.commandAndControl).toMatchObject({
+      status: 'unavailable', reason,
+    });
+  });
+
+// #628 owner decision (2026-12-01): the Admiral operates the AEGIS Battle Sheet
+// whenever no Executive Officer is seated.
+function seatAdmiral(): void {
+  put('sessions/s1/players/admiral-1', { uid: 'admiral-1', role: 'player', connected: true,
+    assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1' });
+  const group = mock.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...(group.memberUids as string[]), 'admiral-1'],
+    memberShipIds: { ...(group.memberShipIds as Record<string, string>), 'admiral-1': 'aegis' } });
+}
+
+function noExecutiveOfficerSeated(): void {
+  mock.documents.delete('sessions/s1/players/xo-1');
+  session({ activeRoleIds: ['admiral', 'wolf-commander'] });
+}
+
+async function finishCommander(): Promise<void> {
+  await finishWolfCommanderTargetingRerolls.run(request({
+    sessionId: 's1', requestId: 'finish-628', expectedTurn: 1, expectedRevision: 1,
+  }, 'commander-1'));
+}
+
+it('lets the seated Admiral redirect with Command and Control when no Executive Officer is seated (#628)', async () => {
+  seatAdmiral();
+  noExecutiveOfficerSeated();
+  await finishCommander();
+  await expect(getAegisCommandAndControl.run(request({ sessionId: 's1' }, 'admiral-1')))
+    .resolves.toMatchObject({ eligible: true });
+  await applyAegisCommandAndControl.run(request({
+    sessionId: 's1', requestId: 'admiral-redirect', expectedTurn: 1, expectedRevision: 2, rosterIndex: 2,
+  }, 'admiral-1'));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')?.commandAndControl).toMatchObject({
+    actorUid: 'admiral-1', actorRoleId: 'admiral', rosterIndex: 2 });
+});
+
+it('lets the Admiral pass Command and Control when no Executive Officer is seated (#628)', async () => {
+  seatAdmiral();
+  noExecutiveOfficerSeated();
+  await finishCommander();
+  await passAegisCommandAndControl.run(request({
+    sessionId: 's1', requestId: 'admiral-pass', expectedTurn: 1, expectedRevision: 2,
+  }, 'admiral-1'));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')?.commandAndControlPass).toMatchObject({
+    actorUid: 'admiral-1', actorRoleId: 'admiral' });
+});
+
+it('refuses the Admiral Command and Control while an Executive Officer is seated (#628)', async () => {
+  seatAdmiral();
+  await finishCommander();
+  mock.update.mockClear();
+  await expect(getAegisCommandAndControl.run(request({ sessionId: 's1' }, 'admiral-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(applyAegisCommandAndControl.run(request({
+    sessionId: 's1', requestId: 'admiral-redirect-xo', expectedTurn: 1, expectedRevision: 2, rosterIndex: 2,
+  }, 'admiral-1'))).rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(passAegisCommandAndControl.run(request({
+    sessionId: 's1', requestId: 'admiral-pass-xo', expectedTurn: 1, expectedRevision: 2,
+  }, 'admiral-1'))).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('waits for the Admiral\'s charged Command and Control choice before Long Range with no Executive Officer seated (#628)', async () => {
+  seatAdmiral();
+  noExecutiveOfficerSeated();
+  await finishCommander();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    currentStep: 'targeting',
+    decisionSummary: { battleSheetOperator: 'admiral',
+      commandAndControl: { status: 'pending', actors: [{ uid: 'admiral-1', connected: true }] } },
+  });
+});

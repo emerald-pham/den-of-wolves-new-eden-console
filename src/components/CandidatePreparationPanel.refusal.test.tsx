@@ -2,7 +2,6 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import CandidatePreparationPanel from './CandidatePreparationPanel';
-import type { CandidatePathView } from '@/lib/candidateService';
 import { useSessionStore } from '@/store/useSessionStore';
 
 // A server refusal of a Ring choice is final: the panel with the real candidate
@@ -13,7 +12,8 @@ vi.mock('firebase/functions', () => ({ httpsCallable: (_: unknown, name: string)
 vi.mock('@/lib/firebase', () => ({ functions: () => ({}) }));
 vi.mock('@/lib/sessionService', () => ({ setGmShipConsoleWriteGrant: vi.fn() }));
 
-const ring: CandidatePathView = {
+// The server's wire reply, which still carries the Station (P) fields until #620 release 2.
+const ring = {
   code: 'N', coordinate: '6798', title: 'Ancient Jump Ring', blockers: [],
   nextActor: 'Each ship chooses passage; the GM may choose opposite-side sabotage.',
   materials: 10, materialsRequired: 10, researchCount: 5, researchRequired: 5, shuttleCommitted: true, repaired: true,

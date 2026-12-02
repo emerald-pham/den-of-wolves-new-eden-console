@@ -7,6 +7,8 @@ export interface EmulatorSlotPorts {
   readonly ui: number;
   readonly hub: number;
   readonly logging: number;
+  readonly eventarc: number;
+  readonly tasks: number;
 }
 
 export type EmulatorEnvironment = Readonly<Record<string, string>>;

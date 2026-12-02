@@ -66,6 +66,9 @@ const terminalFreezeExemptions = new Set([
   'readAwayMissionSecretRoll',
   // The session-wide form of that pointer redaction (#461).
   'redactLegacyAwayMissionPointers',
+  // #620: the current GM's read of the ships a facilitator delivery may target.
+  // It writes nothing; the facilitatorDropOff command it informs keeps its own guards.
+  'readFacilitatorDropOffShips',
   // Current-GM acknowledgement only records handling of a prior committed
   // sabotage clue and emits its decorative notice; it must remain drainable
   // from the terminal/debrief view without reopening gameplay mutations.
@@ -95,7 +98,8 @@ const terminalGuardDelegates: Readonly<Record<string, {
     guard: 'requireActiveGameplayPhase(session);',
   }])),
   ...Object.fromEntries(['commitWolfBoardingDefenceChoice', 'getWolfBoardingSpecialChoice'].map(name => [name, {
-    target: 'wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs)',
+    // #628: the snapshot also takes the current Battle Sheet operator.
+    target: 'wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator)',
     source: boardingSnapshotGuard, guard: 'requireActiveGameplayPhase(session);',
   }])),
   setUnionCraftStartingHost: {

@@ -3434,6 +3434,48 @@ it('strictly parses the private GM decision summary and rejects unknown decision
   expect(onState).toHaveBeenLastCalledWith(null);
 });
 
+it('#611 delivers the server attack hold, its step and its remedy to the private GM state', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 3, preparationRevision: 1,
+    currentStep: 'targeting', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-hold', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+    resolutionBlocker: {
+      revision: 3, turn: 1, step: 'targeting', recordedAt: '2026-09-12T22:30:00.000Z',
+      message: 'The current Dione maintenance authority is missing or malformed.',
+      remedy: 'Use Attack progress recovery to enter Long Range.',
+    },
+  };
+  const send = (value: unknown) => callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => value });
+
+  send(state);
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({
+    resolutionBlocker: {
+      revision: 3, turn: 1, step: 'targeting',
+      message: 'The current Dione maintenance authority is missing or malformed.',
+      remedy: 'Use Attack progress recovery to enter Long Range.',
+    },
+  }));
+
+  // A finalization hold recorded before #611 has a message and no step or remedy.
+  send({ ...state, revision: 4, resolutionBlocker: { revision: 4, turn: 1, message: 'Held.', recordedAt: 'x' } });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({
+    resolutionBlocker: { revision: 4, turn: 1, message: 'Held.' },
+  }));
+});
+
 it('keeps a malformed boarding roster visible in the private GM decision summary (server review 15)', () => {
   const { callbacks } = captureSessionListener();
   const onState = vi.fn();
@@ -5878,4 +5920,68 @@ it('#583 keeps only a well-formed own candidate disposition from the server play
   publish({ ...crew, candidateDisposition: { code: 'N', outcome: 'left-behind', cycle: 6, groupId: 'fleet-1' } });
   expect(onPlayer.mock.lastCall?.[0]).not.toHaveProperty('candidateDisposition');
   stop();
+});
+
+it('#628 delivers who operates the AEGIS Battle Sheet and the Admiral reasons in the private GM summary', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  const summary = {
+    battleSheetOperator: 'admiral',
+    commander: { status: 'no-commander', actors: [] },
+    commandAndControl: { status: 'pending', actors: [{ uid: 'admiral-1', connected: false }], reason: 'admiral-disconnected' },
+    forceField: { status: 'not-needed' },
+    range: { range: 'long-range', status: 'pending', actors: [], actionCount: 1, reason: 'no-configured-admiral' },
+  };
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'targeting', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-admiral', memberResults: [], decisionSummary: summary,
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const send = (value: unknown) => callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => value });
+
+  send(state);
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+  send({ ...state, revision: 3, decisionSummary: { ...summary, battleSheetOperator: 'wing-commander' } });
+  expect(onState).toHaveBeenLastCalledWith(null);
+});
+
+it('#628 review nit: delivers a range summary waiting for a configured operator who is away from the AEGIS console', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'targeting', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-admiral', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const send = (value: unknown) => callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => value });
+  for (const [battleSheetOperator, reason] of [['admiral', 'no-current-admiral'],
+    ['executive-officer', 'no-current-executive-officer']] as const) {
+    const summary = { battleSheetOperator, commander: { status: 'no-commander', actors: [] },
+      commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+      range: { range: 'long-range', status: 'pending', actors: [], actionCount: 1, reason } };
+    send({ ...state, decisionSummary: summary });
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+  }
 });

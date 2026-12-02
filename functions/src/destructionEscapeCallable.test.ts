@@ -32,6 +32,8 @@ vi.mock('firebase-admin/firestore', () => ({
         if (ref === 'sessions/s1/players') {
           return { exists: true, docs: mock.players.map(({ id, fields }) => snapshot(fields, `sessions/s1/players/${id}`)) };
         }
+        // A collection read returns a query snapshot, as in production (#611 reads fleet groups on destruction).
+        if (ref === 'sessions/s1/fleetGroups') return { exists: true, docs: [] };
         if (ref.includes('/players/')) return snapshot({ role: 'gm', connected: true }, ref);
         if (ref.includes('/gmInstances/')) return snapshot({
           uid: 'gm-1', connected: true, lastSeenAt: new Date(),

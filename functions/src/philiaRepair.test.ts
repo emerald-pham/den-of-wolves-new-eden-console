@@ -115,3 +115,19 @@ describe('Philia repair', () => {
     })).toBeNull();
   });
 });
+
+// #522 drives Philia and Blacksmith repairs from one module. Philia keeps its
+// own shuttle, owner role and wording.
+describe('Philia repair identity', () => {
+  it.each([
+    ['Blacksmith control', { control: { ...base.control, shuttleId: 'blacksmith', ownerRoleId: 'icebreaker-engineer' } },
+      'Only the current Philia holder may repair consoles.'],
+    ['control owned by another role', { control: { ...base.control, ownerRoleId: 'icebreaker-engineer' } },
+      'Only the current Philia holder may repair consoles.'],
+    ['only a Blacksmith docking', { dockings: [{ shuttleId: 'blacksmith', shipId: 'dione', dockedAt: 'now' }] },
+      'Philia repairs require one authoritative docked host.'],
+    ['an empty console id', { systemIds: [''] }, 'Choose one or two different damaged consoles.'],
+  ])('refuses %s in its own wording', (_label, change, message) => {
+    expect(() => resolvePhiliaRepair({ ...base, ...change })).toThrow(message);
+  });
+});

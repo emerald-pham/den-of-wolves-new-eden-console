@@ -4,11 +4,13 @@ import { ClientGuardError } from './clientGuardError';
 import { captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 
-// The Deep Nebula (O) has its own long-jump panel and callables.
-export type CandidateCode = 'N' | 'P';
+// The Deep Nebula (O) has its own long-jump panel and callables, and the
+// Ancient Space Station (P) its own liberation and Reactor panel; the server
+// builds candidate paths only for the Ring (#620 release 1).
+export type CandidateCode = 'N';
 export type CandidateEdition = 'home' | 'deluxe';
 export type CandidateActionName = 'contribute-materials' | 'contribute-research' | 'commit-engineering-shuttle' |
-  'ring-passage' | 'sabotage-ring' | 'contribute-reactor';
+  'ring-passage' | 'sabotage-ring';
 export interface CandidateAttempt {
   sessionId: string; requestId: string; expectedRevision: number; expectedGroupId: string;
   code: CandidateCode; coordinate: string; action: CandidateActionName; instanceId?: string;
@@ -17,7 +19,7 @@ export interface CandidateAttempt {
 export interface CandidateResult {
   type: 'candidate-action-result'; status: 'committed' | 'replayed'; sessionId: string;
   requestId: string; revision: number; code: CandidateCode; action: CandidateActionName; summary: string;
-  outcome?: 'crossed' | 'reached' | 'lost' | 'activated'; fuelSpent?: number; remainingFuel?: number;
+  outcome?: 'crossed' | 'reached' | 'lost'; fuelSpent?: number; remainingFuel?: number;
 }
 export interface CandidateEditionResult {
   type: 'candidate-edition-result'; status: 'committed' | 'replayed'; sessionId: string;
@@ -26,11 +28,10 @@ export interface CandidateEditionResult {
 export interface CandidatePathView {
   code: CandidateCode; coordinate: string; title: string; blockers: string[]; nextActor: string;
   materials: number; materialsRequired: number; researchCount: number; researchRequired: number;
-  shuttleCommitted: boolean; repaired: boolean; liberated: boolean; chargeCapacity: number; requiredCapacity: number;
-  reactorShipIds: string[]; activated: boolean; sabotaged: boolean; completed: boolean; canSabotage: boolean;
+  shuttleCommitted: boolean; repaired: boolean; sabotaged: boolean; completed: boolean; canSabotage: boolean;
   researchChoices: { id: string; name: string }[]; engineeringShuttles: { id: string; available: boolean }[];
   ships: { shipId: string; result: string; summary?: string; fuelCost: number; fuelSpent?: number;
-    reactorCapacity: number; canAct: boolean; blocker: string }[];
+    canAct: boolean; blocker: string }[];
 }
 export interface CandidateWorkspace {
   type: 'candidate-workspace'; sessionId: string; groupId: string; cycle: number; revision: number;
@@ -93,22 +94,34 @@ export function recoverCandidateAttempt(expectedGroupId: string): CandidateAttem
   return saved?.expectedGroupId === expectedGroupId &&
     (saved.instanceId === undefined || saved.instanceId === c.instanceId) ? saved : undefined;
 }
+/**
+ * Whether the live session no longer has the fleet group a saved request was
+ * made in (merged away), so no group can recover it (#618 item 3). Without a
+ * group map the group is treated as still present.
+ */
+function savedGroupGone(saved: CandidateAttempt): boolean {
+  const groups = useSessionStore.getState().session?.shipFleetGroupIds;
+  if (!record(groups) || Object.keys(groups).length === 0) return false;
+  return !Object.values(groups).includes(saved.expectedGroupId);
+}
 export function createCandidateAttempt(choice: Omit<CandidateAttempt, 'sessionId' | 'requestId' | 'instanceId'>): CandidateAttempt {
   requireFreshSessionAuthority('Reconnect before choosing a candidate action.');
   const c = context(choice.expectedGroupId);
   const saved = savedCandidateAttempt(c);
-  // The same GM slot can switch back to the saved request's fleet group and recover it (srvfix3 finding 6).
-  if (recoverCandidateAttempt(choice.expectedGroupId) || (saved && c.role === 'gm' && saved.instanceId === c.instanceId)) {
+  // The same GM slot can switch back to the saved request's fleet group and recover it (srvfix3 finding 6),
+  // unless that group was merged away.
+  if (recoverCandidateAttempt(choice.expectedGroupId) ||
+      (saved && c.role === 'gm' && saved.instanceId === c.instanceId && !savedGroupGone(saved))) {
     throw new ClientGuardError('Recover the original candidate request in its fleet group and GM connection before making a new choice.');
   }
-  // A player's request saved for another fleet group, or one from another GM slot, can never be recovered
-  // here (follow-up review 5). Its outcome stays on the server; the stale revision check refuses anything it
-  // already changed.
+  // A player's request saved for another fleet group, one from another GM slot, or one whose group was merged
+  // away can never be recovered here (follow-up review 5). Its outcome stays on the server; the stale revision
+  // check refuses anything it already changed.
   if (saved) { try { localStorage.removeItem(pendingKey(c.sessionId, c.uid)); } catch { /* Nothing to release. */ } }
   return { ...choice, sessionId: c.sessionId, requestId: crypto.randomUUID(), ...(c.instanceId ? { instanceId: c.instanceId } : {}) };
 }
 const counter = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const code = (value: unknown): value is CandidateCode => value === 'N' || value === 'P';
+const code = (value: unknown): value is CandidateCode => value === 'N';
 const edition = (value: unknown): value is CandidateEdition => value === 'home' || value === 'deluxe';
 const texts = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string');
 function fields(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
@@ -116,11 +129,12 @@ function fields(value: Record<string, unknown>, keys: readonly string[]): Record
 }
 function operationalPath(value: unknown, gm: boolean): CandidatePathView | undefined {
   const textFields = ['coordinate', 'title', 'nextActor'];
-  const counters = ['materials', 'materialsRequired', 'researchCount', 'researchRequired', 'chargeCapacity', 'requiredCapacity'];
-  const booleans = ['shuttleCommitted', 'repaired', 'liberated', 'activated', 'sabotaged', 'completed', 'canSabotage'];
+  // The server still sends the Station wire fields until #620 release 2; they are neither required nor kept.
+  const counters = ['materials', 'materialsRequired', 'researchCount', 'researchRequired'];
+  const booleans = ['shuttleCommitted', 'repaired', 'sabotaged', 'completed', 'canSabotage'];
   if (!record(value) || !code(value.code) || textFields.some(key => typeof value[key] !== 'string') ||
       counters.some(key => !counter(value[key])) || booleans.some(key => typeof value[key] !== 'boolean') ||
-      !texts(value.blockers) || !texts(value.reactorShipIds) || !Array.isArray(value.researchChoices) ||
+      !texts(value.blockers) || !Array.isArray(value.researchChoices) ||
       !Array.isArray(value.engineeringShuttles) || !Array.isArray(value.ships)) return undefined;
   const researchChoices = value.researchChoices.map(choice => record(choice) &&
     typeof choice.id === 'string' && typeof choice.name === 'string' ? { id: choice.id, name: choice.name } : undefined);
@@ -128,14 +142,14 @@ function operationalPath(value: unknown, gm: boolean): CandidatePathView | undef
     typeof craft.id === 'string' && typeof craft.available === 'boolean' ? { id: craft.id, available: craft.available } : undefined);
   const ships = value.ships.map(ship => {
     if (!record(ship) || ['shipId', 'result', 'blocker'].some(key => typeof ship[key] !== 'string') ||
-        !counter(ship.fuelCost) || !counter(ship.reactorCapacity) || typeof ship.canAct !== 'boolean' ||
+        !counter(ship.fuelCost) || typeof ship.canAct !== 'boolean' ||
         (ship.summary !== undefined && typeof ship.summary !== 'string') ||
         (ship.fuelSpent !== undefined && !counter(ship.fuelSpent))) return undefined;
-    return fields(ship, ['shipId', 'result', 'blocker', 'fuelCost', 'reactorCapacity', 'canAct', 'summary', 'fuelSpent']);
+    return fields(ship, ['shipId', 'result', 'blocker', 'fuelCost', 'canAct', 'summary', 'fuelSpent']);
   });
   if (researchChoices.some(choice => !choice) || engineeringShuttles.some(craft => !craft) || ships.some(ship => !ship)) return undefined;
   return { ...fields(value, ['code', ...textFields, ...counters, ...booleans]),
-    blockers: [...value.blockers], reactorShipIds: [...value.reactorShipIds], researchChoices, engineeringShuttles, ships,
+    blockers: [...value.blockers], researchChoices, engineeringShuttles, ships,
     canSabotage: gm && value.canSabotage } as CandidatePathView;
 }
 function workspaceProjection(value: unknown, c: ReturnType<typeof context>, expectedGroupId: string): CandidateWorkspace {

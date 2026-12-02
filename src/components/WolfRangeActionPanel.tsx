@@ -11,6 +11,7 @@ import type {
   WolfRangeActionChoiceView,
 } from '@/types/game';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
+import type { AegisBattleSheetOperator } from '@/lib/aegisBattleSheet';
 import './WolfRangeActionPanel.css';
 
 type RangeAssignment = Readonly<{ actionId: string; contactIds: readonly string[] }>;
@@ -265,14 +266,17 @@ export function WolfRangeActionPanelView({
 export default function WolfRangeActionPanel({
   sessionId: suppliedSessionId,
   subscribe = subscribeWolfAttackMemberView,
+  operator = 'executive-officer',
 }: Readonly<{
   sessionId?: string;
   subscribe?: typeof subscribeWolfAttackMemberView;
+  /** #628: the console operating the AEGIS Battle Sheet. */
+  operator?: AegisBattleSheetOperator;
 }> = {}) {
-  const authority = useWolfAttackChoiceAuthority('executive-officer', suppliedSessionId);
+  const authority = useWolfAttackChoiceAuthority(operator, suppliedSessionId);
   const { memberView, view, busy, message, error, refresh, runMutation } = useWolfAttackChoiceController({
     authority,
-    actor: 'executive-officer',
+    actor: operator,
     expectedStep: isWolfRangeMemberStep,
     read: getWolfRangeActionChoice,
     readMatches: rangeReadMatches,

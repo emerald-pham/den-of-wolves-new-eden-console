@@ -250,6 +250,25 @@ function renderConsole() {
   );
 }
 
+/**
+ * The Setup module's own controls. A screen-wide button lookup names every
+ * button on the console, about 200 of them; under full-suite load the Setup
+ * tests' lookups alone outlasted their 5 s budget (#530).
+ */
+function setupControls() {
+  return within(screen.getByRole('region', { name: 'Setup' }));
+}
+
+/** The Setup toggle, once the console has rendered its Setup region. */
+async function setupToggle(): Promise<HTMLElement> {
+  return within(await screen.findByRole('region', { name: 'Setup' })).getByRole('button', { name: /^setup$/i });
+}
+
+/** The one open confirmation dialog's controls. */
+function confirmation() {
+  return within(screen.getByRole('alertdialog'));
+}
+
 // React.lazy caches each resolved module for the whole file, so a test that
 // reads the fleet-operations Suspense boundary synchronously passes only after
 // an earlier test has warmed it. Resolve every lazy sibling of that boundary
@@ -2820,14 +2839,14 @@ it('keeps Capybara convoy setup under a GM Console Setup subsection', async () =
   streamInstances([local]);
   renderConsole();
 
-  const setup = await screen.findByRole('button', { name: /^setup$/i });
+  const setup = await setupToggle();
   expect(setup).toHaveAttribute('aria-expanded', 'false');
   expect(screen.queryByRole('button', { name: /disable capybara/i })).not.toBeInTheDocument();
 
   await user.click(setup);
 
   expect(setup).toHaveAttribute('aria-expanded', 'true');
-  expect(screen.getByRole('button', { name: /disable capybara/i })).toBeInTheDocument();
+  expect(setupControls().getByRole('button', { name: /disable capybara/i })).toBeInTheDocument();
 });
 
 it.each([
@@ -2887,10 +2906,10 @@ it('gives an authorized GM a deliberate Press availability control', async () =>
   vi.mocked(setPressEnabled).mockResolvedValue('applied');
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  await user.click(screen.getByRole('button', { name: /disable press/i }));
+  await user.click(await setupToggle());
+  await user.click(setupControls().getByRole('button', { name: /disable press/i }));
   expect(screen.getByRole('alertdialog')).toHaveTextContent(/disable.*press/i);
-  const confirm = screen.getByRole('button', { name: /are you sure.*disable press/i });
+  const confirm = confirmation().getByRole('button', { name: /are you sure.*disable press/i });
   expect(confirm).toHaveClass('cic-action-button--confirm');
   await user.click(confirm);
 
@@ -2916,14 +2935,14 @@ it('shows server-committed Press state and accepts a second GM update independen
   });
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  const pressToggle = screen.getByRole('button', { name: /disable press/i });
+  await user.click(await setupToggle());
+  const pressToggle = setupControls().getByRole('button', { name: /disable press/i });
   await user.click(pressToggle);
-  await user.click(screen.getByRole('button', { name: /are you sure.*disable press/i }));
+  await user.click(confirmation().getByRole('button', { name: /are you sure.*disable press/i }));
 
   expect(await screen.findByRole('status', { name: /press availability status/i }))
     .toHaveAttribute('data-state', 'committed');
-  expect(screen.getByRole('button', { name: /enable press/i })).toHaveTextContent(/offline/i);
+  expect(setupControls().getByRole('button', { name: /enable press/i })).toHaveTextContent(/offline/i);
 
   act(() => {
     const activeSession = useSessionStore.getState().session;
@@ -2933,7 +2952,7 @@ it('shows server-committed Press state and accepts a second GM update independen
       pressAvailabilityRevision: (activeSession.pressAvailabilityRevision ?? 0) + 1,
     });
   });
-  expect(screen.getByRole('button', { name: /disable press/i })).toHaveTextContent(/available/i);
+  expect(setupControls().getByRole('button', { name: /disable press/i })).toHaveTextContent(/available/i);
 });
 
 it('announces Press availability while pending and after a stale CAS rejection', async () => {
@@ -2946,9 +2965,9 @@ it('announces Press availability while pending and after a stale CAS rejection',
   }));
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  await user.click(screen.getByRole('button', { name: /disable press/i }));
-  await user.click(screen.getByRole('button', { name: /are you sure.*disable press/i }));
+  await user.click(await setupToggle());
+  await user.click(setupControls().getByRole('button', { name: /disable press/i }));
+  await user.click(confirmation().getByRole('button', { name: /are you sure.*disable press/i }));
   expect(screen.getByRole('status', { name: /press availability status/i }))
     .toHaveAttribute('data-state', 'pending');
   resolveChange?.('applied');
@@ -2960,8 +2979,8 @@ it('announces Press availability while pending and after a stale CAS rejection',
     message: 'Press availability changed. Wait for the live update and try again.',
     details: { commandError: 'stale-revision' },
   });
-  await user.click(screen.getByRole('button', { name: /disable press/i }));
-  await user.click(screen.getByRole('button', { name: /are you sure.*disable press/i }));
+  await user.click(setupControls().getByRole('button', { name: /disable press/i }));
+  await user.click(confirmation().getByRole('button', { name: /are you sure.*disable press/i }));
   expect(await screen.findByRole('status', { name: /press availability status/i }))
     .toHaveAttribute('data-state', 'stale');
 });
@@ -2976,9 +2995,9 @@ it('announces a non-CAS Press rejection as rejected', async () => {
   });
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  await user.click(screen.getByRole('button', { name: /disable press/i }));
-  await user.click(screen.getByRole('button', { name: /are you sure.*disable press/i }));
+  await user.click(await setupToggle());
+  await user.click(setupControls().getByRole('button', { name: /disable press/i }));
+  await user.click(confirmation().getByRole('button', { name: /are you sure.*disable press/i }));
 
   expect(await screen.findByRole('status', { name: /press availability status/i }))
     .toHaveAttribute('data-state', 'rejected');
@@ -2990,8 +3009,8 @@ it('traps Press confirmation focus, cancels on Escape, and restores the trigger 
   streamInstances([local, other]);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  const trigger = screen.getByRole('button', { name: /disable press/i });
+  await user.click(await setupToggle());
+  const trigger = setupControls().getByRole('button', { name: /disable press/i });
   await user.click(trigger);
   const dialog = screen.getByRole('alertdialog', { name: /change press availability/i });
   const cancel = within(dialog).getByRole('button', { name: /cancel press change/i });
@@ -3027,7 +3046,7 @@ it('keeps roster edits local until the GM confirms one complete configuration', 
   });
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
+  await user.click(await setupToggle());
   const playerCount = screen.getByRole('combobox', { name: /^recommended player count$/i });
   expect(screen.getByText(/edit the roster locally, then confirm it once/i)).toBeInTheDocument();
   expect(screen.getByText(/union replacements are available only in their printed low-count roster rows/i)).toBeInTheDocument();
@@ -3066,7 +3085,7 @@ it('keeps roster edits local until the GM confirms one complete configuration', 
   expect(confirmSetup).not.toHaveBeenCalled();
   expect(screen.getByText(/^custom$/i)).toBeInTheDocument();
 
-  await user.click(screen.getByRole('button', { name: /confirm roster/i }));
+  await user.click(setupControls().getByRole('button', { name: /confirm roster/i }));
   expect(confirmSetup).toHaveBeenCalledOnce();
   const confirmedRoleIds = vi.mocked(confirmSetup).mock.calls[0]?.[0]?.activeRoleIds ?? [];
   expect(confirmedRoleIds).toEqual(expect.arrayContaining(
@@ -3083,7 +3102,7 @@ it('explains every supported roster effect before the facilitator locks setup', 
   streamInstances([local]);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
+  await user.click(await setupToggle());
   const playerCount = screen.getByRole('combobox', { name: /^recommended player count$/i });
   expect(within(playerCount).getAllByRole('option').map((option) => option.textContent)).toEqual([
     'Custom roster',
@@ -3115,24 +3134,24 @@ it('stages one explicit optional loyalty mode and blocks Wolf Cult below two-Wol
   vi.mocked(confirmSetup).mockResolvedValue('applied');
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
+  await user.click(await setupToggle());
   const playerCount = screen.getByRole('combobox', { name: /^recommended player count$/i });
   await user.selectOptions(playerCount, '14');
-  const arbour = screen.getByRole('button', { name: /enable universal arbour/i });
-  const cult = screen.getByRole('button', { name: /enable wolf cult/i });
+  const arbour = setupControls().getByRole('button', { name: /enable universal arbour/i });
+  const cult = setupControls().getByRole('button', { name: /enable wolf cult/i });
   await user.click(arbour);
   expect(arbour).toHaveAttribute('aria-pressed', 'true');
   await user.click(cult);
   expect(cult).toHaveAttribute('aria-pressed', 'true');
   expect(arbour).toHaveAttribute('aria-pressed', 'false');
-  await user.click(screen.getByRole('button', { name: /confirm roster/i }));
+  await user.click(setupControls().getByRole('button', { name: /confirm roster/i }));
   expect(confirmSetup).toHaveBeenCalledWith(expect.objectContaining({
     universalArbourEnabled: false,
     wolfCultEnabled: true,
   }));
 
   await user.selectOptions(playerCount, '13');
-  expect(screen.getByRole('button', { name: /enable wolf cult/i })).toBeDisabled();
+  expect(setupControls().getByRole('button', { name: /enable wolf cult/i })).toBeDisabled();
 });
 
 it('lets the facilitator clear Wolf Cult after a custom roster drops below two-Wolf rows', async () => {
@@ -3142,16 +3161,16 @@ it('lets the facilitator clear Wolf Cult after a custom roster drops below two-W
   vi.mocked(confirmSetup).mockResolvedValue('applied');
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
+  await user.click(await setupToggle());
   const playerCount = screen.getByRole('combobox', { name: /^recommended player count$/i });
   await user.selectOptions(playerCount, '14');
-  const cult = screen.getByRole('button', { name: /enable wolf cult/i });
+  const cult = setupControls().getByRole('button', { name: /enable wolf cult/i });
   await user.click(cult);
   const firstRoleSwitch = screen.getAllByRole('switch', { name: /role availability/i })[0];
   if (!firstRoleSwitch) throw new Error('Expected an active role switch.');
   await user.click(firstRoleSwitch);
 
-  const stagedCult = screen.getByRole('button', { name: /disable wolf cult/i });
+  const stagedCult = setupControls().getByRole('button', { name: /disable wolf cult/i });
   expect(stagedCult).toBeEnabled();
   await user.click(stagedCult);
   expect(stagedCult).toHaveAttribute('aria-pressed', 'false');
@@ -3169,11 +3188,11 @@ it('stages a correction when an older roster has an invalid Union replacement', 
   streamInstances([local]);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
+  await user.click(await setupToggle());
 
   expect(screen.getByText(/unconfirmed changes/i)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: /confirm roster/i })).toBeEnabled();
-  await user.click(screen.getByRole('button', { name: /confirm roster/i }));
+  expect(setupControls().getByRole('button', { name: /confirm roster/i })).toBeEnabled();
+  await user.click(setupControls().getByRole('button', { name: /confirm roster/i }));
 
   const correctedRoleIds = vi.mocked(confirmSetup).mock.calls[0]?.[0]?.activeRoleIds ?? [];
   expect(correctedRoleIds).toEqual(expect.arrayContaining([...recommendedRoleIds(20)]));
@@ -3215,12 +3234,12 @@ it('submits the staged player count and expansion for an already configured sess
   vi.mocked(confirmSetup).mockResolvedValue('applied');
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
+  await user.click(await setupToggle());
   await user.selectOptions(
     screen.getByRole('combobox', { name: /^recommended player count$/i }),
     '19',
   );
-  await user.click(screen.getByRole('button', { name: /confirm roster/i }));
+  await user.click(setupControls().getByRole('button', { name: /confirm roster/i }));
 
   expect(confirmSetup).toHaveBeenCalledWith({
     playerCount: 19,
@@ -3241,7 +3260,7 @@ it('groups setup roles by ship and labels every ship with its flag', async () =>
   streamInstances([local]);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
+  await user.click(await setupToggle());
 
   const activeRoles = screen.getByRole('group', { name: /^active roles$/i });
   for (const shipName of [
@@ -3265,12 +3284,12 @@ it('sends only the final draft after a GM confirms it', async () => {
   streamInstances([local]);
   renderConsole();
 
-  await userEvent.setup().click(await screen.findByRole('button', { name: /^setup$/i }));
+  await userEvent.setup().click(await setupToggle());
   const playerCount = screen.getByRole('combobox', { name: /^recommended player count$/i });
   fireEvent.change(playerCount, { target: { value: '18' } });
 
   expect(confirmSetup).not.toHaveBeenCalled();
-  await userEvent.setup().click(screen.getByRole('button', { name: /confirm roster/i }));
+  await userEvent.setup().click(setupControls().getByRole('button', { name: /confirm roster/i }));
   expect(confirmSetup).toHaveBeenCalledOnce();
   expect(vi.mocked(confirmSetup).mock.calls[0]?.[0]?.activeRoleIds)
     .toEqual(expect.arrayContaining([...recommendedRoleIds(18)]));
@@ -3284,14 +3303,14 @@ it('exposes ordinary production start and retires caller-controlled Wolf assignm
   streamInstances([local]);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
+  await user.click(await setupToggle());
   expect(screen.queryByRole('button', { name: /randomly assign/i })).not.toBeInTheDocument();
   expect(screen.queryByRole('checkbox', { name: /manual wolf assignment/i })).not.toBeInTheDocument();
-  const start = screen.getByRole('button', { name: /start production/i });
+  const start = setupControls().getByRole('button', { name: /start production/i });
   expect(screen.getByRole('group', { name: 'Ordinary production start' })).toHaveTextContent('Unfilled stations do not block start.');
   expect(start).toBeEnabled();
   await user.click(start);
-  expect(screen.getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' })).toBeInTheDocument();
+  expect(setupControls().getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' })).toBeInTheDocument();
 });
 
 it('commits ordinary production only on the second click and renders the private receipt', async () => {
@@ -3304,11 +3323,11 @@ it('commits ordinary production only on the second click and renders the private
   vi.mocked(startGame).mockResolvedValue(productionReply());
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  const start = screen.getByRole('button', { name: /start production/i });
+  await user.click(await setupToggle());
+  const start = setupControls().getByRole('button', { name: /start production/i });
   await user.click(start);
   expect(startGame).not.toHaveBeenCalled();
-  await user.click(screen.getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' }));
+  await user.click(setupControls().getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' }));
 
   expect(startGame).toHaveBeenCalledOnce();
   expect(await screen.findByText(/Start committed \/\/ Cycle 1/)).toBeInTheDocument();
@@ -3341,14 +3360,14 @@ it('shows pending production state and ignores a second submit while the callabl
   vi.mocked(startGame).mockImplementation(() => pending as never);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  await user.click(screen.getByRole('button', { name: /start production/i }));
-  const confirm = screen.getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' });
+  await user.click(await setupToggle());
+  await user.click(setupControls().getByRole('button', { name: /start production/i }));
+  const confirm = setupControls().getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' });
   await user.click(confirm);
   expect(await screen.findByText(/Start pending \/\/ validating/i)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: /starting production/i })).toBeDisabled();
+  expect(setupControls().getByRole('button', { name: /starting production/i })).toBeDisabled();
   expect(startGame).toHaveBeenCalledOnce();
-  await user.click(screen.getByRole('button', { name: /starting production/i }));
+  await user.click(setupControls().getByRole('button', { name: /starting production/i }));
   expect(startGame).toHaveBeenCalledOnce();
   resolveStart?.(productionReply());
   expect(await screen.findByText(/Start committed \/\/ Cycle 1/)).toBeInTheDocument();
@@ -3366,12 +3385,12 @@ it('renders structured stale and replayed start dispositions and cancels confirm
   } as never);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  await user.click(screen.getByRole('button', { name: /start production/i }));
+  await user.click(await setupToggle());
+  await user.click(setupControls().getByRole('button', { name: /start production/i }));
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.queryByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' })).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: /start production/i }));
-  await user.click(screen.getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' }));
+  await user.click(setupControls().getByRole('button', { name: /start production/i }));
+  await user.click(setupControls().getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' }));
   expect(await screen.findByText(/Start stale \/\/ setup revision 1 superseded/i)).toBeInTheDocument();
   expect(startGame).toHaveBeenCalledOnce();
 });
@@ -3386,9 +3405,9 @@ it('shows a replayed production receipt without changing the Skip control', asyn
   vi.mocked(startGame).mockResolvedValue(productionReply('replayed'));
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  await user.click(screen.getByRole('button', { name: /start production/i }));
-  await user.click(screen.getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' }));
+  await user.click(await setupToggle());
+  await user.click(setupControls().getByRole('button', { name: /start production/i }));
+  await user.click(setupControls().getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' }));
   expect(await screen.findByText(/Start replayed \/\/ the existing Cycle 1 result was preserved/i)).toBeInTheDocument();
   expect(await screen.findByRole('region', { name: /production start receipt/i })).toHaveTextContent(/replayed/i);
   expect(screen.getByRole('button', { name: /skip to cycle 1/i })).toBeInTheDocument();
@@ -3400,14 +3419,14 @@ it('toggles Capybara off for the session and removes its perspective', async () 
   streamInstances([local]);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  expect(screen.getByRole('button', { name: /disable capybara/i })).toBeInTheDocument();
+  await user.click(await setupToggle());
+  expect(setupControls().getByRole('button', { name: /disable capybara/i })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /view dradis from capybara/i })).toBeInTheDocument();
 
-  await user.click(screen.getByRole('button', { name: /disable capybara/i }));
+  await user.click(setupControls().getByRole('button', { name: /disable capybara/i }));
 
   expect(setCapybaraEnabled).not.toHaveBeenCalled();
-  const trigger = screen.getByRole('button', { name: /disable capybara/i });
+  const trigger = setupControls().getByRole('button', { name: /disable capybara/i });
   const dialog = screen.getByRole('alertdialog', { name: /change convoy manifest/i });
   expect(dialog).toHaveTextContent(/remove capybara/i);
   const cancel = within(dialog).getByRole('button', { name: /cancel convoy change/i });
@@ -3424,11 +3443,11 @@ it('toggles Capybara off for the session and removes its perspective', async () 
   await user.click(trigger);
   expect(screen.getByRole('alertdialog', { name: /change convoy manifest/i }))
     .toHaveTextContent(/remove capybara/i);
-  await user.click(screen.getByRole('button', { name: /confirm remove capybara/i }));
+  await user.click(confirmation().getByRole('button', { name: /confirm remove capybara/i }));
 
   expect(setCapybaraEnabled).not.toHaveBeenCalled();
   expect(confirmSetup).not.toHaveBeenCalled();
-  expect(await screen.findByRole('button', { name: /enable capybara/i })).toBeInTheDocument();
+  expect(await setupControls().findByRole('button', { name: /enable capybara/i })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /view dradis from capybara/i }))
     .not.toBeInTheDocument();
 });
@@ -3439,20 +3458,20 @@ it('toggles Dione off for the session and removes its perspective', async () => 
   streamInstances([local]);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  expect(screen.getByRole('button', { name: /disable dione/i })).toBeInTheDocument();
+  await user.click(await setupToggle());
+  expect(setupControls().getByRole('button', { name: /disable dione/i })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /view dradis from dione/i })).toBeInTheDocument();
 
-  await user.click(screen.getByRole('button', { name: /disable dione/i }));
+  await user.click(setupControls().getByRole('button', { name: /disable dione/i }));
 
   expect(setDioneEnabled).not.toHaveBeenCalled();
   expect(screen.getByRole('alertdialog', { name: /change convoy manifest/i }))
     .toHaveTextContent(/remove dione/i);
-  await user.click(screen.getByRole('button', { name: /confirm remove dione/i }));
+  await user.click(confirmation().getByRole('button', { name: /confirm remove dione/i }));
 
   expect(setDioneEnabled).not.toHaveBeenCalled();
   expect(confirmSetup).not.toHaveBeenCalled();
-  expect(await screen.findByRole('button', { name: /enable dione/i })).toBeInTheDocument();
+  expect(await setupControls().findByRole('button', { name: /enable dione/i })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /view dradis from dione/i }))
     .not.toBeInTheDocument();
 });
@@ -3466,15 +3485,15 @@ it('can cancel adding Capybara back to the convoy', async () => {
   streamInstances([local]);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  await user.click(screen.getByRole('button', { name: /enable capybara/i }));
+  await user.click(await setupToggle());
+  await user.click(setupControls().getByRole('button', { name: /enable capybara/i }));
   expect(screen.getByRole('alertdialog', { name: /change convoy manifest/i }))
     .toHaveTextContent(/add capybara/i);
-  await user.click(screen.getByRole('button', { name: /cancel convoy change/i }));
+  await user.click(confirmation().getByRole('button', { name: /cancel convoy change/i }));
 
   expect(setCapybaraEnabled).not.toHaveBeenCalled();
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: /enable capybara/i })).toBeInTheDocument();
+  expect(setupControls().getByRole('button', { name: /enable capybara/i })).toBeInTheDocument();
 });
 
 it('keeps additional authorized GM registration available from the GM surface', async () => {
@@ -3512,7 +3531,7 @@ it('shows endgame evaluation and removes GM advance controls after the final tur
   expect(screen.queryByRole('button', { name: /gm registration/i })).not.toBeInTheDocument();
   expect(screen.getByText(/additional authorized gms.*role select/i)).toBeVisible();
   await userEvent.setup().click(screen.getByRole('button', { name: /^setup$/i }));
-  expect(screen.getByRole('button', { name: /disable press/i })).toBeDisabled();
+  expect(setupControls().getByRole('button', { name: /disable press/i })).toBeDisabled();
   expect(screen.getByRole('status', { name: /press availability status/i })).toHaveTextContent(
     /endgame evaluation.*press availability controls are frozen/i,
   );
@@ -3550,9 +3569,9 @@ it('shows the pursuit failure outcome and freezes cycle and setup mutations', as
   expect(within(cycleControls).queryByRole('button', { name: /skip to cycle/i })).not.toBeInTheDocument();
 
   await userEvent.setup().click(screen.getByRole('button', { name: /^setup$/i }));
-  expect(screen.getByRole('button', { name: /confirm setup.*confirm roster/i })).toBeDisabled();
-  expect(screen.getByRole('button', { name: /disable capybara/i })).toBeDisabled();
-  expect(screen.getByRole('button', { name: /disable dione/i })).toBeDisabled();
+  expect(setupControls().getByRole('button', { name: /confirm setup.*confirm roster/i })).toBeDisabled();
+  expect(setupControls().getByRole('button', { name: /disable capybara/i })).toBeDisabled();
+  expect(setupControls().getByRole('button', { name: /disable dione/i })).toBeDisabled();
   const census = screen.getByRole('region', { name: /private loyalty census/i });
   expect(within(census).getByLabelText(/facilitator note for u2/i)).toBeDisabled();
   expect(within(census).getAllByRole('button', { name: /save note/i })[0]).toBeDisabled();
@@ -3607,14 +3626,14 @@ it('closes the Press availability dialog if endgame evaluation starts', async ()
   streamInstances([local]);
   renderConsole();
 
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
-  await user.click(screen.getByRole('button', { name: /disable press/i }));
+  await user.click(await setupToggle());
+  await user.click(setupControls().getByRole('button', { name: /disable press/i }));
   expect(screen.getByRole('alertdialog', { name: /change press availability/i })).toBeInTheDocument();
 
   useSessionStore.getState().setSession({ ...activeSession, phase: 'debrief' });
 
   await waitFor(() => expect(screen.queryByRole('alertdialog', { name: /change press availability/i })).not.toBeInTheDocument());
-  expect(screen.getByRole('button', { name: /disable press/i })).toBeDisabled();
+  expect(setupControls().getByRole('button', { name: /disable press/i })).toBeDisabled();
   expect(setPressEnabled).not.toHaveBeenCalled();
 });
 
@@ -4187,6 +4206,51 @@ it('lets the live GM close targeting and enter Long Range on the existing attack
   expect(preparation).toHaveTextContent(`Targeting closed // Long Range // deadline ${deadlineAt}`);
 });
 
+it.each([
+  { name: 'shows', blockerRevision: 4, visible: true },
+  { name: 'hides an earlier', blockerRevision: 3, visible: false },
+])('#611 $name server hold on the Wolf attack with its cause and remedy', async ({ blockerRevision, visible }) => {
+  const deadlineAt = '2026-09-24T20:00:00.000Z';
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession, phase: 'active', currentTurn: 1,
+    turnPhase: {
+      turn: 1, teamPhaseEndsAt: '2026-09-24T19:45:00.000Z', openAirspaceEndsAt: deadlineAt,
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    },
+  } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 4, preparationRevision: 2,
+      currentStep: 'targeting', deadlineAt, airspaceLocked: true,
+      parkedCraftIds: [], launchedCraftIds: [],
+      resolutionBlocker: {
+        revision: blockerRevision, turn: 1, step: 'targeting',
+        message: 'The current Dione maintenance authority is missing or malformed.',
+        remedy: 'Use Attack progress recovery to enter Long Range.',
+      },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const preparation = await screen.findByRole('region', { name: 'Private Wolf attack preparation' });
+  const hold = within(preparation).queryByRole('region', { name: 'Wolf attack hold' });
+  if (!visible) {
+    expect(hold).toBeNull();
+    return;
+  }
+  expect(hold).not.toBeNull();
+  expect(hold).toHaveTextContent('Attack held // targeting');
+  expect(hold).toHaveTextContent('The current Dione maintenance authority is missing or malformed.');
+  expect(hold).toHaveTextContent('Use Attack progress recovery to enter Long Range.');
+});
+
 it('ignores a late Long Range receipt after the active GM instance changes', async () => {
   const user = userEvent.setup();
   const deadlineAt = '2026-09-24T20:00:00.000Z';
@@ -4557,7 +4621,7 @@ it('shows one-GM dual responsibility lanes and confirms the whole setup tuple', 
   expect(screen.getByText(/ASSISTANT FACILITATOR/i)).toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: /^setup$/i }));
-  await user.click(screen.getByRole('button', { name: /confirm setup/i }));
+  await user.click(setupControls().getByRole('button', { name: /confirm setup/i }));
 
   expect(confirmSetup).toHaveBeenCalledWith(expect.objectContaining({
     playerCount: 8,
@@ -4622,15 +4686,15 @@ it('stages a star chart locally and locks it through explicit setup confirmation
     return 'applied';
   });
   renderConsole();
-  await user.click(await screen.findByRole('button', { name: /^setup$/i }));
+  await user.click(await setupToggle());
   const select = screen.getByRole('combobox', { name: 'Star chart' });
   await user.selectOptions(select, 'C');
   expect(confirmSetup).not.toHaveBeenCalled();
   expect(screen.getByRole('status', { name: 'Star chart lock status' })).toHaveTextContent('Chart C staged');
-  await user.click(screen.getByRole('button', { name: 'Lock star chart' }));
+  await user.click(setupControls().getByRole('button', { name: 'Lock star chart' }));
   expect(confirmSetup).toHaveBeenCalledWith(expect.objectContaining({ chartId: 'C', lockChart: true }));
   expect(select).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Lock star chart' })).toBeDisabled();
+  expect(setupControls().getByRole('button', { name: 'Lock star chart' })).toBeDisabled();
   expect(screen.getByRole('status', { name: 'Star chart lock status' })).toHaveTextContent('Current chart C // Locked');
   expect(screen.getByRole('combobox', { name: 'Recommended player count' })).not.toBeDisabled();
 });
@@ -4781,8 +4845,8 @@ it('enables production start for a confirmed empty roster still in the lobby', a
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);
   renderConsole();
-  await userEvent.setup().click(await screen.findByRole('button', { name: /^setup$/i }));
-  expect(screen.getByRole('button', { name: /start production/i })).toBeEnabled();
+  await userEvent.setup().click(await setupToggle());
+  expect(setupControls().getByRole('button', { name: /start production/i })).toBeEnabled();
   expect(screen.getByRole('group', { name: 'Ordinary production start' })).toHaveTextContent('Ready // confirmed roster');
 });
 

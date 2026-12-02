@@ -24,6 +24,9 @@ const REASON = {
   'no-configured-executive-officer': 'No Executive Officer configured',
   'executive-officer-disconnected': 'The Executive Officer must reconnect',
   'no-current-executive-officer': 'No Executive Officer at the current AEGIS command post',
+  'no-configured-admiral': 'No Admiral configured',
+  'admiral-disconnected': 'The Admiral must reconnect',
+  'no-current-admiral': 'No Admiral at the current AEGIS command post',
   'waiting-for-commander': 'Waiting for the Wolf Commander',
   'no-targets': 'No eligible targets', uncharged: 'Command and Control is uncharged',
   damaged: 'Command and Control is damaged', 'damage-unknown': 'Command and Control damage is awaiting a server refresh',
@@ -52,6 +55,8 @@ function Actors({ actors, players }: Readonly<{ actors: readonly WolfAttackDecis
 /** Read-only display of the strict, GM-only server decision projection. */
 export default function GmWolfDecisionSummary({ summary, currentStep, players, available }: Props) {
   const range = summary?.range?.range === currentStep ? summary.range : undefined;
+  // #628: the Admiral operates the AEGIS Battle Sheet while no Executive Officer is seated.
+  const operator = summary?.battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer';
   const boarding = currentStep === 'boarding' || currentStep === 'resolved' ? summary?.boarding : undefined;
   return <section className="gm-wolf-decisions" aria-label="Current attack choices">
     <h3>Current attack choices</h3>
@@ -63,13 +68,17 @@ export default function GmWolfDecisionSummary({ summary, currentStep, players, a
           {summary.commander.reason && <p>{REASON[summary.commander.reason]}</p>}
           <Actors actors={summary.commander.actors} players={players} />
         </div>
+        {summary.battleSheetOperator && <div role="group" aria-label="AEGIS Battle Sheet operator">
+          <strong>AEGIS Battle Sheet</strong>
+          <p>{summary.battleSheetOperator === 'admiral' ? 'Admiral // no Executive Officer is seated' : 'Executive Officer'}</p>
+        </div>}
         {summary.enrichedWarheads && <div role="group" aria-label="Enriched warhead decisions">
-          <strong>AEGIS Executive Officer // Enriched warheads</strong>
+          <strong>AEGIS {operator} // Enriched warheads</strong>
           <p>{summary.enrichedWarheads.status === 'enriched' ? 'Five ore paid once // active for this attack' : STATUS[summary.enrichedWarheads.status]}</p>
           <Actors actors={summary.enrichedWarheads.actors} players={players} />
         </div>}
         <div role="group" aria-label="Command and Control decisions">
-          <strong>AEGIS Executive Officer // Command and Control</strong><p>{STATUS[summary.commandAndControl.status]}</p>
+          <strong>AEGIS {operator} // Command and Control</strong><p>{STATUS[summary.commandAndControl.status]}</p>
           {summary.commandAndControl.reason && <p>{REASON[summary.commandAndControl.reason]}</p>}
           <Actors actors={summary.commandAndControl.actors} players={players} />
         </div>
@@ -81,7 +90,7 @@ export default function GmWolfDecisionSummary({ summary, currentStep, players, a
           {summary.forceField.actor && <Actors actors={[summary.forceField.actor]} players={players} />}
         </div>
         {range && <div role="group" aria-label={`${RANGE[range.range]} decisions`}>
-          <strong>{RANGE[range.range]} // Executive Officer</strong><p>{STATUS[range.status]}</p>
+          <strong>{RANGE[range.range]} // {operator}</strong><p>{STATUS[range.status]}</p>
           {range.selectedActionCount !== undefined && range.actionCount !== undefined &&
             <p>{range.selectedActionCount} selected actions // {range.actionCount} available</p>}
           {range.reason && <p>{REASON[range.reason]}</p>}

@@ -339,6 +339,39 @@ describe('small-craft Jump Drive authority', () => {
     });
     expect(unauthorized.db.writes).toHaveLength(0);
   });
+
+  // C5.3: the base small-ship Capybara jumps on its own 1/1/2 host-fuel profile
+  // only while the session selects the base variant. Once the session selects
+  // the same-name expansion Capybara, the base craft state cannot be loaded.
+  it('jumps the base small-ship Capybara only while the session selects the base variant', async () => {
+    const craft = emptySmallShipState('capybara-small', 'aegis');
+    craft.dockingRevision = 1;
+    craft.cycle = { ...craft.cycle, step: 0, revision: 8, turn: 3, charges: ['jump-drive'] };
+    const capybaraJump = { ...jump, smallShipId: 'capybara-small', requestId: 'capybara-small-jump' };
+    const capybaraMovement = { ...movement(), smallShipId: 'capybara-small' };
+    const capybaraMovementPath = smallShipMovementDocumentPath('s1', 'capybara-small');
+    const captain = { role: 'player', replacementRoleId: 'capybara-small-captain' };
+
+    const base = seed({ smallShipStates: { 'capybara-small': structuredClone(craft) } });
+    base.db.documents.set(capybaraMovementPath, capybaraMovement);
+    base.db.documents.set('sessions/s1/players/u1', captain);
+    await expect(base.callables.jumpSmallShip(request(capybaraJump))).resolves.toMatchObject({
+      status: 'committed', smallShipId: 'capybara-small', length: 'short', fuelCost: 1, remainingHostFuel: 4,
+    });
+
+    const expansion = seed({
+      expansion: 'capybara',
+      activeVesselIds: ['aegis', 'dione', 'capybara'],
+      smallShipStates: { 'capybara-small': structuredClone(craft) },
+    });
+    expansion.db.documents.set(capybaraMovementPath, capybaraMovement);
+    expansion.db.documents.set('sessions/s1/players/u1', captain);
+    await expect(expansion.callables.jumpSmallShip(request(capybaraJump))).rejects.toMatchObject({
+      code: 'failed-precondition',
+    });
+    expect(expansion.db.writes).toHaveLength(0);
+    expect(expansion.db.documents.get(sessionPath)).toMatchObject({ shipResources: { aegis: { fuel: 5 } } });
+  });
 });
 
 for (const uid of ['__proto__', 'constructor', 'toString', 'captain.with.period']) {

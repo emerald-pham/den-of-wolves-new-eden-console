@@ -348,13 +348,15 @@ it('ends the game as a Ring success when a Reactor below 18 settles the last ope
     requirements: [{ id: 'N-requirements', status: 'met' }],
     path: [{ action: 'ring-passage', result: 'crossed', shipId: 'aegis' }],
     losses: [{ shipId: 'refinery-124', reason: 'destroyed' }] });
+  // #609: the Station route is explained with its unmet charge, and the Dione, whose Reactor powers a Station
+  // that never activated, is stranded: its people count as lost, as a ship the Ring left behind does.
   expect(groups.find(({ groupId }) => groupId === 'fleet-1')).toMatchObject({
-    requirements: [],
+    requirements: [{ id: 'P-liberation', status: 'met' }, { id: 'P-reactor-charge-18', status: 'unmet' }],
     path: [{ action: 'contribute-reactor', result: 'completed', shipId: 'dione' }],
-    losses: [{ shipId: 'icebreaker', reason: 'destroyed' }, { shipId: 'quellon', reason: 'destroyed' },
-      { shipId: 'shepherd', reason: 'destroyed' }] });
-  expect(session.survivorOutcome).toMatchObject({ cycle: 2, survivingShipIds: expect.arrayContaining(['aegis']),
-    lostOrDestroyedShipIds: expect.arrayContaining(['icebreaker', 'quellon', 'shepherd', 'refinery-124']) });
+    losses: [{ shipId: 'dione', reason: 'reactor-given-to-station' }, { shipId: 'icebreaker', reason: 'destroyed' },
+      { shipId: 'quellon', reason: 'destroyed' }, { shipId: 'shepherd', reason: 'destroyed' }] });
+  expect(session.survivorOutcome).toMatchObject({ cycle: 2, survivingShipIds: ['aegis'],
+    lostOrDestroyedShipIds: expect.arrayContaining(['dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124']) });
   expect(session.turnPhase).toBe('field-delete');
 });
 
@@ -367,4 +369,22 @@ it('ends the game as a total fleet loss when a Reactor below 18 settles a fleet 
   expect(session).toMatchObject({ phase: 'failure', gameOutcome: { type: 'game-outcome', result: 'failure',
     cause: 'total-fleet-loss', cycle: 2, occurredAt: expect.any(String) }, survivorOutcome: { cycle: 2 } });
   expect(session.turnPhase).toBe('field-delete');
+});
+
+it('counts every contributing ship\'s people as surviving when the Station activates (#609 control)', async () => {
+  // Earlier contributors already hold their Reactor closures; the Dione's Reactor powers the Station.
+  const prior = (capacity: number, requestId: string, actorUid: string) => ({
+    capacity, requestId, actorUid, cycle: 2, committedAt: '2026-12-01T12:05:00.000Z' });
+  put(stationPath, { ...liberatedStation, revision: 4, reactors: {
+    aegis: prior(5, 'reactor-aegis', 'aegis-crew'), icebreaker: prior(4, 'reactor-ice', 'ice-crew'),
+    shepherd: prior(3, 'reactor-shepherd', 'shepherd-crew'), quellon: prior(3, 'reactor-quellon', 'quellon-crew'),
+  } });
+  const given = { reason: 'reactor-given-to-station', cycle: 2 };
+  put('sessions/s1', { ...mock.documents.get('sessions/s1')!,
+    shipActionClosures: { aegis: given, icebreaker: given, shepherd: given } });
+
+  await contribute().run(request({ ...command, requestId: 'reactor-dione-final', expectedRevision: 4 }));
+
+  expect(mock.documents.get('sessions/s1')).toMatchObject({ phase: 'debrief', survivorOutcome: {
+    survivingShipIds: ['aegis', 'dione', 'icebreaker', 'refinery-124', 'shepherd'], lostOrDestroyedShipIds: ['quellon'] } });
 });

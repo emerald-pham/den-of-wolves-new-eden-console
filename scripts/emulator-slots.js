@@ -11,6 +11,11 @@ const BASE_PORTS = Object.freeze({
   // This range intentionally starts above the Hub range so all 15 rows remain
   // globally unique. The former 4500 base collides with Hub slots 10 through 14.
   logging: 4600,
+  // firebase-tools starts Eventarc and Cloud Tasks with the Functions emulator
+  // on these defaults unless the config names a port, so every row must own
+  // its own. 9299+ and 9499+ stay clear of the Auth and Firestore WS ranges.
+  eventarc: 9299,
+  tasks: 9499,
 });
 
 const PORT_OFFSET_PER_SLOT = 10;
@@ -53,6 +58,8 @@ export function emulatorPortsForSlot(slot) {
     ui: BASE_PORTS.ui + offset,
     hub: BASE_PORTS.hub + offset,
     logging: BASE_PORTS.logging + offset,
+    eventarc: BASE_PORTS.eventarc + offset,
+    tasks: BASE_PORTS.tasks + offset,
   };
 }
 
@@ -110,6 +117,8 @@ export function firebaseConfigForSlot(baseConfig, slot) {
       ui: { ...objectRecord(emulators.ui), enabled: true, port: ports.ui },
       hub: { ...objectRecord(emulators.hub), port: ports.hub },
       logging: { ...objectRecord(emulators.logging), port: ports.logging },
+      eventarc: { ...objectRecord(emulators.eventarc), port: ports.eventarc },
+      tasks: { ...objectRecord(emulators.tasks), port: ports.tasks },
     },
   };
 }

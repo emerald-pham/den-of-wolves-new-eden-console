@@ -377,6 +377,21 @@ describe('AwayMissionLifecycleWorkspace', () => {
     expect(screen.queryByText(/takes no mission drop-off/)).not.toBeInTheDocument();
   });
 
+  it('tells the leader a facilitator delivers when the mission froze no drop-off ship (#605)', () => {
+    const sessionId = 'drop-off-none';
+    setAuthorizedActor(sessionId, 'alice', 'wing-commander');
+    useSessionStore.setState({ session: { id: sessionId, phase: 'active' } as never });
+    publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never }, {
+      ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+      requestCounts: [], legalDropOffShipIds: [],
+    } as never);
+    render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
+
+    expect(screen.getByText(
+      'No ship you can reach is still in play // A facilitator delivers these rewards to a ship in play.',
+    )).toBeVisible();
+  });
+
   it('tells the leader a facilitator delivers when no drop-off ship is left in play (#598)', () => {
     const sessionId = 'drop-off-stranded';
     setAuthorizedActor(sessionId, 'alice', 'wing-commander');

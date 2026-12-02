@@ -54,3 +54,24 @@ describe('Blacksmith repair', () => {
     ] })).toBeNull();
   });
 });
+
+// #522 drives Philia and Blacksmith repairs from one module. Blacksmith keeps
+// its own shuttle, owner role and wording, and still refuses an empty console id.
+describe('Blacksmith repair identity', () => {
+  it.each([
+    ['Philia control', { control: { ...base.control, shuttleId: 'philia', ownerRoleId: 'dione-engineer' } },
+      'Only the current Blacksmith holder may repair consoles.'],
+    ['control owned by another role', { control: { ...base.control, ownerRoleId: 'dione-engineer' } },
+      'Only the current Blacksmith holder may repair consoles.'],
+    ['only a Philia docking', { dockings: [{ shuttleId: 'philia', shipId: 'icebreaker', dockedAt: 'now' }] },
+      'Blacksmith repairs require one authoritative docked host.'],
+    ['a destroyed host', { damage: { damagedSystemIds: ['reactor'], destroyed: true } },
+      'A destroyed ship cannot receive Blacksmith repairs.'],
+  ])('refuses %s in its own wording', (_label, change, message) => {
+    expect(() => resolveBlacksmithRepair({ ...base, ...change })).toThrow(message);
+  });
+
+  it('refuses an empty console id', () => {
+    expect(() => resolveBlacksmithRepair({ ...base, systemIds: [''] })).toThrow();
+  });
+});

@@ -28,17 +28,17 @@ function productionFiles(root, sourceRoots) {
 }
 
 function attributeName(ancestors) {
-  const attribute = [...ancestors].reverse().find((node) => ts.isJsxAttribute(node));
+  const attribute = ancestors.findLast((node) => ts.isJsxAttribute(node));
   return attribute && ts.isIdentifier(attribute.name) ? attribute.name.text : undefined;
 }
 
 function technicalLiteral(node, ancestors) {
-  if (ancestors.some((ancestor) =>
-    (ts.isImportDeclaration(ancestor) || ts.isExportDeclaration(ancestor)) &&
-      ancestor.moduleSpecifier === node)) return true;
-  if (ancestors.some((ancestor) =>
-    (ts.isPropertyAssignment(ancestor) || ts.isPropertySignature(ancestor) ||
-      ts.isMethodDeclaration(ancestor)) && ancestor.name === node)) return true;
+  // Only a node's own parent can name it as its module specifier or property name.
+  const parent = ancestors.at(-1);
+  if (parent && (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) &&
+      parent.moduleSpecifier === node) return true;
+  if (parent && (ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) ||
+      ts.isMethodDeclaration(parent)) && parent.name === node) return true;
   const attribute = attributeName(ancestors);
   if (attribute && (TECHNICAL_ATTRIBUTES.has(attribute) || attribute.startsWith('data-'))) return true;
   // JSX text and non-technical JSX attributes are player-facing even when the
@@ -63,7 +63,7 @@ function sourceViolations(root, absolute, rules, developerOnlyFiles) {
     relative,
     source,
     ts.ScriptTarget.Latest,
-    true,
+    false,
     relative.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
   const violations = [];
@@ -78,7 +78,10 @@ function sourceViolations(root, absolute, rules, developerOnlyFiles) {
         rule.regex.lastIndex = 0;
       }
     }
-    ts.forEachChild(node, (child) => visit(child, [...ancestors, node]));
+    // One shared ancestor stack: copying it for every node made the scan quadratic in depth.
+    ancestors.push(node);
+    ts.forEachChild(node, (child) => visit(child, ancestors));
+    ancestors.pop();
   };
   visit(sourceFile, []);
   return violations;

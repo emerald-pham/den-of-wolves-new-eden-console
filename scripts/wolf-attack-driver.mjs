@@ -114,12 +114,15 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
    * the early cycle advance and cycle 2 AEGIS, launch-host and Gorgoneion maintenance.
    */
   async function prepareCycleTwo({ captainRoleId = 'admiral', commanderRoleId = 'shepherd-scientist',
-    briefingClearerRoleId = 'executive-officer' } = {}) {
+    briefingClearerRoleId = 'executive-officer', duringCycleOneCoordination } = {}) {
     const lease = (await db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`).get()).data();
     const claimedAt = typeof lease.claimedAt === 'string' ? lease.claimedAt : lease.claimedAt.toDate().toISOString();
     await command(gm, 'setGmShipConsoleWriteGrant', { instanceId, shipId: 'aegis', enabled: true, claimedAt });
     await maintenance(1);
     await open(1);
+    // Optional caller step in cycle 1 Coordination, before the replacements
+    // (for example #606's Ring repair). It must leave the AEGIS write grant on.
+    if (duringCycleOneCoordination) await duringCycleOneCoordination({ claimedAt });
     await command(gm, 'setSmallShipDocking', { instanceId, requestId: randomUUID(), smallShipId: 'gorgoneion',
       hostShipId: 'aegis', docked: true, expectedRevision: 0 });
     // Replacement assignment preserves a passenger's physical berth. Use a

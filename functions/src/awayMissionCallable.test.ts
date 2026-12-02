@@ -31,6 +31,7 @@ const mock = vi.hoisted(() => ({
   expansionCapybara: false,
   navigationState: {} as Record<string, unknown>,
   fleetGroups: [] as Array<{ id: string; fields: Record<string, unknown> }>,
+  transactionOptions: [] as unknown[],
 }));
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
@@ -43,13 +44,19 @@ vi.mock('firebase-admin/firestore', () => ({
   getFirestore: () => ({
     doc: (path: string) => ({ path, id: path.split('/').at(-1) }),
     collection: (path: string) => ({ path }),
-    runTransaction: async (callback: (tx: unknown) => unknown) => callback({
-      get: mock.get,
-      set: mock.set,
-      create: mock.create,
-      update: mock.update,
-      delete: mock.delete,
-    }),
+    // A read-only transaction, as Firestore runs one, has no writes.
+    runTransaction: async (callback: (tx: unknown) => unknown, options?: { readOnly?: boolean }) => {
+      mock.transactionOptions.push(options);
+      const refuseWrite = () => { throw new Error('A read-only transaction cannot write.'); };
+      return callback(options?.readOnly === true ? { get: mock.get, set: refuseWrite, create: refuseWrite,
+        update: refuseWrite, delete: refuseWrite } : {
+        get: mock.get,
+        set: mock.set,
+        create: mock.create,
+        update: mock.update,
+        delete: mock.delete,
+      });
+    },
   }),
   FieldValue: { serverTimestamp: () => 'server-time', delete: () => 'delete-field' },
 }));
@@ -62,6 +69,7 @@ import {
   discardPrivateMissionCard,
   getGorgoneionMissionSupportProjection,
   openPrivateMissionDiscards,
+  readFacilitatorDropOffShips,
 } from './index';
 import { roleOwnedCraftManifestForSetup } from './craftOwnership';
 import { missionDeck, missionDeckStateFromCards } from './missionDeck';
@@ -1613,6 +1621,72 @@ describe('production mission exploration application', () => {
       expect(mock.update).not.toHaveBeenCalled();
       expect(mock.set).not.toHaveBeenCalled();
       expect(mock.create).not.toHaveBeenCalled();
+    });
+
+    it('lets the facilitator deliver a resolved mission that froze no drop-off ship at all (#605)', async () => {
+      const dropOff = await resolvedMissionAwaitingDropOff();
+      // No ship of the mission's group was at the mission's system when it resolved.
+      const stored = mock.discardMission as { lifecycleRecord: Record<string, unknown> };
+      mock.discardMission = { ...stored, lifecycleRecord: { ...stored.lifecycleRecord, legalDropOffShipIds: [] } };
+      // The leader's pointer projects the frozen list, as the resolving write left it.
+      for (const pointer of Object.values(mock.pointerDocuments) as Array<{ lifecyclePublicState: Record<string, unknown> }>) {
+        if (Array.isArray(pointer.lifecyclePublicState.legalDropOffShipIds)) pointer.lifecyclePublicState.legalDropOffShipIds = [];
+      }
+      await expect(commitAwayMissionLifecycleCommand.run(facilitatorDropOff(dropOff, inPlayShipId)))
+        .resolves.toMatchObject({ status: 'committed', publicState: { status: 'complete',
+          custody: { status: 'dropped-off', holderUid: 'alice', shipId: inPlayShipId } } });
+    });
+
+    it('lets the facilitator deliver when the leader\'s only drop-off ship in play has moved away (#605)', async () => {
+      const dropOff = await resolvedMissionAwaitingDropOff();
+      // The AEGIS is still in play but has jumped on from the mission's system, 5143.
+      mock.navigationState.shipGalacticCoordinates = { ...mock.navigationState.shipGalacticCoordinates as Record<string, string>,
+        aegis: '6837' };
+      await expect(commitAwayMissionLifecycleCommand.run(dropOff)).rejects.toBeTruthy();
+      mock.update.mockClear(); mock.set.mockClear(); mock.create.mockClear();
+      await expect(commitAwayMissionLifecycleCommand.run(facilitatorDropOff(dropOff, inPlayShipId)))
+        .resolves.toMatchObject({ status: 'committed', publicState: { status: 'complete',
+          custody: { status: 'dropped-off', holderUid: 'alice', shipId: inPlayShipId } } });
+    });
+
+    // #620: the GM console cannot see the mission's system, so it asks the server
+    // which ships the facilitator delivery may target; the reply is the list the
+    // facilitatorDropOff command would accept, and the read writes nothing.
+    const facilitatorDropOffRead = (uid = 'gm1') => request({
+      sessionId: 's1', missionId: mock.discardMissionId, instanceId: 'bridge' }, uid);
+
+    it('tells the facilitator console it may deliver once the leader\'s drop-off ships have all moved away (#620)', async () => {
+      await resolvedMissionAwaitingDropOff();
+      await expect(readFacilitatorDropOffShips.run(facilitatorDropOffRead())).resolves.toEqual({
+        sessionId: 's1', missionId: mock.discardMissionId, shipIds: [] });
+      // The AEGIS is still in play but has jumped on from the mission's system, 5143.
+      mock.navigationState.shipGalacticCoordinates = { ...mock.navigationState.shipGalacticCoordinates as Record<string, string>,
+        aegis: '6837' };
+      await expect(readFacilitatorDropOffShips.run(facilitatorDropOffRead())).resolves.toEqual({
+        sessionId: 's1', missionId: mock.discardMissionId, shipIds: activeVesselIds });
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalled();
+      expect(mock.create).not.toHaveBeenCalled();
+    });
+
+    // b2fix3 finding 5: the read commits nothing, so it runs as a read-only
+    // transaction, which takes no write locks on the session and mission.
+    it('reads the facilitator drop-off ships in a read-only transaction', async () => {
+      await resolvedMissionAwaitingDropOff();
+      mock.navigationState.shipGalacticCoordinates = { ...mock.navigationState.shipGalacticCoordinates as Record<string, string>,
+        aegis: '6837' };
+      mock.transactionOptions.length = 0;
+      await expect(readFacilitatorDropOffShips.run(facilitatorDropOffRead())).resolves.toEqual({
+        sessionId: 's1', missionId: mock.discardMissionId, shipIds: activeVesselIds });
+      expect(mock.transactionOptions).toEqual([{ readOnly: true }]);
+    });
+
+    it('refuses the facilitator drop-off read to the Mission Leader, who has no active facilitator instance (#620)', async () => {
+      await resolvedMissionAwaitingDropOff();
+      mock.navigationState.shipGalacticCoordinates = { ...mock.navigationState.shipGalacticCoordinates as Record<string, string>,
+        aegis: '6837' };
+      await expect(readFacilitatorDropOffShips.run(facilitatorDropOffRead('alice')))
+        .rejects.toMatchObject({ code: 'permission-denied' });
     });
 
     it('refuses the facilitator delivery to the Mission Leader, who has no active facilitator instance (#598)', async () => {

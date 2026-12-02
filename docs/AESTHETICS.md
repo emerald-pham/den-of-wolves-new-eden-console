@@ -219,6 +219,12 @@ They do not replace amber structure, cyan instrumentation or red threat state
 elsewhere. This makes faction color informational rather than ornamental.
 Shepherd is the deliberate contact-color exception: its DRADIS return is white
 while its joined-ship identity remains Rosal red.
+A faction color too dark to read as text keeps its hue for borders, glows and
+tints, and paints text and glyphs in a text shade instead: ICN blue reads at
+about 2.4:1 on the panels, so `--cic-faction-icn-text` lifts it halfway to ink
+(above 4.5:1). Rules that paint a ship accent on text use
+`var(--ship-accent-text, var(--ship-accent))`, and the AEGIS fleet card and
+ship console set `--ship-accent-text` to that shade (tickets 612 and 621).
 
 On every joined ship console, keep the fleet origin, nation and abbreviation on
 one identity line: `OLD NATIONS OF EARTH // [nation] // [abbreviation]` or
@@ -229,7 +235,14 @@ Type: `--cic-mono` is the issued-console voice everywhere: body copy, labels,
 controls, readouts, manifest numbers, and headlines. `--cic-display` may carry
 the larger scale and cinematic spacing, but resolves to the same monospace
 family. System monospace fonts only, with no external font dependency or
-office-style sans-serif fallback.
+office-style sans-serif fallback. The stack is
+`ui-monospace, Menlo, "SFMono-Regular", Consolas, "Liberation Mono", monospace`:
+Apple platforms carry none of the last three named faces and would otherwise
+paint Courier, so `ui-monospace` (SF Mono in Safari) and Menlo come first;
+Linux renders Liberation Mono and Windows Consolas, as before. The rendered
+gate runs on Linux, so it compares the Apple path only through this token;
+a change to the stack updates `src/styles/aesthetic.test.ts`, the pinned stacks
+in `scripts/test-typography-browser.mjs` and an independent typography review.
 `--cic-radius` is `0` — nothing in this interface is rounded.
 `--cic-space` for fluid spacing.
 
@@ -1124,6 +1137,18 @@ stop at their default-text size, the title stops at 10vw, and the station search
 box keeps its column's width instead of its 20-character default. A fleet-card
 ship name stops growing where a 10-letter word still fits its panel (an
 inline-size container), so it never leaves the card at enlarged text.
+Every width-relative fit assumes the widest face in the monospace stack: Safari
+and iOS paint `ui-monospace` as SF Mono, which advances 0.618em against Menlo's
+and DejaVu Sans Mono's 0.602em, so a ship title allows 0.64em per letter and a
+fleet-card name 6.5em for ten letters. Console page tabs never shrink below
+their longest word and move to another row instead. On phones, ship-system
+values and maintenance choice labels stop at 7.5vw, and the facilitator's Wolf
+attack preparation keeps its nested gutters at their default-text size, with
+its hold notice at 5vw and its Wolf card and modifier labels at 4.5vw. The AEGIS
+coordinate readout is never narrower than its coordinates, so the digit bank
+moves to the next row rather than overlapping them. The rendered checks lay
+pages out at SF Mono's width in Chromium with a local monospace face scaled to
+that advance.
 The endgame debrief applies the same rule to its dialog gutters, its route and
 survivor-ledger insets, and Continue's padding and cover bands, so its words and
 survivor counts stay whole on a 320px phone and a short landscape phone keeps at

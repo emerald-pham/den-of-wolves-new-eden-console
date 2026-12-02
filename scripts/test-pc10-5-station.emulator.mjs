@@ -81,19 +81,19 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     record('session started', { cycle: (await session.get()).get('currentTurn') });
 
     const calls = [];
-    async function call(actor, name, data = {}) {
+    const call = async (actor, name, data = {}) => {
       const reply = await f.call(actor, name, { sessionId, ...data });
       calls.push({ name, status: reply.status, ...(reply.error ? { error: reply.error.status } : {}) });
       return reply;
     }
-    async function accepted(actor, name, data = {}) {
+    const accepted = async (actor, name, data = {}) => {
       const reply = await call(actor, name, data);
       assert.equal(reply.status, 200, `${name}: ${reply.error?.message ?? 'denied'}`);
       return reply.result;
     }
     // The browser account's own Auth token over the callable HTTP protocol (the
     // r4 attempt's in-page SDK call returned an undecodable 'internal' reply).
-    async function asBrowser(member, name, data) {
+    const asBrowser = async (member, name, data) => {
       // After a reload, wait for the page's own Auth session to be restored.
       await member.until('Auth restored', (state) => Boolean(state.uid));
       const reply = await f.call(await member.token(), name, data);
@@ -103,7 +103,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     }
     const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
     const stationRef = db.doc(`sessions/${sessionId}/serverState/ancientStation`);
-    async function waitFor(read, predicate, label, timeout = 90_000) {
+    const waitFor = async (read, predicate, label, timeout = 90_000) => {
       const deadline = Date.now() + timeout;
       let last;
       while (Date.now() < deadline) {
@@ -122,12 +122,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     const claimedAt = typeof lease.claimedAt === 'string' ? lease.claimedAt : lease.claimedAt.toDate().toISOString();
     // The facilitator's ship write grant selects one ship at a time.
     let grantedShip;
-    async function grant(shipId) {
+    const grant = async (shipId) => {
       if (grantedShip === shipId) return;
       await accepted(gm, 'setGmShipConsoleWriteGrant', { instanceId, shipId, enabled: true, claimedAt });
       grantedShip = shipId;
     }
-    async function repairDamagedShips(label) {
+    const repairDamagedShips = async (label) => {
       const damage = (await session.get()).get('shipDamage') ?? {};
       const repaired = [];
       for (const shipId of FLEET_SHIPS) {
@@ -156,6 +156,32 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       if (action === 'begin' || action === 'riot') await repairDamagedShips(`maintenance ${action}`);
     }
     record('AEGIS cycle-1 maintenance charged its weapons');
+
+    // #608: Refinery 124 charges its Fighter Bay (10♦/8♦ Fighter Bay) this cycle so the
+    // P.D.F. Escort Wing can launch. The facilitator runs it, as for the AEGIS.
+    let refineryRevision = (await session.get()).get('maintenanceCycles')?.['refinery-124']?.revision ?? 0;
+    for (const action of ['begin', 'storage', 'rations', 'unrest', 'riot', 'reactor', 'bays', 'end']) {
+      await grant('refinery-124');
+      // The richest rations the Refinery's own stores can pay for (a higher level calms unrest).
+      for (const level of action === 'rations' ? [3, 2, 1, 0] : [null]) {
+        const reply = await call(gm, 'runMaintenance', {
+          instanceId, shipId: 'refinery-124', action, expectedRevision: refineryRevision, requestId: randomUUID(),
+          ...(level !== null ? { foodLevel: level, waterLevel: level } : {}),
+          ...(action === 'reactor' ? { consoles: ['fighter-bay'] } : {}),
+          ...(action === 'bays' ? { refuels: {} } : {}),
+        });
+        if (reply.status === 200) {
+          refineryRevision = reply.result.cycle.revision;
+          if (level !== null) evidence.checks.refineryRationLevel = level;
+          break;
+        }
+        assert.ok(level !== null && level > 0 && /Insufficient/i.test(reply.error?.message ?? ''),
+          `Refinery runMaintenance ${action}: ${reply.error?.message}`);
+      }
+    }
+    evidence.checks.refineryFighterBayCharged = ((await session.get()).get('maintenanceCycles')?.['refinery-124']?.charges ?? [])
+      .includes('fighter-bay');
+    record('Refinery 124 cycle-1 maintenance', { fighterBayCharged: evidence.checks.refineryFighterBayCharged });
 
     // The team phase runs its ordinary clock; open airspace begins when it ends.
     const phase = (await session.get()).get('turnPhase');
@@ -187,7 +213,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     // ---- Combat: the arrival attack, then same-cycle repeats until no Wolf survives.
     const eo = byRole('executive-officer');
     const wingCommander = byRole('wing-commander');
-    async function runAttack(number) {
+    const pdfColonel = byRole('refinery-124-pdf-colonel');
+    const runAttack = async (number) => {
       const attack = { number };
       if (number === 1) {
         const options = await accepted(gm, 'getWolfAttackThreatWindowOptions', { instanceId, targetGroupId: 'fleet-1' });
@@ -236,7 +263,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       // The server's own automatic choices (for example an uncharged PDF wing)
       // can advance the attack revision between a read and a choice. Like the
       // console, refresh and choose again when the server answers "stale".
-      async function chooseFresh(actor, readName, readData, choose) {
+      const chooseFresh = async (actor, readName, readData, choose) => {
         for (let attempt = 1; attempt <= 3; attempt += 1) {
           const view = await accepted(actor, readName, readData);
           if (!view.eligible) return;
@@ -249,11 +276,23 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       }
       await chooseFresh(eo, 'getAegisCommandAndControl', {}, (cnc) => ['passAegisCommandAndControl',
         { requestId: randomUUID(), expectedTurn: 1, expectedRevision: cnc.revision }]);
-      for (const wingId of ['fighter-wing-alpha', 'fighter-wing-bravo']) {
-        await chooseFresh(wingCommander, 'getAegisFighterWingLaunch', { wingId }, (launch) => ['passWolfFighterLaunchChoice',
-          { requestId: randomUUID(), sourceId: wingId, expectedTurn: launch.turn, expectedRevision: launch.revision,
-            expectedWingRevision: launch.wingRevision }]);
-      }
+      // #608: Fighter Wing Alpha and the P.D.F. Escort Wing launch whenever they are
+      // eligible; Bravo is passed. Each launch is then flown in Medium and Short Range.
+      attack.launches = [];
+      await chooseFresh(wingCommander, 'getAegisFighterWingLaunch', { wingId: 'fighter-wing-alpha' }, (launch) => {
+        attack.launches.push('fighter-wing-alpha');
+        return ['launchAegisFighterWing', { requestId: randomUUID(), wingId: 'fighter-wing-alpha', expectedTurn: launch.turn,
+          expectedRevision: launch.revision, expectedWingRevision: launch.wingRevision }];
+      });
+      await chooseFresh(wingCommander, 'getAegisFighterWingLaunch', { wingId: 'fighter-wing-bravo' }, (launch) => ['passWolfFighterLaunchChoice',
+        { requestId: randomUUID(), sourceId: 'fighter-wing-bravo', expectedTurn: launch.turn, expectedRevision: launch.revision,
+          expectedWingRevision: launch.wingRevision }]);
+      await chooseFresh(pdfColonel, 'getPdfEscortWingLaunch', {}, (launch) => {
+        attack.launches.push('pdf-escort-fighter-wing');
+        return ['launchPdfEscortWing', { requestId: randomUUID(), expectedTurn: launch.turn,
+          expectedRevision: launch.revision, expectedWingRevision: launch.wingRevision }];
+      });
+      attack.launches = [...new Set(attack.launches)];
 
       // Each range: the Executive Officer fires every available AEGIS weapon and
       // assigns its server-locked hits to the first live legal contacts.
@@ -261,6 +300,28 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       for (const range of ['long-range', 'medium-range', 'short-range']) {
         await waitForAttack((state) => state?.currentStep === range || state?.status === 'resolved', `${range} ${number}`);
         if ((await attackState()).status === 'resolved') break;
+        if (range !== 'long-range') {
+          const launchChoices = (await attackState()).fighterLaunchChoices ?? {};
+          const launched = Object.keys(launchChoices).filter((sourceId) => launchChoices[sourceId]?.status === 'launched');
+          for (const [sourceId, actor, read, commit] of [
+            ['fighter-wing-alpha', wingCommander, 'getWolfFighterRangeActionChoice', 'commitWolfFighterRangeActionChoice'],
+            ['pdf-escort-fighter-wing', pdfColonel, 'getWolfEscortRangeActionChoice', 'commitWolfEscortRangeActionChoice'],
+          ]) {
+            if (!launched.includes(sourceId)) continue;
+            const view = await accepted(actor, read, { sourceId, range });
+            const fighters = (view.fighters ?? []).map(({ fighterIndex }) => fighterIndex);
+            const target = (view.targets ?? []).find((candidate) => candidate.available !== false);
+            const committed = await call(actor, commit, { sourceId, range, requestId: randomUUID(),
+              expectedTurn: view.turn, expectedRevision: view.revision,
+              ...(range === 'medium-range'
+                ? { actions: fighters.length > 0 && target
+                  ? [{ fighterIndex: fighters[0], kind: 'attack', targetContactId: target.instanceId }] : [] }
+                : { fighterIndexes: fighters }) });
+            (attack.flights ??= []).push({ range, sourceId, fighters: fighters.length, status: committed.status,
+              ...(committed.error ? { error: committed.error.message } : {}) });
+            assert.equal(committed.status, 200, `${sourceId} ${range}: ${committed.error?.message}`);
+          }
+        }
         const choice = await accepted(eo, 'getWolfRangeActionChoice', {});
         const actionIds = choice.eligibleActions.map(({ actionId }) => actionId);
         const committed = await accepted(eo, 'commitWolfRangeActionChoice', { requestId: randomUUID(),
@@ -298,7 +359,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       if (number > 1) {
         // #599: the repeat started from exactly the damage its parent recorded.
         const parent = evidence.attacks[number - 2];
-        assert.deepEqual(evidence.attacks[number - 1].carriedIn ?? [], parent.carriedOut ?? parent.survivors.map(() => 0),
+        // No record on either side means every survivor was undamaged (the server records
+        // carried damage only when some survivor is damaged), so compare as zeros.
+        const undamaged = parent.survivors.map(() => 0);
+        assert.deepEqual(evidence.attacks[number - 1].carriedIn ?? undamaged, parent.carriedOut ?? undamaged,
           `Attack ${number} starts from the damage attack ${number - 1} recorded.`);
       }
       if (resolved.pStationRepeat?.status !== 'repeat') break;
@@ -321,6 +385,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     evidence.checks.a21LiberatedNatively = { attacks: evidence.attacks.length };
     evidence.checks.issue599DamageCarried = evidence.attacks.slice(1).some(({ carriedIn }) => (carriedIn ?? []).some(Boolean));
     evidence.checks.issue601NoStaleRefresh = evidence.attacks.every(({ staleRefreshes }) => !staleRefreshes);
+    // #608: at least one AEGIS fighter wing and the P.D.F. wing launched and flew their ranges.
+    const launchedSources = new Set(evidence.attacks.flatMap(({ launches }) => launches ?? []));
+    evidence.checks.issue608Launches = { sources: [...launchedSources],
+      flights: evidence.attacks.flatMap(({ number, flights }) => (flights ?? []).map((flight) => ({ attack: number, ...flight }))) };
+    assert.ok(launchedSources.has('fighter-wing-alpha'), 'Fighter Wing Alpha launched at the Station.');
+    assert.ok(launchedSources.has('pdf-escort-fighter-wing'), 'The P.D.F. Escort Wing launched at the Station.');
     assert.equal(liberated.groupId, 'fleet-1');
     assert.equal(liberated.coordinate, STATION);
     assert.equal(liberated.liberation.cycle, 1);

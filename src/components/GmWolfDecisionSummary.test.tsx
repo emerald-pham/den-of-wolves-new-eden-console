@@ -120,3 +120,25 @@ it('says when the boarding roster is malformed instead of listing an undamaged o
   expect(screen.getByRole('group', { name: 'Boarding decisions' }))
     .toHaveTextContent('The Wolf combat roster is malformed // review the attack record');
 });
+
+it('#628 names the Admiral as the Battle Sheet operator when no Executive Officer is seated', () => {
+  render(<GmWolfDecisionSummary summary={{ ...pending, battleSheetOperator: 'admiral',
+    commandAndControl: { status: 'unavailable', actors: [], reason: 'no-current-admiral' },
+    range: { range: 'long-range', status: 'pending', actors: [{ uid: 'private-eo-uid', connected: true }] },
+  }} currentStep="long-range" players={players} available />);
+  const region = screen.getByRole('region', { name: 'Current attack choices' });
+  expect(within(region).getByRole('group', { name: 'AEGIS Battle Sheet operator' }))
+    .toHaveTextContent('Admiral // no Executive Officer is seated');
+  expect(within(region).getByRole('group', { name: 'Command and Control decisions' }))
+    .toHaveTextContent('AEGIS Admiral // Command and Control');
+  expect(region).toHaveTextContent('No Admiral at the current AEGIS command post');
+  expect(region).not.toHaveTextContent('AEGIS Executive Officer //');
+});
+
+it('#628 names the seated Executive Officer as the Battle Sheet operator', () => {
+  render(<GmWolfDecisionSummary summary={{ ...pending, battleSheetOperator: 'executive-officer' }}
+    currentStep="targeting" players={players} available />);
+  expect(screen.getByRole('group', { name: 'AEGIS Battle Sheet operator' })).toHaveTextContent('Executive Officer');
+  expect(screen.getByRole('group', { name: 'Command and Control decisions' }))
+    .toHaveTextContent('AEGIS Executive Officer // Command and Control');
+});

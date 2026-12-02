@@ -112,6 +112,21 @@ describe('the CIC type system', () => {
     })).toEqual([]);
   });
 
+  // #614: macOS and iOS carry none of SFMono-Regular, Consolas or Liberation
+  // Mono, so the stack fell through to the generic family and painted Courier.
+  // Apple platforms get their own monospace first; Linux and Windows keep the
+  // faces they render today, in the same order, before the generic family.
+  it('names a deliberate Apple monospace before the faces other platforms render', () => {
+    const familiesOf = (stack: string) => stack.split(',').map((family) => family.trim().replace(/^["']|["']$/g, ''));
+    const tokenIn = (name: string) =>
+      SHEETS.find((sheet) => sheet.name === name)?.css.match(/--cic-mono:\s*([^;]+);/)?.[1] ?? '';
+    const families = familiesOf(tokenIn('src/styles/cic.css'));
+
+    expect(families).toEqual(['ui-monospace', 'Menlo', 'SFMono-Regular', 'Consolas', 'Liberation Mono', 'monospace']);
+    // The casting site gate restores the console stack, so it names the same faces.
+    expect(familiesOf(tokenIn('src/casting/siteGate.css'))).toEqual(families);
+  });
+
   it('makes browser-native controls inherit the console family', () => {
     const index = SHEETS.find(({ name }) => name === 'src/index.css')?.css ?? '';
     const controls = index.match(/button,\s*input,\s*select,\s*textarea\s*\{([^}]*)\}/)?.[1] ?? '';
@@ -786,8 +801,23 @@ it('keeps system labels amber regardless of row order and makes reference copy r
   expect(css).toMatch(/\.aegis-system > p\s*\{[^}]*color: var\(--cic-ink\);[^}]*font-size: 0\.875rem;/);
 });
 
-it.each([false, true])('preserves semantic system colors with damage=%s and varying row order', (damaged) => {
+// The phone blocks (`@media (max-width: 42rem)`) only cap enlarged text; jsdom applies
+// no media query, so their rules are checked on their own: a system value there may
+// only stop growing at a width-relative size, keeping 0.875rem at default text.
+const PHONE_BLOCK = /@media \(max-width: 42rem\) \{((?:[^{}]*\{[^{}]*\})*[^{}]*)\}/g;
+
+it('caps system values on phones only where default text keeps 0.875rem', () => {
   const css = readFileSync(join(SRC, 'index.css'), 'utf8');
+  const phoneRules = [...css.matchAll(PHONE_BLOCK)].flatMap(([, block]) => [...block!.matchAll(/([^{}]+)\{([^{}]*)\}/g)]);
+  for (const [, selector, body] of phoneRules) {
+    if (!/\.aegis-system[\w-]*[^,]*\bdd\b/.test(selector!)) continue;
+    const size = body!.match(/font-size:\s*([^;]+);/)?.[1];
+    if (size) expect(size).toMatch(/^min\(0\.875rem, [\d.]+vw\)$/);
+  }
+});
+
+it.each([false, true])('preserves semantic system colors with damage=%s and varying row order', (damaged) => {
+  const css = readFileSync(join(SRC, 'index.css'), 'utf8').replace(PHONE_BLOCK, '');
   const style = document.createElement('style');
   // Isolate the real system rules from unrelated responsive and decorative CSS.
   style.textContent = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]

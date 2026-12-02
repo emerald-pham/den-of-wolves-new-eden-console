@@ -7,10 +7,11 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+import {inflateSync} from 'node:zlib';
 import {join, resolve} from 'node:path';
 import test, {after, before} from 'node:test';
 import {createServer, preview} from 'vite';
-import {chromium} from 'playwright';
+import {chromium, webkit} from 'playwright';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -310,7 +311,11 @@ before(async () => {
   const address = server.httpServer.address();
   assert.ok(address && typeof address !== 'string');
   origin = `http://127.0.0.1:${address.port}`;
-  browser = await chromium.launch({headless: true});
+  // Headless Chromium on Linux hints fonts fully and rounds every glyph advance to a whole
+  // pixel, so CI painted the SF Mono-width face at 0.620em instead of 0.618em. Fractional
+  // advances, as Chromium paints on macOS and as Safari lays text out, keep the measured widths
+  // faithful on every runner. The flag has no effect off Linux.
+  browser = await chromium.launch({headless: true, args: ['--font-render-hinting=none']});
 });
 
 after(async () => {
@@ -332,10 +337,29 @@ async function setRootFontSize(page, size) {
 // `rootFontSize` applies a text size from the first layout, as a player's own setting
 // does: Chromium does not re-evaluate a rem container query when only the root font
 // changes later and the container keeps its width.
-async function withConsolePage(target, viewport, check, {rootFontSize} = {}) {
-  const context = await browser.newContext({viewport, deviceScaleFactor: 1,
+// `withoutChoices` leaves the named first-visit choices ('waiver', 'motion') unmade,
+// so their gates show. `sfMonoWidth` paints the monospace stack at SF Mono's advance,
+// as Safari and iOS do (see sfMonoWidthFace). `engine` is a launched browser (Chromium by default).
+async function withConsolePage(target, viewport, check,
+  {rootFontSize, withoutChoices = [], sfMonoWidth = false, engine = browser} = {}) {
+  const context = await engine.newContext({viewport, deviceScaleFactor: 1,
     serviceWorkers: 'block', reducedMotion: 'reduce'});
   try {
+    if (sfMonoWidth) {
+      await context.addInitScript((css) => {
+        const apply = () => {
+          const style = document.createElement('style');
+          style.textContent = css;
+          document.documentElement.append(style);
+        };
+        if (document.documentElement) apply();
+        else new MutationObserver((_, observer) => {
+          if (!document.documentElement) return;
+          apply();
+          observer.disconnect();
+        }).observe(document, {childList: true});
+      }, await sfMonoWidthFace());
+    }
     if (rootFontSize) {
       await context.addInitScript((size) => {
         const apply = () => { document.documentElement.style.fontSize = size; };
@@ -347,14 +371,18 @@ async function withConsolePage(target, viewport, check, {rootFontSize} = {}) {
         }).observe(document, {childList: true});
       }, rootFontSize);
     }
-    await context.addInitScript((state) => {
+    await context.addInitScript(({state, withoutChoices}) => {
       const now = Date.now();
-      localStorage.setItem('dow-new-eden-session-waiver',
-        JSON.stringify({acknowledgedAt: now, termsVersion: 'code-of-conduct-v1'}));
-      localStorage.setItem('dow-new-eden-motion-safety', JSON.stringify({choice: 'reduce', acknowledgedAt: now}));
+      if (!withoutChoices.includes('waiver')) {
+        localStorage.setItem('dow-new-eden-session-waiver',
+          JSON.stringify({acknowledgedAt: now, termsVersion: 'code-of-conduct-v1'}));
+      }
+      if (!withoutChoices.includes('motion')) {
+        localStorage.setItem('dow-new-eden-motion-safety', JSON.stringify({choice: 'reduce', acknowledgedAt: now}));
+      }
       Object.defineProperty(Navigator.prototype, 'onLine', {configurable: true, get: () => false});
       localStorage.setItem('dow-new-eden-session', JSON.stringify({state, version: 1}));
-    }, target.state);
+    }, {state: target.state, withoutChoices});
     await context.route('**/*', (route) => new URL(route.request().url()).origin === origin
       ? route.continue() : route.abort('internetdisconnected'));
     const page = await context.newPage();
@@ -362,6 +390,7 @@ async function withConsolePage(target, viewport, check, {rootFontSize} = {}) {
     page.on('pageerror', (error) => pageErrors.push(error.message));
     await page.goto(`${origin}/#${target.route}`);
     await page.locator(target.ready).first().waitFor({state: 'visible', timeout: 15_000});
+    if (sfMonoWidth) await assertSfMonoWidth(page);
     await check(page);
     assert.deepEqual(pageErrors, [], `${target.name} raised page errors`);
   } finally {
@@ -922,20 +951,20 @@ test('at 320x844 with 200% text, the Commissar target-ship choice keeps the page
 // mounted for real through Vite (scripts/large-text-panels-harness.tsx) with
 // the candidate service replaced by a fixed workspace.
 const CANDIDATE_SERVICE_STUB = `
-const path = (code) => ({ code, coordinate: code === 'N' ? '6798' : '4888',
-  title: code === 'N' ? 'Ancient Jump Ring' : 'Ancient Space Station', blockers: [],
+// #620 release 1: the client reads no Station (P) candidate data, so the stub
+// returns the Ring path in the client's own shape.
+const path = () => ({ code: 'N', coordinate: '6798', title: 'Ancient Jump Ring', blockers: [],
   nextActor: 'Each ship crew chooses its next action.', materials: 10, materialsRequired: 10, researchCount: 5,
-  researchRequired: 5, shuttleCommitted: true, repaired: true, liberated: code === 'P', chargeCapacity: 12,
-  requiredCapacity: 18, reactorShipIds: code === 'P' ? ['icebreaker'] : [], activated: false, sabotaged: false,
+  researchRequired: 5, shuttleCommitted: true, repaired: true, sabotaged: false,
   completed: false, canSabotage: false, researchChoices: [], engineeringShuttles: [],
   ships: [
-    { shipId: 'aegis', result: 'awaiting-choice', fuelCost: code === 'N' ? 5 : 0, reactorCapacity: code === 'P' ? 5 : 0, canAct: true, blocker: '' },
-    { shipId: 'refinery-124', result: code === 'N' ? 'crossed' : 'awaiting-choice', fuelCost: 5, reactorCapacity: 4, canAct: false,
+    { shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' },
+    { shipId: 'refinery-124', result: 'crossed', fuelCost: 5, canAct: false,
       blocker: 'Refinery-124 is short of fuel for the passage.' },
   ] });
 export async function readCandidateWorkspace() {
   return { type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6, revision: 3,
-    edition: 'home', editionLocked: true, paths: [path('N'), path('P')] };
+    edition: 'home', editionLocked: true, paths: [path()] };
 }
 export async function executeCandidateAttempt() { return { status: 'committed', summary: 'Committed.' }; }
 export function createCandidateAttempt(choice) { return { sessionId: 's1', requestId: 'r', ...choice }; }
@@ -966,16 +995,33 @@ const panelsHarness = {
 };
 
 // Opens one harness scene at a viewport with `rootFontSize` from the first layout, then runs `check`.
-async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize}) {
+// `sfMonoWidth` paints the monospace stack at SF Mono's advance, as withConsolePage does.
+// `engine` opens the page in another launched browser (real WebKit) instead of Chromium.
+async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sfMonoWidth = false, engine = browser}) {
   const cacheDir = await mkdtemp(join(tmpdir(), 'large-text-panels-vite-'));
   const devServer = await createServer({
     configFile: resolve('vite.config.ts'), cacheDir, logLevel: 'error', plugins: [panelsHarness],
     server: {host: '127.0.0.1', port: 0, strictPort: false, hmr: false},
   });
-  const context = await browser.newContext({viewport, deviceScaleFactor: 1, reducedMotion: 'reduce'});
+  const context = await engine.newContext({viewport, deviceScaleFactor: 1, reducedMotion: 'reduce'});
   try {
     await devServer.listen();
     const address = devServer.httpServer.address();
+    if (sfMonoWidth) {
+      await context.addInitScript((css) => {
+        const apply = () => {
+          const style = document.createElement('style');
+          style.textContent = css;
+          document.documentElement.append(style);
+        };
+        if (document.documentElement) apply();
+        else new MutationObserver((_, observer) => {
+          if (!document.documentElement) return;
+          apply();
+          observer.disconnect();
+        }).observe(document, {childList: true});
+      }, await sfMonoWidthFace());
+    }
     await context.addInitScript((size) => {
       const apply = () => { document.documentElement.style.fontSize = size; };
       if (document.documentElement) apply();
@@ -998,6 +1044,7 @@ async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize}) {
       await document.fonts.ready;
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
     });
+    if (sfMonoWidth) await assertSfMonoWidth(page);
     await check(page);
     assert.deepEqual(pageErrors, [], `${scene} raised page errors`);
   } finally {
@@ -1037,3 +1084,1072 @@ test('at 320x844 with 200% text, the Commissar target select shows each ship cho
   }, {rootFontSize: '32px'});
   assert.deepEqual(cut, [], `Commissar target select cuts choices at 320x844, 32px root:\n${cut.join('\n')}`);
 });
+
+// #617: every dialog a player or facilitator can open keeps whole words and stays
+// inside a 320 or 390 px phone at 200% text. Each dialog family is opened for real
+// in the built app; the shared focus dialog is mounted through the panels harness.
+const gmPreparedSession = (session = {}, seats = []) => {
+  const state = preparedSession('admiral');
+  Object.assign(state.session, {joinCode: 'TEXT', ...session});
+  Object.assign(state.me, {role: 'gm', seatId: null, assignedRoleId: null, activeConsoleRoleId: null});
+  Object.assign(state, {mode: 'gm', seats, gmAccessAuthenticatedAt: Date.now(),
+    gmInstance: {id: 'bridge', sessionId: 'console-text', uid: UID, claimedAt: STAMP}});
+  return state;
+};
+const DIALOGS = [
+  {name: 'session-waiver', route: '/console', state: preparedSession('admiral'), dialog: '.session-waiver',
+    withoutChoices: ['waiver']},
+  {name: 'motion-safety', route: '/console', state: preparedSession('admiral'), dialog: '.motion-safety-dialog',
+    withoutChoices: ['motion']},
+  {name: 'session-settings', route: '/console', dialog: '.settings-dialog', state: (() => {
+    const state = preparedSession('admiral');
+    state.session.joinCode = 'TEXT';
+    return state;
+  })(), open: (page) => page.getByRole('button', {name: 'Settings', exact: true}).click()},
+  {name: 'unrest-alert', route: '/gm', dialog: '.unrest-alert__panel', state: gmPreparedSession({unrestAlerts: {
+    aegis: {shipId: 'aegis', shipName: 'AEGIS', targetGmInstanceIds: ['bridge']}}})},
+  {name: 'population-alert', route: '/gm', dialog: '.unrest-alert__panel', state: gmPreparedSession({populationAlerts: {
+    aegis: {shipId: 'aegis', shipName: 'AEGIS', population: 41250, targetGmInstanceIds: ['bridge']}}})},
+  {name: 'stale-seat-intervention', route: '/roles', dialog: '.role-seat-intervention',
+    state: gmPreparedSession({}, [{id: 'admiral', roleId: 'admiral', label: 'Admiral', status: 'claimed', holderUid: 'another-player'}]),
+    open: (page) => page.getByRole('button', {name: /CLEAR STALE HOLDER/}).first().click()},
+];
+
+// Text inside the open dialog that reaches past it, past the viewport or past a box that clips it,
+// and how far the page scrolls sideways.
+async function measureDialogFit(page, dialog) {
+  return page.evaluate(({dialog, readable}) => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().split(/\s+/)[0]}` : ''} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}"`;
+    const frame = document.querySelector(dialog);
+    if (!frame) return [`no ${dialog}`];
+    const outer = frame.getBoundingClientRect();
+    if (outer.left < -1 || outer.right > innerWidth + 1) {
+      problems.push(`${describe(frame)} spans ${Math.round(outer.left)}-${Math.round(outer.right)} in a ${innerWidth}px viewport`);
+    }
+    // The dialog, or any scroller inside it, scrolling sideways hides part of what it holds.
+    for (const scroller of [frame, ...frame.querySelectorAll('*')]) {
+      const {width, height} = scroller.getBoundingClientRect();
+      // Screen-reader-only text is deliberately clipped to one pixel.
+      if (getComputedStyle(scroller).overflowX === 'visible' || scroller.matches('input, select, textarea') ||
+        width <= 2 || height <= 2) continue;
+      if (scroller.scrollWidth > scroller.clientWidth + 1) {
+        problems.push(`${describe(scroller)} scrolls ${scroller.scrollWidth - scroller.clientWidth}px sideways`);
+      }
+    }
+    // Every control, and every element that holds text of its own.
+    const ownText = (element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+    for (const element of [...frame.querySelectorAll('*')].filter((element) => element.matches(readable) || ownText(element))) {
+      const box = element.getBoundingClientRect();
+      if (box.width <= 2 || box.height <= 2 || !element.checkVisibility({visibilityProperty: true})) continue;
+      if (ownText(element) && element.scrollWidth > element.clientWidth + 1) {
+        problems.push(`${describe(element)} is ${element.scrollWidth}px of text in a ${element.clientWidth}px box`);
+        continue;
+      }
+      if (box.left < outer.left - 1 || box.right > outer.right + 1) {
+        problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)} outside the dialog ${Math.round(outer.left)}-${Math.round(outer.right)}`);
+        continue;
+      }
+      for (let clip = element.parentElement; clip && clip !== frame; clip = clip.parentElement) {
+        if (getComputedStyle(clip).overflowX === 'visible') continue;
+        const bounds = clip.getBoundingClientRect();
+        if (box.left < bounds.left - 1 || box.right > bounds.right + 1) {
+          problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)}, cut off by ${describe(clip)} at ${Math.round(bounds.left)}-${Math.round(bounds.right)}`);
+          break;
+        }
+      }
+    }
+    const scroll = document.documentElement.scrollWidth - innerWidth;
+    if (scroll > 0) problems.push(`page scrolls ${scroll}px sideways`);
+    return problems;
+  }, {dialog, readable: DIALOG_TEXT});
+}
+
+// Readable text in a dialog, including text held directly by a div, link or table cell.
+const DIALOG_TEXT = [READABLE_TEXT, 'div', 'a', 'output', 'legend', 'th', 'td', 'input', 'select', 'textarea'].join(',');
+const dialogProblems = async (page, dialog) => [
+  ...await measureDialogFit(page, dialog),
+  ...unhyphenatedSplits(await measureWordBreaks(page, DIALOG_TEXT, dialog)).map(shownSplit),
+];
+
+test('at 320 and 390 px with 200% text, every dialog keeps whole words inside the phone (#617)', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    for (const target of DIALOGS) {
+      await withConsolePage({...target, ready: target.open ? 'main' : target.dialog}, viewport, async (page) => {
+        if (target.open) {
+          await target.open(page);
+          await page.locator(target.dialog).first().waitFor({state: 'visible', timeout: 15_000});
+        }
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        await page.screenshot({path: `${EVIDENCE}/dialog-${target.name}-${viewport.width}x${viewport.height}-root32.png`});
+        const problems = await dialogProblems(page, target.dialog);
+        if (problems.length > 0) failures.push(`${target.name} ${viewport.width}px:\n  ${problems.join('\n  ')}`);
+      }, {rootFontSize: '32px', withoutChoices: target.withoutChoices});
+    }
+    await withHarnessPanel('focus-dialog', viewport, '.focus-dialog h2', async (page) => {
+      await page.screenshot({path: `${EVIDENCE}/dialog-focus-dialog-${viewport.width}x${viewport.height}-root32.png`});
+      const problems = await dialogProblems(page, '.focus-dialog');
+      if (problems.length > 0) failures.push(`focus-dialog ${viewport.width}px:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(failures, [], `Dialogs at 200% text on phones:\n${failures.join('\n')}`);
+});
+
+// #614 (typography review F3): on a desktop at 200% text the AEGIS jump drive and the
+// console workspace show every control and readout in full.
+const DESKTOP = {width: 1440, height: 900};
+
+test('at 1440x900 with 200% text, the AEGIS jump drive and console workspace clip no control or readout (#614)', async () => {
+  const admiral = ESCAPE_PAGES.find(({name}) => name === 'admiral-ship');
+  let problems = [];
+  await withConsolePage({...admiral, ready: '.console-workspace .jump-drive'}, DESKTOP, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/admiral-ship-1440x900-root32.png`, fullPage: true});
+    problems = [...await measureClipping(page), ...await measureDigitBank(page)];
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `AEGIS console clipping at 1440x900, 32px root:\n${problems.join('\n')}`);
+});
+
+// #612: the Roles screen's fleet-card nation line ("ICN // BATTLESHIP") reads against its
+// panel. Pixels come from a screenshot of the panel inset beside the line, so the
+// flag art and panel tint behind it count; 4.5:1 is the metadata contrast the
+// typography gate holds (scripts/test-typography-browser.mjs).
+const MIN_TEXT_CONTRAST = 4.5;
+
+// RGBA pixels of an 8-bit RGB or RGBA, non-interlaced PNG.
+function decodePng(png) {
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  const channels = {2: 3, 6: 4}[png[25]];
+  assert.ok(png[24] === 8 && channels && png[28] === 0, 'an 8-bit RGB or RGBA, non-interlaced screenshot');
+  const chunks = [];
+  for (let at = 8; at < png.length;) {
+    const length = png.readUInt32BE(at);
+    if (png.toString('ascii', at + 4, at + 8) === 'IDAT') chunks.push(png.subarray(at + 8, at + 8 + length));
+    at += length + 12;
+  }
+  const raw = inflateSync(Buffer.concat(chunks));
+  const stride = width * channels;
+  const rows = [];
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)];
+    const line = Buffer.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+    const above = rows[y - 1] ?? Buffer.alloc(stride);
+    for (let x = 0; x < stride; x += 1) {
+      const a = x >= channels ? line[x - channels] : 0;
+      const b = above[x];
+      const c = x >= channels ? above[x - channels] : 0;
+      const p = a + b - c;
+      const paeth = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a
+        : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+      line[x] = (line[x] + [0, a, b, Math.floor((a + b) / 2), paeth][filter]) & 255;
+    }
+    rows.push(line);
+  }
+  const pixels = [];
+  for (const line of rows) {
+    for (let x = 0; x < stride; x += channels) pixels.push([line[x], line[x + 1], line[x + 2]]);
+  }
+  return pixels;
+}
+
+const luminance = ([r, g, b]) => [r, g, b]
+  .map((value) => value / 255)
+  .map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
+  .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+const contrast = (one, two) => {
+  const [light, dark] = [luminance(one), luminance(two)].sort((a, b) => b - a);
+  return (light + 0.05) / (dark + 0.05);
+};
+
+test('the Roles screen fleet-card nation lines have readable contrast against their panels (#612)', async () => {
+  const failures = [];
+  let checked = 0;
+  await withConsolePage(ROLES_PAGE, DESKTOP, async (page) => {
+    await page.locator('.fleet-card__nation').first().waitFor({state: 'visible', timeout: 15_000});
+    await page.screenshot({path: `${EVIDENCE}/roles-nation-lines-1440x900-root16.png`, fullPage: true});
+    const lines = await page.evaluate(() => [...document.querySelectorAll('.fleet-card__nation')]
+      .filter((line) => line.getBoundingClientRect().width > 2)
+      .map((line, index) => {
+        line.dataset.contrastProbe = String(index);
+        const text = line.getBoundingClientRect();
+        const panel = line.closest('.fleet-card__content');
+        const box = panel.getBoundingClientRect();
+        const style = getComputedStyle(panel);
+        const insetLeft = box.left + parseFloat(style.borderLeftWidth) + 1;
+        return {text: line.textContent.trim(), color: getComputedStyle(line).color,
+          strip: {x: insetLeft, y: text.top + 1, width: Math.max(1, text.left - insetLeft - 1), height: Math.max(1, text.height - 2)}};
+      }));
+    for (const line of lines) {
+      checked += 1;
+      // Computed colours are rgb() channels, or color(srgb …) fractions for a color-mix().
+      const scale = line.color.startsWith('color(srgb') ? 255 : 1;
+      const [r, g, b] = line.color.replace(/^color\(srgb/, '').match(/[\d.]+/g).slice(0, 3).map((value) => Number(value) * scale);
+      const strip = await page.screenshot({clip: line.strip, fullPage: true});
+      const lowest = Math.min(...decodePng(strip).map((pixel) => contrast([r, g, b], pixel)));
+      if (lowest < MIN_TEXT_CONTRAST) {
+        failures.push(`"${line.text}" in ${line.color} reaches only ${lowest.toFixed(2)}:1 against its panel`);
+      }
+    }
+  });
+  assert.ok(checked > 0, 'the Roles screen shows fleet-card nation lines');
+  assert.deepEqual(failures, [], `Nation lines below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
+});
+
+// #612: at 320 px with 200% text the station search shows its whole hint.
+test('at 320x844 with 200% text, the Roles screen search hint reads in full (#612)', async () => {
+  let hint;
+  await withConsolePage(ROLES_PAGE, NARROW_PHONE, async (page) => {
+    await page.locator('.fleet-roster input[type="search"]').screenshot({path: `${EVIDENCE}/roles-search-320x844-root32.png`});
+    hint = await page.evaluate(() => {
+      const input = document.querySelector('.fleet-roster input[type="search"]');
+      const style = getComputedStyle(input, '::placeholder');
+      const probe = document.createElement('span');
+      probe.textContent = input.placeholder;
+      for (const property of ['font-family', 'font-size', 'font-weight', 'font-style', 'letter-spacing', 'text-transform', 'word-spacing']) {
+        probe.style.setProperty(property, style.getPropertyValue(property));
+      }
+      Object.assign(probe.style, {position: 'absolute', whiteSpace: 'pre', left: '0', top: '0'});
+      document.body.append(probe);
+      const needed = probe.getBoundingClientRect().width;
+      probe.remove();
+      const own = getComputedStyle(input);
+      const shown = input.clientWidth - parseFloat(own.paddingLeft) - parseFloat(own.paddingRight);
+      return {text: input.placeholder, needed: Math.ceil(needed), shown: Math.floor(shown),
+        scroll: document.documentElement.scrollWidth - innerWidth};
+    });
+  }, {rootFontSize: '32px'});
+  assert.equal(hint.text, 'Search ship or console');
+  assert.equal(hint.scroll, 0, 'the Roles screen does not scroll sideways');
+  assert.ok(hint.needed <= hint.shown,
+    `the hint "${hint.text}" needs ${hint.needed}px and the search shows ${hint.shown}px`);
+});
+
+// #617: the Icebreaker ship route (its 1,200,000-tonne specification is the
+// longest value a ship identity panel holds) fits a 390 px phone at 200% text.
+const ICEBREAKER_PAGE = {
+  name: 'icebreaker-captain-ship', route: '/ships/icebreaker/roles/icebreaker-captain',
+  state: (() => {
+    const state = preparedSession('icebreaker-captain');
+    state.session.activeVesselIds.push('icebreaker');
+    state.session.activeRoleIds.push('icebreaker-captain');
+    return state;
+  })(),
+  ready: '.console-workspace',
+};
+
+test('at 390x844 with 200% text, the Icebreaker ship route has no horizontal overflow, clipping or split title (#617)', async () => {
+  let problems = [];
+  await withConsolePage(ICEBREAKER_PAGE, PHONE, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/${ICEBREAKER_PAGE.name}-390x844-root32.png`, fullPage: true});
+    const {scroll, reaching} = await measurePageScroll(page);
+    if (scroll > 0) problems.push(`scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+    problems.push(...await measurePageFit(page), ...await measureClipping(page),
+      ...(await splitTitleWords(page)).map(shownSplit));
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Icebreaker ship route at 390x844, 32px root:\n${problems.join('\n')}`);
+});
+
+// #621: the AEGIS ship console paints its ICN-blue accent on text and glyphs
+// (the nation line, the jump-drive eyebrow, the stepper glyphs, the back
+// arrow). Each one must reach the 4.5:1 the nation line on the Roles screen
+// holds (#612). Blue text is any text or glyph whose colour is blue-dominant;
+// its background is the same box screenshotted with that text hidden, so the
+// panel, its tint and the flag art behind it count.
+async function measureBlueTextContrast(page, within) {
+  const probes = await page.evaluate((within) => {
+    const blue = (color) => {
+      const scale = color.startsWith('color(srgb') ? 255 : 1;
+      const [r, g, b, alpha = 1] = color.replace(/^color\(srgb/, '').match(/[\d.]+/g).map(Number)
+        .map((value, index) => (index < 3 ? value * scale : value));
+      return alpha > 0.5 && b >= 160 && b - Math.max(r, g) >= 90 ? [r, g, b] : null;
+    };
+    const found = [];
+    for (const element of document.querySelector(within).querySelectorAll('*')) {
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      if (style.display === 'none' || style.visibility === 'hidden' || box.width < 2 || box.height < 2) continue;
+      const ownText = [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+      const parts = [ownText ? [style.color, 'text'] : null,
+        ...['::before', '::after'].map((pseudo) => {
+          const pseudoStyle = getComputedStyle(element, pseudo);
+          return /^["']./.test(pseudoStyle.content) ? [pseudoStyle.color, pseudo] : null;
+        })].filter(Boolean);
+      for (const [color, part] of parts) {
+        const rgb = blue(color);
+        if (!rgb) continue;
+        element.dataset.blueProbe = String(found.length);
+        found.push({index: found.length, rgb, part,
+          label: `${element.tagName.toLowerCase()}.${[...element.classList].join('.')}${part === 'text' ? '' : part}` +
+            ` "${(part === 'text' ? element.textContent : getComputedStyle(element, part).content).trim().slice(0, 30)}"`});
+      }
+    }
+    const hide = document.createElement('style');
+    hide.dataset.blueProbeHide = '';
+    hide.textContent = '[data-blue-probe], [data-blue-probe]::before, [data-blue-probe]::after, [data-blue-probe] * ' +
+      '{ color: transparent !important; text-shadow: none !important; caret-color: transparent !important; }';
+    document.head.append(hide);
+    return found;
+  }, within);
+  const results = [];
+  for (const probe of probes) {
+    // Scrolled into view, then only the part the viewport and every clipping or
+    // scrolling ancestor shows; a part no scroll can show is not checked.
+    const box = await page.evaluate(async (index) => {
+      const element = document.querySelector(`[data-blue-probe="${index}"]`);
+      element.scrollIntoView({block: 'center', inline: 'nearest'});
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const own = element.getBoundingClientRect();
+      let [left, top, right, bottom] = [Math.max(0, own.left), Math.max(0, own.top),
+        Math.min(innerWidth, own.right), Math.min(innerHeight, own.bottom)];
+      // The root and body hand their overflow to the viewport, already applied.
+      for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        const parentStyle = getComputedStyle(parent);
+        if (parentStyle.overflowX === 'visible' && parentStyle.overflowY === 'visible') continue;
+        const clip = parent.getBoundingClientRect();
+        [left, top, right, bottom] = [Math.max(left, clip.left), Math.max(top, clip.top),
+          Math.min(right, clip.right), Math.min(bottom, clip.bottom)];
+      }
+      return right - left >= 2 && bottom - top >= 2 ? {x: left, y: top, width: right - left, height: bottom - top} : null;
+    }, probe.index);
+    if (!box) continue;
+    const shot = await page.screenshot({clip: box});
+    const lowest = Math.min(...decodePng(shot).map((pixel) => contrast(probe.rgb, pixel)));
+    results.push({...probe, lowest});
+  }
+  await page.evaluate(() => document.querySelector('[data-blue-probe-hide]')?.remove());
+  return results;
+}
+
+const AEGIS_CONSOLE = {...ESCAPE_PAGES.find(({name}) => name === 'admiral-ship'), ready: '.console-workspace .jump-drive'};
+
+test('the AEGIS ship console\'s ICN-blue text and glyphs have readable contrast (#621)', async () => {
+  const failures = [];
+  let checked = 0;
+  for (const viewport of [DESKTOP, NARROW_PHONE]) {
+    await withConsolePage(AEGIS_CONSOLE, viewport, async (page) => {
+      await page.screenshot({path: `${EVIDENCE}/aegis-blue-text-${viewport.width}x${viewport.height}-root16.png`, fullPage: true});
+      for (const probe of await measureBlueTextContrast(page, '.ship-console')) {
+        checked += 1;
+        if (probe.lowest < MIN_TEXT_CONTRAST) {
+          failures.push(`${viewport.width}x${viewport.height} ${probe.label} in rgb(${probe.rgb.map(Math.round).join(', ')}) ` +
+            `reaches only ${probe.lowest.toFixed(2)}:1`);
+        }
+      }
+    });
+  }
+  assert.ok(checked > 0, 'the AEGIS console shows ICN-blue text');
+  assert.deepEqual(failures, [], `AEGIS console blue text below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
+});
+
+// #621: the Icebreaker ship route also fits a 320 px phone at 200% text: its
+// readouts are not cut and its headings keep whole words.
+test('at 320x844 with 200% text, the Icebreaker ship route keeps whole words and clips no readout (#621)', async () => {
+  let problems = [];
+  await withConsolePage(ICEBREAKER_PAGE, NARROW_PHONE, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/${ICEBREAKER_PAGE.name}-320x844-root32.png`, fullPage: true});
+    const {scroll, reaching} = await measurePageScroll(page);
+    if (scroll > 0) problems.push(`scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+    problems.push(...await measurePageFit(page), ...await measureClipping(page),
+      ...(await splitTitleWords(page)).map(shownSplit));
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Icebreaker ship route at 320x844, 32px root:\n${problems.join('\n')}`);
+});
+
+// Typography review 0.5.90, finding 1: Safari and iOS paint `ui-monospace`, first in the
+// monospace stack, as SF Mono, whose advance is 0.618em; Chromium paints Menlo (macOS)
+// or DejaVu Sans Mono (Linux) at 0.602em. These checks lay the pages out at SF Mono's
+// width in Chromium: a local monospace face, scaled with `size-adjust` until it
+// advances 0.618em, replaces the stack. 0.618em is SF Mono measured in WebKit on macOS.
+const SF_MONO_ADVANCE = 0.618;
+const LOCAL_MONO = ['Menlo-Regular', 'Menlo Regular', 'DejaVuSansMono', 'DejaVu Sans Mono',
+  'LiberationMono', 'Liberation Mono'].map((name) => `local("${name}")`).join(', ');
+let sfMonoCss;
+
+// The stylesheet that swaps the monospace stack for the scaled local face.
+async function sfMonoWidthFace() {
+  if (sfMonoCss) return sfMonoCss;
+  const page = await browser.newPage();
+  try {
+    const advance = await page.evaluate(async (source) => {
+      const face = new FontFace('Local mono probe', source);
+      document.fonts.add(await face.load());
+      const probe = document.createElement('span');
+      Object.assign(probe.style, {font: '100px "Local mono probe"', whiteSpace: 'pre'});
+      probe.textContent = 'ICEBREAKER';
+      document.body.append(probe);
+      return probe.getBoundingClientRect().width / 1000;
+    }, LOCAL_MONO);
+    assert.ok(advance > 0.55 && advance < 0.65, `a local monospace face (advance ${advance}em)`);
+    sfMonoCss = `@font-face { font-family: "SF Mono width"; src: ${LOCAL_MONO}; ` +
+      `size-adjust: ${(SF_MONO_ADVANCE / advance * 100).toFixed(3)}%; }\n` +
+      ':root { --cic-mono: "SF Mono width", monospace !important; }';
+    return sfMonoCss;
+  } finally {
+    await page.close();
+  }
+}
+
+// The page really paints its monospace text at SF Mono's advance.
+async function assertSfMonoWidth(page) {
+  const advance = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const probe = document.createElement('span');
+    Object.assign(probe.style, {font: '100px var(--cic-mono)', whiteSpace: 'pre', letterSpacing: '0'});
+    probe.textContent = 'ICEBREAKER';
+    document.body.append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    return width / 1000;
+  });
+  assert.ok(Math.abs(advance - SF_MONO_ADVANCE) < 0.002,
+    `the page paints monospace at SF Mono's ${SF_MONO_ADVANCE}em advance (painted ${advance.toFixed(4)}em)`);
+}
+
+const SHIP_TITLE_CASES = [
+  ...[NARROW_PHONE, {width: 375, height: 812}, PHONE].map((viewport) => ({viewport, rootFontSize: '16px'})),
+  ...[NARROW_PHONE, PHONE, DESKTOP].map((viewport) => ({viewport, rootFontSize: '32px'})),
+];
+
+test('with Safari\'s SF Mono width, ship titles keep whole words on phones and desktops at default and 200% text', async () => {
+  const failures = [];
+  for (const target of [AEGIS_CONSOLE, ICEBREAKER_PAGE]) {
+    for (const {viewport, rootFontSize} of SHIP_TITLE_CASES) {
+      await withConsolePage(target, viewport, async (page) => {
+        const split = await measureWordBreaks(page, '.ship-console__name', '.ship-console');
+        if (split.length > 0) {
+          await page.screenshot({path: `${EVIDENCE}/sf-mono-${target.name}-${viewport.width}x${viewport.height}-${rootFontSize}.png`});
+          failures.push(`${target.name} ${viewport.width}x${viewport.height} ${rootFontSize}: ${split.map(shownSplit).join(', ')}`);
+        }
+      }, {rootFontSize, sfMonoWidth: true});
+    }
+  }
+  assert.deepEqual(failures, [], `Ship titles split with SF Mono's width:\n${failures.join('\n')}`);
+});
+
+// The Roles screen with the Icebreaker card: ICEBREAKER is the longest word a fleet-card name holds.
+const ROLES_WITH_ICEBREAKER = {
+  ...ROLES_PAGE, name: 'roles-with-icebreaker', state: (() => {
+    const state = preparedSession('admiral');
+    state.session.activeVesselIds.push('icebreaker');
+    state.session.activeRoleIds.push('icebreaker-captain');
+    return state;
+  })(),
+};
+
+test('with Safari\'s SF Mono width at 200% text, each fleet-card ship name stays inside its panel on 320 and 390 px phones', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(ROLES_WITH_ICEBREAKER, viewport, async (page) => {
+      await page.screenshot({path: `${EVIDENCE}/sf-mono-roles-${viewport.width}x${viewport.height}-root32.png`, fullPage: true});
+      const names = await page.evaluate(() => [...document.querySelectorAll('.fleet-card__name')].map((name) => {
+        const panel = name.closest('.fleet-card__content');
+        const style = getComputedStyle(panel);
+        const box = panel.getBoundingClientRect();
+        const content = {left: box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+          right: box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)};
+        const range = document.createRange();
+        range.selectNodeContents(name);
+        const text = range.getBoundingClientRect();
+        return {name: name.textContent.trim(), lines: range.getClientRects().length,
+          text: [Math.round(text.left), Math.round(text.right)], content: [Math.round(content.left), Math.round(content.right)]};
+      }));
+      assert.ok(names.some(({name}) => /icebreaker/i.test(name)), 'the Roles screen shows the Icebreaker card');
+      for (const {name, text, content} of names) {
+        if (text[0] < content[0] - 0.5 || text[1] > content[1] + 0.5) {
+          failures.push(`${viewport.width}px "${name}" spans ${text.join('-')} outside its panel content ${content.join('-')}`);
+        }
+      }
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `Fleet-card names past their panels with SF Mono's width:\n${failures.join('\n')}`);
+});
+
+// The console page tabs, ship-system values (OPERATIONAL, and MAINTENANCE in their rules)
+// and maintenance choice labels (HYDROPONICS, WATER RECLAMATION, CONSTRUCTION BAY) keep
+// whole words at SF Mono's width.
+const CONSOLE_WORDS = ['.console-workspace__nav button', '.aegis-system dd', '.maintenance-controls label'].join(',');
+const CONSOLE_WORD_CASES = [
+  {viewport: NARROW_PHONE, rootFontSize: '16px'},
+  {viewport: NARROW_PHONE, rootFontSize: '32px'},
+  {viewport: PHONE, rootFontSize: '32px'},
+];
+
+test('with Safari\'s SF Mono width on 320 and 390 px phones, console tabs, system values and maintenance labels keep whole words', async () => {
+  const failures = [];
+  for (const target of [AEGIS_CONSOLE, ICEBREAKER_PAGE]) {
+    for (const {viewport, rootFontSize} of CONSOLE_WORD_CASES) {
+      await withConsolePage(target, viewport, async (page) => {
+        const split = unhyphenatedSplits(await measureWordBreaks(page, CONSOLE_WORDS));
+        if (split.length > 0) {
+          await page.screenshot({path: `${EVIDENCE}/sf-mono-words-${target.name}-${viewport.width}x${viewport.height}-${rootFontSize}.png`, fullPage: true});
+          failures.push(`${target.name} ${viewport.width}x${viewport.height} ${rootFontSize}: ${split.map(shownSplit).join(', ')}`);
+        }
+      }, {rootFontSize, sfMonoWidth: true});
+    }
+  }
+  assert.deepEqual(failures, [], `Console words split with SF Mono's width:\n${failures.join('\n')}`);
+});
+
+// Typography review 0.5.90, finding 2: on the Roles screen the AEGIS card's console
+// status (HELD BY YOU) and its action arrow are ICN-blue text, so each must reach the
+// 4.5:1 its nation line holds (#612).
+test('the Roles screen AEGIS card\'s ICN-blue console status and action arrow have readable contrast', async () => {
+  const failures = [];
+  const checked = new Set();
+  for (const viewport of [DESKTOP, NARROW_PHONE]) {
+    await withConsolePage(ROLES_PAGE, viewport, async (page) => {
+      await page.locator('.fleet-card--aegis .fleet-card__console-status').first().waitFor({state: 'visible', timeout: 15_000});
+      await page.screenshot({path: `${EVIDENCE}/roles-blue-text-${viewport.width}x${viewport.height}-root16.png`, fullPage: true});
+      for (const probe of await measureBlueTextContrast(page, '.fleet-card--aegis')) {
+        checked.add(probe.label.replace(/ ".*$/, ''));
+        if (probe.lowest < MIN_TEXT_CONTRAST) {
+          failures.push(`${viewport.width}x${viewport.height} ${probe.label} in rgb(${probe.rgb.map(Math.round).join(', ')}) ` +
+            `reaches only ${probe.lowest.toFixed(2)}:1`);
+        }
+      }
+    });
+  }
+  for (const part of ['span.fleet-card__console-status', 'span.fleet-card__action::after']) {
+    assert.ok([...checked].some((label) => label.startsWith(part)), `the AEGIS card shows ${part} in ICN blue (checked ${[...checked].join(', ')})`);
+  }
+  assert.deepEqual(failures, [], `AEGIS card blue text below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
+});
+
+// Typography review 0.5.90, finding 3: the jump drive's coordinate readout (0000) stays
+// inside its readout and clear of the digit steppers, on a desktop at 200% text.
+async function measureCoordinateReadout(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const span = (box) => `${Math.round(box.left)}-${Math.round(box.right)}x${Math.round(box.top)}-${Math.round(box.bottom)}`;
+    for (const drive of document.querySelectorAll('.console-workspace .jump-drive')) {
+      const value = drive.querySelector('.jump-drive__value');
+      if (!value) continue;
+      const range = document.createRange();
+      range.selectNodeContents(value);
+      const text = range.getBoundingClientRect();
+      const readout = value.closest('.jump-drive__readout').getBoundingClientRect();
+      if (text.left < readout.left - 0.5 || text.right > readout.right + 0.5) {
+        problems.push(`"${value.textContent.trim()}" spans ${span(text)} outside its readout ${span(readout)}`);
+      }
+      for (const digit of drive.querySelectorAll('.jump-drive__digit')) {
+        const box = digit.getBoundingClientRect();
+        if (text.right > box.left + 0.5 && text.left < box.right - 0.5 && text.bottom > box.top + 0.5 && text.top < box.bottom - 0.5) {
+          problems.push(`"${value.textContent.trim()}" ${span(text)} overlaps a digit stepper ${span(box)}`);
+        }
+      }
+    }
+    return problems;
+  });
+}
+
+test('at 1440x900 with 200% text, the AEGIS jump drive coordinate readout stays clear of the digit steppers', async () => {
+  let problems = [];
+  for (const sfMonoWidth of [false, true]) {
+    await withConsolePage(AEGIS_CONSOLE, DESKTOP, async (page) => {
+      await page.locator('.jump-drive').first().screenshot({path: `${EVIDENCE}/admiral-jump-drive-1440x900-root32${sfMonoWidth ? '-sf-mono' : ''}.png`});
+      problems.push(...(await measureCoordinateReadout(page)).map((problem) => `${sfMonoWidth ? 'SF Mono width: ' : ''}${problem}`));
+    }, {rootFontSize: '32px', sfMonoWidth});
+  }
+  assert.deepEqual(problems, [], `AEGIS coordinate readout at 1440x900, 32px root:\n${problems.join('\n')}`);
+});
+
+// Typography review 0.5.90, finding 4: on a phone at 200% text the facilitator's Wolf
+// attack preparation keeps a readable width, so its hold notice and Wolf card labels keep
+// whole words. The hold notice comes from the live facilitator feed, which a prepared
+// offline session cannot reach, so the check places the markup GmConsole renders for it
+// (class names, label and three paragraphs, with the boarding hold's server copy) where
+// GmConsole renders it: after the Declare Wolf attack actions.
+const WOLF_ATTACK_HOLD = '<section class="gm-event-alert gm-event-alert--critical" aria-label="Wolf attack hold">' +
+  '<p>Attack held // boarding</p>' +
+  '<p>Craft fighter-wing-alpha has no eligible holder in fleet group fleet-1 after AEGIS was destroyed.</p>' +
+  '<p>Fix the craft custody named above: in Shuttle control, the facilitator uses Hand off control to give it ' +
+  'to its printed owner or a connected player in their fleet group, which is allowed while this hold stands. ' +
+  'The attack finishes as soon as that is done.</p></section>';
+const GM_WOLF_PREPARATION = {name: 'gm-wolf-preparation', route: '/gm', state: gmPreparedSession(), ready: '.gm-wolf-preparation'};
+
+test('on 320 and 390 px phones with 200% text, the Wolf attack hold notice, Wolf card labels and modifier choices keep whole words', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(GM_WOLF_PREPARATION, viewport, async (page) => {
+      const placed = await page.evaluate((markup) => {
+        const actions = [...document.querySelectorAll('.gm-wolf-preparation button')]
+          .find((button) => /Declare Wolf attack/.test(button.textContent))?.closest('.gm-turn-control__actions');
+        actions?.insertAdjacentHTML('afterend', markup);
+        return Boolean(actions);
+      }, WOLF_ATTACK_HOLD);
+      assert.ok(placed, 'the Wolf attack preparation shows its Declare Wolf attack actions');
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const hold = page.locator('[aria-label="Wolf attack hold"]');
+      await hold.scrollIntoViewIfNeeded();
+      await page.screenshot({path: `${EVIDENCE}/gm-wolf-hold-${viewport.width}x${viewport.height}-root32.png`});
+      // A compound written with a slash (ENGINEERING/SERVICE, 19 letters) is not one
+      // word, and the engine offers no break after its slash, so it may break within.
+      const split = unhyphenatedSplits(await measureWordBreaks(page,
+        '[aria-label="Wolf attack hold"] p, .gm-wolf-preparation__cards label, .gm-wolf-preparation__check',
+        '.gm-wolf-preparation')).filter(({word}) => !word.includes('/'));
+      const width = Math.round((await hold.boundingBox()).width);
+      if (split.length > 0) failures.push(`${viewport.width}px (hold notice ${width}px wide): ${split.map(shownSplit).join(', ')}`);
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `Wolf attack preparation words split at 200% text:\n${failures.join('\n')}`);
+});
+
+// Typography recheck of 0.5.90, finding B1: the Admiral reads the AEGIS Battle Sheet
+// (#628) inside the ship console's identity panel. At 200% text on 320 and 390 px phones
+// its panels and Wolf range choices, and every heading, revision, paragraph and control
+// in them, stay inside that panel and the phone and keep whole words, at Safari's SF Mono
+// width (the widest monospace face it paints). Only the Battle Sheet is measured: the
+// harness page also holds other panels.
+async function measureBattleSheetFit(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 40)}"`;
+    const frame = document.querySelector('.ship-console__identity');
+    const frameStyle = getComputedStyle(frame);
+    const frameBox = frame.getBoundingClientRect();
+    const right = Math.min(innerWidth, frameBox.right - parseFloat(frameStyle.borderRightWidth) - parseFloat(frameStyle.paddingRight));
+    for (const panel of frame.querySelectorAll('.aegis-cnc-panel, .wolf-range-action')) {
+      for (const element of [panel, ...panel.querySelectorAll('h2, h3, p, span, legend, label, button, select')]) {
+        const box = element.getBoundingClientRect();
+        if (box.width > 2 && box.right > right + 0.5) {
+          problems.push(`${describe(element)} ends at ${Math.round(box.right)}, past the ship console panel's content edge at ${Math.round(right)}`);
+        }
+      }
+    }
+    return problems;
+  });
+}
+
+test('at 320x844 with 200% text and Safari\'s SF Mono width, the AEGIS Battle Sheet panels stay inside the ship console and the phone', async () => {
+  let problems = [];
+  await withHarnessPanel('battle-sheet', NARROW_PHONE, '#aegis-cnc-title', async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/battle-sheet-320x844-root32.png`, fullPage: true});
+    problems = await measureBattleSheetFit(page);
+  }, {rootFontSize: '32px', sfMonoWidth: true});
+  assert.deepEqual(problems, [], `AEGIS Battle Sheet overflow at 320x844, 32px root:\n${problems.join('\n')}`);
+});
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, the AEGIS Battle Sheet and its Wolf range choices fit and keep whole words', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withHarnessPanel('battle-sheet', viewport, '#aegis-cnc-title', async (page) => {
+      // A slash compound or a timestamp is not one word (see the hold notice check).
+      const split = unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT.concat(', legend, time'), '.ship-console__identity'))
+        .filter(({word}) => !word.includes('/') && !/\d{4}-/.test(word));
+      const problems = [...await measureBattleSheetFit(page), ...split.map(shownSplit)];
+      if (problems.length > 0) failures.push(`${viewport.width}px:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `AEGIS Battle Sheet at 200% text:\n${failures.join('\n')}`);
+});
+
+// Typography recheck of 0.5.90, finding F5: like the scout-taxi courier button, the
+// Battle Sheet, the Wolf range choices, the Wolf Commander's actions and the
+// facilitator's decision summary are sized from the root font, so a player's 200%
+// text setting doubles them. Measured on a 390 px phone, in the same order on both loads.
+const BATTLE_SHEET_TEXT = ['.aegis-cnc-panel', '.wolf-range-action', '.gm-wolf-decisions']
+  .flatMap((panel) => [`${panel} p`, `${panel} h2`, `${panel} h3`, `${panel} span`, `${panel} strong`, `${panel} legend`,
+    `${panel} label`, `${panel} time`, `${panel} button`, `${panel} select`])
+  .concat('.wolf-commander-panel__actions button').join(',');
+const battleSheetTextSizes = (page) => page.evaluate((selector) => [...document.querySelectorAll(selector)]
+  .filter((element) => element.getBoundingClientRect().width > 0
+    && (/^(BUTTON|SELECT)$/.test(element.tagName) || [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())))
+  .map((element) => ({
+    text: `${element.tagName.toLowerCase()}.${String(element.className).split(' ')[0]} "${(element.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 32)}"`,
+    size: Number.parseFloat(getComputedStyle(element).fontSize),
+  })), BATTLE_SHEET_TEXT);
+
+test('the AEGIS Battle Sheet, Wolf range choices, Wolf Commander actions and facilitator decision text doubles with a 200% root font', async () => {
+  const sizes = {};
+  for (const rootFontSize of ['16px', '32px']) {
+    await withHarnessPanel('battle-sheet', PHONE, '#aegis-cnc-title', async (page) => {
+      sizes[rootFontSize] = await battleSheetTextSizes(page);
+    }, {rootFontSize});
+  }
+  const [atDefault, enlarged] = [sizes['16px'], sizes['32px']];
+  assert.ok(atDefault.length > 20, `the harness shows the Battle Sheet text (${atDefault.length} elements)`);
+  assert.deepEqual(enlarged.map(({text}) => text), atDefault.map(({text}) => text), 'both loads show the same text');
+  const fixed = atDefault.flatMap(({text, size}, index) => Math.abs(enlarged[index].size - 2 * size) > 0.05
+    ? [`${text}: ${size}px at a 16px root, ${enlarged[index].size}px at 32px`] : []);
+  assert.deepEqual(fixed, [], `Battle Sheet text that does not double:\n${fixed.join('\n')}`);
+});
+
+// Typography recheck of 0.5.90, finding F4 remainder: Safari and iOS keep a checkbox at
+// its set size inside a flex label, where Chromium shrinks it to give the text room
+// (measured in WebKit 2336: 38.4 px at a 32px root on a 320 px phone; Chromium 13.6 px),
+// and give it WebKit's 2 px side margins (Chromium's are 4 px and 3 px). This check lays
+// the Wolf modifier checkboxes out as WebKit does, at SF Mono's width, so the label text
+// gets the room it gets in Safari: 73 px at 320, where WebKit splits only COMMANDER.
+const WEBKIT_CHECKBOX_SIZING = '.gm-wolf-preparation__check input { flex-shrink: 0 !important; margin: 3px 2px !important; }';
+
+test('on a 320 px phone with 200% text, Safari\'s checkbox sizing and SF Mono width, Wolf modifier labels keep whole words', async () => {
+  let split = [];
+  await withConsolePage(GM_WOLF_PREPARATION, NARROW_PHONE, async (page) => {
+    await page.addStyleTag({content: WEBKIT_CHECKBOX_SIZING});
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const modifiers = page.locator('.gm-wolf-preparation__check').filter({hasText: 'Wolf Commander'});
+    await modifiers.first().scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${EVIDENCE}/gm-wolf-modifiers-webkit-checkbox-320x844-root32.png`});
+    // A compound written with a slash is not one word (see the hold notice check above).
+    split = unhyphenatedSplits(await measureWordBreaks(page, '.gm-wolf-preparation__check', '.gm-wolf-preparation'))
+      .filter(({word}) => !word.includes('/'));
+  }, {rootFontSize: '32px', sfMonoWidth: true});
+  assert.deepEqual(split.map(shownSplit), [], 'Wolf modifier labels split at 320x844, 32px root');
+});
+
+// Found follow-up #636: the replacement Wolf Commander reads the targeting panel inside
+// their role brief (RoleBrief). At 200% text on 320 and 390 px phones the panel stays
+// inside the role brief and the phone, everything in it stays inside the panel, and its
+// words stay whole, at Safari's SF Mono width.
+async function measureWolfCommanderFit(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 40)}"`;
+    const contentEdges = (element) => {
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      return {
+        left: Math.max(0, box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)),
+        right: Math.min(innerWidth, box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)),
+      };
+    };
+    // Each content edge is measured inward from the role brief screen, not from the
+    // role brief's or panel's own box: a control wider than its column (REROLL SELECTED
+    // DICE, typography recheck of 0.5.90c) widens the brief past the phone, and the
+    // panel's and brief's own edges move out with it.
+    const inset = (outer, element) => {
+      const style = getComputedStyle(element);
+      return {
+        left: outer.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+        right: outer.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight),
+      };
+    };
+    const panel = document.querySelector('.wolf-commander-panel');
+    const roleBrief = panel.closest('.role-brief');
+    const screen = contentEdges(roleBrief.closest('.role-brief-screen'));
+    const brief = inset(screen, roleBrief);
+    const inner = inset(brief, panel);
+    const check = (element, {left, right}, where) => {
+      const box = element.getBoundingClientRect();
+      if (box.width <= 2) return;
+      if (box.right > right + 0.5) problems.push(`${describe(element)} ends at ${Math.round(box.right)}, past ${where} at ${Math.round(right)}`);
+      if (box.left < left - 0.5) problems.push(`${describe(element)} starts at ${Math.round(box.left)}, before ${where} at ${Math.round(left)}`);
+    };
+    check(roleBrief, screen, 'the role brief screen\'s content edge');
+    check(panel, brief, 'the role brief\'s content edge');
+    for (const element of panel.querySelectorAll('h2, p, span, strong, small, legend, label, input, button, select')) {
+      check(element, inner, 'the targeting panel\'s content edge');
+    }
+    return problems;
+  });
+}
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, the Wolf Commander targeting panel fits its role brief and keeps whole words (#636)', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withHarnessPanel('battle-sheet', viewport, '#wolf-commander-panel-title', async (page) => {
+      // Scroll only down to the panel: a sideways scroll would hide a panel wider than the phone.
+      await page.evaluate(() => scrollTo(0, document.querySelector('.wolf-commander-panel').getBoundingClientRect().top + scrollY));
+      await page.screenshot({path: `${EVIDENCE}/wolf-commander-targeting-${viewport.width}x${viewport.height}-root32.png`});
+      const split = unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT.concat(', legend, small'), '.wolf-commander-panel'));
+      const problems = [...await measureWolfCommanderFit(page), ...split.map(shownSplit)];
+      if (problems.length > 0) failures.push(`${viewport.width}px:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `Wolf Commander targeting panel at 200% text:\n${failures.join('\n')}`);
+});
+
+// #636: like the Battle Sheet, the targeting panel's text is sized from the root font,
+// so a player's 200% text setting doubles it. Measured on a 390 px phone.
+const WOLF_COMMANDER_TEXT = ['p', 'h2', 'span', 'strong', 'small', 'legend', 'label', 'button', 'select']
+  .map((tag) => `.wolf-commander-panel ${tag}`).join(',');
+
+test('the Wolf Commander targeting panel text doubles with a 200% root font (#636)', async () => {
+  const sizes = {};
+  for (const rootFontSize of ['16px', '32px']) {
+    await withHarnessPanel('battle-sheet', PHONE, '#wolf-commander-panel-title', async (page) => {
+      sizes[rootFontSize] = await page.evaluate((selector) => [...document.querySelectorAll(selector)]
+        .filter((element) => element.getBoundingClientRect().width > 0
+          && (/^(BUTTON|SELECT)$/.test(element.tagName) || [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())))
+        .map((element) => ({
+          text: `${element.tagName.toLowerCase()}.${String(element.className).split(' ')[0]} "${(element.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 32)}"`,
+          size: Number.parseFloat(getComputedStyle(element).fontSize),
+        })), WOLF_COMMANDER_TEXT);
+    }, {rootFontSize});
+  }
+  const [atDefault, enlarged] = [sizes['16px'], sizes['32px']];
+  assert.ok(atDefault.length > 10, `the harness shows the targeting panel text (${atDefault.length} elements)`);
+  assert.deepEqual(enlarged.map(({text}) => text), atDefault.map(({text}) => text), 'both loads show the same text');
+  const fixed = atDefault.flatMap(({text, size}, index) => Math.abs(enlarged[index].size - 2 * size) > 0.05
+    ? [`${text}: ${size}px at a 16px root, ${enlarged[index].size}px at 32px`] : []);
+  assert.deepEqual(fixed, [], `Wolf Commander targeting text that does not double:\n${fixed.join('\n')}`);
+});
+
+// Found follow-up #637: on a 320 px phone at 200% text, the facilitator's Wolf attack
+// preparation status and hints (Declaration, transcription), its fieldset legends
+// (Configured preparation markers) and its Save and Declare Wolf attack actions wrap
+// between words, at Safari's SF Mono width. A break after a written hyphen
+// (Source-owned) is allowed.
+test('on a 320 px phone with 200% text and Safari\'s SF Mono width, the Wolf attack preparation hints, legends and actions keep whole words (#637)', async () => {
+  let split = [];
+  await withConsolePage(GM_WOLF_PREPARATION, NARROW_PHONE, async (page) => {
+    await page.locator('.gm-wolf-preparation').scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${EVIDENCE}/gm-wolf-preparation-320x844-root32.png`, fullPage: true});
+    split = unhyphenatedSplits(await measureWordBreaks(page, ['.gm-wolf-preparation > p', '.gm-wolf-preparation legend',
+      '.gm-wolf-preparation .gm-turn-control__actions button'].join(','), '.gm-wolf-preparation'));
+  }, {rootFontSize: '32px', sfMonoWidth: true});
+  assert.deepEqual(split.map(shownSplit), [], 'Wolf attack preparation words split at 320x844, 32px root');
+});
+
+// Found follow-up #641: on the facilitator's console on a 320 px phone at 200% text,
+// the election's Eligible voters legend, the Wolf Cult section title (INTELLIGENCE) and
+// the New Eden preparation heading (PREPARATION) wrap between words, at Safari's SF Mono
+// width. As in #637, the console wraps anywhere on phones and these columns are narrow.
+test('on a 320 px phone with 200% text and Safari\'s SF Mono width, the facilitator\'s Eligible voters legend, Wolf Cult section title and New Eden preparation heading keep whole words (#641)', async () => {
+  let split = [];
+  let shown = [];
+  await withConsolePage(GM_WOLF_PREPARATION, NARROW_PHONE, async (page) => {
+    const selector = ['.presidential-election-workspace legend', '.gm-wolf-cult-intelligence > .gm-console__section-title',
+      '.candidate-preparation__header h2'].join(',');
+    shown = await page.evaluate((selector) => [...document.querySelectorAll(selector)]
+      .filter((element) => element.closest('.gm-console') && element.getBoundingClientRect().width > 2)
+      .map((element) => element.textContent.trim()), selector);
+    await page.locator('.gm-wolf-cult-intelligence').scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${EVIDENCE}/gm-wolf-cult-title-320x844-root32.png`});
+    split = unhyphenatedSplits(await measureWordBreaks(page, selector, '.gm-console'));
+  }, {rootFontSize: '32px', sfMonoWidth: true});
+  assert.deepEqual(shown, ['Eligible voters', 'Wolf Cult // private intelligence', 'New Eden preparation'],
+    'the facilitator console shows the three headings');
+  assert.deepEqual(split.map(shownSplit), [], 'facilitator console headings split at 320x844, 32px root');
+});
+
+// Found follow-up #642: the facilitator's election workspace on /gm takes its look from the
+// election screen's stylesheet, which only the election routes loaded. On a fresh /gm
+// load, with no visit to the election screen, it showed as unstyled browser controls.
+// The expected values are the election screen's own: a bordered grid panel, an uppercase
+// eyebrow, 0.68rem labels and legends, and 44 px fields.
+test('on a fresh load of /gm, the facilitator\'s election workspace is styled as the election screen styles it (#642)', async () => {
+  let look;
+  await withConsolePage({name: 'gm-election', route: '/gm', state: gmPreparedSession(),
+    ready: '.gm-console .presidential-election-workspace'}, DESKTOP, async (page) => {
+    await page.locator('.gm-console .presidential-election-workspace').scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${EVIDENCE}/gm-election-workspace-1440x900.png`});
+    look = await page.evaluate(() => {
+      const workspace = document.querySelector('.gm-console .presidential-election-workspace');
+      const style = (element) => getComputedStyle(element);
+      const legend = workspace.querySelector('legend');
+      const field = workspace.querySelector('select');
+      return {
+        display: style(workspace).display,
+        border: `${style(workspace).borderTopWidth} ${style(workspace).borderTopStyle}`,
+        eyebrow: style(workspace.querySelector(':scope > header > p:first-child')).textTransform,
+        legend: style(legend).fontSize,
+        label: style(workspace.querySelector('form label')).fontSize,
+        fieldHeight: Math.round(field.getBoundingClientRect().height) >= 44,
+      };
+    });
+  }, {});
+  assert.deepEqual(look, {display: 'grid', border: '1px solid', eyebrow: 'uppercase', legend: '10.88px', label: '10.88px',
+    fieldHeight: true}, 'the facilitator election workspace on a fresh /gm load');
+});
+
+// Found follow-up #643: in WebKit at 200% text on 320 and 390 px phones, the Battle
+// Sheet's Wolf range hit selects widen the page to about 495 px. WebKit lays out a
+// closed select's chosen text (Choose a live contact, about 415 px at 32 px) at its
+// full width and, unless the select itself clips, counts it as overflow of every
+// box around it, although it paints only what fits inside the select. Chromium always
+// clips a select (its computed overflow stays clip whatever the page sets), so in
+// Chromium this check measures what WebKit adds: unless a page rule in effect gives a
+// hit select a clipping overflow or paint containment, where its chosen text would end.
+async function measureWebKitSelectReach(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const pageClips = (element) => {
+      const clips = (style) => ['overflow', 'overflow-x', 'overflow-inline']
+        .some((property) => /^(hidden|clip|auto|scroll)\b/.test(style.getPropertyValue(property)))
+        || /\b(paint|strict|content)\b/.test(style.getPropertyValue('contain'));
+      const walk = (rules) => [...rules].some((rule) => {
+        if (rule instanceof CSSMediaRule) return matchMedia(rule.conditionText).matches && walk(rule.cssRules);
+        if (rule instanceof CSSSupportsRule || rule instanceof CSSLayerBlockRule) return walk(rule.cssRules);
+        return rule instanceof CSSStyleRule && element.matches(rule.selectorText) && clips(rule.style);
+      });
+      return clips(element.style) || [...document.styleSheets].some((sheet) => walk(sheet.cssRules));
+    };
+    for (const select of document.querySelectorAll('.ship-console__identity .wolf-range-action select')) {
+      const box = select.getBoundingClientRect();
+      if (box.width <= 2) continue;
+      const style = getComputedStyle(select);
+      if (pageClips(select)) continue;
+      const probe = document.createElement('span');
+      Object.assign(probe.style, {font: style.font, letterSpacing: style.letterSpacing, whiteSpace: 'pre',
+        position: 'absolute', visibility: 'hidden'});
+      probe.textContent = select.selectedOptions[0]?.textContent ?? '';
+      document.body.append(probe);
+      const reach = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)
+        + probe.getBoundingClientRect().width + parseFloat(style.paddingRight);
+      probe.remove();
+      if (reach > innerWidth + 0.5) {
+        problems.push(`select "${select.getAttribute('aria-label')}" (${Math.round(box.left)}-${Math.round(box.right)}) lets WebKit count "${probe.textContent}" out to ${Math.round(reach)}px`);
+      }
+    }
+    return problems;
+  });
+}
+
+test('on 320 and 390 px phones with 200% text, the Battle Sheet\'s Wolf range target choices leave WebKit no sideways scroll (#643)', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withHarnessPanel('battle-sheet', viewport, '.wolf-range-action__target-choice select', async (page) => {
+      const {scroll, reaching} = await measurePageScroll(page);
+      const problems = [...await measureWebKitSelectReach(page)];
+      if (scroll > 0) problems.push(`page scrolls ${scroll}px sideways: ${reaching.join('; ')}`);
+      if (problems.length > 0) failures.push(`${viewport.width}px:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(failures, [], `Battle Sheet hit selects at 200% text:\n${failures.join('\n')}`);
+});
+
+// The same scene in real WebKit, when it is installed (CI installs Chromium only).
+// CONSOLE_TEXT_WEBKIT_EXECUTABLE names a WebKit build when Playwright's own is missing.
+let webkitBrowser;
+try {
+  webkitBrowser = await webkit.launch(process.env.CONSOLE_TEXT_WEBKIT_EXECUTABLE
+    ? {executablePath: process.env.CONSOLE_TEXT_WEBKIT_EXECUTABLE} : {});
+} catch {
+  webkitBrowser = undefined;
+}
+after(async () => { await webkitBrowser?.close(); });
+
+test('in WebKit on 320 and 390 px phones with 200% text, the Battle Sheet page does not scroll sideways (#643)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const failures = [];
+    for (const viewport of [NARROW_PHONE, PHONE]) {
+      await withHarnessPanel('battle-sheet', viewport, '.wolf-range-action__target-choice select', async (page) => {
+        const scroll = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        if (scroll > 0) failures.push(`${viewport.width}px: page scrolls ${scroll}px sideways`);
+      }, {rootFontSize: '32px', engine: webkitBrowser});
+    }
+    assert.deepEqual(failures, [], `Battle Sheet in WebKit at 200% text:\n${failures.join('\n')}`);
+  });
+
+// Found follow-up #650: once the facilitator console loads the election stylesheet
+// (#642), its election workspace on a 320 px phone at 200% text splits words
+// (Presidential, Facilitator, Campaigning) and its selects cut off their chosen
+// text (Plurality, Prohibited, Current Office Remains), and the Elect a Vice
+// President checkbox sits on its own row above its label at every size.
+const GM_ELECTION = {name: 'gm-election', route: '/gm', state: gmPreparedSession(),
+  ready: '.gm-console .presidential-election-workspace'};
+const GM_ELECTION_WORKSPACE = '.gm-console .presidential-election-workspace';
+
+// Whether each visible select in the workspace shows its whole chosen text. A copy of
+// the select holding only that choice, styled as the select is, is laid out by the
+// engine outside the page. The choice reads in full when it fits the select on one
+// line, or when the select wraps it: then each of its words fits the select's width,
+// the copy at that width grows taller than one line, and the select is at least as
+// tall as that copy.
+async function measureChosenText(page, within) {
+  return page.evaluate((within) => {
+    const problems = [];
+    const copied = ['font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch', 'font-variant',
+      'line-height', 'letter-spacing', 'text-transform', 'box-sizing', 'appearance', '-webkit-appearance',
+      'white-space', 'overflow-wrap', 'word-break', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+      'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width',
+      'border-top-style', 'border-right-style', 'border-bottom-style', 'border-left-style'];
+    for (const select of document.querySelectorAll(`${within} select`)) {
+      const box = select.getBoundingClientRect();
+      if (getComputedStyle(select).display === 'none' || box.width <= 2) continue;
+      const style = getComputedStyle(select);
+      const copy = (text, width) => {
+        const probe = document.createElement('select');
+        probe.append(new Option(text));
+        for (const property of copied) probe.style.setProperty(property, style.getPropertyValue(property));
+        Object.assign(probe.style, {position: 'absolute', left: '0', top: '0', minWidth: '0', maxWidth: 'none',
+          minHeight: '0', height: 'auto', width: width === undefined ? 'auto' : `${width}px`});
+        document.body.append(probe);
+        const size = probe.getBoundingClientRect();
+        probe.remove();
+        return size;
+      };
+      const choice = select.selectedOptions[0]?.text ?? '';
+      const words = choice.split(/\s+/).filter(Boolean);
+      const oneLine = copy(choice).width <= box.width + 0.5;
+      const wordsFit = words.every((word) => copy(word).width <= box.width + 0.5);
+      const wrapped = copy(choice, box.width).height;
+      const wraps = wrapped > copy(words[0] ?? '', box.width).height + 0.5;
+      const tallEnough = box.height + 0.5 >= wrapped;
+      if (oneLine || (wordsFit && wraps && tallEnough)) continue;
+      const name = select.labels?.[0]?.firstChild?.textContent.trim() || select.getAttribute('aria-label') || select.id;
+      problems.push(`select "${name}" cuts "${choice}" (${Math.round(box.width)}x${Math.round(box.height)}px; `
+        + `one line needs ${Math.round(copy(choice).width)}px, words ${wordsFit ? 'fit' : 'do not fit'}, `
+        + `${wraps ? `wraps to ${Math.round(wrapped)}px` : 'does not wrap'})`);
+    }
+    return problems;
+  }, within);
+}
+
+// Where the Elect a Vice President checkbox sits against the first letter of its label.
+const viceCheckboxPlacement = (page) => page.evaluate((within) => {
+  const label = [...document.querySelectorAll(`${within} form label`)]
+    .find((element) => element.textContent.includes('Elect a Vice President'));
+  const checkbox = label.querySelector('input[type="checkbox"]').getBoundingClientRect();
+  const text = [...label.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.data.includes('Elect'));
+  const range = document.createRange();
+  const at = text.data.indexOf('Elect');
+  range.setStart(text, at);
+  range.setEnd(text, at + 1);
+  const letter = range.getBoundingClientRect();
+  return {
+    beside: letter.left >= checkbox.right - 0.5 && letter.top < checkbox.bottom && letter.bottom > checkbox.top,
+    checkbox: `${Math.round(checkbox.left)},${Math.round(checkbox.top)} ${Math.round(checkbox.width)}x${Math.round(checkbox.height)}`,
+    label: `${Math.round(letter.left)},${Math.round(letter.top)}`,
+  };
+}, GM_ELECTION_WORKSPACE);
+
+const ELECTION_TEXT = [READABLE_TEXT, 'legend'].join(',');
+async function electionWorkspaceProblems(page, viewport) {
+  const split = unhyphenatedSplits(await measureWordBreaks(page, ELECTION_TEXT, GM_ELECTION_WORKSPACE));
+  const placement = await viceCheckboxPlacement(page);
+  return [
+    ...split.map(shownSplit),
+    ...await measureChosenText(page, GM_ELECTION_WORKSPACE),
+    ...placement.beside ? [] : [`the Vice President checkbox (${placement.checkbox}) is not beside its label (${placement.label})`],
+  ].map((problem) => `${viewport.width}px: ${problem}`);
+}
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, the facilitator\'s election workspace keeps whole words and shows each chosen choice in full (#650)', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(GM_ELECTION, viewport, async (page) => {
+      await page.locator(GM_ELECTION_WORKSPACE).scrollIntoViewIfNeeded();
+      await page.locator(GM_ELECTION_WORKSPACE).screenshot({path: `${EVIDENCE}/gm-election-workspace-${viewport.width}x844-root32.png`});
+      failures.push(...await electionWorkspaceProblems(page, viewport));
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `facilitator election workspace at 200% text:\n${failures.join('\n')}`);
+});
+
+test('the facilitator\'s Elect a Vice President checkbox sits beside its label on phones, desktops and short landscape screens (#650)', async () => {
+  const failures = [];
+  for (const [viewport, rootFontSize] of [[NARROW_PHONE], [PHONE], [DESKTOP], [{width: 844, height: 390}], [NARROW_PHONE, '32px']]) {
+    await withConsolePage(GM_ELECTION, viewport, async (page) => {
+      const placement = await viceCheckboxPlacement(page);
+      if (!placement.beside) {
+        failures.push(`${viewport.width}x${viewport.height}${rootFontSize ? ` ${rootFontSize} root` : ''}: checkbox ${placement.checkbox}, label ${placement.label}`);
+      }
+    }, {rootFontSize});
+  }
+  assert.deepEqual(failures, [], `Elect a Vice President checkbox placement:\n${failures.join('\n')}`);
+});
+
+test('in WebKit on 320 and 390 px phones with 200% text, the facilitator\'s election workspace keeps whole words, shows each chosen choice in full and keeps its checkbox beside its label (#650)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const failures = [];
+    for (const viewport of [NARROW_PHONE, PHONE]) {
+      await withConsolePage(GM_ELECTION, viewport, async (page) => {
+        failures.push(...await electionWorkspaceProblems(page, viewport));
+      }, {rootFontSize: '32px', engine: webkitBrowser});
+    }
+    assert.deepEqual(failures, [], `facilitator election workspace in WebKit at 200% text:\n${failures.join('\n')}`);
+  });

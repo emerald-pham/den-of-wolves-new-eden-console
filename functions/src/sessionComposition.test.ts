@@ -1689,3 +1689,19 @@ it('starts a newly created empty roster after reducing and preserving its prior 
   }, ownerUid))).resolves.toMatchObject({ currentTurn: 1 });
   expect([...mock.documents.keys()].filter(path => path.startsWith(`sessions/${sessionId}/secrets/loyalty-`))).toHaveLength(0);
 });
+
+describe('C5 base and expansion Capybara isolation', () => {
+  beforeEach(() => mock.reset());
+
+  // C5.2: the expansion Capybara's printed 20,000 survivors belong only to a
+  // session that selected it. The base eight-player fleet is AEGIS 2,500,
+  // Icebreaker 40,000, Shepherd 30,000, Quellon 30,000 and Refinery 124 20,000
+  // (122,500); the opening transmission adds its fixed 42 to a round total.
+  it('opens a base session with its own fleet survivors, never the expansion Capybara population', async () => {
+    const { sessionId } = await composeProductionSession(8);
+    expect(read(`sessions/${sessionId}`)).toMatchObject({
+      expansion: 'base',
+      turnStartAnnouncement: { turn: 1, survivorPopulation: 122_542 },
+    });
+  });
+});

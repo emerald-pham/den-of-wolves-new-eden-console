@@ -41,7 +41,9 @@ export async function requireEndeavourScientist(input: Readonly<{
   uid: string;
   denials: EndeavourScientistDenials;
   actorAlsoRequires?: (actor: DocumentSnapshot) => boolean;
-}>): Promise<Readonly<{ controlRevision: number }>> {
+  /** An action's own form for the fleet group id; failing it is refused with `denials.fleetState`. */
+  fleetGroupIdPattern?: RegExp;
+}>): Promise<Readonly<{ controlRevision: number; groupId: string; activeVesselIds: readonly string[] }>> {
   const { tx, session, actor, sessionId, uid, denials } = input;
   const now = new Date();
   if (!admitActor(['active-player', 'player-role'], { uid, player: actor, now }).admitted ||
@@ -66,17 +68,35 @@ export async function requireEndeavourScientist(input: Readonly<{
   }
   const activeVesselIds = session.get('activeVesselIds');
   const groupId = actor.get('fleetGroupId');
-  if (typeof groupId !== 'string' || groupId.length === 0 || !Array.isArray(activeVesselIds) ||
+  if (typeof groupId !== 'string' || groupId.length === 0 ||
+      (input.fleetGroupIdPattern !== undefined && !input.fleetGroupIdPattern.test(groupId)) ||
+      !Array.isArray(activeVesselIds) ||
       activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
       new Set(activeVesselIds).size !== activeVesselIds.length || !activeVesselIds.includes('shepherd')) {
     throw new HttpsError('failed-precondition', denials.fleetState);
   }
-  const groupSnapshot = await tx.get(getFirestore().doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
+  await requireShepherdGroupMember({ tx, sessionId, groupId, uid, denial: denials.group });
+  return { controlRevision: control.revision, groupId, activeVesselIds: activeVesselIds as string[] };
+}
+
+/**
+ * Admit a caller whose fleet group, read inside the caller's transaction,
+ * lists them as a member and carries Shepherd; refuse anyone else with
+ * permission-denied in the action's own wording.
+ */
+export async function requireShepherdGroupMember(input: Readonly<{
+  tx: Transaction;
+  sessionId: string;
+  groupId: string;
+  uid: string;
+  denial: string;
+}>): Promise<void> {
+  const { groupId, uid } = input;
+  const groupSnapshot = await input.tx.get(getFirestore().doc(`sessions/${input.sessionId}/fleetGroups/${groupId}`));
   const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
   if (!group || group.id !== groupId || !group.memberUids.includes(uid) || !group.vesselIds.includes('shepherd')) {
-    throw new HttpsError('permission-denied', denials.group);
+    throw new HttpsError('permission-denied', input.denial);
   }
-  return { controlRevision: control.revision };
 }
 
 /**

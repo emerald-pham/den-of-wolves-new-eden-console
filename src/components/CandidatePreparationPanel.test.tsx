@@ -11,15 +11,14 @@ vi.mock('@/lib/sessionService', () => ({ setGmShipConsoleWriteGrant: service.gra
 vi.mock('@/lib/candidateService', () => ({ readCandidateWorkspace: service.read, executeCandidateAttempt: service.execute,
   createCandidateAttempt: service.create, recoverCandidateAttempt: service.recover,
   selectCandidateEdition: service.edition }));
-const path = (code: 'N' | 'P', edition: 'home' | 'deluxe' = 'home'): CandidatePathView => ({ code, coordinate: code === 'N' ? '6798' : '4888',
-  title: code === 'N' ? 'Ancient Jump Ring' : 'Ancient Space Station',
-  blockers: code === 'N' ? ['Contribute 10 materials.'] : [], nextActor: 'Each ship crew chooses its next action.',
+// #620 release 1: the client reads no Station (P) candidate data, so every
+// fixture is a Ring path in the client's own shape.
+const path = (code: 'N', edition: 'home' | 'deluxe' = 'home'): CandidatePathView => ({ code, coordinate: '6798',
+  title: 'Ancient Jump Ring', blockers: ['Contribute 10 materials.'], nextActor: 'Each ship crew chooses its next action.',
   materials: 0, materialsRequired: edition === 'deluxe' ? 15 : 10, researchCount: 0, researchRequired: 5, shuttleCommitted: false,
-  repaired: code !== 'N', liberated: code === 'P', chargeCapacity: 0, requiredCapacity: 18,
-  reactorShipIds: [], activated: false, sabotaged: false, completed: false, canSabotage: false,
-  researchChoices: code === 'N' ? [{ id: 'reactor', name: 'Reactor' }] : [], engineeringShuttles: [],
-  ships: [{ shipId: 'aegis', result: 'awaiting-choice', fuelCost: code === 'N' ? 5 : 0,
-    reactorCapacity: code === 'P' ? 5 : 0, canAct: true, blocker: '' }],
+  repaired: false, sabotaged: false, completed: false, canSabotage: false,
+  researchChoices: [{ id: 'reactor', name: 'Reactor' }], engineeringShuttles: [],
+  ships: [{ shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' }],
 });
 it('gives each Ring research choice a 44px checkbox activation target', async () => {
   const style = document.createElement('style');
@@ -36,7 +35,7 @@ it('gives each Ring research choice a 44px checkbox activation target', async ()
 beforeEach(() => {
   vi.clearAllMocks(); service.recover.mockReturnValue(undefined);
   service.read.mockResolvedValue({ type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6, revision: 0,
-    edition: 'home', editionLocked: false, paths: [path('N'), path('P')] });
+    edition: 'home', editionLocked: false, paths: [path('N')] });
   service.edition.mockResolvedValue({ status: 'committed', edition: 'deluxe', revision: 1 });
   service.create.mockImplementation(choice => ({ sessionId: 's1', requestId: 'same-request', expectedRevision: 0, ...choice }));
   service.execute.mockResolvedValue({ status: 'committed', type: 'candidate-action-result', requestId: 'same-request',
@@ -45,12 +44,14 @@ beforeEach(() => {
     me: { uid: 'u1', sessionId: 's1', role: 'player', fleetGroupId: 'fleet-1' } as never,
     connection: 'live', sessionSnapshotFreshness: 'server' });
 });
-it('explains the three distinct costs and next actor through connected operations', async () => {
+// #620: replaces the retired "three distinct costs" test, whose third cost was
+// the Station's (P) charge capacity; the Ring cost, next actor and no-leak
+// claims are kept here.
+it('explains the Ring costs and next actor through connected operations without hidden values', async () => {
   render(<CandidatePreparationPanel />);
   expect(await screen.findByRole('heading', { name: 'Ancient Jump Ring' })).toBeInTheDocument();
   expect(screen.getByText(/10 materials.*Engineering Shuttle.*five.*four crosses/i)).toBeInTheDocument();
-  expect(screen.getAllByText(/18.*charge capacity/i).length).toBeGreaterThan(0);
-  expect(screen.getAllByText(/Each ship crew chooses its next action/)).toHaveLength(2);
+  expect(screen.getByText(/Next actor \/\/ Each ship crew chooses its next action/)).toBeInTheDocument();
   expect(screen.queryByText(/scout bonus|hidden modifier|wolf roster/i)).not.toBeInTheDocument();
 });
 it('labels Home as the default and gives the GM a pre-outcome Deluxe alternative selector', async () => {
@@ -131,14 +132,16 @@ it('clears stale group presentation and disables mutations when live authority d
   await waitFor(() => expect(screen.queryByRole('button', { name: /Contribute.*materials/i })).not.toBeInTheDocument());
   expect(screen.getByText(/Reconnect.*candidate/i)).toBeInTheDocument();
 });
+// #620: replaces the retired Station (P) charge-capacity version of this test with the Ring readout.
 it('refreshes current blockers when another actor commits a server session update', async () => {
   render(<CandidatePreparationPanel />);
   await screen.findByRole('heading', { name: 'Ancient Jump Ring' });
-  const updated = path('P'); updated.chargeCapacity = 17;
+  const updated = path('N'); Object.assign(updated, { materials: 7, blockers: ['Contribute 3 materials.'] });
   service.read.mockResolvedValue({ type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6,
     revision: 4, edition: 'home', editionLocked: false, paths: [updated] });
   act(() => useSessionStore.setState(state => ({ session: { ...state.session!, updatedAt: '2026-10-05T13:00:00.000Z' } })));
-  expect(await screen.findByText(/17\/18 charge capacity/)).toBeInTheDocument();
+  expect(await screen.findByText(/7\/10 materials/)).toBeInTheDocument();
+  expect(screen.getByText('Contribute 3 materials.')).toBeInTheDocument();
 });
 it('lets the GM explicitly enable the ordinary scoped ship grant before vessel candidate actions', async () => {
   useSessionStore.setState({ session: { id: 's1', phase: 'active', currentTurn: 6, shipFleetGroupIds: { aegis: 'fleet-1' } } as never,

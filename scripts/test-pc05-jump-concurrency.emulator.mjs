@@ -151,7 +151,8 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         batch.set(navigationRef, {
           shipGalacticCoordinates: { aegis: '0000', dione: dioneOrigin },
           shipNavigationLogs: { aegis: [], dione: [] },
-          pursuitGroups: { 'fleet-1': 5 },
+          // #626: below the limit after the distinct-origin fall-back from depth 7 to depth 2 (+5).
+          pursuitGroups: { 'fleet-1': 2 },
           revision: initialNavigationRevision,
         });
         batch.set(groupRef, {
@@ -281,7 +282,9 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
     });
     assert.equal(committed.navigation.get('shipNavigationLogs').aegis.length, 1);
     assert.equal(committed.navigation.get('shipNavigationLogs').dione.length, 1);
-    assert.deepEqual(committed.navigation.get('pursuitGroups'), { 'fleet-1': 2 });
+    // #626: pursuit is recalculated from the group's furthest ship, so the group
+    // falls back from depth 7 (Dione at 4888) to depth 2 (Dione at 9997): 2 + 5.
+    assert.deepEqual(committed.navigation.get('pursuitGroups'), { 'fleet-1': 7 });
 
     assert.equal(committed.session.get('shipResources').aegis.fuel, 2);
     assert.equal(committed.session.get('shipResources').dione.fuel, 0);

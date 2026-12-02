@@ -480,10 +480,32 @@ and the pre-existing unit failures and load-flaky test session2 noted
 
 ## Deployment verified
 
-To be completed by the orchestrator after the release pull request merges:
-
-- Pull request, merge commit and date: _pending_.
-- Deploy workflow run and result for that commit: _pending_.
-- Live `build-version.json` at `dow-new-eden-console.web.app`: _pending_.
-- Briefs and children closed on this evidence, and those left open with
-  their gaps: _pending_.
+- PR #619 merged to `main` as `0455e1e20` on 2026-12-01 at 19:29 UTC. Its
+  `verify` job passed after one test-only fix (`a4b8362e4`, a frozen clock for
+  the reconnect-window expiry test); `closing-keywords` and `deploy-targets`
+  passed.
+- The Deploy workflow (run 46727017189) completed successfully for
+  `0455e1e20` at 20:05 UTC. It reused CI's verification of the identical tree.
+- The live `build-version.json` at `dow-new-eden-console.web.app` reports
+  `0.5.89`.
+- Closed on this evidence, each with a comment pointing here:
+  - 38 refinement children: PT2C.1–4, A1.1–A2.3, E1.1–E2.2, Y3.1–3, R1.1–R2.3,
+    N1.1–N2.2, Y1.1–3, Y2.1–2, F3.1, F3.2, L2.3, L2.4, T2.2 and Q3.2.
+  - 25 candidates: #577, #578, #580–#588, #590–#595 and #597–#604.
+  - 17 briefs, closed through the tracker: #91–#98, #104–#106, #116, #118–#121
+    and #134.
+- Left open with their gaps:
+  - L1.4 #242 and T2.1 #252 (station loss 9 of 10; #615, #618);
+  - L2.2 #244 (#610);
+  - L3.1 #247 (not worked; it is in the PC10.7 + PC10.8 batch);
+  - #589 (the chunk did not shrink);
+  - #596 (no 10 consecutive clean runs; #610, #611);
+  - #461 (stories 39, 48–51, 55–56 and 58 are not done);
+  - V2 #117 (PC10.8), PT2 #135 (its checks are not wired into CI), and the
+    PC10.3 parent briefs L1 #99, L2 #100, L3 #101, T2 #103 and Q3 #109.
+- Prompt status: P550–P559 meet their acceptance now that this deployment is
+  verified. Moving them to done changes the catalog from 704 to 714 of 751, so
+  the move is recorded with the next player-facing release's changelog entry
+  and its pinned-count test updates, not against the shipped 0.5.89 entry.
+  P544–P549, P563–P566, P619 and P647 wait on P541 (partial); P648 waits on
+  V2, P649 on PT2, P650 on P565, and P651 on all of them.

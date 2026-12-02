@@ -640,14 +640,15 @@ body {
   display: grid;
   place-items: center;
   overflow-y: auto;
-  padding: 1rem;
+  padding: min(1rem, 16px);
   background: #010305e0;
 }
 
 .settings-dialog {
   width: min(34rem, 100%);
+  min-width: 0;
   margin-block: auto;
-  padding: 1.25rem;
+  padding: min(1.25rem, 20px);
   box-shadow: 0 1.5rem 4rem #000000a0;
 }
 
@@ -662,7 +663,8 @@ body {
 
 .settings-dialog__header h2 {
   margin: 0;
-  font: 1rem/1.4 var(--cic-mono);
+  /* On a phone at enlarged text the title stops growing where SETTINGS still fits beside Close (ticket 617). */
+  font: min(1rem, 6vw)/1.4 var(--cic-mono);
   font-weight: 500;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -699,16 +701,16 @@ body {
   display: grid;
   place-items: center;
   overflow-y: auto;
-  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
-    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  padding: max(min(1rem, 16px), env(safe-area-inset-top)) max(min(1rem, 16px), env(safe-area-inset-right))
+    max(min(1rem, 16px), env(safe-area-inset-bottom)) max(min(1rem, 16px), env(safe-area-inset-left));
   background: color-mix(in srgb, var(--cic-void) 96%, transparent);
 }
 
 .focus-dialog {
   width: min(38rem, 100%);
-  max-height: calc(100dvh - max(2rem, env(safe-area-inset-top) + env(safe-area-inset-bottom)));
+  max-height: calc(100dvh - max(min(2rem, 32px), env(safe-area-inset-top) + env(safe-area-inset-bottom)));
   overflow-y: auto;
-  padding: clamp(1rem, 4vw, 1.75rem);
+  padding: clamp(min(1rem, 16px), 4vw, min(1.75rem, 28px));
 }
 
 .focus-dialog__header {
@@ -726,7 +728,7 @@ body {
 .focus-dialog__header h2 {
   margin: 0;
   color: var(--cic-amber-glow);
-  font: 500 clamp(1.1rem, 4vw, 1.5rem)/1.25 var(--cic-display);
+  font: 500 clamp(min(1.1rem, 7.5vw), 4vw, 1.5rem)/1.25 var(--cic-display);
   letter-spacing: 0.06em;
   overflow-wrap: anywhere;
 }
@@ -795,6 +797,8 @@ body {
 }
 
 .settings-dialog > .session-readouts {
+  /* The connected count takes its own row when enlarged text leaves no room beside the code (ticket 617). */
+  flex-wrap: wrap;
   width: 100%;
   margin-top: 1rem;
 }
@@ -1021,7 +1025,7 @@ body {
   gap: clamp(1.5rem, 5vw, 3rem);
   width: min(68rem, 100%);
   margin: 0 auto;
-  padding: clamp(6rem, 14vh, 9rem) clamp(1rem, 5vw, 3rem) 2rem;
+  padding: clamp(6rem, 14vh, 9rem) clamp(min(1rem, 16px), 5vw, 3rem) 2rem;
 }
 
 .role-select__intro {
@@ -1059,7 +1063,7 @@ body {
   margin: 0;
   font-family: var(--cic-display);
   font-weight: 400;
-  font-size: clamp(2rem, 6vw, 3.5rem);
+  font-size: min(clamp(2rem, 6vw, 3.5rem), 10vw);
   line-height: 1;
   text-transform: uppercase;
   letter-spacing: 0.015em;
@@ -1368,7 +1372,7 @@ body {
 .wolf-commander-panel__status {
   margin: 0;
   color: var(--cic-ink);
-  font: 14px/1.6 var(--cic-mono);
+  font: 0.875rem/1.6 var(--cic-mono);
 }
 .wolf-commander-panel__empty,
 .wolf-commander-panel__status { color: var(--cic-muted); }
@@ -1377,7 +1381,7 @@ body {
   gap: 0.4rem;
   min-width: 0;
   color: var(--cic-amber);
-  font: 14px/1.4 var(--cic-mono);
+  font: 0.875rem/1.4 var(--cic-mono);
 }
 .wolf-commander-panel__field select {
   width: 100%;
@@ -1386,7 +1390,7 @@ body {
   border-radius: var(--cic-radius);
   background: var(--cic-black);
   color: var(--cic-cyan);
-  font: 16px/1.35 var(--cic-mono);
+  font: 1rem/1.35 var(--cic-mono);
 }
 .wolf-commander-panel__dice {
   display: grid;
@@ -1399,7 +1403,7 @@ body {
 .wolf-commander-panel__dice legend {
   padding: 0 0.35rem;
   color: var(--cic-amber);
-  font: 16px/1.4 var(--cic-mono);
+  font: 1rem/1.4 var(--cic-mono);
 }
 .wolf-commander-panel__dice ul {
   display: grid;
@@ -1424,7 +1428,7 @@ body {
   min-height: 44px;
   min-width: 0;
   color: var(--cic-ink);
-  font: 16px/1.4 var(--cic-mono);
+  font: 1rem/1.4 var(--cic-mono);
   cursor: pointer;
 }
 .wolf-commander-panel__die input {
@@ -1440,11 +1444,11 @@ body {
 }
 .wolf-commander-panel__die label > span > span {
   color: var(--cic-muted);
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .wolf-commander-panel__die small {
   color: var(--cic-muted);
-  font: 12px/1.4 var(--cic-mono);
+  font: 0.75rem/1.4 var(--cic-mono);
   white-space: nowrap;
 }
 .wolf-commander-panel__actions {
@@ -1454,7 +1458,7 @@ body {
   gap: 0.75rem;
 }
 .wolf-commander-panel__actions .cic-action-button,
-.wolf-commander-panel__actions .cic-text-button { font-size: 16px; }
+.wolf-commander-panel__actions .cic-text-button { font-size: 1rem; }
 .wolf-commander-panel__actions .cic-action-button { min-height: 44px; }
 
 .aegis-cnc-panel {
@@ -1493,7 +1497,7 @@ body {
 .aegis-cnc-panel__status {
   margin: 0;
   color: var(--cic-ink);
-  font: 14px/1.6 var(--cic-mono);
+  font: 0.875rem/1.6 var(--cic-mono);
   overflow-wrap: anywhere;
 }
 .aegis-cnc-panel__status { color: var(--cic-muted); }
@@ -1508,7 +1512,7 @@ body {
 .aegis-cnc-panel__targets legend {
   padding: 0 0.35rem;
   color: var(--cic-amber);
-  font: 16px/1.4 var(--cic-mono);
+  font: 1rem/1.4 var(--cic-mono);
 }
 .aegis-cnc-panel__targets label {
   display: flex;
@@ -1518,7 +1522,7 @@ body {
   min-height: 44px;
   border-bottom: 1px solid color-mix(in srgb, var(--cic-rule) 70%, transparent);
   color: var(--cic-ink);
-  font: 16px/1.4 var(--cic-mono);
+  font: 1rem/1.4 var(--cic-mono);
   cursor: pointer;
 }
 .aegis-cnc-panel__targets label:last-child { border-bottom: 0; }
@@ -1526,11 +1530,44 @@ body {
 .aegis-cnc-panel__targets span { min-width: 0; overflow-wrap: anywhere; }
 .aegis-cnc-panel__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65rem; }
 .aegis-cnc-panel__actions .cic-action-button,
-.aegis-cnc-panel__actions .cic-text-button { min-height: 44px; max-width: 100%; font-size: 16px; white-space: normal; }
+.aegis-cnc-panel__actions .cic-text-button { min-height: 44px; max-width: 100%; font-size: 1rem; white-space: normal; }
 
 @media (max-width: 36rem) {
-  .aegis-cnc-panel { margin: 0.5rem; padding: 0.75rem; }
+  /* On a phone at 200% text the revision line wraps, the gutters stop at their
+     default-text size, action buttons stop at 9.5vw, where an eight-letter word
+     (WARHEADS, SELECTED) still fits a 320 px phone in SF Mono, and target names
+     at 8.25vw (TRANSPORT). Both still double on a 390 px phone. */
+  .aegis-cnc-panel { margin: min(0.5rem, 8px); padding: min(0.75rem, 12px); }
   .aegis-cnc-panel__header { flex-direction: column; }
+  .aegis-cnc-panel__header > span { white-space: normal; }
+  .aegis-cnc-panel__targets { padding: min(0.75rem, 12px); }
+  .aegis-cnc-panel__targets label { gap: min(0.75rem, 12px); font-size: min(1rem, 8.25vw); }
+  .aegis-cnc-panel__actions .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 9.5vw); }
+  /* The replacement Wolf Commander's targeting panel in their role brief (ticket 636),
+     the same way: the role brief's and the panel's gutters stop at their
+     default-text size, and the revision line wraps under the title (the title
+     block's zero basis keeps them side by side at default text). Wolf ship
+     names stop where TRANSPORT (9 x 0.618em in SF Mono, under 5.75em) fills
+     their column: the phone width less 176px of gutters, gaps and checkbox,
+     all at their default-text size. That is 25px on a 320px phone and the
+     full 32px on a 390px phone. */
+  .role-brief-screen {
+    padding-right: max(min(1rem, 16px), env(safe-area-inset-right));
+    padding-left: max(min(1rem, 16px), env(safe-area-inset-left));
+  }
+  .role-brief { padding: clamp(min(1.1rem, 17.6px), 4vw, min(2.25rem, 36px)); }
+  .wolf-commander-panel { padding: min(1rem, 16px); }
+  .wolf-commander-panel__header { flex-wrap: wrap; }
+  .wolf-commander-panel__header > div { flex: 1 1 0; }
+  .wolf-commander-panel__revision { white-space: normal; }
+  .wolf-commander-panel__dice { padding: min(0.75rem, 12px); }
+  .wolf-commander-panel__die { gap: min(0.5rem, 8px); }
+  .wolf-commander-panel__die label { gap: min(0.75rem, 12px); font-size: min(1rem, calc((100vw - 176px) / 5.75)); }
+  /* Each button keeps its longest word (SELECTED, TARGETING) on one line, so the
+     action buttons stop as the Battle Sheet buttons do: side padding at its
+     default-text size, and the Reroll button's text at 9.5vw. */
+  .wolf-commander-panel__actions .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 9.5vw); }
+  .wolf-commander-panel__actions .cic-text-button { padding-inline: min(0.65rem, 10.4px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1661,7 +1698,7 @@ body {
 .role-seat__state[data-state='you'] { color: var(--cic-cyan); }
 .role-seat__state[data-state='claimed'],
 .role-seat__state[data-state='held'] { color: var(--cic-amber); }
-.role-seat__action { min-width: 11rem; }
+.role-seat__action { min-width: min(11rem, 176px); }
 .role-seat-board__note { margin: 0; }
 .cic-danger-button {
   min-height: 44px;
@@ -1687,7 +1724,7 @@ body {
   inset: 0;
   display: grid;
   place-items: center;
-  padding: 1rem;
+  padding: min(1rem, 16px);
   background: rgb(0 0 0 / 0.58);
 }
 .role-seat-intervention {
@@ -2809,7 +2846,10 @@ body {
   letter-spacing: normal;
 }
 
-.settings-dialog__gm-access p { margin-top: 0.65rem; }
+/* The contact address is one word: on a phone at enlarged text the access copy
+   stops growing where the address still fits the panel, above its default-text
+   size (ticket 617). */
+.settings-dialog__gm-access p { margin-top: 0.65rem; font-size: min(0.85rem, 5vw); }
 
 .settings-dialog__gm-access-status {
   color: var(--cic-ink) !important;
@@ -3059,7 +3099,12 @@ body {
   background: var(--cic-panel);
 }
 
-.fleet-card--aegis { --ship-accent: var(--cic-faction-icn); }
+.fleet-card--aegis {
+  --ship-accent: var(--cic-faction-icn);
+  /* Its text (the nation line, console status and action arrow) uses the
+     faction's text shade (ticket 612). */
+  --ship-accent-text: var(--cic-faction-icn-text);
+}
 .fleet-card--dione { --ship-accent: var(--cic-faction-fas); }
 .fleet-card--icebreaker { --ship-accent: var(--cic-faction-cpa); }
 .fleet-card--capybara { --ship-accent: var(--cic-faction-san); }
@@ -3115,15 +3160,17 @@ body {
   text-transform: uppercase;
 }
 
-.fleet-card__nation { color: var(--ship-accent); }
+.fleet-card__nation { color: var(--ship-accent-text, var(--ship-accent)); }
 
 /* A ship name stops growing where a 10-letter word (ICEBREAKER, GORGONEION)
-   still fits its panel, so enlarged text never pushes it out of the card. 6.2em
-   is ten monospace advances with the 0.02em letter spacing. Default text is
-   unchanged: every card panel is wider than that word at its clamp size. */
+   still fits its panel, so enlarged text never pushes it out of the card. 6.5em
+   is ten advances of the widest face in the monospace stack (SF Mono, which
+   Safari and iOS paint for ui-monospace, at 0.618em) with the 0.02em letter
+   spacing, rounded up. Default text is unchanged: every card panel is wider than
+   that word at its clamp size. */
 .fleet-card__name {
   color: var(--cic-ink);
-  font: 400 min(clamp(1.8rem, 4vw, 3.1rem), 100cqi / 6.2)/0.95 var(--cic-display);
+  font: 400 min(clamp(1.8rem, 4vw, 3.1rem), 100cqi / 6.5)/0.95 var(--cic-display);
   letter-spacing: 0.02em;
   text-transform: uppercase;
 }
@@ -3141,7 +3188,7 @@ body {
 
 .fleet-card__action::after {
   content: " →";
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
 }
 
 .fleet-card__console-list {
@@ -3180,7 +3227,7 @@ body {
 
 .fleet-card__console-status,
 .role-card__status {
-  color: var(--ship-accent, var(--cic-cyan));
+  color: var(--ship-accent-text, var(--ship-accent, var(--cic-cyan)));
   font: 0.6rem/1.4 var(--cic-mono);
   letter-spacing: 0.1em;
   text-align: right;
@@ -3202,6 +3249,11 @@ body {
   overflow: hidden;
   padding: clamp(6rem, 13vh, 9rem) clamp(1rem, 5vw, 4rem) 2rem;
 }
+
+/* Text and glyphs painted in the ship accent use its text shade where the
+   faction colour itself is too dark to read (ticket 621); borders, glows and
+   tints keep the faction colour. */
+.ship-console--aegis { --ship-accent-text: var(--cic-faction-icn-text); }
 
 .shuttle-console--snn {
   --ship-accent: var(--cic-cyan);
@@ -3278,7 +3330,7 @@ body {
 .ship-console__back::before {
   content: "←";
   margin-right: 0.55rem;
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
 }
 
 .ship-console__sections {
@@ -3301,18 +3353,20 @@ body {
 
 .ship-console__nation {
   margin: 0 0 0.45rem;
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
 }
 
 /* The title shrinks until its longest word fits the identity panel, so a ship
-   name never splits mid-word, at load or after a rotation or resize. 0.62em is a
-   monospace advance (0.6em) plus the 0.01em letter spacing, rounded up. */
+   name never splits mid-word, at load or after a rotation or resize. 0.64em is
+   the widest advance in the monospace stack (SF Mono, which Safari and iOS paint
+   for ui-monospace, at 0.618em; Menlo and DejaVu Sans Mono are 0.602em) plus the
+   0.01em letter spacing, rounded up. */
 .ship-console__name {
   --ship-name-size: clamp(3.3rem, 12vw, 8.5rem);
   overflow-wrap: anywhere;
   margin: 0;
   color: var(--cic-ink);
-  font: 400 min(var(--ship-name-size), 100cqi / (0.62 * var(--ship-name-longest-word, 1)))/0.82 var(--cic-display);
+  font: 400 min(var(--ship-name-size), 100cqi / (0.64 * var(--ship-name-longest-word, 1)))/0.82 var(--cic-display);
   letter-spacing: 0.01em;
   text-transform: uppercase;
   text-shadow: 0 0 24px color-mix(in srgb, var(--ship-accent) 36%, transparent);
@@ -3600,9 +3654,12 @@ body {
   line-height: 1.45;
 }
 
-.jump-drive__eyebrow { margin: 0; color: var(--ship-accent); }
+.jump-drive__eyebrow { margin: 0; color: var(--ship-accent-text, var(--ship-accent)); }
 .jump-drive__mode { color: var(--cic-cyan-hot); font-size: 0.56rem; text-align: right; }
-.jump-drive__readout { flex: 1 1 7rem; min-width: 6rem; }
+/* The readout is never narrower than its coordinates: when they and the digit
+   bank no longer fit side by side (a desktop at 200% text), the bank moves to
+   the next row instead of sitting over the digits. */
+.jump-drive__readout { flex: 1 1 7rem; min-width: min-content; }
 .jump-drive__label { display: block; }
 
 .jump-drive__value {
@@ -3611,6 +3668,7 @@ body {
   color: var(--cic-amber);
   font: 400 clamp(2rem, 8vw, 3.4rem)/0.9 var(--cic-display);
   letter-spacing: 0.16em;
+  overflow-wrap: normal;
   text-shadow: 0 0 12px color-mix(in srgb, var(--cic-amber) 48%, transparent);
 }
 
@@ -3637,7 +3695,7 @@ body {
   min-height: 36px;
   border: 0;
   background: transparent;
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
   font: 700 1.1rem/1 var(--cic-mono);
   cursor: pointer;
 }
@@ -3889,7 +3947,7 @@ body {
 
 .ship-resources__eyebrow {
   margin: 0;
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
   font-size: 0.58rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -4076,14 +4134,14 @@ body {
   z-index: 50;
   display: grid;
   place-items: center;
-  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
-    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  padding: max(min(1rem, 16px), env(safe-area-inset-top)) max(min(1rem, 16px), env(safe-area-inset-right))
+    max(min(1rem, 16px), env(safe-area-inset-bottom)) max(min(1rem, 16px), env(safe-area-inset-left));
   background: color-mix(in srgb, var(--cic-hostile) 72%, var(--cic-void));
 }
 
 .unrest-alert__panel {
   width: min(46rem, 100%);
-  padding: clamp(1.5rem, 5vw, 4rem);
+  padding: clamp(min(1.5rem, 24px), 5vw, 4rem);
   border: 2px solid var(--cic-scream);
   background: var(--cic-void);
   box-shadow: inset 0 0 60px color-mix(in srgb, var(--cic-hostile) 45%, transparent);
@@ -4093,7 +4151,7 @@ body {
 .unrest-alert h2 {
   margin: 0;
   color: var(--cic-scream);
-  font: 400 clamp(2.2rem, 8vw, 6rem)/0.9 var(--cic-display);
+  font: 400 clamp(min(2.2rem, 12vw), 8vw, 6rem)/0.9 var(--cic-display);
   text-transform: uppercase;
 }
 
@@ -4211,7 +4269,7 @@ body {
 }
 
 .pursuit-tracker__eyebrow {
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
   font-size: 0.55rem;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -4392,7 +4450,7 @@ body {
 
 .ship-shuttlebay__eyebrow {
   margin-top: 1rem;
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
   font-size: 0.58rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -4406,7 +4464,7 @@ body {
 
 .ship-shuttlebay ol { margin: 0.65rem 0 0; padding: 0; list-style: none; }
 .ship-shuttlebay li { display: grid; gap: 0.2rem; color: var(--cic-muted); font-size: 0.62rem; }
-.ship-shuttlebay li strong { color: var(--ship-accent); }
+.ship-shuttlebay li strong { color: var(--ship-accent-text, var(--ship-accent)); }
 .ship-shuttlebay__log li { grid-template-columns: 1fr auto; border-top: 1px solid var(--cic-rule); padding: 0.45rem 0; }
 .ship-shuttlebay__log time { grid-column: 1 / -1; }
 
@@ -5645,6 +5703,7 @@ body {
 
 .settings-changelog__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
@@ -5803,6 +5862,7 @@ body {
 
 /* Role data changes between ships; this frame, paging and instrument grid do not. */
 .console-workspace {
+  container: console-workspace / inline-size;
   margin-top: 1rem;
   overflow: hidden;
   border-color: color-mix(in srgb, var(--ship-accent) 55%, var(--cic-rule));
@@ -5878,8 +5938,11 @@ body {
   white-space: normal;
 }
 
+/* Page tabs keep whole words: a tab never shrinks below its longest word, and
+   tabs that no longer fit side by side move to another row. */
 .console-workspace__nav {
   display: flex;
+  flex-wrap: wrap;
   border-top: 1px solid var(--cic-rule);
   border-bottom: 1px solid var(--cic-rule);
 }
@@ -5887,6 +5950,7 @@ body {
 .console-workspace__nav button {
   min-height: 44px;
   flex: 1 1 0;
+  overflow-wrap: normal;
   border: 0;
   border-right: 1px solid var(--cic-rule);
   border-radius: var(--cic-radius);
@@ -6390,6 +6454,21 @@ body {
   .maintenance-systems { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
   .maintenance-systems__cycle .aegis-system-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+/* A wide screen with enlarged text (ticket 614): the workspace measures itself in
+   root-text units. When its header's two minimum columns (12rem and 20rem, plus
+   gap and inset) no longer fit, the header takes one column and its four
+   readouts sit two by two; narrower screens already take one column by media
+   query, and at default text a workspace under 35rem is never 600px wide. The
+   maintenance cycle and its systems (the jump drive) stack when the systems
+   column would be narrower than the drive's controls; at default text the two
+   columns only appear on workspaces wider than 40rem. */
+@container console-workspace (600px <= width < 35rem) {
+  .console-workspace__header { grid-template-columns: minmax(0, 1fr); }
+  .console-workspace__telemetry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container console-workspace (width < 40rem) {
+  .maintenance-systems { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* Enlarged text on phones: nested console gutters and coordinate digits stop
    growing past their default-text size, so larger words and controls get the
@@ -6493,6 +6572,11 @@ body {
   /* Maintenance action words (REFUELLING, RECLAMATION) stay whole on a 320px
      phone: the button text stops growing at 6vw, above its default size. */
   .maintenance-controls .cic-action-button { font-size: min(0.72rem, 6vw); }
+  /* Ship-system values (OPERATIONAL, MAINTENANCE) and maintenance choice labels
+     (CONSTRUCTION BAY, WATER RECLAMATION) stop at 7.5vw, where a 12-letter word
+     still fits a 320px phone in the widest monospace face (SF Mono). */
+  .aegis-system dd,
+  .maintenance-controls label { font-size: min(0.875rem, 7.5vw); }
   .aegis-ration-table th { overflow-wrap: normal; }
   /* In the AEGIS console on a 320px phone at 200% text, the jump drive title
      (CONTROL), its coordinate readout and the Commissar purge action
@@ -6504,6 +6588,14 @@ body {
   /* Its target choice (ICEBREAKER) stays whole in the closed select, as the maintenance selects do. */
   .commissar-purge__target select { padding-inline: min(0.65rem, 10.4px); font-size: min(1rem, 6vw); }
   .commissar-purge .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 5vw); }
+  /* A ship console on a 320px phone at 200% text (ticket 621): the workspace
+     header's inset stops at its default-text size, so telemetry readouts
+     (4 CONSOLES) keep their width, and maintenance headings (MAINTENANCE)
+     stop growing where the whole word fits. 10vw is above the default 1.2rem
+     on any phone 192px or wider, so default text is unchanged. */
+  .console-workspace__header { padding: min(1rem, 16px); }
+  .maintenance-systems__cycle > h3,
+  .maintenance-systems__other > section > h3 { font-size: min(1.2rem, 10vw); }
   /* The Roles screen on a 320px phone at 200% text: its gutters and the fleet
      cards' insets stop at their default-text size, and the title (CONSOLES)
      stops growing where the whole word still fits. */
@@ -6511,6 +6603,76 @@ body {
   .fleet-roster .role-select__title { font-size: min(clamp(2rem, 6vw, 3.5rem), 10vw); }
   .fleet-card__content { margin: min(1rem, 16px); padding: min(1rem, 16px); }
   .fleet-card__console-list { margin-inline: min(1rem, 16px); }
+  /* The station search shows its whole hint (Search ship or console) at 320px:
+     its inset stops at its default-text size and its text at 5.5vw (ticket 612). */
+  .fleet-roster__filter input { padding-inline: min(0.8rem, 12.8px); font-size: min(0.8rem, 5.5vw); }
+  /* The facilitator's Wolf attack preparation on a 320px phone at 200% text: its
+     nested gutters stop at their default-text size, the hold notice text stops
+     at 5vw (FACILITATOR) and the Wolf card and modifier labels at 4.5vw
+     (STRIKECARRIER), where each word still fits in the widest monospace face
+     (SF Mono). */
+  .gm-console__grid { gap: min(1rem, 16px); padding: min(1rem, 16px); }
+  .gm-console__module { padding: min(1rem, 16px); }
+  .gm-wolf-preparation { padding: min(0.8rem, 12.8px); }
+  .gm-wolf-preparation__fieldset { padding: min(0.7rem, 11.2px); }
+  .gm-event-alert--critical { padding: min(0.75rem, 12px) min(1rem, 16px); font-size: min(0.72rem, 5vw); }
+  .gm-wolf-preparation__field,
+  .gm-wolf-preparation__check { font-size: min(0.66rem, 4.5vw); }
+  /* Safari keeps a checkbox at its set size, so on a phone the modifier checkbox
+     and its gap stop at their default-text size, leaving the label room for
+     COMMANDER at 200% text. */
+  .gm-wolf-preparation__check { gap: min(0.6rem, 9.6px); }
+  .gm-wolf-preparation__check input { width: min(1.2rem, 19.2px); height: min(1.2rem, 19.2px); }
+  /* Its hints (TRANSCRIPTION.) and fieldset legends (PREPARATION) stop at 5vw,
+     and its action buttons' insets at their default-text size (PRIVATE,
+     DECLARE), so the console's anywhere-wrapping never splits a word
+     (ticket 637). */
+  .gm-wolf-preparation > .gm-console__hint { font-size: min(0.66rem, 5vw); }
+  .gm-wolf-preparation__fieldset legend { font-size: min(0.68rem, 5vw); }
+  .gm-wolf-preparation .gm-turn-control__actions .cic-action-button { padding-inline: min(1rem, 16px); }
+  /* The same anywhere-wrapping split other facilitator headings on a 320px
+     phone at 200% text (ticket 641). The New Eden preparation heading stops at
+     8vw (PREPARATION). The election's Eligible voters legend keeps the
+     election screen's 0.68rem and stops at 5vw (ELIGIBLE), as the Wolf
+     preparation legends do; the console loads that screen's stylesheet
+     (ticket 642). The workspace and fieldset insets stop at their
+     default-text size, so the legend's column stays wide enough. */
+  .gm-console .candidate-preparation h2 { font-size: min(1.5em, 8vw); }
+  .gm-console .presidential-election-workspace { padding: clamp(min(1rem, 16px), 3vw, min(1.5rem, 24px)); }
+  .gm-console .presidential-election-workspace fieldset { padding: min(0.75rem, 12px); }
+  .gm-console .presidential-election-workspace legend { font-size: min(0.68rem, 5vw); }
+  /* The rest of the election workspace on a 320px phone at 200% text (ticket
+     650), where its column is about 155px. Its title and paragraphs stop at 6vw
+     (PRESIDENTIAL, FACILITATOR, and POPULATION inside the voters fieldset) and
+     its labels at 5.5vw (INSTRUCTIONS), where each word still fits in SF Mono;
+     each is above its default-text size on a 320px phone. A closed native
+     select shows one line, and Current Office Remains does not fit this column
+     on one line even at default text, so on phones the election selects draw
+     their own arrow and wrap their chosen text at spaces. Select and textarea
+     text stops at 5vw (FACILITATOR) and their insets at their default-text
+     size. */
+  .gm-console .presidential-election-workspace > header h3 { font-size: min(1.1rem, 6vw); }
+  .gm-console .presidential-election-workspace p { font-size: min(1em, 6vw); }
+  .gm-console .presidential-election-workspace label { font-size: min(0.68rem, 5.5vw); }
+  .gm-console .presidential-election-workspace select,
+  .gm-console .presidential-election-workspace textarea {
+    padding: min(0.55rem, 8.8px);
+    font-size: min(0.9rem, 5vw);
+  }
+  .gm-console .presidential-election-workspace select {
+    height: auto;
+    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
+    appearance: none;
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
+      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
+    background-position:
+      right calc(min(0.55rem, 8.8px) + 0.35em) center,
+      right min(0.55rem, 8.8px) center;
+    background-size: 0.35em 0.35em;
+    background-repeat: no-repeat;
+    white-space: normal;
+  }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }
@@ -6567,6 +6729,11 @@ body {
   margin: 0;
   color: var(--cic-amber);
   font: 0.875rem/1.4 var(--cic-mono);
+}
+/* On a phone at 200% text a section title stops at 7vw, where a 12-letter word
+   (INTELLIGENCE) still fits a 320px phone in SF Mono (ticket 641). */
+@media (max-width: 42rem) {
+  .gm-console .gm-console__section-title { font-size: min(0.875rem, 7vw); }
 }
 .gm-next-actions {
   display: grid;
@@ -6877,8 +7044,8 @@ body {
   display: grid;
   place-items: center;
   overflow-y: auto;
-  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
-    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  padding: max(min(1rem, 16px), env(safe-area-inset-top)) max(min(1rem, 16px), env(safe-area-inset-right))
+    max(min(1rem, 16px), env(safe-area-inset-bottom)) max(min(1rem, 16px), env(safe-area-inset-left));
   background: color-mix(in srgb, var(--cic-void) 97%, transparent);
 }
 
@@ -6889,9 +7056,9 @@ body {
 
 .motion-safety-dialog {
   width: min(64rem, 100%);
-  max-height: calc(100dvh - max(2rem, env(safe-area-inset-top) + env(safe-area-inset-bottom)));
+  max-height: calc(100dvh - max(min(2rem, 32px), env(safe-area-inset-top) + env(safe-area-inset-bottom)));
   overflow-y: auto;
-  padding: clamp(1rem, 4vw, 3rem);
+  padding: clamp(min(1rem, 16px), 4vw, 3rem);
 }
 
 .motion-safety-dialog__header {
@@ -6940,7 +7107,7 @@ body {
   align-content: start;
   justify-items: start;
   min-height: 11rem;
-  padding: 1.25rem;
+  padding: min(1.25rem, 20px);
   text-align: left;
 }
 
@@ -7007,16 +7174,16 @@ body {
   display: grid;
   place-items: center;
   overflow-y: auto;
-  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
-    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  padding: max(min(1rem, 16px), env(safe-area-inset-top)) max(min(1rem, 16px), env(safe-area-inset-right))
+    max(min(1rem, 16px), env(safe-area-inset-bottom)) max(min(1rem, 16px), env(safe-area-inset-left));
   background: color-mix(in srgb, var(--cic-void) 96%, transparent);
 }
 
 .session-waiver {
   width: min(60rem, 100%);
-  max-height: calc(100dvh - max(2rem, env(safe-area-inset-top) + env(safe-area-inset-bottom)));
+  max-height: calc(100dvh - max(min(2rem, 32px), env(safe-area-inset-top) + env(safe-area-inset-bottom)));
   overflow-y: auto;
-  padding: clamp(1rem, 3vw, 2rem);
+  padding: clamp(min(1rem, 16px), 3vw, 2rem);
 }
 
 .session-waiver__header {
@@ -7045,6 +7212,7 @@ body {
 }
 
 .session-waiver__regulations {
+  container: session-waiver-regulations / inline-size;
   display: grid;
   gap: 0.85rem;
 }
@@ -7170,6 +7338,22 @@ body {
   .session-waiver__check {
     grid-column: 2;
     justify-self: start;
+  }
+}
+
+/* With enlarged text on a phone the index column leaves the copy too narrow for
+   whole words, so each regulation stacks its index, copy and check in one
+   column and its insets stop at their default-text size (ticket 617). At default
+   text the regulations are always wider than 12rem. */
+@container session-waiver-regulations (width < 12rem) {
+  .session-waiver__regulation {
+    grid-template-columns: minmax(0, 1fr);
+    gap: min(1rem, 16px);
+    padding: min(1rem, 16px);
+  }
+
+  .session-waiver__check {
+    grid-column: 1;
   }
 }
 
@@ -7412,6 +7596,9 @@ body {
 .gm-crisis input,
 .gm-crisis select,
 .gm-crisis textarea { min-width: 0; width: 100%; }
+/* The election workspace's checkboxes keep their own size, beside their labels
+   (ticket 650). */
+.gm-crisis .presidential-election-workspace input[type='checkbox'] { width: auto; }
 .gm-crisis .gm-console__hint { font-size: 0.75rem; line-height: 1.5; }
 .gm-zealotry-response {
   display: grid;

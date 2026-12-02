@@ -52,7 +52,7 @@ describe('catalog-backed implementation progress', () => {
     expect(pc08?.implementationProgress).toMatchObject({
       completed: 654, total: 751, percentage: '87.08%', partial: 10, missing: 87,
     });
-    expect(catalog.prompts.filter(row => row.status === 'done' && !pc09Ids.includes(row.id))).toHaveLength(655);
+    expect(catalog.prompts.filter(row => row.status === 'done' && !pc09Ids.includes(row.id))).toHaveLength(665);
     expect(CHANGELOG.find(entry => entry.version === '0.5.65')?.implementationProgress?.completed).toBe(605);
     expect(CHANGELOG.find(entry => entry.version === '0.5.66')?.implementationProgress?.completed).toBe(605);
     expect(pc08?.implementationPrompts?.map(String)).not.toContain('605a');
@@ -70,9 +70,9 @@ describe('catalog-backed implementation progress', () => {
       completed: 703, total: 751, percentage: '93.61%',
       done: 703, partial: 6, active: 0, missing: 42, blocked: 0,
     });
-    expect(catalog.prompts.filter(row => row.status === 'done')).toHaveLength(704);
+    expect(catalog.prompts.filter(row => row.status === 'done')).toHaveLength(714);
     expect(catalog.prompts.filter(row => row.status === 'partial')).toHaveLength(11);
-    expect(catalog.prompts.filter(row => row.status === 'missing')).toHaveLength(36);
+    expect(catalog.prompts.filter(row => row.status === 'missing')).toHaveLength(26);
     expect(catalog.prompts.find(row => row.id === '605a')?.evidenceIds.split(';'))
       .toContain('E-PC09-P605A-ACTIVATION-20261004');
   });

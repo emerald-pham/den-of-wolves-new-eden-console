@@ -82,6 +82,9 @@ function validateSupportVisitHistory(
       }
       continue;
     }
+    // A craft of an active role that never entered play (a Union craft whose
+    // starting host the facilitator did not save) has no location to check.
+    if (!last && host === undefined && retainedShuttle === undefined) continue;
     if (!last || (host !== undefined && (retainedShuttle !== undefined || last.action !== 'docked' || last.shipId !== host)) ||
         (host === undefined && retainedShuttle === undefined && last.action !== 'departed') ||
         (host === undefined && retainedShuttle !== undefined &&

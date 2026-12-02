@@ -3,6 +3,7 @@ import {
 } from 'firebase-admin/firestore';
 import { getFunctions } from 'firebase-admin/functions';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
+import { HttpsError } from 'firebase-functions/v2/https';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { activeVesselIdsForRoles } from './gameSetup';
 import {
@@ -43,6 +44,15 @@ const TASK_RETRY_CONFIG = {
   maxBackoffSeconds: 300,
   maxDoublings: 8,
 };
+
+/**
+ * #608: Cloud Tasks (and its emulator) can deliver a task slightly before its
+ * schedule time. A delivery this close to the authoritative deadline waits for
+ * it in the same invocation and then parks; an earlier one asks Cloud Tasks to
+ * retry with an HttpsError, which the task framework answers with a retryable
+ * status without logging an unhandled error.
+ */
+const EARLY_DELIVERY_WAIT_LIMIT_MS = 30_000;
 
 type ParkingTransactionResult =
   | Readonly<{ action: 'stale' }>
@@ -100,31 +110,39 @@ export function createAirspaceClosureParkingTask() {
     if (!task) throw new Error('The airspace-closure task payload is malformed.');
     const sessionRef = getFirestore().doc(`sessions/${task.sessionId}`);
     const attackStateRef = getFirestore().doc(`sessions/${task.sessionId}/wolfAttackState/current`);
-    const result = await getFirestore().runTransaction(async tx => {
-      const session = await tx.get(sessionRef);
-      if (!session.exists) return { action: 'stale' } as const;
-      const currentTurn = sessionTurn(session.get('currentTurn'));
-      const phase = turnPhaseState(session.get('turnPhase'));
-      const attackState = await tx.get(attackStateRef);
-      const wolfAttackLocked = attackState?.exists === true &&
-        wolfAttackBlocksNormalMovement(attackState.data());
-      const decision = airspaceClosureTaskDecision(
-        task,
-        request.id,
-        phase,
-        currentTurn,
-        session.get('phase'),
-        Date.now(),
-        wolfAttackLocked,
-      );
-      if (decision.action === 'stale' || decision.action === 'retry') return decision;
-      if (decision.action === 'reschedule') return decision;
-      await parkAtOrdinaryAirspaceDeadline(tx, sessionRef, session, decision.closedAt);
-      return { action: 'parked' } as const;
-    }) as ParkingTransactionResult;
+    const parkingTransaction = (): Promise<ParkingTransactionResult> =>
+      getFirestore().runTransaction(async tx => {
+        const session = await tx.get(sessionRef);
+        if (!session.exists) return { action: 'stale' } as const;
+        const currentTurn = sessionTurn(session.get('currentTurn'));
+        const phase = turnPhaseState(session.get('turnPhase'));
+        const attackState = await tx.get(attackStateRef);
+        const wolfAttackLocked = attackState?.exists === true &&
+          wolfAttackBlocksNormalMovement(attackState.data());
+        const decision = airspaceClosureTaskDecision(
+          task,
+          request.id,
+          phase,
+          currentTurn,
+          session.get('phase'),
+          Date.now(),
+          wolfAttackLocked,
+        );
+        if (decision.action === 'stale' || decision.action === 'retry') return decision;
+        if (decision.action === 'reschedule') return decision;
+        await parkAtOrdinaryAirspaceDeadline(tx, sessionRef, session, decision.closedAt);
+        return { action: 'parked' } as const;
+      }) as Promise<ParkingTransactionResult>;
+
+    let result = await parkingTransaction();
+    const earlyByMs = Date.parse(task.deadlineAt) - Date.now();
+    if (result.action === 'retry' && earlyByMs > 0 && earlyByMs <= EARLY_DELIVERY_WAIT_LIMIT_MS) {
+      await new Promise(resolve => setTimeout(resolve, earlyByMs));
+      result = await parkingTransaction();
+    }
 
     if (result.action === 'retry') {
-      throw new Error('Cloud Tasks delivered before the authoritative task wake time.');
+      throw new HttpsError('unavailable', 'Cloud Tasks delivered before the authoritative task wake time; retrying.');
     }
     if (result.action === 'reschedule') {
       await enqueueAirspaceClosureTask(
