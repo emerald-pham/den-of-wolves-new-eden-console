@@ -3593,7 +3593,7 @@ it('hands the Battle Sheet to the Admiral once the Executive Officer seat is vac
   expect(await lockLongRange('admiral-1', 'admiral-after-vacancy')).toMatchObject({ choiceStatus: 'targets-required' });
 });
 
-it('holds the Admiral\'s locked hits for recovery when an Executive Officer is seated before targets are assigned (#628)', async () => {
+it('holds the Admiral\'s locked hits, assignable by no one, when an Executive Officer is seated before targets are assigned (#628)', async () => {
   admiralOperatesBattleSheet();
   await lockLongRange('admiral-1', 'admiral-lock-then-seat');
   seatAegisPlayer('xo-1', 'executive-officer');
