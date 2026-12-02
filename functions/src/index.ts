@@ -28734,7 +28734,10 @@ function wolfAttackDecisionSummary(
   const executiveOfficers = currentWolfAegisBattleSheetOperators(players, fleetGroupSnapshots, battleSheetOperator, state);
   const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
   const noConfiguredOperator = battleSheetOperator === 'admiral' ? 'no-configured-admiral' : 'no-configured-executive-officer';
-  const noCurrentOperator = battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
+  // #655: an AEGIS in the other part of a split fleet is named as such, not as a missing operator.
+  const aegisInOtherPart = !wolfAttackDefends(state, 'aegis');
+  const noCurrentOperator = aegisInOtherPart ? 'aegis-in-other-part'
+    : battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
   const actorForUid = (uid: unknown): WolfAttackDecisionActorProjection | undefined =>
     typeof uid === 'string' ? (() => {
       const player = players.find((candidate) => candidate.id === uid);
@@ -28802,7 +28805,9 @@ function wolfAttackDecisionSummary(
     // The targeting completion records a reason only for a missing Executive
     // Officer, so an `unavailable` record without one was uncharged, and a
     // `damaged` record names the damage state (#627).
-    const recordedReason = current?.reason === 'no-configured-executive-officer' ||
+    const recordedReason = (current?.reason === 'no-current-executive-officer' ||
+      current?.reason === 'no-current-admiral') && aegisInOtherPart ? noCurrentOperator
+      : current?.reason === 'no-configured-executive-officer' ||
       current?.reason === 'no-current-executive-officer' || current?.reason === 'no-configured-admiral' ||
       current?.reason === 'no-current-admiral' ? current.reason : undefined;
     const status = recorded === 'redirected' || recorded === 'passed' ? recorded : 'unavailable';

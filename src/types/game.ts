@@ -700,7 +700,9 @@ export interface WolfAttackDecisionSummary {
     reason?: 'no-configured-executive-officer' | 'executive-officer-disconnected' |
       'no-current-executive-officer' | 'waiting-for-commander' | 'waiting-for-force-field' |
       'no-targets' | 'uncharged' | 'damaged' | 'damage-unknown' |
-      'no-configured-admiral' | 'no-current-admiral' | 'admiral-disconnected';
+      'no-configured-admiral' | 'no-current-admiral' | 'admiral-disconnected' |
+      /** #655: AEGIS is in the other part of a split fleet. */
+      'aegis-in-other-part';
   }>;
   readonly forceField: Readonly<{
     status: 'pending' | 'selected' | 'passed' | 'unavailable' | 'not-needed';
@@ -715,7 +717,7 @@ export interface WolfAttackDecisionSummary {
     actionCount?: number;
     selectedActionCount?: number;
     reason?: 'automatic-progress-pending' | 'no-configured-executive-officer' | 'no-configured-admiral' |
-      'no-current-executive-officer' | 'no-current-admiral' | 'malformed-current-range';
+      'no-current-executive-officer' | 'no-current-admiral' | 'malformed-current-range' | 'aegis-in-other-part';
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
