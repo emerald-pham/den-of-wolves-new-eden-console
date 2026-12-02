@@ -27204,6 +27204,9 @@ export const declareWolfAttack = onCall<{
           ...(inputs.carryover ? { carryover: inputs.carryover } : {}),
           targetGroupId: inputs.targetGroupId,
           targetGroupVesselIds: [...inputs.targetGroupVesselIds],
+          // #648: while the fleet is split, only the attacked part reads the member attack view.
+          ...(wolfAttackActiveVesselIds(session).some((shipId) => !inputs.targetGroupVesselIds.includes(shipId))
+            ? { audienceGroupId: inputs.targetGroupId } : {}),
           ...(inputs.window.threatSiteCode ? { threatSiteCode: inputs.window.threatSiteCode } : {}),
           ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
           ...(inputs.pStationSequence ? { pStationSequence: inputs.pStationSequence } : {}),

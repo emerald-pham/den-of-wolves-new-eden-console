@@ -37,6 +37,8 @@ export interface WolfAttackMemberView {
    * now, published only while the attack is declared.
    */
   readonly battleSheetOperator?: WolfAttackBattleSheetOperator;
+  /** #648: on a split fleet, the attacked part; only its members (and facilitators) read this view. */
+  readonly audienceGroupId?: string;
   readonly redaction: readonly [
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
@@ -44,6 +46,10 @@ export interface WolfAttackMemberView {
 }
 
 export type WolfAttackBattleSheetOperator = 'executive-officer' | 'admiral';
+
+function audienceGroupId(value: unknown): value is string {
+  return typeof value === 'string' && /^fleet-[1-9][0-9]*$/.test(value);
+}
 
 function battleSheetOperator(value: unknown): value is WolfAttackBattleSheetOperator {
   return value === 'executive-officer' || value === 'admiral';
@@ -146,6 +152,9 @@ export function projectWolfAttackMemberView(input: Readonly<{
       !validInstant(state.deadlineAt)) {
     throw new Error('The private Wolf attack state is malformed.');
   }
+  if (state.audienceGroupId !== undefined && !audienceGroupId(state.audienceGroupId)) {
+    throw new Error('The attacked part of the fleet is malformed.');
+  }
   const results = state.memberResults === undefined ? [] : state.memberResults;
   if (!Array.isArray(results)) throw new Error('The committed Wolf attack audience results are malformed.');
   const projectedResults = results.map(resultProjection);
@@ -183,6 +192,7 @@ export function projectWolfAttackMemberView(input: Readonly<{
     deadlineAt: state.deadlineAt,
     serverTime: input.serverTime,
     visibility: 'members',
+    ...(state.audienceGroupId === undefined ? {} : { audienceGroupId: state.audienceGroupId }),
     ...(state.status === 'declared' && record(state.decisionSummary) &&
       battleSheetOperator(state.decisionSummary.battleSheetOperator)
       ? { battleSheetOperator: state.decisionSummary.battleSheetOperator } : {}),
@@ -198,7 +208,7 @@ export function isWolfAttackMemberView(value: unknown): value is WolfAttackMembe
   const allowed = new Set([
     'type', 'schemaVersion', 'sessionId', 'attackId', 'turn', 'revision', 'status', 'phase',
     'currentStep', 'range', 'deadlineAt', 'serverTime', 'visibility', 'remainingThreatCount',
-    'returningThreatCount', 'battleSheetOperator', 'redaction', 'results',
+    'returningThreatCount', 'battleSheetOperator', 'audienceGroupId', 'redaction', 'results',
   ]);
   const hasRemainingThreatCount = Object.hasOwn(value, 'remainingThreatCount');
   const hasReturningThreatCount = Object.hasOwn(value, 'returningThreatCount');
@@ -212,6 +222,7 @@ export function isWolfAttackMemberView(value: unknown): value is WolfAttackMembe
     WOLF_ATTACK_PUBLIC_STEPS.includes(value.currentStep as WolfAttackPublicStep) &&
     value.range === publicRange(value.currentStep as WolfAttackPublicStep) &&
     validInstant(value.deadlineAt) && validInstant(value.serverTime) && value.visibility === 'members' &&
+    (!Object.hasOwn(value, 'audienceGroupId') || audienceGroupId(value.audienceGroupId)) &&
     (!Object.hasOwn(value, 'battleSheetOperator') ||
       (value.status === 'declared' && battleSheetOperator(value.battleSheetOperator))) &&
     hasRemainingThreatCount === hasReturningThreatCount &&
