@@ -1716,6 +1716,11 @@ export interface GameSession {
   readonly debriefSnapshot?: SessionDebriefSnapshot;
   readonly pressDispatch?: PressDispatchState;
   readonly fleetTicker?: FleetTickerState;
+  /**
+   * Present only while the fleet is split: the vessels in the reader's part,
+   * which are the only ones its Press dispatches and ticker broadcasts reach.
+   */
+  readonly broadcastAudience?: { readonly vesselIds: readonly string[] };
   readonly maintenanceCycles?: Readonly<Record<string, MaintenanceCycle>>;
   /** Optional small-ship state; resources are always borrowed from hostShipId. */
   readonly smallShipStates?: Readonly<Partial<Record<SmallShipId, SmallShipState>>>;

@@ -2,6 +2,7 @@ import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { memberSessionProjection, memberSessionScope } from './memberSession';
 import { sessionDebriefProjection } from './sessionDebrief';
+import { fleetGroupRecord } from './fleetGroups';
 
 function wire(value: unknown): unknown {
   if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {
@@ -55,6 +56,12 @@ function closedHistorySession(session: DocumentSnapshot, sessionId: string,
     ...(projected.gameOutcome !== undefined ? { gameOutcome: projected.gameOutcome } : {}),
     ...(debriefSnapshot ? { debriefSnapshot } : {}),
   }) as Record<string, unknown>;
+}
+
+/** Whether the fleet is split, and the reader's whole group, read with the same snapshot. */
+function fleetSplitScope(groupValues: readonly unknown[], groupId: string) {
+  const own = groupValues.map(fleetGroupRecord).find(group => group?.id === groupId);
+  return { fleetSplit: groupValues.length > 1, fleetGroupVesselIds: own ? [...own.vesselIds] : [] };
 }
 
 /**
@@ -130,7 +137,8 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         assignedRoleId: actor.get('assignedRoleId') ?? null,
         activeConsoleRoleId: actor.get('activeConsoleRoleId') ?? null,
         session: withReaderDebrief(session, wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
-          presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid })) as Record<string, unknown>,
+          presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
+          ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId) })) as Record<string, unknown>,
         scope.groupId),
       };
     }, { readOnly: true });

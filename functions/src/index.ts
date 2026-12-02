@@ -588,7 +588,7 @@ import {
   applyResourceSteps,
   applyUnrestSteps,
 } from './shipCounterBatch';
-import { pressDispatchState } from './pressDispatchState';
+import { pressDispatchState, type PressDispatchState } from './pressDispatchState';
 import {
   INITIAL_SHUTTLE_DOCKINGS,
   activeShuttleDockingsForVessels,
@@ -859,13 +859,18 @@ import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
   FLEET_TICKER_PRIORITIES,
+  fleetTickerAudienceHasSource,
+  fleetTickerHasLiveSource,
   publishFleetTicker,
+  publishFleetTickerToStreams,
   recoverActivePressMessages,
+  repartitionFleetTicker,
   retireAirspaceFleetTicker,
   reconcileFleetTicker,
   fleetTickerState,
   type FleetTickerMessage,
   type FleetTickerState,
+  type FleetTickerStream,
   type FleetTickerTransmission,
 } from './fleetTickerState';
 import {
@@ -1559,38 +1564,41 @@ function fleetTickerForMutation(
   return changed ? { ...currentState, current, queued, revision: currentState.revision + 1 } : currentState;
 }
 
+/**
+ * Seed the ATC baseline into each empty stream. While the fleet is split every
+ * part is checked on its own, so one part emptying never reseeds another; an
+ * active Admiral's warning holds only the combined stream and AEGIS's part.
+ */
 function fleetTickerBaseline(
   sessionId: string,
   session: DocumentSnapshot,
   state: FleetTickerState,
   now: string,
 ): FleetTickerState {
-  if (state.current !== null || state.queued.length > 0 || session.get('phase') === 'closed') {
-    return state;
-  }
+  if (session.get('phase') === 'closed') return state;
   const phase = turnPhaseState(session.get('turnPhase'));
   if (phase?.timerPause) return state;
   const redAlert = session.get('fleetRedAlert') as { active?: unknown } | undefined;
-  if (redAlert?.active === true) return state;
   const debrief = session.get('debriefMode') as { active?: unknown } | undefined;
   if (debrief?.active === true) return state;
 
   const turn = sessionTurn(session.get('currentTurn'));
-  if (turn === 0) {
-    return publishFleetTicker(sessionId, state, {
-      source: 'automatic', priority: FLEET_TICKER_PRIORITIES.turnZero,
-      text: FLEET_TICKER_COPY.turnZero, tone: 'normal', gap: 'long',
-      sourceId: TURN_ZERO_ATC_SOURCE_ID,
-    }, now);
-  }
-  if (!phase || phase.turn !== turn) return state;
-  const airspace = tickerAirspaceState(phase, now);
-  return publishFleetTicker(sessionId, state, {
+  const airspace = phase && phase.turn === turn ? tickerAirspaceState(phase, now) : undefined;
+  const input: FleetTickerTransmission | undefined = turn === 0 ? {
+    source: 'automatic', priority: FLEET_TICKER_PRIORITIES.turnZero,
+    text: FLEET_TICKER_COPY.turnZero, tone: 'normal', gap: 'long',
+    sourceId: TURN_ZERO_ATC_SOURCE_ID,
+  } : airspace === undefined ? undefined : {
     source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
     text: airspace === 'restricted'
       ? FLEET_TICKER_COPY.airspaceClosed : FLEET_TICKER_COPY.airspaceOpen,
     tone: 'normal', gap: 'long', sourceId: `airspace:${turn}:${airspace}`,
-  }, now);
+  };
+  if (input === undefined) return state;
+  const aegisGroupId = fleetTickerState(state).split?.aegisGroupId;
+  return publishFleetTickerToStreams(sessionId, state, input, now, (stream, groupId) =>
+    stream.current === null && stream.queued.length === 0 &&
+    !(redAlert?.active === true && (groupId === null || groupId === aegisGroupId)));
 }
 
 /**
@@ -1605,10 +1613,15 @@ function fleetTickerFiniteFallback(
   state: FleetTickerState,
   now: string,
 ): FleetTickerState {
-  const current = state.current;
-  if (current?.source !== 'automatic' || current.passCount === undefined ||
-      !current.sourceId?.startsWith('red-alert:')) return state;
-  if ([current, ...state.queued].some(entry => entry?.source === 'press')) return state;
+  const needsFallback = (stream: FleetTickerStream): boolean => {
+    const current = stream.current;
+    return current?.source === 'automatic' && current.passCount !== undefined &&
+      current.sourceId?.startsWith('red-alert:') === true &&
+      ![current, ...stream.queued].some(entry => entry?.source === 'press');
+  };
+  if (!needsFallback(state) && !Object.values(fleetTickerState(state).split?.parts ?? {}).some(needsFallback)) {
+    return state;
+  }
 
   const phase = turnPhaseState(session.get('turnPhase'));
   const turn = sessionTurn(session.get('currentTurn'));
@@ -1628,7 +1641,8 @@ function fleetTickerFiniteFallback(
       }
       : undefined;
   if (fallback === undefined) return state;
-  return publishFleetTicker(sessionId, state, fallback, now);
+  // While split, only a stream that just stood down receives its fallback.
+  return publishFleetTickerToStreams(sessionId, state, fallback, now, needsFallback);
 }
 
 /** Seed an authoritative ATC baseline without disturbing an active stream. */
@@ -1689,10 +1703,30 @@ function publishPressFleetTicker(
   const state = fleetTickerForMutation(sessionId, session, now);
   return publishFleetTicker(
     sessionId,
-    retireAirspaceFleetTicker(state, now),
+    retireAirspaceFleetTicker(state, now, undefined, input.audienceGroupId),
     input,
     now,
   );
+}
+
+/**
+ * The part a player's broadcast reaches while the fleet is split, or none
+ * while it is whole. A player whose group has no part reaches no part.
+ */
+function splitBroadcastAudience(session: DocumentSnapshot, player: DocumentSnapshot): string | undefined {
+  if (fleetTickerState(session.get('fleetTicker')).split === undefined) return undefined;
+  const groupId = player.get('fleetGroupId');
+  return typeof groupId === 'string' && /^fleet-[1-9][0-9]*$/.test(groupId) ? groupId : 'no-fleet-group';
+}
+
+/** The dispatches on one part's stream; an unsplit fleet keeps every dispatch. */
+function pressDispatchesForAudience(
+  dispatches: PressDispatchState['dispatches'],
+  ticker: FleetTickerState,
+  audienceGroupId: string | undefined,
+): PressDispatchState['dispatches'] {
+  return audienceGroupId === undefined ? dispatches
+    : dispatches.filter(({ id }) => fleetTickerAudienceHasSource(ticker, audienceGroupId, id));
 }
 
 function pressMessageIds(state: FleetTickerState): ReadonlySet<string> {
@@ -19693,6 +19727,40 @@ function scoutTaxiMembershipChanged() {
   return commandError('failed-precondition', 'Fleet membership or navigation changed; refresh before sending the taxi.', 'conflict');
 }
 
+/**
+ * The ticker and dispatch fields a fleet partition changes. While the fleet is
+ * split, players may not communicate between its parts, so each part keeps its
+ * own stream, following the ships it came from; parts that rejoin merge, and a
+ * fleet back in one group returns to the combined stream. Dispatches running
+ * in no stream afterwards leave the Press record. Empty when nothing changes.
+ */
+function partitionedBroadcastFields(
+  sessionId: string,
+  session: DocumentSnapshot,
+  previousGroups: readonly FleetGroupRecord[],
+  plan: { readonly groups: readonly FleetGroupRecord[]; readonly memberGroups: Readonly<Record<string, string>> },
+): Record<string, unknown> {
+  const now = new Date().toISOString();
+  const pressHolderUid = session.get('pressHolderUid');
+  const pressGroupId = typeof pressHolderUid === 'string' ? plan.memberGroups[pressHolderUid] : undefined;
+  const aegisGroupId = plan.groups.find(group => group.vesselIds.includes('aegis'))?.id;
+  const fleetTicker = fleetTickerBaseline(sessionId, session, repartitionFleetTicker(
+    fleetTickerForMutation(sessionId, session, now), {
+      groups: plan.groups.map(group => ({ id: group.id, sourceGroupIds: previousGroups
+        .filter(previous => previous.vesselIds.some(vesselId => group.vesselIds.includes(vesselId)))
+        .map(previous => previous.id) })),
+      ...(pressGroupId === undefined ? {} : { pressGroupId }),
+      ...(aegisGroupId === undefined ? {} : { aegisGroupId }),
+      salt: randomUUID(),
+    }, now), now);
+  const priorSplit = fleetTickerState(session.get('fleetTicker')).split;
+  if (isDeepStrictEqual(priorSplit, fleetTickerState(fleetTicker).split)) return {};
+  const current = pressDispatchState(session.get('pressDispatch'));
+  const dispatches = current.dispatches.filter(({ id }) => fleetTickerHasLiveSource(fleetTicker, id));
+  return dispatches.length === current.dispatches.length ? { fleetTicker }
+    : { fleetTicker, pressDispatch: { dispatches, revision: current.revision + 1 } };
+}
+
 interface FleetPartitionReply { readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[] }
 function isFleetPartitionReply(value: unknown): value is FleetPartitionReply {
   return isRecord(value) && Object.keys(value).every(key => ['status', 'navigationRevision', 'groupIds'].includes(key)) &&
@@ -19822,6 +19890,10 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
         const changed = !isDeepStrictEqual(groups, plan.groups) || missionMigrations.length > 0 || shuttleAudienceChanges.length > 0;
         const revision = data.expectedNavigationRevision + (changed ? 1 : 0);
         const nextPartitionRevision = (partitionRevision as number) + (changed ? 1 : 0);
+        const tickerFields = partitionedBroadcastFields(data.sessionId, session, groups, plan);
+        if (!changed && Object.keys(tickerFields).length > 0) {
+          writes.update(db.doc(`sessions/${data.sessionId}`), { ...tickerFields, updatedAt: FieldValue.serverTimestamp() });
+        }
         if (changed) {
           const boaChoiceSessionFields = boaChoices.applyMigrations(writes, data.sessionId, boaChoiceMigrations, {
             timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
@@ -19829,6 +19901,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           writes.update(db.doc(`sessions/${data.sessionId}`), {
             fleetPartitionRevision: nextPartitionRevision,
             ...boaChoiceSessionFields,
+            ...tickerFields,
             updatedAt: FieldValue.serverTimestamp(),
           });
           for (const group of plan.groups) writes.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`), {
@@ -48786,8 +48859,11 @@ export const setFleetRedAlert = onCall<{
         };
         if (data.active && !current?.active) fleetRedAlert.raisedAt = new Date(now).toISOString();
         else if (lastRaisedAt !== undefined) fleetRedAlert.raisedAt = new Date(lastRaisedAt).toISOString();
+        // While split, the warning and Stand Down reach only the part holding AEGIS.
+        const split = fleetTickerState(session.get('fleetTicker')).split;
+        const audience = split === undefined ? {} : { audienceGroupId: split.aegisGroupId ?? 'no-fleet-group' };
         const phase = turnPhaseState(session.get('turnPhase'));
-        const turnPhase = phase?.turn === sessionTurn(session.get('currentTurn')) &&
+        const turnPhase = split === undefined && phase?.turn === sessionTurn(session.get('currentTurn')) &&
           phase.airspace.tickerActive
           ? { ...phase, airspace: { ...phase.airspace, tickerActive: false } }
           : undefined;
@@ -48795,12 +48871,12 @@ export const setFleetRedAlert = onCall<{
           ? publishSessionFleetTicker(data.sessionId, session, {
             source: 'admiral', priority: FLEET_TICKER_PRIORITIES.admiral,
             text: formatAdmiralTickerCopy(text),
-            tone: 'danger', sourceId: `red-alert:${fleetRedAlert.revision}`,
+            tone: 'danger', sourceId: `red-alert:${fleetRedAlert.revision}`, ...audience,
           }, serverTime)
           : publishSessionFleetTicker(data.sessionId, session, {
             source: 'automatic', priority: FLEET_TICKER_PRIORITIES.admiral,
             text: FLEET_TICKER_COPY.standDown, tone: 'normal', passCount: 2,
-            sourceId: `red-alert:${fleetRedAlert.revision}`,
+            sourceId: `red-alert:${fleetRedAlert.revision}`, ...audience,
           }, serverTime);
         const fleetTicker = data.active
           ? publishedTicker
@@ -48811,8 +48887,11 @@ export const setFleetRedAlert = onCall<{
           ...(turnPhase ? { turnPhase } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        writeFleetTickerAudit(writes, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
-          fleetTicker.current?.id, serverTime);
+        // Every member can list session events, so a part's warning leaves no event there.
+        if (split === undefined) {
+          writeFleetTickerAudit(writes, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
+            fleetTicker.current?.id, serverTime);
+        }
       return { kind: 'commit', reply: fleetRedAlert, writes: writes.writes };
     };
     const { reply } = fingerprint
@@ -48864,19 +48943,28 @@ export const publishPressDispatch = onCall<{
         ],
         revision: data.expectedRevision + 1,
     };
+    // While the fleet is split the dispatch reaches only the Press Officer's part.
+    const audienceGroupId = splitBroadcastAudience(session, player);
     const phase = turnPhaseState(session.get('turnPhase'));
-    const turnPhase = phase?.turn === sessionTurn(session.get('currentTurn')) &&
+    // The shared airspace flag is fleet-wide; a part's dispatch must not move it.
+    const turnPhase = audienceGroupId === undefined && phase?.turn === sessionTurn(session.get('currentTurn')) &&
       phase.airspace.tickerActive
       ? { ...phase, airspace: { ...phase.airspace, tickerActive: false } }
       : undefined;
     const fleetTicker = publishPressFleetTicker(data.sessionId, session, {
       source: 'press', priority: FLEET_TICKER_PRIORITIES.press,
       text: `SNN // ${data.text}`, tone: 'normal', gap: 'long', sourceId: dispatchId,
+      ...(audienceGroupId === undefined ? {} : { audienceGroupId }),
     }, serverTime);
+    const reply = { ...pressDispatch,
+      dispatches: pressDispatchesForAudience(pressDispatch.dispatches, fleetTicker, audienceGroupId) };
     // The ticker audit is written before the session update, as before.
     const writes = recordCommandWrites();
-    writeFleetTickerAudit(writes, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
-    return { kind: 'commit', reply: pressDispatch, writes: [...writes.writes, { kind: 'update', reference: ref, fields: {
+    // Every member can list session events, so a part's broadcast leaves no event there.
+    if (audienceGroupId === undefined) {
+      writeFleetTickerAudit(writes, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
+    }
+    return { kind: 'commit', reply, writes: [...writes.writes, { kind: 'update', reference: ref, fields: {
       pressDispatch,
       fleetTicker,
       ...(turnPhase ? { turnPhase } : {}),
@@ -48922,18 +49010,19 @@ export const dismissPressDispatch = onCall<{
       () => requireActiveGameplayPhase(session),
     );
     const step = (): CommandStepResult<PressDispatchReply> => {
-      if (!current.dispatches.some(dispatch => dispatch.id === data.dispatchId)) {
+      // While split, Press may withdraw only a dispatch running in its own part.
+      const audienceGroupId = splitBroadcastAudience(session, player);
+      const priorTicker = fleetTickerForMutation(data.sessionId, session, serverTime);
+      if (!current.dispatches.some(dispatch => dispatch.id === data.dispatchId) ||
+          (audienceGroupId !== undefined && !fleetTickerAudienceHasSource(priorTicker, audienceGroupId, data.dispatchId))) {
         throw commandError('failed-precondition', 'That press dispatch is no longer active.', 'stale-revision');
       }
-      const pressDispatch = {
-        dispatches: current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
-        revision: data.expectedRevision + 1,
-    };
     const dismissedTicker = dismissFleetTickerSource(
       data.sessionId,
-      fleetTickerForMutation(data.sessionId, session, serverTime),
+      priorTicker,
       data.dispatchId,
       serverTime,
+      audienceGroupId,
     );
     const fleetTicker = fleetTickerFiniteFallback(
       data.sessionId,
@@ -48941,15 +49030,27 @@ export const dismissPressDispatch = onCall<{
       fleetTickerBaseline(
         data.sessionId,
         session,
-        retireAirspaceFleetTicker(dismissedTicker, serverTime),
+        retireAirspaceFleetTicker(dismissedTicker, serverTime, undefined, audienceGroupId),
         serverTime,
       ),
       serverTime,
     );
+    // A copy another part still runs keeps its dispatch until that part withdraws it or rejoins.
+    const stillRunning = audienceGroupId !== undefined && fleetTickerHasLiveSource(fleetTicker, data.dispatchId);
+      const pressDispatch = {
+        dispatches: stillRunning ? current.dispatches
+          : current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
+        revision: data.expectedRevision + 1,
+    };
+    const reply = { ...pressDispatch,
+      dispatches: pressDispatchesForAudience(pressDispatch.dispatches, fleetTicker, audienceGroupId) };
     // The ticker audit is written before the session update, as before.
     const writes = recordCommandWrites();
-    writeFleetTickerAudit(writes, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
-    return { kind: 'commit', reply: pressDispatch, writes: [...writes.writes, { kind: 'update', reference: ref,
+    // Every member can list session events, so a part's withdrawal leaves no event there.
+    if (audienceGroupId === undefined) {
+      writeFleetTickerAudit(writes, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
+    }
+    return { kind: 'commit', reply, writes: [...writes.writes, { kind: 'update', reference: ref,
       fields: { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() } }] };
     };
     const { reply } = fingerprint
