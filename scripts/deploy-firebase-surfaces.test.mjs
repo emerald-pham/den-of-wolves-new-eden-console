@@ -12,13 +12,28 @@ import { listDefaultCodebaseFunctions } from './verify-deployment.mjs';
 const namedTargets = count => Array.from({ length: count }, (_, index) => 'functions:callable' + index);
 const project = 'demo-deploy-batches';
 
-test('the complete 216-name release is deployed once in bounded batches before its surfaces', () => {
+// #639: Firestore rules land before any Function, so a key the new Functions
+// start writing is already accepted by the rules members read it through, and
+// Hosting lands last, after every backend update has succeeded.
+test('the complete 216-name release lands its rules first, then bounded Function batches, then Hosting', () => {
   const functions = namedTargets(216);
   const batches = deploymentBatches(['hosting', 'firestore', ...functions].join(','));
-  assert.equal(batches.length, 23);
-  assert.ok(batches.slice(0, -1).every(batch => batch.length <= 10));
-  assert.deepEqual(batches.slice(0, -1).flat(), functions);
-  assert.deepEqual(batches.at(-1), ['hosting', 'firestore']);
+  assert.equal(batches.length, 24);
+  assert.deepEqual(batches[0], ['firestore']);
+  assert.ok(batches.slice(1, -1).every(batch => batch.length <= 10));
+  assert.deepEqual(batches.slice(1, -1).flat(), functions);
+  assert.deepEqual(batches.at(-1), ['hosting']);
+});
+
+test('a failed rules deployment publishes no Function and no Hosting', async () => {
+  const calls = [];
+  await assert.rejects(deployFirebaseSurfaces({ project,
+    deployOnly: ['hosting', 'firestore', ...namedTargets(3)].join(','), log: () => {},
+    run: async (command, args) => {
+      calls.push(args[args.indexOf('--only') + 1]);
+      throw new Error('rules compilation failed');
+    } }), /rules compilation failed/);
+  assert.deepEqual(calls, ['firestore']);
 });
 
 test('broad, duplicate, malformed and empty selectors fail before any deployment', async () => {
@@ -32,12 +47,12 @@ test('broad, duplicate, malformed and empty selectors fail before any deployment
   }
 });
 
-test('surface-only releases retain their exact selector and explicit pinned CLI controls', async () => {
+test('surface-only releases land rules before Hosting with explicit pinned CLI controls', async () => {
   const calls = [];
   await deployFirebaseSurfaces({ project, deployOnly: 'hosting,firestore',
     run: async (...args) => { calls.push(args); }, log: () => {} });
-  assert.deepEqual(calls, [['npx', ['--yes', 'firebase-tools@15.29.0', 'deploy',
-    '--project', project, '--only', 'hosting,firestore', '--non-interactive', '--force']]]);
+  assert.deepEqual(calls, ['firestore', 'hosting'].map(only => ['npx', ['--yes', 'firebase-tools@15.29.0', 'deploy',
+    '--project', project, '--only', only, '--non-interactive', '--force']]));
 });
 
 test('the next batch waits for the prior provider deployment to finish', async () => {
@@ -62,10 +77,11 @@ test('a failed Function batch stops the release before later Functions or Hostin
     deployOnly: [...namedTargets(21), 'hosting', 'firestore'].join(','), log: () => {},
     run: async (command, args) => {
       calls.push(args[args.indexOf('--only') + 1]);
-      if (calls.length === 2) throw new Error('provider 429');
+      if (calls.length === 3) throw new Error('provider 429');
     } }), /provider 429/);
-  assert.equal(calls.length, 2);
-  assert.ok(calls.every(selector => !selector.includes('hosting') && !selector.includes('firestore')));
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0], 'firestore');
+  assert.ok(calls.every(selector => !selector.includes('hosting')));
 });
 
 test('invalid project input is rejected without invoking the CLI', async () => {
