@@ -537,3 +537,78 @@ it('replays a committed eligibility receipt as release 0.5.86 stored it', async 
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['a dead Dione captain to the AEGIS', 'dione-captain', 'fleet-2', 'comms-officer', 'fleet-1', 'aegis', 'dead'],
+  ['a late joiner to the Dione', null, 'fleet-1', 'vip-host', 'fleet-2', 'dione', 'late'],
+  ['a dead Dione captain to the Gorgoneion docked at the AEGIS', 'dione-captain', 'fleet-2', 'gorgoneion-captain', 'fleet-1', 'aegis', 'dead'],
+] as const)('places %s in the separated group that holds the new role’s ship (#646)',
+  async (_label, assignedRoleId, fromGroupId, replacementRoleId, toGroupId, berthShipId, reason) => {
+    mock.session = {
+      ...mock.session, fleetPartitionRevision: 3,
+      activeRoleIds: ['admiral', 'dione-captain'], activeVesselIds: ['aegis', 'dione'],
+      shipGalacticCoordinates: { aegis: '1413', dione: '5143' }, shipNavigationLogs: {},
+      smallShipStates: { gorgoneion: {
+        id: 'gorgoneion', hostShipId: 'aegis', dockingRevision: 1, population: 1_000, unrest: 0,
+        cycle: { step: 0, revision: 0, results: {}, charges: [] },
+      } },
+    };
+    Object.assign(mock.target, { assignedRoleId, activeConsoleRoleId: assignedRoleId, fleetGroupId: fromGroupId });
+    mock.actor.fleetGroupId = 'fleet-1';
+    const groups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: fromGroupId === 'fleet-1' ? ['gm-1', 'player-1'] : ['gm-1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: fromGroupId === 'fleet-2' ? ['player-1'] : [],
+        ...(fromGroupId === 'fleet-2' ? { memberShipIds: { 'player-1': 'dione' } } : {}) },
+    ];
+    const defaultGet = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (ref: { path: string }) => ref.path === 'sessions/s1/fleetGroups'
+      ? { exists: true, docs: groups.map(group => snapshot(group, `sessions/s1/fleetGroups/${group.id}`)) }
+      : defaultGet(ref));
+    mock.eligibility = { eligible: true, reason, revision: 1 };
+
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'replacement-across-split',
+      targetUid: 'player-1', replacementRoleId, expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+
+    expect(mock.update).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'sessions/s1/players/player-1' }),
+      expect.objectContaining({ replacementRoleId, fleetGroupId: toGroupId }),
+    );
+    const groupWrite = (id: string) => mock.update.mock.calls.find(([ref]) => ref.path === `sessions/s1/fleetGroups/${id}`)?.[1];
+    expect(groupWrite(fromGroupId)?.memberUids).not.toContain('player-1');
+    expect(groupWrite(fromGroupId)?.memberShipIds ?? {}).not.toHaveProperty('player-1');
+    expect(groupWrite(toGroupId)).toMatchObject({
+      memberUids: expect.arrayContaining(['player-1']), memberShipIds: { 'player-1': berthShipId },
+    });
+    expect(mock.set.mock.calls.find(([ref]) => ref.path === 'sessions/s1/playerDiscoveries/player-1')?.[1])
+      .toMatchObject({ groupId: toGroupId });
+  });
+
+it('keeps a replacement inside the same separated group without moving anyone (#646)', async () => {
+  mock.session = {
+    ...mock.session, fleetPartitionRevision: 3,
+    activeRoleIds: ['admiral', 'dione-captain'], activeVesselIds: ['aegis', 'dione'],
+    shipGalacticCoordinates: { aegis: '1413', dione: '5143' }, shipNavigationLogs: {},
+  };
+  Object.assign(mock.target, { assignedRoleId: 'admiral', fleetGroupId: 'fleet-1' });
+  const groups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm-1', 'player-1'], memberShipIds: { 'player-1': 'aegis' } },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] },
+  ];
+  const defaultGet = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (ref: { path: string }) => ref.path === 'sessions/s1/fleetGroups'
+    ? { exists: true, docs: groups.map(group => snapshot(group, `sessions/s1/fleetGroups/${group.id}`)) }
+    : defaultGet(ref));
+  mock.eligibility = { eligible: true, reason: 'dead', revision: 1 };
+
+  await expect(assignReplacementRole.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'replacement-same-group',
+    targetUid: 'player-1', replacementRoleId: 'comms-officer', expectedRevision: 1, expectedSetupRevision: 4,
+  }))).resolves.toMatchObject({ status: 'committed' });
+  expect(mock.update).toHaveBeenCalledWith(
+    expect.objectContaining({ path: 'sessions/s1/players/player-1' }),
+    { replacementRoleId: 'comms-officer', replacementStatus: null, activeConsoleRoleId: null, seatId: null },
+  );
+  expect(mock.update.mock.calls.some(([ref]) => String(ref.path).startsWith('sessions/s1/fleetGroups/'))).toBe(false);
+});
