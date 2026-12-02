@@ -13,6 +13,9 @@ import { parseBoaRecyclingLedger } from './boaRecycling';
 import { parseMaliadesState } from './maliadesState';
 import { maliadesOperationalView } from './maliadesOperationalView';
 import { publicShipActionClosures } from './shipActionClosures';
+import {
+  fleetTickerAudienceHasSource, fleetTickerAudienceView, fleetTickerState,
+} from './fleetTickerState';
 
 export interface MemberSessionScope {
   readonly groupId: string;
@@ -20,6 +23,10 @@ export interface MemberSessionScope {
   readonly craftIds?: readonly string[];
   readonly actorUid?: string;
   readonly presidentialBallotSubmitted?: boolean;
+  /** True while the fleet has more than one group; read with the source documents. */
+  readonly fleetSplit?: boolean;
+  /** Every vessel in the reader's fleet group, including for Press, whose vessel scope is empty. */
+  readonly fleetGroupVesselIds?: readonly string[];
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -247,8 +254,35 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
       (ships.has(String(record(entry).shipId)) || pressCraft.has(String(record(entry).shuttleId))));
   result.confettiUsedShipIds = (Array.isArray(root.confettiUsedShipIds) ? root.confettiUsedShipIds : [])
     .filter(id => ships.has(String(id)) || craft.has(String(id)));
+  if (scope.groupId !== 'gm') projectBroadcastAudience(root, scope, result);
   result.memberSessionScope = { groupId: scope.groupId, vesselIds: [...ships], craftIds: [...craft] };
   return result;
+}
+
+/**
+ * While the fleet is split, players may not communicate between its parts.
+ * Each reader receives only its own part's ticker stream, the dispatches on
+ * it and, when the part holds AEGIS, the Admiral's warning. An unsplit fleet
+ * keeps the combined stream unchanged.
+ */
+function projectBroadcastAudience(
+  root: Record<string, unknown>,
+  scope: MemberSessionScope,
+  result: Record<string, unknown>,
+): void {
+  if (scope.fleetSplit === true) result.broadcastAudience = { vesselIds: [...(scope.fleetGroupVesselIds ?? [])] };
+  if (root.fleetTicker === undefined || fleetTickerState(root.fleetTicker).split === undefined) return;
+  result.fleetTicker = fleetTickerAudienceView(root.fleetTicker, scope.groupId);
+  const dispatch = record(root.pressDispatch);
+  const dispatches = Array.isArray(dispatch.dispatches) ? dispatch.dispatches : [];
+  result.pressDispatch = {
+    dispatches: dispatches.filter((entry) => typeof record(entry).id === 'string' &&
+      fleetTickerAudienceHasSource(root.fleetTicker, scope.groupId, String(record(entry).id))),
+    // Another part's publications must not move this reader's counter.
+    revision: scope.actorUid !== undefined && root.pressHolderUid === scope.actorUid &&
+      Number.isSafeInteger(dispatch.revision) ? dispatch.revision : 0,
+  };
+  if (!(scope.fleetGroupVesselIds ?? []).includes('aegis')) delete result.fleetRedAlert;
 }
 
 

@@ -593,6 +593,11 @@ export function fleetTickerAudienceView(value: unknown, groupId: string): FleetT
   return state.split.parts[groupId] ?? emptyFleetTickerState();
 }
 
+/** The facilitator's combined stream, without the split audiences or their key. */
+export function combinedFleetTicker(value: unknown): FleetTickerStream {
+  return streamOnly(fleetTickerState(value));
+}
+
 /** True when the reader's stream still carries a live copy from this source. */
 export function fleetTickerAudienceHasSource(value: unknown, groupId: string, sourceId: string): boolean {
   const view = fleetTickerAudienceView(value, groupId);
