@@ -1016,3 +1016,88 @@ it('replays a Vulcan Additional Labour receipt as the previous release (0.5.87) 
     vi.useRealTimers();
   }
 });
+
+// A craft Captain commands the craft only from the part of the fleet the craft
+// is docked in (#647). A scout taxi that carried the Captain away leaves the
+// craft's console behind; the facilitator stays exempt.
+describe('small-craft Captain consoles in a split fleet (#647)', () => {
+  const splitWithCaptainAt = (captainShipId: 'aegis' | 'dione') => {
+    mock.session.fleetPartitionRevision = 1;
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: captainShipId === 'aegis' ? ['u1'] : ['crew-a'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: captainShipId === 'dione' ? ['u1'] : ['crew-d'] },
+    ];
+  };
+
+  beforeEach(() => {
+    mock.role = 'player';
+    mock.session.activeVesselIds = ['aegis', 'dione'];
+  });
+
+  it('refuses small-ship maintenance from a Captain in another part than the docked craft', async () => {
+    mock.replacementRoleId = 'gorgoneion-captain';
+    mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
+    splitWithCaptainAt('dione');
+
+    await expect(runSmallShipMaintenance.run(request({
+      ...maintenanceBase, instanceId: undefined, requestId: 'split-maintenance',
+    }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('keeps small-ship maintenance working for a Captain in the craft\'s own part', async () => {
+    mock.replacementRoleId = 'gorgoneion-captain';
+    mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
+    splitWithCaptainAt('aegis');
+
+    await expect(runSmallShipMaintenance.run(request({
+      ...maintenanceBase, instanceId: undefined, requestId: 'split-maintenance-same-part',
+    }))).resolves.toMatchObject({ status: 'committed', action: 'begin' });
+  });
+
+  const vulcanSession = () => {
+    mock.replacementRoleId = 'vulcan-captain';
+    mock.session = {
+      ...mock.session,
+      turnPhase: { turn: 1, airspace: { state: 'lifted' } },
+      shipResources: {
+        aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 },
+        dione: { ore: 0, fuel: 3, food: 2, water: 4, materials: 0, securityTeams: 2 },
+      },
+      shipDamage: {},
+      smallShipStates: { vulcan: {
+        ...emptySmallShipState('vulcan', 'aegis'),
+        cycle: { step: 5, revision: 0, turn: 1, results: {}, charges: ['additional-labour-1'] },
+      } },
+      maintenanceCycles: {
+        aegis: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] },
+        dione: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] },
+      },
+    };
+  };
+  const labour = {
+    sessionId: 's1', requestId: 'split-labour', expectedRevision: 0, targetExpectedRevision: 0,
+    sourceConsoleId: 'additional-labour-1', targetShipId: 'aegis', targetConsoleId: 'jump-drive',
+  };
+
+  it('refuses Vulcan Additional Labour from a Captain in another part than the docked craft', async () => {
+    vulcanSession();
+    splitWithCaptainAt('dione');
+
+    await expect(runVulcanAdditionalLabour.run(request(labour)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('refuses Vulcan Additional Labour aimed at a ship in another part of the fleet', async () => {
+    vulcanSession();
+    splitWithCaptainAt('aegis');
+
+    await expect(runVulcanAdditionalLabour.run(request({ ...labour, targetShipId: 'dione', targetConsoleId: 'hydroponics' })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+});

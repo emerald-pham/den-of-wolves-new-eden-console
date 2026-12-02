@@ -5985,3 +5985,12 @@ it('#628 review nit: delivers a range summary waiting for a configured operator 
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
   }
 });
+
+// While the fleet is split, the member projection names the reader's part (ticket 644).
+it('hydrates the ships a split fleet part reaches, and nothing for a whole fleet or malformed value', () => {
+  expect(sessionFrom('split', { ...sessionData(12), broadcastAudience: { vesselIds: ['aegis', 'dione'] } })
+    .broadcastAudience).toEqual({ vesselIds: ['aegis', 'dione'] });
+  expect(sessionFrom('whole', sessionData(12)).broadcastAudience).toBeUndefined();
+  expect(sessionFrom('malformed', { ...sessionData(12), broadcastAudience: { vesselIds: ['aegis', 7] } })
+    .broadcastAudience).toBeUndefined();
+});

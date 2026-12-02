@@ -13,6 +13,7 @@ import {
   type BaseCapybaraCargoType,
 } from './baseCapybaraCargoTransfer';
 import { isResourceShipId } from './resources';
+import { readFleetParts, requireSmallCraftCaptainAdmitted } from './fleetPartAdmission';
 import { replacementRoleAvailable, replacementRoleFor } from './replacementRoles';
 import { vesselModeForConfiguration } from './gameSetup';
 import { turnPhaseState } from './turnZero';
@@ -215,6 +216,7 @@ export const transferBaseCapybaraCargo = onCall<{
       tx.get(sessionRef), tx.get(actorRef), tx.get(playersRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, command.sessionId, session);
     let activeRoleHolderUid = '';
     type Fresh = Readonly<{ currentCycle: number; result: ReturnType<typeof resolveBaseCapybaraCargoTransfer> }>;
     // Every check a new transfer ran before, in the same order; a replay never runs it.
@@ -254,6 +256,8 @@ export const transferBaseCapybaraCargo = onCall<{
       if (!smallShipRecord || smallShipRecord.hostShipId !== command.expectedHostShipId) {
         failClosed('The Capybara dock changed. Refresh before transferring.');
       }
+      // The Captain moves cargo only from the host's part of a split fleet (#647).
+      requireSmallCraftCaptainAdmitted(fleetParts, uid, { hostShipId: command.expectedHostShipId });
       if (isSmallShipInMutiny(smallShipRecord)) {
         failClosed('Base Capybara is in mutiny and cannot be used until a new captain is installed.');
       }

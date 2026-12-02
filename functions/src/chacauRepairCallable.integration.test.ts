@@ -12,7 +12,12 @@ const mock = vi.hoisted(() => {
       get: (field: string) => fields?.[field], data: () => fields,
     };
   };
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // #647: a fleet-group collection read returns every stored part.
+  const groupDocs = (path: string) => ({ docs: [...documents.keys()]
+    .filter((key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/'))
+    .map((key) => snapshot(key)) });
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? groupDocs(target.path) : snapshot(target.path));
   const set = vi.fn((target: { path: string }, fields: Fields) => documents.set(target.path, { ...fields }));
   const update = vi.fn((target: { path: string }, fields: Fields) => {
     const current = { ...(documents.get(target.path) ?? {}) };
@@ -326,4 +331,22 @@ it('refuses a first Chacau repair request from a caller who does not hold the cr
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.documents.has('sessions/s1/commandReceipts/first-from-non-holder')).toBe(false);
+});
+
+// #647: a scout taxi carried the Refinery 124 Engineer into AEGIS's part; Refinery 124 stayed in the other part.
+it('refuses a Chacau repair from a Refinery 124 Engineer console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, fleetPartitionRevision: 1, activeVesselIds: ['refinery-124', 'aegis'],
+    shuttleDockings: [{ shuttleId: 'chacau', shipId: 'aegis', dockedAt: 'now' }],
+    shipDamage: { ...session.shipDamage as Fields, aegis: { damagedSystemIds: ['reactor'], destroyed: false } },
+    shipResources: { ...session.shipResources as Fields,
+      aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 12, securityTeams: 9 } } });
+  put('sessions/s1/players/holder', { ...mock.documents.get('sessions/s1/players/holder')!, fleetGroupId: 'fleet-2' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['refinery-124'], memberUids: [] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['holder'],
+    memberShipIds: { holder: 'aegis' } });
+  await expect(repairConsolesFromChacau.run(request({ ...command, requestId: 'cross-part',
+    expectedHostShipId: 'aegis', systemIds: ['reactor'] })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
 });

@@ -384,6 +384,7 @@ import {
   FLEET_PART_CONSOLE_REFUSAL,
   readFleetParts,
   requireFleetPartAdmitted,
+  requireSmallCraftCaptainAdmitted,
   type FleetPartAnchor,
   type FleetPartTargets,
 } from './fleetPartAdmission';
@@ -587,7 +588,7 @@ import {
   applyResourceSteps,
   applyUnrestSteps,
 } from './shipCounterBatch';
-import { pressDispatchState } from './pressDispatchState';
+import { pressDispatchState, type PressDispatchState } from './pressDispatchState';
 import {
   INITIAL_SHUTTLE_DOCKINGS,
   activeShuttleDockingsForVessels,
@@ -858,13 +859,18 @@ import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
   FLEET_TICKER_PRIORITIES,
+  fleetTickerAudienceHasSource,
+  fleetTickerHasLiveSource,
   publishFleetTicker,
+  publishFleetTickerToStreams,
   recoverActivePressMessages,
+  repartitionFleetTicker,
   retireAirspaceFleetTicker,
   reconcileFleetTicker,
   fleetTickerState,
   type FleetTickerMessage,
   type FleetTickerState,
+  type FleetTickerStream,
   type FleetTickerTransmission,
 } from './fleetTickerState';
 import {
@@ -1265,6 +1271,7 @@ const smallShipJumpCallables = createSmallShipJumpCallables({
   db,
   requireSmallShipCaptainAuthority,
   requireSmallShipMode,
+  readFleetParts,
   serverTimestamp: () => FieldValue.serverTimestamp(),
   now: () => new Date(),
 });
@@ -1557,38 +1564,41 @@ function fleetTickerForMutation(
   return changed ? { ...currentState, current, queued, revision: currentState.revision + 1 } : currentState;
 }
 
+/**
+ * Seed the ATC baseline into each empty stream. While the fleet is split every
+ * part is checked on its own, so one part emptying never reseeds another; an
+ * active Admiral's warning holds only the combined stream and AEGIS's part.
+ */
 function fleetTickerBaseline(
   sessionId: string,
   session: DocumentSnapshot,
   state: FleetTickerState,
   now: string,
 ): FleetTickerState {
-  if (state.current !== null || state.queued.length > 0 || session.get('phase') === 'closed') {
-    return state;
-  }
+  if (session.get('phase') === 'closed') return state;
   const phase = turnPhaseState(session.get('turnPhase'));
   if (phase?.timerPause) return state;
   const redAlert = session.get('fleetRedAlert') as { active?: unknown } | undefined;
-  if (redAlert?.active === true) return state;
   const debrief = session.get('debriefMode') as { active?: unknown } | undefined;
   if (debrief?.active === true) return state;
 
   const turn = sessionTurn(session.get('currentTurn'));
-  if (turn === 0) {
-    return publishFleetTicker(sessionId, state, {
-      source: 'automatic', priority: FLEET_TICKER_PRIORITIES.turnZero,
-      text: FLEET_TICKER_COPY.turnZero, tone: 'normal', gap: 'long',
-      sourceId: TURN_ZERO_ATC_SOURCE_ID,
-    }, now);
-  }
-  if (!phase || phase.turn !== turn) return state;
-  const airspace = tickerAirspaceState(phase, now);
-  return publishFleetTicker(sessionId, state, {
+  const airspace = phase && phase.turn === turn ? tickerAirspaceState(phase, now) : undefined;
+  const input: FleetTickerTransmission | undefined = turn === 0 ? {
+    source: 'automatic', priority: FLEET_TICKER_PRIORITIES.turnZero,
+    text: FLEET_TICKER_COPY.turnZero, tone: 'normal', gap: 'long',
+    sourceId: TURN_ZERO_ATC_SOURCE_ID,
+  } : airspace === undefined ? undefined : {
     source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
     text: airspace === 'restricted'
       ? FLEET_TICKER_COPY.airspaceClosed : FLEET_TICKER_COPY.airspaceOpen,
     tone: 'normal', gap: 'long', sourceId: `airspace:${turn}:${airspace}`,
-  }, now);
+  };
+  if (input === undefined) return state;
+  const aegisGroupId = fleetTickerState(state).split?.aegisGroupId;
+  return publishFleetTickerToStreams(sessionId, state, input, now, (stream, groupId) =>
+    stream.current === null && stream.queued.length === 0 &&
+    !(redAlert?.active === true && (groupId === null || groupId === aegisGroupId)));
 }
 
 /**
@@ -1603,10 +1613,15 @@ function fleetTickerFiniteFallback(
   state: FleetTickerState,
   now: string,
 ): FleetTickerState {
-  const current = state.current;
-  if (current?.source !== 'automatic' || current.passCount === undefined ||
-      !current.sourceId?.startsWith('red-alert:')) return state;
-  if ([current, ...state.queued].some(entry => entry?.source === 'press')) return state;
+  const needsFallback = (stream: FleetTickerStream): boolean => {
+    const current = stream.current;
+    return current?.source === 'automatic' && current.passCount !== undefined &&
+      current.sourceId?.startsWith('red-alert:') === true &&
+      ![current, ...stream.queued].some(entry => entry?.source === 'press');
+  };
+  if (!needsFallback(state) && !Object.values(fleetTickerState(state).split?.parts ?? {}).some(needsFallback)) {
+    return state;
+  }
 
   const phase = turnPhaseState(session.get('turnPhase'));
   const turn = sessionTurn(session.get('currentTurn'));
@@ -1626,7 +1641,8 @@ function fleetTickerFiniteFallback(
       }
       : undefined;
   if (fallback === undefined) return state;
-  return publishFleetTicker(sessionId, state, fallback, now);
+  // While split, only a stream that just stood down receives its fallback.
+  return publishFleetTickerToStreams(sessionId, state, fallback, now, needsFallback);
 }
 
 /** Seed an authoritative ATC baseline without disturbing an active stream. */
@@ -1687,10 +1703,30 @@ function publishPressFleetTicker(
   const state = fleetTickerForMutation(sessionId, session, now);
   return publishFleetTicker(
     sessionId,
-    retireAirspaceFleetTicker(state, now),
+    retireAirspaceFleetTicker(state, now, undefined, input.audienceGroupId),
     input,
     now,
   );
+}
+
+/**
+ * The part a player's broadcast reaches while the fleet is split, or none
+ * while it is whole. A player whose group has no part reaches no part.
+ */
+function splitBroadcastAudience(session: DocumentSnapshot, player: DocumentSnapshot): string | undefined {
+  if (fleetTickerState(session.get('fleetTicker')).split === undefined) return undefined;
+  const groupId = player.get('fleetGroupId');
+  return typeof groupId === 'string' && /^fleet-[1-9][0-9]*$/.test(groupId) ? groupId : 'no-fleet-group';
+}
+
+/** The dispatches on one part's stream; an unsplit fleet keeps every dispatch. */
+function pressDispatchesForAudience(
+  dispatches: PressDispatchState['dispatches'],
+  ticker: FleetTickerState,
+  audienceGroupId: string | undefined,
+): PressDispatchState['dispatches'] {
+  return audienceGroupId === undefined ? dispatches
+    : dispatches.filter(({ id }) => fleetTickerAudienceHasSource(ticker, audienceGroupId, id));
 }
 
 function pressMessageIds(state: FleetTickerState): ReadonlySet<string> {
@@ -9057,6 +9093,7 @@ export const repairConsolesFromPhilia = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     const repairRejected = (cause: unknown) => commandError(
       'failed-precondition',
       cause instanceof Error ? cause.message : 'Philia repair was rejected.',
@@ -9178,7 +9215,11 @@ export const repairConsolesFromPhilia = onCall<{
         action: 'repairConsolesFromPhilia',
         actor: coreConsoleActor(uid, actor, 'dione-engineer'),
         denialWording: consoleHolderDenials('The active Dione Engineer console is required.'),
-        authorize: () => requireConsoleCrewSettled(actor),
+        authorize: () => {
+          requireConsoleCrewSettled(actor);
+          // #647: the Dione Engineer console works only from Dione's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, FLEET_PART_CONSOLE_REFUSAL);
+        },
         // The repair revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
         revision: {
@@ -9287,6 +9328,7 @@ export const repairConsolesFromMacaw = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // Everything a new repair checks, through its compare-and-set, in the order it always ran.
     const assessed = readOnce((): UnstoredStaleAssessment<CoordinationRepairStaleReply<'macaw'>, Readonly<{
       fresh: Exclude<ReturnType<typeof resolveMacawRepair>, { status: 'stale' }>; currentCycle: number;
@@ -9390,7 +9432,11 @@ export const repairConsolesFromMacaw = onCall<{
           consoleHolderUid: actor.get('activeConsoleRoleId') === 'capybara-captain' ? uid : undefined,
         },
         denialWording: consoleHolderDenials('Only a connected Macaw holder may repair consoles.'),
-        authorize: () => requireConsoleCrewSettled(actor),
+        authorize: () => {
+          requireConsoleCrewSettled(actor);
+          // #647: the Capybara Captain console, and Capybara's Scrap, stay in Capybara's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['capybara'] }, FLEET_PART_CONSOLE_REFUSAL);
+        },
         revision: unstoredStaleRevision(assessed),
       },
       fingerprint: fingerprint as CommandFingerprint,
@@ -9470,6 +9516,7 @@ export const recycleWithBoa = onCall<{
     const [session, actor] = await Promise.all([tx.get(sessionRef), tx.get(actorRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     const recyclingRejected = (cause: unknown) => commandError(
       'failed-precondition',
       cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
@@ -9607,6 +9654,8 @@ export const recycleWithBoa = onCall<{
               'failed-precondition', 'Only the current Capybara Recycler holding Boa may recycle resources.', 'conflict',
             );
           }
+          // #647: the Capybara Recycler console works only from Capybara's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['capybara'] }, FLEET_PART_CONSOLE_REFUSAL);
         },
         // The recycling revision, then the control revision and cycle: any moved
         // on gives the unstored stale reply.
@@ -9733,6 +9782,7 @@ export const repairConsolesFromChacau = onCall(async request => {
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // Everything a new repair checks before its compare-and-set, in the order it
     // always ran, in stages: the declared Engineer and holder rule runs between them.
     const coordination = readOnce(() => {
@@ -9871,6 +9921,9 @@ export const repairConsolesFromChacau = onCall(async request => {
           if (authority().control.holderUid !== uid) {
             throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
           }
+          // #647: the Refinery 124 Engineer console works only from Refinery 124's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['refinery-124'] },
+            FLEET_PART_CONSOLE_REFUSAL);
         },
         // The repair revision, then the cycle and control revision: any moved on
         // gives the unstored stale reply.
@@ -10069,6 +10122,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // Everything a new upgrade checks before its compare-and-set, in the order it
     // always ran, in two stages: the declared Scientist and holder rule runs between them.
     const authority = readOnce(() => {
@@ -10204,6 +10258,8 @@ export const upgradeEndeavourFieldTargets = onCall<{
           if (control.holderUid !== uid) {
             throw new HttpsError('permission-denied', 'Only the current Endeavour holder may upgrade consoles.');
           }
+          // #647: the Shepherd Scientist console works only from Shepherd's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['shepherd'] }, FLEET_PART_CONSOLE_REFUSAL);
         },
         // The upgrade revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
@@ -15281,6 +15337,7 @@ export const grantPdfFighterAcePermission = onCall<{
       tx.get(playersRef), tx.get(fleetGroupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, sessionId, session);
     // The open range this permission is for; a closed or moved-on range reads as a stale view.
     const openRange = readOnce(() => {
       const roster = pdfFighterAceTargetRoster(session, state);
@@ -15300,7 +15357,12 @@ export const grantPdfFighterAcePermission = onCall<{
         denialWording: consoleHolderDenials(sourceId === 'pdf-escort-fighter-wing'
           ? 'The active P.D.F. Colonel console is required.'
           : 'The active AEGIS Wing Commander console is required.'),
-        authorize: () => requireConsoleCrewSettled(officer),
+        authorize: () => {
+          requireConsoleCrewSettled(officer);
+          // #647: the source officer's console works only from its ship's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: [sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis'] }, FLEET_PART_CONSOLE_REFUSAL);
+        },
         preconditions: () => {
           requireActiveGameplayPhase(session);
           requireUsableShip(session, sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis');
@@ -18756,6 +18818,10 @@ export const relayPdfColonelNews = onCall(async request => {
         },
         authorize: async () => {
           requirePlayerReplacementSettled(actor);
+          // #647: the P.D.F. Colonel console works only from Refinery 124's part of a split fleet.
+          const session = await tx.get(db.doc(`sessions/${data.sessionId}`));
+          requireFleetPartAdmitted(await readFleetParts(tx, data.sessionId, session), { playerUid: uid },
+            { shipIds: ['refinery-124'] }, FLEET_PART_CONSOLE_REFUSAL);
           group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
         },
         denialWording: {
@@ -19662,6 +19728,40 @@ function scoutTaxiMembershipChanged() {
   return commandError('failed-precondition', 'Fleet membership or navigation changed; refresh before sending the taxi.', 'conflict');
 }
 
+/**
+ * The ticker and dispatch fields a fleet partition changes. While the fleet is
+ * split, players may not communicate between its parts, so each part keeps its
+ * own stream, following the ships it came from; parts that rejoin merge, and a
+ * fleet back in one group returns to the combined stream. Dispatches running
+ * in no stream afterwards leave the Press record. Empty when nothing changes.
+ */
+function partitionedBroadcastFields(
+  sessionId: string,
+  session: DocumentSnapshot,
+  previousGroups: readonly FleetGroupRecord[],
+  plan: { readonly groups: readonly FleetGroupRecord[]; readonly memberGroups: Readonly<Record<string, string>> },
+): Record<string, unknown> {
+  const now = new Date().toISOString();
+  const pressHolderUid = session.get('pressHolderUid');
+  const pressGroupId = typeof pressHolderUid === 'string' ? plan.memberGroups[pressHolderUid] : undefined;
+  const aegisGroupId = plan.groups.find(group => group.vesselIds.includes('aegis'))?.id;
+  const fleetTicker = fleetTickerBaseline(sessionId, session, repartitionFleetTicker(
+    fleetTickerForMutation(sessionId, session, now), {
+      groups: plan.groups.map(group => ({ id: group.id, sourceGroupIds: previousGroups
+        .filter(previous => previous.vesselIds.some(vesselId => group.vesselIds.includes(vesselId)))
+        .map(previous => previous.id) })),
+      ...(pressGroupId === undefined ? {} : { pressGroupId }),
+      ...(aegisGroupId === undefined ? {} : { aegisGroupId }),
+      salt: randomUUID(),
+    }, now), now);
+  const priorSplit = fleetTickerState(session.get('fleetTicker')).split;
+  if (isDeepStrictEqual(priorSplit, fleetTickerState(fleetTicker).split)) return {};
+  const current = pressDispatchState(session.get('pressDispatch'));
+  const dispatches = current.dispatches.filter(({ id }) => fleetTickerHasLiveSource(fleetTicker, id));
+  return dispatches.length === current.dispatches.length ? { fleetTicker }
+    : { fleetTicker, pressDispatch: { dispatches, revision: current.revision + 1 } };
+}
+
 interface FleetPartitionReply { readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[] }
 function isFleetPartitionReply(value: unknown): value is FleetPartitionReply {
   return isRecord(value) && Object.keys(value).every(key => ['status', 'navigationRevision', 'groupIds'].includes(key)) &&
@@ -19791,6 +19891,10 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
         const changed = !isDeepStrictEqual(groups, plan.groups) || missionMigrations.length > 0 || shuttleAudienceChanges.length > 0;
         const revision = data.expectedNavigationRevision + (changed ? 1 : 0);
         const nextPartitionRevision = (partitionRevision as number) + (changed ? 1 : 0);
+        const tickerFields = partitionedBroadcastFields(data.sessionId, session, groups, plan);
+        if (!changed && Object.keys(tickerFields).length > 0) {
+          writes.update(db.doc(`sessions/${data.sessionId}`), { ...tickerFields, updatedAt: FieldValue.serverTimestamp() });
+        }
         if (changed) {
           const boaChoiceSessionFields = boaChoices.applyMigrations(writes, data.sessionId, boaChoiceMigrations, {
             timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
@@ -19798,6 +19902,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           writes.update(db.doc(`sessions/${data.sessionId}`), {
             fleetPartitionRevision: nextPartitionRevision,
             ...boaChoiceSessionFields,
+            ...tickerFields,
             updatedAt: FieldValue.serverTimestamp(),
           });
           for (const group of plan.groups) writes.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`), {
@@ -25533,6 +25638,7 @@ export const respondToWolfAmnesty = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const current = offerSnapshot.exists ? wolfAmnestyStoredOffer(offerSnapshot.data()) : undefined;
+    const fleetParts = await readFleetParts(tx, sessionId, session);
     const captainRole = current && (current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`);
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
@@ -25554,6 +25660,9 @@ export const respondToWolfAmnesty = onCall<{
           if (current.targetUid !== uid) {
             throw new HttpsError('permission-denied', 'Only the current captain of the offered ship may respond.');
           }
+          // #647: the captain answers from the offered ship's console, inside its part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [current.targetShipId] },
+            FLEET_PART_CONSOLE_REFUSAL);
         },
         denialWording: {
           ...politicsActorWording('An active ship captain is required to respond to amnesty.'),
@@ -39246,6 +39355,7 @@ export const popShipConfetti = onCall<{
       grantRef ? tx.get(grantRef) : null,
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, activation.sessionId, session);
     const activeRoleIds = (session.get('activeRoleIds') as string[] | undefined) ??
       DEFAULT_ACTIVE_ROLE_IDS;
     const connectedOfficerRoles = confettiConnectedOfficerRoles(connectedPlayers, activeRoleIds, shipId);
@@ -39272,6 +39382,11 @@ export const popShipConfetti = onCall<{
         requireActiveGameplayPhase(session);
         if (shipId !== 'snn-press-shuttle' && !activeVesselIdsForSession(session).includes(shipId)) {
           throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
+        }
+        // A ship's dispenser is fired at its own table: a player in another part
+        // of a split fleet cannot reach it (#647). Facilitators stay exempt.
+        if (shipId !== 'snn-press-shuttle' && player.get('role') !== 'gm') {
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [shipId] }, FLEET_PART_CONSOLE_REFUSAL);
         }
         if (shipId === 'snn-press-shuttle' && session.get('pressEnabled') === false) {
           throw new HttpsError('permission-denied', 'Press is disabled.');
@@ -44332,6 +44447,7 @@ export const requestScout = onCall<{
       throw commandError('failed-precondition', 'The current scouting cycle is unavailable.', 'invalid-phase');
     }
     const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
+    const fleetParts = await readFleetParts(tx, sessionId, session);
     const cadenceRef = scoutCadenceRef(sessionId, cycle as number, entitlementId);
     const cadenceSnapshot = await tx.get(cadenceRef);
     let cadence: ReturnType<typeof parseScoutCadence>;
@@ -44362,7 +44478,12 @@ export const requestScout = onCall<{
       admission: {
         action: 'requestScout',
         actor: { uid, player: actor, consoleHolderUid: entitlement ? uid : undefined, now: new Date() },
-        authorize: () => requirePlayerReplacementSettled(actor),
+        authorize: () => {
+          requirePlayerReplacementSettled(actor);
+          // #647: a scout entitlement's console works only from its anchor ship's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [entitlement!.anchorShipId] },
+            FLEET_PART_CONSOLE_REFUSAL);
+        },
         denialWording: {
           'missing-player': connected, 'kicked': connected, 'disconnected': connected,
           'stale-presence': connected, 'not-player-role': connected,
@@ -44603,6 +44724,9 @@ async function requireHummingbirdExplorerAuthority(
   if (!activeVesselIdsForSession(session).includes('quellon')) {
     throw commandError('failed-precondition', 'Quellon is not active in this session.', 'conflict');
   }
+  // #647: the Quellon Explorer console works only from Quellon's part of a split fleet.
+  requireFleetPartAdmitted(await readFleetParts(tx, sessionId, session), { playerUid: uid }, { shipIds: ['quellon'] },
+    FLEET_PART_CONSOLE_REFUSAL);
   if (!hostShipId || !activeVesselIdsForSession(session).includes(hostShipId)) {
     throw commandError('failed-precondition', 'Hummingbird must be docked with an active fleet ship.', 'conflict');
   }
@@ -45562,6 +45686,7 @@ export const runSmallShipMaintenance = onCall<{
     command: FacilitatorActor<DocumentSnapshot | undefined>,
     hostAuthority: (() => SmallShipState) | undefined,
     stableRolls: readonly number[] = [],
+    fleetParts?: readonly FleetGroupRecord[],
   ) => ({
     ...smallShipReceipt(uid, data.sessionId, data.requestId, fingerprint, (reply) => reply.status === 'committed'
       ? { eventId: `small-maintenance-${data.requestId}`, serverRolls: randomStep ? stableRolls : null } : {}),
@@ -45571,7 +45696,11 @@ export const runSmallShipMaintenance = onCall<{
       denialWording: smallShipCaptainDenials(id),
       authorize: () => {
         requirePlayerReplacementSettled(command.player);
-        hostAuthority?.();
+        const state = hostAuthority?.();
+        // A craft Captain works the craft only from its host's part of a split fleet (#647).
+        if (state && command.player.get('role') !== 'gm') {
+          requireSmallCraftCaptainAdmitted(fleetParts, uid, { hostShipId: state.hostShipId! });
+        }
       },
     },
   });
@@ -45593,8 +45722,11 @@ export const runSmallShipMaintenance = onCall<{
   return db.runTransaction(async tx => {
     const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
     const { session, player } = command;
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     let docked: SmallShipState | undefined;
-    const envelope = maintenanceCommand(command, () => (docked = requireDockedSmallShipState(session, id)), stableRolls);
+    const envelope = maintenanceCommand(
+      command, () => (docked = requireDockedSmallShipState(session, id)), stableRolls, fleetParts,
+    );
     const { reply } = await runCommandReceipt(tx, db, {
       ...envelope,
       admission: {
@@ -46168,6 +46300,7 @@ export const runVulcanAdditionalLabour = onCall<{
       readPresentedGmInstance(tx, data.sessionId, data.instanceId),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // Vulcan is read before the receipt and the target cycle only for a new command.
     let state: SmallShipState | undefined;
     let currentTarget: MaintenanceCycle | undefined;
@@ -46187,7 +46320,13 @@ export const runVulcanAdditionalLabour = onCall<{
           uid, player, facilitatorInstance, consoleHolderUid: vulcanCaptainHolderUid(player, uid), now: new Date(),
         },
         denialWording: VULCAN_LABOUR_DENIAL_WORDING,
-        authorize: () => { state = requireVulcanLabourAuthority(player, session); },
+        authorize: () => {
+          state = requireVulcanLabourAuthority(player, session);
+          // The Captain, Vulcan's host and the labour's target share one part of a split fleet (#647).
+          if (player.get('role') !== 'gm') {
+            requireSmallCraftCaptainAdmitted(fleetParts, uid, { hostShipId: state.hostShipId! }, [data.targetShipId]);
+          }
+        },
         preconditions: () => {
           if (isSmallShipInMutiny(vulcan())) {
             throw commandError(
@@ -48806,8 +48945,11 @@ export const setFleetRedAlert = onCall<{
         };
         if (data.active && !current?.active) fleetRedAlert.raisedAt = new Date(now).toISOString();
         else if (lastRaisedAt !== undefined) fleetRedAlert.raisedAt = new Date(lastRaisedAt).toISOString();
+        // While split, the warning and Stand Down reach only the part holding AEGIS.
+        const split = fleetTickerState(session.get('fleetTicker')).split;
+        const audience = split === undefined ? {} : { audienceGroupId: split.aegisGroupId ?? 'no-fleet-group' };
         const phase = turnPhaseState(session.get('turnPhase'));
-        const turnPhase = phase?.turn === sessionTurn(session.get('currentTurn')) &&
+        const turnPhase = split === undefined && phase?.turn === sessionTurn(session.get('currentTurn')) &&
           phase.airspace.tickerActive
           ? { ...phase, airspace: { ...phase.airspace, tickerActive: false } }
           : undefined;
@@ -48815,12 +48957,12 @@ export const setFleetRedAlert = onCall<{
           ? publishSessionFleetTicker(data.sessionId, session, {
             source: 'admiral', priority: FLEET_TICKER_PRIORITIES.admiral,
             text: formatAdmiralTickerCopy(text),
-            tone: 'danger', sourceId: `red-alert:${fleetRedAlert.revision}`,
+            tone: 'danger', sourceId: `red-alert:${fleetRedAlert.revision}`, ...audience,
           }, serverTime)
           : publishSessionFleetTicker(data.sessionId, session, {
             source: 'automatic', priority: FLEET_TICKER_PRIORITIES.admiral,
             text: FLEET_TICKER_COPY.standDown, tone: 'normal', passCount: 2,
-            sourceId: `red-alert:${fleetRedAlert.revision}`,
+            sourceId: `red-alert:${fleetRedAlert.revision}`, ...audience,
           }, serverTime);
         const fleetTicker = data.active
           ? publishedTicker
@@ -48831,8 +48973,11 @@ export const setFleetRedAlert = onCall<{
           ...(turnPhase ? { turnPhase } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        writeFleetTickerAudit(writes, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
-          fleetTicker.current?.id, serverTime);
+        // Every member can list session events, so a part's warning leaves no event there.
+        if (split === undefined) {
+          writeFleetTickerAudit(writes, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
+            fleetTicker.current?.id, serverTime);
+        }
       return { kind: 'commit', reply: fleetRedAlert, writes: writes.writes };
     };
     const { reply } = fingerprint
@@ -48884,19 +49029,28 @@ export const publishPressDispatch = onCall<{
         ],
         revision: data.expectedRevision + 1,
     };
+    // While the fleet is split the dispatch reaches only the Press Officer's part.
+    const audienceGroupId = splitBroadcastAudience(session, player);
     const phase = turnPhaseState(session.get('turnPhase'));
-    const turnPhase = phase?.turn === sessionTurn(session.get('currentTurn')) &&
+    // The shared airspace flag is fleet-wide; a part's dispatch must not move it.
+    const turnPhase = audienceGroupId === undefined && phase?.turn === sessionTurn(session.get('currentTurn')) &&
       phase.airspace.tickerActive
       ? { ...phase, airspace: { ...phase.airspace, tickerActive: false } }
       : undefined;
     const fleetTicker = publishPressFleetTicker(data.sessionId, session, {
       source: 'press', priority: FLEET_TICKER_PRIORITIES.press,
       text: `SNN // ${data.text}`, tone: 'normal', gap: 'long', sourceId: dispatchId,
+      ...(audienceGroupId === undefined ? {} : { audienceGroupId }),
     }, serverTime);
+    const reply = { ...pressDispatch,
+      dispatches: pressDispatchesForAudience(pressDispatch.dispatches, fleetTicker, audienceGroupId) };
     // The ticker audit is written before the session update, as before.
     const writes = recordCommandWrites();
-    writeFleetTickerAudit(writes, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
-    return { kind: 'commit', reply: pressDispatch, writes: [...writes.writes, { kind: 'update', reference: ref, fields: {
+    // Every member can list session events, so a part's broadcast leaves no event there.
+    if (audienceGroupId === undefined) {
+      writeFleetTickerAudit(writes, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
+    }
+    return { kind: 'commit', reply, writes: [...writes.writes, { kind: 'update', reference: ref, fields: {
       pressDispatch,
       fleetTicker,
       ...(turnPhase ? { turnPhase } : {}),
@@ -48942,18 +49096,19 @@ export const dismissPressDispatch = onCall<{
       () => requireActiveGameplayPhase(session),
     );
     const step = (): CommandStepResult<PressDispatchReply> => {
-      if (!current.dispatches.some(dispatch => dispatch.id === data.dispatchId)) {
+      // While split, Press may withdraw only a dispatch running in its own part.
+      const audienceGroupId = splitBroadcastAudience(session, player);
+      const priorTicker = fleetTickerForMutation(data.sessionId, session, serverTime);
+      if (!current.dispatches.some(dispatch => dispatch.id === data.dispatchId) ||
+          (audienceGroupId !== undefined && !fleetTickerAudienceHasSource(priorTicker, audienceGroupId, data.dispatchId))) {
         throw commandError('failed-precondition', 'That press dispatch is no longer active.', 'stale-revision');
       }
-      const pressDispatch = {
-        dispatches: current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
-        revision: data.expectedRevision + 1,
-    };
     const dismissedTicker = dismissFleetTickerSource(
       data.sessionId,
-      fleetTickerForMutation(data.sessionId, session, serverTime),
+      priorTicker,
       data.dispatchId,
       serverTime,
+      audienceGroupId,
     );
     const fleetTicker = fleetTickerFiniteFallback(
       data.sessionId,
@@ -48961,15 +49116,27 @@ export const dismissPressDispatch = onCall<{
       fleetTickerBaseline(
         data.sessionId,
         session,
-        retireAirspaceFleetTicker(dismissedTicker, serverTime),
+        retireAirspaceFleetTicker(dismissedTicker, serverTime, undefined, audienceGroupId),
         serverTime,
       ),
       serverTime,
     );
+    // A copy another part still runs keeps its dispatch until that part withdraws it or rejoins.
+    const stillRunning = audienceGroupId !== undefined && fleetTickerHasLiveSource(fleetTicker, data.dispatchId);
+      const pressDispatch = {
+        dispatches: stillRunning ? current.dispatches
+          : current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
+        revision: data.expectedRevision + 1,
+    };
+    const reply = { ...pressDispatch,
+      dispatches: pressDispatchesForAudience(pressDispatch.dispatches, fleetTicker, audienceGroupId) };
     // The ticker audit is written before the session update, as before.
     const writes = recordCommandWrites();
-    writeFleetTickerAudit(writes, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
-    return { kind: 'commit', reply: pressDispatch, writes: [...writes.writes, { kind: 'update', reference: ref,
+    // Every member can list session events, so a part's withdrawal leaves no event there.
+    if (audienceGroupId === undefined) {
+      writeFleetTickerAudit(writes, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
+    }
+    return { kind: 'commit', reply, writes: [...writes.writes, { kind: 'update', reference: ref,
       fields: { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() } }] };
     };
     const { reply } = fingerprint
