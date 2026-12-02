@@ -1,6 +1,6 @@
 import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { memberSessionProjection, memberSessionScope } from './memberSession';
+import { isUnplacedSplitJoiner, memberSessionProjection, memberSessionScope } from './memberSession';
 import { sessionDebriefProjection } from './sessionDebrief';
 import { fleetGroupRecord } from './fleetGroups';
 
@@ -126,6 +126,8 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         };
       }
       if (!Array.isArray(scope.vesselIds)) throw new HttpsError('failed-precondition', 'Session roster is unavailable.');
+      if (scope.groupId !== 'gm' && session.get('fleetPartitionRevision') !== undefined &&
+          isUnplacedSplitJoiner(actor.data(), groups.docs.length > 1)) scope = { ...scope, vesselIds: [] };
       const craftIds = scope.vesselIds.length === 0 ? [] : departures.docs.flatMap(departure =>
         departure.get('fleetGroupId') === scope.groupId &&
         ['requested', 'in-transit'].includes(String(departure.get('status')))

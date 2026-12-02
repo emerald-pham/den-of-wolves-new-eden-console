@@ -2,7 +2,7 @@ import { createCastingCommands } from './castingCompanionCallable';
 import { getAuth as castingAdminAuth } from 'firebase-admin/auth';
 import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
 import { holdTurnAdvancePhase } from './turnInterstitial';
-import { parsedMemberSessionDetails } from './memberSession';
+import { isUnplacedSplitJoiner, parsedMemberSessionDetails } from './memberSession';
 import { commitTerminal, safeGameOutcome, type CandidateDebriefInput } from './sessionDebrief';
 import { createSessionDebriefCommands } from './sessionDebriefCallable';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
@@ -18717,17 +18717,12 @@ async function groupNoteAuthority(tx: Transaction, sessionId: string, uid: strin
   // #649: a member who joined mid-split and holds no role or seat waits in the
   // initial group only as a holding place; they belong to no part until the
   // facilitator's role assignment places them with their ship (#646).
-  if (parsedGroups.length > 1 && isUnplacedSplitJoiner(player)) {
+  if (isUnplacedSplitJoiner(player.data(), parsedGroups.length > 1)) {
     throw new HttpsError('permission-denied', 'Group notes open once the facilitator gives you a role in your part of the fleet.');
   }
   return group;
 }
 
-/** A member with no role, replacement role, seat or console yet: a late joiner waiting to be placed. */
-function isUnplacedSplitJoiner(player: Pick<DocumentSnapshot, 'get'>): boolean {
-  return typeof player.get('assignedRoleId') !== 'string' && player.get('replacementRoleId') == null &&
-    typeof player.get('seatId') !== 'string' && typeof player.get('activeConsoleRoleId') !== 'string';
-}
 function storedGroupNotes(snapshot: DocumentSnapshot, groupId: string): readonly FleetGroupNote[] {
   if (!snapshot.exists) return [];
   const raw = snapshot.data();

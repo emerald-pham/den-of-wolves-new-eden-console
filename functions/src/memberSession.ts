@@ -51,6 +51,17 @@ export function memberSessionScope(playerValue: unknown, groupValues: readonly u
   };
 }
 
+/**
+ * #649: a member who joined mid-split with no role, seat or console waits in
+ * the initial group only as a holding place (#646), so no part's ships are
+ * theirs until a role places them.
+ */
+export function isUnplacedSplitJoiner(playerValue: unknown, fleetSplit: boolean): boolean {
+  const player = record(playerValue);
+  return fleetSplit && typeof player.assignedRoleId !== 'string' && player.replacementRoleId == null &&
+    typeof player.seatId !== 'string' && typeof player.activeConsoleRoleId !== 'string';
+}
+
 const PUBLIC_FIELDS = [
   'id', 'name', 'joinCode', 'phase', 'currentTurn', 'playerCount', 'chartId', 'expansion', 'turnLimit',
   'setupConfirmed', 'chartSelectionLocked', 'configurationLocked', 'setupRevision', 'setup',
@@ -255,6 +266,7 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   result.confettiUsedShipIds = (Array.isArray(root.confettiUsedShipIds) ? root.confettiUsedShipIds : [])
     .filter(id => ships.has(String(id)) || craft.has(String(id)));
   if (scope.groupId !== 'gm') projectBroadcastAudience(root, scope, result);
+  if (scope.groupId !== 'gm' && scope.fleetSplit === true) projectSplitFleetRecords(root, scope, result);
   else if (root.fleetTicker !== undefined && fleetTickerState(root.fleetTicker).split !== undefined) {
     result.fleetTicker = combinedFleetTicker(root.fleetTicker);
   }
@@ -289,6 +301,47 @@ function projectBroadcastAudience(
   if (!(scope.fleetGroupVesselIds ?? []).includes('aegis')) delete result.fleetRedAlert;
 }
 
+
+/**
+ * While the fleet is split, players may not communicate between its parts. The
+ * rules are silent on the turn-start announcement and the election, so the
+ * fail-closed readings (#649) are: the President's formal announcements, the
+ * election and its office holders belong to the part holding the Dione, and
+ * each part hears the survivor total of its own ships. An unsplit fleet, and a
+ * rejoined one, keep the fleet-wide records unchanged.
+ */
+function projectSplitFleetRecords(
+  root: Record<string, unknown>,
+  scope: MemberSessionScope,
+  result: Record<string, unknown>,
+): void {
+  const partShips = scope.fleetGroupVesselIds ?? [];
+  const holdsDione = partShips.includes('dione');
+  const announcement = record(result.turnStartAnnouncement);
+  if (result.turnStartAnnouncement !== undefined) {
+    const formal = holdsDione && Array.isArray(announcement.formalAnnouncements) ? announcement.formalAnnouncements : [];
+    const survivors = record(root.shipSurvivors);
+    const partSurvivors = partShips.reduce((total, shipId) => total + (
+      Number.isSafeInteger(survivors[shipId]) && Number(survivors[shipId]) >= 0 ? Number(survivors[shipId]) : 0), 0);
+    if (announcement.formalOnly === true && formal.length === 0) delete result.turnStartAnnouncement;
+    else {
+      result.turnStartAnnouncement = {
+        turn: announcement.turn, survivorPopulation: partSurvivors,
+        ...(announcement.revision !== undefined ? { revision: announcement.revision } : {}),
+        ...(formal.length > 0 ? { formalAnnouncements: formal } : {}),
+        ...(announcement.formalOnly === true ? { formalOnly: true } : {}),
+      };
+    }
+  }
+  if (!holdsDione) {
+    delete result.presidentialElection;
+    delete result.currentMemberBallotSubmitted;
+    if (result.currentMemberIsPresident !== true) {
+      delete result.presidentialOffices;
+      delete result.currentMemberIsPresident;
+    }
+  }
+}
 
 function safelyParsed<T>(value: unknown, parse: (value: unknown) => T): T | undefined {
   if (value === undefined) return undefined;
