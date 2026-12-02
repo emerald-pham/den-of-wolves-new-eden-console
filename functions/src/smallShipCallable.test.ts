@@ -11,6 +11,7 @@ const mock = vi.hoisted(() => ({
   receipts: {} as Record<string, Record<string, unknown>>,
   navigation: {} as Record<string, unknown>,
   smallMovements: {} as Record<string, Record<string, unknown>>,
+  fleetGroups: [] as Record<string, unknown>[],
 }));
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
@@ -68,6 +69,7 @@ beforeEach(() => {
     shipNavigationLogs: {},
   };
   mock.smallMovements = {};
+  mock.fleetGroups = [];
   mock.get.mockReset();
   mock.update.mockReset();
   mock.set.mockReset();
@@ -77,6 +79,7 @@ beforeEach(() => {
       return fields ? snapshot(fields) : snapshot({}, false);
     }
     if (path === navigationStateDocumentPath('s1')) return snapshot(mock.navigation);
+    if (path === 'sessions/s1/fleetGroups') return { docs: mock.fleetGroups.map((group) => snapshot(group)) };
     if (path.includes('/smallShipMovements/')) {
       const fields = mock.smallMovements[path];
       return fields ? snapshot(fields) : snapshot({}, false);
@@ -194,6 +197,23 @@ it('rejects re-docking a jumped craft to a host at a different live coordinate',
     ...dockingBase, hostShipId: 'dione', expectedRevision: 2, requestId: 'dock-away-craft',
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('refuses re-docking an attached craft at a host in another part of a split fleet (#647)', async () => {
+  mock.session.activeVesselIds = ['aegis', 'dione'];
+  mock.session.fleetPartitionRevision = 1;
+  mock.session.smallShipStates = {
+    warrior: { ...emptySmallShipState('warrior', 'aegis'), dockingRevision: 1 },
+  };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] },
+  ];
+  await expect(setSmallShipDocking.run(request({
+    ...dockingBase, smallShipId: 'warrior', hostShipId: 'dione', expectedRevision: 1, requestId: 'dock-split',
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });
 
 it('rejects arbitrary hosts, non-GM docking, and malformed present state', async () => {

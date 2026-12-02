@@ -4201,3 +4201,81 @@ it('refuses a facilitator move while the pursuit emergency decision is open and 
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+describe('the cycle holds while a fleet group has ships in more than one system (#646)', () => {
+  const twoShipFleet = () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+    mock.currentTurn = 2;
+    mock.navigationRevision = 8;
+    mock.activeVesselIds = ['aegis', 'shepherd'];
+    mock.activeRoleIds = ['admiral', 'shepherd-captain'];
+    mock.pursuitGroups = { 'fleet-1': 2 };
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['u1', 'u2'] }];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'shepherd-captain' } },
+    ];
+  };
+  const advance = (requestId: string) => advanceTurn.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId, expectedTurn: 2, overridePhaseTimer: true,
+  }));
+
+  it('refuses to leave the jump phase with a reason and remedy, and writes nothing', async () => {
+    twoShipFleet();
+    mock.coordinates = { shepherd: '1413' };
+    const refusal = advance('split-unconfirmed');
+    await expect(refusal).rejects.toMatchObject({
+      code: 'failed-precondition',
+      details: { commandError: 'invalid-phase', reason: 'fleet-partition-unconfirmed' },
+    });
+    await expect(refusal).rejects.toThrow(/more than one system[\s\S]*Confirm separated fleet groups/);
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('advances once the facilitator confirms the partition', async () => {
+    twoShipFleet();
+    mock.coordinates = { shepherd: '1413' };
+    await expect(advance('before-confirmation')).rejects.toMatchObject({ code: 'failed-precondition' });
+    const confirmFleetPartition = (jumpCallables as unknown as {
+      confirmFleetPartition: { run: (request: unknown) => Promise<unknown> };
+    }).confirmFleetPartition;
+    await expect(confirmFleetPartition.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'confirm-split', expectedNavigationRevision: 8,
+    }))).resolves.toMatchObject({ status: 'committed', groupIds: ['fleet-1', 'fleet-2'] });
+    // Feed the confirmation's committed writes back as the stored state.
+    const groupWrites = mock.set.mock.calls.filter(([path]) => String(path).startsWith('sessions/s1/fleetGroups/'));
+    mock.fleetGroups = groupWrites.map(([, fields]) => Object.fromEntries(
+      Object.entries(fields as Record<string, unknown>).filter(([key]) => key !== 'updatedAt'),
+    ) as typeof mock.fleetGroups[number]);
+    const navigationWrite = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/serverState/navigation')?.[1];
+    mock.pursuitGroups = (navigationWrite as { pursuitGroups: Record<string, number> }).pursuitGroups;
+    mock.navigationRevision = (navigationWrite as { revision: number }).revision;
+    for (const [path, fields] of mock.update.mock.calls) {
+      const player = mock.players.find(entry => path === `sessions/s1/players/${entry.id}`);
+      if (player) player.fields = { ...player.fields, ...(fields as Record<string, unknown>) };
+    }
+    mock.fleetPartitionRevision = 1;
+    mock.update.mockClear();
+    mock.set.mockClear();
+
+    await expect(advance('after-confirmation')).resolves.toMatchObject({ currentTurn: 3 });
+  });
+
+  it('leaves an unsplit fleet in one system to advance as before', async () => {
+    twoShipFleet();
+    mock.coordinates = { aegis: '1413', shepherd: '1413' };
+    await expect(advance('unsplit-fleet')).resolves.toMatchObject({ currentTurn: 3 });
+  });
+
+  it.each([
+    ['was destroyed', () => { mock.damage = { shepherd: { damagedSystemIds: [], destroyed: true } }; }],
+    ['reached New Eden', () => { mock.cannibalisations = { shepherd: { reason: 'reached-new-eden', via: 'ring', cycle: 2 } }; }],
+  ])('does not hold the cycle for a ship left behind that %s', async (_label, leavePlay) => {
+    twoShipFleet();
+    mock.coordinates = { shepherd: '1413' };
+    leavePlay();
+    await expect(advance('left-play-ship')).resolves.toMatchObject({ currentTurn: 3 });
+  });
+});

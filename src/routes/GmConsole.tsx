@@ -104,7 +104,7 @@ import { useMotionPreference } from '@/lib/motionPreference';
 import { hasActiveTurnTimer, phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
 import { facilitatorQueueFor } from '@/lib/facilitatorQueue';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { FLEET_PARTITION_HOLD, isFleetPartitionHold, normalizeCommandError } from '@/lib/commandErrors';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   resetSessionWaiver,
@@ -682,6 +682,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const pressTriggerRef = useRef<HTMLButtonElement>(null);
   const pressDialogRef = useRef<HTMLElement>(null);
   const [advancingTurn, setAdvancingTurn] = useState(false);
+  /** The cycle the server held for an unconfirmed fleet partition (#646); cleared when the cycle moves on. */
+  const [partitionHoldTurn, setPartitionHoldTurn] = useState<number | null>(null);
   const [skippingTurn, setSkippingTurn] = useState(false);
   const [confirmTurnAdvance, setConfirmTurnAdvance] = useState(false);
   const [confirmTurnOverride, setConfirmTurnOverride] = useState(false);
@@ -2058,8 +2060,10 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       } else {
         await advanceTurn();
       }
-    } catch {
-      // The shared interception notice reports the server rejection.
+      setPartitionHoldTurn(null);
+    } catch (cause) {
+      // The shared interception notice reports the server rejection; a partition hold also stays beside the control.
+      if (isFleetPartitionHold(cause)) setPartitionHoldTurn(currentTurn);
     } finally {
       setAdvancingTurn(false);
       setSkippingTurn(false);
@@ -2750,6 +2754,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   : 'Replay last transmission // Everyone'}
               </button>
             </div>
+            {partitionHoldTurn === currentTurn && (
+              <section className="gm-event-alert gm-event-alert--critical" aria-label="Cycle advance hold">
+                <p>Cycle held // fleet partition unconfirmed</p>
+                <p>{FLEET_PARTITION_HOLD.reason}</p>
+                <p>{FLEET_PARTITION_HOLD.remedy}</p>
+              </section>
+            )}
             <section className="gm-turn-control__airspace" aria-label="Airspace time controls">
               <p className="gm-console__status">Airspace extension // +5 minutes</p>
               <div className="gm-turn-control__actions">
