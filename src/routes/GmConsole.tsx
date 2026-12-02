@@ -29,6 +29,8 @@ import LiveChangeRegion from '@/components/LiveChangeRegion';
 import DecisionAttribution from '@/components/DecisionAttribution';
 import RoleConsoleTemplate from '@/components/RoleConsoleTemplate';
 import { PresidentialElectionWorkspaceView } from '@/components/PresidentialElectionWorkspace';
+// The election workspace's look; without it /gm depends on the election screen loading first.
+import './presidential-office.css';
 import { ApproachingVesselResponseWorkspaceView } from '@/components/ApproachingVesselResponseWorkspace';
 import ResourceIcon from '@/components/ResourceIcon';
 import { DRADIS_RESIZE_MS } from '@/components/dradisMotion';

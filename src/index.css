@@ -6632,11 +6632,15 @@ body {
   .gm-wolf-preparation .gm-turn-control__actions .cic-action-button { padding-inline: min(1rem, 16px); }
   /* The same anywhere-wrapping split other facilitator headings on a 320px
      phone at 200% text (ticket 641). The New Eden preparation heading stops at
-     8vw (PREPARATION) and the election's Eligible voters legend at 6vw
-     (ELIGIBLE). The legend rule yields to the election screen's own legend
-     size whenever that stylesheet is loaded. */
+     8vw (PREPARATION). The election's Eligible voters legend keeps the
+     election screen's 0.68rem and stops at 5vw (ELIGIBLE), as the Wolf
+     preparation legends do; the console loads that screen's stylesheet
+     (ticket 642). The workspace and fieldset insets stop at their
+     default-text size, so the legend's column stays wide enough. */
   .gm-console .candidate-preparation h2 { font-size: min(1.5em, 8vw); }
-  :where(.gm-console .presidential-election-workspace) legend { font-size: min(1rem, 6vw); }
+  .gm-console .presidential-election-workspace { padding: clamp(min(1rem, 16px), 3vw, min(1.5rem, 24px)); }
+  .gm-console .presidential-election-workspace fieldset { padding: min(0.75rem, 12px); }
+  .gm-console .presidential-election-workspace legend { font-size: min(0.68rem, 5vw); }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }
