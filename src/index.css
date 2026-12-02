@@ -1563,6 +1563,11 @@ body {
   .wolf-commander-panel__dice { padding: min(0.75rem, 12px); }
   .wolf-commander-panel__die { gap: min(0.5rem, 8px); }
   .wolf-commander-panel__die label { gap: min(0.75rem, 12px); font-size: min(1rem, calc((100vw - 176px) / 5.75)); }
+  /* Each button keeps its longest word (SELECTED, TARGETING) on one line, so the
+     action buttons stop as the Battle Sheet buttons do: side padding at its
+     default-text size, and the Reroll button's text at 9.5vw. */
+  .wolf-commander-panel__actions .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 9.5vw); }
+  .wolf-commander-panel__actions .cic-text-button { padding-inline: min(0.65rem, 10.4px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
