@@ -179,6 +179,17 @@ describe('Boa mission reclamation callables', () => {
     expect(mock.create).not.toHaveBeenCalled();
   });
 
+  // #649: the read-only workspace follows the same console rule as the choice.
+  it('refuses the Boa mission workspace from a console a scout taxi carried into another part of a split fleet (#649)', async () => {
+    mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', memberUids: [ACTOR], vesselIds: ['aegis'], memberShipIds: { [ACTOR]: 'aegis' },
+    });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', memberUids: [], vesselIds: ['capybara'] });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  });
+
   it('rejects a player who does not hold the Boa without writing', async () => {
     put('sessions/s1/players/other-player', {
       connected: true, role: 'player', assignedRoleId: 'capybara-captain', fleetGroupId: 'fleet-1',

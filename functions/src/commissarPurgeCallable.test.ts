@@ -237,6 +237,23 @@ describe('a split fleet (#647)', () => {
     expect(mock.documents.get(`sessions/${sessionId}`)).toMatchObject({ shipSurvivors: { icebreaker: 40000 } });
   });
 
+  it('shows the Commissar only the consents of ships in the Commissar\u2019s own part (#649)', async () => {
+    splitFleet([commissarUid], [captainUid]);
+    await expect(consentCommissarPurge.run(request(consentRequest, captainUid)))
+      .resolves.toMatchObject({ status: 'committed', consented: true });
+
+    const view = await getCommissarPurgeAuthority.run(request({ sessionId })) as Record<string, unknown>;
+    expect(view).toMatchObject({ role: 'commissar' });
+    expect(view.consents).toEqual({});
+    expect(mock.documents.get(`sessions/${sessionId}/commissarPurgeAuthority/${commissarUid}`)?.consents).toEqual({});
+  });
+
+  it('refuses the captain purge view from a console whose ship a scout taxi left behind (#649)', async () => {
+    splitFleet([commissarUid, captainUid], [], { [captainUid]: 'aegis' });
+    await expect(getCommissarPurgeAuthority.run(request({ sessionId }, captainUid)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  });
+
   it('refuses a captain consent from a console whose ship a scout taxi left behind', async () => {
     // The Icebreaker captain rode a scout taxi to AEGIS; Icebreaker is in the other part.
     splitFleet([commissarUid, captainUid], [], { [captainUid]: 'aegis' });

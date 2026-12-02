@@ -343,6 +343,17 @@ describe('Gorgoneion mission-support callable', () => {
     expect(db.records.get(DECK_PATH)!.order).toEqual(initialDeck.order);
   });
 
+  it('shows no mission deck cards while the fleet is split, because the one shared deck reaches every part (#649)', async () => {
+    const db = seededDatabase();
+    db.records.get(`sessions/${SESSION_ID}`)!.fleetPartitionRevision = 1;
+    db.records.set(`sessions/${SESSION_ID}/fleetGroups/fleet-1`, { id: 'fleet-1', vesselIds: ['aegis'], memberUids: [CAPTAIN_UID] });
+    db.records.set(`sessions/${SESSION_ID}/fleetGroups/fleet-2`, { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] });
+
+    await expect(availableProjection(db)).rejects.toMatchObject({
+      code: 'permission-denied', message: expect.stringMatching(/split/),
+    });
+  });
+
   it('applies one exact partition, preserves destination order and deck tail, and writes one atomic receipt', async () => {
     const db = seededDatabase();
     const projection = await availableProjection(db);

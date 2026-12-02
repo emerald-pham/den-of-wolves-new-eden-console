@@ -204,6 +204,22 @@ describe('small-craft Jump Drive authority', () => {
     await expect(callables.jumpSmallShip(request(jump))).resolves.toMatchObject({ status: 'committed' });
   });
 
+  it('shows the jump workspace only to a Captain in the docked craft\u2019s own part of a split fleet (#649)', async () => {
+    const away = seed({}, 'u1', [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['crew-a'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u1'] },
+    ]);
+    await expect(away.callables.getSmallShipJumpWorkspace(request({ sessionId: 's1', smallShipId: 'gorgoneion' })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+
+    const aboard = seed({}, 'u1', [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['crew-d'] },
+    ]);
+    await expect(aboard.callables.getSmallShipJumpWorkspace(request({ sessionId: 's1', smallShipId: 'gorgoneion' })))
+      .resolves.toMatchObject({ viewer: 'captain', hostShipId: 'aegis' });
+  });
+
   it('commits movement, host fuel, charge consumption, docking, and private arrival knowledge once', async () => {
     const { db, callables } = seed();
 
