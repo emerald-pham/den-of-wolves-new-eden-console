@@ -101,7 +101,8 @@ function focusDialogScene(): React.ReactElement {
 
 // The AEGIS Battle Sheet as the Admiral reads it with no Executive Officer seated
 // (#628), inside the ship console's identity panel as ShipConsole places it, then
-// the Wolf Commander's targeting panel and the facilitator's decision summary.
+// the Wolf Commander's targeting panel inside a role brief, as RoleBrief places it
+// for the replacement Commander, and the facilitator's decision summary.
 // Callbacks do nothing: these views only show prepared choices.
 function battleSheetScene(): React.ReactElement {
   const ignore = () => undefined;
@@ -138,12 +139,16 @@ function battleSheetScene(): React.ReactElement {
             onUseActions={ignore} onPass={ignore} onAssignTargets={ignore} />
         </section>
       </main>
-      <WolfCommanderTargetingPanelView view={{ type: 'wolf-commander-targeting-view', sessionId: 's1', turn: 2, revision: 3,
-        currentStep: 'targeting', rerollsFinalized: false, rolls: [
-          { rosterIndex: 0, shipId: 'wolf-fighter-wing', die: 2, target: 'dione' },
-          { rosterIndex: 1, shipId: 'wolf-assault-transport', die: 5, target: 'shepherd' }],
-        eligibleRerollIndexes: [0, 1], rerolledIndexes: [] }}
-        onReroll={ignore} onFinish={ignore} onRefresh={ignore} />
+      <div className="role-brief-screen">
+        <article className="role-brief cic-frame">
+          <WolfCommanderTargetingPanelView view={{ type: 'wolf-commander-targeting-view', sessionId: 's1', turn: 2,
+            revision: 3, currentStep: 'targeting', rerollsFinalized: false, rolls: [
+              { rosterIndex: 0, shipId: 'wolf-fighter-wing', die: 2, target: 'dione' },
+              { rosterIndex: 1, shipId: 'wolf-assault-transport', die: 5, target: 'shepherd' }],
+            eligibleRerollIndexes: [0, 1], rerolledIndexes: [] }}
+            onReroll={ignore} onFinish={ignore} onRefresh={ignore} />
+        </article>
+      </div>
       <GmWolfDecisionSummary currentStep="long-range" players={players} available summary={{
         battleSheetOperator: 'admiral',
         enrichedWarheads: { status: 'pending', actors: [{ uid: 'admiral-1', connected: true }] },

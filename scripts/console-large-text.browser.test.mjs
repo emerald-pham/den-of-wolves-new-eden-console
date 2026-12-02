@@ -1792,3 +1792,77 @@ test('on a 320 px phone with 200% text, Safari\'s checkbox sizing and SF Mono wi
   }, {rootFontSize: '32px', sfMonoWidth: true});
   assert.deepEqual(split.map(shownSplit), [], 'Wolf modifier labels split at 320x844, 32px root');
 });
+
+// Found follow-up #636: the replacement Wolf Commander reads the targeting panel inside
+// their role brief (RoleBrief). At 200% text on 320 and 390 px phones the panel stays
+// inside the role brief and the phone, everything in it stays inside the panel, and its
+// words stay whole, at Safari's SF Mono width.
+async function measureWolfCommanderFit(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 40)}"`;
+    const contentEdges = (element) => {
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      return {
+        left: Math.max(0, box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)),
+        right: Math.min(innerWidth, box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)),
+      };
+    };
+    const panel = document.querySelector('.wolf-commander-panel');
+    const brief = contentEdges(panel.closest('.role-brief'));
+    const inner = contentEdges(panel);
+    const check = (element, {left, right}, where) => {
+      const box = element.getBoundingClientRect();
+      if (box.width <= 2) return;
+      if (box.right > right + 0.5) problems.push(`${describe(element)} ends at ${Math.round(box.right)}, past ${where} at ${Math.round(right)}`);
+      if (box.left < left - 0.5) problems.push(`${describe(element)} starts at ${Math.round(box.left)}, before ${where} at ${Math.round(left)}`);
+    };
+    check(panel, brief, 'the role brief\'s content edge');
+    for (const element of panel.querySelectorAll('h2, p, span, strong, small, legend, label, input, button, select')) {
+      check(element, inner, 'the targeting panel\'s content edge');
+    }
+    return problems;
+  });
+}
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, the Wolf Commander targeting panel fits its role brief and keeps whole words (#636)', async () => {
+  const failures = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withHarnessPanel('battle-sheet', viewport, '#wolf-commander-panel-title', async (page) => {
+      // Scroll only down to the panel: a sideways scroll would hide a panel wider than the phone.
+      await page.evaluate(() => scrollTo(0, document.querySelector('.wolf-commander-panel').getBoundingClientRect().top + scrollY));
+      await page.screenshot({path: `${EVIDENCE}/wolf-commander-targeting-${viewport.width}x${viewport.height}-root32.png`});
+      const split = unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT.concat(', legend, small'), '.wolf-commander-panel'));
+      const problems = [...await measureWolfCommanderFit(page), ...split.map(shownSplit)];
+      if (problems.length > 0) failures.push(`${viewport.width}px:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px', sfMonoWidth: true});
+  }
+  assert.deepEqual(failures, [], `Wolf Commander targeting panel at 200% text:\n${failures.join('\n')}`);
+});
+
+// #636: like the Battle Sheet, the targeting panel's text is sized from the root font,
+// so a player's 200% text setting doubles it. Measured on a 390 px phone.
+const WOLF_COMMANDER_TEXT = ['p', 'h2', 'span', 'strong', 'small', 'legend', 'label', 'button', 'select']
+  .map((tag) => `.wolf-commander-panel ${tag}`).join(',');
+
+test('the Wolf Commander targeting panel text doubles with a 200% root font (#636)', async () => {
+  const sizes = {};
+  for (const rootFontSize of ['16px', '32px']) {
+    await withHarnessPanel('battle-sheet', PHONE, '#wolf-commander-panel-title', async (page) => {
+      sizes[rootFontSize] = await page.evaluate((selector) => [...document.querySelectorAll(selector)]
+        .filter((element) => element.getBoundingClientRect().width > 0
+          && (/^(BUTTON|SELECT)$/.test(element.tagName) || [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())))
+        .map((element) => ({
+          text: `${element.tagName.toLowerCase()}.${String(element.className).split(' ')[0]} "${(element.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 32)}"`,
+          size: Number.parseFloat(getComputedStyle(element).fontSize),
+        })), WOLF_COMMANDER_TEXT);
+    }, {rootFontSize});
+  }
+  const [atDefault, enlarged] = [sizes['16px'], sizes['32px']];
+  assert.ok(atDefault.length > 10, `the harness shows the targeting panel text (${atDefault.length} elements)`);
+  assert.deepEqual(enlarged.map(({text}) => text), atDefault.map(({text}) => text), 'both loads show the same text');
+  const fixed = atDefault.flatMap(({text, size}, index) => Math.abs(enlarged[index].size - 2 * size) > 0.05
+    ? [`${text}: ${size}px at a 16px root, ${enlarged[index].size}px at 32px`] : []);
+  assert.deepEqual(fixed, [], `Wolf Commander targeting text that does not double:\n${fixed.join('\n')}`);
+});
