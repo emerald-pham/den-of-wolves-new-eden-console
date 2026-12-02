@@ -75,4 +75,10 @@ export function deploymentSelector(options: {
   readonly explain?: (functionName: string, reason: string) => void;
 }): string;
 
+/** Every Function the entrypoint exports at a revision, sorted. */
+export function exportedFunctionNamesAt(revision: string, options?: {
+  readonly cwd?: string;
+  readonly sourceAtRevision?: (revision: string, filePath: string) => string | null | undefined;
+}): string[];
+
 export function formatGitHubOutputs(result: DeploymentTargetClassification): string;
