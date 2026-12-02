@@ -16,7 +16,12 @@ const mock = vi.hoisted(() => {
       data: () => fields,
     };
   };
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // A fleet-group collection read answers with every stored group (#647).
+  const collection = (path: string) => ({ docs: [...documents.keys()]
+    .filter((key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/'))
+    .map(snapshot) });
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? collection(target.path) : snapshot(target.path));
   const set = vi.fn((target: { path: string }, fields: Fields) =>
     documents.set(target.path, { ...fields }));
   const update = vi.fn((target: { path: string }, fields: Fields) => {
@@ -396,6 +401,24 @@ it('rejects a non-holder, a target outside the holder fleet, and a missing docki
   session.shuttleDockings = [];
   await expect(upgradeEndeavourFieldTargets.run(request({ ...command, requestId: 'undocked' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+// #647: a scout taxi carried the Scientist and Endeavour to AEGIS's part; Shepherd stayed behind.
+it('refuses a field upgrade from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  session.fleetPartitionRevision = 1;
+  session.shuttleDockings = [{ shuttleId: 'endeavour', shipId: 'aegis', dockedAt: 'now' }];
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['shepherd', 'quellon'], memberUids: [] });
+  put('sessions/s1/fleetGroups/fleet-2', {
+    id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['holder'], memberShipIds: { holder: 'aegis' },
+  });
+  mock.documents.get('sessions/s1/players/holder')!.fleetGroupId = 'fleet-2';
+  await expect(upgradeEndeavourFieldTargets.run(request({
+    ...command, requestId: 'upgrade-remote-console', expectedHostShipId: 'aegis',
+    targets: targets(['aegis', 'reactor']),
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
