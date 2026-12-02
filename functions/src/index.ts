@@ -765,7 +765,7 @@ import {
   type WolfBoardingCraftAuthority,
   type WolfBoardingCraftAuthorityInput,
 } from './wolfBoardingSupport';
-import { nextWolfBoardingStage, type WolfBoardingProtocolInput } from './wolfBoardingProtocol';
+import { nextWolfBoardingStage, type WolfBoardingProtocolInput, type WolfBoardingProtocolStage } from './wolfBoardingProtocol';
 import {
   boaWolfRangeActions,
   gorgoneionWolfRangeActions,
@@ -7976,6 +7976,28 @@ function wolfAttackHeldOnCraftCustody(state: DocumentSnapshot): boolean {
   const blocker = state.exists ? state.get('resolutionBlocker') : undefined;
   return state.exists === true && state.get('status') === 'declared' && isRecord(blocker) &&
     blocker.step === 'boarding' && blocker.revision === state.get('revision');
+}
+
+/**
+ * The boarding defence a custody-held Wolf draw was made with, for the current
+ * attack, or undefined when no draw is held (b2fix5 R2). It is read back from
+ * the held draw's stored fingerprint string, which keeps its exact shape, so
+ * the re-run fingerprint matches while every other draw input is unchanged.
+ * While it stands, boarding is closed: a remedy that changes craft custody
+ * must not re-open a boarding choice or feed a new defence into the draw.
+ */
+function heldWolfBoardingDefence(state: DocumentSnapshot): readonly WolfBoardingDefence[] | undefined {
+  const held = state.exists ? state.get('heldFinalization') : undefined;
+  if (!isRecord(held) || held.attackId !== state.get('attackId') || typeof held.drawFingerprint !== 'string') {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(held.drawFingerprint);
+    return isRecord(parsed) && Array.isArray(parsed.boardingDefence)
+      ? parsed.boardingDefence as readonly WolfBoardingDefence[] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The ships the draw kept by a custody-held boarding destroys; empty when none is kept. */
@@ -28565,7 +28587,10 @@ async function reconcileWolfAttackBoarding(
     return;
   }
   if (stage.kind !== 'complete') return;
-  const boardingDefence = wolfBoardingResolutionChoices(
+  // A held draw keeps the boarding defence it was made with (b2fix5 R2), so a
+  // custody remedy (a new support-craft holder) never changes it.
+  const heldBoardingDefence = heldWolfBoardingDefence(state);
+  const boardingDefence = heldBoardingDefence ?? wolfBoardingResolutionChoices(
     session, state, inputs, supportCraft, protocol.attackedTargets,
     protocol.militiaUidByTarget, commanderTarget, true,
   );
@@ -28576,7 +28601,7 @@ async function reconcileWolfAttackBoarding(
       throw new Error('A boarding result requested a random draw outside its committed dice receipts.');
     });
   } catch { return; }
-  if (commanderTarget && boardingResolution.length > 0 &&
+  if (!heldBoardingDefence && commanderTarget && boardingResolution.length > 0 &&
       boardingResolution.every(({ survivingBoardingParties }) => survivingBoardingParties === 0) &&
       state.get('boardingCommanderRulingRequiredTarget') === undefined) {
     const nextRevision = currentRevision + 1;
@@ -34886,7 +34911,10 @@ function wolfBoardingProtocolSnapshot(
       actorUid: commanderRuling.actorUid as string, text: commanderRuling.text as string,
     } } : {}),
   };
-  return { state, inputs, supportCraft, playerShipByUid, protocol, stage: nextWolfBoardingStage(protocol) };
+  // A held Wolf draw closes boarding (b2fix5 R2): no stage re-opens while it stands.
+  const stage: WolfBoardingProtocolStage = heldWolfBoardingDefence(state)
+    ? { kind: 'complete' } : nextWolfBoardingStage(protocol);
+  return { state, inputs, supportCraft, playerShipByUid, protocol, stage };
 }
 
 function wolfBoardingSecurityTeams(session: DocumentSnapshot, targetShipId: string): number {
