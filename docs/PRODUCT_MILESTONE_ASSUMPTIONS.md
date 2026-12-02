@@ -663,3 +663,25 @@ authority and receipt replay remain. See [owner feedback](PRODUCT_MILESTONE_FEED
 | Chosen reading | Reading (b). The source puts a shuttle at exactly one ship, so two rows are a malformed state rather than a second valid station. Taking the first row would let the panel offer a choice for a host the callable then refuses, which is the disagreement #474 exists to remove. The shared predicate (`src/lib/boaReclamationStation.ts`) mirrors the callable's exactly-one rule, and the agreement test covers docked once, docked twice and undocked. |
 | Effect and limits | No player-visible change: the panel already required one docking and the callable never accepted two, so no changelog note. A Boa recorded at two ships shows the station-unavailable copy until the facilitator corrects the docking. |
 | Review state | **Provisional; awaiting owner confirmation.** |
+
+### PC10.7-B2FIX5-A1 — Pursuit through the Level 5 Planet follows the app's per-jump model (owner decision needed)
+
+| Field | Record |
+|---|---|
+| ID and checkpoint | PC10.7-B2FIX5-A1, PC10.7 + PC10.8 batch, lane `b2fix5` (verification finding R4 on lane `b2fix4` finding 4); recorded 2026-12-01. |
+| Source | Player's Guide v1.1, Pursuit Track, and the exploration rules for site G (the Level 5 Planet), through the `den-of-wolves-new-eden` rules skill. Paraphrase: the pursuit score is recalculated after every jump from the turn count and the fleet's distance from 0000; the jump to the Level 5 Planet does not reduce the track. No source wording is reproduced here. |
+| Ambiguity and alternatives | The app changes a group's score by the distance each jump gains or loses, and a jump into G withholds its reduction (`adjustPursuitForMovement`). A full recalculation after every jump gives different totals once G is involved. Worked example with depths 4454 = 3, G 6964 = 4, 0853 = 5: 4454 → G → 4454 nets 0 under recalculation, the app gives +1; 4454 → G → 0853 nets −2 under recalculation, the app gives −1. Readings: (a) keep the per-jump model, where G's withheld reduction is never paid back; (b) recalculate from the current distance after every jump and treat only the jump into G as not reducing. |
+| Chosen reading | Reading (a), unchanged: the app's behaviour since b2fix4. It never lowers pursuit below what recalculation gives, so it is the fail-closed reading. This is a known difference from the printed recalculation, not the rule itself; `docs/pc10-7-8/b2fix4.md` finding 4 calls the +1 "the cost of the G jump the rule describes", which this entry corrects. |
+| Effect and limits | A fleet that visits G and then leaves can end 1 higher than a full recalculation gives. Changing to reading (b) changes shared pursuit state and every cycle rise, split and ECM that reads it, so it needs its own failing test, a player changelog note and the owner's decision. |
+| Review state | **Open owner policy question; provisional.** |
+
+### PC10.7-B2FIX5-A2 — Pursuit stays clamped at 0 (owner decision needed)
+
+| Field | Record |
+|---|---|
+| ID and checkpoint | PC10.7-B2FIX5-A2, PC10.7 + PC10.8 batch; recorded by lane `b2fix4` as B2FIX4-A2 and moved here as an owner call by lane `b2fix5` (verification finding R4), 2026-12-01. |
+| Source | Player's Guide v1.1, Pursuit Track, through the rules skill. Paraphrase: the score is a calculation from the turn count and the fleet's distance from 0000; the rules say nothing about values below the track's start. No source wording is reproduced here. |
+| Ambiguity and alternatives | When a group is far enough ahead, the calculation gives a value below 0. Readings: (a) store the score clamped at 0, so a later retreat rises from 0; (b) store the unclamped value, so a fleet far ahead keeps a hidden buffer that absorbs a retreat. |
+| Chosen reading | Reading (a), unchanged: fail-closed, and the app has always clamped. Storing an unclamped value would change cycle rises, ECM, splits and Wolf attack sizing, which all read the stored score. |
+| Effect and limits | A retreat from a group whose formula value is below 0 raises pursuit from 0 rather than from the negative value. Changing it needs a failing test, a changelog note and the owner's decision. |
+| Review state | **Open owner policy question; provisional.** |
