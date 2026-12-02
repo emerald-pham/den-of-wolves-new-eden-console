@@ -211,7 +211,8 @@ it('projects the pursuit emergency marker only to a part at risk (#648)', async 
 // the production public parser does not copy.
 it('projects a DRADIS contact only to the part it was triggered for (#648)', async () => {
   projectSession.mockImplementation((source, sessionId) => {
-    const { dradisContactGroupId: _omitted, ...publicFields } = source.data() as Record<string, unknown>;
+    const publicFields = { ...source.data() as Record<string, unknown> };
+    delete publicFields.dradisContactGroupId;
     return { ...publicFields, id: sessionId };
   });
   Object.assign(records['sessions/s1']!, { dradisContactTriggeredAt: '2026-10-02T12:00:00.000Z',
