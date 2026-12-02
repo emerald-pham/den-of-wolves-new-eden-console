@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { deploymentBatches, deployFirebaseSurfaces } from './deploy-firebase-surfaces.mjs';
-import { listDefaultCodebaseFunctions } from './verify-deployment.mjs';
+import * as deploymentTargets from './deployment-targets.mjs';
+import { listDefaultCodebaseFunctions, PRIVATE_FUNCTIONS, PUBLIC_FUNCTIONS, verifyDeployment } from './verify-deployment.mjs';
 
 const namedTargets = count => Array.from({ length: count }, (_, index) => 'functions:callable' + index);
 const project = 'demo-deploy-batches';
@@ -336,4 +337,51 @@ test('a Hosting release refuses a dist with no build target record', async () =>
       run: async () => { calls += 1; }, log: () => {} }), /build-target\.json/);
     assert.equal(calls, 0);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+// #558, absorbed by #639: a removal deleted in a failed run and then reverted
+// is never re-created, because the revert range does not name it. Post-deploy
+// verification checks every Function source exports against the one
+// production listing it already reads.
+function productionListing(names) {
+  const commands = [];
+  const runCommand = async (command, args) => {
+    commands.push([command, ...args]);
+    if (args[0] === 'functions' && args[1] === 'list') {
+      return JSON.stringify(names.map(name => ({
+        name: 'projects/' + project + '/locations/us-central1/functions/' + name, state: 'ACTIVE',
+        serviceConfig: { service: 'projects/' + project + '/locations/us-central1/services/' + name.toLowerCase() },
+      })));
+    }
+    if (args[0] === 'run' && args[2] === 'get-iam-policy') {
+      return JSON.stringify({ bindings: [{ role: 'roles/run.invoker', members: ['allUsers'] }] });
+    }
+    throw new Error('Unexpected command: ' + args.join(' '));
+  };
+  return { runCommand, listings: () => commands.filter(call => call[2] === 'list').length };
+}
+
+test('a release whose production listing lacks an exported Function fails verification and names it', async () => {
+  const production = productionListing([...PUBLIC_FUNCTIONS, 'callable0']);
+  await assert.rejects(verifyDeployment({ targets: 'functions', projectId: project, expectedVersion: '0.0.0',
+    exportedFunctionNames: [...PUBLIC_FUNCTIONS, 'callable0', 'retiredCallable', 'lostCallable'],
+    runCommand: production.runCommand }),
+  { message: 'Exported Functions missing from production: lostCallable, retiredCallable.' });
+  assert.equal(production.listings(), 1);
+});
+
+test('a release where every exported Function exists passes with one production listing', async () => {
+  const production = productionListing([...PUBLIC_FUNCTIONS, 'callable0', 'consoleMade']);
+  assert.deepEqual(await verifyDeployment({ targets: 'functions', projectId: project, expectedVersion: '0.0.0',
+    exportedFunctionNames: [...PUBLIC_FUNCTIONS, 'callable0'], runCommand: production.runCommand }),
+  { hosting: false, firestore: false, functions: true });
+  assert.equal(production.listings(), 1);
+});
+
+test('the verifier reads the exported Functions from the source it deploys', () => {
+  const exported = deploymentTargets.exportedFunctionNamesAt('HEAD');
+  for (const name of [...PUBLIC_FUNCTIONS, ...PRIVATE_FUNCTIONS]) assert.ok(exported.includes(name), name);
+  assert.deepEqual(exported, [...exported].sort());
+  assert.match(readFileSync('scripts/verify-deployment.mjs', 'utf8'),
+    /exportedFunctionNames: targetList\(options\.targets\)\.includes\('functions'\)\s*\? exportedFunctionNamesAt\('HEAD'\)/);
 });
