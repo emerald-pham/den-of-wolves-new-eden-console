@@ -1268,6 +1268,57 @@ it('#611 a riot that destroys the AEGIS parks the craft its departed holder left
   }));
 });
 
+// b2fix4 finding 7: a riot runs in Team Phase, where the facilitator's handoff
+// is refused unless a Wolf attack hold stands, so the refusal names the phase
+// in which its remedy is available.
+it('tells the facilitator a riot destruction\'s custody fix is made in the Coordination Phase', async () => {
+  const exhaustedAegis = [
+    'fighter-bay-alpha', 'fighter-bay-bravo', 'command-and-control',
+    'missile-launchers', 'point-defence-lasers', 'armoured-hull-i',
+    'armoured-hull-ii', 'storage', 'jump-drive', 'reactor',
+    'construction-bay', 'shuttle-bay-zeta', 'shuttle-bay-omega',
+  ];
+  const maintenance: RaceMaintenance = {
+    session: {
+      phase: 'active', currentTurn: 1,
+      activeVesselIds: ['aegis', 'dione'],
+      activeRoleIds: ['admiral', 'wing-commander'],
+      maintenanceCycles: { aegis: { step: 4, revision: 4, results: {}, charges: [], refuelled: [] } },
+      shipDamage: { aegis: { damagedSystemIds: exhaustedAegis, destroyed: false },
+        dione: { damagedSystemIds: [], destroyed: false } },
+      shipResources: { aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 } },
+      shipUnrest: { aegis: 7 }, shipSurvivors: { aegis: 2500 },
+      shuttleDockings: [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }],
+      // A holder uid with no player record fails closed.
+      shuttleControl: { starlight: {
+        shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'ghost', revision: 1,
+      } },
+      shuttleVisitLog: [
+        { id: 'initial-starlight', shuttleId: 'starlight', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' },
+      ],
+      retainedShuttles: {}, shuttleCargo: {}, shuttleFuelled: {},
+      unrestAlerts: {}, populationAlerts: {}, capybaraEnabled: true, dioneEnabled: true,
+    } as Record<string, unknown>,
+    receipts: {}, undo: {}, events: {}, damageDraws: {},
+  };
+  mock.race = { attempts: 0, ready: Promise.resolve(), release: () => undefined, version: 0, maintenance };
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['player-1', 'wing'] }];
+  mock.discoveryPlayers = [{
+    id: 'player-1',
+    fields: { role: 'player', connected: true, assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', seatId: 'admiral' },
+  }, {
+    id: 'wing',
+    fields: { role: 'player', connected: true, assignedRoleId: 'wing-commander',
+      activeConsoleRoleId: 'wing-commander', seatId: 'wing-commander' },
+  }];
+  mock.randomInt.mockImplementation((_min: number, max?: number) => max === 7 ? 1 : 0);
+
+  await expect(runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-custody-refused',
+  }))).rejects.toThrow(/In the Coordination Phase, have the facilitator use Hand off control in Shuttle control/);
+  expect(maintenance.session.shipDamage).toMatchObject({ aegis: { destroyed: false } });
+});
+
 it('holds an exhausted Capybara riot draw without maintenance or audit writes', async () => {
   mock.grantShip = 'capybara';
   const damage = { damagedSystemIds: [

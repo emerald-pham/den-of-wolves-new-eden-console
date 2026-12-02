@@ -372,6 +372,35 @@ it.each([
   ], 'dione', coordinate, chart, '0000').pursuitGroups).toEqual({ 'fleet-1': 8, 'fleet-2': 9 });
 });
 
+// b2fix4 finding 4: the Level 5 Planet's jump "does not reduce the Pursuit
+// Track", so arriving there withholds a reduction but still applies a rise:
+// a retreat into it from a deeper system is not free, and a round trip through
+// it can no longer lower pursuit.
+describe('a jump into the Level 5 Planet never reduces pursuit but still raises it (b2fix4 finding 4)', () => {
+  const group = [{ id: 'fleet-1', vesselIds: ['dione'] }];
+  function jump(from: string, to: string, pursuit: number): number {
+    const current = navigationState({
+      shipGalacticCoordinates: { dione: to }, pursuitGroups: { 'fleet-1': pursuit },
+    }, ['dione']);
+    return adjustPursuitForMovement(current, group, 'dione', to, 'A', from).pursuitGroups['fleet-1']!;
+  }
+
+  it('raises pursuit by the distance lost when the group falls back into the Planet', () => {
+    // Chart A: 6964 is the Planet at depth 4; 0853 is depth 5.
+    expect(jump('0853', '6964', 5)).toBe(6);
+  });
+
+  it('gains nothing from a round trip out of a deeper system through the Planet', () => {
+    const atPlanet = jump('0853', '6964', 5);
+    expect(jump('6964', '0853', atPlanet)).toBe(5);
+  });
+
+  it('still withholds the reduction for a jump deeper into the Planet', () => {
+    // 4454 is depth 3.
+    expect(jump('4454', '6964', 5)).toBe(5);
+  });
+});
+
 describe('pursuit is recalculated once per fleet-group jump from its distance to 0000 (#626)', () => {
   const sixShips = ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
   const oneGroup = [{ id: 'fleet-1', vesselIds: sixShips }];

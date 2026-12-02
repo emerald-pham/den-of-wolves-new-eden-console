@@ -4693,7 +4693,7 @@ function pursuitEmergencyEligibleVessels(
   navigation: NavigationState,
   fleetGroups: readonly FleetGroupRecord[],
   cycle: number,
-  newlyMovedShipId?: string,
+  emergencyJumpShipId?: string,
 ): string[] {
   const atRiskGroups = new Set(pursuitEmergencyGroupIds(navigation, fleetGroups));
   const vesselGroups = new Map(fleetGroups.flatMap((group) =>
@@ -4702,11 +4702,14 @@ function pursuitEmergencyEligibleVessels(
   const damage = shipDamage(session.get('shipDamage'));
   const unrest = shipUnrest(session.get('shipUnrest'));
   return activeVesselIdsForSession(session).filter((shipId) => {
-    if (shipId === newlyMovedShipId || !atRiskGroups.has(vesselGroups.get(shipId) ?? '')) return false;
+    // The ship whose emergency jump this movement was has spent it, though
+    // `session` predates that write.
+    if (shipId === emergencyJumpShipId || !atRiskGroups.has(vesselGroups.get(shipId) ?? '')) return false;
     const state = jumpStates[shipId] ?? {};
-    if (state.emergencyJumpUsed === true || state.lastJumpTurn === cycle || damage[shipId]?.destroyed === true) {
-      return false;
-    }
+    // The emergency jump is once per game per ship, regardless of fuel or
+    // charge: an ordinary jump earlier this cycle does not exclude it (b2fix4
+    // finding 3), so the decision does not depend on the order ships jumped in.
+    if (state.emergencyJumpUsed === true || damage[shipId]?.destroyed === true) return false;
     // A ship whose fleet actions are closed (it reached New Eden, was lost in
     // the Nebula or gave its Reactor to the Station) cannot take the jump.
     if (shipActionClosureRefusal(session.get('shipActionClosures'), shipId)) return false;
@@ -4721,7 +4724,7 @@ function pursuitEmergencyDecisionAfterMovement(
   cycle: number,
   navigationRevision: number,
   occurredAt: string,
-  movedShipId: string,
+  emergencyJumpShipId: string | undefined,
   existingWindow?: PursuitEmergencyWindow,
 ): { readonly window?: PursuitEmergencyWindow; readonly terminal: boolean; readonly cleared: boolean } {
   const groupIds = pursuitEmergencyGroupIds(navigation, fleetGroups);
@@ -4729,7 +4732,7 @@ function pursuitEmergencyDecisionAfterMovement(
     return { terminal: false, cleared: existingWindow !== undefined };
   }
   const eligible = pursuitEmergencyEligibleVessels(
-    session, navigation, fleetGroups, cycle, movedShipId,
+    session, navigation, fleetGroups, cycle, emergencyJumpShipId,
   );
   if (eligible.length === 0) return { terminal: true, cleared: existingWindow !== undefined };
   return {
@@ -7358,6 +7361,7 @@ function retainedShuttleTransitionForDestruction(
   destroyedHostShipId: string,
   retainedAt: string,
   livingHostIds: readonly string[],
+  remedyTiming: 'coordination-phase' | 'wolf-attack-hold' = 'coordination-phase',
 ) {
   const activeRoleIds = sessionActiveRoleIds(session);
   const rawDockings = session.get('shuttleDockings') ?? initialShuttleDockingsForRoles(activeRoleIds);
@@ -7411,8 +7415,12 @@ function retainedShuttleTransitionForDestruction(
     throw commandError(
       'failed-precondition',
       `The ${craftName} custody record does not match this session's players, so ${shipName} cannot be ` +
-        `destroyed with it aboard. Have the facilitator use Hand off control in Shuttle control to give it to ` +
-        'its owner or a connected player in their fleet group, then try again.',
+        // Outside a Wolf attack hold the facilitator's handoff is a Coordination
+        // Phase action (b2fix4 finding 7); the hold admits it at once.
+        `destroyed with it aboard. ${remedyTiming === 'wolf-attack-hold' ? 'Have' : 'In the Coordination Phase, have'} ` +
+        "the facilitator use Hand off control in Shuttle control to give it to a connected player in its printed " +
+        "owner's fleet group. It docks at that player's ship." +
+        (remedyTiming === 'wolf-attack-hold' ? '' : ' Then try again.'),
       'conflict',
     );
   };
@@ -7894,10 +7902,32 @@ export const transferShuttleControlCommand = onCall<{
           ownerUid,
           revision: next.revision,
         };
+        // A handoff that re-docks the craft at its new holder's ship records the
+        // move in the visit history, as every other move does, so the boarding
+        // and arrival reads keep matching the craft's dock. With no stored
+        // history those reads derive it from the current dockings.
+        const storedVisits = session.get('shuttleVisitLog');
+        const moved = docking.hostShipId !== docking.previousHostShipId && Array.isArray(storedVisits);
+        const visitIds = [`shuttle-control-${data.requestId}-departed`, `shuttle-control-${data.requestId}-docked`];
+        if (moved && storedVisits.some((visit) => isRecord(visit) && visitIds.includes(visit.id as string))) {
+          throw commandError(
+            'failed-precondition',
+            'The shuttle visit for this transfer is already present without its command receipt.',
+            'conflict',
+          );
+        }
+        const shuttleVisitLog = moved
+          ? [...storedVisits,
+            { id: visitIds[0], shuttleId: data.shuttleId, shipId: docking.previousHostShipId,
+              action: 'departed', occurredAt },
+            { id: visitIds[1], shuttleId: data.shuttleId, shipId: docking.hostShipId,
+              action: 'docked', occurredAt }]
+          : undefined;
         const writes = recordCommandWrites();
         writes.update(sessionRef, {
           ['shuttleControl.' + data.shuttleId]: next,
           shuttleDockings: docking.dockings,
+          ...(shuttleVisitLog ? { shuttleVisitLog } : {}),
           ...(nextQuarantine !== quarantine ? { quarantineDocking: nextQuarantine } : {}),
         });
         writes.delete(departureRef);
@@ -21251,6 +21281,25 @@ export const moveShipToLocation = onCall<{
         const arrivalPressureRead = await readWolfArrivalPressureForMovement(
           tx, change.sessionId, pursuitFleetGroups, change.shipId,
         );
+        // Movement can raise pursuit (#626): a move that brings a group to 10
+        // gets the same decision as a jump (b2fix4 finding 5), and an open
+        // window is carried forward rather than dropped.
+        const movementDecision = pursuitEmergencyDecisionAfterMovement(
+          session, nextNavigation, pursuitFleetGroups, cycle, navigationRevision,
+          now.toISOString(), undefined, pursuitEmergencyWindowState(session, storedNavigation),
+        );
+        const pursuitFailure = movementDecision.terminal ? {
+          type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
+          cycle, navigationRevision, occurredAt: now.toISOString(),
+        } : undefined;
+        const terminalWindowPatch = pursuitFailure ? {
+          phase: 'failure', gameOutcome: pursuitFailure,
+          survivorOutcome: survivorOutcomeForSession(
+            change.sessionId, session, shipDamage(session.get('shipDamage')), cycle, now.toISOString(),
+          ),
+          turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
+          turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+        } : {};
         writeWolfArrivalPressureForMovement(
           writes,
           arrivalPressureRead,
@@ -21266,6 +21315,7 @@ export const moveShipToLocation = onCall<{
         writeMissionOpportunity(writes, change.sessionId, missionOpportunity);
         writes.set(navigationStateRef(change.sessionId), {
           ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
+          ...(movementDecision.window ? { pursuitEmergencyWindow: movementDecision.window } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
         publishDiscoveryProjections(
@@ -21279,7 +21329,7 @@ export const moveShipToLocation = onCall<{
           false,
           { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
           { sessionId: change.sessionId, movementState: voyageMovementState },
-          { window: undefined },
+          { window: movementDecision.window },
         );
         writeVoyageMovementAuthority(writes, change.sessionId, voyageMovementSnapshot, voyageMovementState);
         writes.update(sessionRef, {
@@ -21287,6 +21337,10 @@ export const moveShipToLocation = onCall<{
           shipNavigationLogs: removeLegacyNavigationField(),
           pursuitGroups: removeLegacyNavigationField(),
           voyage33Movement: FieldValue.delete(),
+          ...(movementDecision.window ? {
+            pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
+          } : movementDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+          ...terminalWindowPatch,
           ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
           updatedAt: FieldValue.serverTimestamp(),
         });
@@ -21296,6 +21350,11 @@ export const moveShipToLocation = onCall<{
           destination: move.destination,
           stardate: move.stardate,
           ...(missionOpportunity ? { missionOpportunityId: missionOpportunity.id } : {}),
+          ...(movementDecision.window ? {
+            pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
+          } : {}),
+          ...(movementDecision.cleared ? { pursuitEmergencyWindowCleared: true } : {}),
+          ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
           ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
             identity.requestId, 'move-ship'),
         };
@@ -22207,7 +22266,7 @@ export const jumpShip = onCall<{
         );
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
-          now.toISOString(), change.shipId,
+          now.toISOString(), undefined,
         );
         const pursuitFailure = movementDecision.terminal ? {
           type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
@@ -22559,6 +22618,13 @@ export const attemptNebulaJump = onCall<{
         const coordinates = navigationStateForSession(navigation, session, activeVesselIds).shipGalacticCoordinates;
         const readiness = nebulaShipReadiness(session, coordinates, shipId, coordinate);
         if (readiness.blocker) throw commandError('failed-precondition', readiness.blocker, 'conflict');
+        // A craft docked here would take the destroyed-host route on a loss
+        // (#611). Its custody is checked before the roll on every attempt, so a
+        // refusal never discards a die or reveals a loss; the route is used
+        // only if the ship is lost.
+        const lostCraftRoute = retainedShuttleTransitionForDestruction(session, players.docs, shipId, now.toISOString(),
+          livingFleetGroupHostIds(groups.docs, shipId, shipDamage(session.get('shipDamage')),
+            session.get('shipActionClosures')));
         die ??= randomInt(1, 7);
         const scoutModifier = nebulaScoutModifier(markers.docs.map((marker) => ({ id: marker.id, data: marker.data() })),
           { sessionId, coordinate, cycle });
@@ -22584,11 +22650,7 @@ export const attemptNebulaJump = onCall<{
         // A craft docked at the lost ship takes the destroyed-host route every
         // destroyed ship's craft takes (#611): a held craft stays with its
         // holder, an unheld one parks on a living ship of the group.
-        const lostCraft = lost
-          ? retainedShuttleTransitionForDestruction(session, players.docs, shipId, occurredAt,
-            livingFleetGroupHostIds(groups.docs, shipId, shipDamage(session.get('shipDamage')),
-              session.get('shipActionClosures')))
-          : undefined;
+        const lostCraft = lost ? lostCraftRoute : undefined;
         if (lost) {
           // Lost with all hands: the ship closes and its crew takes the
           // existing destroyed-ship route back into play.
@@ -23017,9 +23079,15 @@ export const adjudicateFailedJump = onCall<{
           pursuitFleetGroups, shipId, move.destination, chart,
           currentNavigation.shipGalacticCoordinates[shipId] ?? '0000',
         );
+        // The left-play rule reads the ship as this jump's damage leaves it
+        // (b2fix4 finding 6): a group whose last ship in play the hit destroyed
+        // never fails on pursuit.
+        const sessionAfterDamage = sessionWithFields(sessionAfterJumpHit(session, shipId, damageConsequences), {
+          shipDamage: { ...shipDamage(session.get('shipDamage')), [shipId]: nextDamage },
+        });
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
-          session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
-          occurredAt, shipId,
+          sessionAfterDamage, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
+          occurredAt, undefined,
         );
         // Any ending the damage committed (a total fleet loss, or a settled fleet's frozen debrief) is final:
         // no pursuit failure or emergency window is written over it (srvfix3 finding 3).
@@ -28746,13 +28814,14 @@ async function reconcileWolfAttackBoarding(
     shuttleTransitions = destructionTargets.map((target) => ({
       target,
       transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt,
-        livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage, session.get('shipActionClosures'))),
+        livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage, session.get('shipActionClosures')),
+        'wolf-attack-hold'),
     })).filter(({ transition }) => transition !== undefined);
   } catch (error) {
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
       remedy: 'Fix the craft custody named above: in Shuttle control, the facilitator uses Hand off control to ' +
-        'give it to its printed owner or a connected player in their fleet group, which is allowed while this ' +
-        'hold stands. The attack finishes as soon as that is done.',
+        "give it to a connected player in its printed owner's fleet group, which is allowed while this hold " +
+        "stands. The craft docks at that player's ship, and the attack finishes as soon as that is done.",
       ...(heldFinalization ? {} : {
         keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt } },
       }) });

@@ -820,6 +820,26 @@ it('#611 tells the facilitator which craft blocks a destruction and how to clear
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+// b2fix4 finding 7: facilitator damage runs in Team Phase too, where the
+// facilitator's handoff is refused unless a Wolf attack hold stands, so the
+// refusal names the phase in which its remedy is available.
+it('tells the facilitator the custody fix is made in the Coordination Phase', async () => {
+  mock.damage = {
+    aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId), destroyed: false },
+  };
+  mock.shuttleDockings = [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }];
+  mock.shuttleControl = {
+    starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'ghost', revision: 1 },
+  };
+  mock.players = [
+    { id: 'wing', fields: { role: 'player', connected: true, assignedRoleId: 'wing-commander' } },
+  ];
+
+  await expect(addShipDamage.run(damageRequest(data)))
+    .rejects.toThrow(/In the Coordination Phase, have the facilitator use Hand off control in Shuttle control/);
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('does not advance or emit another catastrophe when a destroyed ship is drawn again', async () => {
   mock.damage = {
     aegis: {

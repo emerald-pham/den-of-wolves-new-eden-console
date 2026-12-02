@@ -55,17 +55,24 @@ difference, clamped to 0–10. All four movement call sites
      10, so a rise to 10 opens the emergency window or records the
      pursuit-limit failure as a cycle rise would; groups that left play stay
      exempt (#604/#607).
+     *Correction (lane `b2fix4`, finding 3):* this was not so when the
+     group's other ships had already jumped this cycle. Eligibility then
+     left out every ship that had jumped this cycle, and the moving ship, so
+     the rise ended the game at once with no decision. The emergency jump is
+     once per game per ship, not once per cycle, and both exclusions were
+     removed; see `docs/pc10-7-8/b2fix4.md`.
    - `moveShipToLocation` (facilitator move) runs no such decision. A
      facilitator move that raises a group to 10 leaves it at 10 with no window
      until the next cycle advance evaluates it. Not changed here; listed as a
-     follow-up.
+     follow-up. *Since repaired in lane `b2fix4` (finding 5).*
 5. A group whose ships stand in different systems before the facilitator
    confirms the partition takes its furthest ship's depth. The split still
    forks the group's current score to both parts unchanged (pre-existing; the
    part left behind keeps the leader's reduction). Listed as a follow-up.
 6. Level 5 Planet (G) destinations still leave the score unchanged. The next
    jump from G is measured from G's depth, so the depth gained into G is never
-   credited.
+   credited. *Since changed in lane `b2fix4` (finding 4): arriving at G still
+   applies a rise; only a reduction is withheld.*
 7. An unprinted coordinate held by another ship of the moving group now fails
    closed (malformed-input), as an unprinted destination already did.
    Unchanged: cycle rise (+2, Ion Nebula hold, left-play hold), ECM −3, rejoin

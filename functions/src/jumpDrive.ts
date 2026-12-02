@@ -218,9 +218,8 @@ export type EmergencyJumpResult = Extract<JumpAttemptResult, { status: 'jumped' 
 export function resolveEmergencyJump(input: EmergencyJumpInput): EmergencyJumpResult {
   if (!input.eligible) throw new Error('An emergency jump is not available yet.');
   if (input.state?.emergencyJumpUsed) throw new Error('This ship has already used its emergency jump.');
-  if (input.state?.lastJumpTurn === input.currentTurn) {
-    throw new Error('This ship has already jumped this cycle.');
-  }
+  // Once per game per ship, regardless of fuel or charge: an ordinary jump
+  // earlier this cycle does not prevent it (b2fix4 finding 3).
   if (!Number.isSafeInteger(input.fuel) || input.fuel < 0) {
     throw new Error('The ship fuel inventory is invalid.');
   }
