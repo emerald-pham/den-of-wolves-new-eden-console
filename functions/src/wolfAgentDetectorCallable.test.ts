@@ -17,10 +17,12 @@ const mock = vi.hoisted(() => {
     };
   };
   const ref = (path: string) => ({ path, id: path.split('/').at(-1) ?? '' });
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? { docs: [...documents.keys()].filter((path) => path.startsWith(`${target.path}/`)).map(snapshot) }
+    : snapshot(target.path));
   const set = vi.fn((target: { path: string }, value: Fields) => documents.set(target.path, { ...value }));
   const runTransaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({ get, set }));
-  return { documents, get, set, runTransaction, db: { doc: ref, runTransaction } };
+  return { documents, get, set, runTransaction, db: { doc: ref, collection: ref, runTransaction } };
 });
 
 vi.mock('node:crypto', () => random);
@@ -86,6 +88,20 @@ it('persists private reports separately from server-only truth and accuracy evid
     targetLoyaltyKind: 'wolf-agent', actualWolf: true, reportedWolf: true, accurate: true, accuracyRoll: 4,
   });
   expect(mock.documents.get('sessions/s1/wolfAgentDetectorStates/u1')).toEqual({ cycle: 1, revision: 1, testsUsed: 1 });
+});
+
+it('refuses a test on a player in another part of a split fleet (#647)', async () => {
+  // The target rode a scout taxi to Icebreaker, in the other part of the fleet.
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  mock.documents.get('sessions/s1')!.activeVesselIds = ['shepherd', 'icebreaker'];
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['shepherd'], memberUids: ['u1'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: ['u2'],
+    memberShipIds: { u2: 'icebreaker' } });
+  put('sessions/s1/players/u2', { role: 'player', connected: true, displayName: 'Target', fleetGroupId: 'fleet-2' });
+  await expect(runWolfAgentDetectorTest.run(request()))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(random.randomInt).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });
 
 it('requires durable Detector construction before testing', async () => {

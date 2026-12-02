@@ -194,6 +194,17 @@ it('composes both VIP Host handlers with a clearly simulated GM physical-visit a
   expect(entropy.randomInt).not.toHaveBeenCalled();
 });
 
+it('refuses a VIP Host visit to a ship in another part of a split fleet (#647)', async () => {
+  // The VIP Host stays with Dione; AEGIS is in the other part of the fleet.
+  mock.documents.get(`sessions/${sessionId}`)!.fleetPartitionRevision = 1;
+  put(`sessions/${sessionId}/fleetGroups/fleet-1`, { id: 'fleet-1', vesselIds: ['dione'], memberUids: ['gm-uid', 'host-uid'] });
+  put(`sessions/${sessionId}/fleetGroups/fleet-2`, { id: 'fleet-2', vesselIds: ['aegis'], memberUids: [] });
+  await expect(attestVipHostVisit.run(request(visitRequest)))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.documents.has(`sessions/${sessionId}/vipHostVisits/4`)).toBe(false);
+});
+
 it('replays a VIP Host visit attestation receipt as release 0.5.86 stored it', async () => {
   // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
   const release0586 = {

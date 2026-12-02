@@ -143,6 +143,28 @@ it('records explicit eligibility and assigns a replacement atomically', async ()
   );
 });
 
+it('refuses a replacement role whose ship is in another part of a split fleet (#647)', async () => {
+  // The player stays with AEGIS; the Commissar's Icebreaker is in the other part.
+  mock.session.activeVesselIds = ['aegis', 'icebreaker'];
+  mock.session.fleetPartitionRevision = 1;
+  mock.eligibility = { eligible: true, reason: 'dead', revision: 1 };
+  const groups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm-1', 'player-1'] },
+    { id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: [] },
+  ];
+  const base = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (ref: { path: string }) => ref.path === 'sessions/s1/fleetGroups'
+    ? { docs: groups.map((group) => snapshot(group, `sessions/s1/fleetGroups/${group.id}`)) }
+    : base(ref));
+  await expect(assignReplacementRole.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'replacement-split',
+    targetUid: 'player-1', replacementRoleId: 'commissar', expectedRevision: 1, expectedSetupRevision: 4,
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalledWith(
+    expect.objectContaining({ path: 'sessions/s1/roleBriefs/player-1' }), expect.anything());
+});
+
 it('lets the GM reassign a replacement holder after the holder leaves a destroyed ship', async () => {
   mock.session.activeVesselIds = ['aegis', 'dione'];
   mock.target = {
