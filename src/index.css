@@ -6641,6 +6641,38 @@ body {
   .gm-console .presidential-election-workspace { padding: clamp(min(1rem, 16px), 3vw, min(1.5rem, 24px)); }
   .gm-console .presidential-election-workspace fieldset { padding: min(0.75rem, 12px); }
   .gm-console .presidential-election-workspace legend { font-size: min(0.68rem, 5vw); }
+  /* The rest of the election workspace on a 320px phone at 200% text (ticket
+     650), where its column is about 155px. Its title and paragraphs stop at 6vw
+     (PRESIDENTIAL, FACILITATOR, and POPULATION inside the voters fieldset) and
+     its labels at 5.5vw (INSTRUCTIONS), where each word still fits in SF Mono;
+     each is above its default-text size on a 320px phone. A closed native
+     select shows one line, and Current Office Remains does not fit this column
+     on one line even at default text, so on phones the election selects draw
+     their own arrow and wrap their chosen text at spaces. Select and textarea
+     text stops at 5vw (FACILITATOR) and their insets at their default-text
+     size. */
+  .gm-console .presidential-election-workspace > header h3 { font-size: min(1.1rem, 6vw); }
+  .gm-console .presidential-election-workspace p { font-size: min(1em, 6vw); }
+  .gm-console .presidential-election-workspace label { font-size: min(0.68rem, 5.5vw); }
+  .gm-console .presidential-election-workspace select,
+  .gm-console .presidential-election-workspace textarea {
+    padding: min(0.55rem, 8.8px);
+    font-size: min(0.9rem, 5vw);
+  }
+  .gm-console .presidential-election-workspace select {
+    height: auto;
+    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
+    appearance: none;
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
+      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
+    background-position:
+      right calc(min(0.55rem, 8.8px) + 0.35em) center,
+      right min(0.55rem, 8.8px) center;
+    background-size: 0.35em 0.35em;
+    background-repeat: no-repeat;
+    white-space: normal;
+  }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }
@@ -7564,6 +7596,9 @@ body {
 .gm-crisis input,
 .gm-crisis select,
 .gm-crisis textarea { min-width: 0; width: 100%; }
+/* The election workspace's checkboxes keep their own size, beside their labels
+   (ticket 650). */
+.gm-crisis .presidential-election-workspace input[type='checkbox'] { width: auto; }
 .gm-crisis .gm-console__hint { font-size: 0.75rem; line-height: 1.5; }
 .gm-zealotry-response {
   display: grid;
