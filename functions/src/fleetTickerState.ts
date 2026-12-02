@@ -608,6 +608,13 @@ export function fleetTickerAudienceHasSource(value: unknown, groupId: string, so
   return [view.current, ...view.queued].some((entry) => entry?.sourceId === sourceId);
 }
 
+/** True when the combined stream or any part still carries a live copy from this source. */
+export function fleetTickerHasLiveSource(value: unknown, sourceId: string): boolean {
+  const state = fleetTickerState(value);
+  return [state, ...Object.values(state.split?.parts ?? {})].some((stream) =>
+    [stream.current, ...stream.queued].some((entry) => entry?.sourceId === sourceId));
+}
+
 function isRedAlertMessage(entry: FleetTickerMessage): boolean {
   return entry.sourceId?.startsWith('red-alert:') === true;
 }

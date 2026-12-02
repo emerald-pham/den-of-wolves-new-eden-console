@@ -850,9 +850,11 @@ import {
   emptyFleetTickerState,
   FLEET_TICKER_PRIORITIES,
   fleetTickerAudienceHasSource,
+  fleetTickerHasLiveSource,
   publishFleetTicker,
   publishFleetTickerToStreams,
   recoverActivePressMessages,
+  repartitionFleetTicker,
   retireAirspaceFleetTicker,
   reconcileFleetTicker,
   fleetTickerState,
@@ -19596,6 +19598,40 @@ function scoutTaxiMembershipChanged() {
   return commandError('failed-precondition', 'Fleet membership or navigation changed; refresh before sending the taxi.', 'conflict');
 }
 
+/**
+ * The ticker and dispatch fields a fleet partition changes. While the fleet is
+ * split, players may not communicate between its parts, so each part keeps its
+ * own stream, following the ships it came from; parts that rejoin merge, and a
+ * fleet back in one group returns to the combined stream. Dispatches running
+ * in no stream afterwards leave the Press record. Empty when nothing changes.
+ */
+function partitionedBroadcastFields(
+  sessionId: string,
+  session: DocumentSnapshot,
+  previousGroups: readonly FleetGroupRecord[],
+  plan: { readonly groups: readonly FleetGroupRecord[]; readonly memberGroups: Readonly<Record<string, string>> },
+): Record<string, unknown> {
+  const now = new Date().toISOString();
+  const pressHolderUid = session.get('pressHolderUid');
+  const pressGroupId = typeof pressHolderUid === 'string' ? plan.memberGroups[pressHolderUid] : undefined;
+  const aegisGroupId = plan.groups.find(group => group.vesselIds.includes('aegis'))?.id;
+  const fleetTicker = fleetTickerBaseline(sessionId, session, repartitionFleetTicker(
+    fleetTickerForMutation(sessionId, session, now), {
+      groups: plan.groups.map(group => ({ id: group.id, sourceGroupIds: previousGroups
+        .filter(previous => previous.vesselIds.some(vesselId => group.vesselIds.includes(vesselId)))
+        .map(previous => previous.id) })),
+      ...(pressGroupId === undefined ? {} : { pressGroupId }),
+      ...(aegisGroupId === undefined ? {} : { aegisGroupId }),
+      salt: randomUUID(),
+    }, now), now);
+  const priorSplit = fleetTickerState(session.get('fleetTicker')).split;
+  if (isDeepStrictEqual(priorSplit, fleetTickerState(fleetTicker).split)) return {};
+  const current = pressDispatchState(session.get('pressDispatch'));
+  const dispatches = current.dispatches.filter(({ id }) => fleetTickerHasLiveSource(fleetTicker, id));
+  return dispatches.length === current.dispatches.length ? { fleetTicker }
+    : { fleetTicker, pressDispatch: { dispatches, revision: current.revision + 1 } };
+}
+
 interface FleetPartitionReply { readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[] }
 function isFleetPartitionReply(value: unknown): value is FleetPartitionReply {
   return isRecord(value) && Object.keys(value).every(key => ['status', 'navigationRevision', 'groupIds'].includes(key)) &&
@@ -19725,6 +19761,10 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
         const changed = !isDeepStrictEqual(groups, plan.groups) || missionMigrations.length > 0 || shuttleAudienceChanges.length > 0;
         const revision = data.expectedNavigationRevision + (changed ? 1 : 0);
         const nextPartitionRevision = (partitionRevision as number) + (changed ? 1 : 0);
+        const tickerFields = partitionedBroadcastFields(data.sessionId, session, groups, plan);
+        if (!changed && Object.keys(tickerFields).length > 0) {
+          writes.update(db.doc(`sessions/${data.sessionId}`), { ...tickerFields, updatedAt: FieldValue.serverTimestamp() });
+        }
         if (changed) {
           const boaChoiceSessionFields = boaChoices.applyMigrations(writes, data.sessionId, boaChoiceMigrations, {
             timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
@@ -19732,6 +19772,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           writes.update(db.doc(`sessions/${data.sessionId}`), {
             fleetPartitionRevision: nextPartitionRevision,
             ...boaChoiceSessionFields,
+            ...tickerFields,
             updatedAt: FieldValue.serverTimestamp(),
           });
           for (const group of plan.groups) writes.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`), {
@@ -48784,8 +48825,7 @@ export const dismissPressDispatch = onCall<{
       serverTime,
     );
     // A copy another part still runs keeps its dispatch until that part withdraws it or rejoins.
-    const stillRunning = Object.keys(fleetTickerState(fleetTicker).split?.parts ?? {})
-      .some(groupId => fleetTickerAudienceHasSource(fleetTicker, groupId, data.dispatchId));
+    const stillRunning = audienceGroupId !== undefined && fleetTickerHasLiveSource(fleetTicker, data.dispatchId);
       const pressDispatch = {
         dispatches: stillRunning ? current.dispatches
           : current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
