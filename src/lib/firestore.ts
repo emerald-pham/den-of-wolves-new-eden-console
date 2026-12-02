@@ -3385,6 +3385,14 @@ function resolvedCrisisOutcomeFrom(value: unknown): GameSession['resolvedCrisisO
     ...(hasCapitalAward ? { capitalApplied: crisis.capitalApplied as boolean, capitalDelta: crisis.capitalDelta as 0 | 1 } : {}) };
 }
 
+/** The split fleet part a member's broadcasts reach; absent for a whole fleet or a malformed value. */
+function broadcastAudience(value: unknown): Pick<GameSession, 'broadcastAudience'> {
+  const vesselIds = typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as { vesselIds?: unknown }).vesselIds : undefined;
+  return Array.isArray(vesselIds) && vesselIds.every(id => typeof id === 'string')
+    ? { broadcastAudience: { vesselIds: [...vesselIds as string[]] } } : {};
+}
+
 export function sessionFrom(id: string, data: DocumentData): GameSession {
   const sessionId = entityId('session', id);
   const rawDemo = data.singlePlayerDemo;
@@ -3640,6 +3648,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     debriefMode: debriefMode(data.debriefMode),
     pressDispatch: normalizePressDispatch(data.pressDispatch),
     fleetTicker: fleetTickerState(data.fleetTicker),
+    ...broadcastAudience(data.broadcastAudience),
     ...(demo ? { singlePlayerDemo: demo } : {}),
     maintenanceCycles: maintenanceCycles(data.maintenanceCycles),
     smallShipStates: currentSmallShipStates,

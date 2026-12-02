@@ -4822,6 +4822,17 @@ body {
   font: 400 1.25rem/1.1 var(--cic-display);
   text-transform: uppercase;
 }
+/* While the fleet is split, the ships this desk's dispatches reach. */
+.press-dispatch__reach {
+  margin-top: 0.45rem !important;
+  padding: 0.4rem 0.55rem;
+  border-left: 2px solid var(--cic-amber);
+  overflow-wrap: anywhere;
+  color: var(--cic-ink);
+  font-size: 0.62rem;
+  line-height: 1.45;
+  text-transform: uppercase;
+}
 .press-dispatch__eyebrow,
 .press-dispatch label {
   color: var(--cic-amber);

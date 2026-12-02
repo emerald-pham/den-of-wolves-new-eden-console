@@ -17,6 +17,7 @@ export function PressDispatchDesk({
   dismissingId,
   notice,
   status,
+  reach,
   eventLog,
   onTextChange,
   onPublish,
@@ -31,6 +32,8 @@ export function PressDispatchDesk({
   readonly dismissingId: string | null;
   readonly notice: string;
   readonly status: string;
+  /** Ship labels a dispatch reaches while the fleet is split; absent while it is whole. */
+  readonly reach?: readonly string[];
   readonly eventLog?: ReactNode;
   readonly onTextChange: (value: string) => void;
   readonly onPublish: () => void;
@@ -40,6 +43,11 @@ export function PressDispatchDesk({
     <section className="press-dispatch cic-frame" aria-label="Press dispatch desk">
       <p className="press-dispatch__eyebrow">{operatorShort} // Fleet press ticker</p>
       <h2>Dispatch desk</h2>
+      {reach && (
+        <p className="press-dispatch__reach">
+          Fleet split // Dispatches reach {reach.length > 0 ? reach.join(', ') : 'no ships'} only
+        </p>
+      )}
       <form onSubmit={(event) => {
         event.preventDefault();
         onPublish();
