@@ -13,7 +13,7 @@ const [host = '127.0.0.1', port = '8080'] = (process.env.FIRESTORE_EMULATOR_HOST
 let env: RulesTestEnvironment;
 const split = 'sessions/split-records';
 const rejoined = 'sessions/rejoined-records';
-const ships = ['aegis', 'dione', 'shepherd', 'quellon'];
+const ships = ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon'];
 const as = (uid: string) => env.authenticatedContext(uid).firestore();
 
 async function seedSession(path: string, groups: Readonly<Record<string, { vesselIds: string[]; memberUids: string[] }>>) {
@@ -28,6 +28,8 @@ async function seedSession(path: string, groups: Readonly<Record<string, { vesse
       ['alpha', 'player', { assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral' }],
       ['bravo', 'player', { assignedRoleId: 'shepherd-captain', activeConsoleRoleId: 'shepherd-captain' }],
       ['press', 'player', { assignedRoleId: null, activeConsoleRoleId: 'press-officer' }],
+      ['union', 'player', { assignedRoleId: 'joint-engineering-shepherd-icebreaker',
+        activeConsoleRoleId: 'joint-engineering-shepherd-icebreaker', replacementRoleId: null }],
       ['gm', 'gm', {}],
     ] as const) {
       await setDoc(doc(db, `${path}/players/${uid}`), { uid, role, connected: true, fleetGroupId: groupOf(uid), ...extra });
@@ -47,6 +49,16 @@ async function seedSession(path: string, groups: Readonly<Record<string, { vesse
       await setDoc(doc(db, `${path}/civilUnrestPublic/ship-${shipId}`), {
         type: 'civil-unrest-public-ship', sessionId: 's', crisisId: 'unrest', state: 'delivered', revision: 3,
         shipId, text: `${shipId} public`, grievanceRevision: 1,
+      });
+    }
+    await setDoc(doc(db, `${path}/crisisState/current`), {
+      type: 'crisis-state', sessionId: path.split('/')[1], crisisId: 'unrest', crisisKind: 'civil-unrest',
+      state: 'delivered', revision: 3,
+    });
+    for (const shipId of ['shepherd', 'icebreaker']) {
+      await setDoc(doc(db, `${path}/civilUnrestGrievances/${shipId}`), {
+        type: 'civil-unrest-grievance', sessionId: path.split('/')[1], crisisId: 'unrest', shipId,
+        visibility: 'private', text: `${shipId} private`, revision: 1, crisisRevision: 3,
       });
     }
     await setDoc(doc(db, `${path}/events/confetti-1`), { type: 'ship-confetti', shipId: 'shepherd', actorName: 'Bravo' });
@@ -77,10 +89,10 @@ beforeAll(async () => {
   env = await initializeTestEnvironment({ projectId: 'dow-split-records-rules-test',
     firestore: { host, port: Number(port), rules: readFileSync('firestore.rules', 'utf8') } });
   await seedSession(split, {
-    'fleet-1': { vesselIds: ['aegis', 'dione'], memberUids: ['alpha', 'press', 'gm'] },
-    'fleet-2': { vesselIds: ['shepherd', 'quellon'], memberUids: ['bravo'] },
+    'fleet-1': { vesselIds: ['aegis', 'dione', 'icebreaker'], memberUids: ['alpha', 'press', 'gm'] },
+    'fleet-2': { vesselIds: ['shepherd', 'quellon'], memberUids: ['bravo', 'union'] },
   });
-  await seedSession(rejoined, { 'fleet-1': { vesselIds: ships, memberUids: ['alpha', 'bravo', 'press', 'gm'] } });
+  await seedSession(rejoined, { 'fleet-1': { vesselIds: ships, memberUids: ['alpha', 'bravo', 'press', 'gm', 'union'] } });
 });
 afterAll(async () => { await env?.cleanup(); });
 
@@ -113,6 +125,14 @@ describe('public civil-unrest grievances', () => {
   it('keep the fleet-wide list readable once the parts have rejoined', async () => {
     await assertSucceeds(getDoc(doc(as('bravo'), `${rejoined}/civilUnrestPublic/current`)));
     await assertSucceeds(getDoc(doc(as('bravo'), `${rejoined}/civilUnrestPublic/ship-dione`)));
+  });
+});
+
+describe('private team grievances', () => {
+  it('give a union team only the grievance of its ship in the reader part', async () => {
+    await assertSucceeds(getDoc(doc(as('union'), `${split}/civilUnrestGrievances/shepherd`)));
+    await assertFails(getDoc(doc(as('union'), `${split}/civilUnrestGrievances/icebreaker`)));
+    await assertSucceeds(getDoc(doc(as('union'), `${rejoined}/civilUnrestGrievances/icebreaker`)));
   });
 });
 
