@@ -3407,3 +3407,22 @@ it('leaves the fighter wings of an AEGIS that reached New Eden off the battle ta
   expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
     .toEqual(['maliades', 'highwall']);
 });
+
+// #648: while the fleet is split, the member attack view belongs to the
+// attacked part. The declaration records that part as the view's audience;
+// an attack on an unsplit fleet records none and is read as before.
+it('records the attacked part of a split fleet as the member attack view audience (#648)', async () => {
+  navigation({ revision: 7, pursuitGroups: { 'fleet-1': 6, 'fleet-2': 8 } });
+  splitFleet();
+  dueWindow({ targetGroupId: 'fleet-2' });
+  await declareWolfAttack.run(request({ ...baseData, requestId: 'split-audience' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    targetGroupId: 'fleet-2', audienceGroupId: 'fleet-2' });
+  expect(mock.documents.get('sessions/s1/wolfAttackAudience/current')).toMatchObject({ audienceGroupId: 'fleet-2' });
+});
+
+it('records no audience part for an attack on an unsplit fleet (#648)', async () => {
+  await declareWolfAttack.run(request({ ...baseData, requestId: 'unsplit-audience' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).not.toHaveProperty('audienceGroupId');
+  expect(mock.documents.get('sessions/s1/wolfAttackAudience/current')).not.toHaveProperty('audienceGroupId');
+});

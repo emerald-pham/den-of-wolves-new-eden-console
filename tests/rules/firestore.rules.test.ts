@@ -1489,6 +1489,49 @@ describe('session header', () => {
     await assertFails(getDocFromServer(doc(as('alice'), audiencePath)));
   });
 
+  // #648: while the fleet is split, the attack view names the attacked part,
+  // and only that part (and the facilitator) may read it.
+  it('lets only the attacked part of a split fleet read the member attack view (#648)', async () => {
+    const audiencePath = `${SESSION}/wolfAttackAudience/current`;
+    const declaredAudience = {
+      type: 'wolf-attack-member-view', schemaVersion: 1, sessionId: 's1', attackId: 'attack-1',
+      turn: 1, revision: 2, status: 'declared', phase: 'active', currentStep: 'targeting', range: null,
+      deadlineAt: '2026-10-03T12:10:00.000Z', serverTime: '2026-10-03T12:00:00.000Z',
+      visibility: 'members', redaction: ['composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state'],
+      results: [],
+    };
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, `${SESSION}/players/bob`), {
+        uid: 'bob', role: 'player', displayName: 'Bob', fleetGroupId: 'fleet-2', connected: true,
+      });
+      await setDoc(doc(db, `${SESSION}/fleetGroups/fleet-1`), {
+        id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['alice', 'press'], memberShipIds: { alice: 'aegis' },
+      });
+      await setDoc(doc(db, `${SESSION}/fleetGroups/fleet-2`), {
+        id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: ['bob'], memberShipIds: { bob: 'icebreaker' },
+      });
+      await setDoc(doc(db, audiencePath), { ...declaredAudience, audienceGroupId: 'fleet-2' });
+    });
+    await assertSucceeds(getDocFromServer(doc(as('bob'), audiencePath)));
+    await assertSucceeds(getDocFromServer(doc(as('gm1'), audiencePath)));
+    await assertFails(getDocFromServer(doc(as('alice'), audiencePath)));
+    await assertFails(getDocFromServer(doc(as('press'), audiencePath)));
+
+    // An unsplit attack names no part and stays readable by every member.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), audiencePath), declaredAudience);
+    });
+    await assertSucceeds(getDocFromServer(doc(as('alice'), audiencePath)));
+    await assertSucceeds(getDocFromServer(doc(as('bob'), audiencePath)));
+
+    // A malformed part is readable by no member.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), audiencePath), { ...declaredAudience, audienceGroupId: 7 });
+    });
+    await assertFails(getDocFromServer(doc(as('bob'), audiencePath)));
+  });
+
   it('shares drawn damage cards with members but denies strangers and every client write', async () => {
     const playerDraw = doc(as('alice'), `${SESSION}/damageDraws/draw1`);
     const gmDraw = doc(as('gm1'), `${SESSION}/damageDraws/draw1`);

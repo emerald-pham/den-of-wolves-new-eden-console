@@ -196,3 +196,29 @@ describe('Wolf attack audience projection', () => {
     })).toBe(false);
   });
 });
+
+// #648: while the fleet is split, the attack view belongs to the attacked part.
+// The declaration records that part on the attack; the view names it so the
+// rules can let only that part read it. An unsplit attack names no part.
+describe('Wolf attack audience for a split fleet', () => {
+  const declared = { ...hiddenAttack, results: undefined };
+  it('names the attacked part of a split fleet as the view\'s audience', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...declared, audienceGroupId: 'fleet-2' }, serverTime: '2026-10-02T19:35:00.000Z' });
+    expect(view).toMatchObject({ audienceGroupId: 'fleet-2' });
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    const unsplit = projectWolfAttackMemberView({ sessionId: 'session-1', state: declared,
+      serverTime: '2026-10-02T19:35:00.000Z' });
+    expect(unsplit).not.toHaveProperty('audienceGroupId');
+  });
+
+  it('refuses a malformed audience part', () => {
+    for (const audienceGroupId of ['fleet-0', 'gm', 7, null]) {
+      expect(() => projectWolfAttackMemberView({ sessionId: 'session-1',
+        state: { ...declared, audienceGroupId }, serverTime: '2026-10-02T19:35:00.000Z' })).toThrow();
+      const view = projectWolfAttackMemberView({ sessionId: 'session-1', state: declared,
+        serverTime: '2026-10-02T19:35:00.000Z' });
+      expect(isWolfAttackMemberView({ ...view, audienceGroupId })).toBe(false);
+    }
+  });
+});
