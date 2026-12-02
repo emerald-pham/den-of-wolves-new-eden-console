@@ -106,7 +106,11 @@ No test was skipped or deleted.
 - `npm run lint`: 0 errors, 24 warnings, none in files this lane changed.
 - `npm run build`, `npm run build --prefix functions`, `npm run test:copy-consistency` and
   `git diff --check`: passed.
-- `npm run test:ticker:browser`: see the final validation below.
+- `npm run test:ticker:browser` (after the merge): passed — harness self-test 47/47, 24
+  turn-zero and Press smoke cases at 320/390/844x390/1440 in normal and reduced motion, and
+  the AEGIS and Stand Down two-pass lifecycle proofs plus the reduced-motion proof.
+- After the merge: `npm run test:rules` 9 files, 205 tests; `npm run test:unit` 430 files,
+  4462 tests; `npm run coordination:docs` passed.
 
 ### Rendered UI inspection
 
