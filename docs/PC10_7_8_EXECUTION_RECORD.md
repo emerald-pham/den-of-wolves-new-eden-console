@@ -158,6 +158,10 @@ here. #607 and #616 were carried into the batch and not worked.
 | #637 | Facilitator Wolf attack preparation labels wrap between words at enlarged text | met | [typofix5.md](pc10-7-8/typofix5.md#637-facilitator-wolf-attack-preparation-words-at-enlarged-text) | Found by typofix4. Slash compounds such as "Engineering/service" still break at the slash, which the existing checks accept. |
 | #638 | A re-roled custody holder no longer holds a Wolf range open for Highwall or Boa | met | [bsfix2.md](pc10-7-8/bsfix2.md#638-a-re-roled-highwall-or-boa-custody-holder-no-longer-holds-a-wolf-range-open) | Found by the risk recheck; verified independently. |
 | #640 | A Wolf range waits on a support craft's holder only while they hold its owner console | met | [bsfix3.md](pc10-7-8/bsfix3.md#640-a-wolf-range-waits-on-a-support-craft-holder-only-while-bound-to-its-owner-console) | Found by the verification of bsfix2; verified independently. |
+| #641 | Facilitator voting, Wolf Cult and New Eden headings wrap between words at enlarged text | met | [typofix6.md](pc10-7-8/typofix6.md#641-facilitator-election-wolf-cult-and-new-eden-headings-at-enlarged-text) | Found by the typography recheck. The section-title cap also covers GM titles the issue did not name. |
+| #642 | The facilitator's election workspace is styled on a fresh /gm load | met | [uifix7.md](pc10-7-8/uifix7.md#642-the-facilitators-election-workspace-is-styled-on-a-fresh-gm-load) | Found by typofix6. One shared stylesheet; `/election` screenshots byte-identical. |
+| #643 | Battle Sheet range target labels cause no sideways scroll in Safari at enlarged text | met | [uifix7.md](pc10-7-8/uifix7.md#643-battle-sheet-range-target-labels-cause-no-sideways-scroll-in-safari) | The cause was the range hit selects, on the real route as well as the harness. Its real-WebKit check runs only where WebKit is installed. |
+| #650 | The facilitator's election workspace fits phones at enlarged text, with its checkbox beside its label | met | [uifix8.md](pc10-7-8/uifix8.md#650-the-facilitators-election-workspace-fits-phones-at-enlarged-text-with-its-checkbox-beside-its-label) | Found by uifix7. Phones get a custom select that wraps its chosen text; desktop keeps the native select. Later election states are #652. |
 | #530 | A full npm test passes under load with no ignored timeouts | partly met | [infra.md](pc10-7-8/infra.md#530-a-full-npm-test-passes-under-load) | Two clean full runs, but at a median load of about 30, not 40 to 60; the last run in that band failed one facilitator console test. The synchronous-script guard is only partly met. |
 | #522 | Shared server abilities and Scientist checks are defined once | partly met | [infra.md](pc10-7-8/infra.md#522-shared-server-abilities-and-scientist-checks-are-defined-once) | The two Repair Drone callables and the two console-repair callables stay separate, because their authorization differs. |
 
@@ -320,7 +324,15 @@ Still splitting in real WebKit only, with 200% text: one GM checkbox label,
 the AEGIS airspace unlock label and four GM labels and headings, plus a fixed
 GM panel that covers content while scrolling at 320 px. Filed as #631.
 
-PENDING (orchestrator): the typography recheck of the typofix3 repairs and the Admiral's Battle Sheet UI on the built candidate.
+**Rechecks of the 0.5.90 candidate.** The same reviewer then measured the
+candidate three more times in Chromium and real WebKit (320, 390, 1440×900 and
+844×390, default and 200% text):
+
+| Pass | Result | Repair |
+|---|---|---|
+| At `a687a96e4` | F1–F4 resolved. **B1 (blocker):** the Battle Sheet's warhead and Command and Control panels overflowed at 320 with 200% text. **F5:** Battle Sheet text in px did not grow. | [typofix4](pc10-7-8/typofix4.md), which also capped the phone gutters and buttons and fixed an older range-button overflow; follow-ups #636 and #637 built in [typofix5](pc10-7-8/typofix5.md) |
+| At `d17134753` | B1, F5, F4 and #637 resolved. **Blocker:** the Wolf Commander's reroll button pushed the role brief 13–17 px past a 320 px screen. Pre-existing GM heading splits filed as #641. | [typofix6](pc10-7-8/typofix6.md); then #642 and #643 in [uifix7](pc10-7-8/uifix7.md) and #650 in [uifix8](pc10-7-8/uifix8.md) |
+| At `4d3b048cb` | **Release-ready.** Every gate passed, including the large-text suite with real WebKit (51 of 51). Default text is pixel-identical to the previous candidate everywhere except the intended election workspace. | none; two pre-existing items moved to #652 and #631 |
 
 ### Governance verdict
 
@@ -508,6 +520,8 @@ without their `Candidate:` prefix.
 | #633 | Every Wolf custody hold, Union craft included, can be fixed by the facilitator | [verification of b2fix5](#verification-of-b2fix5) |
 | #635 | The facilitator can release a Wolf range held after a Battle Sheet operator change | [risk review of #628](#risk-review-of-628) |
 | #639 | Releases that widen member-readable projections deploy without a read gap | [risk review of #628](#risk-review-of-628), deployment note |
+| #651 | The full Base game runner recovers a mutiny with a captain the server accepts | [rerun](pc10-7-8/rerun.md#limits) |
+| #652 | Every facilitator election state fits phones at enlarged text | [uifix8](pc10-7-8/uifix8.md#follow-up-candidates), final typography sign-off |
 
 Still open with their gaps from this batch: #613 and #620 (the server's
 Station fields, release 2), #617 and #621 (the GM-only dialogs and the
@@ -530,6 +544,19 @@ Lane follow-ups not yet filed:
 
 ## Deployment verified
 
-PENDING (orchestrator): the final validation of the reconciled candidate.
+**Final validation.** One run mirroring every CI `verify` step passed on
+`4d3b048cb` after the last code merge: locked installs, the typography release
+gate, proof preflight and Base proofs, branch cleanup, deploy surfaces, the
+local CI hand-off, the automerge and tooling tests, the roadmap, the prompt
+tracker (68 of 68), the documentation validator, the threat model, lint (0
+errors), unit (4,442), Functions with their type-check (6,044), rules on an
+emulator row (188), the web build and site-access dist check, font
+consistency, the red-alert, Base, typography, cycle-briefing, site-access,
+large-text, notice and ticker browser gates, the render-performance baselines,
+the bundle size, the Functions build and artifact, the endgame continue proof
+and `git diff --check`. An earlier run on `17b75bb88` found four tracker tests
+that hard-coded issues #91–#94 as open briefs, which the 0.5.89 closeout had
+closed; a test-only commit (`170f9fee6`) makes them pick still-open briefs
+from the saved snapshot. Only this record changed after the final run.
 
 PENDING (orchestrator): the pull request, its CI result, the merge, the Deploy workflow run, the live `build-version.json`, the issues closed on this evidence and the prompt status.
