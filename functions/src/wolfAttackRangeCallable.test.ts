@@ -3510,3 +3510,157 @@ it.each(['ring', 'nebula'] as const)(
     await expect(getPdfFighterAceCombatView.run(request({ sessionId: 's1' }, 'ace-current'))).resolves.toEqual(declared);
   },
 );
+
+// #628 owner decision (2026-12-01): the Admiral operates the AEGIS Battle Sheet
+// whenever no Executive Officer is seated; while one is seated, only the
+// Executive Officer may.
+function seatAegisPlayer(uid: string, roleId: string, fields: Fields = {}): void {
+  put(`sessions/s1/players/${uid}`, { uid, role: 'player', connected: true, assignedRoleId: roleId,
+    seatId: roleId, activeConsoleRoleId: roleId, fleetGroupId: 'fleet-1', ...fields });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...new Set([...(group.memberUids as string[]), uid])],
+    memberShipIds: { ...(group.memberShipIds as Fields), [uid]: 'aegis' } });
+}
+
+/** A 12-player table: no Executive Officer seat; the Admiral and Wing Commander are aboard AEGIS. */
+function admiralOperatesBattleSheet(): void {
+  testState.documents.delete('sessions/s1/players/xo-1');
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: [], memberShipIds: {} });
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, activeRoleIds: ['admiral', 'wing-commander'] });
+  seatAegisPlayer('admiral-1', 'admiral');
+  seatAegisPlayer('wc-1', 'wing-commander');
+}
+
+function lockLongRange(uid: string, requestId: string) {
+  return commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId, expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'] }, uid));
+}
+
+it('lets the seated Admiral read, lock and assign AEGIS Long Range fire when no Executive Officer is seated (#628)', async () => {
+  admiralOperatesBattleSheet();
+  expect(await getWolfRangeActionChoice.run(request({ sessionId: 's1' }, 'admiral-1'))).toMatchObject({
+    type: 'wolf-range-action-choice-view', range: 'long-range', choiceStatus: 'pending',
+    eligibleActions: [{ actionId: 'aegis-missile-launchers-long' }] });
+  expect(await lockLongRange('admiral-1', 'admiral-long-lock')).toMatchObject({ choiceStatus: 'targets-required' });
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.rangeDecisions).toMatchObject({
+    'long-range': { status: 'locked', actorUid: 'admiral-1', actorRoleId: 'admiral' } });
+  const applied = await assignWolfRangeTargets.run(request({ sessionId: 's1', requestId: 'admiral-long-assign',
+    expectedTurn: 1, expectedRevision: 5, range: 'long-range',
+    assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }] }, 'admiral-1'));
+  expect(applied).toMatchObject({ status: 'committed', currentStep: 'medium-range' });
+});
+
+it('refuses the Admiral every Battle Sheet range action while an Executive Officer is seated, even away from the console (#628)', async () => {
+  seatAegisPlayer('admiral-1', 'admiral');
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!,
+    connected: false, activeConsoleRoleId: null });
+  await expect(getWolfRangeActionChoice.run(request({ sessionId: 's1' }, 'admiral-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(lockLongRange('admiral-1', 'admiral-while-xo-seated'))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'The active AEGIS Executive Officer console is required.' });
+  expect(testState.documents.has('sessions/s1/commandReceipts/admiral-while-xo-seated')).toBe(false);
+  expect(testState.update).not.toHaveBeenCalled();
+});
+
+it('treats a claimed Executive Officer seat record as seated even with no bound player record (#628)', async () => {
+  admiralOperatesBattleSheet();
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-elsewhere' });
+  await expect(lockLongRange('admiral-1', 'admiral-claimed-seat')).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(testState.update).not.toHaveBeenCalled();
+});
+
+it('refuses any other AEGIS role the Battle Sheet when the Admiral operates it (#628)', async () => {
+  admiralOperatesBattleSheet();
+  await expect(getWolfRangeActionChoice.run(request({ sessionId: 's1' }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(lockLongRange('wc-1', 'wing-commander-battle-sheet'))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/Admiral/) });
+  await expect(commitAegisEnrichedWarheadChoice.run(request({ sessionId: 's1', requestId: 'wc-warheads',
+    expectedTurn: 1, expectedRevision: 4, choice: 'pass' }, 'wc-1'))).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(testState.update).not.toHaveBeenCalled();
+});
+
+it('hands the Battle Sheet to the Admiral once the Executive Officer seat is vacated mid-attack (#628)', async () => {
+  seatAegisPlayer('admiral-1', 'admiral');
+  await expect(lockLongRange('admiral-1', 'admiral-before-vacancy')).rejects.toMatchObject({ code: 'permission-denied' });
+  // The Executive Officer died in an earlier boarding: their seat is open and they await a new role.
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!,
+    replacementRoleId: null, replacementStatus: 'awaiting-re-role', activeConsoleRoleId: null, seatId: null });
+  expect(await lockLongRange('admiral-1', 'admiral-after-vacancy')).toMatchObject({ choiceStatus: 'targets-required' });
+});
+
+it('holds the Admiral\'s locked hits for recovery when an Executive Officer is seated before targets are assigned (#628)', async () => {
+  admiralOperatesBattleSheet();
+  await lockLongRange('admiral-1', 'admiral-lock-then-seat');
+  seatAegisPlayer('xo-1', 'executive-officer');
+  const assign = (uid: string, requestId: string) => assignWolfRangeTargets.run(request({ sessionId: 's1', requestId,
+    expectedTurn: 1, expectedRevision: 5, range: 'long-range',
+    assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }] }, uid));
+  await expect(assign('admiral-1', 'admiral-assign-after-seat')).rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(assign('xo-1', 'xo-assign-admiral-lock')).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    currentStep: 'long-range', revision: 5, rangeDecisions: { 'long-range': { status: 'locked', actorUid: 'admiral-1' } } });
+});
+
+it('lets the Admiral buy enriched warheads with no Executive Officer seated and records the Admiral as the buyer (#628)', async () => {
+  admiralOperatesBattleSheet();
+  enrichedWarheadFixture();
+  expect(await getAegisEnrichedWarheadChoice.run(request({ sessionId: 's1' }, 'admiral-1')))
+    .toMatchObject({ choiceStatus: 'pending', eligible: true });
+  await commitAegisEnrichedWarheadChoice.run(request({ sessionId: 's1', requestId: 'admiral-enrich',
+    expectedTurn: 1, expectedRevision: 4, choice: 'enrich' }, 'admiral-1'));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.enrichedWarheads)
+    .toMatchObject({ status: 'enriched', actorUid: 'admiral-1', actorRoleId: 'admiral' });
+});
+
+it('waits for the Admiral at a charged range and names the Admiral as the Battle Sheet operator (#628)', async () => {
+  admiralOperatesBattleSheet();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    currentStep: 'long-range', revision: 4,
+    decisionSummary: { battleSheetOperator: 'admiral',
+      range: { range: 'long-range', status: 'pending', actors: [{ uid: 'admiral-1', connected: true }] } },
+  });
+});
+
+it('names the Executive Officer as the Battle Sheet operator while one is seated (#628)', async () => {
+  seatAegisPlayer('admiral-1', 'admiral');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    decisionSummary: { battleSheetOperator: 'executive-officer',
+      range: { actors: [{ uid: 'xo-1', connected: true }] } },
+  });
+});
+
+it('marks AEGIS weapons unavailable, naming the Admiral, when neither an Executive Officer nor the Admiral is aboard (#628)', async () => {
+  admiralOperatesBattleSheet();
+  testState.documents.delete('sessions/s1/players/admiral-1');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'medium-range',
+    rangeDecisions: { 'long-range': { status: 'unavailable', reason: 'no-current-admiral' } } });
+  expect(projectWolfAttackMemberView({ sessionId: 's1', state, serverTime: new Date().toISOString() }).results)
+    .toEqual([expect.objectContaining({ effect: 'AEGIS Long Range weapons unavailable; no Admiral aboard AEGIS can choose them' })]);
+});
+
+it('offers the AEGIS boarding reroll to the Admiral when no Executive Officer is seated, and to no other role (#628)', async () => {
+  openBoardingFixture();
+  admiralOperatesBattleSheet();
+  const defence = await getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'admiral-1'));
+  await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'admiral-boarding-defence',
+    expectedTurn: 1, expectedRevision: defence.revision, targetShipId: 'aegis', securityTeams: 2 }, 'admiral-1'));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const rerollView = await getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'admiral-1'));
+  expect(rerollView).toMatchObject({ choice: { kind: 'reroll', source: 'aegis', targetShipId: 'aegis' } });
+  const pass = { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: [] };
+  await expect(commitWolfBoardingSpecialChoice.run(request({ sessionId: 's1', requestId: 'wc-aegis-reroll',
+    expectedTurn: 1, expectedRevision: rerollView.revision, choice: pass }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await commitWolfBoardingSpecialChoice.run(request({ sessionId: 's1', requestId: 'admiral-aegis-reroll',
+    expectedTurn: 1, expectedRevision: rerollView.revision, choice: pass }, 'admiral-1'));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.boardingRerollChoices)
+    .toMatchObject({ aegis: expect.anything() });
+});
