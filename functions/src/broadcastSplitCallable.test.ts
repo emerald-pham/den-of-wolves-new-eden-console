@@ -102,11 +102,11 @@ it('publishes a Press dispatch only into the Press Officer\'s part of a split fl
   const update = sessionUpdate()!;
   expect(fleetTickerAudienceView(update.fleetTicker, 'fleet-2')).toEqual(otherPart);
   const ownPart = fleetTickerAudienceView(update.fleetTicker, 'fleet-1');
-  expect([ownPart.current, ...ownPart.queued].map((entry) => entry?.text)).toContain('SNN // CONVOY SIGHTED');
+  expect([ownPart.current, ...ownPart.queued].map((entry) => entry?.text)).toContain('SNN // Convoy sighted');
   // The shared airspace flag would otherwise tell other parts that Press spoke.
   expect(update).not.toHaveProperty('turnPhase');
   expect(reply).toEqual({ dispatches: [
-    { id: 'd-home', text: 'SNN // HOME REPORT' }, { id: 'dispatch-new', text: 'SNN // CONVOY SIGHTED' },
+    { id: 'd-home', text: 'SNN // HOME REPORT' }, { id: 'dispatch-new', text: 'SNN // Convoy sighted' },
   ], revision: 5 });
 });
 
