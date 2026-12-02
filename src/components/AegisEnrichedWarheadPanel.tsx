@@ -2,6 +2,7 @@ import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { commitAegisEnrichedWarheadChoice, getAegisEnrichedWarheadChoice } from '@/lib/sessionService';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import type { AegisEnrichedWarheadView, WolfAttackMemberView } from '@/types/game';
+import { aegisBattleSheetOperatorName, type AegisBattleSheetOperator } from '@/lib/aegisBattleSheet';
 
 const isTargetingStep = (member: WolfAttackMemberView) => member.currentStep === 'targeting';
 const warheadReadMatches = (value: AegisEnrichedWarheadView, member: WolfAttackMemberView) =>
@@ -32,10 +33,14 @@ export function AegisEnrichedWarheadPanelView({ view, onChoose, onRefresh, busy 
   </section>;
 }
 
-export default function AegisEnrichedWarheadPanel({ consoleLocked = false }: Readonly<{ consoleLocked?: boolean }> = {}) {
-  const authority = useWolfAttackChoiceAuthority('executive-officer', undefined, !consoleLocked);
+export default function AegisEnrichedWarheadPanel({ consoleLocked = false, operator = 'executive-officer' }: Readonly<{
+  consoleLocked?: boolean;
+  /** #628: the console operating the AEGIS Battle Sheet. */
+  operator?: AegisBattleSheetOperator;
+}> = {}) {
+  const authority = useWolfAttackChoiceAuthority(operator, undefined, !consoleLocked);
   const { memberView, view, busy, message, error, refresh, runMutation } = useWolfAttackChoiceController({
-    authority, actor: 'executive-officer', expectedStep: isTargetingStep,
+    authority, actor: operator, expectedStep: isTargetingStep,
     read: getAegisEnrichedWarheadChoice,
     readMatches: warheadReadMatches,
     subscribe: subscribeWolfAttackMemberView, readFailureMessage: 'Could not refresh enriched warheads.',
@@ -43,7 +48,7 @@ export default function AegisEnrichedWarheadPanel({ consoleLocked = false }: Rea
   });
   if (!authority.sessionId || !authority.actorReady) return null;
   if (!authority.ready || consoleLocked) return <section className="aegis-cnc-panel cic-frame" aria-label="Enriched warheads">
-    <p role="status">Reconnect to current Executive Officer authority before choosing enriched warheads.</p></section>;
+    <p role="status">Reconnect to current {aegisBattleSheetOperatorName(operator)} authority before choosing enriched warheads.</p></section>;
   if (!memberView || memberView.currentStep !== 'targeting') return null;
   if (!view) return <section className="aegis-cnc-panel cic-frame" aria-label="Enriched warheads">
     <p role="status">{error ?? message ?? 'Checking the current enriched warhead choice…'}</p>

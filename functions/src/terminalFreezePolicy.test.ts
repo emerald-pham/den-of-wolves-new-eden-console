@@ -98,7 +98,8 @@ const terminalGuardDelegates: Readonly<Record<string, {
     guard: 'requireActiveGameplayPhase(session);',
   }])),
   ...Object.fromEntries(['commitWolfBoardingDefenceChoice', 'getWolfBoardingSpecialChoice'].map(name => [name, {
-    target: 'wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs)',
+    // #628: the snapshot also takes the current Battle Sheet operator.
+    target: 'wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator)',
     source: boardingSnapshotGuard, guard: 'requireActiveGameplayPhase(session);',
   }])),
   setUnionCraftStartingHost: {
