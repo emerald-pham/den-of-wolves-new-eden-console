@@ -22,7 +22,8 @@ const mock = vi.hoisted(() => {
     if (rejectReadsAfterWrite && transactionWrote) {
       throw new Error('Firestore transaction read after write');
     }
-    if (target.path.endsWith('/players') || target.path.endsWith('/gmInstances')) {
+    if (target.path.endsWith('/players') || target.path.endsWith('/gmInstances') ||
+        target.path.endsWith('/fleetGroups')) {
       const prefix = `${target.path}/`;
       return {
         docs: [...documents.entries()]
@@ -208,6 +209,41 @@ it('requires current captain consent, applies one printed population step and on
   expect(pressEntries[0]?.[1]).not.toHaveProperty('actorUid');
   expect(pressEntries[0]?.[1]).not.toHaveProperty('captainUid');
   expect([...mock.documents.keys()].some((path) => path.includes('/damageDraws/'))).toBe(false);
+});
+
+describe('a split fleet (#647)', () => {
+  function splitFleet(fleet1: readonly string[], fleet2: readonly string[], berths: Fields = {}): void {
+    const session = mock.documents.get(`sessions/${sessionId}`)!;
+    Object.assign(session, {
+      fleetPartitionRevision: 1, activeVesselIds: ['aegis', 'icebreaker'],
+      shipSurvivors: { aegis: 3000, icebreaker: 40000 }, shipUnrest: { aegis: 0, icebreaker: 2 },
+      vesselActionRevisions: { aegis: 0, icebreaker: 0 },
+    });
+    put(`sessions/${sessionId}/fleetGroups/fleet-1`, { id: 'fleet-1', vesselIds: ['aegis'], memberUids: [...fleet1],
+      ...(Object.keys(berths).length ? { memberShipIds: berths } : {}) });
+    put(`sessions/${sessionId}/fleetGroups/fleet-2`, { id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: [...fleet2] });
+  }
+
+  it('refuses a Commissar purge of a ship in another part of the fleet', async () => {
+    splitFleet([commissarUid], [captainUid]);
+    await expect(consentCommissarPurge.run(request(consentRequest, captainUid)))
+      .resolves.toMatchObject({ status: 'committed', consented: true });
+    mock.set.mockClear();
+    mock.update.mockClear();
+    await expect(applyCommissarPurge.run(request(purgeRequest)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.documents.get(`sessions/${sessionId}`)).toMatchObject({ shipSurvivors: { icebreaker: 40000 } });
+  });
+
+  it('refuses a captain consent from a console whose ship a scout taxi left behind', async () => {
+    // The Icebreaker captain rode a scout taxi to AEGIS; Icebreaker is in the other part.
+    splitFleet([commissarUid, captainUid], [], { [captainUid]: 'aegis' });
+    await expect(consentCommissarPurge.run(request(consentRequest, captainUid)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.set).not.toHaveBeenCalled();
+  });
 });
 
 it('commits the purge and private Press report with Firestore read-before-write ordering', async () => {
