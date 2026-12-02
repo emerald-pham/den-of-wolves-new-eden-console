@@ -739,8 +739,8 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 581 | NEW | missing | 573;577;480 | none | none | none | none | none | none | none | E-AUDIT-581;E-PC10-TICKETS-581 | M3;M11 | Create post-damage Scrap pickups. |
 | 582 | NEW | done | 569;006 | none | none | none | none | none | none | none | E-AUDIT-582;E-582-PRIVATE-OBJECTIVES | M3;M11 | Expose Capybara objectives privately. |
 | 583 | DECISION | done | 234a;569 | none | none | none | none | none | none | none | E-AUDIT-583;E-583-CAPYBARA-BALANCE-GUIDANCE | M3;M11 | Apply the Capybara balance dial. |
-| 584 | PROVE | missing | 567;571;577;580 | none | none | none | none | none | none | none | E-AUDIT-584;E-PC10-TICKETS-584 | M3;M11 | Run the Capybara vertical scenario. |
-| 585 | PROVE | missing | 567;584 | none | none | none | none | none | none | none | E-AUDIT-585;E-PC10-TICKETS-585 | M3;M11 | Run the base/expansion isolation scenario. |
+| 584 | PROVE | partial | 567;571;577;580 | none | none | none | none | none | none | none | E-AUDIT-584;E-PC10-TICKETS-584 | M3;M11 | Run the Capybara vertical scenario. |
+| 585 | PROVE | partial | 567;584 | none | none | none | none | none | none | none | E-AUDIT-585;E-PC10-TICKETS-585 | M3;M11 | Run the base/expansion isolation scenario. |
 | 586 | EXTEND | done | none | none | none | none | none | none | none | none | E-586-VERIFIED | X | Build the roster configuration flow. |
 | 587 | EXTEND | done | none | none | none | none | none | none | none | none | E-587-VERIFIED | X | Present private casting assignments. |
 | 588 | EXTEND | done | none | none | none | none | none | none | none | none | E-588-VERIFIED | X | Present private loyalty assignment. |
@@ -803,14 +803,14 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 638 | EXTEND | done | none | none | none | none | none | none | none | none | E-638-CAPACITY | X | Support and exercise the 20-player core target. |
 | 639 | PROVE | done | 636;638 | none | none | none | none | none | none | none | E-AUDIT-639;E-639-CAPACITY | X | Exercise the 60-browser target. |
 | 640 | PROVE | done | 638;639 | none | none | none | none | none | none | none | E-AUDIT-640;E-640-CONCLUSIONS | X | Publish capacity conclusions. |
-| 641 | PROVE | missing | 159;320;422;524;540 | none | none | none | none | none | none | none | E-AUDIT-641;E-PC10-TICKETS-641;E-PC10-RETRO-TICKETS-641 | M13 | Run a complete base-game playthrough. |
-| 642 | PROVE | missing | 584 | none | none | none | none | none | none | none | E-AUDIT-642;E-PC10-TICKETS-642;E-PC10-RETRO-TICKETS-642 | M13 | Run a complete Capybara playthrough. |
+| 641 | PROVE | partial | 159;320;422;524;540 | none | none | none | none | none | none | none | E-AUDIT-641;E-PC10-TICKETS-641;E-PC10-RETRO-TICKETS-641 | M13 | Run a complete base-game playthrough. |
+| 642 | PROVE | partial | 584 | none | none | none | none | none | none | none | E-AUDIT-642;E-PC10-TICKETS-642;E-PC10-RETRO-TICKETS-642 | M13 | Run a complete Capybara playthrough. |
 | 643 | PROVE | done | 424 | none | none | none | none | none | none | none | E-AUDIT-643;E-PC07-FINAL-20261003 | M13 | Run a complete split-fleet playthrough. |
 | 644 | PROVE | done | 423 | none | none | none | none | none | none | none | E-AUDIT-644;E-PC08-FINAL-20261003 | M13 | Run a complete shuttle-airspace playthrough. |
 | 645 | PROVE | done | 524;484;621 | none | none | none | none | WOLF-ATTACK | none | 492;493 | E-WOLF;E-AUDIT-645;E-PC08-BUG-AUDIT-20261004;E-PC08-AUDIT-FOLLOWON-20261004;E-PC09-FINAL-20261005 | M13;M9 | Run a complete Wolf attack playthrough. |
 | 646 | PROVE | done | 422 | none | none | none | none | none | none | none | E-AUDIT-646;E-PC06-FINAL-20261002 | M13 | Run a complete away-mission playthrough. |
 | 647 | PROVE | missing | 548;559 | none | none | none | none | none | none | none | E-AUDIT-647;E-PC10-TICKETS-647 | M13 | Prove Ancient Jump Ring success. |
-| 648 | PROVE | missing | 554 | none | none | none | none | none | none | none | E-AUDIT-648;E-PC10-TICKETS-648 | M13 | Prove Deep Nebula success and loss. |
+| 648 | PROVE | done | 554 | none | none | none | none | none | none | none | E-AUDIT-648;E-PC10-TICKETS-648 | M13 | Prove Deep Nebula success and loss. |
 | 649 | PROVE | missing | 559 | none | none | none | none | none | none | none | E-AUDIT-649;E-PC10-TICKETS-649;E-PC10-RETRO-TICKETS-649 | M13 | Prove Ancient Space Station success. |
 | 650 | PROVE | missing | 560;565;621;622;140c;136;514 | none | none | none | none | none | none | none | E-AUDIT-650;E-PC10-TICKETS-650 | M13 | Prove authoritative terminal failure and recovery paths. |
 | 651 | PROVE | missing | 641-650 | none | none | none | none | none | none | none | E-AUDIT-651;E-PC10-TICKETS-651;E-PC10-RETRO-TICKETS-651;E-PC10-1-BP1-20261017 | M13 | Run the final release-readiness audit. |
