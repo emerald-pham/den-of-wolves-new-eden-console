@@ -34,7 +34,7 @@ const { subscribeCivilUnrestPublicShips, subscribeDamageDraws, subscribeSessionS
 const { httpsCallable } = await import('firebase/functions');
 
 const draw = (id: string, createdAt: string) => ({ id, data: () => ({
-  type: 'damage', shipId: 'aegis', card: 'A♠', systemId: 'reactor', systemName: 'Reactor', createdAt,
+  type: 'ship-damage', shipId: 'aegis', card: 'A♠', systemId: 'reactor', systemName: 'Reactor', createdAt,
 }) });
 
 it('reads one ship damage cards by ship, newest first, without a composite index', () => {
