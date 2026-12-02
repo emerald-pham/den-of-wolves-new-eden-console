@@ -150,3 +150,14 @@ it('sends the Admiral\'s warning and Stand Down only to the part holding AEGIS',
   expect(fleetTickerAudienceView(stoodDown.fleetTicker, 'fleet-1').current)
     .toMatchObject({ sourceId: 'red-alert:4', passCount: 2 });
 });
+
+it('keeps a part\'s broadcasts out of the event stream every member can list', async () => {
+  const tickerEvents = () => mock.set.mock.calls.filter(([path]) => String(path).includes('/events/fleet-ticker-'));
+
+  await publishPressDispatch.run(request({ text: 'Convoy sighted', expectedRevision: 4 }));
+  await dismissPressDispatch.run(request({ dispatchId: 'd-home', expectedRevision: 4 }));
+  Object.assign(mock, { post: 'admiral' });
+  await setFleetRedAlert.run(request({ active: true, expectedRevision: 2 }));
+
+  expect(tickerEvents()).toEqual([]);
+});
