@@ -92,3 +92,14 @@ it('clears loaded Press copy as soon as the active role changes', async () => {
   expect(screen.queryByRole('region', { name: 'SNN Press log' })).not.toBeInTheDocument();
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
+
+it('reads only the Press part of a split fleet (#649)', async () => {
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, fleetPartitionRevision: 2,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'], broadcastAudience: { vesselIds: ['aegis', 'dione'] } });
+  render(<PressEventLog />);
+
+  await waitFor(() => expect(subscribePressLog).toHaveBeenCalledWith(
+    's1', expect.any(Function), expect.any(Function), ['aegis', 'dione'],
+  ));
+});

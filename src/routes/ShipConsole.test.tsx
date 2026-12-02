@@ -1444,6 +1444,18 @@ it('shows authoritative AEGIS damage and its drawn card without exposing a damag
   expect(damageCards).toHaveTextContent(/ship destroyed.*no damage card remained/i);
 });
 
+it('reads only this ship damage cards, which the rules allow inside a split fleet part (#649)', async () => {
+  render(
+    <MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  await waitFor(() => expect(subscribeDamageDraws).toHaveBeenCalledWith(
+    's1', expect.any(Function), expect.any(Function), undefined, 'aegis',
+  ));
+});
+
 it.each([
   ['/ships/aegis/roles/admiral', false],
   ['/ships/aegis/observer', true],
