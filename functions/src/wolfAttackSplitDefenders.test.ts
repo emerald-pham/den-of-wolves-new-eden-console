@@ -1,0 +1,336 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { firestoreEvent } from './testing/requests';
+import type { CallableRequest } from 'firebase-functions/v2/https';
+import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
+import { EXPANDED_WOLF_TARGET_RING, resolveWolfTargeting, wolfCombatRoster } from './wolfCombatMath';
+import { initialFighterWingCounts } from './fighterWings';
+import { beginPdfEscortWingAttack, initialPdfEscortWingState } from './pdfEscortWingState';
+import { initialMaliadesState } from './maliadesState';
+import { recommendedRoleIds } from './roleConfiguration';
+
+// #648: while the fleet is split, a Wolf attack is fought only by the part it
+// attacks. A defender whose ship is in the other part has no choice to make,
+// the attack never waits for it, and its commands are refused.
+
+type Fields = Record<string, unknown>;
+
+const testState = vi.hoisted(() => {
+  const documents = new Map<string, Fields>();
+  const snapshot = (path: string) => {
+    const value = documents.get(path);
+    return { exists: value !== undefined, id: path.split('/').at(-1) ?? '', ref: { path },
+      get: (field: string) => value?.[field], data: () => value };
+  };
+  const querySnapshot = (path: string) => ({ docs: [...documents.keys()]
+    .filter((candidate) => candidate.startsWith(`${path}/`) &&
+      !candidate.slice(path.length + 1).includes('/')).map(snapshot) });
+  const get = vi.fn(async (target: { path: string }) =>
+    target.path.endsWith('/players') || target.path.endsWith('/fleetGroups') || target.path.endsWith('/gmInstances')
+      ? querySnapshot(target.path) : snapshot(target.path));
+  const set = vi.fn((target: { path: string }, fields: Fields) => documents.set(target.path, { ...fields }));
+  const update = vi.fn((target: { path: string }, fields: Fields) => {
+    const value = { ...(documents.get(target.path) ?? {}) };
+    for (const [path, field] of Object.entries(fields)) {
+      const parts = path.split('.');
+      let cursor = value;
+      for (const part of parts.slice(0, -1)) {
+        const nested = cursor[part];
+        cursor[part] = { ...(nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : {}) };
+        cursor = cursor[part] as Fields;
+      }
+      cursor[parts.at(-1)!] = field;
+    }
+    documents.set(target.path, value);
+  });
+  const remove = vi.fn((target: { path: string }) => documents.delete(target.path));
+  const ref = (path: string) => ({ path, id: path.split('/').at(-1) ?? '', get: async () => snapshot(path) });
+  const collection = (path: string) => ({ path, get: async () => querySnapshot(path) });
+  const runTransaction = vi.fn(async (callback: (tx: unknown) => unknown) =>
+    callback({ get, set, update, delete: remove }));
+  return { documents, get, set, update, remove, runTransaction, db: { doc: ref, collection, runTransaction } };
+});
+
+const entropy = vi.hoisted(() => ({ randomInt: vi.fn() }));
+vi.mock('node:crypto', async (importOriginal) => ({ ...await importOriginal(), ...entropy }));
+vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
+vi.mock('firebase-admin/firestore', () => ({
+  getFirestore: () => testState.db,
+  FieldValue: { serverTimestamp: () => 'server-time' },
+  Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
+}));
+vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
+vi.mock('firebase-functions/v2/https', () => ({
+  HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string) { super(message); } },
+  onCall: (handler: (request: unknown) => unknown) => ({ run: handler }),
+}));
+vi.mock('firebase-functions/v2/firestore', () => ({
+  onDocumentWritten: (_path: string, handler: (event: unknown) => unknown) => ({ run: handler }),
+}));
+vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_schedule: string, handler: (event: unknown) => unknown) => ({ run: handler }) }));
+
+import {
+  advanceWolfAttackLifecycle,
+  commitWolfBoardingDefenceChoice,
+  commitWolfRangeActionChoice,
+  commitWolfRangeSupportActionChoice,
+  getAegisCommandAndControl,
+  getAegisEnrichedWarheadChoice,
+  getAegisFighterWingLaunch,
+  getDioneMaliadesLaunch,
+  getPdfEscortWingLaunch,
+  getWolfBoardingDefenceChoice,
+  getWolfRangeActionChoice,
+  getWolfRangeSupportActionChoice,
+  launchAegisFighterWing,
+} from './index';
+
+const ATTACK = 'sessions/s1/wolfAttackState/current';
+/** The attacked part. Every other active ship is in the second part. */
+const ATTACKED_SHIPS = ['icebreaker', 'quellon', 'shepherd'];
+
+function request(data: Record<string, unknown>, uid = 'xo-1') {
+  return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+}
+
+function put(path: string, fields: Fields): void { testState.documents.set(path, { ...fields }); }
+function read(path: string): Fields { return testState.documents.get(path)!; }
+
+function berth(uid: string, roleId: string, shipId: string, fields: Fields = {}): void {
+  put(`sessions/s1/players/${uid}`, { uid, role: 'player', connected: true, assignedRoleId: roleId,
+    seatId: roleId, activeConsoleRoleId: roleId, fleetGroupId: 'fleet-1', ...fields });
+  const group = read('sessions/s1/fleetGroups/fleet-1');
+  put('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...new Set([...(group.memberUids as string[]), uid])],
+    memberShipIds: { ...(group.memberShipIds as Fields), [uid]: shipId } });
+}
+
+beforeEach(() => {
+  testState.documents.clear();
+  for (const mock of [testState.get, testState.set, testState.update, testState.remove, testState.runTransaction]) {
+    mock.mockClear();
+  }
+  entropy.randomInt.mockReset().mockImplementation(() => 5);
+  const ships = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'];
+  put('sessions/s1', {
+    phase: 'active', currentTurn: 1, activeVesselIds: ships, activeRoleIds: ['executive-officer'],
+    turnPhase: { turn: 1, teamPhaseEndsAt: '2026-10-02T12:00:00.000Z', openAirspaceEndsAt: '2026-10-02T12:10:00.000Z',
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
+    maintenanceCycles: { aegis: { turn: 1, step: 7, revision: 2, results: { '5': 'Reactor powered up.' },
+      charges: ['missile-launchers', 'point-defence-lasers'], refuelled: [] } },
+    shipDamage: { aegis: { damagedSystemIds: [], destroyed: false } },
+    shipUpgrades: { aegis: ['missile-launchers'] },
+  });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ships, memberUids: [], memberShipIds: {} });
+  berth('xo-1', 'executive-officer', 'aegis');
+  const targeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => 0);
+  put(ATTACK, {
+    type: 'wolf-attack-state', status: 'declared', currentStep: 'long-range', airspaceLocked: true,
+    turn: 1, revision: 4, attackId: 'wolf-attack-split-1', deadlineAt: '2026-10-02T12:10:00.000Z',
+    commanderRerollIndexes: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...firstTurnWolfAttackComposition().shipIds],
+      targetMode: 'pre-rolled', targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting', targeting },
+    combatRoster: wolfCombatRoster(targeting),
+  });
+});
+
+/**
+ * Split the fleet as `confirmFleetPartition` stores it: `fleet-1` holds the
+ * attacked ships, `fleet-2` every other active ship, and each player keeps
+ * their berth. The attack is the one declared against `fleet-1`, with the
+ * target ring and receipts of that part only.
+ */
+function splitFleet(): void {
+  const groupPaths = [...testState.documents.keys()].filter((path) => path.startsWith('sessions/s1/fleetGroups/'));
+  const berths: Record<string, string> = Object.assign({}, ...groupPaths.map((path) => read(path).memberShipIds as Fields));
+  for (const path of groupPaths) testState.documents.delete(path);
+  const active = read('sessions/s1').activeVesselIds as string[];
+  const attacked = active.filter((id) => ATTACKED_SHIPS.includes(id));
+  const other = active.filter((id) => !ATTACKED_SHIPS.includes(id));
+  for (const [groupId, vesselIds] of [['fleet-1', attacked], ['fleet-2', other]] as const) {
+    const members = Object.entries(berths).filter(([, shipId]) => vesselIds.includes(shipId));
+    put(`sessions/s1/fleetGroups/${groupId}`, { id: groupId, vesselIds: [...vesselIds],
+      memberUids: members.map(([uid]) => uid), memberShipIds: Object.fromEntries(members) });
+    for (const [uid] of members) {
+      put(`sessions/s1/players/${uid}`, { ...read(`sessions/s1/players/${uid}`), fleetGroupId: groupId });
+    }
+  }
+  const ring = EXPANDED_WOLF_TARGET_RING.filter((id) => attacked.includes(id));
+  const targeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, ring, () => 0);
+  const roster = wolfCombatRoster(targeting);
+  const attack = read(ATTACK);
+  const targetSnapshot = roster.map(({ instanceId, target }) => ({ instanceId, target }));
+  const emptyReceipt = (range: unknown) => ({ range, targetSnapshot, targetShifts: [], dice: [], assignments: [],
+    unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
+    destructionDamageByTarget: Object.fromEntries(ring.map((target) => [target, 0])) });
+  put(ATTACK, { ...attack, targetGroupId: 'fleet-1', targetGroupVesselIds: attacked,
+    calculationReceipt: { ...(attack.calculationReceipt as Fields), targeting },
+    combatRoster: roster,
+    ...(Array.isArray(attack.rangeReceipts)
+      ? { rangeReceipts: (attack.rangeReceipts as Fields[]).map(({ range }) => emptyReceipt(range)) } : {}) });
+}
+
+it('does not wait for, or accept, AEGIS weapons from the other part of a split fleet', async () => {
+  // Control: in one fleet, Long Range waits for the Executive Officer's charged AEGIS weapons.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(read(ATTACK)).toMatchObject({ currentStep: 'long-range', revision: 4 });
+
+  splitFleet();
+  await expect(getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'other-part-long',
+    expectedTurn: 1, expectedRevision: 4, range: 'long-range', actionIds: ['aegis-missile-launchers-long'] })))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  expect(read(ATTACK).rangeDecisions).toBeUndefined();
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = read(ATTACK);
+  expect(state).toMatchObject({ currentStep: 'medium-range',
+    rangeDecisions: { 'long-range': { weaponActionIds: [] } } });
+  expect((state.rangeDecisions as Record<string, Fields>)['long-range']!.status).not.toBe('unavailable');
+  expect(JSON.stringify(state.memberResults ?? [])).not.toContain('AEGIS');
+});
+
+it('completes targeting without the AEGIS fighter bays, warheads or Command and Control of the other part', async () => {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
+    maintenanceCycles: { aegis: { ...(session.maintenanceCycles as Fields).aegis as Fields,
+      charges: ['missile-launchers', 'point-defence-lasers', 'command-and-control', 'fighter-bay-alpha', 'fighter-bay-bravo'] } },
+    shipResources: { aegis: { ore: 9, fuel: 4 } },
+    fighterWingCounts: initialFighterWingCounts() });
+  put(ATTACK, { ...read(ATTACK), currentStep: 'targeting' });
+  berth('wc-1', 'wing-commander', 'aegis');
+  splitFleet();
+
+  await expect(getAegisFighterWingLaunch.run(request({ sessionId: 's1', wingId: 'fighter-wing-alpha' }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(launchAegisFighterWing.run(request({ sessionId: 's1', requestId: 'other-part-launch',
+    expectedTurn: 1, expectedRevision: 4, expectedWingRevision: 0, wingId: 'fighter-wing-alpha' }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(getAegisCommandAndControl.run(request({ sessionId: 's1' })))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(getAegisEnrichedWarheadChoice.run(request({ sessionId: 's1' })))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = read(ATTACK);
+  expect(state).toMatchObject({ currentStep: 'long-range', targetingCompletion: { commandAndControl: 'unavailable' } });
+  const launches = (state.fighterLaunchChoices ?? {}) as Fields;
+  expect(launches['fighter-wing-alpha']).toBeUndefined();
+  expect(launches['fighter-wing-bravo']).toBeUndefined();
+  expect((read('sessions/s1').shipResources as Record<string, Fields>).aegis).toMatchObject({ ore: 9 });
+});
+
+it('completes targeting without the P.D.F. escort wing or Maliades of the other part', async () => {
+  const session = read('sessions/s1');
+  const attackId = read(ATTACK).attackId as string;
+  put('sessions/s1/serverState/pdfEscortWing', { ...beginPdfEscortWingAttack(initialPdfEscortWingState(), {
+    expectedRevision: 0, attackId, attackCycle: 1 }) });
+  put('sessions/s1', { ...session, maliadesState: initialMaliadesState(), activeRoleIds: [...recommendedRoleIds(13)],
+    maintenanceCycles: { ...(session.maintenanceCycles as Fields), 'refinery-124': { turn: 1, step: 0, revision: 9,
+      results: { '5': 'Reactor powered up.', '7': 'Maintenance cycle complete.' }, charges: ['fighter-bay'], refuelled: [],
+      completedAt: '2026-09-22T12:00:00.000Z' } },
+    shuttleControl: { maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'engineer-1',
+      holderUid: 'engineer-1', revision: 0 } },
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false },
+      dione: { damagedSystemIds: [], destroyed: false } } });
+  berth('colonel-1', 'refinery-124-pdf-colonel', 'refinery-124');
+  berth('engineer-1', 'dione-engineer', 'dione');
+  put(ATTACK, { ...read(ATTACK), currentStep: 'targeting',
+    battleTableCraftActions: [{ craftId: 'pdf-escort-fighter-wing', kind: 'fighter-wing', ownerRoleId: 'refinery-124-pdf-colonel' },
+      { craftId: 'maliades', kind: 'shuttle', ownerRoleId: 'dione-engineer' }] });
+  splitFleet();
+
+  await expect(getPdfEscortWingLaunch.run(request({ sessionId: 's1' }, 'colonel-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(getDioneMaliadesLaunch.run(request({ sessionId: 's1' }, 'engineer-1')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = read(ATTACK);
+  expect(state).toMatchObject({ currentStep: 'long-range' });
+  const launches = (state.fighterLaunchChoices ?? {}) as Fields;
+  expect(launches['pdf-escort-fighter-wing']).toBeUndefined();
+  expect(launches.maliades).toBeUndefined();
+});
+
+it('lets only the attacked part\'s support craft hold a range', async () => {
+  const session = read('sessions/s1');
+  // The Highwall is docked at the Icebreaker (attacked); the Boa at the Capybara and the
+  // Gorgoneion at AEGIS are in the other part.
+  put('sessions/s1', { ...session,
+    activeVesselIds: [...(session.activeVesselIds as string[]), 'capybara'], expansion: 'capybara', playerCount: 19,
+    activeRoleIds: ['executive-officer', 'icebreaker-miner', 'capybara-recycler', 'gorgoneion-captain'],
+    shuttleFuelled: { highwall: true, boa: false },
+    shuttleDockings: [
+      { shuttleId: 'highwall', shipId: 'icebreaker', dockedAt: '2026-10-02T12:00:00.000Z' },
+      { shuttleId: 'boa', shipId: 'capybara', dockedAt: '2026-10-02T12:00:00.000Z' },
+    ],
+    shuttleControl: {
+      highwall: { shuttleId: 'highwall', ownerRoleId: 'icebreaker-miner', ownerUid: 'miner-1', holderUid: 'miner-1', revision: 2 },
+      boa: { shuttleId: 'boa', ownerRoleId: 'capybara-recycler', ownerUid: 'recycler-1', holderUid: 'recycler-1', revision: 3 },
+    },
+    shuttleCargo: { boa: { scrap: 3 } }, capybaraEnabled: true,
+    smallShipStates: { gorgoneion: { id: 'gorgoneion', hostShipId: 'aegis', dockingRevision: 1,
+      population: 1000, unrest: 0, cycle: { step: 5, revision: 4, results: { '4': 'Reactor charged.' },
+        charges: ['missile-array'], turn: 1 } } } });
+  put('sessions/s1/fleetGroups/fleet-1', { ...read('sessions/s1/fleetGroups/fleet-1'),
+    vesselIds: [...(read('sessions/s1').activeVesselIds as string[])] });
+  berth('miner-1', 'icebreaker-miner', 'icebreaker');
+  berth('recycler-1', 'capybara-recycler', 'capybara');
+  berth('gorg-captain-1', 'gorgoneion-captain', 'aegis', { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'gorgoneion-captain' });
+  put(ATTACK, { ...read(ATTACK), currentStep: 'short-range', revision: 7,
+    battleTableCraftActions: [
+      { craftId: 'highwall', kind: 'shuttle', ownerRoleId: 'icebreaker-miner' },
+      { craftId: 'boa', kind: 'shuttle', ownerRoleId: 'capybara-recycler' },
+    ], rangeReceipts: [{ range: 'long-range' }, { range: 'medium-range' }] });
+  splitFleet();
+
+  for (const [sourceId, uid] of [['boa', 'recycler-1'], ['gorgoneion-missile-array', 'gorg-captain-1']] as const) {
+    await expect(commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId, range: 'short-range',
+      requestId: `other-part-${sourceId}`, expectedTurn: 1, expectedRevision: 7, use: false }, uid)))
+      .rejects.toMatchObject({ code: expect.stringMatching(/permission-denied|failed-precondition/) });
+  }
+  // The attacked part's Highwall still holds the range until its Miner chooses.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(read(ATTACK)).toMatchObject({ currentStep: 'short-range', revision: 7 });
+  const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall',
+    range: 'short-range' }, 'miner-1'));
+  await commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall', range: 'short-range',
+    requestId: 'pass-highwall', expectedTurn: 1, expectedRevision: view.revision, use: false }, 'miner-1'));
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(read(ATTACK)).toMatchObject({ currentStep: 'boarding' });
+  const supportChoices = (read(ATTACK).rangeSupportChoices as Record<string, Fields>)['short-range']!;
+  expect(Object.keys(supportChoices)).toEqual(['highwall']);
+});
+
+it('does not hold boarding for a Pallas relocation from the other part', async () => {
+  const session = read('sessions/s1');
+  const targets = [...EXPANDED_WOLF_TARGET_RING];
+  put('sessions/s1', { ...session,
+    shipResources: { icebreaker: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 3 } },
+    shipSurvivors: { aegis: 2500, dione: 100000, icebreaker: 40000, quellon: 30000, shepherd: 30000, 'refinery-124': 20000 },
+    shipDamage: Object.fromEntries(targets.map((id) => [id, { damagedSystemIds: [], destroyed: false }])),
+    shipUnrest: Object.fromEntries(targets.map((id) => [id, 0])),
+    turnPhase: { turn: 1, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
+      openAirspaceEndsAt: new Date(Date.now() + 300000).toISOString(),
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
+    shuttleFuelled: { pallas: true },
+    shuttleControl: { pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer',
+      ownerUid: 'xo-1', holderUid: 'xo-1', revision: 0 } } });
+  berth('ice-captain-1', 'icebreaker-captain', 'icebreaker');
+  put(ATTACK, { ...read(ATTACK), currentStep: 'boarding', revision: 10,
+    rangeReceipts: [{ range: 'long-range' }, { range: 'medium-range' }, { range: 'short-range' }],
+    rangeDecisions: Object.fromEntries(['long-range', 'medium-range', 'short-range']
+      .map((range) => [range, { status: 'committed' }])),
+    boardingDefenceChoices: {} });
+  splitFleet();
+
+  const view = await getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'ice-captain-1'));
+  expect(view).toMatchObject({ targetShipId: 'icebreaker', choiceStatus: 'pending' });
+  await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'icebreaker-defence',
+    expectedTurn: 1, expectedRevision: view.revision, targetShipId: 'icebreaker', securityTeams: 1 }, 'ice-captain-1'));
+  expect(read(ATTACK).boardingRelocationChoices).toBeUndefined();
+});
