@@ -14,6 +14,8 @@ import AegisFighterWingLaunchPanel from './AegisFighterWingLaunchPanel';
 import WolfFighterRangeActionPanel from './WolfFighterRangeActionPanel';
 import WolfBoardingSpecialChoicePanel from './WolfBoardingSpecialChoicePanel';
 import WolfEscortRangeActionPanel from './WolfEscortRangeActionPanel';
+import { useSessionStore } from '@/store/useSessionStore';
+import { aegisBattleSheetOperator } from '@/lib/aegisBattleSheet';
 
 interface Props {
   readonly ship: Ship;
@@ -45,7 +47,11 @@ export default function FleetConsoleWorkspace({
   writable = false,
   shipState,
 }: Props) {
+  const seats = useSessionStore((state) => state.seats);
   if (!role || !ship.roles.some(candidate => candidate.id === role.id)) return null;
+  // #628: the Admiral operates the AEGIS Battle Sheet while no Executive Officer is seated.
+  const admiralOperatesBattleSheet = ship.workspace === 'aegis' && role.id === 'admiral' &&
+    aegisBattleSheetOperator(seats) === 'admiral';
   const projectedCoordinate = shipState ? shipState.galacticCoordinate : galacticCoordinate;
   const projectedFuel = shipState ? shipState.resources?.fuel ?? 0 : fuel;
   const projectedDamage = shipState ? shipState.damage : damage;
@@ -89,6 +95,16 @@ export default function FleetConsoleWorkspace({
         consoleLocked={projectedConsoleLock}
         shipState={shipState}
       />
+      {admiralOperatesBattleSheet && <>
+        <section className="aegis-cnc-panel cic-frame" aria-labelledby="aegis-battle-sheet-title">
+          <header className="aegis-cnc-panel__header"><div><p>Wolf attack // AEGIS defense</p>
+            <h3 id="aegis-battle-sheet-title">AEGIS Battle Sheet</h3></div></header>
+          <p className="aegis-cnc-panel__guidance">No Executive Officer is seated, so you fire the AEGIS weapons and use Command and Control.</p>
+        </section>
+        <AegisEnrichedWarheadPanel consoleLocked={projectedConsoleLock} operator="admiral" />
+        <AegisCommandAndControlPanel consoleLocked={projectedConsoleLock} operator="admiral" />
+        {writable && <WolfRangeActionPanel operator="admiral" />}
+      </>}
       {writable && role.id === 'wing-commander' && <AegisFighterWingLaunchPanel />}
       {writable && role.id === 'wing-commander' && (['fighter-wing-alpha', 'fighter-wing-bravo'] as const).flatMap((sourceId) =>
         (['medium-range', 'short-range'] as const).map((range) => <WolfFighterRangeActionPanel
