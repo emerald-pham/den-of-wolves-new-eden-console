@@ -579,9 +579,9 @@ it.each([
     Object.assign(mock.target, { assignedRoleId, activeConsoleRoleId: assignedRoleId, fleetGroupId: fromGroupId });
     mock.actor.fleetGroupId = 'fleet-1';
     const groups = [
-      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: fromGroupId === 'fleet-1' ? ['gm-1', 'player-1'] : ['gm-1'] },
-      { id: 'fleet-2', vesselIds: ['dione'], memberUids: fromGroupId === 'fleet-2' ? ['player-1'] : [],
-        ...(fromGroupId === 'fleet-2' ? { memberShipIds: { 'player-1': 'dione' } } : {}) },
+      // A late joiner waits in the initial group.
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm-1', 'player-1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] as string[] },
     ];
     const defaultGet = mock.get.getMockImplementation()!;
     mock.get.mockImplementation(async (ref: { path: string }) => ref.path === 'sessions/s1/fleetGroups'
