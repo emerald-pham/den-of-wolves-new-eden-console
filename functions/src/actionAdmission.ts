@@ -269,7 +269,8 @@ export const ACTION_ADMISSION = {
       'rerolls are finished or no Commander is assigned.' },
     revision: 'required',
     revisionFields: ['expectedTurn', 'expectedRevision'],
-    callSite: 'Console: active AEGIS Executive Officer console bound to the caller\'s seat, ' +
+    callSite: 'Console: the active AEGIS Battle Sheet operator console (the Executive Officer while one is seated, ' +
+      'otherwise the Admiral; #628) bound to the caller\'s seat, ' +
       'current fleet-group berth aboard aegis; pending replacement refused; aegis usable; Command ' +
       'and Control charged and undamaged; once per attack.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
@@ -391,7 +392,8 @@ export const ACTION_ADMISSION = {
       'restricted, unpaused airspace.' },
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Active AEGIS Executive Officer console and a current berth aboard AEGIS; pending ' +
+    callSite: 'Active AEGIS Battle Sheet operator console (the Executive Officer while one is seated, otherwise ' +
+      'the Admiral; #628) and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
     handlerAuthorization: HANDLER_AUTHORIZATION.AEGIS_BERTH,
   },
@@ -606,7 +608,8 @@ export const ACTION_ADMISSION = {
       'during an attack.' },
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Active AEGIS Executive Officer console bound to the caller\'s assigned role or seat ' +
+    callSite: 'Active AEGIS Battle Sheet operator console (the Executive Officer while one is seated, otherwise ' +
+      'the Admiral; #628) bound to the caller\'s assigned role or seat ' +
       'and a current fleet-group berth aboard AEGIS; pending replacement refused; AEGIS must not be ' +
       'in mutiny; expectedTurn must also match; no GM path.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
@@ -687,7 +690,8 @@ export const ACTION_ADMISSION = {
     openQuestion: 'Militia path is listed without console-holder because it is a replacement-role ' +
       'and berth check rather than a console.',
     handlerAuthorization: 'Before the receipt, by choice kind, as before: the Wolf Commander ' +
-      'replacement, the AEGIS Executive Officer console with no replacement role and a current AEGIS ' +
+      'replacement, the AEGIS Battle Sheet operator console (the Executive Officer while one is seated, ' +
+      'otherwise the Admiral; #628) with no replacement role and a current AEGIS ' +
       'berth, the Rosal Militia Leader berthed at the target, or a verified facilitator instance for a ' +
       'ruling; each refuses a pending replacement and (for players) an escaping caller in its own order.',
   },
@@ -745,7 +749,8 @@ export const ACTION_ADMISSION = {
       'medium or short) with restricted, unpaused airspace.' },
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Active AEGIS Executive Officer console and a current berth aboard AEGIS; pending ' +
+    callSite: 'Active AEGIS Battle Sheet operator console (the Executive Officer while one is seated, otherwise ' +
+      'the Admiral; #628) and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
     handlerAuthorization: HANDLER_AUTHORIZATION.AEGIS_BERTH,
   },
@@ -1105,7 +1110,8 @@ export const ACTION_ADMISSION = {
       'its targeting step instead of refusing.' },
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Console: active AEGIS Executive Officer console bound to the caller\'s seat, ' +
+    callSite: 'Console: the active AEGIS Battle Sheet operator console (the Executive Officer while one is seated, ' +
+      'otherwise the Admiral; #628) bound to the caller\'s seat, ' +
       'current fleet-group berth aboard aegis; pending replacement refused; aegis must be usable; ' +
       'read-only projection.',
   },
@@ -1115,7 +1121,8 @@ export const ACTION_ADMISSION = {
       'choice is open and unavailable otherwise, without refusing.' },
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Console: active AEGIS Executive Officer console bound to the caller\'s seat, ' +
+    callSite: 'Console: the active AEGIS Battle Sheet operator console (the Executive Officer while one is seated, ' +
+      'otherwise the Admiral; #628) bound to the caller\'s seat, ' +
       'current fleet-group berth aboard aegis; pending replacement refused; aegis usable; read-only ' +
       'projection.',
   },
@@ -1369,7 +1376,8 @@ export const ACTION_ADMISSION = {
       'airspace.' },
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Active AEGIS Executive Officer console and a current berth aboard AEGIS; pending ' +
+    callSite: 'Active AEGIS Battle Sheet operator console (the Executive Officer while one is seated, otherwise ' +
+      'the Admiral; #628) and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; read-only projection of opaque contacts.',
   },
   getWolfRangeSupportActionChoice: {
@@ -1621,7 +1629,8 @@ export const ACTION_ADMISSION = {
       'rerolls are finished or no Commander is assigned.' },
     revision: 'required',
     revisionFields: ['expectedTurn', 'expectedRevision'],
-    callSite: 'Console: active AEGIS Executive Officer console bound to the caller\'s seat, ' +
+    callSite: 'Console: the active AEGIS Battle Sheet operator console (the Executive Officer while one is seated, ' +
+      'otherwise the Admiral; #628) bound to the caller\'s seat, ' +
       'current fleet-group berth aboard aegis; pending replacement refused; aegis usable; once per ' +
       'attack.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
