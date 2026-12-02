@@ -3228,7 +3228,8 @@ it('refuses Fighter Ace permission from a console a scout taxi carried into anot
   put('sessions/s1', { ...testState.documents.get('sessions/s1')!, fleetPartitionRevision: 1 });
   put('sessions/s1/players/wc-1', { ...testState.documents.get('sessions/s1/players/wc-1')!, fleetGroupId: 'fleet-2' });
   const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
-  const { 'wc-1': _wingCommanderBerth, ...berths } = group.memberShipIds as Record<string, string>;
+  const berths = Object.fromEntries(Object.entries(group.memberShipIds as Record<string, string>)
+    .filter(([uid]) => uid !== 'wc-1'));
   put('sessions/s1/fleetGroups/fleet-1', { ...group,
     vesselIds: (group.vesselIds as string[]).filter((shipId) => shipId !== 'shepherd'),
     memberUids: (group.memberUids as string[]).filter((uid) => uid !== 'wc-1'), memberShipIds: berths });
