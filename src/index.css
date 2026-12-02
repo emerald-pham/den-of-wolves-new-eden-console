@@ -6630,6 +6630,13 @@ body {
   .gm-wolf-preparation > .gm-console__hint { font-size: min(0.66rem, 5vw); }
   .gm-wolf-preparation__fieldset legend { font-size: min(0.68rem, 5vw); }
   .gm-wolf-preparation .gm-turn-control__actions .cic-action-button { padding-inline: min(1rem, 16px); }
+  /* The same anywhere-wrapping split other facilitator headings on a 320px
+     phone at 200% text (ticket 641). The New Eden preparation heading stops at
+     8vw (PREPARATION) and the election's Eligible voters legend at 6vw
+     (ELIGIBLE). The legend rule yields to the election screen's own legend
+     size whenever that stylesheet is loaded. */
+  .gm-console .candidate-preparation h2 { font-size: min(1.5em, 8vw); }
+  :where(.gm-console .presidential-election-workspace) legend { font-size: min(1rem, 6vw); }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }
@@ -6686,6 +6693,11 @@ body {
   margin: 0;
   color: var(--cic-amber);
   font: 0.875rem/1.4 var(--cic-mono);
+}
+/* On a phone at 200% text a section title stops at 7vw, where a 12-letter word
+   (INTELLIGENCE) still fits a 320px phone in SF Mono (ticket 641). */
+@media (max-width: 42rem) {
+  .gm-console .gm-console__section-title { font-size: min(0.875rem, 7vw); }
 }
 .gm-next-actions {
   display: grid;
