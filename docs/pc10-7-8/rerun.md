@@ -152,3 +152,11 @@ this run.
   some ships stay at 1413. That is what drives pursuit to 10. It is a
   legitimate table choice, recorded here so later readers know why the
   emergency jump appears.
+
+## Final reconciliation
+
+After the runs, the lane merged integration tip `95cd60ad3` (lane `uifix7`,
+#642 and #643). Those commits change only styles: the facilitator election
+workspace stylesheet import in `GmConsole.tsx`, the Battle Sheet hit-select
+CSS for WebKit, a changelog line, a browser test and docs. They touch no
+Functions, rules, store or game logic, so neither proof was rerun on them.
