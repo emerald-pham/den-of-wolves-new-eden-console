@@ -801,8 +801,23 @@ it('keeps system labels amber regardless of row order and makes reference copy r
   expect(css).toMatch(/\.aegis-system > p\s*\{[^}]*color: var\(--cic-ink\);[^}]*font-size: 0\.875rem;/);
 });
 
-it.each([false, true])('preserves semantic system colors with damage=%s and varying row order', (damaged) => {
+// The phone blocks (`@media (max-width: 42rem)`) only cap enlarged text; jsdom applies
+// no media query, so their rules are checked on their own: a system value there may
+// only stop growing at a width-relative size, keeping 0.875rem at default text.
+const PHONE_BLOCK = /@media \(max-width: 42rem\) \{((?:[^{}]*\{[^{}]*\})*[^{}]*)\}/g;
+
+it('caps system values on phones only where default text keeps 0.875rem', () => {
   const css = readFileSync(join(SRC, 'index.css'), 'utf8');
+  const phoneRules = [...css.matchAll(PHONE_BLOCK)].flatMap(([, block]) => [...block!.matchAll(/([^{}]+)\{([^{}]*)\}/g)]);
+  for (const [, selector, body] of phoneRules) {
+    if (!/\.aegis-system[\w-]*[^,]*\bdd\b/.test(selector!)) continue;
+    const size = body!.match(/font-size:\s*([^;]+);/)?.[1];
+    if (size) expect(size).toMatch(/^min\(0\.875rem, [\d.]+vw\)$/);
+  }
+});
+
+it.each([false, true])('preserves semantic system colors with damage=%s and varying row order', (damaged) => {
+  const css = readFileSync(join(SRC, 'index.css'), 'utf8').replace(PHONE_BLOCK, '');
   const style = document.createElement('style');
   // Isolate the real system rules from unrelated responsive and decorative CSS.
   style.textContent = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
