@@ -1372,7 +1372,7 @@ body {
 .wolf-commander-panel__status {
   margin: 0;
   color: var(--cic-ink);
-  font: 14px/1.6 var(--cic-mono);
+  font: 0.875rem/1.6 var(--cic-mono);
 }
 .wolf-commander-panel__empty,
 .wolf-commander-panel__status { color: var(--cic-muted); }
@@ -1381,7 +1381,7 @@ body {
   gap: 0.4rem;
   min-width: 0;
   color: var(--cic-amber);
-  font: 14px/1.4 var(--cic-mono);
+  font: 0.875rem/1.4 var(--cic-mono);
 }
 .wolf-commander-panel__field select {
   width: 100%;
@@ -1390,7 +1390,7 @@ body {
   border-radius: var(--cic-radius);
   background: var(--cic-black);
   color: var(--cic-cyan);
-  font: 16px/1.35 var(--cic-mono);
+  font: 1rem/1.35 var(--cic-mono);
 }
 .wolf-commander-panel__dice {
   display: grid;
@@ -1403,7 +1403,7 @@ body {
 .wolf-commander-panel__dice legend {
   padding: 0 0.35rem;
   color: var(--cic-amber);
-  font: 16px/1.4 var(--cic-mono);
+  font: 1rem/1.4 var(--cic-mono);
 }
 .wolf-commander-panel__dice ul {
   display: grid;
@@ -1428,7 +1428,7 @@ body {
   min-height: 44px;
   min-width: 0;
   color: var(--cic-ink);
-  font: 16px/1.4 var(--cic-mono);
+  font: 1rem/1.4 var(--cic-mono);
   cursor: pointer;
 }
 .wolf-commander-panel__die input {
@@ -1444,11 +1444,11 @@ body {
 }
 .wolf-commander-panel__die label > span > span {
   color: var(--cic-muted);
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .wolf-commander-panel__die small {
   color: var(--cic-muted);
-  font: 12px/1.4 var(--cic-mono);
+  font: 0.75rem/1.4 var(--cic-mono);
   white-space: nowrap;
 }
 .wolf-commander-panel__actions {
@@ -1543,6 +1543,26 @@ body {
   .aegis-cnc-panel__targets { padding: min(0.75rem, 12px); }
   .aegis-cnc-panel__targets label { gap: min(0.75rem, 12px); font-size: min(1rem, 8.25vw); }
   .aegis-cnc-panel__actions .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 9.5vw); }
+  /* The replacement Wolf Commander's targeting panel in their role brief (ticket 636),
+     the same way: the role brief's and the panel's gutters stop at their
+     default-text size, and the revision line wraps under the title (the title
+     block's zero basis keeps them side by side at default text). Wolf ship
+     names stop where TRANSPORT (9 x 0.618em in SF Mono, under 5.75em) fills
+     their column: the phone width less 176px of gutters, gaps and checkbox,
+     all at their default-text size. That is 25px on a 320px phone and the
+     full 32px on a 390px phone. */
+  .role-brief-screen {
+    padding-right: max(min(1rem, 16px), env(safe-area-inset-right));
+    padding-left: max(min(1rem, 16px), env(safe-area-inset-left));
+  }
+  .role-brief { padding: clamp(min(1.1rem, 17.6px), 4vw, min(2.25rem, 36px)); }
+  .wolf-commander-panel { padding: min(1rem, 16px); }
+  .wolf-commander-panel__header { flex-wrap: wrap; }
+  .wolf-commander-panel__header > div { flex: 1 1 0; }
+  .wolf-commander-panel__revision { white-space: normal; }
+  .wolf-commander-panel__dice { padding: min(0.75rem, 12px); }
+  .wolf-commander-panel__die { gap: min(0.5rem, 8px); }
+  .wolf-commander-panel__die label { gap: min(0.75rem, 12px); font-size: min(1rem, calc((100vw - 176px) / 5.75)); }
 }
 
 @media (prefers-reduced-motion: reduce) {
