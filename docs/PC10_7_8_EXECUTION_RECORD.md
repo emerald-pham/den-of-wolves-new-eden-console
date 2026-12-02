@@ -152,7 +152,12 @@ here. #607 and #616 were carried into the batch and not worked.
 | #622 | Emulator rows own their Eventarc and Cloud Tasks ports, and resume does not contend with member reads | met | [misc.md](pc10-7-8/misc.md#622-emulator-rows-own-their-eventarc-and-cloud-tasks-ports-and-resume-doesnt-contend-with-member-reads) | The new heal timing ran once, not as a repeated batch. A worktree reconfiguring its own row is #625. |
 | #626 | Pursuit changes once per fleet-group jump by the change in distance from 0000 | met | [pursuit.md](pc10-7-8/pursuit.md#626-pursuit-changes-once-per-fleet-group-jump-by-the-change-in-distance-from-0000) | Corrected by final review findings 3–6 and verification R3 and R6. Two readings are open owner questions. No full game was replayed in the lane. |
 | #627 | The facilitator sees the real reason Command and Control was unavailable after targeting | met | [pursuit.md](pc10-7-8/pursuit.md#627-the-facilitator-sees-the-real-reason-command-and-control-was-unavailable-after-targeting) | The `undamaged` case is #629. |
-| #628 | The Admiral operates the AEGIS Battle Sheet when no Executive Officer is seated | met (owner decision) | [battlesheet.md](pc10-7-8/battlesheet.md#628-the-admiral-operates-the-aegis-battle-sheet-when-no-executive-officer-is-seated) | Owner decision, option 1. One 12-player native attack; the warhead purchase is proven by callable test only. Its independent risk review is pending (below). |
+| #628 | The Admiral operates the AEGIS Battle Sheet when no Executive Officer is seated | met (owner decision) | [battlesheet.md](pc10-7-8/battlesheet.md#628-the-admiral-operates-the-aegis-battle-sheet-when-no-executive-officer-is-seated), [bsfix.md](pc10-7-8/bsfix.md#r1-a-replacement-role-ends-aegis-battle-sheet-operation-and-ownership), [sparsefix.md](pc10-7-8/sparsefix.md) | Owner decision, option 1. A 12-player native attack and the 8-player Base sparse game with the Admiral as operator; the warhead purchase is proven by callable test only. The independent risk review's blocker and should-fixes were repaired by bsfix (below). |
+| #634 | A replacement role ends a player's ownership of Wing Commander, PDF Colonel and Dione Engineer attack choices | met | [bsfix.md](pc10-7-8/bsfix.md#634-a-replacement-role-vacates-wing-commander-pdf-colonel-and-dione-engineer-choices) | Found by the #628 risk review; one failing test per owner. The same shared check covers the escort, fighter range and Ace source-commander paths ([bsfix2](pc10-7-8/bsfix2.md#shared-owner-predicate-escort-range-coverage), [bsfix3](pc10-7-8/bsfix3.md#re-roled-owner-coverage-fighter-range-and-ace-source-commander)). |
+| #636 | The Wolf Commander targeting panel fits phones at enlarged text | met | [typofix5.md](pc10-7-8/typofix5.md#636-wolf-commander-targeting-panel-at-enlarged-text) | Found by typofix4. Also removes a 5 px sideways scroll the role brief already had at 320 px with default text. |
+| #637 | Facilitator Wolf attack preparation labels wrap between words at enlarged text | met | [typofix5.md](pc10-7-8/typofix5.md#637-facilitator-wolf-attack-preparation-words-at-enlarged-text) | Found by typofix4. Slash compounds such as "Engineering/service" still break at the slash, which the existing checks accept. |
+| #638 | A re-roled custody holder no longer holds a Wolf range open for Highwall or Boa | met | [bsfix2.md](pc10-7-8/bsfix2.md#638-a-re-roled-highwall-or-boa-custody-holder-no-longer-holds-a-wolf-range-open) | Found by the risk recheck; verified independently. |
+| #640 | A Wolf range waits on a support craft's holder only while they hold its owner console | met | [bsfix3.md](pc10-7-8/bsfix3.md#640-a-wolf-range-waits-on-a-support-craft-holder-only-while-bound-to-its-owner-console) | Found by the verification of bsfix2; verified independently. |
 | #530 | A full npm test passes under load with no ignored timeouts | partly met | [infra.md](pc10-7-8/infra.md#530-a-full-npm-test-passes-under-load) | Two clean full runs, but at a median load of about 30, not 40 to 60; the last run in that band failed one facilitator console test. The synchronous-script guard is only partly met. |
 | #522 | Shared server abilities and Scientist checks are defined once | partly met | [infra.md](pc10-7-8/infra.md#522-shared-server-abilities-and-scientist-checks-are-defined-once) | The two Repair Drone callables and the two console-repair callables stay separate, because their authorization differs. |
 
@@ -476,6 +481,8 @@ without their `Candidate:` prefix.
 | #631 | GM and AEGIS labels keep whole words in Safari at 200% text, and the airspace panel never covers GM controls | [typofix3](pc10-7-8/typofix3.md#unresolved-webkit-only-200-text) |
 | #632 | Riot, failed-jump and Nebula destruction never roll before a refusal that would reveal the result | [b2fix5 R5](pc10-7-8/b2fix5.md#r5-filed-as-candidate-issue-632) |
 | #633 | Every Wolf custody hold, Union craft included, can be fixed by the facilitator | [verification of b2fix5](#verification-of-b2fix5) |
+| #635 | The facilitator can release a Wolf range held after a Battle Sheet operator change | [risk review of #628](#risk-review-of-628) |
+| #639 | Releases that widen member-readable projections deploy without a read gap | [risk review of #628](#risk-review-of-628), deployment note |
 
 Still open with their gaps from this batch: #613 and #620 (the server's
 Station fields, release 2), #617 and #621 (the GM-only dialogs and the
@@ -493,9 +500,6 @@ Lane follow-ups not yet filed:
   ([capy2 G1, G2](pc10-7-8/capy2.md#follow-up-candidates-not-filed)).
 - Whole-App StrictMode route tests, which the test runner's double lazy import
   prevents today ([sessfix](pc10-7-8/sessfix.md#follow-ups)).
-- The Admiral's console shows the Battle Sheet when a player record is still
-  bound to an open Executive Officer seat; the server refuses, so it fails
-  closed ([battlesheet](pc10-7-8/battlesheet.md#unresolved-acceptance-and-assumptions)).
 - P585's played Base and expansion isolation scenario
   ([capy2](pc10-7-8/capy2.md#c5-unresolved-acceptance-and-limits)).
 
