@@ -560,10 +560,11 @@ it('replays a committed eligibility receipt as release 0.5.86 stored it', async 
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+// A late joiner has never held a role, so it waits in the initial group until it has a ship.
+// A member who has held a role is refused a ship in another part (#647, above).
 it.each([
-  ['a dead Dione captain to the AEGIS', 'dione-captain', 'fleet-2', 'comms-officer', 'fleet-1', 'aegis', 'dead'],
   ['a late joiner to the Dione', null, 'fleet-1', 'vip-host', 'fleet-2', 'dione', 'late'],
-  ['a dead Dione captain to the Gorgoneion docked at the AEGIS', 'dione-captain', 'fleet-2', 'gorgoneion-captain', 'fleet-1', 'aegis', 'dead'],
+  ['a late joiner to the Gorgoneion docked at the Dione', null, 'fleet-1', 'gorgoneion-captain', 'fleet-2', 'dione', 'late'],
 ] as const)('places %s in the separated group that holds the new role’s ship (#646)',
   async (_label, assignedRoleId, fromGroupId, replacementRoleId, toGroupId, berthShipId, reason) => {
     mock.session = {
@@ -571,7 +572,7 @@ it.each([
       activeRoleIds: ['admiral', 'dione-captain'], activeVesselIds: ['aegis', 'dione'],
       shipGalacticCoordinates: { aegis: '1413', dione: '5143' }, shipNavigationLogs: {},
       smallShipStates: { gorgoneion: {
-        id: 'gorgoneion', hostShipId: 'aegis', dockingRevision: 1, population: 1_000, unrest: 0,
+        id: 'gorgoneion', hostShipId: berthShipId, dockingRevision: 1, population: 1_000, unrest: 0,
         cycle: { step: 0, revision: 0, results: {}, charges: [] },
       } },
     };
