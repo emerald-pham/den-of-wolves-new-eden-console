@@ -21316,11 +21316,12 @@ export const moveShipToLocation = onCall<{
           tx, change.sessionId, pursuitFleetGroups, change.shipId,
         );
         // Movement can raise pursuit (#626): a move that brings a group to 10
-        // gets the same decision as a jump (b2fix4 finding 5), and an open
-        // window is carried forward rather than dropped.
+        // gets the same decision as a jump (b2fix4 finding 5). A move is
+        // refused while a window is open (requireActionPhase), so there is
+        // never one to carry forward or clear here (b2fix5 R6).
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
           session, nextNavigation, pursuitFleetGroups, cycle, navigationRevision,
-          now.toISOString(), undefined, pursuitEmergencyWindowState(session, storedNavigation),
+          now.toISOString(), undefined,
         );
         const pursuitFailure = movementDecision.terminal ? {
           type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
@@ -21373,7 +21374,7 @@ export const moveShipToLocation = onCall<{
           voyage33Movement: FieldValue.delete(),
           ...(movementDecision.window ? {
             pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
-          } : movementDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+          } : {}),
           ...terminalWindowPatch,
           ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
           updatedAt: FieldValue.serverTimestamp(),
@@ -21387,7 +21388,6 @@ export const moveShipToLocation = onCall<{
           ...(movementDecision.window ? {
             pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
           } : {}),
-          ...(movementDecision.cleared ? { pursuitEmergencyWindowCleared: true } : {}),
           ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
           ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
             identity.requestId, 'move-ship'),
