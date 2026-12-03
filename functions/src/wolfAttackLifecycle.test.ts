@@ -3,6 +3,7 @@ import {
   aegisWolfRangeActions,
   aegisWolfRangeUnavailableWeapons,
   wolfRangeActionChoiceOption,
+  isWolfRangeActionChoiceOption,
   boaWolfRangeActions,
   gorgoneionWolfRangeActions,
   highwallWolfRangeActions,
@@ -163,5 +164,42 @@ describe('AEGIS range weapon choices explain themselves (#659 E4)', () => {
       { sourceId: 'aegis-missile-launchers', reason: 'destroyed' },
       { sourceId: 'aegis-point-defence-lasers', reason: 'destroyed' },
     ]);
+  });
+  // Batch D risk review 3, N4: the server's output guard checks each offered action
+  // field by field, so a field later added to the mapper cannot reach the operator
+  // unreviewed. It accepts exactly what the mapper builds today.
+  it('accepts exactly the offered action shape the mapper builds, and nothing else (N4)', () => {
+    const offered = [
+      ...aegisWolfRangeActions({ ...base, range: 'long-range' }),
+      ...aegisWolfRangeActions({ ...base, range: 'medium-range', upgrades: ['missile-launchers', 'point-defence-lasers'] }),
+      ...gorgoneionWolfRangeActions({ range: 'short-range', charged: true, damaged: false, destroyed: false }),
+      ...highwallWolfRangeActions({ range: 'medium-range', fuelled: true, destroyed: false }),
+    ].map(wolfRangeActionChoiceOption);
+    expect(offered.length).toBeGreaterThanOrEqual(5);
+    for (const option of offered) expect(isWolfRangeActionChoiceOption(option, option.range)).toBe(true);
+
+    const dice = { actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers',
+      range: 'medium-range', dice: { count: 2, successAt: 4, damagePerHit: 1 }, maxTargets: 2 };
+    const fixed = { actionId: 'aegis-missile-launchers-long', sourceId: 'aegis-missile-launchers',
+      range: 'long-range', fixedDamage: 2, maxTargets: 1 };
+    for (const [value, range] of [
+      [{ ...dice, rolls: [6, 1] }, 'medium-range'],
+      [{ ...dice, actorUid: 'xo-1' }, 'medium-range'],
+      [{ ...dice, dice: { ...dice.dice, rolls: [6] } }, 'medium-range'],
+      [{ ...dice, dice: { count: 2, successAt: 4 } }, 'medium-range'],
+      [{ ...dice, dice: { count: 0, successAt: 4, damagePerHit: 1 } }, 'medium-range'],
+      [{ ...dice, fixedDamage: 2 }, 'medium-range'],
+      [{ actionId: dice.actionId, sourceId: dice.sourceId, range: dice.range, dice: dice.dice }, 'medium-range'],
+      [{ ...dice, maxTargets: 0 }, 'medium-range'],
+      [dice, 'short-range'],
+      [{ ...dice, actionId: '' }, 'medium-range'],
+      [{ ...fixed, fixedDamage: 0 }, 'long-range'],
+      [{ ...fixed, fixedDamage: '2' }, 'long-range'],
+      [{ actionId: fixed.actionId, sourceId: fixed.sourceId, range: fixed.range }, 'long-range'],
+      [null, 'long-range'],
+      [[fixed], 'long-range'],
+    ] as const) {
+      expect(isWolfRangeActionChoiceOption(value, range)).toBe(false);
+    }
   });
 });
