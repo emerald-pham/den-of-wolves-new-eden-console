@@ -894,9 +894,17 @@ export function formatReport({ base, mergeBase, result }) {
     lines.push('', `Emulator proofs with no runner found (${result.uncreditedProofs.length}); not analysed, so rerun each by hand:`);
     for (const path of result.uncreditedProofs) lines.push(`  ${path}`);
   }
-  if (result.unanalysed.length > 0) {
-    lines.push('', `Not analysed (${result.unanalysed.length}); judge browser-member runners against these by hand:`);
-    for (const path of result.unanalysed) lines.push(`  ${path}`);
+  const client = result.unanalysed.filter((path) => path.startsWith('src/'));
+  const other = result.unanalysed.filter((path) => !path.startsWith('src/'));
+  if (other.length > 0) {
+    lines.push('', `Not analysed (${other.length}); the tool cannot trace these to runners, so judge the runners they can affect by hand:`);
+    for (const path of other) lines.push(`  ${path}`);
+  }
+  if (client.length > 0) {
+    lines.push('', `Client files not analysed (${client.length}); judge browser-member runners against these by hand:`);
+    for (const path of client) lines.push(`  ${path}`);
+  } else if (result.callables.length > 0) {
+    lines.push('', 'Browser-member runners call changed callables through the client, which runners never name: judge them by hand.');
   }
   lines.push('', 'Rerun each listed runner, or waive it with a reason in the review or release record.');
   return lines.join('\n');
