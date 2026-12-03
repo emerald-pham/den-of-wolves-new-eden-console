@@ -42217,7 +42217,10 @@ async function readShipCounterCommand(
 ): Promise<ShipCounterCommand> {
   if (!isResourceShipId(shipId)) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
   const command = await readFacilitatorActor(tx, sessionId, uid, instanceId);
-  if (!activeVesselIdsForSession(command.session).includes(shipId)) {
+  // The active roster follows the session's mode, so a caller with no player
+  // record is left to the action's own admission, which refuses it whatever
+  // the ship (#660).
+  if (command.player.exists && !activeVesselIdsForSession(command.session).includes(shipId)) {
     throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
   }
   return command;
