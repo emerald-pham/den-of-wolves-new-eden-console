@@ -700,3 +700,12 @@ describe('Endeavour Team research writer', () => {
     }
   });
 });
+
+// #660: a caller with no player record learns nothing about the session's phase.
+it.each(['active', 'lobby', 'debrief', 'closed'])(
+  'refuses a non-member\'s research workspace read the same way in a %s session (#660)', async (phase) => {
+    mock.documents.get('sessions/s1')!.phase = phase;
+    await expect(readEndeavourResearchWorkspace.run(request({ sessionId: 's1' }, 'intruder'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the current connected Shepherd Scientist may resolve Endeavour research.',
+    });
+  });
