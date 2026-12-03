@@ -634,6 +634,30 @@ it('holds the Press card closed with the server reason until the split fleet pla
   expect(screen.queryByText(heldReason)).not.toBeInTheDocument();
 });
 
+// Table parity (A2): a member held for placement sees an empty ticker and roster,
+// so the role screen says why and what happens next.
+it('tells a member held for placement why they are held and what happens next', () => {
+  const status = 'The fleet is split. The facilitator will place you with a ship and give you a role. ' +
+    'Until then you hear no part\u2019s broadcasts.';
+  const session = useSessionStore.getState().session;
+  const me = useSessionStore.getState().me;
+  if (!session || !me) throw new Error('Expected the test session.');
+  useSessionStore.getState().setGmInstance(null);
+  useSessionStore.getState().setMe({ ...me, role: 'player', assignedRoleId: null, activeConsoleRoleId: null });
+  useSessionStore.getState().setSession({
+    ...session, phase: 'active', fleetPartitionRevision: 2, broadcastAudience: { vesselIds: [] },
+  });
+
+  render(<MemoryRouter initialEntries={['/console']}><Routes>
+    <Route path="/console" element={<SessionMode mode="console" />} />
+  </Routes></MemoryRouter>);
+
+  expect(screen.getByRole('status', { name: 'Awaiting placement' })).toHaveTextContent(status);
+
+  act(() => useSessionStore.getState().setMe({ ...me, role: 'player', assignedRoleId: 'admiral', activeConsoleRoleId: null }));
+  expect(screen.queryByRole('status', { name: 'Awaiting placement' })).not.toBeInTheDocument();
+});
+
 it('hides Press discovery when the authoritative toggle is disabled, independent of core roles', () => {
   const session = useSessionStore.getState().session;
   const me = useSessionStore.getState().me;
