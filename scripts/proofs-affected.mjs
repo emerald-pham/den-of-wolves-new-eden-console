@@ -6,8 +6,14 @@
 // read a changed projection, so the risk review and the release checklist can
 // rerun or waive each one. It prefers listing too many runners to missing one.
 // It prints the changed files it cannot analyse and the writes it recognises
-// but cannot trace; the write shapes it still cannot see, which it neither
-// traces nor prints, are listed in docs/agents/proof-tooling.md.
+// but cannot trace. The shapes known to be neither traced nor printed are
+// listed in docs/agents/proof-tooling.md, and the list may not be complete.
+// Among them: a collection named inside a template span by a local constant,
+// an inline condition or an inline fallback; a writer or reference whose type
+// comes from anything but a parameter annotation (the write-position guard is
+// a naming convention, so an unlisted writer name with an untyped reference
+// slips through); and a write helper called through a property
+// (`helpers.record(tx, …)`), which is not followed.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';

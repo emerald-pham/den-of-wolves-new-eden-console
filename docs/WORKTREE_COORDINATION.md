@@ -113,7 +113,9 @@ It refuses while the lane worktree still exists, while `main` lacks the
 branch, when the local and `origin/` refs both exist and differ (delete or
 update the stale one), when either requirement is missing, or when it cannot
 derive the lane's profile (no recorded `startBranchSha`, or a diff it cannot
-read).
+read). Finish before the remote branch is deleted: once origin's ref is pruned,
+a lone local ref is trusted even when it is stale, and the entry records that
+stale commit.
 
 The runtime threat-model manifest and its validator are a narrow security-
 governance exception. A registered change to `security/threat-model.json` or

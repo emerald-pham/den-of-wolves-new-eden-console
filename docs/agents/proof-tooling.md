@@ -81,14 +81,17 @@ they reach, relatively or through `@/`. A runner is listed when:
   `reference` of a write plan (`{ kind: 'update', reference, fields }`);
   variables, reference helpers such as `navigationStateRef` and path-string
   helpers such as `db.doc(choicePath(id))` are followed. So are a helper built
-  from another, a string constant, a reference helper called by bare name with
+  from another, a module-level string constant, a reference helper called by
+  bare name with
   its path as an argument (`doc(db, inboxPath(id))`), a helper that names one
   segment inside a template (`` `sessions/${id}/${recordsCollection(kind)}` ``),
   a local function or `map` that returns references, and each side of a
   fallback (`??`, `||`, `?:`) that resolves. A fallback with one side that
   resolves to nothing, such as `` input.receiptPath ?? `sessions/…` ``, is
   traced through the other side and also printed below. A changed declaration
-  also writes what the helpers it calls write, in any module, transitively.
+  also writes what the helpers it calls by bare name write, in any module,
+  transitively; a helper called through a property is not followed (see the
+  blind spots).
   Code that only reads a path does not mark it changed. `sessions`, `players`,
   `current` and `serverState` are too common to name a projection and are left
   out; the `serverState` document id (`navigation`, `pdfEscortWing`) is kept.
@@ -102,8 +105,9 @@ they reach, relatively or through `@/`. A runner is listed when:
 The analysis prefers listing too many runners to missing one: a name that only
 collides with a local variable still counts. A write it recognises but cannot
 trace, and a changed file it cannot analyse, it prints under the headings
-below, and each of those needs a rerun or a waiver by hand. The blind spots
-after them are neither traced nor printed. When nothing is traced but
+below, and each of those needs a rerun or a waiver by hand. The known blind
+spots after them are neither traced nor printed, and the list may not be
+complete. When nothing is traced but
 something is printed, the runner list reads "none traced" and points to it:
 
 - **Not analysed — must rerun or waive**: each entry names the changed
@@ -130,23 +134,43 @@ something is printed, the runner list reads "none traced" and points to it:
   names) against them. A server change that changes a callable prints the same
   browser-member reminder.
 
-Blind spots, which the command neither traces nor prints:
+Known blind spots, which the command neither traces nor prints:
 
 - A callable whose name a runner builds at run time is not matched.
 - A reference built inside a callback handed to another function (such as
   `(path) => db.doc(path)`) is not seen as a write.
 - An unresolved reference is printed only in a write's reference position: the
   first argument of a writer named `tx`, `txn`, `transaction`, `batch`,
-  `writeBatch`, `bulkWriter`, `writer` or `writes`, or typed `Transaction`,
-  `WriteBatch`, `BulkWriter` or `DomainWriter`; or, as the receiver or first
-  argument of `set`, `update`, `create`, `delete` or `add`, a reference that is
-  `x.ref`, named `ref`, `…Ref` or `…Reference`, or typed `DocumentReference` or
-  `CollectionReference`. A write outside those names and types, such as
-  `w.set(target, …)`, is dropped when it does not resolve.
+  `writeBatch`, `bulkWriter`, `writer` or `writes`, or a parameter typed
+  `Transaction`, `WriteBatch`, `BulkWriter` or `DomainWriter`; or, as the
+  receiver or first argument of `set`, `update`, `create`, `delete` or `add`, a
+  reference that is `x.ref`, named `ref`, `…Ref` or `…Reference`, or a
+  parameter typed `DocumentReference` or `CollectionReference`. A write outside
+  those names and types, such as `w.set(target, …)`, is dropped when it does
+  not resolve. Types are read from parameter annotations only, so a local
+  variable such as `const t: Transaction = input.transaction` counts only by
+  its name. The guard is a naming convention, not a type check: a writer with
+  an unlisted name and an untyped reference, such as
+  `runTransaction(async (t) => t.set(target, …))`, slips through.
+- A write method other than those five, such as
+  `db.recursiveDelete(session.ref)`, is not seen as a write.
 - A path whose only literal segments are `sessions`, `players`, `current` or
   `serverState`, with the collection named by a parameter or property
   (`` `sessions/${id}/${kind}/${x}` ``), counts as a structural write. It is
-  printed only for a scheduler or trigger.
+  printed only for a scheduler or trigger. The same holds for a collection
+  named inside a template span by a local constant, an inline condition or an
+  inline fallback: `` `sessions/${s}/${c}/${x}` `` with
+  `const c = 'alphaRecords'` in the function,
+  `${kind === 'a' ? 'alphaRecords' : 'betaRecords'}` or
+  `${input.c ?? 'alphaRecords'}`. Inside a span only a helper call and a
+  module-level constant are traced.
+- A write helper called through a property, such as
+  `helpers.record(tx, s, id)` or the one-line wrappers in
+  `functions/src/index.ts` that call `awayMissionLifecycleCallables.…(request)`
+  or `candidateCallables.…(request)`, is not followed. Editing only the caller
+  lists its callable but neither traces nor prints what the helper writes. A
+  change to the helper object or its factory marks that declaration, whose
+  writes are then visited.
 - A scheduler or trigger built through more than three factories is treated as
   a callable.
 

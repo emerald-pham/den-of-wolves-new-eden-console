@@ -561,10 +561,10 @@ they read.
   result (session or run id) or a waiver and reason for each listed runner,
   each proof under "Emulator proofs with no runner found", and each runner an
   entry under "Not analysed — must rerun or waive", "Not analysed" or "Client
-  files not analysed" can reach. A runner the change can reach through a blind
-  spot the guide lists needs the same record. A runner rerun on an earlier
-  candidate counts only if no later change it is listed for, or reached
-  through a not-analysed entry of, landed after that run.
+  files not analysed" can reach. A runner the change can reach through a shape
+  the command neither traces nor prints needs the same record, whether or not
+  the guide lists that shape. A runner rerun on an earlier candidate counts
+  only if no later change it is listed for or can reach landed after that run.
 
 Implementers put the list in their evidence file; the owner decides reruns.
 
