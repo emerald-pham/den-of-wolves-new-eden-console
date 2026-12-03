@@ -7,6 +7,14 @@
         { "fieldPath": "connected", "order": "ASCENDING" },
         { "fieldPath": "lastSeenAt", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "actionAuditDetails",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "resolutionSource", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": [
