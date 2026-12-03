@@ -124,3 +124,28 @@ it('refreshes at once and drops the old plot when the audience changes',async()=
   expect(result.current).toEqual(projection);
  }finally{vi.useRealTimers();}
 });
+// #623: a member's change signal is the server's per-part cursor, so a write to
+// the other part of a split fleet, or one that changes nothing the member sees,
+// asks for no extra sample. A change to the member's own part still does.
+const touchPart=(updatedAt:string,memberSessionCursor:string)=>act(()=>{
+ const next={...useSessionStore.getState().session!,updatedAt,memberSessionCursor};useSessionStore.getState().setSession(next);
+});
+it('asks for no extra sample when only another part or an unseen field was written',async()=>{
+ vi.useFakeTimers();
+ try{
+  touchPart('2026-10-03T01:00:00.000Z','part-a');
+  renderHook(()=>useFleetGroupNavigation(true));
+  await act(async()=>{await vi.advanceTimersByTimeAsync(0);});
+  expect(read).toHaveBeenCalledTimes(1);
+  // Four seconds of writes elsewhere: only the cadence may sample, and it has not come due.
+  for(let tick=1;tick<=8;tick++){
+   touchPart(new Date(Date.UTC(2026,9,3,1,0,0,tick*500)).toISOString(),'part-a');
+   await act(async()=>{await vi.advanceTimersByTimeAsync(500);});
+  }
+  expect(read).toHaveBeenCalledTimes(1);
+  // The member's own part moved: sampled at once (the spacing has already passed).
+  touchPart('2026-10-03T01:00:04.100Z','part-b');
+  await act(async()=>{await vi.advanceTimersByTimeAsync(0);});
+  expect(read).toHaveBeenCalledTimes(2);
+ }finally{vi.useRealTimers();}
+});
