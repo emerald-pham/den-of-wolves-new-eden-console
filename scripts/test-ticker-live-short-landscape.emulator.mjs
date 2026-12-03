@@ -51,6 +51,8 @@ if (await enterReconnectRow({ script, kind: 'ticker-live-short-landscape' })) {
     await page.locator('.fleet-broadcast .fleet-ticker__window').first().waitFor({ state: 'visible', timeout: 30_000 });
     if (flow) await page.waitForFunction(() => document.querySelector('.app-top-flow')?.children.length > 0, undefined, { timeout: 30_000 });
     assert.equal(await page.locator('.cic-notice').count(), 0, `${route}: an interception notice is showing`);
+    // The Cycle 1 transmission plays over every screen after the start; measure the route under it once it ends.
+    await page.locator('.turn-start-announcement__console').waitFor({ state: 'detached', timeout: 120_000 });
     await page.evaluate(async () => {
       await document.fonts.ready;
       await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
