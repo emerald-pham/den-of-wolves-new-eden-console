@@ -3890,7 +3890,7 @@ describe('a pursuit-limit failure ledger counts the ship at its population after
 
 describe('#611 jump damage handles a craft nobody holds as the Wolf attack does', () => {
   // b2srvfix finding 7: a ship that has left play is no host, even at the destination.
-  it('leaves the Press shuttle at the wreck when the only ship at the destination has left play', async () => {
+  it('loses the Press shuttle with the wreck when the only ship at the destination has left play (#630)', async () => {
     mock.activeVesselIds = ['aegis', 'dione'];
     mock.activeRoleIds = ['admiral'];
     mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] }];
@@ -3921,7 +3921,10 @@ describe('#611 jump damage handles a craft nobody holds as the Wolf attack does'
 
     const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
     expect(session).toMatchObject({ 'shipDamage.dione': expect.objectContaining({ destroyed: true }) });
-    expect(session.shuttleDockings).toEqual([{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }]);
+    // #630: left docked at the wreck it would block the next Team Phase; it is lost with Dione instead.
+    expect(session.shuttleDockings).toEqual([]);
+    expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-dione',
+      expect.objectContaining({ unheldCraftAtDestroyedHosts: { parked: [], lost: ['snn-press-shuttle'] } }));
   });
 
   it('parks the SNN Press shuttle on a living ship at the destination when jump damage destroys Dione', async () => {
