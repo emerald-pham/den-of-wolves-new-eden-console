@@ -162,6 +162,20 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     expect(dice).toHaveTextContent('Medium Range: Point-defence lasers rolled 3, 4: 1 hit of 1 damage.');
   });
 
+  // Batch D risk review 3, N6: an automatic range shows the dice its own sources
+  // rolled in the open (here the Gorgoneion at Long Range), so the list is not
+  // headed as the AEGIS's own dice.
+  it('heads the faces as the dice rolled at each range, not only the AEGIS\'s (N6)', () => {
+    render(<WolfAttackStatusView view={{ ...declared, lockedDice: [
+      { range: 'long', dice: [{ actionId: 'gorgoneion-missile-array-long', sourceId: 'gorgoneion-missile-array',
+        faces: [6, 2, 3], hits: 1, damagePerHit: 1 }] },
+    ] }} />);
+    expect(screen.getByRole('heading', { name: 'Dice rolled at each range' })).toBeVisible();
+    expect(screen.queryByRole('heading', { name: /AEGIS dice/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Locked AEGIS dice' }))
+      .toHaveTextContent('Long Range: Gorgoneion Missile Array rolled 6, 2, 3: 1 hit of 1 damage.');
+  });
+
   // Batch D risk review 3, N7: at Short Range each fighter rolls one die, and a 1 or
   // a 2 destroys that fighter (Fighter Wing sheet). The faces line says so; Medium
   // Range fighter dice and other sources cost nothing.
