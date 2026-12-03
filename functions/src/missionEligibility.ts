@@ -113,6 +113,13 @@ export type PendingMissionPartition =
  * that identity, started or not, is retired and the group's record is kept.
  * When several moving arrivals reach one free identity, the earliest source
  * cycle, then the lowest id, moves and the rest retire.
+ *
+ * A merged fleet holds one opportunity per site whichever group number
+ * survives the rejoin (#620, coordinator ruling on R8-S3: the rules give one
+ * away mission per new destination and do not cover parts rejoining). So a
+ * mission that a part in the group's lineage already started holds the site
+ * too: any unstarted arrival of the group for that site, moving in or already
+ * there, retires into that started mission.
  */
 export function partitionPendingMissionOpportunities(
   sessionId: string,
@@ -124,6 +131,12 @@ export function partitionPendingMissionOpportunities(
   coordinates: Readonly<Record<string, string>>,
 ): readonly PendingMissionPartition[] {
   const moving: { fromId: string; opportunity: MissionOpportunityEligibility }[] = [];
+  const playedByLineage: { fromId: string; retiredInto: string }[] = [];
+  /** A started mission of an absorbed part of this group, for the same site (and cycle, for J and K). */
+  const lineageStart = (groupId: string, coordinate: string, suffix: string) =>
+    (groups.find(group => group.id === groupId)?.mergedGroupIds ?? [])
+      .map(lineageId => `arrival-${lineageId}-${chart}-${coordinate}${suffix}`)
+      .find(startedId => startedIds.has(startedId));
   for (const { id, value } of records) {
     // A committed start owns its original identity, roster and private audience.
     if (startedIds.has(id)) continue;
@@ -150,22 +163,29 @@ export function partitionPendingMissionOpportunities(
     const sourceGroups = groups.filter(group => group.vesselIds.includes(opportunity.sourceShipId));
     if (sourceGroups.length !== 1) throw new Error('Pending mission source vessel has no unique fleet group.');
     const groupId = sourceGroups[0]!.id;
+    const played = lineageStart(groupId, opportunity.coordinate, suffix);
+    if (played) {
+      playedByLineage.push({ fromId: id, retiredInto: played });
+      continue;
+    }
     if (groupId === opportunity.groupId) continue;
     const nextId = `arrival-${groupId}-${chart}-${opportunity.coordinate}${suffix}`;
     moving.push({ fromId: id, opportunity: { ...opportunity, id: nextId, groupId } });
   }
-  // A moving arrival vacates its identity; every other record and every start keeps its own.
-  const vacatedIds = new Set(moving.map(({ fromId }) => fromId));
+  // A moving or retiring arrival vacates its identity; every other record and every start keeps its own.
+  const vacatedIds = new Set([...moving, ...playedByLineage].map(({ fromId }) => fromId));
   const heldIds = new Set([...records.map(({ id }) => id).filter(id => !vacatedIds.has(id)), ...startedIds]);
   const ordered = [...moving].sort((left, right) =>
     left.opportunity.sourceCycle - right.opportunity.sourceCycle ||
     (left.fromId < right.fromId ? -1 : left.fromId > right.fromId ? 1 : 0));
-  return ordered.map((migration): PendingMissionPartition => {
+  const migrations = ordered.map((migration): PendingMissionPartition => {
     const nextId = migration.opportunity.id;
     if (heldIds.has(nextId)) return { fromId: migration.fromId, retiredInto: nextId };
     heldIds.add(nextId);
     return migration;
   });
+  return [...migrations, ...[...playedByLineage].sort((left, right) =>
+    left.fromId < right.fromId ? -1 : left.fromId > right.fromId ? 1 : 0)];
 }
 
 /**
