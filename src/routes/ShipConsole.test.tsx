@@ -440,6 +440,36 @@ it('shows same-table trading from an active replacement role station', async () 
   });
 });
 
+// Table parity E3 (#659): while the facilitator rules on the pursuit emergency,
+// the ship's own tracker must not already read game over.
+it('holds this part\'s pursuit tracker at the facilitator\'s emergency decision', () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 5,
+    playerDiscovery: {
+      groupId: 'fleet-1', shipId: 'capybara', currentCoordinate: '0000',
+      knownCoordinates: ['0000'], knownSystems: { 'system-01': '0000' },
+      pursuitDistance: 0, pursuitValue: 10, navigationLogs: [], revision: 1,
+    },
+    pursuitEmergencyWindow: {
+      type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 5,
+      openedAt: { seconds: 0, nanoseconds: 0 } as never,
+    },
+  });
+
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara']}>
+      <Routes><Route path="/ships/:shipId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('SURROUNDED // FACILITATOR DECIDING ON AN EMERGENCY JUMP');
+  expect(tracker).not.toHaveTextContent('GAME OVER');
+});
+
 it('places the pursuit tracker beneath shipboard DRADIS and uses this ship position', () => {
   const activeSession = useSessionStore.getState().session;
   if (!activeSession) throw new Error('Expected the test session.');
