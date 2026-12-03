@@ -28221,11 +28221,28 @@ function isAegisBattleSheetOperatorRoleId(value: unknown): value is AegisBattleS
   return value === 'executive-officer' || value === 'admiral';
 }
 
-/** The refusal a caller hears when they do not hold the console that operates the Battle Sheet now. */
+/** The refusal a member hears when they do not hold the console that operates the Battle Sheet now. */
 function aegisBattleSheetConsoleRefusal(operatorRoleId: AegisBattleSheetOperatorRoleId): string {
   return operatorRoleId === 'admiral'
     ? 'The active AEGIS Admiral console is required while no Executive Officer is seated.'
     : 'The active AEGIS Executive Officer console is required.';
+}
+
+/**
+ * The one refusal a caller who is not an active player hears from the Battle
+ * Sheet, so it cannot learn whether an Executive Officer is seated (#660).
+ */
+const AEGIS_BATTLE_SHEET_RECORD_REFUSAL = 'The active AEGIS Battle Sheet console is required.';
+
+/** Record-level denials hear the fixed refusal; only a member off the console hears which console operates it now. */
+function aegisBattleSheetDenials(
+  operatorRoleId: AegisBattleSheetOperatorRoleId,
+): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  return {
+    ...politicsActorWording(AEGIS_BATTLE_SHEET_RECORD_REFUSAL,
+      ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role']),
+    'not-console-holder': aegisBattleSheetConsoleRefusal(operatorRoleId),
+  };
 }
 
 function currentWolfAegisBattleSheetOperators(
@@ -31208,8 +31225,11 @@ function requireAegisBattleSheetOperatorPlayer(
   uid: string,
   operatorRoleId: AegisBattleSheetOperatorRoleId,
 ): void {
-  if (!callerRecordMeets(['active-player', 'player-role'], player, uid) ||
-      player.get('activeConsoleRoleId') !== operatorRoleId ||
+  // #660: the record check first, with one fixed refusal; only a member hears which console operates it.
+  if (!callerRecordMeets(['active-player', 'player-role'], player, uid)) {
+    throw new HttpsError('permission-denied', AEGIS_BATTLE_SHEET_RECORD_REFUSAL);
+  }
+  if (player.get('activeConsoleRoleId') !== operatorRoleId ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== operatorRoleId) {
     throw new HttpsError('permission-denied', aegisBattleSheetConsoleRefusal(operatorRoleId));
   }
@@ -31331,9 +31351,10 @@ function aegisWolfRangeConsoleAdmission(
   attack: DocumentSnapshot,
 ) {
   return {
-    ...boundConsoleAdmission(uid, player, roleId, roleId === 'wing-commander'
-      ? 'The active AEGIS Wing Commander console is required.'
-      : aegisBattleSheetConsoleRefusal(roleId)),
+    ...(roleId === 'wing-commander'
+      ? boundConsoleAdmission(uid, player, roleId, 'The active AEGIS Wing Commander console is required.')
+      // #660: an outsider hears one fixed refusal; only a member hears which console operates the Battle Sheet.
+      : { actor: coreConsoleActor(uid, player, roleId), denialWording: aegisBattleSheetDenials(roleId) }),
     // After the console: a pending replacement, then an escaping player, then the berth, as before.
     authorize: () => requireAegisAttackBerth(tx, sessionId, player, uid, attack),
   };
@@ -32467,7 +32488,7 @@ export const applyAegisCommandAndControl = onCall<{
       admission: {
         action: 'applyAegisCommandAndControl',
         actor: coreConsoleActor(uid, player, operatorRoleId),
-        denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
+        denialWording: aegisBattleSheetDenials(operatorRoleId),
         authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid, state),
         preconditions: () => {
           requireActiveGameplayPhase(session);
@@ -32651,7 +32672,7 @@ export const passAegisCommandAndControl = onCall<{
       admission: {
         action: 'passAegisCommandAndControl',
         actor: coreConsoleActor(uid, player, operatorRoleId),
-        denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
+        denialWording: aegisBattleSheetDenials(operatorRoleId),
         authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid, state),
         preconditions: () => {
           requireActiveGameplayPhase(session);
@@ -32913,7 +32934,7 @@ export const commitAegisEnrichedWarheadChoice = onCall<{
       admission: {
         action: 'commitAegisEnrichedWarheadChoice',
         actor: coreConsoleActor(uid, player, operatorRoleId),
-        denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
+        denialWording: aegisBattleSheetDenials(operatorRoleId),
         authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid, state),
         preconditions: () => requireUsableShip(session, 'aegis'),
         wolfAttackException: () => { startInputs(); },
@@ -36569,13 +36590,16 @@ function boardingSpecialConsoleHolderUid(
 function boardingSpecialDenialWording(
   kind: unknown, source: unknown, battleSheetOperator: AegisBattleSheetOperatorRoleId,
 ): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  const aegisReroll = kind === 'reroll' && source === 'aegis';
   const refusal = kind === 'commander' ? 'Only the active Wolf Commander player may use this action.'
     : kind === 'commander-ruling' ? FACILITATOR_INSTANCE_REQUIRED
-    : kind === 'reroll' && source === 'aegis' ? aegisBattleSheetConsoleRefusal(battleSheetOperator)
+    // #660: an outsider hears one fixed Battle Sheet refusal, whether or not an Executive Officer is seated.
+    : aegisReroll ? AEGIS_BATTLE_SHEET_RECORD_REFUSAL
     : 'An active player with current boarding authority is required.';
   return {
     ...Object.fromEntries((['kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-gm-role',
       'not-console-holder', 'not-verified-facilitator'] as const).map((denial) => [denial, refusal])),
+    ...(aegisReroll ? { 'not-console-holder': aegisBattleSheetConsoleRefusal(battleSheetOperator) } : {}),
     'missing-player': 'Join the session first.',
   };
 }
