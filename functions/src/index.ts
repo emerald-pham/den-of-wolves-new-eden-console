@@ -7531,13 +7531,16 @@ function craftLabelForRefusal(shuttleId: string): string {
  * stored owner and the role's one current holder are the two players of a
  * recorded, resolved captain swap: one is the ship's installed command captain
  * holding its captain role, and both now hold roles of that ship. The craft then
- * goes with the role as `shuttleControlAfterRoleSwaps` moves it. Any other
- * mismatch is left for the destruction check to refuse.
+ * goes with the role as `shuttleControlAfterRoleSwaps` moves it. Only craft
+ * docked aboard the ship being destroyed are read this way (R5-B2): a craft
+ * elsewhere, including one retained from an earlier loss, keeps its records as
+ * they stand. Any other mismatch is left for the destruction check to refuse.
  */
 function shuttleControlAfterRecordedMutinySwaps(
   session: DocumentSnapshot,
   roster: readonly DocumentSnapshot[],
   control: ShuttleControlState,
+  aboardShuttleIds: ReadonlySet<string>,
 ): ShuttleControlState {
   const mutinies = isRecord(session.get('shipMutinies')) ? session.get('shipMutinies') as Record<string, unknown> : {};
   const captains = isRecord(session.get('shipCommandCaptains'))
@@ -7549,7 +7552,7 @@ function shuttleControlAfterRecordedMutinySwaps(
       parseShipMutiny(mutinies[shipId])?.status === 'resolved' &&
       roleOf.get(captainUid) === captainRoleForShip(shipId) &&
       shipForRole(roleOf.get(staleOwnerUid)) === shipId && shipForRole(roleOf.get(currentOwnerUid)) === shipId);
-  const swaps = Object.values(control).flatMap((entry) => {
+  const swaps = Object.values(control).filter((entry) => aboardShuttleIds.has(entry.shuttleId)).flatMap((entry) => {
     if (!roleOf.has(entry.ownerUid) || roleOf.get(entry.ownerUid) === entry.ownerRoleId) return [];
     const holders = roster.filter((player) => roleOf.get(player.id) === entry.ownerRoleId);
     if (holders.length !== 1 || !recordedSwap(entry.ownerUid, holders[0]!.id)) return [];
@@ -7622,7 +7625,11 @@ function retainedShuttleTransitionForDestruction(
   }
   const roster = players.filter((player) =>
     player.exists && player.get('role') === 'player' && !isKickedRecord(player));
-  const control = { ...parsedControl, ...shuttleControlAfterRecordedMutinySwaps(session, roster, parsedControl) };
+  const aboardShuttleIds = new Set(rawDockings
+    .filter((docking) => docking.shipId === destroyedHostShipId).map((docking) => docking.shuttleId));
+  const control = {
+    ...parsedControl, ...shuttleControlAfterRecordedMutinySwaps(session, roster, parsedControl, aboardShuttleIds),
+  };
   const enabledCraft = new Map(roleOwnedCraftForRoles(activeRoleIds)
     .filter((craft) => craft.kind === 'shuttle')
     .map((craft) => [craft.id, craft]));
