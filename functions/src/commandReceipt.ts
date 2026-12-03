@@ -782,7 +782,9 @@ async function runEnvelope<R>(
     const reply = receipt.get(input.resultField ?? 'result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
     await input.receiptFields?.replay?.(receipt, reply);
-    if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, input.createdAt,
+    // A backfill keeps the time its command was committed, not this retry's (#115).
+    const committedAt = receipt.get('createdAt') ?? input.createdAt;
+    if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, committedAt,
       detail === undefined ? undefined : { reference: detailRef, snapshot: detail })) {
       return undefined;
     }
@@ -903,12 +905,19 @@ function replayAudit<R>(
   // the detail the action declares, once, from the bound request and reply
   // (#115). A detail already stored is the committed one and is kept.
   if (!audited.detail || !detail || detail.snapshot.exists) return true;
-  const derived = audited.detail(reply);
-  if (derived === undefined) return true;
+  // A stored reply that cannot form a detail skips it; the exact retry still answers.
+  let record: ReturnType<typeof buildActionAuditDetailRecord>;
+  try {
+    const derived = audited.detail(reply);
+    if (derived === undefined) return true;
+    record = buildActionAuditDetailRecord({
+      sessionId: fingerprint.sessionId, actorUid: fingerprint.actorUid, action: audited.action,
+      requestId: fingerprint.requestId, revision: classification.revision,
+    }, derived, createdAt);
+  } catch {
+    return true;
+  }
   if (!tx) return false;
-  tx.set(detail.reference, buildActionAuditDetailRecord({
-    sessionId: fingerprint.sessionId, actorUid: fingerprint.actorUid, action: audited.action,
-    requestId: fingerprint.requestId, revision: classification.revision,
-  }, derived, createdAt));
+  tx.set(detail.reference, record);
   return true;
 }
