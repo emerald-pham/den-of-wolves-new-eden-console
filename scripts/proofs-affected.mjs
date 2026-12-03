@@ -19,6 +19,24 @@ export const isRunner = (path) => RUNNER_PATTERNS.some((pattern) => pattern.test
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const tokenPattern = (name) => new RegExp(`(?<![A-Za-z0-9_$])${escape(name)}(?![A-Za-z0-9_$])`);
 
+const LITERAL = /'((?:\\.|[^'\\\n])*)'|"((?:\\.|[^"\\\n])*)"|`([^`]*)`/g;
+const SEGMENT = /^[A-Za-z][A-Za-z0-9_-]*$/;
+
+/**
+ * The Firestore path segments named by string and template literals in a
+ * source, such as `wolfAttackWindow` and `current` in
+ * `sessions/${id}/wolfAttackWindow/current` or `collection('wolfAttackWindow')`.
+ * Interpolations are dropped, so only the static segments remain.
+ */
+export function pathSegments(source) {
+  const segments = new Set();
+  for (const match of source.matchAll(LITERAL)) {
+    const text = (match[1] ?? match[2] ?? match[3]).replace(/\$\{[^}]*\}/g, '/');
+    for (const segment of text.split('/')) if (SEGMENT.test(segment)) segments.add(segment);
+  }
+  return segments;
+}
+
 const LOCAL_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
 
 /** The runner and every local module it imports, transitively, that `sources` holds. */
@@ -40,21 +58,32 @@ function closure(runner, sources) {
 }
 
 /**
- * Pure core: which runners call a changed callable.
+ * Pure core: which runners call a changed callable or read a changed projection.
  *
- * @param {{ callables?: Iterable<string>, sources: Record<string, string> }} input
+ * A runner calls a callable when its name appears as a whole word in the
+ * runner or a local module it imports (runners pass callable names as
+ * strings). It reads a projection when the projection's Firestore path
+ * segment appears in a string or template literal there.
+ *
+ * @param {{ callables?: Iterable<string>, projections?: Iterable<string>,
+ *   sources: Record<string, string> }} input
  *   `sources` maps repository paths to text for every runner and the local
  *   modules they import.
  * @returns {{ runner: string, reasons: string[] }[]} sorted by runner path.
  */
-export function affectedRunners({ callables = [], sources }) {
+export function affectedRunners({ callables = [], projections = [], sources }) {
   const names = [...new Set(callables)].map((name) => [name, tokenPattern(name)]);
+  const documents = [...new Set(projections)];
   const result = [];
   for (const runner of Object.keys(sources).filter(isRunner).sort()) {
     const files = closure(runner, sources);
     const reasons = [];
     for (const [name, pattern] of names) {
       if (files.some((file) => pattern.test(sources[file]))) reasons.push(`calls ${name}`);
+    }
+    if (documents.length > 0) {
+      const read = new Set(files.flatMap((file) => [...pathSegments(sources[file])]));
+      for (const segment of documents) if (read.has(segment)) reasons.push(`reads ${segment}`);
     }
     if (reasons.length > 0) result.push({ runner, reasons });
   }
