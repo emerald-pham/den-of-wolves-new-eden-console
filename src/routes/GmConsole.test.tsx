@@ -4385,6 +4385,13 @@ it('#635 lets the facilitator release a range held for a former Battle Sheet ope
   renderConsole();
 
   const hold = await screen.findByRole('region', { name: 'Range release' });
+  // R2-N1: the hold says who could still assign, true whoever left and however
+  // (no successor, AEGIS in the other part, or a seat nobody holds aboard AEGIS).
+  expect(hold).toHaveTextContent('Nobody holds the AEGIS Battle Sheet in this attack now, ' +
+    'so nobody can assign these locked dice yet.');
+  expect(hold).toHaveTextContent('If an Executive Officer, or with none seated the Admiral, takes it aboard AEGIS, ' +
+    'they can still assign them.');
+  expect(hold).not.toHaveTextContent(/changed hands/i);
   await user.click(within(hold).getByRole('button', { name: 'Release range' }));
   await waitFor(() => expect(releaseWolfRangeLock).toHaveBeenCalledWith('long-range', 1, 7));
   expect(await within(hold).findByText('Range released // its locked dice resolved with no targets.')).toBeVisible();

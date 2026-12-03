@@ -1235,7 +1235,52 @@ it('locks one server-generated Long Range attack once and assigns it without rer
     .toMatchObject({ type: 'wolf-range-target-assignment', fromStep: 'long-range', toStep: 'medium-range' });
 });
 
-it('#635 lets the facilitator release a range whose locked dice belong to a former Battle Sheet operator', async () => {
+// 635-A2: the Battle Sheet changes hands after its dice were locked. The rules
+// roll a range's damage and then choose targets, so the new operator chooses
+// the targets for the dice already rolled, as the former one would have.
+it('#635 lets the new Battle Sheet operator assign the dice a former operator locked', async () => {
+  await commitWolfRangeActionChoice.run(request({
+    sessionId: 's1', requestId: 'lock-long-635-handover', expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+  }));
+  put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true });
+  put('sessions/s1/gmInstances/gm-1', { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  testState.documents.delete('sessions/s1/players/xo-1');
+  put('sessions/s1/players/xo-2', { uid: 'xo-2', role: 'player', connected: true,
+    assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer', fleetGroupId: 'fleet-1' });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: ['xo-2'], memberShipIds: { 'xo-2': 'aegis' } });
+
+  // The range waits on the new operator, so the facilitator sees no hold and cannot release it.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const waiting = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(waiting.decisionSummary).toMatchObject({ range: { range: 'long-range', status: 'targets-required' } });
+  expect((waiting.decisionSummary as { range: Fields }).range).not.toHaveProperty('reason');
+  await expect(releaseWolfRangeLock.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'release-while-operated', expectedTurn: 1,
+    expectedRevision: waiting.revision as number, range: 'long-range',
+  }, 'gm-1'))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: expect.stringMatching(/locked range/i) });
+
+  const assigned = await assignWolfRangeTargets.run(request({
+    sessionId: 's1', requestId: 'new-operator-assign', expectedTurn: 1, expectedRevision: waiting.revision as number,
+    range: 'long-range', assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }],
+  }, 'xo-2'));
+  expect(assigned).toMatchObject({ status: 'committed', fromStep: 'long-range', currentStep: 'medium-range',
+    committedContacts: 1 });
+  // The dice already rolled land; none is drawn again.
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+  const after = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(after.rangeReceipts).toEqual([expect.objectContaining({ range: 'long-range',
+    assignments: [{ actionId: 'aegis-missile-launchers-long', targetInstanceIds: [expect.any(String)] }] })]);
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/new-operator-assign'))
+    .toMatchObject({ type: 'wolf-range-target-assignment', actorUid: 'xo-2', actorRoleId: 'executive-officer',
+      lockActorUid: 'xo-1' });
+});
+
+// 635-A2: when nobody operates the Battle Sheet, nobody can choose targets, so
+// the facilitator's release resolves the locked dice with no targets.
+it('#635 lets the facilitator release a range whose locked dice nobody operates the Battle Sheet to assign', async () => {
   await commitWolfRangeActionChoice.run(request({
     sessionId: 's1', requestId: 'lock-long-635', expectedTurn: 1, expectedRevision: 4,
     range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
@@ -1250,16 +1295,9 @@ it('#635 lets the facilitator release a range whose locked dice belong to a form
   // While the locking operator still operates the Battle Sheet, the facilitator cannot take the choice away.
   await expect(release('gm-1', 'release-too-early')).rejects.toMatchObject({ code: 'failed-precondition' });
 
-  // The Battle Sheet changes hands after the lock: the new operator is refused by the lock's owner check.
+  // The operator leaves and nobody else operates the Battle Sheet.
   testState.documents.delete('sessions/s1/players/xo-1');
-  put('sessions/s1/players/xo-2', { uid: 'xo-2', role: 'player', connected: true,
-    assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer', fleetGroupId: 'fleet-1' });
-  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
-  put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: ['xo-2'], memberShipIds: { 'xo-2': 'aegis' } });
-  await expect(assignWolfRangeTargets.run(request({
-    sessionId: 's1', requestId: 'new-operator-assign', expectedTurn: 1, expectedRevision: lockedRevision,
-    range: 'long-range', assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }],
-  }, 'xo-2'))).rejects.toMatchObject({ code: 'failed-precondition' });
+  put('sessions/s1/players/crew-1', { uid: 'crew-1', role: 'player', connected: true });
 
   // The facilitator's attack summary names the hold.
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
@@ -1270,11 +1308,12 @@ it('#635 lets the facilitator release a range whose locked dice belong to a form
   const heldRevision = held.revision as number;
 
   // Only a verified facilitator releases it.
-  await expect(release('xo-2', 'release-by-player', heldRevision)).rejects.toBeDefined();
+  await expect(release('crew-1', 'release-by-player', heldRevision))
+    .rejects.toMatchObject({ code: 'permission-denied' });
   const released = await release('gm-1', 'release-635', heldRevision);
   expect(released).toMatchObject({ status: 'committed', fromStep: 'long-range', currentStep: 'medium-range',
     committedContacts: 0 });
-  // 635-A1: the locked dice resolve with no target assignment, and no die is drawn again.
+  // The locked dice resolve with no target assignment, and no die is drawn again.
   expect(entropy.randomInt).not.toHaveBeenCalled();
   const after = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(after.currentStep).toBe('medium-range');
@@ -1285,6 +1324,77 @@ it('#635 lets the facilitator release a range whose locked dice belong to a form
   expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/release-635'))
     .toMatchObject({ type: 'wolf-range-lock-release', actorUid: 'gm-1', fromStep: 'long-range', toStep: 'medium-range',
       lockActorUid: 'xo-1' });
+});
+
+// 635-A2 (batch C risk review 2, R2-S1): Settings → Release role clears only
+// the console, so the Executive Officer keeps the seat and still operates the
+// Battle Sheet under #628. The choice of targets stays theirs: the facilitator
+// cannot discard the rolled hits while they could return and assign them.
+it('#635 refuses the range release while the seated operator who locked it has released the console', async () => {
+  await commitWolfRangeActionChoice.run(request({
+    sessionId: 's1', requestId: 'lock-long-635-away', expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+  }));
+  put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true });
+  put('sessions/s1/gmInstances/gm-1', { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  const seated = testState.documents.get('sessions/s1/players/xo-1')!;
+  const awayFromConsole: Fields = { ...seated };
+  delete awayFromConsole.activeConsoleRoleId;
+  put('sessions/s1/players/xo-1', awayFromConsole);
+
+  // The facilitator's summary names no hold, and the release is refused.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const waiting = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(waiting.decisionSummary).toMatchObject({ range: { range: 'long-range', status: 'targets-required' } });
+  expect((waiting.decisionSummary as { range: Fields }).range).not.toHaveProperty('reason');
+  await expect(releaseWolfRangeLock.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'release-while-away', expectedTurn: 1,
+    expectedRevision: waiting.revision as number, range: 'long-range',
+  }, 'gm-1'))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'No locked range is waiting without a Battle Sheet operator.' });
+  expect(testState.documents.has('sessions/s1/wolfAttackState/current/audit/release-while-away')).toBe(false);
+
+  // The Executive Officer returns to the console and assigns the dice they rolled.
+  put('sessions/s1/players/xo-1', seated);
+  const assigned = await assignWolfRangeTargets.run(request({
+    sessionId: 's1', requestId: 'returned-operator-assign', expectedTurn: 1,
+    expectedRevision: waiting.revision as number,
+    range: 'long-range', assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }],
+  }));
+  expect(assigned).toMatchObject({ status: 'committed', fromStep: 'long-range', committedContacts: 1 });
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+});
+
+// 635-A2 (batch C risk review 2, R2-S2): coverage for an existing guard. Only
+// the player who locked the dice assigns them while they still operate the
+// Battle Sheet; a second admitted operator of the same role is refused.
+it('#635 refuses a second operator the dice another current operator locked', async () => {
+  await commitWolfRangeActionChoice.run(request({
+    sessionId: 's1', requestId: 'lock-long-635-second', expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+  }));
+  const lockedRevision = testState.documents.get('sessions/s1/wolfAttackState/current')!.revision as number;
+  put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true });
+  put('sessions/s1/gmInstances/gm-1', { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  seatAegisPlayer('xo-2', 'executive-officer');
+  const assign = (uid: string, requestId: string) => assignWolfRangeTargets.run(request({
+    sessionId: 's1', requestId, expectedTurn: 1, expectedRevision: lockedRevision, range: 'long-range',
+    assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }],
+  }, uid));
+
+  await expect(assign('xo-2', 'second-operator-assign')).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'Commit the AEGIS use/pass choice before assigning targets.' });
+  expect(testState.documents.has('sessions/s1/commandReceipts/second-operator-assign')).toBe(false);
+  await expect(releaseWolfRangeLock.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'release-while-locker-operates', expectedTurn: 1,
+    expectedRevision: lockedRevision, range: 'long-range',
+  }, 'gm-1'))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'No locked range is waiting without a Battle Sheet operator.' });
+
+  await expect(assign('xo-1', 'locker-assign')).resolves.toMatchObject({ status: 'committed', committedContacts: 1 });
+  const audit = testState.documents.get('sessions/s1/wolfAttackState/current/audit/locker-assign')!;
+  expect(audit).toMatchObject({ type: 'wolf-range-target-assignment', actorUid: 'xo-1' });
+  expect(audit).not.toHaveProperty('lockActorUid');
 });
 
 it('reconstructs a partially selected Medium Range lock after an entitled reconnect', async () => {
@@ -3666,7 +3776,10 @@ it('hands the Battle Sheet to the Admiral once the Executive Officer seat is vac
   expect(await lockLongRange('admiral-1', 'admiral-after-vacancy')).toMatchObject({ choiceStatus: 'targets-required' });
 });
 
-it('holds the Admiral\'s locked hits, assignable by no one, when an Executive Officer is seated before targets are assigned (#628)', async () => {
+// 635-A2 (supersedes the hold this case asserted under 635-A1): the seated
+// Executive Officer now operates the Battle Sheet and assigns the hits the
+// Admiral already rolled; the Admiral no longer can.
+it('lets a newly seated Executive Officer assign the hits the Admiral locked before targets were assigned (#628, 635-A2)', async () => {
   admiralOperatesBattleSheet();
   await lockLongRange('admiral-1', 'admiral-lock-then-seat');
   seatAegisPlayer('xo-1', 'executive-officer');
@@ -3674,9 +3787,10 @@ it('holds the Admiral\'s locked hits, assignable by no one, when an Executive Of
     expectedTurn: 1, expectedRevision: 5, range: 'long-range',
     assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }] }, uid));
   await expect(assign('admiral-1', 'admiral-assign-after-seat')).rejects.toMatchObject({ code: 'permission-denied' });
-  await expect(assign('xo-1', 'xo-assign-admiral-lock')).rejects.toMatchObject({ code: 'failed-precondition' });
-  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
-    currentStep: 'long-range', revision: 5, rangeDecisions: { 'long-range': { status: 'locked', actorUid: 'admiral-1' } } });
+  await expect(assign('xo-1', 'xo-assign-admiral-lock')).resolves.toMatchObject({ status: 'committed',
+    currentStep: 'medium-range', committedContacts: 1 });
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/xo-assign-admiral-lock'))
+    .toMatchObject({ actorUid: 'xo-1', actorRoleId: 'executive-officer', lockActorUid: 'admiral-1' });
 });
 
 it('lets the Admiral buy enriched warheads with no Executive Officer seated and records the Admiral as the buyer (#628)', async () => {

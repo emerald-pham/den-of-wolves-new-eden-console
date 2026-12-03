@@ -686,7 +686,8 @@ it('#624 releases a targeting hold when the facilitator re-checks it after its c
 
   // Only a verified facilitator may re-check; a refusal and a re-check with the cause unfixed change nothing.
   await expect(recheckWolfAttackHold.run(request({ sessionId: 's1', instanceId: 'gm-1',
-    expectedRevision: held.revision }, 'xo-1'))).rejects.toBeDefined();
+    expectedRevision: held.revision }, 'xo-1'))).rejects.toMatchObject({ code: 'permission-denied',
+    message: expect.stringMatching(/active facilitator instance/i) });
   await expect(recheckWolfAttackHold.run(request({ sessionId: 's1', instanceId: 'gm-1',
     expectedRevision: held.revision }, 'gm-1'))).resolves.toMatchObject({ status: 'held' });
   expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toEqual(held);

@@ -1453,3 +1453,43 @@ risk review of #628 and its repairs, the final typography sign-off, the native
 reruns of both full games on the candidate and a local run of every CI
 `verify` step all passed (see the record). Exact-commit CI, deployment and
 gameplay on the live site are not yet verified.
+
+### Fleet split release candidate (batch A) — 2026-12-02
+
+Version 0.5.91 is the fleet-split release candidate, built as one
+integration branch (`integration/fleet-split-2-20261202`) on the first
+fleet-split branch (#644–#649) and the 0.5.90 release. It ships:
+
+- A split that takes effect when ships separate: the cycle holds until the
+  facilitator confirms the parts, and new or replacement crew join their
+  ship's part (#646).
+- Press dispatches, the red alert, announcements and public records that stay
+  inside their part (#644, #649), and commands that name another ship, player
+  or craft only inside the actor's part (#647).
+- Wolf attacks fought and seen only by the attacked part, while the other part
+  keeps playing (#648, #651).
+- Late joiners held for placement, small-craft Press entries tagged with their
+  host ship, and a closed Press card while held (#654).
+- Refusals, the pursuit emergency pause and the facilitator's attack summary,
+  DRADIS and cycle controls that name the part they concern (#655).
+- A rules-first, Hosting-last deploy order with an exported-Function check and
+  a verifier that refuses incomplete inputs (#639, absorbing #558).
+- A full Base game runner that recovers mutinies with a captain the server
+  accepts (#651), and catalog closeouts that need no test edits (#656).
+
+The catalog reads 715/751 (95.21%) after the verified 0.5.90 closeout; no
+prompt status changed in this batch.
+
+Per-ticket acceptance, the two completed independent risk reviews and their
+repairs, the native emulator runs, recorded assumptions, changed tests and
+follow-ups are in the
+[fleet split 0.5.91 execution record](FLEET_SPLIT_0_5_91_EXECUTION_RECORD.md).
+
+Not met in this candidate: risk review 3 had not finished, the exact-head
+security review receipt for the threat-model change and an independent
+typography review of the new held Press card and GM controls are not
+recorded, and the live-split-session deploy window (risk review 2 SF4) rests
+on the owner's choice and the changelog's reload line. Follow-ups were folded
+into #617 and #620; the rest are recorded in the execution record.
+Exact-commit CI, deployment and gameplay on the live site are not yet
+verified.

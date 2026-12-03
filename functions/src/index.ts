@@ -739,6 +739,7 @@ import {
   wolfAttackDeclarationRevision,
   pStationRepeatPlanForFinalization,
 } from './wolfAttackDeclaration';
+import { sparedPartTurnPhase, turnPhaseForSparedPart } from './wolfAttackSparedPart';
 import {
   WOLF_ATTACK_STEPS,
   lockWolfRangeActions,
@@ -4727,12 +4728,14 @@ function requireActionPhase(
   session: DocumentSnapshot,
   action: ActionId,
   actorScope: ActorScope,
+  // The phase the action's ships read, such as a spared part's (#651).
+  turnPhase: unknown = session.get('turnPhase'),
 ): void {
   requireActiveGameplayPhase(session);
   const decision = decideActionAuthorization({
     action,
     actorScope,
-    turnPhase: session.get('turnPhase'),
+    turnPhase,
   });
   if (decision.allowed) return;
   if (decision.reason === 'unknown-phase') {
@@ -4744,6 +4747,48 @@ function requireActionPhase(
     `${action} is only available during ${label} Phase.`,
     'invalid-phase',
   );
+}
+
+/**
+ * The phase an action reads for the ships it reaches (#651): while a Wolf
+ * attack holds another part of a split fleet, those ships keep their open
+ * airspace. Anything else is the stored phase (fail closed).
+ */
+function turnPhaseForShips(
+  session: DocumentSnapshot,
+  attack: DocumentSnapshot | undefined,
+  shipIds: readonly (string | null | undefined)[],
+): unknown {
+  const known = shipIds.every((shipId): shipId is string => typeof shipId === 'string' && shipId.length > 0);
+  return turnPhaseForSparedPart(session.get('turnPhase'), attack?.exists ? attack.data() : undefined,
+    known ? shipIds : [], Date.now());
+}
+
+/** Every ship in the parts these players stand in; an unplaced player gives none (fail closed). */
+function fleetPartShipIdsOf(
+  parts: readonly FleetGroupRecord[] | undefined,
+  uids: readonly string[],
+): readonly (string | undefined)[] {
+  if (!parts) return [];
+  const placed = uids.map((uid) => parts.filter((part) => part.memberUids.includes(uid)));
+  if (placed.some((found) => found.length !== 1)) return [undefined];
+  return [...new Set(placed.flatMap(([part]) => part!.vesselIds))];
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function wolfAttackStateDoc(sessionId: string): DocumentReference {
+  return db.doc(`sessions/${sessionId}/wolfAttackState/current`);
+}
+
+/** The one ship a docked shuttle sits on, or none when that is not exactly known. */
+function shuttleDockedShipIds(rawDockings: unknown, shuttleId: string): readonly string[] {
+  if (!Array.isArray(rawDockings)) return [];
+  const docked = rawDockings.filter((docking) => isRecord(docking) && docking.shuttleId === shuttleId);
+  const shipId = docked.length === 1 ? (docked[0] as Record<string, unknown>).shipId : undefined;
+  return typeof shipId === 'string' && shipId.length > 0 ? [shipId] : [];
 }
 
 type PursuitEmergencyWindow = PursuitEmergencyWindowAuthority;
@@ -7632,11 +7677,14 @@ type DestroyedHostShuttleTransition = NonNullable<ReturnType<typeof retainedShut
 
 /**
  * #630 (absorbing #632): everything that could refuse destroying `shipId`,
- * checked before any die is drawn, whatever the die would be. A refusal then
- * never reveals whether the result would have destroyed the ship, and the
- * retry after its remedy discards no draw. Checks every craft custody record
- * aboard (the shared refusal names the craft and the remedy) and the escape
- * record of every crew member the loss would mark for escape.
+ * checked before any die is drawn, whatever the die would be. A refusal here
+ * never reveals whether the result would have destroyed the ship. This check
+ * runs in its own transaction, so a custody or roster change between it and
+ * the step's transaction can still refuse a destruction after the dice were
+ * drawn; that refusal stores no receipt, and its retry draws again. Checks
+ * every craft custody record aboard (the shared refusal names the craft and
+ * the remedy) and the escape record of every crew member the loss would mark
+ * for escape.
  */
 function requireShipDestructionReady(
   session: DocumentSnapshot,
@@ -7883,10 +7931,10 @@ export const transferShuttleControlCommand = onCall<{
   let heldCraftIds: ReadonlySet<string> = new Set();
   // A facilitator's handoff that is a Wolf custody hold's remedy (b2fix5 R1).
   let remedyTransfer = false;
-  // #624: a facilitator's reclaim of a craft whose printed owner is unseated
-  // leaves it unheld, as such a craft starts.
-  let releaseUnseated = false;
   const committed = await db.runTransaction(async tx => {
+    // #624: a facilitator's reclaim of a craft whose printed owner is unseated
+    // leaves it unheld, as such a craft starts. Decided afresh on every attempt.
+    let releaseUnseated = false;
     const [session, actor, players, instance, wolfAttack] = await Promise.all([
       tx.get(sessionRef),
       tx.get(actorRef),
@@ -7981,7 +8029,10 @@ export const transferShuttleControlCommand = onCall<{
             typeof docking.shipId === 'string' &&
             (heldDestroyedShipIds.has(docking.shipId) || heldCraftIds.has(data.shuttleId)));
           if (remedyTransfer) requireActiveGameplayPhase(session);
-          else requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
+          else {
+            requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player',
+              turnPhaseForShips(session, wolfAttack, shuttleDockedShipIds(dockings, data.shuttleId)));
+          }
           const activeRoleIds = configuredRoleIds(session);
           const activeVesselIds = session.get('activeVesselIds');
           if (!Array.isArray(dockings) ||
@@ -8111,6 +8162,14 @@ export const transferShuttleControlCommand = onCall<{
         if (!actorIsFacilitator) {
           requireFleetPartAdmitted(fleetParts, { playerUid: uid },
             { shipIds: [docking.previousHostShipId, docking.hostShipId], playerUids: [target.id] });
+        }
+        // The new dock reads the same phase as the current one (#651): a craft
+        // never docks into the attacked part of a split fleet. A hold's remedy
+        // keeps the craft at its current dock (resolved above, #624), so it
+        // reads no new dock's phase.
+        if (!remedyTransfer) {
+          requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player',
+            turnPhaseForShips(session, wolfAttack, [docking.previousHostShipId, docking.hostShipId]));
         }
         const storedQuarantine = session.get('quarantineDocking');
         const quarantine = parseQuarantineDockingState(storedQuarantine);
@@ -8467,9 +8526,10 @@ export const transferShuttleCargoCommand = onCall<{
     sessionId: data.sessionId, actorUid: uid, action: 'shuttle-cargo-transfer',
     requestId: data.requestId, revision: data.expectedControlRevision,
   };
+  const attackRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const group = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -8517,7 +8577,12 @@ export const transferShuttleCargoCommand = onCall<{
             );
           }
         },
-        preconditions: () => requireActionPhase(session, 'transfer', 'player'),
+        // Cargo moves on the shuttle's host, which keeps its open airspace
+        // while a Wolf attack holds another part of a split fleet (#651).
+        preconditions: () => requireActionPhase(session, 'transfer', 'player', turnPhaseForSparedPart(
+          session.get('turnPhase'), attack.exists ? attack.data() : undefined,
+          shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId), Date.now(),
+        )),
         revision: {
           get current() { return cargoState().currentControl.revision; },
           stale: () => {
@@ -8718,8 +8783,8 @@ export const rechargeHostConsoleFromShuttle = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/service-recharge-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -8739,9 +8804,12 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           'invalid-phase',
         );
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId)[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Coordination cycle is unavailable.', 'conflict');
@@ -9066,8 +9134,8 @@ export const repairConsolesFromBlacksmith = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/blacksmith-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -9082,9 +9150,12 @@ export const repairConsolesFromBlacksmith = onCall<{
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Blacksmith repair is available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'blacksmith')[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (typeof currentCycle !== 'number' || !Number.isSafeInteger(currentCycle) || currentCycle < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Blacksmith Coordination cycle is unavailable.', 'conflict');
@@ -9355,8 +9426,8 @@ export const repairConsolesFromPhilia = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/philia-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -9372,9 +9443,12 @@ export const repairConsolesFromPhilia = onCall<{
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Philia repair is available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'philia')[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (typeof currentCycle !== 'number' || !Number.isSafeInteger(currentCycle) || currentCycle < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Philia Coordination cycle is unavailable.', 'conflict');
@@ -9590,8 +9664,8 @@ export const repairConsolesFromMacaw = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/macaw-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -9604,9 +9678,12 @@ export const repairConsolesFromMacaw = onCall<{
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Macaw repair is available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'macaw')[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The current Coordination cycle is unavailable.', 'conflict');
@@ -9780,7 +9857,9 @@ export const recycleWithBoa = onCall<{
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/boa-recycling-${data.requestId}`);
   return db.runTransaction(async tx => {
-    const [session, actor] = await Promise.all([tx.get(sessionRef), tx.get(actorRef)]);
+    const [session, actor, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(wolfAttackStateDoc(data.sessionId)),
+    ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
@@ -9794,9 +9873,12 @@ export const recycleWithBoa = onCall<{
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Boa recycling is available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'boa')[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Coordination cycle is unavailable.', 'conflict');
@@ -10044,8 +10126,8 @@ export const repairConsolesFromChacau = onCall(async request => {
   const eventRef = db.doc(`sessions/${data.sessionId}/events/chacau-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -10057,9 +10139,12 @@ export const repairConsolesFromChacau = onCall(async request => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Chacau repair is available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'chacau')[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The current Coordination state is unavailable.', 'invalid-phase');
       }
@@ -10384,8 +10469,8 @@ export const upgradeEndeavourFieldTargets = onCall<{
   const researchRef = db.doc(`sessions/${data.sessionId}/serverState/endeavourResearch`);
   const upgradeStateRef = db.doc(`sessions/${data.sessionId}/serverState/endeavourFieldUpgrades`);
   return db.runTransaction(async tx => {
-    const [session, actor, research, upgradeState] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(researchRef), tx.get(upgradeStateRef),
+    const [session, actor, research, upgradeState, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(researchRef), tx.get(upgradeStateRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -10396,9 +10481,12 @@ export const upgradeEndeavourFieldTargets = onCall<{
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Endeavour upgrades are available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'endeavour')[0], ...data.targets.map(({ shipId }) => shipId)]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Endeavour cycle is unavailable.', 'conflict');
@@ -10676,14 +10764,20 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/shuttle-evacuation-${data.requestId}`);
   let recordedAt: string | undefined;
   return db.runTransaction(async tx => {
-    const [session, actor] = await Promise.all([tx.get(sessionRef), tx.get(actorRef)]);
+    const [session, actor, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(wolfAttackStateDoc(data.sessionId)),
+    ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const groupId = actor.get('fleetGroupId');
     const groupSnapshot = typeof groupId === 'string' && groupId.length > 0
       ? await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`))
       : undefined;
     const group = groupSnapshot?.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const phase = turnPhaseState(session.get('turnPhase'));
+    // The source and destination keep their open airspace while a Wolf attack
+    // holds another part of a split fleet (#651).
+    const shipsPhase = turnPhaseForShips(session, wolfAttack,
+      [shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId)[0], data.destinationShipId]);
+    const phase = turnPhaseState(shipsPhase);
     const currentCycle = session.get('currentTurn');
     const activeVesselIds = session.get('activeVesselIds');
     const rawDockings = session.get('shuttleDockings');
@@ -10709,7 +10803,7 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
         },
         preconditions: () => {
           requireCandidateCraftNotConsumed(session, [data.shuttleId]);
-          requireActionPhase(session, 'transfer', 'player');
+          requireActionPhase(session, 'transfer', 'player', shipsPhase);
           if (!phase || session.get('phase') !== 'active' ||
               !Number.isSafeInteger(currentCycle) || currentCycle !== data.expectedCycle ||
               phase.turn !== currentCycle) {
@@ -10960,10 +11054,11 @@ export const requestShuttleDeparture = onCall<{
     `sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`,
   );
   const transitChainRef = db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${data.shuttleId}`);
+  const attackRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   const requestedAt = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [session, actor, departure, transitChainSnapshot] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(departureRef), tx.get(transitChainRef),
+    const [session, actor, departure, transitChainSnapshot, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(departureRef), tx.get(transitChainRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const groupId = actor.get('fleetGroupId');
@@ -10979,11 +11074,20 @@ export const requestShuttleDeparture = onCall<{
       departure.exists ? { [data.shuttleId]: departure.data() } : undefined,
     );
     const storedMovement = departure.exists ? departure.data() : undefined;
-    const phase = turnPhaseState(session.get('turnPhase'));
+    // A departure between two ships outside the attacked part of a split
+    // fleet keeps their open airspace during a Wolf attack (#651).
+    const origin = shuttleDockedShipIds(rawDockings, data.shuttleId);
+    const departureVessels = origin.length === 1 ? [...origin, data.destinationShipId] : [];
+    const now = Date.now();
+    const sparedPhase = (state: unknown) =>
+      sparedPartTurnPhase(session.get('turnPhase'), state, departureVessels, now);
+    const phase = sparedPhase(attack.exists ? attack.data() : undefined) ??
+      turnPhaseState(session.get('turnPhase'));
     const currentCycle = session.get('currentTurn');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'requestShuttleDeparture',
+        wolfAttackHoldSpares: (state) => sparedPhase(state) !== undefined,
         actor: shuttleHolderActor(uid, actor, control, data.shuttleId),
         authorize: () => requireShuttleHolderSettled(actor, session, data.shuttleId),
         denialWording: {
@@ -11073,7 +11177,7 @@ export const requestShuttleDeparture = onCall<{
             phase: phase!,
             existing: departures![data.shuttleId],
             requestedAt,
-            now: Date.now(),
+            now,
           });
         } catch (cause) {
           throw commandError(
@@ -11157,9 +11261,10 @@ export const beginShuttleTransit = onCall<{
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
   const transitRef = db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`);
   const transitChainRef = db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${data.shuttleId}`);
+  const attackRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   return db.runTransaction(async tx => {
-    const [session, actor, transitSnapshot, transitChainSnapshot] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(transitRef), tx.get(transitChainRef),
+    const [session, actor, transitSnapshot, transitChainSnapshot, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(transitRef), tx.get(transitChainRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const groupId = actor.get('fleetGroupId');
@@ -11176,11 +11281,20 @@ export const beginShuttleTransit = onCall<{
     );
     const storedMovement = transitSnapshot.exists ? transitSnapshot.data() : undefined;
     const actorFleetGroupId = actor.get('fleetGroupId');
-    const phase = turnPhaseState(session.get('turnPhase'));
+    // A trip between two ships outside the attacked part of a split fleet
+    // keeps their open airspace during a Wolf attack (#651).
+    const requested = departures?.[data.shuttleId];
+    const tripVessels = requested ? [requested.originShipId, requested.destinationShipId] : [];
+    const now = Date.now();
+    const sparedPhase = (state: unknown) =>
+      sparedPartTurnPhase(session.get('turnPhase'), state, tripVessels, now);
+    const phase = sparedPhase(attack.exists ? attack.data() : undefined) ??
+      turnPhaseState(session.get('turnPhase'));
     const currentCycle = session.get('currentTurn');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'beginShuttleTransit',
+        wolfAttackHoldSpares: (state) => sparedPhase(state) !== undefined,
         actor: shuttleHolderActor(uid, actor, control, data.shuttleId),
         authorize: () => requireShuttleHolderSettled(actor, session, data.shuttleId),
         denialWording: {
@@ -11293,7 +11407,7 @@ export const beginShuttleTransit = onCall<{
             dockings: rawDockings,
             group: group!,
             phase: phase!,
-            now: Date.now(),
+            now,
           });
         } catch (cause) {
           throw commandError(
@@ -11385,9 +11499,10 @@ export const retargetShuttleTransit = onCall<{
       !Object.hasOwn(value, 'fleetGroupId') && !Object.hasOwn(value, 'holderUid');
   };
   return db.runTransaction(async tx => {
-    const [session, actor, transitSnapshot, transitChainSnapshot, proposedEvent] = await Promise.all([
+    const [session, actor, transitSnapshot, transitChainSnapshot, proposedEvent, wolfAttack] = await Promise.all([
       tx.get(sessionRef), tx.get(actorRef), tx.get(transitRef), tx.get(transitChainRef),
       tx.get(db.doc(`sessions/${data.sessionId}/events/${proposedEventId}`)),
+      tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const actorGroupId = actor.get('fleetGroupId');
@@ -11402,9 +11517,18 @@ export const retargetShuttleTransit = onCall<{
       : null);
     const controls = parseShuttleControl(session.get('shuttleControl'));
     const connected = 'Only a connected shuttle holder may retarget transit.';
+    // A trip whose origin, current and new destinations are all outside the
+    // attacked part of a split fleet keeps their open airspace (#651).
+    const now = Date.now();
+    const sparedPhase = (state: unknown) => {
+      const transit = authorityOf()?.transit;
+      return transit ? sparedPartTurnPhase(session.get('turnPhase'), state,
+        [transit.originShipId, transit.destinationShipId, data.destinationShipId], now) : undefined;
+    };
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'retargetShuttleTransit',
+        wolfAttackHoldSpares: (state) => sparedPhase(state) !== undefined,
         actor: { uid, player: actor, now: new Date() },
         authorize: () => requireShuttleCrewSettled(actor, session, data.shuttleId),
         denialWording: {
@@ -11477,7 +11601,8 @@ export const retargetShuttleTransit = onCall<{
         const activeVesselIds = session.get('activeVesselIds');
         const activeRoleIds = configuredRoleIds(session);
         const rawDockings = session.get('shuttleDockings');
-        const phase = turnPhaseState(session.get('turnPhase'));
+        const phase = sparedPhase(wolfAttack.exists ? wolfAttack.data() : undefined) ??
+          turnPhaseState(session.get('turnPhase'));
         const currentCycle = session.get('currentTurn');
         if (!group || group.id !== transit.fleetGroupId || !controls?.[data.shuttleId] || !phase ||
             !Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
@@ -11504,7 +11629,7 @@ export const retargetShuttleTransit = onCall<{
             group,
             activeVesselIds,
             phase,
-            now: Date.now(),
+            now,
           });
         } catch (cause) {
           throw commandError(
@@ -13500,8 +13625,9 @@ export const assignReplacementRole = onCall<{
         // #646: a late joiner who has never held a role has no part yet; it is placed with its ship below.
         // A role that ended leaves its trace: a re-role still awaited after a death or mutiny, a berth in
         // a group, or a past replacement assignment, which an explicit departure does not clear.
+        // A current station (the Press Officer reads its part's records) is a part too.
         const lateJoiner = role.vesselId !== undefined && hasFleetPartition(authority.session) &&
-          typeof target.get('assignedRoleId') !== 'string' &&
+          typeof target.get('assignedRoleId') !== 'string' && typeof target.get('activeConsoleRoleId') !== 'string' &&
           target.get('replacementRoleId') == null && target.get('replacementStatus') == null &&
           !(fleetGroupSnapshots.docs ?? []).some(snapshot =>
             fleetGroupRecord(snapshot.data())?.memberShipIds?.[assignment.targetUid] !== undefined) &&
@@ -19589,12 +19715,22 @@ export const sendScoutTaxiCourier = onCall(async request => {
     };
     const savedIndexIn = (cadence: ReturnType<typeof currentCadence>) =>
       cadence.scans.findIndex(entry => entry.requestId === data.requestId);
+    // A courier between two ships outside the attacked part of a split fleet
+    // keeps their open airspace and is not held by the Wolf attack (#651).
+    const courierShipIds = [shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId)[0], data.targetShipId];
+    const courierPhase = turnPhaseForShips(session, attack, courierShipIds);
+    const requireCourierAttackReleased = (state: unknown) => {
+      if (!sparedPartTurnPhase(session.get('turnPhase'), state, courierShipIds.filter(isNonEmptyString), Date.now()) ||
+          courierShipIds.some((shipId) => !isNonEmptyString(shipId))) {
+        requireScoutTaxiCourierAttackReleased(state);
+      }
+    };
     // A courier plans against the current state, for a new delivery and to confirm a replay alike.
     const planCourier = (cadence: unknown) => {
       try {
         return planScoutTaxiCommunication({ request: Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'reconcileOnly')), sessionId: data.sessionId, actorUid: uid,
           actor: { uid, active: true, ...scoutActorFields(actor), fleetGroupId: actor.get('fleetGroupId') },
-          currentCycle: session.get('currentTurn'), sessionPhase: session.get('phase'), turnPhase: session.get('turnPhase'), now: Date.now(),
+          currentCycle: session.get('currentTurn'), sessionPhase: session.get('phase'), turnPhase: courierPhase, now: Date.now(),
           chartId: session.get('chartId'), shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
           pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
           activeRoleIds: rosters!.activeRoleIds, activeVesselIds: rosters!.activeVesselIds, fleetGroups: parsedGroups!,
@@ -19607,7 +19743,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
     };
     const requireLiveScoutingWindow = () => {
       requireActiveGameplayPhase(session);
-      requireActionPhase(session, 'scouting', 'player');
+      requireActionPhase(session, 'scouting', 'player', courierPhase);
       requireMissionMovementAvailable(session, [data.shuttleId]);
     };
     const controls = session.get('shuttleControl');
@@ -19645,7 +19781,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
           // Reconciling delivers nothing, so it skips the live window and the attack hold.
           if (!reconcileOnly) requireLiveScoutingWindow();
         },
-        wolfAttackException: (state) => { if (!reconcileOnly) requireScoutTaxiCourierAttackReleased(state); },
+        wolfAttackException: (state) => { if (!reconcileOnly) requireCourierAttackReleased(state); },
         // A changed control revision never delivers: reconciling reports an
         // obsolete request as not delivered, and a delivery fails its plan.
         revision: {
@@ -19692,7 +19828,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
             return;
           }
           requireLiveScoutingWindow();
-          requireScoutTaxiCourierAttackReleased(attack.exists ? attack.data() : undefined);
+          requireCourierAttackReleased(attack.exists ? attack.data() : undefined);
           const plan = planCourier(savedIndex === 0 ? undefined : { ...cadence, scans: cadence.scans.slice(0, savedIndex) });
           requireNavigableShipsOf(plan, session);
           const { nextCadence, ...boundVisit } = plan;
@@ -19846,13 +19982,18 @@ export const sendScoutTaxiTransfer = onCall(async request => {
   const cadenceRef = scoutCadenceRef(data.sessionId, data.expectedCycle, data.shuttleId);
   return db.runTransaction(async tx => {
     const [session, actor, storedNavigation, players, groupSnapshots, audit, cadenceSnapshot, departure,
-      groupMessageSnapshots] = await Promise.all([
+      groupMessageSnapshots, attack] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(navigationStateRef(data.sessionId)), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
       tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(auditRef),
       tx.get(cadenceRef), tx.get(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`)),
       tx.get(db.collection(`sessions/${data.sessionId}/fleetGroupMessages`)),
+      tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
+    // A taxi between two ships outside the attacked part of a split fleet keeps
+    // their open airspace and is not held by the Wolf attack (#651).
+    const taxiShipIds = [shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId)[0], data.targetShipId];
+    const taxiPhase = turnPhaseForShips(session, attack, taxiShipIds);
     const ownerRequired = 'A connected shuttle owner is required for taxi transfer.';
     if (!session.exists) throw new HttpsError('permission-denied', ownerRequired);
     const isReply = (value: unknown): value is FleetTaxiTransferReply => isFleetTaxiTransferReply(value) &&
@@ -19864,6 +20005,8 @@ export const sendScoutTaxiTransfer = onCall(async request => {
     const outcome = await runCommandReceipt<FleetTaxiTransferReply>(tx, db, {
       admission: {
         action: 'sendScoutTaxiTransfer',
+        wolfAttackHoldSpares: (state) => taxiShipIds.every(isNonEmptyString) &&
+          sparedPartTurnPhase(session.get('turnPhase'), state, taxiShipIds, Date.now()) !== undefined,
         actor: { uid, player: actor, now: new Date() },
         denialWording: {
           ...playerDenials(ownerRequired),
@@ -19880,7 +20023,7 @@ export const sendScoutTaxiTransfer = onCall(async request => {
         preconditions: () => {
           if (audit.exists) throw new HttpsError('failed-precondition', 'The taxi audit has no matching receipt.');
           requireActiveGameplayPhase(session);
-          requireActionPhase(session, 'scouting', 'player');
+          requireActionPhase(session, 'scouting', 'player', taxiPhase);
           requireMissionMovementAvailable(session, [data.shuttleId]);
         },
         // A changed navigation, like a changed partition or group, is refused, never stored.
@@ -19935,7 +20078,7 @@ export const sendScoutTaxiTransfer = onCall(async request => {
               expectedControlRevision: data.expectedControlRevision, expectedNavigationRevision: data.expectedNavigationRevision },
             sessionId: data.sessionId, actorUid: uid,
             actor: { uid, active: true, ...scoutActorFields(actor), fleetGroupId: actor.get('fleetGroupId') },
-            sessionPhase: session.get('phase'), currentCycle: session.get('currentTurn'), turnPhase: session.get('turnPhase'),
+            sessionPhase: session.get('phase'), currentCycle: session.get('currentTurn'), turnPhase: taxiPhase,
             now: Date.now(), chartId: session.get('chartId'), activeRoleIds, activeVesselIds,
             shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
             pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
@@ -21781,6 +21924,21 @@ export const setDioneEnabled = onCall<{
   return rejectLegacySetupMutation();
 });
 
+/**
+ * Refuse a ship jump or map move in a Demo session. It runs in the receipt
+ * envelope's authorize step, after the declared actor and the action's own
+ * authority, so a non-member learns nothing about the session's mode, and
+ * before the receipt read, so a replay is refused too (#481).
+ */
+function requireNotDemoJump(session: DocumentSnapshot): void {
+  const demoDenial = getSinglePlayerDemoJumpDenial(
+    session.get('singlePlayerDemo') !== undefined && session.get('singlePlayerDemo') !== null,
+  );
+  if (demoDenial) {
+    throw commandError('failed-precondition', demoDenial.message, 'invalid-phase');
+  }
+}
+
 /** Move one fleet ship on the organiser chart and write the bridge audit trail. */
 export const moveShipToLocation = onCall<{
   sessionId?: string;
@@ -21804,12 +21962,6 @@ export const moveShipToLocation = onCall<{
   return db.runTransaction(async (tx) => {
     const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
     const { session, player } = command;
-    const demoDenial = getSinglePlayerDemoJumpDenial(
-      session.get('singlePlayerDemo') !== undefined && session.get('singlePlayerDemo') !== null,
-    );
-    if (demoDenial) {
-      throw commandError('failed-precondition', demoDenial.message, 'invalid-phase');
-    }
     const [voyageMovementSnapshot, storedNavigation, players, fleetGroups] = await Promise.all([
       tx.get(voyage33MovementRef(change.sessionId)),
       tx.get(navigationStateRef(change.sessionId)),
@@ -21821,6 +21973,7 @@ export const moveShipToLocation = onCall<{
       admission: {
         action: 'moveShipToLocation',
         actor: facilitatorAdmissionActor(uid, command),
+        authorize: () => requireNotDemoJump(session),
         denialWording: { 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
           requireActionPhase(session, 'movement', 'facilitator');
@@ -22259,12 +22412,6 @@ export const jumpShip = onCall<{
   return db.runTransaction(async (tx) => {
     const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
     const { session, player } = command;
-    const demoDenial = getSinglePlayerDemoJumpDenial(
-      session.get('singlePlayerDemo') !== undefined && session.get('singlePlayerDemo') !== null,
-    );
-    if (demoDenial) {
-      throw commandError('failed-precondition', demoDenial.message, 'invalid-phase');
-    }
     const [storedNavigation, players, fleetGroups, voyageMovementSnapshot] = await Promise.all([
       tx.get(navigationStateRef(change.sessionId)),
       tx.get(db.collection(`sessions/${change.sessionId}/players`)),
@@ -22277,9 +22424,12 @@ export const jumpShip = onCall<{
       admission: {
         action: 'jumpShip',
         actor: shipCrewActor(uid, command, change.shipId),
-        authorize: () => requireShipCrewAuthority(tx, change.sessionId, uid, command, change.shipId, {
-          instanceId: change.instanceId, scopedGmGrant: true, allowMutinyResolution: true,
-        }),
+        authorize: async () => {
+          await requireShipCrewAuthority(tx, change.sessionId, uid, command, change.shipId, {
+            instanceId: change.instanceId, scopedGmGrant: true, allowMutinyResolution: true,
+          });
+          requireNotDemoJump(session);
+        },
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
           if (emergencyWindow) {
@@ -29034,7 +29184,9 @@ function wolfAttackDecisionSummary(
   const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
   const noConfiguredOperator = battleSheetOperator === 'admiral' ? 'no-configured-admiral' : 'no-configured-executive-officer';
   // #655: an AEGIS in the other part of a split fleet is named as such, not as a missing operator.
-  const aegisInOtherPart = !wolfAttackDefends(state, 'aegis');
+  // A malformed part list is no part: it still refuses defenders, but names no other part.
+  const attackPart = state.get('targetGroupVesselIds');
+  const aegisInOtherPart = Array.isArray(attackPart) && !attackPart.includes('aegis');
   const noCurrentOperator = aegisInOtherPart ? 'aegis-in-other-part'
     : battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
   const actorForUid = (uid: unknown): WolfAttackDecisionActorProjection | undefined =>
@@ -29161,9 +29313,13 @@ function wolfAttackDecisionSummary(
     }
     let actionCount: number | undefined;
     try { actionCount = requireWolfRangeState(session, state, currentStep).actions.length; } catch { /* malformed or held state stays pending */ }
-    // #635: dice locked by someone who no longer operates the Battle Sheet wait on the facilitator's release.
+    // #635 (635-A2): dice locked by a former operator wait on the facilitator's
+    // release only while nobody is entitled to operate the Battle Sheet; a
+    // seated operator away from the console (Release role) can still return
+    // and assign them (R2-S1), and otherwise its current operator does.
     const lockHolderGone = isRecord(rawDecision) && rawDecision.status === 'locked' &&
-      typeof rawDecision.actorUid === 'string' && !executiveOfficers.some((player) => player.id === rawDecision.actorUid);
+      typeof rawDecision.actorUid === 'string' && executiveOfficers.length === 0 &&
+      currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state).length === 0;
     range = {
       range: currentStep, status, actors: executiveOfficers.map(actor),
       ...(actionCount === undefined ? {} : { actionCount }),
@@ -33825,10 +33981,11 @@ export const commitWolfRangeActionChoice = onCall<{
 
 /**
  * Resolve a range's locked dice and move the attack on. The Battle Sheet operator
- * who locked them assigns their targets; #635: a verified facilitator releases a
- * lock whose operator no longer operates the Battle Sheet, and the dice then
- * resolve with no target assignment (635-A1). Targets a launched source already
- * committed for itself stand either way.
+ * who locked them assigns their targets, or, once they no longer operate it, its
+ * current operator does (635-A2). #635: while nobody operates the Battle Sheet, a
+ * verified facilitator releases the lock and the dice resolve with no target
+ * assignment. Targets a launched source already committed for itself stand
+ * either way.
  */
 function resolveLockedWolfRangeStep(params: Readonly<{
   session: DocumentSnapshot; state: DocumentSnapshot; pdfWing: DocumentSnapshot;
@@ -33863,8 +34020,13 @@ function resolveLockedWolfRangeStep(params: Readonly<{
       throw commandError('failed-precondition', 'The current fighter range choices are malformed.', 'conflict');
     }
     const decision = wolfRangeDecisionValue(state, range);
-    if (!isRecord(decision) || decision.status !== 'locked' ||
-        (actor.kind === 'operator' ? decision.actorUid !== actor.uid : typeof decision.actorUid !== 'string') ||
+    // 635-A2: the caller was admitted as the current operator; a lock its former
+    // operator holds passes to them.
+    const lockHolderOperates = (lockActorUid: unknown) => actor.kind === 'operator' &&
+      currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, actor.roleId, state)
+        .some((operator) => operator.id === lockActorUid);
+    if (!isRecord(decision) || decision.status !== 'locked' || typeof decision.actorUid !== 'string' ||
+        (actor.kind === 'operator' && decision.actorUid !== actor.uid && lockHolderOperates(decision.actorUid)) ||
         !Array.isArray(decision.actionIds) || !isRecord(decision.lock) || !Array.isArray(decision.lock.dice)) {
       throw commandError('failed-precondition', 'Commit the AEGIS use/pass choice before assigning targets.', 'invalid-phase');
     }
@@ -33885,7 +34047,7 @@ function resolveLockedWolfRangeStep(params: Readonly<{
     const assignmentActionIds = selectedActions
       .filter(({ actionId }) => weaponActionIds.includes(actionId) || !fixedTargetByActionId[actionId])
       .map(({ actionId }) => actionId);
-    // 635-A1: a facilitator release resolves the locked dice with no target assignment.
+    // #635: a facilitator release, made only while nobody operates the Battle Sheet, resolves the locked dice with no target assignment.
     const assignmentsInput: ReadonlyArray<Readonly<{ actionId: string; contactIds: readonly string[] }>> =
       actor.kind === 'operator' ? actor.assignments : assignmentActionIds.map((actionId) => ({ actionId, contactIds: [] }));
     if (!lock || actionIds.length !== selectedActions.length ||
@@ -34005,7 +34167,7 @@ function resolveLockedWolfRangeStep(params: Readonly<{
       range, turn: inputs.turn, revision: nextRevision,
       fromStep: range, toStep: nextStep, actorUid: actor.uid,
       actorRoleId: actor.kind === 'operator' ? actor.roleId : null, requestId,
-      ...(actor.kind === 'facilitator' ? { lockActorUid: decision.actorUid } : {}),
+      ...(decision.actorUid !== actor.uid ? { lockActorUid: decision.actorUid } : {}),
       assignments: assignments.map(({ actionId, targetInstanceIds }) => ({ actionId, targetInstanceIds })),
       receipt: applied.receipt, automaticSourceIds: rangeBundles.automaticSourceIds,
       deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
@@ -34088,12 +34250,11 @@ export const assignWolfRangeTargets = onCall<{
 });
 
 /**
- * #635: the facilitator's release of a range held because the Battle Sheet changed
- * hands after its dice were locked. The former operator is refused by the console
- * check and the new one by the lock's owner check, so nobody could assign the hits.
- * The rules roll range damage before targets are chosen and are silent on a new
- * operator; the fail-closed reading (635-A1) resolves the locked dice with no
- * target assignment. Refused while the locking operator still operates the sheet.
+ * #635: the facilitator's release of a range whose dice were locked by a former
+ * Battle Sheet operator while nobody operates the sheet now, so nobody can assign
+ * the hits. The release resolves the locked dice with no target assignment.
+ * Refused while anyone operates the sheet: its current operator assigns the
+ * locked dice instead (635-A2).
  */
 export const releaseWolfRangeLock = onCall<{
   sessionId?: unknown; instanceId?: unknown; requestId?: unknown; expectedTurn?: unknown;
@@ -34147,15 +34308,17 @@ export const releaseWolfRangeLock = onCall<{
           }
           requireActiveGameplayPhase(session);
         },
-        // The declared attack at this range, its dice locked by someone who no longer operates the Battle Sheet.
+        // The declared attack at this range, its dice locked while nobody operates the Battle Sheet
+        // or is entitled to: a seated operator away from the console keeps the choice (R2-S1).
         wolfAttackException: () => {
           rangeInputs();
           const decision = wolfRangeDecisionValue(state, range);
           const operators = currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, operatorRoleId, state);
+          const entitled = currentWolfRoleOwners(players.docs, fleetGroups.docs, operatorRoleId, 'aegis', state);
           if (!isRecord(decision) || decision.status !== 'locked' || typeof decision.actorUid !== 'string' ||
-              operators.some((operator) => operator.id === decision.actorUid)) {
+              operators.length > 0 || entitled.length > 0) {
             throw commandError('failed-precondition',
-              'No locked range is waiting on a former Battle Sheet operator.', 'conflict');
+              'No locked range is waiting without a Battle Sheet operator.', 'conflict');
           }
         },
         revision: {
@@ -40358,13 +40521,14 @@ export const refreshPresence = onCall<{
       tx.set(membershipRef, { sessionId, connectedAt: FieldValue.serverTimestamp() });
       return false;
     }
-    const [holders, pressHolders, wolfSecret, players, secrets, census] = await Promise.all([
+    const [holders, pressHolders, wolfSecret, players, secrets, census, pressFleetGroups] = await Promise.all([
       roleHolders ? tx.get(roleHolders) : null,
       tx.get(pressHoldersRef),
       tx.get(wolfSecretRef),
       tx.get(playersRef),
       tx.get(secretsRef),
       tx.get(censusRef),
+      activeConsoleRoleId === 'press-officer' ? tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)) : null,
     ]);
     ensureFleetTickerBaseline(tx, sessionRef, session, new Date().toISOString());
     if (reclaimedSeatId !== undefined) {
@@ -40447,6 +40611,15 @@ export const refreshPresence = onCall<{
         throw commandError(
           'failed-precondition',
           'Release your core role before selecting Press.',
+          'conflict',
+        );
+      }
+      // A member held for placement mid-split (#654) waits for the facilitator;
+      // Press would end that hold and scope them into a part by itself.
+      if (isPressRequest && isUnplacedSplitJoiner(player.data(), (pressFleetGroups?.docs.length ?? 0) > 1)) {
+        throw commandError(
+          'failed-precondition',
+          'Press opens once the facilitator places you in your part of the fleet.',
           'conflict',
         );
       }
@@ -45040,15 +45213,32 @@ export const requestScout = onCall<{
   const navigationRef = navigationStateRef(sessionId);
 
   return db.runTransaction(async tx => {
-    const [session, actor, priorRequest, navigation] = await Promise.all([
+    const [session, actor, priorRequest, navigation, wolfAttack] = await Promise.all([
       tx.get(sessionRef), tx.get(actorRef), tx.get(requestRef), tx.get(navigationRef),
+      tx.get(wolfAttackStateDoc(sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     // Session gates refused a retry too, so they stay before the receipt.
     if (session.get('phase') !== 'active') {
       throw commandError('failed-precondition', 'Scouting requests require active gameplay.', 'invalid-phase');
     }
-    requireActionPhase(session, 'scouting', 'player');
+    // The entitlement's anchor and receiving ships keep their open airspace while
+    // a Wolf attack holds another part of a split fleet (#651); none is known
+    // without an attack or a valid entitlement, so the stored phase decides.
+    const scoutShipIds = (): readonly (string | undefined)[] => {
+      if (!wolfAttack.exists) return [];
+      try {
+        const found = requireScoutEntitlement({
+          requestedEntitlementId: entitlementId, ...scoutActorFields(actor), ...strictScoutRosters(session),
+        });
+        return found.source === 'craft'
+          ? [found.anchorShipId, shuttleDockedShipIds(session.get('shuttleDockings'), found.id)[0]]
+          : [found.anchorShipId];
+      } catch {
+        return [];
+      }
+    };
+    requireActionPhase(session, 'scouting', 'player', turnPhaseForShips(session, wolfAttack, scoutShipIds()));
     const cycle = session.get('currentTurn');
     const turnPhase = session.get('turnPhase');
     if (!Number.isSafeInteger(cycle) || (cycle as number) < 1 || !isRecord(turnPhase) ||
@@ -45281,17 +45471,26 @@ function requireFreshHummingbirdCandidateAuthority(
 type HummingbirdCommand = Readonly<{
   session: DocumentSnapshot;
   player: DocumentSnapshot;
+  /** The Wolf attack state, which may spare the host's part of a split fleet (#651). */
+  wolfAttack: DocumentSnapshot;
   /** The ship Hummingbird is docked with, when its docking is valid. */
   hostShipId: string | undefined;
 }>;
 
 async function readHummingbirdCommand(tx: Transaction, sessionId: string, uid: string): Promise<HummingbirdCommand> {
-  const [session, player] = await Promise.all([
+  const [session, player, wolfAttack] = await Promise.all([
     tx.get(db.doc(`sessions/${sessionId}`)),
     tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    tx.get(wolfAttackStateDoc(sessionId)),
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  return { session, player, hostShipId: hummingbirdDocking(session, activeVesselIdsForSession(session))?.shipId };
+  return { session, player, wolfAttack,
+    hostShipId: hummingbirdDocking(session, activeVesselIdsForSession(session))?.shipId };
+}
+
+/** The Hummingbird's host keeps its open airspace while a Wolf attack holds another part (#651). */
+function hummingbirdScoutingPhase(command: HummingbirdCommand): unknown {
+  return turnPhaseForShips(command.session, command.wolfAttack, [command.hostShipId]);
 }
 
 /**
@@ -45620,7 +45819,7 @@ export const rollHummingbirdHarvest = onCall<{
     const replay = await replayCommandReceipt(tx, db, receipt);
     if (replay) return { replay: replay.reply } as const;
     requireFreshHummingbirdRoll(command.session, command.player, hostShipId);
-    requireActionPhase(command.session, 'scouting', 'player');
+    requireActionPhase(command.session, 'scouting', 'player', hummingbirdScoutingPhase(command));
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
     const staleReply: HummingbirdStaleReply = (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
       state, command.session, uid, data.requestId, data.expectedRevision, hostShipId,
@@ -45652,7 +45851,7 @@ export const rollHummingbirdHarvest = onCall<{
         ...roll.receipt.admission,
         preconditions: () => {
           requireFreshHummingbirdRoll(session, player, roll.hostShipId);
-          requireActionPhase(session, 'scouting', 'player');
+          requireActionPhase(roll.command.session, 'scouting', 'player', hummingbirdScoutingPhase(roll.command));
         },
         revision: unstoredStaleRevision(assessed),
       },
@@ -45724,7 +45923,7 @@ export const allocateHummingbirdHarvest = onCall<{
     const preconditions = () => {
       requireFreshHummingbirdCandidateAuthority(session, player, hostShipId);
       requireCurrentHummingbirdGameplayCycle(session);
-      requireActionPhase(session, 'scouting', 'player');
+      requireActionPhase(command.session, 'scouting', 'player', hummingbirdScoutingPhase(command));
     };
     preconditions();
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
@@ -46903,10 +47102,11 @@ export const runVulcanAdditionalLabour = onCall<{
   const eventId = `vulcan-additional-labour-${data.requestId}`;
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [player, session, facilitatorInstance] = await Promise.all([
+    const [player, session, facilitatorInstance, wolfAttack] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(sessionRef),
       readPresentedGmInstance(tx, data.sessionId, data.instanceId),
+      tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
@@ -46945,7 +47145,10 @@ export const runVulcanAdditionalLabour = onCall<{
             );
           }
           requireTurnOneForGameplay(session);
-          requireActionPhase(session, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          // Vulcan's host and the target keep their open airspace while a Wolf
+          // attack holds another part of a split fleet (#651).
+          requireActionPhase(session, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player',
+            turnPhaseForShips(session, wolfAttack, [vulcan().hostShipId, data.targetShipId]));
           if (!isResourceShipId(data.targetShipId) || data.targetShipId === 'vulcan' ||
               !activeVesselIdsForSession(session).includes(data.targetShipId)) {
             throw commandError('failed-precondition', 'Choose another active fleet ship.', 'conflict');
@@ -47384,10 +47587,12 @@ export const runMaintenance = onCall<{
     callableName: 'runMaintenance', sessionId: data.sessionId, uid,
   });
   // #630: a riot, and the begin step's environmental hazard, draw ship damage
-  // that could destroy the ship. Everything that would refuse that is checked
-  // here, after the rate limit and before the dice below are drawn, whatever
-  // they would be. Whether the ship sits at a hazard is fixed by its location,
-  // not by any die; an unreadable location is refused by the step itself.
+  // that could destroy the ship. What would refuse that is checked here, after
+  // the rate limit and before the dice below are drawn, whatever they would be.
+  // A change that lands between this check and the step's transaction can still
+  // refuse the destruction after the draw (see requireShipDestructionReady).
+  // Whether the ship sits at a hazard is fixed by its location, not by any die;
+  // an unreadable location is refused by the step itself.
   if (data.action === 'riot' || data.action === 'begin') {
     await db.runTransaction(async tx => {
       const [session, players] = await Promise.all([
@@ -47621,7 +47826,7 @@ export const runMaintenance = onCall<{
         'unrestAlerts',
         'populationAlerts',
         ...(retainedShuttleTransition
-          ? ['shuttleDockings', 'shuttleControl', 'retainedShuttles', 'shuttleVisitLog'] as const
+          ? ['shuttleDockings', 'shuttleControl', 'retainedShuttles', 'lostShuttles', 'shuttleVisitLog'] as const
           : []),
       ] : [];
       entries.push({ fields: captureMaintenanceUndo(field => snapshot.get(field), patch, immutableFields) });
@@ -48004,12 +48209,13 @@ export const transferVipCard = onCall<{
   );
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [player, target, snapshot, deckSnapshot, facilitatorInstance] = await Promise.all([
+    const [player, target, snapshot, deckSnapshot, facilitatorInstance, wolfAttack] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(db.doc(`sessions/${data.sessionId}/players/${data.targetUid}`)),
       tx.get(sessionRef),
       tx.get(deckRef),
       readPresentedGmInstance(tx, data.sessionId, data.instanceId),
+      tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!snapshot.exists) throw new HttpsError('not-found', 'No such session.');
     const fleetParts = await readFleetParts(tx, data.sessionId, snapshot);
@@ -48042,7 +48248,11 @@ export const transferVipCard = onCall<{
             requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { playerUids: [data.targetUid] });
           }
           requireTurnOneForGameplay(snapshot);
-          requireActionPhase(snapshot, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          // The card's part keeps its open airspace while a Wolf attack holds
+          // another part of a split fleet (#651).
+          requireActionPhase(snapshot, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player',
+            turnPhaseForShips(snapshot, wolfAttack, fleetPartShipIdsOf(fleetParts,
+              player.get('role') === 'gm' ? [data.targetUid] : [uid, data.targetUid])));
           if (snapshot.get('dioneEnabled') === false || !activeVesselIdsForSession(snapshot).includes('dione')) {
             throw commandError('failed-precondition', 'Dione is not available in this session.', 'conflict');
           }

@@ -656,6 +656,25 @@ it.each([
     expect(mock.update).not.toHaveBeenCalled();
   });
 
+// Risk review 2 SF2: the Press Officer reads their part's records and Press
+// intake, so a current Press holder already has a part and is no late joiner.
+// The facilitator may not carry them into another part through a role.
+it('refuses the current Press holder a role in another part of the split fleet', async () => {
+  Object.assign(mock.target, { assignedRoleId: null, replacementRoleId: null, replacementStatus: null,
+    activeConsoleRoleId: 'press-officer', seatId: null, fleetGroupId: 'fleet-1' });
+  separatedFleet([
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm-1', 'player-1'] },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] },
+  ]);
+  mock.eligibility = { eligible: true, reason: 'late', revision: 1 };
+
+  await expect(assignReplacementRole.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'press-holder-across-split',
+    targetUid: 'player-1', replacementRoleId: 'vip-host', expectedRevision: 1, expectedSetupRevision: 4,
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('re-roles a former late joiner who died within its own part of the split fleet (#647)', async () => {
   Object.assign(mock.target, formerJoinerInPartTwo, { replacementStatus: 'awaiting-re-role' });
   mock.assignments = [{ targetUid: 'player-1', replacementRoleId: 'gorgoneion-captain' }];

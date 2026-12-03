@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 const mock = vi.hoisted(() => ({
@@ -64,6 +64,7 @@ vi.mock('firebase-admin/firestore', () => ({
 }));
 
 import { drawVipCard, rerollVipUnrest, transferVipCard } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 import { emptyVipDeckState } from './vipCards';
 import { recommendedRoleIds } from './roleConfiguration';
 
@@ -501,5 +502,50 @@ describe('transferVipCard', () => {
     });
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();
+  });
+});
+
+// #651: a Wolf attack on one part of a split fleet holds only that part. A VIP
+// card changes hands in the part both players stand in: Alice and Bob are with
+// Dione in fleet-1, and AEGIS is in fleet-2.
+describe('transferVipCard while a Wolf attack holds one part of a split fleet (#651)', () => {
+  const vipPart = { id: 'fleet-1', vesselIds: ['dione'] };
+  const otherPart = { id: 'fleet-2', vesselIds: ['aegis'] };
+  const command = {
+    sessionId: 's1', requestId: 'split-attack-transfer', cardId: 'party-deck', targetUid: 'bob', expectedRevision: 1,
+  };
+
+  beforeEach(() => {
+    mock.documents.set('sessions/s1/serverState/vipCards', {
+      revision: 1,
+      cards: [
+        { id: 'party-deck', name: 'Party Deck', ownerUid: 'alice', status: 'available' },
+        ...['spa-deck', 'gaming-deck', 'casino-deck', 'theatre-deck', 'restaurant-deck', 'art-deck', 'family-fun-deck', 'theme-park-deck']
+          .map(id => ({ id, name: id, ownerUid: null, status: 'available' })),
+      ],
+    });
+    mock.documents.set('sessions/s1/fleetGroups/fleet-1', { ...vipPart, memberUids: ['alice', 'bob'] });
+    mock.documents.set('sessions/s1/fleetGroups/fleet-2', { ...otherPart, memberUids: ['carol'] });
+    sessionFields.fleetPartitionRevision = 1;
+    sessionFields.turnPhase = attackRestrictedTurnPhase(1);
+  });
+
+  afterEach(() => {
+    delete sessionFields.fleetPartitionRevision;
+  });
+
+  it.each([
+    ['hands the card over when the attack holds the other part', otherPart, undefined],
+    ['refuses when the attack holds the players\' part', vipPart, 'transfer is only available during Coordination Phase.'],
+  ] as const)('%s', async (_name, target, refusal) => {
+    mock.documents.set(wolfAttackStatePath('s1'), declaredSplitAttack(1, target));
+    const run = transferVipCard.run(request(command, 'alice'));
+    if (refusal === undefined) {
+      await expect(run).resolves.toMatchObject({ status: 'committed', targetUid: 'bob' });
+    } else {
+      await expect(run).rejects.toMatchObject({ code: 'failed-precondition', message: refusal });
+      expect(mock.set).not.toHaveBeenCalled();
+      expect(mock.update).not.toHaveBeenCalled();
+    }
   });
 });

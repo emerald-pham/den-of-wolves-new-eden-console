@@ -100,7 +100,7 @@ test('the cheap proof preflight always runs and exact-head unit risk remains thr
 
 test('the retained PT2A Base consumer checks run in the verify job', () => {
   assert.equal(packageJson.scripts['test:pc10-base-proofs'],
-    'node --test scripts/test-pc10-election-role-entry-contract.mjs scripts/test-pc10-base-post-combat-runner-contract.mjs scripts/test-pc10-source-alert-original-gm-receipt-contract.mjs');
+    'node --test scripts/test-pc10-mutiny-recovery-contract.mjs scripts/test-pc10-election-role-entry-contract.mjs scripts/test-pc10-base-post-combat-runner-contract.mjs scripts/test-pc10-source-alert-original-gm-receipt-contract.mjs');
   assert.equal(packageJson.scripts['test:pc10-base-proofs:browser'],
     'node --test --test-concurrency=1 scripts/pc10-election-gm-navigation.browser.test.mjs scripts/pc10-base-maintenance-readiness.browser.test.mjs scripts/pc10-base-research-readiness.browser.test.mjs');
 

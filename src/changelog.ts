@@ -23,6 +23,25 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
   {
     version: APP_VERSION,
     implementationProgress: {
+      completed: 715, total: 751, percentage: '95.21%',
+      done: 715, partial: 15, active: 0, missing: 21, blocked: 0,
+    },
+    changes: [
+      'When ships separate, the facilitator confirms the new parts of the fleet before the next cycle, and new or replacement crew join the part their ship is in.',
+      'While the fleet is split, Press dispatches, the Admiral\'s red alert, announcements and public records such as crisis reports, grievances, laws, elections, damage cards and seats reach only your own part of the fleet, and the Press desk shows which ships that is.',
+      'While the fleet is split, a Wolf attack is fought and seen only by the part it attacks. The other part keeps playing during the attack: its shuttles, cargo, scouting and Hummingbird harvests go ahead.',
+      'While the fleet is split, commands that name another ship, player or craft work only inside your own part of the fleet; a scout taxi is the only way across.',
+      'A player who joins while the fleet is split waits for the facilitator to place them and then hears only their own part of the fleet. Until then the Press station shows as closed and says why.',
+      'While the fleet is split, refusals and the pursuit emergency pause name the part of the fleet they concern, and the facilitator\'s attack summary, DRADIS contact control and cycle control say which part they affect.',
+      'A full Base game was played again on this release, and every ship mutiny in it was recovered with a new captain from that ship\'s own crew, who then played on.',
+      'Updates now land in a safer order, with the console last, and each release checks that every server action it needs is in place.',
+      'Facilitators: if your fleet is split while this update lands, ask everyone to reload their console once it has finished.',
+      '715 of 751 planned items are complete in the catalog snapshot used to build this release (95.21%).',
+    ],
+  },
+  {
+    version: '0.5.90',
+    implementationProgress: {
       completed: 714, total: 751, percentage: '95.07%',
       done: 714, partial: 11, active: 0, missing: 26, blocked: 0,
     },

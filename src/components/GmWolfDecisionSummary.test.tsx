@@ -153,13 +153,13 @@ it('says AEGIS is in the other part of a split fleet rather than that no operato
   expect(region).not.toHaveTextContent('No Executive Officer at the current AEGIS command post');
 });
 
-// #635: the Battle Sheet changed hands after the dice were locked; the summary names the hold and its remedy.
+// #635: nobody holds the Battle Sheet to assign dice locked earlier; the summary names the hold and its remedy.
 it('names a range held for a former Battle Sheet operator and the facilitator release that clears it', () => {
   render(<GmWolfDecisionSummary summary={{ ...pending,
     range: { range: 'long-range', status: 'targets-required', actors: [{ uid: 'private-eo-uid', connected: true }],
       actionCount: 1, selectedActionCount: 1, reason: 'lock-holder-not-operator' },
   }} currentStep="long-range" players={players} available />);
   const row = screen.getByRole('group', { name: 'Long Range decisions' });
-  expect(row).toHaveTextContent('These dice were locked by someone who no longer operates the Battle Sheet');
+  expect(row).toHaveTextContent('Nobody holds the Battle Sheet to assign these locked dice');
   expect(row).toHaveTextContent('Release range resolves the locked dice with no targets');
 });

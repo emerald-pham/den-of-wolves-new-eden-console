@@ -193,6 +193,12 @@ export type CommandAdmission<R> = Readonly<{
    */
   wolfAttackException?: (attack: unknown) => void;
   /**
+   * For a row that holds during a Wolf attack: true admits this command
+   * anyway, as for ships outside the attacked part of a split fleet (#651).
+   * It receives the attack state the hold read and must fail closed.
+   */
+  wolfAttackHoldSpares?: (attack: unknown) => boolean;
+  /**
    * Call-site checks the row does not declare, such as the action's phase
    * window. They refuse a new command before the declared hold and revision;
    * a replay skips them, so authorization never belongs here.
@@ -480,7 +486,8 @@ function enforceDeclaredHold<R>(
   if (row.wolfAttack === 'allowed') return;
   const state = attack?.exists === true ? attack.data() : undefined;
   if (row.wolfAttack === 'holds') {
-    if (attack?.exists === true && wolfAttackBlocksNormalMovement(state)) {
+    if (attack?.exists === true && wolfAttackBlocksNormalMovement(state) &&
+        admission.wolfAttackHoldSpares?.(state) !== true) {
       throw admissionDenied('wolf-attack-hold', label, admission.denialWording);
     }
     return;
@@ -782,7 +789,9 @@ async function runEnvelope<R>(
     const reply = receipt.get(input.resultField ?? 'result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
     await input.receiptFields?.replay?.(receipt, reply);
-    if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, input.createdAt,
+    // A backfill keeps the time its command was committed, not this retry's (#115).
+    const committedAt = receipt.get('createdAt') ?? input.createdAt;
+    if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, committedAt,
       detail === undefined ? undefined : { reference: detailRef, snapshot: detail })) {
       return undefined;
     }
@@ -903,12 +912,19 @@ function replayAudit<R>(
   // the detail the action declares, once, from the bound request and reply
   // (#115). A detail already stored is the committed one and is kept.
   if (!audited.detail || !detail || detail.snapshot.exists) return true;
-  const derived = audited.detail(reply);
-  if (derived === undefined) return true;
+  // A stored reply that cannot form a detail skips it; the exact retry still answers.
+  let record: ReturnType<typeof buildActionAuditDetailRecord>;
+  try {
+    const derived = audited.detail(reply);
+    if (derived === undefined) return true;
+    record = buildActionAuditDetailRecord({
+      sessionId: fingerprint.sessionId, actorUid: fingerprint.actorUid, action: audited.action,
+      requestId: fingerprint.requestId, revision: classification.revision,
+    }, derived, createdAt);
+  } catch {
+    return true;
+  }
   if (!tx) return false;
-  tx.set(detail.reference, buildActionAuditDetailRecord({
-    sessionId: fingerprint.sessionId, actorUid: fingerprint.actorUid, action: audited.action,
-    requestId: fingerprint.requestId, revision: classification.revision,
-  }, derived, createdAt));
+  tx.set(detail.reference, record);
   return true;
 }

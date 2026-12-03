@@ -205,6 +205,26 @@ it('atomically taxis fuel only between current groups and reconciles an exact re
   expect(committedWrites).toBeGreaterThan(0);
 });
 
+it('taxis fuel between ships a Wolf attack spares, and holds a taxi into the attacked part (#651)', async () => {
+  Object.assign(mock.documents.get('sessions/s1')!, { fleetPartitionRevision: 1, maintenanceCycles: {
+    quellon: { turn: 3, step: 7, revision: 1, results: {}, charges: [], refuelled: ['hummingbird'] },
+  }, shuttleFuelled: { hummingbird: true }, shipResources: {
+    quellon: { ore: 0, fuel: 4, food: 10, water: 8, materials: 12 },
+    shepherd: { ore: 0, fuel: 1, food: 10, water: 8, materials: 12 },
+  } });
+  Object.assign(mock.documents.get('sessions/s1/serverState/navigation')!, { shipGalacticCoordinates: {
+    aegis: '0000', quellon: '0000', shepherd: '5143',
+  } });
+  declareSplitAttack(['shepherd']);
+  await expect(calls.sendScoutTaxiTransfer.run(request({ ...transferData, requestId: 'held-taxi' })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.writes).not.toHaveBeenCalled();
+
+  declareSplitAttack(['aegis']);
+  await expect(calls.sendScoutTaxiTransfer.run(request(transferData)))
+    .resolves.toMatchObject({ status: 'committed', kind: 'fuel', targetShipId: 'shepherd', units: 2 });
+});
+
 it.each([
   ['wrong actor', transferData, 'wing'],
   ['stale navigation', { ...transferData, expectedNavigationRevision: 1 }, 'explorer'],
@@ -383,6 +403,29 @@ it('delivers one separate courier note and consumes exactly one shared scouting 
     .rejects.toMatchObject({ code: 'permission-denied' });
 });
 
+// #651: a Wolf attack on one part of a split fleet restricts the one session
+// airspace; scout taxi work between spared ships keeps their open airspace.
+function declareSplitAttack(targetGroupVesselIds: unknown): void {
+  (mock.documents.get('sessions/s1')!.turnPhase as Fields).airspace =
+    { state: 'restricted', tickerActive: true, pressAccess: false };
+  put('sessions/s1/wolfAttackState/current', {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 3, airspaceLocked: true,
+    targetGroupId: 'fleet-9', targetGroupVesselIds,
+  });
+}
+
+it('delivers a courier between ships a Wolf attack spares, and holds one that touches the attacked part (#651)', async () => {
+  for (const [requestId, part] of [['held-target', ['aegis']], ['held-source', ['quellon']]] as const) {
+    declareSplitAttack(part);
+    await expect(calls.sendScoutTaxiCourier.run(request({ ...data, requestId })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/Coordination Phase/) });
+    expect(mock.writes).not.toHaveBeenCalled();
+  }
+
+  declareSplitAttack(['dione']);
+  await expect(calls.sendScoutTaxiCourier.run(request())).resolves.toMatchObject({ status: 'committed', targetShipId: 'aegis' });
+});
+
 it('replays the exact courier once without consuming capacity or adding notes again', async () => {
   await calls.sendScoutTaxiCourier.run(request()); mock.writes.mockClear();
   expect(await calls.sendScoutTaxiCourier.run(request())).toMatchObject({ status: 'replayed', requestId: 'taxi-1' });
@@ -488,4 +531,31 @@ it('gives a member held for placement mid-split no part\'s fleet plot (#654)', a
   await expect(calls.readFleetGroupNavigation.run(request({ sessionId: 's1', requestId: 'nav-wing',
     expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-1' }, 'wing')))
     .resolves.toMatchObject({ groupId: 'fleet-1' });
+});
+
+// SF1 (risk review 2): the facilitator's record holds no role, seat or console
+// (GMs act through gmInstances), but the facilitator is no newcomer waiting for
+// placement. While the fleet is split they keep the notes of the group their
+// record sits in, as on main; a held newcomer in that group is still refused.
+it('lets the facilitator read and send their own group\'s notes while split, and still refuses a held newcomer', async () => {
+  seedSplitNavigation();
+  put('sessions/s1/players/gm', { role: 'gm', connected: true, fleetGroupId: 'fleet-1' });
+  put('sessions/s1/players/newcomer', { role: 'player', connected: true, fleetGroupId: 'fleet-1',
+    assignedRoleId: null, replacementRoleId: null, seatId: null, activeConsoleRoleId: null });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm', 'wing', 'newcomer'],
+    memberShipIds: { wing: 'aegis' } });
+
+  await expect(calls.readFleetGroupMessages.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'gm')))
+    .resolves.toEqual({ groupId: 'fleet-1', messages: [] });
+  await expect(calls.sendFleetGroupMessage.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1',
+    requestId: 'gm-note-1', text: 'Facilitator: hold at the jump point.' }, 'gm')))
+    .resolves.toMatchObject({ status: 'committed', groupId: 'fleet-1', messageId: 'gm-note-1' });
+  await expect(calls.readFleetGroupMessages.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'wing')))
+    .resolves.toMatchObject({ messages: [{ id: 'gm-note-1', actorUid: 'gm' }] });
+
+  await expect(calls.readFleetGroupMessages.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'newcomer')))
+    .rejects.toMatchObject({ code: 'permission-denied',
+      message: 'Group notes open once the facilitator gives you a role in your part of the fleet.' });
+  await expect(calls.sendFleetGroupMessage.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1',
+    requestId: 'held-note-1', text: 'Hello?' }, 'newcomer'))).rejects.toMatchObject({ code: 'permission-denied' });
 });

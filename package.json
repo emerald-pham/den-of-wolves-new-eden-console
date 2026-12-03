@@ -1,7 +1,7 @@
 {
   "name": "den-of-wolves-new-eden-console",
   "private": true,
-  "version": "0.5.90",
+  "version": "0.5.91",
   "type": "module",
   "description": "Den of Wolves: New Eden Unofficial Companion Console",
   "engines": {
@@ -36,7 +36,7 @@
     "proofs:affected": "node scripts/proofs-affected.mjs",
     "test:proof-redalert-browser": "node --test scripts/proof-tooling-redalert.browser.test.mjs",
     "test:pc10-1:emulator": "npm run emulators:configure -- auto && node scripts/test-pc10-scientist-fieldwork.emulator.mjs && node scripts/test-pc10-1-candidate-discovery.emulator.mjs && node scripts/test-pc10-1-fieldwork-reload-reconnect.emulator.mjs",
-    "test:pc10-base-proofs": "node --test scripts/test-pc10-election-role-entry-contract.mjs scripts/test-pc10-base-post-combat-runner-contract.mjs scripts/test-pc10-source-alert-original-gm-receipt-contract.mjs",
+    "test:pc10-base-proofs": "node --test scripts/test-pc10-mutiny-recovery-contract.mjs scripts/test-pc10-election-role-entry-contract.mjs scripts/test-pc10-base-post-combat-runner-contract.mjs scripts/test-pc10-source-alert-original-gm-receipt-contract.mjs",
     "test:pc10-base-proofs:browser": "node --test --test-concurrency=1 scripts/pc10-election-gm-navigation.browser.test.mjs scripts/pc10-base-maintenance-readiness.browser.test.mjs scripts/pc10-base-research-readiness.browser.test.mjs",
     "test:proof-endgame-continue": "node --test scripts/pc10-endgame-continue-consumer.browser.test.mjs",
     "test:proof-population-alert": "node --test scripts/pc10-source-population-alert-consumer.test.mjs scripts/pc10-source-population-alert-consumer.browser.test.mjs",

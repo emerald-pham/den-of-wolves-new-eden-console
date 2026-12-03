@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -45,6 +45,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: (event: unknown) => unknown) => ({ run: h }) }));
 
 import { repairConsolesFromBlacksmith } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 
 const command = {
   sessionId: 's1', requestId: 'repair-1', expectedControlRevision: 2,
@@ -479,4 +480,32 @@ it('backfills a Blacksmith repair receipt committed without its facilitator deta
   mock.set.mockClear();
   await expect(repairConsolesFromBlacksmith.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #651: a Wolf attack on one part of a split fleet holds only that part. The
+// Blacksmith reads the phase of its dock, icebreaker in fleet-1; fleet-2 holds aegis.
+describe('a Blacksmith repair while a Wolf attack holds one part of a split fleet (#651)', () => {
+  const dockPart = { id: 'fleet-1', vesselIds: ['icebreaker'] };
+  const otherPart = { id: 'fleet-2', vesselIds: ['aegis'] };
+  function declareSplitAttack(target: typeof dockPart): void {
+    const session = mock.documents.get('sessions/s1')!;
+    session.activeVesselIds = ['icebreaker', 'aegis'];
+    session.turnPhase = attackRestrictedTurnPhase(3);
+    put('sessions/s1/fleetGroups/fleet-2', { ...otherPart, memberUids: [] });
+    put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
+  }
+
+  it.each([
+    ['commits when the attack holds the other part', otherPart, undefined],
+    ['refuses when the attack holds the dock\'s part', dockPart, 'transfer is only available during Coordination Phase.'],
+  ] as const)('%s', async (_name, target, refusal) => {
+    declareSplitAttack(target);
+    const run = repairConsolesFromBlacksmith.run(request(command));
+    if (refusal === undefined) {
+      await expect(run).resolves.toMatchObject({ status: 'committed' });
+    } else {
+      await expect(run).rejects.toMatchObject({ code: 'failed-precondition', message: refusal });
+      expect(mock.update).not.toHaveBeenCalled();
+    }
+  });
 });

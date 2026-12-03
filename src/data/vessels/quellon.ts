@@ -1,9 +1,10 @@
 import proxima from '@/assets/flags/proxima.png';
+import { SHIP_NAMES } from '../shipNames';
 import { defineShip } from './templates';
 
 export default defineShip({
   id: 'quellon',
-  name: 'Quellon',
+  name: SHIP_NAMES.quellon,
   vesselType: 'Water hauler',
   nation: 'Proxima',
   nationShort: 'PROXIMA',

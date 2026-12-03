@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import {
   boaRecyclingCommandFingerprint,
@@ -56,6 +56,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: (event: unknown) => unknown) => ({ run: h }) }));
 
 import { recycleWithBoa } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 
 const command = {
   sessionId: 's1', requestId: 'boa-recycling-1', recipeId: 'food',
@@ -274,4 +275,32 @@ it('accepts a reply only when every committed field matches the request fingerpr
   expect(isBoaRecyclingCallableReply(reply, fingerprint)).toBe(true);
   expect(isBoaRecyclingCallableReply({ ...reply, scrapRemaining: -1 }, fingerprint)).toBe(false);
   expect(isBoaRecyclingCallableReply({ ...reply, hostShipId: 'capybara' }, fingerprint)).toBe(false);
+});
+
+// #651: a Wolf attack on one part of a split fleet holds only that part. The
+// Boa reads the phase of its dock, aegis in fleet-1; fleet-2 holds icebreaker.
+describe('Boa recycling while a Wolf attack holds one part of a split fleet (#651)', () => {
+  const dockPart = { id: 'fleet-1', vesselIds: ['capybara', 'aegis'] };
+  const otherPart = { id: 'fleet-2', vesselIds: ['icebreaker'] };
+  function declareSplitAttack(target: typeof dockPart): void {
+    const session = mock.documents.get('sessions/s1')!;
+    session.activeVesselIds = ['capybara', 'aegis', 'icebreaker'];
+    session.turnPhase = attackRestrictedTurnPhase(3);
+    put('sessions/s1/fleetGroups/fleet-2', { ...otherPart, memberUids: [] });
+    put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
+  }
+
+  it.each([
+    ['commits when the attack holds the other part', otherPart, undefined],
+    ['refuses when the attack holds the dock\'s part', dockPart, 'transfer is only available during Coordination Phase.'],
+  ] as const)('%s', async (_name, target, refusal) => {
+    declareSplitAttack(target);
+    const run = recycleWithBoa.run(request(command));
+    if (refusal === undefined) {
+      await expect(run).resolves.toMatchObject({ status: 'committed' });
+    } else {
+      await expect(run).rejects.toMatchObject({ code: 'failed-precondition', message: refusal });
+      expect(mock.update).not.toHaveBeenCalled();
+    }
+  });
 });

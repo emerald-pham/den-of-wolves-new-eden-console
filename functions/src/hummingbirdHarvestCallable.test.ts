@@ -339,6 +339,51 @@ it('denies wrong actor, wrong phase, stale docking, and a second same-turn harve
   expect(mock.update.mock.calls.length + mock.set.mock.calls.length).toBe(writes);
 });
 
+// #651: a Wolf attack on one part of a split fleet restricts the one session
+// airspace; the scouting-phase gate reads the spared part's open airspace.
+function declareSplitAttack(targetGroupVesselIds: unknown): void {
+  (mock.documents.get('sessions/s1')!.turnPhase as Fields).airspace =
+    { state: 'restricted', tickerActive: true, pressAccess: false };
+  put('sessions/s1/wolfAttackState/current', {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 1, airspaceLocked: true,
+    targetGroupId: 'fleet-9', targetGroupVesselIds,
+  });
+}
+
+it('rolls and allocates a Hummingbird harvest in the part of a split fleet a Wolf attack spares (#651)', async () => {
+  declareSplitAttack(['aegis']);
+  await expect(rollHummingbirdHarvest.run(request(rollRequest)))
+    .resolves.toMatchObject({ status: 'committed', harvest: { status: 'pending', hostShipId: 'quellon' } });
+  await expect(allocateHummingbirdHarvest.run(request({
+    sessionId: 's1', requestId: 'hummingbird-allocate-1', expectedRevision: 1, foodDieIndex: 0,
+  }))).resolves.toMatchObject({ status: 'committed', harvest: { status: 'resolved' } });
+});
+
+it('still refuses a Hummingbird roll before RNG in the attacked part of a split fleet (#651)', async () => {
+  declareSplitAttack(['quellon']);
+  cryptoMock.randomInt.mockClear();
+  await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'held-part' })))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/Coordination Phase/) });
+  expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+  expect(mock.documents.get('sessions/s1/hummingbirdHarvests/u1')).toBeUndefined();
+});
+
+// Batch A risk review 4, S1: coverage for an existing guard. The allocation's
+// registry row admits Wolf attacks, so its own Scouting gate is the only check
+// that holds a roll drawn in open airspace once an attack restricts the part.
+it('refuses to allocate a pending roll once a Wolf attack holds the host\'s part of a split fleet (#651)', async () => {
+  await expect(rollHummingbirdHarvest.run(request(rollRequest)))
+    .resolves.toMatchObject({ status: 'committed', harvest: { status: 'pending', hostShipId: 'quellon' } });
+  const pending = structuredClone(mock.documents.get('sessions/s1/hummingbirdHarvests/u1'));
+  declareSplitAttack(['quellon']);
+
+  await expect(allocateHummingbirdHarvest.run(request({
+    sessionId: 's1', requestId: 'held-part-allocation', expectedRevision: 1, foodDieIndex: 0,
+  }))).rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/Coordination Phase/) });
+  expect(mock.documents.get('sessions/s1/hummingbirdHarvests/u1')).toEqual(pending);
+  expect(mock.documents.has('sessions/s1/commandReceipts/held-part-allocation')).toBe(false);
+});
+
 it('checks the action phase before sampling or writing a new roll', async () => {
   mock.documents.get('sessions/s1')!.turnPhase = { airspace: { state: 'restricted' } };
   cryptoMock.randomInt.mockClear();
