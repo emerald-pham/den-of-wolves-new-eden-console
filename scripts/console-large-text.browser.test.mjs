@@ -2703,3 +2703,58 @@ test('in WebKit at 1024x600 and 1440x900 with 200% text, the ship role list does
     const problems = await shipRoleListScrollProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], problems.join('\n'));
   });
+
+// #617 (typography review 4, mn-2): the Fleet directives panel hung from its summary with
+// `right: 0`. Once 200% text wrapped the header and put the summary near the left edge, the
+// panel opened off the screen: left -241 and -500px at 844x390 and 932x430 in both engines,
+// and -591px in WebKit at 1024x600. It must open inside the viewport, anchored to the header.
+const withDirectives = (state) => ({...state, session: {...state.session, admiralDirectives: {revision: 2, entries: [
+  {id: 'directive-1', kind: 'fleet-policy', cycle: 2, publishedAt: STAMP,
+    text: 'Every ship keeps one security team aboard while the convoy refuels.'},
+  {id: 'directive-2', kind: 'defence-coordination', cycle: 3, publishedAt: STAMP,
+    text: 'Fighters hold the inner screen until the facilitator calls the next range.'},
+]}}});
+const DIRECTIVE_PAGES = [
+  {name: 'roles', route: '/console', state: withDirectives(preparedSession('admiral')), ready: '.fleet-directives > summary'},
+  {name: 'ship-role-list', route: '/ships/aegis/roles', state: withDirectives(preparedSession('admiral')),
+    ready: '.fleet-directives > summary'},
+];
+const DIRECTIVE_VIEWPORTS = [{width: 844, height: 390}, {width: 932, height: 430}, {width: 1024, height: 600}];
+
+async function fleetDirectivesPanelProblems(engine, engineName) {
+  const problems = [];
+  for (const target of DIRECTIVE_PAGES) {
+    for (const viewport of DIRECTIVE_VIEWPORTS) {
+      await withConsolePage(target, viewport, async (page) => {
+        await page.locator('.fleet-directives > summary').click();
+        const panel = page.locator('.fleet-directives__panel');
+        await panel.waitFor({state: 'visible'});
+        await page.screenshot({path: `${EVIDENCE}/fleet-directives-${target.name}-${engineName}-${viewport.width}x${viewport.height}-root32.png`});
+        const box = await panel.evaluate((element) => {
+          const panelBox = element.getBoundingClientRect();
+          const header = element.closest('.app-header').getBoundingClientRect();
+          return {left: panelBox.left, right: panelBox.right, top: panelBox.top, headerRight: header.right};
+        });
+        const where = `${engineName} ${target.name} ${viewport.width}x${viewport.height}`;
+        if (box.left < -0.5 || box.right > viewport.width + 0.5) {
+          problems.push(`${where}: the open panel spans ${Math.round(box.left)} to ${Math.round(box.right)} in a ${viewport.width}px viewport`);
+        } else if (Math.abs(box.right - box.headerRight) > 1) {
+          problems.push(`${where}: the open panel ends at ${Math.round(box.right)}px, not at the header's edge (${Math.round(box.headerRight)}px)`);
+        }
+        if (box.top < 0 || box.top >= viewport.height) problems.push(`${where}: the open panel starts ${Math.round(box.top)}px down, off the screen`);
+      }, {rootFontSize: '32px', engine});
+    }
+  }
+  return problems;
+}
+
+test('in short landscape and at 1024x600 with 200% text, the Fleet directives panel opens inside the viewport, anchored to the header (#617)', async () => {
+  const problems = await fleetDirectivesPanelProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+test('in WebKit, in short landscape and at 1024x600 with 200% text, the Fleet directives panel opens inside the viewport, anchored to the header (#617)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await fleetDirectivesPanelProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
