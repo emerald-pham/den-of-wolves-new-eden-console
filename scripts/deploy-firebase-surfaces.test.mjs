@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { deploymentBatches, deployFirebaseSurfaces } from './deploy-firebase-surfaces.mjs';
 import * as deploymentTargets from './deployment-targets.mjs';
-import { listDefaultCodebaseFunctions, PRIVATE_FUNCTIONS, PUBLIC_FUNCTIONS, verifyDeployment } from './verify-deployment.mjs';
+import {
+  listDefaultCodebaseFunctions, PRIVATE_FUNCTIONS, PUBLIC_FUNCTIONS, verificationOptions, verifyDeployment,
+} from './verify-deployment.mjs';
 
 const namedTargets = count => Array.from({ length: count }, (_, index) => 'functions:callable' + index);
 const project = 'demo-deploy-batches';
@@ -382,6 +384,8 @@ test('the verifier reads the exported Functions from the source it deploys', () 
   const exported = deploymentTargets.exportedFunctionNamesAt('HEAD');
   for (const name of [...PUBLIC_FUNCTIONS, ...PRIVATE_FUNCTIONS]) assert.ok(exported.includes(name), name);
   assert.deepEqual(exported, [...exported].sort());
-  assert.match(readFileSync('scripts/verify-deployment.mjs', 'utf8'),
-    /exportedFunctionNames: targetList\(options\.targets\)\.includes\('functions'\)\s*\? exportedFunctionNamesAt\('HEAD'\)/);
+  // The command-line options the Deploy workflow passes become these verifier options.
+  const cli = { targets: 'hosting, functions', project, version: '0.0.0', 'function-names': 'callable0' };
+  assert.deepEqual(verificationOptions(cli).exportedFunctionNames, exported);
+  assert.equal(verificationOptions({ ...cli, targets: 'hosting,firestore' }).exportedFunctionNames, undefined);
 });
