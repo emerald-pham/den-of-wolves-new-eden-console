@@ -3078,7 +3078,8 @@ for (const craftId of ['warrior', 'capybara-small'] as const) {
   });
 }
 
-it('confirms a server-derived fleet partition and clones pursuit without exposing the private chart', async () => {
+it('confirms a server-derived fleet partition and re-bases pursuit without exposing the private chart', async () => {
+  // #629: the part left at 0000 scores its own distance (0), not the AEGIS's at 1413 (1).
   mock.coordinate = '1413';
   const result = await (jumpCallables as unknown as { confirmFleetPartition: { run: (request: unknown) => Promise<unknown> } })
     .confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', expectedNavigationRevision: 0 }));
@@ -3087,7 +3088,7 @@ it('confirms a server-derived fleet partition and clones pursuit without exposin
     vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: [],
   }));
   expect(mock.set).toHaveBeenCalledWith('sessions/s1/serverState/navigation', expect.objectContaining({
-    pursuitGroups: { 'fleet-1': 2, 'fleet-2': 2 }, revision: 1,
+    pursuitGroups: { 'fleet-1': 2, 'fleet-2': 3 }, revision: 1,
   }));
 });
 
