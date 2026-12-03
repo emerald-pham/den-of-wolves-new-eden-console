@@ -45001,9 +45001,8 @@ async function readHummingbirdCommand(tx: Transaction, sessionId: string, uid: s
 }
 
 /** The Hummingbird's host keeps its open airspace while a Wolf attack holds another part (#651). */
-function requireHummingbirdScoutingPhase(command: HummingbirdCommand): void {
-  requireActionPhase(command.session, 'scouting', 'player',
-    turnPhaseForShips(command.session, command.wolfAttack, [command.hostShipId]));
+function hummingbirdScoutingPhase(command: HummingbirdCommand): unknown {
+  return turnPhaseForShips(command.session, command.wolfAttack, [command.hostShipId]);
 }
 
 /**
@@ -45332,7 +45331,7 @@ export const rollHummingbirdHarvest = onCall<{
     const replay = await replayCommandReceipt(tx, db, receipt);
     if (replay) return { replay: replay.reply } as const;
     requireFreshHummingbirdRoll(command.session, command.player, hostShipId);
-    requireHummingbirdScoutingPhase(command);
+    requireActionPhase(command.session, 'scouting', 'player', hummingbirdScoutingPhase(command));
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
     const staleReply: HummingbirdStaleReply = (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
       state, command.session, uid, data.requestId, data.expectedRevision, hostShipId,
@@ -45364,7 +45363,7 @@ export const rollHummingbirdHarvest = onCall<{
         ...roll.receipt.admission,
         preconditions: () => {
           requireFreshHummingbirdRoll(session, player, roll.hostShipId);
-          requireHummingbirdScoutingPhase(roll.command);
+          requireActionPhase(roll.command.session, 'scouting', 'player', hummingbirdScoutingPhase(roll.command));
         },
         revision: unstoredStaleRevision(assessed),
       },
@@ -45436,7 +45435,7 @@ export const allocateHummingbirdHarvest = onCall<{
     const preconditions = () => {
       requireFreshHummingbirdCandidateAuthority(session, player, hostShipId);
       requireCurrentHummingbirdGameplayCycle(session);
-      requireHummingbirdScoutingPhase(command);
+      requireActionPhase(command.session, 'scouting', 'player', hummingbirdScoutingPhase(command));
     };
     preconditions();
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
