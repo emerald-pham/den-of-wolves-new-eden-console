@@ -94,7 +94,18 @@ prompt status changed in this batch; ticket closeouts follow deployment.
 | 1 | `ee5c5e84b` | No blockers; S1–S3, N1–N10 | S1, S2, N2, N3, N6, N10 repaired (`ticket/630-review-fixes`); S3 decided as 635-A2 |
 | 2 | `f4392f8ca` | Approved; R2-S1, R2-S2, R2-N1 | Repaired (`ticket/630-review-fixes-2`) |
 | 3 | `653fb75eb` | No blocker; R3-S1 (GM operability), R3-N1–N4 | R3-S1, N1, N2, N4 repaired (`ticket/635-release-clarity`); R3-N3 open |
-| 4 | — | **Pending: risk-review-4 runs in parallel with release validation.** | — |
+| 4 | `2dfab0bdc` | APPROVED, 0 blockers; R4-S1, R4-N1–N3. The reviewer checked that the commits after it, to `ba07784ed`, are release metadata and docs only | R4-S1 accepted as a known gap for 0.5.92 (below); R4-N1–N3 routed to batch D (#620) |
+
+R4-S1 (should-fix): a member held for placement mid-split can still read the
+holding part's Deep Nebula results and debrief candidate groups through
+crafted calls. The gap predates the batch, already exists in 0.5.91
+production, and the console never shows the data. The coordinator accepted it
+as a known gap for 0.5.92: batch B's `7a706567a` fixes it in 0.5.93, and it is
+not cherry-picked, so this candidate's validation stays intact. R4-N1 (the
+remedy copy is wrong when an Admiral is seated aboard AEGIS), R4-N2 (an
+un-reloaded 0.5.91 facilitator tab drops the Wolf attack state on the new
+range reasons) and R4-N3 (a duplicate type import) go to batch D (#620) and
+are not fixed in 0.5.92.
 
 ### Typography review
 
@@ -241,11 +252,48 @@ Existing tests changed, by lane:
 
 ## Release validation
 
-Recorded in the release preparer's validation notes; summary below once the
-local CI mirror and native runs finish on the release head.
+On the metadata head `ba07784ed`, clean tree, emulator row 3. Every CI
+`verify` step and the exact-SHA browser gates passed: unit 4,574/4,574,
+Functions 6,381/6,381, rules 218/218, lint 0 errors, both builds and their
+artifact checks, bundle size, the typography gate and browser check, large
+text 61/61 with its seven WebKit tests run (none skipped), the ticker browser
+gate with both lifecycle proofs, render performance, the threat model, the CI
+fingerprint, copy consistency and `git diff --check`.
+
+Native runners were chosen with batch B's `proofs:affected` tool (#657),
+which lists 47 because `firestore.indexes.json` changed. Passed: the
+command-receipt emulator suite (107), fleet groups, jump system, mission
+transaction, Voyage host sync, Wolf attack with an unheld craft, Battle Sheet
+Admiral, split-fleet Wolf attack, Nebula, maintenance refuel, mission privacy,
+jump concurrency, Boa reclamation, Ring, Explorer discovery, base-sparse,
+attack scrap, wing mission, Gorgoneion support and scout taxi.
+
+**Stopped on a suspected product defect: the full Base game.** At the Cycle 5
+maintenance the AEGIS riot step was refused before its die: "The Pallas
+custody record does not match this session's players, so AEGIS cannot be
+destroyed with it aboard." In that cycle a normal `resolveShipMutiny` had
+installed the Executive Officer as AEGIS's captain, which swaps the Admiral and
+Executive Officer roles. The Pallas belongs to the Executive Officer's role,
+and its custody still names the former Executive Officer as owner, so the
+check that #630 now runs before every riot die refuses the AEGIS riot until a
+facilitator hands the craft off. Before batch C the same check ran only when
+the ship was actually destroyed. The coordinator decides the repair; the
+release stopped here.
+
+The craft runner's #606 case fails at a cycle advance held by batch A's
+#646 partition rule (a runner gap from 0.5.91; its #611 case passed). Two
+runners need emulators started by hand and were not run. Details and every
+runner not run are in the release preparer's validation notes.
 
 ## Proof gaps
 
 - Exact-commit CI, deployment and gameplay on the live site are not yet
   verified.
-- Risk review 4 and the typography review are pending (above).
+- The full Base game stopped at Cycle 5 on the suspected defect above; it has
+  not passed on this candidate.
+- 22 affected native runners were not run: 20 queued after the stop, among
+  them the Capybara games, the PC10.3 reconnect set and the authenticated
+  recovery proof, and the two that need emulators started by hand
+  (`test-pc07-maintenance-matrix`, `test-pc06-demo`).
+- R4-S1 stays open in 0.5.92 (above).
+- The typography review is pending.
