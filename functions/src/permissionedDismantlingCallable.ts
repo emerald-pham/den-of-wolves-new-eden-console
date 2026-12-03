@@ -224,11 +224,18 @@ type StoredTargetState = {
 
 /**
  * The version a target revision observed besides the target's values. A
- * current session keeps a per-ship action revision that the target ship's own
- * actions (jumps, maintenance, production, damage and repairs) advance, so the
- * consent is bound to the target ship alone and survives unrelated session
- * writes (#623). A legacy session without that revision falls back to the
- * whole session's updatedAt, as before.
+ * current session keeps a per-ship action revision that the ship actions in
+ * index.ts advance, so the consent is bound to the target ship alone and
+ * survives unrelated session writes (#623). A legacy session without that
+ * revision falls back to the whole session's updatedAt, as before.
+ *
+ * Not every writer of the target's damage or resources advances that revision
+ * (runMaintenance and its undo, console sabotage and the module writers: ally,
+ * Gorgoneion and Warrior drone repairs, Maliades, cargo transfers, wolf
+ * aftermath, candidate paths and this apply). A net change by any of them still
+ * moves the fingerprint; a change they revert within one cycle does not. The
+ * fingerprint also carries the cycle, so no consent outlives its cycle
+ * (risk review 5, D5-2).
  */
 type ObservedTargetVersion =
   | { readonly kind: 'vessel'; readonly revision: number }
@@ -580,8 +587,10 @@ function currentCraftControlRevision(input: Readonly<{
   return control.revision;
 }
 
-function targetFingerprint(damage: ShipDamageState, resources: ShipResourceInventory): string {
+function targetFingerprint(damage: ShipDamageState, resources: ShipResourceInventory, cycle: unknown): string {
   const canonical = {
+    // D5-2: consent is given for the cycle it was asked in.
+    cycle: Number.isSafeInteger(cycle) ? cycle : null,
     damagedSystemIds: [...damage.damagedSystemIds],
     destroyed: damage.destroyed,
     resources: {
@@ -678,7 +687,7 @@ function readCurrentTargetState(
     precondition('The target damage or resource state is unavailable or malformed.');
   }
   const observed = observedTargetVersion(session, targetShipId);
-  const fingerprint = targetFingerprint(damage, resources);
+  const fingerprint = targetFingerprint(damage, resources, session.get('currentTurn'));
   if (!stateSnapshot.exists) {
     return {
       damage, resources, fingerprint, revision: 0, observed,
@@ -1527,6 +1536,10 @@ export function createPermissionedDismantlingCallables(
       const target = readCurrentTargetState(
         session, targetStateSnapshot, command.sessionId, proposal.targetShipId,
       );
+      const macaw = isMacawDismantling(proposal);
+      // The Macaw's live Coordination window is checked before staleness: outside
+      // it the request is refused outright, whatever the target revision (D5-2).
+      const macawCycle = macaw ? requireMacawCoordinationCycle(session, timestamp) : undefined;
       if (target.revision !== proposal.targetRevision ||
           target.fingerprint !== proposal.targetFingerprint ||
           target.revision !== command.expectedTargetRevision) {
@@ -1541,12 +1554,11 @@ export function createPermissionedDismantlingCallables(
         };
       }
 
-      const macaw = isMacawDismantling(proposal);
       let macawRepairs: ReturnType<typeof recordMacawSalvageUse> | undefined;
       let capybaraScrap: number | undefined;
-      if (macaw) {
+      if (macawCycle !== undefined) {
         capybaraScrap = currentCapybaraScrap(session);
-        const cycle = requireMacawCoordinationCycle(session, timestamp);
+        const cycle = macawCycle;
         const ledger = parseMacawRepairLedger(session.get('macawRepairs'));
         const fuelled = session.get('shuttleFuelled');
         if (!ledger || !isRecord(fuelled)) {
@@ -1588,7 +1600,7 @@ export function createPermissionedDismantlingCallables(
       if (target.revision === Number.MAX_SAFE_INTEGER) {
         precondition('The target ship revision cannot advance safely.');
       }
-      const nextFingerprint = targetFingerprint(result.targetDamage, result.targetResources);
+      const nextFingerprint = targetFingerprint(result.targetDamage, result.targetResources, session.get('currentTurn'));
       const appliedAt = serverTimestamp();
       const reply: PermissionedDismantlingApplyReply = {
         status: 'applied',
