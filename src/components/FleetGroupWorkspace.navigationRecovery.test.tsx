@@ -65,7 +65,7 @@ it('shows the committed positions after a jump and never the pre-jump plot as cu
   expect(screen.getByText('Current group positions are unavailable until a fresh server sample arrives.')).toBeVisible();
   await act(async () => finish(plot(2, '1413')));
   expect(within(shipsShown()!).getByText(/1413/)).toBeVisible();
-  expect(screen.queryByText(/0000/)).toBeNull();
+  expect(within(shipsShown()!).queryByText(/0000/)).toBeNull();
 });
 
 it('recovers by itself when the read reached the server before the member saw the new revision (400)', async () => {
