@@ -5,6 +5,8 @@ import { navigationStateDocumentPath } from './navigationProjection';
 import { isPursuitEmergencyWindowAuthority } from './pursuitEmergencyWindow';
 import { sessionDebriefProjection } from './sessionDebrief';
 import { fleetGroupRecord } from './fleetGroups';
+import { NEBULA_EDITION_RULES, parseNebulaJumpState, type NebulaEdition } from './nebulaJump';
+import { parseShipActionClosure } from './shipActionClosures';
 
 function wire(value: unknown): unknown {
   if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {
@@ -61,6 +63,37 @@ function closedHistorySession(session: DocumentSnapshot, sessionId: string,
     ...(projected.gameOutcome !== undefined ? { gameOutcome: projected.gameOutcome } : {}),
     ...(debriefSnapshot ? { debriefSnapshot } : {}),
   }) as Record<string, unknown>;
+}
+
+/**
+ * The ship a crew member is leaving after it was lost in the Deep Nebula, when
+ * that ship is still one of the reader's own vessels: the loss screen then
+ * shows the face the crew rolled in the open (613-A-parity).
+ */
+function nebulaLossShipId(session: DocumentSnapshot, actor: DocumentSnapshot,
+  vesselIds: readonly string[]): string | undefined {
+  const escape = actor.get('escapeState') as { readonly shipId?: unknown } | undefined;
+  const shipId = typeof escape?.shipId === 'string' ? escape.shipId : undefined;
+  if (actor.get('role') !== 'player' || !shipId || !vesselIds.includes(shipId)) return undefined;
+  const closures = session.get('shipActionClosures') as Record<string, unknown> | undefined;
+  return parseShipActionClosure(closures?.[shipId])?.reason === 'lost-in-nebula' ? shipId : undefined;
+}
+
+/**
+ * The lost ship's open die face and the printed rules edition it was rolled
+ * under. The scouting bonus, earlier losses and total stay on the server. A
+ * malformed attempt record shows no face rather than failing the member read.
+ */
+function memberNebulaLoss(stored: DocumentSnapshot, shipId: string) {
+  let attempt;
+  try {
+    attempt = parseNebulaJumpState(stored.exists ? stored.data() : undefined).attempts[shipId];
+  } catch {
+    return undefined;
+  }
+  const edition = (Object.keys(NEBULA_EDITION_RULES) as NebulaEdition[])
+    .find(key => NEBULA_EDITION_RULES[key].threshold === attempt?.threshold);
+  return attempt?.outcome === 'lost' && edition ? { shipId, face: attempt.die, edition } : undefined;
 }
 
 /** Whether the fleet is split, and the reader's whole group and its lineage, read with the same snapshot. */
@@ -151,20 +184,25 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         pursuitEmergencyGroupIds = isPursuitEmergencyWindowAuthority(authority) ? [...authority.groupIds]
           : groups.docs.length > 1 ? [] : undefined;
       }
+      const lostShipId = nebulaLossShipId(session, actor, scope.vesselIds);
+      const nebulaLoss = lostShipId
+        ? memberNebulaLoss(await tx.get(db.doc(`sessions/${sessionId}/serverState/nebulaJumps`)), lostShipId)
+        : undefined;
       const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid'),
         ...(session.get('dradisContactGroupId') !== undefined
           ? { dradisContactGroupId: session.get('dradisContactGroupId') } : {}),
         ...(pursuitEmergencyGroupIds ? { pursuitEmergencyGroupIds } : {}) };
+      const projected = withReaderDebrief(session, wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
+        presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
+        ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId),
+        ...(awaitingPlacement ? { fleetGroupVesselIds: [] } : {}) })) as Record<string, unknown>,
+      scope.groupId, actor.get('role') === 'gm');
       return {
         type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
         connectionGeneration: actor.get('connectionGeneration') ?? 1,
         assignedRoleId: actor.get('assignedRoleId') ?? null,
         activeConsoleRoleId: actor.get('activeConsoleRoleId') ?? null,
-        session: withReaderDebrief(session, wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
-          presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
-          ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId),
-          ...(awaitingPlacement ? { fleetGroupVesselIds: [] } : {}) })) as Record<string, unknown>,
-        scope.groupId, actor.get('role') === 'gm'),
+        session: nebulaLoss ? { ...projected, currentMemberNebulaLoss: nebulaLoss } : projected,
       };
     }, { readOnly: true });
   };
