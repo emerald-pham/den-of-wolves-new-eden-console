@@ -3775,6 +3775,32 @@ it('offers the facilitator Reclaim control only once the GM roster shows nobody 
 // Executive Officer, who now holds the Admiral role. The server lets the
 // current Executive Officer reclaim it and refuses the former one, so Shuttle
 // control offers the transfer to the player who holds the printed role.
+// R5R-N2: the printed role a player holds is read as the server reads it: the
+// assigned role, or an active Press Officer console. Any other active console
+// does not make a seated player the craft's printed owner.
+it('offers no transfer to a seated player whose only claim to the printed role is an active console', () => {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', activeRoleIds: ['admiral', 'executive-officer'],
+    shuttleDockings: [{ shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' }],
+    shuttleVisitLog: [{ id: 'visit-pallas', shuttleId: 'pallas', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' }],
+    shuttleControl: { pallas: {
+      shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo-1', holderUid: 'xo-1', revision: 3,
+    } },
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  state.setMe({ ...state.me!, uid: 'u1', displayName: 'Console visitor', assignedRoleId: null,
+    activeConsoleRoleId: 'executive-officer', fleetGroupId: 'fleet-1' });
+  render(<MemoryRouter initialEntries={['/shuttles/pallas']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(within(control).queryByRole('button', { name: 'Hand off control' })).not.toBeInTheDocument();
+  expect(within(control).queryByRole('button', { name: 'Reclaim control' })).not.toBeInTheDocument();
+});
+
 it('offers Reclaim control to the current printed owner, not the stale custody owner, after a role swap', async () => {
   const user = userEvent.setup();
   const state = useSessionStore.getState();
