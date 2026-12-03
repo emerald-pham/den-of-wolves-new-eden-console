@@ -1,5 +1,7 @@
 import type { DocumentSnapshot } from 'firebase-admin/firestore';
+import { HttpsError } from 'firebase-functions/v2/https';
 import { commandError } from './commandErrors';
+import { FLEET_SHIP_NAMES, isFleetShipId } from './shipConfetti';
 
 export interface PursuitEmergencyWindowMarker {
   readonly type: 'pursuit-emergency-window';
@@ -82,13 +84,63 @@ export function publicPursuitEmergencyWindow(
   };
 }
 
+/**
+ * The ships of the paused part, in printed fleet order, while the fleet is split
+ * (#655). Undefined when the whole fleet is paused, or the stored list is malformed.
+ */
+export function pursuitEmergencyPausedShipIds(
+  session: Pick<DocumentSnapshot, 'get'>,
+): readonly string[] | undefined {
+  const value = session.get('pursuitEmergencyPausedShipIds');
+  if (!Array.isArray(value) || value.length === 0 || new Set(value).size !== value.length ||
+      !value.every((id) => typeof id === 'string' && isFleetShipId(id))) return undefined;
+  return Object.keys(FLEET_SHIP_NAMES).filter((id) => (value as readonly string[]).includes(id));
+}
+
+/**
+ * The ships of the part a window pauses, for the session-root field (#655). The root
+ * is facilitator-only, and the member projection never copies it. Undefined (clear
+ * the field) when there is no window or it reaches every part of the fleet in play.
+ */
+export function pursuitEmergencyPausedPartShipIds(
+  window: Pick<PursuitEmergencyWindowAuthority, 'groupIds'> | undefined,
+  groups: readonly { readonly id: string; readonly vesselIds: readonly string[] }[],
+  activeVesselIds: readonly string[],
+): readonly string[] | undefined {
+  const inPlay = (group: { readonly vesselIds: readonly string[] }) =>
+    group.vesselIds.filter((id) => activeVesselIds.includes(id));
+  const paused = window ? groups.filter((group) => window.groupIds.includes(group.id)) : [];
+  const unaffected = window ? groups.filter((group) => !window.groupIds.includes(group.id) && inPlay(group).length > 0) : [];
+  const shipIds = paused.flatMap(inPlay);
+  if (shipIds.length === 0 || unaffected.length === 0) return undefined;
+  return Object.keys(FLEET_SHIP_NAMES).filter((id) => shipIds.includes(id));
+}
+
+function shipList(shipIds: readonly string[]): string {
+  const names = shipIds.map((id) => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[id] ?? id);
+  return names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
+}
+
+const PURSUIT_EMERGENCY_PAUSE =
+  'Gameplay is paused while the facilitator decides whether to offer an emergency jump';
+
+/**
+ * The whole fleet holds while the facilitator decides (#655): declining ends the game
+ * for every part. While the fleet is split the refusal names the paused part.
+ */
 export function requirePursuitEmergencyWindowAbsent(
   session: Pick<DocumentSnapshot, 'get'>,
 ): void {
   if (!pursuitEmergencyWindowMarker(session)) return;
-  throw commandError(
+  const pausedShipIds = pursuitEmergencyPausedShipIds(session);
+  throw new HttpsError(
     'failed-precondition',
-    'Gameplay is paused while the facilitator decides whether to offer an emergency jump.',
-    'invalid-phase',
+    pausedShipIds
+      ? `${PURSUIT_EMERGENCY_PAUSE} to the part of the fleet with the ${shipList(pausedShipIds)}.`
+      : `${PURSUIT_EMERGENCY_PAUSE}.`,
+    {
+      commandError: 'invalid-phase', reason: 'pursuit-emergency-window',
+      ...(pausedShipIds ? { pausedShipIds: [...pausedShipIds] } : {}),
+    },
   );
 }

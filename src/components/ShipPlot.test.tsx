@@ -362,3 +362,46 @@ it('triggers an unknown contact from the expanded DRADIS perspective ship (#648)
   await user.click(within(effects).getByRole('button', { name: /trigger unknown contact/i }));
   expect(triggerDradisContact).toHaveBeenCalledWith('icebreaker');
 });
+
+// #655: while the fleet is split, the GM DRADIS control names the part a contact reaches.
+function setUpGmDradis(extra: Record<string, unknown>) {
+  const session = {
+    id: 's1', name: 'Table one', joinCode: '4821', phase: 'active' as const, ownerUid: 'u1',
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    activeVesselIds: ['aegis', 'dione', 'icebreaker', 'quellon'], ...extra,
+  };
+  useSessionStore.getState().setIdentity(session, {
+    uid: 'u1', sessionId: 's1', displayName: 'GM', role: 'gm', seatId: null,
+    joinedAt: '2026-01-01T00:00:00.000Z',
+  });
+  useSessionStore.getState().setGmInstance({
+    id: 'gm-1', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
+    deviceLabel: 'Mac / Chrome', claimedAt: '2026-01-01T00:00:00.000Z',
+  });
+  useSessionStore.getState().setConnection('live');
+  return session;
+}
+
+it('names the part of a split fleet that an unknown contact will reach (#655)', async () => {
+  const user = userEvent.setup();
+  const session = setUpGmDradis({ shipFleetGroupIds: {
+    aegis: 'fleet-1', dione: 'fleet-1', icebreaker: 'fleet-2', quellon: 'fleet-2',
+  } });
+  render(<ShipPlot hostile={false} aboard viewerId="quellon" ambientSession={session} />);
+
+  await user.click(screen.getByRole('button', { name: /zoom into dradis/i }));
+  const effects = screen.getByRole('region', { name: /gm dradis effects/i });
+  expect(effects).toHaveTextContent('Fleet split // a contact reaches only the part of the fleet with the Icebreaker and Quellon.');
+});
+
+it('names no part while the fleet is together (#655)', async () => {
+  const user = userEvent.setup();
+  const session = setUpGmDradis({ shipFleetGroupIds: {
+    aegis: 'fleet-1', dione: 'fleet-1', icebreaker: 'fleet-1', quellon: 'fleet-1',
+  } });
+  render(<ShipPlot hostile={false} aboard viewerId="quellon" ambientSession={session} />);
+
+  await user.click(screen.getByRole('button', { name: /zoom into dradis/i }));
+  const effects = screen.getByRole('region', { name: /gm dradis effects/i });
+  expect(effects).not.toHaveTextContent(/part of the fleet/i);
+});

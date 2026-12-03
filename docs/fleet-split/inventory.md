@@ -274,3 +274,31 @@ authority, projection or rules need a failing test first and an independent risk
 - **Evidence limit.** Severity is based on reading the code, not on a gameplay run. The
   attack-defender item and the "remote console" item were traced through their helpers,
   not reproduced in a test.
+
+## Rules reading: the pursuit emergency pause while the fleet is split (#655)
+
+- **Sources.** Facilitator's Guide v1.1, "Other adjudications" (split fleet) and the
+  emergency jump procedure; Player's Guide v1.1, pursuit track. In paraphrase: after a
+  split each part keeps its own pursuit score and players may not communicate between
+  parts; pursuit reaching 10 ends the game in failure; an emergency jump may be offered
+  when it does, and is not required. The rules print no pause; the pause is the console's
+  hold while the facilitator decides.
+- **Ambiguity.** The rules do not say whether one part reaching 10 ends the game for
+  every part, or whether the other part plays on while the facilitator decides.
+- **Chosen reading: the whole fleet holds, and the refusal names the paused part.** The
+  console already treats one part reaching 10 as the end of the game for everyone:
+  declining the emergency jump (or having no ship that can make one) records a
+  fleet-wide failure. The decision therefore settles the whole room's outcome, so the
+  fail-closed reading keeps every part paused until it is made. There is also one shared
+  navigation record: the window is tied to its navigation revision, so a jump or move
+  by the other part would invalidate the facilitator's pending decision.
+- **What the player sees.** While the fleet is split, the refusal reads "Gameplay is
+  paused while the facilitator decides whether to offer an emergency jump to the part of
+  the fleet with the …", naming the paused part's ships. The server stores those ships
+  on the facilitator-only session root as `pursuitEmergencyPausedShipIds`, written and
+  cleared with the root marker; the member projection never copies it. An unsplit fleet
+  keeps the original wording. Naming the paused part tells the other part that an
+  emergency decision is open, which the ticket accepts as the alternative to admitting
+  its commands; the member alarm itself still reaches only the paused part (#648).
+- **Not changed.** The pause still applies to every command it covered before; no
+  command is newly admitted.

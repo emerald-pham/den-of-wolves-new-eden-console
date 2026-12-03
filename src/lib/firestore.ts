@@ -1648,7 +1648,7 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
   const commandReasons = ['no-configured-executive-officer', 'executive-officer-disconnected',
     'no-current-executive-officer', 'waiting-for-commander', 'waiting-for-force-field',
     'no-targets', 'uncharged', 'damaged', 'damage-unknown',
-    'no-configured-admiral', 'no-current-admiral', 'admiral-disconnected'];
+    'no-configured-admiral', 'no-current-admiral', 'admiral-disconnected', 'aegis-in-other-part'];
   const forceStatuses = ['pending', 'selected', 'passed', 'unavailable', 'not-needed'];
   const forceReasons = ['no-current-captain', 'ambiguous-current-captain', 'gorgoneion-not-admitted',
     'projector-not-ready', 'captain-berth-unavailable', 'not-recorded'];
@@ -1680,7 +1680,7 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
     const rangeActors = range ? actors(range.actors) : null;
     const rangeStatuses = ['pending', 'targets-required', 'committed', 'passed', 'unavailable', 'auto-passed'];
     const rangeReasons = ['automatic-progress-pending', 'no-configured-executive-officer', 'no-configured-admiral',
-      'no-current-executive-officer', 'no-current-admiral', 'malformed-current-range'];
+      'no-current-executive-officer', 'no-current-admiral', 'malformed-current-range', 'aegis-in-other-part'];
     if (!range || !rangeActors || !ranges.includes(String(range.range)) || !rangeStatuses.includes(String(range.status)) ||
         (range.actionCount !== undefined && (!Number.isSafeInteger(range.actionCount) || (range.actionCount as number) < 0)) ||
         (range.selectedActionCount !== undefined && (!Number.isSafeInteger(range.selectedActionCount) ||

@@ -1,3 +1,4 @@
+import { SHIPS } from '@/data/ships';
 /**
  * Stable client-facing classification for callable command failures.
  *
@@ -170,6 +171,25 @@ export function isFleetPartitionHold(cause: unknown): boolean {
   return rawCode(cause) === 'failed-precondition' && details(cause)?.reason === 'fleet-partition-unconfirmed';
 }
 
+const PURSUIT_EMERGENCY_PAUSE =
+  'Gameplay is paused while the facilitator decides whether to offer an emergency jump';
+
+/**
+ * The pursuit emergency pause holds the whole fleet (#655). While the fleet is
+ * split the server names the paused part's ships; only known ships are named.
+ */
+function pursuitEmergencyPauseMessage(cause: unknown): string | undefined {
+  const value = details(cause);
+  if (rawCode(cause) !== 'failed-precondition' || value?.reason !== 'pursuit-emergency-window') return undefined;
+  const ids = (value as { readonly pausedShipIds?: unknown }).pausedShipIds;
+  const names = Array.isArray(ids) && ids.length > 0
+    ? ids.map(id => typeof id === 'string' ? SHIPS.find(ship => ship.id === id)?.name : undefined)
+    : undefined;
+  if (!names || names.some(name => name === undefined)) return `${PURSUIT_EMERGENCY_PAUSE}.`;
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  return `${PURSUIT_EMERGENCY_PAUSE} to the part of the fleet with the ${list}.`;
+}
+
 export function normalizeCommandError(cause: unknown): NormalizedCommandError {
   const code = rawCode(cause);
   const explicit = detailKind(cause);
@@ -182,6 +202,8 @@ export function normalizeCommandError(cause: unknown): NormalizedCommandError {
     ? 'Capybara’s damage deck is exhausted. Ask the facilitator to rule on the next damage result.'
     : isFleetPartitionHold(cause)
     ? `Cycle advance held: a fleet group has ships in more than one system. ${FLEET_PARTITION_HOLD.remedy}`
+    : pursuitEmergencyPauseMessage(cause) !== undefined
+    ? pursuitEmergencyPauseMessage(cause)!
     : kind === 'unknown' && !isFirebaseCode &&
     typeof cause === 'object' && cause !== null && 'message' in cause &&
     typeof cause.message === 'string'

@@ -107,6 +107,7 @@ import { hasActiveTurnTimer, phaseForSession, turnPhaseReadout } from '@/lib/tur
 import { facilitatorQueueFor } from '@/lib/facilitatorQueue';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { FLEET_PARTITION_HOLD, isFleetPartitionHold, normalizeCommandError } from '@/lib/commandErrors';
+import { unconfirmedFleetPartitionGroupIds } from '@/lib/fleetPartitionWarning';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   resetSessionWaiver,
@@ -2756,6 +2757,14 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   : 'Replay last transmission // Everyone'}
               </button>
             </div>
+            {partitionHoldTurn !== currentTurn && !endgameEvaluation && currentTurn > 0 &&
+              unconfirmedFleetPartitionGroupIds(session).length > 0 && (
+              <section className="gm-event-alert gm-event-alert--critical" aria-label="Fleet partition warning">
+                <p>Fleet partition unconfirmed // the cycle will hold at Advance</p>
+                <p>{FLEET_PARTITION_HOLD.reason}</p>
+                <p>{FLEET_PARTITION_HOLD.remedy}</p>
+              </section>
+            )}
             {partitionHoldTurn === currentTurn && (
               <section className="gm-event-alert gm-event-alert--critical" aria-label="Cycle advance hold">
                 <p>Cycle held // fleet partition unconfirmed</p>
