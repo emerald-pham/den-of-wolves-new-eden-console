@@ -8229,4 +8229,43 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   /* A counter's value takes the row above its - and + buttons. */
   .gm-console .ship-counter__controls { grid-template-columns: 1fr 1fr; }
   .gm-console .ship-counter__controls > strong { grid-column: 1 / -1; grid-row: 1; text-align: center; font-size: min(1em, 8vw); }
+  /* Live states with player names (round 3): Wolf choice actors, election candidates and
+     voters, and mission participants stop where a 17-letter surname (FEATHERSTONEHAUGH) still
+     fits a line; each stays above its default-text size on a 320px phone. */
+  .gm-console .gm-wolf-decisions { padding-inline: 8px; }
+  .gm-console .gm-wolf-decisions__actor { font-size: min(1em, 4.8vw); }
+  .gm-console .presidential-election-workspace,
+  .gm-console .presidential-election-workspace fieldset { padding-inline: 8px; }
+  .gm-console .presidential-election-workspace ul { padding-inline-start: 12px; }
+  .gm-console .presidential-election-workspace li { font-size: min(1rem, 4.6vw); }
+  .gm-console .presidential-election-workspace fieldset label { font-size: min(0.68rem, 4vw); }
+  .gm-console .gm-mutiny-recovery fieldset,
+  .gm-console .away-mission-start-panel__roster { margin-inline: 0; padding-inline: 8px; }
+  .gm-console .gm-mutiny-recovery button { padding-inline: 8px; font-size: min(1em, 5vw); }
+  .gm-console .away-mission-start-panel > label { display: grid; gap: 0.35rem; min-width: 0; }
+  .gm-console .away-mission-start-panel__roster legend,
+  .gm-console .away-mission-start-panel__participant,
+  .gm-console .away-mission-start-panel__leader { font-size: min(1em, 4.6vw); }
+  /* A closed native select shows one line, so these selects draw their own arrow and wrap
+     their chosen text at spaces, as the election selects do on phones (ticket 650). */
+  .gm-console :is(.gm-mutiny-recovery, .away-mission-start-panel) select {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: auto;
+    padding: min(0.55rem, 8.8px);
+    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
+    font-size: min(0.9rem, 5vw);
+    white-space: normal;
+    appearance: none;
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
+      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
+    background-position:
+      right calc(min(0.55rem, 8.8px) + 0.35em) center,
+      right min(0.55rem, 8.8px) center;
+    background-size: 0.35em 0.35em;
+    background-repeat: no-repeat;
+  }
 }

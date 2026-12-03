@@ -13,6 +13,9 @@
 .fleet-group-workspace fieldset label { display: flex; flex: 1 1 10rem; align-items: center; gap: 0.6rem; min-width: min(100%, 10rem); min-height: 44px; padding: 0.35rem 0.45rem; color: var(--cic-ink); font: 16px/1.35 var(--cic-mono); cursor: pointer; }
 .fleet-group-workspace fieldset input[type="checkbox"] { appearance: auto; flex: 0 0 20px; width: 20px; height: 20px; min-width: 20px; min-height: 20px; margin: 0; accent-color: var(--cic-cyan); }
 .fleet-group-workspace__tool { min-width: 0; margin-block: 1rem; }
+/* Ticket 617: on phones, group notes stop where a 17-letter surname still fits a line at
+   enlarged text; 6vw is above the default text size on a 320px phone, so default text is unchanged. */
+@media (max-width: 42rem) { .fleet-group-workspace :is(p, li) { font-size: min(1em, 6vw); } }
 @media (max-width: 480px) { .fleet-group-workspace { padding: 0.75rem; } .fleet-group-workspace__actions button { width: 100%; } .fleet-group-workspace fieldset { padding-inline: 0.5rem; } }
 @media (orientation: landscape) and (max-height: 480px) { .fleet-group-workspace { padding: 0.75rem; } .fleet-group-workspace fieldset { gap: 0.2rem 0.4rem; } .fleet-group-workspace fieldset label { flex-basis: 9rem; } .fleet-group-workspace__actions { gap: 0.5rem; } }
 @media (prefers-reduced-motion: reduce) { .fleet-group-workspace * { animation: none; transition: none; } }
