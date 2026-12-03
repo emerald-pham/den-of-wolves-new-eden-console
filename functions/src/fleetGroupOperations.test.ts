@@ -25,6 +25,27 @@ it('automatically rejoins only groups at the same authoritative system and keeps
   expect(plan.memberGroups).toEqual({ alice: 'fleet-1', bob: 'fleet-1', cara: 'fleet-3' });
 });
 
+// #629 (coordinator follow-up): a part with no ship left in play has nothing to surround and
+// holds its score (srvfix assumption 1), so a rejoin never takes that score over a part in play.
+it('keeps the highest score among parts still in play when groups rejoin (#629)', () => {
+  const ships = ['aegis', 'dione', 'icebreaker'];
+  const groups: Parameters<typeof planFleetPartition>[1] = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['alice'], memberShipIds: { alice: 'aegis' } },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] },
+    { id: 'fleet-3', vesselIds: ['icebreaker'], memberUids: ['cara'], memberShipIds: { cara: 'icebreaker' } },
+  ];
+  const nav = navigationState({ shipGalacticCoordinates: { aegis: '1413', dione: '1413', icebreaker: '0000' },
+    pursuitGroups: { 'fleet-1': 3, 'fleet-2': 5, 'fleet-3': 1 },
+    pursuitGroupDistances: { 'fleet-1': 1, 'fleet-2': 1, 'fleet-3': 0 } }, ships);
+  const plan = planFleetPartition(nav, groups,
+    [{ uid: 'alice', groupId: 'fleet-1', shipId: 'aegis' }, { uid: 'cara', groupId: 'fleet-3', shipId: 'icebreaker' }],
+    ships, (shipId) => shipId === 'dione');
+  expect(plan.navigation.pursuitGroups).toEqual({ 'fleet-1': 3, 'fleet-3': 1 });
+  expect(plan.navigation.pursuitGroupDistances).toEqual({ 'fleet-1': 1, 'fleet-3': 0 });
+  expect(plan.rejoins).toEqual([{ coordinate: '1413', survivingGroupId: 'fleet-1', absorbedGroupIds: ['fleet-2'],
+    pursuitBefore: { 'fleet-1': 3, 'fleet-2': 5 }, pursuitAfter: 3 }]);
+});
+
 it('shares only server-owned scanned coordinates to an explicit current-group ship subset', () => {
   const plan = planKnownSystemSharing({
     groups: [

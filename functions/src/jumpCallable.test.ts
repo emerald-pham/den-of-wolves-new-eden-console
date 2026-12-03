@@ -4208,6 +4208,26 @@ it('measures a facilitator move from the ships still in play, not a destroyed de
   }));
 });
 
+// #629 (coordinator follow-up): a rejoin never takes the score of a part with no ship in play.
+it('keeps the in-play part\'s score when it rejoins a part whose ships were all destroyed (#629)', async () => {
+  const wrecks = ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
+  mock.fleetPartitionRevision = 1;
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: wrecks, memberUids: [] },
+  ];
+  mock.damage = Object.fromEntries(wrecks.map((shipId) => [shipId, { damagedSystemIds: [], destroyed: true }]));
+  mock.pursuitGroups = { 'fleet-1': 3, 'fleet-2': 6 };
+
+  await (jumpCallables as unknown as { confirmFleetPartition: { run: (request: unknown) => Promise<unknown> } })
+    .confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', requestId: 'rejoin-wrecks',
+      expectedNavigationRevision: 0 }));
+
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/serverState/navigation', expect.objectContaining({
+    pursuitGroups: { 'fleet-1': 3 },
+  }));
+});
+
 // b2fix4 finding 6: the left-play rule reads the session with the jump's own
 // damage applied, so an adjudicated jump that raises its group to 10 and
 // destroys the group's last ship in play records no pursuit-limit failure.
