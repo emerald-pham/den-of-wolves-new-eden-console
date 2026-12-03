@@ -32,7 +32,8 @@ describe('pursuit emergency pause admission (#655)', () => {
     expect(error).toMatchObject({
       code: 'failed-precondition',
       message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
-      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', fleetSplit: true },
+      // #655 review 6 N1: the token names a ruling, not the pursuit emergency window.
+      details: { commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true },
     });
     expect((error as { details: Record<string, unknown> }).details).not.toHaveProperty('pausedShipIds');
     expect((error as Error).message).not.toMatch(/AEGIS|Dione/);
@@ -71,7 +72,7 @@ describe('pursuit emergency pause admission (#655)', () => {
       pursuitEmergencyPausedShipIds: ['aegis', 'dione'] });
     expect(error).toMatchObject({
       message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
-      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', fleetSplit: true },
+      details: { commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true },
     });
     expect((error as { details: Record<string, unknown> }).details).not.toHaveProperty('windowStatus');
   });

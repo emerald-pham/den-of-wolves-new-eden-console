@@ -149,6 +149,18 @@ describe('normalizeCommandError', () => {
     });
   });
 
+  // Review 6 N1: a split fleet's refusal carries a token that names a ruling, not the emergency.
+  it('reads the generic fleet ruling pause from its own token', () => {
+    expect(normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true },
+    })).toMatchObject({
+      kind: 'invalid-phase',
+      message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+    });
+  });
+
   it('keeps a split fleet\'s refusal generic even if a window status arrives', () => {
     expect(normalizeCommandError({
       code: 'functions/failed-precondition',

@@ -2038,9 +2038,36 @@ describe('jump refusals during a split fleet\'s pursuit emergency (#655 N1)', ()
     expect(refusal).toMatchObject({
       code: 'failed-precondition',
       message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
-      details: expect.objectContaining({ commandError: 'invalid-phase', reason: 'pursuit-emergency-window', fleetSplit: true }),
+      details: expect.objectContaining({ commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true }),
     });
-    expect(JSON.stringify(refusal)).not.toMatch(/emergency decision|facilitator offer|AEGIS|aegis|offered|awaiting/i);
+    // Review 6 N1: not even the reason token names the pursuit emergency.
+    expect(JSON.stringify(refusal)).not.toMatch(/pursuit|emergency|facilitator offer|AEGIS|aegis|offered|awaiting/i);
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  // Review 6 N3: once the facilitator has offered the jump, the decision is made; the
+  // paused part may take only the offered emergency jump until pursuit drops below 10.
+  it.each([
+    ['split', true],
+    ['unsplit', false],
+  ] as const)('tells the paused part of the %s fleet only the offered emergency jump is allowed during the offer', async (_label, split) => {
+    if (split) splitWindow('offered');
+    else {
+      mock.pursuitGroups = { 'fleet-1': 10 };
+      mock.pursuitEmergencyWindow = {
+        type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+        navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+      };
+    }
+    mock.grantedShipId = 'aegis';
+    const refusal = await jumpShip.run(request({
+      ...data, requestId: `paused-part-plain-jump-offered-${split}`, destination: '5143',
+    })).then(() => undefined, (error: unknown) => error);
+    expect(refusal).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Jump actions are paused until pursuit drops below 10. Only the offered emergency jump is allowed.',
+      details: expect.objectContaining({ commandError: 'invalid-phase' }),
+    });
     expect(mock.update).not.toHaveBeenCalled();
   });
 
