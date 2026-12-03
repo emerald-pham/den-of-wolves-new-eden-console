@@ -434,6 +434,45 @@ describe('a consent bound to what the purge reads (#623)', () => {
   });
 });
 
+describe('consent lifetime pins (#623 re-review)', () => {
+  it('re-records the live vessel revision when the captain consents again at unchanged values (R-N1)', async () => {
+    await consentCommissarPurge.run(request(consentRequest, captainUid));
+    // A resources-only write moved Icebreaker to revision 1; a 0.5.92 Commissar tab still compares revisions.
+    mock.documents.get(`sessions/${sessionId}`)!.vesselActionRevisions = { icebreaker: 1 };
+
+    await expect(consentCommissarPurge.run(request({ ...consentRequest, requestId: 'consent-again', expectedRevision: 1 },
+      captainUid))).resolves.toMatchObject({ status: 'committed', consented: true });
+    expect(mock.documents.get(`sessions/${sessionId}/commissarPurgeState/current`)).toMatchObject({
+      consents: { icebreaker: { turn: 1, vesselRevision: 1, unrest: 2, survivors: 40000 } },
+    });
+    expect(mock.documents.get(`sessions/${sessionId}/commissarPurgeAuthority/${commissarUid}`)).toMatchObject({
+      consents: { icebreaker: { turn: 1, vesselRevision: 1 } },
+    });
+  });
+
+  it('revives a same-cycle consent when a facilitator returns unrest to the consented value (R-N3)', async () => {
+    await consentCommissarPurge.run(request(consentRequest, captainUid));
+    mock.documents.get(`sessions/${sessionId}`)!.shipUnrest = { icebreaker: 3 };
+    await expect(applyCommissarPurge.run(request(purgeRequest)))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    mock.documents.get(`sessions/${sessionId}`)!.shipUnrest = { icebreaker: 2 };
+    await expect(applyCommissarPurge.run(request({ ...purgeRequest, requestId: 'purge-after-return' })))
+      .resolves.toMatchObject({ status: 'committed', population: 37000, unrest: 1 });
+  });
+
+  it('ends a consent at the next cycle even with unrest and survivors unchanged (R-N4)', async () => {
+    await consentCommissarPurge.run(request(consentRequest, captainUid));
+    mock.documents.get(`sessions/${sessionId}`)!.currentTurn = 2;
+
+    await expect(getCommissarPurgeAuthority.run(request({ sessionId }, captainUid)))
+      .resolves.toMatchObject({ role: 'captain', consented: false });
+    mock.update.mockClear();
+    await expect(applyCommissarPurge.run(request(purgeRequest)))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('the authority revision while the fleet is split (#623 risk review N4)', () => {
   it('reports only the revisions of ships in the viewer’s own part', async () => {
     Object.assign(mock.documents.get(`sessions/${sessionId}`)!, {

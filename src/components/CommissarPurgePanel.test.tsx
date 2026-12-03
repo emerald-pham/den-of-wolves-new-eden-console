@@ -212,6 +212,22 @@ describe('a consent bound to the unrest and survivors it was given at (#623)', (
     expect(screen.getByRole('status')).toHaveTextContent(/^Consent recorded for Icebreaker/);
   });
 
+  it('names the consent the captain gave, not the ship\'s live revision (R-N2)', async () => {
+    useSessionStore.getState().setIdentity(movedOn() as never, useSessionStore.getState().me!);
+    const authority = {
+      sessionId: 's1', role: 'captain', revision: 3, shipId: 'icebreaker', captainRoleId: 'icebreaker-captain',
+      consented: true, consentTurn: 1, consentVesselRevision: 0, consentUnrest: 2, consentSurvivors: 40000,
+      usedThisTurn: false,
+    } as never;
+    refreshCommissarPurgeAuthority.mockImplementation(async () => {
+      useSessionStore.getState().setCommissarPurgeAuthority(authority);
+      return authority;
+    });
+    render(<CommissarPurgePanel shipId="icebreaker" />);
+    await waitFor(() => expect(screen.getByRole('status'))
+      .toHaveTextContent(/^Consent recorded for Icebreaker this cycle\.$/));
+  });
+
   it('shows the captain their consent still stands after a write that left unrest and survivors alone', async () => {
     useSessionStore.getState().setIdentity(movedOn() as never, useSessionStore.getState().me!);
     const authority = {
