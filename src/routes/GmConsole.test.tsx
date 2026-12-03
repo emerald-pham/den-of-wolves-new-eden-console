@@ -1481,6 +1481,57 @@ it('holds the cycle control with a reason and remedy while the fleet partition i
   await waitFor(() => expect(within(turnControls).queryByRole('region', { name: 'Cycle advance hold' })).not.toBeInTheDocument());
 });
 
+it('warns before Advance while a fleet group has ships in more than one system (#655)', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 2,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' },
+    shipGalacticCoordinates: { aegis: '5143', dione: '1096', shepherd: '1096' } });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const turnControls = await screen.findByRole('region', { name: /cycle controls/i });
+  const warning = within(turnControls).getByRole('region', { name: 'Fleet partition warning' });
+  expect(within(warning).getByText('Fleet partition unconfirmed // the cycle will hold at Advance')).toBeVisible();
+  expect(within(warning).getByText('A fleet group has ships in more than one system.')).toBeVisible();
+  expect(within(warning).getByText('Confirm separated fleet groups in the fleet group panel, then advance the cycle.')).toBeVisible();
+  expect(advanceTurn).not.toHaveBeenCalled();
+});
+
+it('shows no partition warning while every fleet group is in one system (#655)', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 2,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' },
+    shipGalacticCoordinates: { aegis: '5143', dione: '5143', shepherd: '1096' },
+    shipDamage: {} });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const turnControls = await screen.findByRole('region', { name: /cycle controls/i });
+  expect(within(turnControls).queryByRole('region', { name: 'Fleet partition warning' })).not.toBeInTheDocument();
+});
+
+it('ignores a destroyed ship left in another system when warning about the partition (#655)', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 2,
+    activeVesselIds: ['aegis', 'dione'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1' },
+    shipGalacticCoordinates: { aegis: '5143', dione: '1096' },
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: true } } });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const turnControls = await screen.findByRole('region', { name: /cycle controls/i });
+  expect(within(turnControls).queryByRole('region', { name: 'Fleet partition warning' })).not.toBeInTheDocument();
+});
+
 it('offers local and shared replay controls for the current turn transmission', async () => {
   const user = userEvent.setup();
   const activeSession = useSessionStore.getState().session;

@@ -142,3 +142,13 @@ it('#628 names the seated Executive Officer as the Battle Sheet operator', () =>
   expect(screen.getByRole('group', { name: 'Command and Control decisions' }))
     .toHaveTextContent('AEGIS Executive Officer // Command and Control');
 });
+
+it('says AEGIS is in the other part of a split fleet rather than that no operator is at its post (#655)', () => {
+  render(<GmWolfDecisionSummary summary={{ ...pending,
+    commandAndControl: { status: 'unavailable', actors: [], reason: 'aegis-in-other-part' },
+  }} currentStep="targeting" players={players} available />);
+  const region = screen.getByRole('region', { name: 'Current attack choices' });
+  expect(within(region).getByRole('group', { name: 'Command and Control decisions' }))
+    .toHaveTextContent('AEGIS is in the other part of the fleet');
+  expect(region).not.toHaveTextContent('No Executive Officer at the current AEGIS command post');
+});

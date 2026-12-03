@@ -68,6 +68,7 @@ import {
   publicPursuitEmergencyWindow,
   pursuitEmergencyWindowAuthority,
   pursuitEmergencyWindowMarker,
+  pursuitEmergencyPausedPartShipIds,
   requirePursuitEmergencyWindowAbsent,
   type PursuitEmergencyWindowAuthority,
   type PursuitEmergencyWindowMarker,
@@ -4726,6 +4727,21 @@ function pursuitEmergencyWindowState(
   return authority;
 }
 
+/** The session-root field naming the part a pursuit emergency window pauses while the fleet is split (#655). */
+function pursuitEmergencyPausedPartPatch(
+  window: PursuitEmergencyWindow | undefined,
+  fleetGroups: readonly FleetGroupRecord[],
+  session: DocumentSnapshot,
+): { pursuitEmergencyPausedShipIds: string[] | FieldValue } {
+  const shipIds = pursuitEmergencyPausedPartShipIds(window, fleetGroups, activeVesselIdsForSession(session));
+  return { pursuitEmergencyPausedShipIds: shipIds ? [...shipIds] : FieldValue.delete() };
+}
+
+/** Clears the paused-part field with the root pursuit emergency marker (#655). */
+function clearPursuitEmergencyPausedPart(): { pursuitEmergencyPausedShipIds: FieldValue } {
+  return { pursuitEmergencyPausedShipIds: FieldValue.delete() };
+}
+
 function pursuitEmergencyGroupIds(
   navigation: NavigationState,
   fleetGroups: readonly FleetGroupRecord[],
@@ -5148,7 +5164,7 @@ function advanceTurnInTransaction(
       turnState: FieldValue.delete(),
       turnStartAnnouncement: FieldValue.delete(),
       pendingTeamAnnouncements: FieldValue.delete(),
-      pursuitEmergencyWindow: FieldValue.delete(),
+      pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart(),
       ...(expiredTurnResources
         ? {
           maintenanceCycles: expiredTurnResources.maintenanceCycles,
@@ -5188,6 +5204,7 @@ function advanceTurnInTransaction(
     turnPhase,
     ...(pendingEmergencyWindow ? {
       phase: 'active', pursuitEmergencyWindow: publicPursuitEmergencyWindow(pendingEmergencyWindow),
+      ...pursuitEmergencyPausedPartPatch(pendingEmergencyWindow, pursuitAuthority?.fleetGroups ?? [], session),
     } : {}),
     ...(turnState ? { turnState } : {}),
     fleetTicker,
@@ -21641,6 +21658,7 @@ export const moveShipToLocation = onCall<{
           ),
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+          ...clearPursuitEmergencyPausedPart(),
         } : {};
         writeWolfArrivalPressureForMovement(
           writes,
@@ -21681,6 +21699,7 @@ export const moveShipToLocation = onCall<{
           voyage33Movement: FieldValue.delete(),
           ...(movementDecision.window ? {
             pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
+            ...pursuitEmergencyPausedPartPatch(movementDecision.window, pursuitFleetGroups, session),
           } : {}),
           ...terminalWindowPatch,
           ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
@@ -22298,6 +22317,7 @@ export const jumpShip = onCall<{
               ),
               turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
               turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+          ...clearPursuitEmergencyPausedPart(),
             } : {};
             writeWolfArrivalPressureForMovement(
               writes, arrivalPressureRead, change.sessionId, emergencyGroups, nextNavigation, change.shipId,
@@ -22331,8 +22351,9 @@ export const jumpShip = onCall<{
               ...(emergencyDecision.window && !emergencyDamageTerminal ? {
                 phase: 'active',
                 pursuitEmergencyWindow: publicPursuitEmergencyWindow(emergencyDecision.window),
+                ...pursuitEmergencyPausedPartPatch(emergencyDecision.window, emergencyGroups, session),
               } : emergencyDecision.cleared || emergencyDamageTerminal
-                ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+                ? { pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart() } : {}),
               ...terminalWindowPatch,
               ...vesselActionRevisionPatch(change.shipId, revision), updatedAt: FieldValue.serverTimestamp(),
             });
@@ -22621,6 +22642,7 @@ export const jumpShip = onCall<{
           ),
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+          ...clearPursuitEmergencyPausedPart(),
         } : {};
         // Every read above, the mission opportunity's included, precedes this first write.
         supersedeEarlierFailure(identity.requestId);
@@ -22668,7 +22690,9 @@ export const jumpShip = onCall<{
           voyage33Movement: FieldValue.delete(),
           ...(movementDecision.window ? {
             pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
-          } : movementDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+            ...pursuitEmergencyPausedPartPatch(movementDecision.window, pursuitFleetGroups, session),
+          } : movementDecision.cleared
+            ? { pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart() } : {}),
           ...terminalWindowPatch,
           ...vesselActionRevisionPatch(change.shipId, revision),
           updatedAt: FieldValue.serverTimestamp(),
@@ -23456,6 +23480,7 @@ export const adjudicateFailedJump = onCall<{
           ),
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+          ...clearPursuitEmergencyPausedPart(),
         } : {};
         writeWolfArrivalPressureForMovement(
           writes, arrivalPressureRead, change.sessionId, pursuitFleetGroups, nextNavigation, shipId,
@@ -23500,7 +23525,9 @@ export const adjudicateFailedJump = onCall<{
           ...(movementDecision.window && !damageTerminal ? {
             phase: 'active',
             pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
-          } : movementDecision.cleared || damageTerminal ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+            ...pursuitEmergencyPausedPartPatch(movementDecision.window, pursuitFleetGroups, sessionAfterDamage),
+          } : movementDecision.cleared || damageTerminal
+            ? { pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart() } : {}),
           ...terminalWindowPatch,
           ...vesselActionRevisionPatch(shipId, revision),
           updatedAt: FieldValue.serverTimestamp(),
@@ -23881,7 +23908,8 @@ export const advanceTurn = onCall<{
               throw commandError('failed-precondition', 'No valid current server phase is available for the emergency decision.', 'invalid-phase');
             }
             writes.update(sessionRef, {
-              pursuitEmergencyWindow: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp(),
+              pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart(),
+              updatedAt: FieldValue.serverTimestamp(),
             });
             clearWindow();
             return committed({ currentTurn: existingEmergencyWindow.cycle, turnPhase: activePhase });
@@ -23901,7 +23929,7 @@ export const advanceTurn = onCall<{
               ),
               turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
               turnStartAnnouncement: FieldValue.delete(),
-              pursuitEmergencyWindow: FieldValue.delete(),
+              pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart(),
               updatedAt: FieldValue.serverTimestamp(),
             });
             clearWindow();
@@ -23921,6 +23949,7 @@ export const advanceTurn = onCall<{
           const publicOfferedWindow = publicPursuitEmergencyWindow(offeredWindow);
           writes.update(sessionRef, {
             pursuitEmergencyWindow: publicOfferedWindow,
+            ...pursuitEmergencyPausedPartPatch(offeredWindow, authority.fleetGroups, session),
             updatedAt: FieldValue.serverTimestamp(),
           });
           const protectedWindow = { pursuitEmergencyWindow: offeredWindow };
@@ -28722,7 +28751,10 @@ function wolfAttackDecisionSummary(
   const executiveOfficers = currentWolfAegisBattleSheetOperators(players, fleetGroupSnapshots, battleSheetOperator, state);
   const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
   const noConfiguredOperator = battleSheetOperator === 'admiral' ? 'no-configured-admiral' : 'no-configured-executive-officer';
-  const noCurrentOperator = battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
+  // #655: an AEGIS in the other part of a split fleet is named as such, not as a missing operator.
+  const aegisInOtherPart = !wolfAttackDefends(state, 'aegis');
+  const noCurrentOperator = aegisInOtherPart ? 'aegis-in-other-part'
+    : battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
   const actorForUid = (uid: unknown): WolfAttackDecisionActorProjection | undefined =>
     typeof uid === 'string' ? (() => {
       const player = players.find((candidate) => candidate.id === uid);
@@ -28790,7 +28822,9 @@ function wolfAttackDecisionSummary(
     // The targeting completion records a reason only for a missing Executive
     // Officer, so an `unavailable` record without one was uncharged, and a
     // `damaged` record names the damage state (#627).
-    const recordedReason = current?.reason === 'no-configured-executive-officer' ||
+    const recordedReason = (current?.reason === 'no-current-executive-officer' ||
+      current?.reason === 'no-current-admiral') && aegisInOtherPart ? noCurrentOperator
+      : current?.reason === 'no-configured-executive-officer' ||
       current?.reason === 'no-current-executive-officer' || current?.reason === 'no-configured-admiral' ||
       current?.reason === 'no-current-admiral' ? current.reason : undefined;
     const status = recorded === 'redirected' || recorded === 'passed' ? recorded : 'unavailable';
