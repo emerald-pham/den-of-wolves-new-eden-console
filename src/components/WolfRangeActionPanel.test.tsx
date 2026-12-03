@@ -219,8 +219,8 @@ it('explains each Wolf contact and the locked hits in plain words beside the tar
   expect(screen.queryByRole('option', { name: /^contact-/ })).not.toBeInTheDocument();
   expect(screen.getByText('Each Wolf contact is one Wolf ship, named by the fleet ship it is attacking.'))
     .toBeVisible();
-  expect(screen.getByText(/Your dice are rolled and locked: Missile launchers scored 1 hit of 2 damage\./))
-    .toBeVisible();
+  // The hits the locked dice scored are already listed per weapon (legend and damage per hit), so no second count.
+  expect(screen.getByText('Missile launchers deals 2 damage per hit.')).toBeVisible();
   expect(screen.getByText('Wolf ship types and the damage each has taken are not shown on this console yet.'))
     .toBeVisible();
 });
