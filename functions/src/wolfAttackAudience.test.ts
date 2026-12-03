@@ -368,4 +368,63 @@ describe('Wolf attack contacts and locked dice for the attacked part (#659)', ()
     expect(isWolfAttackMemberView({ ...view, status: 'resolved', currentStep: 'resolved', range: null })).toBe(false);
     expect(isWolfAttackMemberView({ ...view, lockedDice: [{ ...locked, range: 'boarding' }] })).toBe(false);
   });
+
+  // Batch D risk review 3, F1 and N6: the server commits a range by itself when
+  // nobody has a choice to make there. It records an automatic pass, an automatic
+  // resolution of the sources that act on their own, or an unavailable AEGIS
+  // Battle Sheet. Those dice were rolled in the open like any other, and they must
+  // not hide the faces the operator locks at a later range.
+  const automaticLong = (status: 'auto-passed' | 'auto-resolved' | 'unavailable', dice: readonly unknown[]) => ({
+    status, range: 'long-range', actorUid: 'server', actorRoleId: 'server', requestId: 'wolf-auto-long-range-3',
+    actionIds: dice.length > 0 ? ['gorgoneion-missile-array-long'] : [], weaponActionIds: [],
+    lock: { range: 'long-range', dice }, assignments: [], receipt: { range: 'long-range' },
+    committedAt: '2026-10-02T19:36:00.000Z',
+    reason: status === 'unavailable' ? 'no-current-executive-officer'
+      : status === 'auto-resolved' ? 'committed-range-sources-resolved' : 'no-eligible-range-action',
+  });
+  const gorgoneionLong = { actionId: 'gorgoneion-missile-array-long', sourceId: 'gorgoneion-missile-array',
+    range: 'long-range', rolls: [6, 2, 3], successes: 1, damage: 1, damagePerHit: 1 };
+  const mediumFaces = { range: 'medium', dice: [
+    { actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers', faces: [6, 2, 5, 1], hits: 2, damagePerHit: 1 },
+    { actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers', faces: [3, 4], hits: 1, damagePerHit: 1 },
+  ] };
+
+  it.each(['auto-passed', 'auto-resolved', 'unavailable'] as const)(
+    'still shows the faces locked at Medium Range after an %s Long Range with no dice (F1)', (status) => {
+      const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime,
+        state: { ...atMedium, rangeDecisions: { 'long-range': automaticLong(status, []), 'medium-range': mediumLock } } });
+      expect(view.lockedDice).toEqual([mediumFaces]);
+      expect(isWolfAttackMemberView(view)).toBe(true);
+    });
+
+  it.each(['auto-resolved', 'unavailable'] as const)(
+    'shows the open dice the server rolled for an %s Long Range, then the Medium Range faces (N6)', (status) => {
+      const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime,
+        state: { ...atMedium, rangeDecisions: { 'long-range': automaticLong(status, [gorgoneionLong]), 'medium-range': mediumLock } } });
+      expect(view.lockedDice).toEqual([
+        { range: 'long', dice: [{ actionId: 'gorgoneion-missile-array-long', sourceId: 'gorgoneion-missile-array',
+          faces: [6, 2, 3], hits: 1, damagePerHit: 1 }] },
+        mediumFaces,
+      ]);
+      expect(isWolfAttackMemberView(view)).toBe(true);
+      expect(JSON.stringify(view)).not.toMatch(/wolf-auto|no-current-executive-officer|"server"/);
+    });
+
+  it('publishes nothing for an automatic pass that rolled no dice, while Medium Range is still open', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime,
+      state: { ...atMedium, rangeDecisions: { 'long-range': automaticLong('auto-passed', []) } } });
+    expect(view).not.toHaveProperty('lockedDice');
+  });
+
+  it('still publishes no faces when an earlier range has an unknown status or a malformed automatic lock', () => {
+    for (const long of [
+      { ...automaticLong('auto-resolved', [gorgoneionLong]), status: 'facilitator-guess' },
+      { ...automaticLong('auto-resolved', [gorgoneionLong]), lock: { range: 'medium-range', dice: [gorgoneionLong] } },
+      automaticLong('unavailable', [{ ...gorgoneionLong, rolls: [9] }]),
+    ]) {
+      const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime,
+        state: { ...atMedium, rangeDecisions: { 'long-range': long, 'medium-range': mediumLock } } });
+      expect(view).not.toHaveProperty('lockedDice');
+    }
+  });
 });
