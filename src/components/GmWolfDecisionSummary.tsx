@@ -41,6 +41,8 @@ const REASON = {
   'malformed-current-range': 'Current range details are awaiting a server refresh',
   'no-current-crew-actor': 'No current entitled crew member',
   'malformed-combat-roster': 'The Wolf combat roster is malformed // review the attack record',
+  'lock-holder-not-operator': 'These dice were locked by someone who no longer operates the Battle Sheet // ' +
+    'Release range resolves the locked dice with no targets',
 } as const;
 
 const RANGE = { 'long-range': 'Long Range', 'medium-range': 'Medium Range', 'short-range': 'Short Range' } as const;

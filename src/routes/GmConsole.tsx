@@ -88,6 +88,7 @@ import {
   declareWolfAttack as declareWolfAttackCommand,
   advanceWolfAttackToLongRange as advanceWolfAttackToLongRangeCommand,
   recheckWolfAttackHold as recheckWolfAttackHoldCommand,
+  releaseWolfRangeLock as releaseWolfRangeLockCommand,
   startWolfConsoleVisit,
   resolveWolfConsoleSabotage,
   replayTurnStartAnnouncement,
@@ -131,6 +132,7 @@ import type {
   Player,
   SmallShipId,
   WolfAttackPreparationModifierId,
+  WolfAttackRange,
   WolfAttackWindowStatus,
   WolfClueDisclosure,
   ArbourVision,
@@ -523,6 +525,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const [wolfStageAdvanceMutation, setWolfStageAdvanceMutation] = useState(false);
   const [wolfRecheckMutation, setWolfRecheckMutation] = useState(false);
   const [wolfRecheckMessage, setWolfRecheckMessage] = useState<string | null>(null);
+  const [wolfRangeReleaseMutation, setWolfRangeReleaseMutation] = useState(false);
+  const [wolfRangeReleaseMessage, setWolfRangeReleaseMessage] = useState<string | null>(null);
   const [wolfStageAdvanceMessage, setWolfStageAdvanceMessage] = useState<string | null>(null);
   const [wolfRecoveryReason, setWolfRecoveryReason] = useState('');
   const [wolfRecoveryConfirmed, setWolfRecoveryConfirmed] = useState(false);
@@ -2268,6 +2272,21 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     }
   }
 
+  // #635: release a range whose locked dice belong to a former Battle Sheet operator.
+  async function releaseWolfRange(range: WolfAttackRange, turn: number, revision: number): Promise<void> {
+    if (wolfRangeReleaseMutation) return;
+    setWolfRangeReleaseMutation(true);
+    setWolfRangeReleaseMessage(null);
+    try {
+      await releaseWolfRangeLockCommand(range, turn, revision);
+      setWolfRangeReleaseMessage('Range released // its locked dice resolved with no targets.');
+    } catch {
+      setWolfRangeReleaseMessage('Release failed // refresh the live GM state and retry.');
+    } finally {
+      setWolfRangeReleaseMutation(false);
+    }
+  }
+
   async function saveCensusNote(targetUid: string): Promise<void> {
     if (endgameEvaluation || !loyaltyCensus || censusNoteMutationUid !== null) return;
     setCensusNoteMutationUid(targetUid);
@@ -3086,6 +3105,26 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     </button>
                   </div>
                   {wolfRecheckMessage && <p role="status">{wolfRecheckMessage}</p>}
+                </section>
+              )}
+              {wolfAttackState?.status === 'declared' &&
+                wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
+                wolfAttackState.decisionSummary.range.reason === 'lock-holder-not-operator' && (
+                <section className="gm-event-alert gm-event-alert--critical" aria-label="Range release">
+                  <p>Range held // {wolfAttackState.decisionSummary.range.range.replace('-range', ' range')}</p>
+                  <p>The Battle Sheet changed hands after these dice were locked, so nobody can assign their targets.</p>
+                  <p>Release range resolves the locked dice with no targets, and the attack continues.</p>
+                  <div className="gm-turn-control__actions">
+                    <button className="cic-action-button" type="button"
+                      disabled={wolfRangeReleaseMutation || !local || connection !== 'live'}
+                      onClick={() => {
+                        const range = wolfAttackState.decisionSummary?.range?.range;
+                        if (range) void releaseWolfRange(range, wolfAttackState.turn, wolfAttackState.revision);
+                      }}>
+                      {wolfRangeReleaseMutation ? 'Releasing range…' : 'Release range'}
+                    </button>
+                  </div>
+                  {wolfRangeReleaseMessage && <p role="status">{wolfRangeReleaseMessage}</p>}
                 </section>
               )}
               {wolfAttackState?.currentStep === 'targeting' && (

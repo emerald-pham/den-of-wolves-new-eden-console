@@ -8420,6 +8420,36 @@ export async function assignWolfRangeTargets(
   }
 }
 
+/**
+ * #635: the facilitator's release of a range whose locked dice belong to a former
+ * Battle Sheet operator. The dice resolve with no target assignment.
+ */
+export async function releaseWolfRangeLock(
+  range: WolfAttackRange, turn: number, revision: number,
+): Promise<WolfRangeTargetAssignmentResult> {
+  const store = useSessionStore.getState();
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before releasing a Wolf range.');
+  requireFreshSessionAuthority('Reconnect before releasing a Wolf range.');
+  const sessionId = store.session.id;
+  await ensureSignedIn();
+  const requestId = commandId();
+  const payload = {
+    sessionId, instanceId: store.gmInstance.id, requestId, expectedTurn: turn, expectedRevision: revision, range,
+  };
+  const call = commandCallable<typeof payload, unknown>('releaseWolfRangeLock');
+  try {
+    const reply = wolfRangeTargetAssignmentResultReply((await call(payload)).data);
+    if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
+        reply.revision !== revision + 1 || reply.fromStep !== range) {
+      throw new ClientGuardError('The server returned an invalid Wolf range release receipt.');
+    }
+    return reply;
+  } catch (cause) {
+    useSessionStore.getState().setCommunicationError(interception(cause));
+    throw cause;
+  }
+}
+
 /** While the fleet is split, the contact reaches only the part holding the perspective ship (#648). */
 export async function triggerDradisContact(viewerShipId?: string): Promise<void> {
   const store = useSessionStore.getState();
