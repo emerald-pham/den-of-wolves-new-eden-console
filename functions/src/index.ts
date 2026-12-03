@@ -10963,9 +10963,10 @@ export const beginShuttleTransit = onCall<{
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
   const transitRef = db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`);
   const transitChainRef = db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${data.shuttleId}`);
+  const attackRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   return db.runTransaction(async tx => {
-    const [session, actor, transitSnapshot, transitChainSnapshot] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(transitRef), tx.get(transitChainRef),
+    const [session, actor, transitSnapshot, transitChainSnapshot, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(transitRef), tx.get(transitChainRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const groupId = actor.get('fleetGroupId');
@@ -10982,11 +10983,20 @@ export const beginShuttleTransit = onCall<{
     );
     const storedMovement = transitSnapshot.exists ? transitSnapshot.data() : undefined;
     const actorFleetGroupId = actor.get('fleetGroupId');
-    const phase = turnPhaseState(session.get('turnPhase'));
+    // A trip between two ships outside the attacked part of a split fleet
+    // keeps their open airspace during a Wolf attack (#651).
+    const requested = departures?.[data.shuttleId];
+    const tripVessels = requested ? [requested.originShipId, requested.destinationShipId] : [];
+    const now = Date.now();
+    const sparedPhase = (state: unknown) =>
+      sparedPartTurnPhase(session.get('turnPhase'), state, tripVessels, now);
+    const phase = sparedPhase(attack.exists ? attack.data() : undefined) ??
+      turnPhaseState(session.get('turnPhase'));
     const currentCycle = session.get('currentTurn');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'beginShuttleTransit',
+        wolfAttackHoldSpares: (state) => sparedPhase(state) !== undefined,
         actor: shuttleHolderActor(uid, actor, control, data.shuttleId),
         authorize: () => requireShuttleHolderSettled(actor, session, data.shuttleId),
         denialWording: {
@@ -11099,7 +11109,7 @@ export const beginShuttleTransit = onCall<{
             dockings: rawDockings,
             group: group!,
             phase: phase!,
-            now: Date.now(),
+            now,
           });
         } catch (cause) {
           throw commandError(
