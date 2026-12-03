@@ -33,6 +33,7 @@ replacement role, seat or console, they belong to no part:
 | Shuttle routes, group events, attack view with a part | `isCurrentFleetGroupHistoryReader` | Denied |
 | Private discovery projection (`playerDiscoveries/{uid}`) | `playerDiscoveryProjection` (every writer) | Own knowledge only: the start coordinate and their own mission coordinates; no part's ships, pursuit score, candidate reveals or mission craft |
 | Fleet plot | `readFleetGroupNavigation` | Refused, like group notes |
+| Candidate workspace (New Eden candidate reveals and progress) | `readCandidateWorkspace` (and every candidate command through its shared `authority`) | Refused, like group notes |
 
 The discovery writer reads "split" as more than one pursuit score (one per part). The rules
 predicate is `readerAwaitsPlacement`. It matches the server's
