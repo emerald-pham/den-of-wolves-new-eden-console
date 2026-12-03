@@ -579,6 +579,26 @@ it.each([
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+it('retargets a spared trip during a Wolf attack, but never into the attacked part (#651)', async () => {
+  await beginShuttleTransit.run(request(command));
+  const session = mock.documents.get('sessions/s1')!;
+  session.activeVesselIds = ['aegis', 'icebreaker', 'dione'];
+  mock.documents.get('sessions/s1/fleetGroups/fleet-1')!.vesselIds = ['aegis', 'icebreaker', 'dione'];
+  const retarget = {
+    sessionId: 's1', requestId: 'retarget-held', shuttleId: 'starlight',
+    transitRequestId: 'transit-1', destinationShipId: 'dione', expectedControlRevision: 0, expectedCycle: 2,
+  };
+  restrictForSplitAttack();
+  put('sessions/s1/wolfAttackState/current', declaredAttack({ targetGroupVesselIds: ['dione'] }));
+  const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+  await expect(retargetShuttleTransit.run(request(retarget))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+
+  put('sessions/s1/wolfAttackState/current', declaredAttack({ targetGroupVesselIds: ['shepherd'] }));
+  await expect(retargetShuttleTransit.run(request({ ...retarget, requestId: 'retarget-spared' })))
+    .resolves.toMatchObject({ status: 'in-transit', destinationShipId: 'dione', revision: 2 });
+});
+
 it('rejects malformed or already-transiting route state without mutation', async () => {
   put('sessions/s1/shuttleDepartures/starlight', { status: 'in-transit', shuttleId: 'starlight' });
   await expect(beginShuttleTransit.run(request({ ...command, requestId: 'malformed' })))
