@@ -19,8 +19,13 @@
   padding-top: 1rem;
 }
 
-.automatic-receipts-panel__group > h4 {
+/* An audience heading labels structure, so it is amber, set above the receipt titles. */
+.automatic-receipts-panel .automatic-receipts-panel__group > h4 {
   margin: 0 0 0.5rem;
+  color: var(--cic-amber);
+  font-size: 0.8125rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 
 .automatic-receipts-panel__list {

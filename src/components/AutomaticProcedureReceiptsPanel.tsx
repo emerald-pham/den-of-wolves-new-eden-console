@@ -91,7 +91,7 @@ function ReceiptGroup({ title, empty, details, announce }: {
     <section className="automatic-receipts-panel__group" aria-labelledby={id}>
       <h4 className="gm-console__status" id={id}>{title}</h4>
       {details.length === 0
-        ? <p className="gm-console__hint" role={announce ? 'status' : undefined}>{empty}</p>
+        ? <p className="gm-console__status" role={announce ? 'status' : undefined}>{empty}</p>
         : (
           <ul className="automatic-receipts-panel__list">
             {details.map((detail) => <Receipt detail={detail} key={detail.requestId} />)}
