@@ -201,11 +201,29 @@ function contactRangeEffect(shipId: WolfShipId, step: WolfAttackPublicStep): Wol
 }
 
 /**
+ * Batch D risk review 3, N1: a Commander dial at the current range stays private
+ * until that range commits. A Fighter Ace acting after the dial persists a roster
+ * that already carries it, so the dialled contact keeps the target it had before
+ * the dial. Returns null when the private ledger is malformed.
+ */
+function pendingCommanderDial(state: Record<string, unknown>, step: WolfAttackPublicStep):
+  Readonly<{ rosterIndex: number; instanceId: string; fromTarget: string }> | undefined | null {
+  if (catalogRange(step) === undefined || state.commanderRangeAdjustments === undefined) return undefined;
+  if (!record(state.commanderRangeAdjustments)) return null;
+  const dial = state.commanderRangeAdjustments[step];
+  if (dial === undefined) return undefined;
+  if (!record(dial) || !Number.isSafeInteger(dial.rosterIndex) || (dial.rosterIndex as number) < 0 ||
+      typeof dial.instanceId !== 'string' || typeof dial.fromTarget !== 'string' ||
+      dial.fromTarget.length < 1 || dial.fromTarget.length > 64) return null;
+  return { rosterIndex: dial.rosterIndex as number, instanceId: dial.instanceId, fromTarget: dial.fromTarget };
+}
+
+/**
  * The cards in roster order (the same "Wolf contact N" numbering the range choices
  * and results use), from the persisted roster or, before any range commits, the
  * committed targeting receipt. Pending private choices (a Commander dial) are not
- * in the persisted roster, so they are not published. Anything malformed publishes
- * nothing rather than guessing.
+ * published, even once a later Fighter Ace persists them (N1). Anything malformed
+ * publishes nothing rather than guessing.
  */
 function projectContacts(state: Record<string, unknown>, step: WolfAttackPublicStep): WolfAttackMemberContact[] | undefined {
   if (state.status !== 'declared') return undefined;
@@ -223,6 +241,8 @@ function projectContacts(state: Record<string, unknown>, step: WolfAttackPublicS
     } : undefined);
   } else return undefined;
   if (ships.length < 1 || ships.length > MAX_CONTACTS || ships.length !== rolls.length) return undefined;
+  const dial = pendingCommanderDial(state, step);
+  if (dial === null || (dial && dial.rosterIndex >= ships.length)) return undefined;
   const contacts: WolfAttackMemberContact[] = [];
   for (const [index, ship] of ships.entries()) {
     if (!record(ship) || typeof ship.shipId !== 'string' || typeof ship.target !== 'string' ||
@@ -230,11 +250,13 @@ function projectContacts(state: Record<string, unknown>, step: WolfAttackPublicS
         !Number.isSafeInteger(ship.damageTaken) || (ship.damageTaken as number) < 0) return undefined;
     const card = wolfShipForId(ship.shipId);
     if (!card) return undefined;
+    const dialled = dial?.rosterIndex === index;
+    if (dialled && ship.instanceId !== undefined && ship.instanceId !== dial.instanceId) return undefined;
     const effect = contactRangeEffect(card.id, step);
     contacts.push({
       contactId: `contact-${index + 1}`,
       wolfShipId: card.id,
-      targetShipId: ship.target,
+      targetShipId: dialled ? dial.fromTarget : ship.target,
       damageCapacity: card.damageCapacity,
       damageLeft: ship.destroyed ? 0 : Math.max(0, card.damageCapacity - (ship.damageTaken as number)),
       destroyed: ship.destroyed,
