@@ -1,4 +1,4 @@
-import type { GameSession } from '@/types/game';
+import type { GameSession, Player } from '@/types/game';
 
 /**
  * The ships of the reader's own part while the fleet is split (#649), or
@@ -18,4 +18,22 @@ export function readerFleetPartShipIds(
   const scoped = new Set(session.memberSessionScope?.vesselIds ?? []);
   const part = active.filter(shipId => scoped.has(shipId));
   return part.length > 0 && part.length < active.length ? part : undefined;
+}
+
+/**
+ * #654: a member held for placement during a split fleet. Like the server's
+ * `isUnplacedSplitJoiner`, they are a player with no role, replacement role,
+ * seat or console; the member projection confirms the fleet is split now by
+ * naming no part for their broadcasts. The partition revision outlives a
+ * rejoin, so it alone would keep the member held after the parts rejoin.
+ */
+export function awaitsFleetPlacement(
+  session: Pick<GameSession, 'fleetPartitionRevision' | 'broadcastAudience'> | null | undefined,
+  player: Pick<Player, 'role' | 'assignedRoleId' | 'replacementRoleId' | 'seatId' | 'activeConsoleRoleId'>
+    | null | undefined,
+): boolean {
+  return !!session && !!player && session.fleetPartitionRevision !== undefined &&
+    session.broadcastAudience?.vesselIds.length === 0 &&
+    player.role === 'player' && typeof player.assignedRoleId !== 'string' && player.replacementRoleId == null &&
+    typeof player.seatId !== 'string' && typeof player.activeConsoleRoleId !== 'string';
 }

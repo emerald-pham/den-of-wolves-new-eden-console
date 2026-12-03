@@ -16,6 +16,10 @@ import { replacementRoleFor } from '@/data/replacementRoles';
 import CandidateRevealPanel from '@/components/CandidateRevealPanel';
 import { markDeliberateStationChoice } from '@/lib/stationReselect';
 import { shipActionClosureFor } from '@/lib/shipActionClosures';
+import { awaitsFleetPlacement } from '@/lib/fleetPart';
+
+/** The server's own refusal while a member waits to be placed (#654). */
+const PRESS_HELD_REASON = 'Press opens once the facilitator places you in your part of the fleet.';
 
 const MODE_LABELS: Record<ConsoleMode, string> = {
   gm: 'GM',
@@ -63,6 +67,7 @@ export default function SessionMode({ mode }: { mode: ConsoleMode }) {
         dioneEnabled={session.dioneEnabled !== false}
         pressEnabled={session.pressEnabled !== false}
         pressClaimed={session.pressClaimed === true}
+        pressHeldForPlacement={awaitsFleetPlacement(session, me)}
         activeRoleIds={session.activeRoleIds ?? DEFAULT_ACTIVE_ROLE_IDS}
         {...(session.activeVesselIds === undefined ? {} : { activeVesselIds: session.activeVesselIds })}
         {...(session.admittedVesselIds === undefined ? {} : { admittedVesselIds: session.admittedVesselIds })}
@@ -115,6 +120,7 @@ export function FleetRoster({
   dioneEnabled,
   pressEnabled,
   pressClaimed,
+  pressHeldForPlacement = false,
   activeRoleIds,
   activeVesselIds,
   admittedVesselIds,
@@ -136,6 +142,8 @@ export function FleetRoster({
   dioneEnabled: boolean;
   pressEnabled: boolean;
   pressClaimed: boolean;
+  /** A member held for placement during a split fleet cannot take Press yet (#654). */
+  pressHeldForPlacement?: boolean;
   activeRoleIds: readonly string[];
   activeVesselIds?: readonly string[];
   admittedVesselIds?: readonly string[];
@@ -258,7 +266,21 @@ export function FleetRoster({
             <span className="role-card__name">GM Console</span>
             <span className="role-card__description">Session controls and fleet oversight</span>
           </Link>}
-          {pressEnabled && showPress && <Link
+          {pressEnabled && showPress && pressHeldForPlacement && <button
+            type="button"
+            className="role-card role-card--held cic-frame"
+            disabled
+            aria-label="Press Officer"
+            aria-describedby="press-held-reason"
+          >
+            <span className="role-card__name">Press Officer</span>
+            <span className="role-card__description">
+              SNN // Unaffiliated Independent Press Shuttle
+            </span>
+            <span className="role-card__reason" id="press-held-reason">{PRESS_HELD_REASON}</span>
+            <span className="role-card__status">AWAITING PLACEMENT</span>
+          </button>}
+          {pressEnabled && showPress && !pressHeldForPlacement && <Link
             className="role-card cic-frame"
             to="/press"
             aria-label="Press Officer"
