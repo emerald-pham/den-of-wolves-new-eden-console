@@ -225,7 +225,7 @@ describe('a consent bound to the unrest and survivors it was given at (#623)', (
     });
     render(<CommissarPurgePanel shipId="icebreaker" />);
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/^Consent recorded for Icebreaker/));
-    expect(screen.getByRole('button', { name: /consent to commissar purge/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Consent recorded' })).toBeDisabled();
   });
 
   it('asks for consent again once the ship’s unrest changed', async () => {
