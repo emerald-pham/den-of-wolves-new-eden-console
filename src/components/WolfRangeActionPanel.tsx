@@ -95,8 +95,16 @@ export function WolfRangeActionPanelView({
   const rangeFaces = locked
     ? (lockedDice ?? []).filter(({ range }) => `${range}-range` === view.range) : [];
   const unavailableWeapons = view.unavailableWeapons ?? [];
-  const contactBoard = memberContacts && memberContacts.length > 0
-    ? <WolfContactList contacts={memberContacts} range={view.range} /> : null;
+  // Batch D risk review 3, N2: the operator's view already applies a pending
+  // Commander dial; the attacked part's cards keep the committed target. On this
+  // panel each contact shows the one target its target choices use.
+  const operatorTargets = new Map(view.contacts.map(({ contactId, targetShipId }) => [contactId, targetShipId]));
+  const boardContacts = (memberContacts ?? []).map((card) => {
+    const targetShipId = operatorTargets.get(card.contactId);
+    return targetShipId === undefined ? card : { ...card, targetShipId };
+  });
+  const contactBoard = boardContacts.length > 0
+    ? <WolfContactList contacts={boardContacts} range={view.range} /> : null;
   const assignmentState = useMemo(() => {
     const assignableSlots = view.hitSlots.filter(({ actionId }) => !wingCommanderTargetIds.has(actionId));
     const assignments: RangeAssignment[] = assignableSlots.map(({ actionId, count }) => {
