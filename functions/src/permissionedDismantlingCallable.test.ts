@@ -947,3 +947,86 @@ describe('propose, consent and decline refuse a former member before the session
       expect(store.committedWrites).toHaveLength(before);
     });
 });
+
+// #623 (capy F1): at a full table the session root is written constantly, so a
+// consent bound to the session's updatedAt went stale on any unrelated write.
+// A current session keeps a per-ship action revision; the consent is bound to
+// the target ship's own values and that revision instead.
+describe('#623 dismantling consent is bound to the target ship, not the whole session', () => {
+  function scopedStore(): FakeStore {
+    const store = seededStore();
+    const session = store.records.get(paths().session)!;
+    session.vesselActionRevisions = { dione: 3, icebreaker: 7 };
+    session.shipResources = { ...(session.shipResources as Fields),
+      icebreaker: { ore: 2, fuel: 4, food: 9, water: 9, materials: 1, securityTeams: 1 } };
+    return store;
+  }
+  function unrelatedWrite(store: FakeStore, version: string): void {
+    const session = store.records.get(paths().session)!;
+    // Another crew's action on another ship, and a presence-driven root write.
+    session.shipResources = { ...(session.shipResources as Fields),
+      icebreaker: { ore: 2, fuel: 3, food: 9, water: 9, materials: 1, securityTeams: 1 } };
+    session.vesselActionRevisions = { ...(session.vesselActionRevisions as Fields), icebreaker: 8 };
+    session.fleetTicker = { revision: version };
+    session.updatedAt = version;
+  }
+
+  it('grants consent after an unrelated session write between proposal and consent', async () => {
+    const store = scopedStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    unrelatedWrite(store, 'session-v2');
+
+    await expect(callables.consentToPermissionedDismantling(consentRequest())).resolves.toMatchObject({
+      status: 'consented', consentId: CONSENT_ID, targetRevision: 0,
+    });
+  });
+
+  it('applies after an unrelated session write between consent and apply', async () => {
+    const store = scopedStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+    unrelatedWrite(store, 'session-v2');
+
+    await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({
+      status: 'applied', targetShipId: 'dione', targetRevision: 1, materialsAfter: 8,
+    });
+  });
+
+  it('still refuses as stale after a target ship action changed the target and reverted it', async () => {
+    const store = scopedStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+    const session = store.records.get(paths().session)!;
+    // A Dione action spends fuel, a later one restores it: the values match again.
+    session.shipResources = { ...(session.shipResources as Fields),
+      dione: { ore: 0, fuel: 2, food: 13, water: 14, materials: 5, securityTeams: 2 } };
+    session.vesselActionRevisions = { ...(session.vesselActionRevisions as Fields), dione: 4 };
+    session.shipResources = { ...(session.shipResources as Fields),
+      dione: { ore: 0, fuel: 3, food: 13, water: 14, materials: 5, securityTeams: 2 } };
+    session.vesselActionRevisions = { ...(session.vesselActionRevisions as Fields), dione: 5 };
+    session.updatedAt = 'session-v3';
+    const before = store.committedWrites.length;
+
+    await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({
+      status: 'stale', expectedTargetRevision: 0, currentTargetRevision: 1,
+    });
+    expect(store.committedWrites).toHaveLength(before);
+  });
+
+  it('still refuses as stale when the target damage changed after consent', async () => {
+    const store = scopedStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+    const session = store.records.get(paths().session)!;
+    session.shipDamage = { dione: { damagedSystemIds: ['storage', 'hydroponics'], destroyed: false } };
+    session.updatedAt = 'session-v2';
+
+    await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({
+      status: 'stale', expectedTargetRevision: 0, currentTargetRevision: 1,
+    });
+  });
+});
