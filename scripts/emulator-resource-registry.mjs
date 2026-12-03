@@ -1506,9 +1506,10 @@ async function laneBranchSha(entry, options, cwd) {
     return suppliedSha;
   }
   if (refSha) return refSha;
-  const validated = text(entry.validation?.commitSha);
-  if (validated) return validated;
-  throw new Error(`Cannot finish coordination entry ${entry.id} as landed: branch ${entry.branchName} is gone; pass --branch-sha <sha>.`);
+  // The validated commit is not taken as the landed one: later commits may
+  // have landed after it, and the record, profile and receipt would then name
+  // the earlier commit.
+  throw new Error(`Cannot finish coordination entry ${entry.id} as landed: branch ${entry.branchName} is gone; pass --branch-sha <sha> with the commit that landed.`);
 }
 
 /**
