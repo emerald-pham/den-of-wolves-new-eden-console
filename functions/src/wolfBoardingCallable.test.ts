@@ -887,6 +887,54 @@ it('#630 keeps a healed craft\'s control and retained records together when the 
     .toEqual({ holderUid: control.holderUid, controlRevision: control.revision });
 });
 
+// R5R-B1 follow-up: a craft lost with an earlier target stays lost. Each target
+// settles only its own craft, so a later target's map, read from the same
+// session, cannot write the lost craft's old custody back.
+it('#630 keeps a craft lost with an earlier target out of custody when the attack also destroys a later ship', async () => {
+  let die = 0;
+  const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
+  const dioneRoster = wolfCombatRoster(dioneTargeting);
+  patch(attackPath, { calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1,
+    step: 'targeting', targeting: dioneTargeting }, combatRoster: dioneRoster,
+    rangeReceipts: (fields(attackPath).rangeReceipts as Fields[]).map((range) => ({ ...range,
+      targetSnapshot: dioneRoster.map(({ instanceId, target }) => ({ instanceId, target })) })) });
+  await commitSpecialFixture('commander-ruling');
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, {
+    activeRoleIds: ['admiral', 'wing-commander'],
+    shipDamage: { ...damage,
+      aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId), destroyed: false },
+      dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId), destroyed: false } },
+    shuttleDockings: [
+      { shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    shuttleVisitLog: [
+      { id: 'initial-starlight', shuttleId: 'starlight', shipId: 'aegis', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+      { id: 'initial-snn', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    // The Wing Commander who held the Starlight has left the session, so nobody holds it.
+    shuttleControl: { starlight: {
+      shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'gone', holderUid: 'gone', revision: 2,
+    } },
+  });
+  put(`${sessionPath}/players/gone`, { uid: 'gone', role: 'player', connected: false, assignedRoleId: 'wing-commander',
+    activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1', kickedAt: '2026-10-03T12:00:00.000Z' });
+  // AEGIS and Dione are the whole fleet group, so neither craft has a living ship to park on.
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath).resolutionBlocker).toBeUndefined();
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  const session = fields(sessionPath);
+  expect(session.shipDamage as Record<string, Fields>).toMatchObject({ aegis: { destroyed: true }, dione: { destroyed: true } });
+  expect(Object.keys(session.lostShuttles as Fields).sort()).toEqual(['snn-press-shuttle', 'starlight']);
+  expect(session.shuttleControl ?? {}).not.toHaveProperty('starlight');
+  expect(session.shuttleControl ?? {}).not.toHaveProperty('snn-press-shuttle');
+  expect(session.shuttleDockings).toEqual([]);
+});
+
 it('#611 holds a boarding whose destroyed ship carries a craft with a forged custody record, and tells the facilitator', async () => {
   let die = 0;
   const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
