@@ -415,3 +415,21 @@ test('a scheduler or trigger that writes the session document is printed as not 
   const report = formatReport({ base: 'base', mergeBase: '0'.repeat(40), result });
   assert.match(report, /Not analysed — must rerun or waive[^\n]*\n {2}functions\/src\/index\.ts expireStaleSessions: [^\n]*sessions/);
 });
+
+test('a write whose path falls back to a literal (`a ?? b`, `a ? b : c`) is traced through the literal', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/index.ts': [
+      'export const recordReceipt = onCall(async (tx: Tx, input: Input, sessionId: string, id: string) => {',
+      '  tx.set(db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${id}`), { done: true });',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-receipts.emulator.mjs': "await db.doc(`sessions/${id}/commandReceipts/${request}`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 2,
+    '  tx.set(db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${id}`), {});',
+    '  tx.set(db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${id}`), { done: true });');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.ok(result.runners.some(({ runner }) => runner === 'scripts/test-reads-receipts.emulator.mjs'), JSON.stringify(result.runners));
+  assert.deepEqual(result.notAnalysedWrites, []);
+});
