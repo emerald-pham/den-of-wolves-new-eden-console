@@ -236,11 +236,15 @@ function setConnectRateLimitWait(seconds: number): void {
   }));
 }
 
+/** The reselect instruction, stamped with when it was raised (#461 story 48). */
 function stationSelectionNotice() {
-  return normalizeCommandError({
-    code: 'functions/permission-denied',
-    details: { commandError: 'station-selection-required' },
-  });
+  return {
+    ...normalizeCommandError({
+      code: 'functions/permission-denied',
+      details: { commandError: 'station-selection-required' },
+    }),
+    issuedAt: new Date().toISOString(),
+  };
 }
 
 /** Drop identity-scoped private projections after the server rejects station authority. */
@@ -1363,8 +1367,8 @@ const QUEUED_COMMAND_LABELS: Readonly<Record<PendingCommand['kind'], string>> = 
  * from reclaiming the old station, so it is never replaced; the problem is
  * marked on it instead.
  */
-function reportQueuedCommandProblem(report: () => void): void {
-  if (!useSessionStore.getState().markQueuedCommandNotCompleted()) report();
+function reportQueuedCommandProblem(command: PendingCommand, report: () => void): void {
+  if (!useSessionStore.getState().markQueuedCommandNotCompleted(command.createdAt)) report();
 }
 
 /**
@@ -1441,7 +1445,7 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
     ) {
       store.removeCommand(command.id);
       const returnedToDraft = returnExpiredCommandToDraft(command);
-      reportQueuedCommandProblem(() => store.setCommunicationError({
+      reportQueuedCommandProblem(command, () => store.setCommunicationError({
         code: 'Wolf Intercepted Request Timeout',
         message: `Your queued ${QUEUED_COMMAND_LABELS[command.kind]} expired before the connection returned and was not sent. ${
           returnedToDraft ?? 'Review the live state and enter it again if it is still needed.'}`,
@@ -1450,12 +1454,12 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
     }
     if (!isCleanupCommand(command) && command.queuedWithServerAuthority !== true) {
       store.removeCommand(command.id);
-      reportQueuedCommandProblem(recordStaleAuthorityReply);
+      reportQueuedCommandProblem(command, recordStaleAuthorityReply);
       continue;
     }
     if (!isCleanupCommand(command) && !isReplaySafeCommand(command)) {
       store.removeCommand(command.id);
-      reportQueuedCommandProblem(recordAmbiguousCommand);
+      reportQueuedCommandProblem(command, recordAmbiguousCommand);
       continue;
     }
     if (!isCleanupCommand(command) && !outboxMayReplay()) {
@@ -1476,13 +1480,13 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
       const sent = useSessionStore.getState().session;
       const result = await executeCommand(command);
       if (isStaleAuthorityReply(command, result)) {
-        if (stillShowsRequestIdentity(command, requestUid)) reportQueuedCommandProblem(recordStaleAuthorityReply);
+        if (stillShowsRequestIdentity(command, requestUid)) reportQueuedCommandProblem(command, recordStaleAuthorityReply);
       } else applyCommandResult(command, result, sent, checkpoint, true, claimContext);
       store.removeCommand(command.id);
     } catch (cause) {
       if (isTransientCommandError(cause)) return false;
       store.removeCommand(command.id);
-      reportQueuedCommandProblem(() => store.setCommunicationError(interception(cause)));
+      reportQueuedCommandProblem(command, () => store.setCommunicationError(interception(cause)));
     }
   }
   if (deferred) {

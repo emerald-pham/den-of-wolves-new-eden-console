@@ -1,7 +1,11 @@
 import { useEffect } from 'react';
 import CicNotice from '@/components/CicNotice';
 import { useSessionStore } from '@/store/useSessionStore';
-import { normalizeCommandError, QUEUED_COMMAND_NOT_COMPLETED } from '@/lib/commandErrors';
+import {
+  normalizeCommandError,
+  QUEUED_COMMAND_AFTER_CHANGE_NOT_COMPLETED,
+  QUEUED_COMMAND_NOT_COMPLETED,
+} from '@/lib/commandErrors';
 
 const NOTICE_MS = 6_000;
 
@@ -33,7 +37,9 @@ export default function CommunicationError() {
       onDismiss={() => clear(null)}
     >
       <span>{display.message}</span>
-      {error.queuedCommandNotCompleted && <span>{QUEUED_COMMAND_NOT_COMPLETED}</span>}
+      {error.queuedCommandNotCompleted && (
+        <span>{error.queuedAfterChange ? QUEUED_COMMAND_AFTER_CHANGE_NOT_COMPLETED : QUEUED_COMMAND_NOT_COMPLETED}</span>
+      )}
       {display.retryAfterSeconds !== undefined && (
         <span>Try again in about {display.retryAfterSeconds} seconds.</span>
       )}
