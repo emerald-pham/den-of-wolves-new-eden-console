@@ -1242,7 +1242,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
         if (ship.result?.face !== undefined) assert.ok(Number.isInteger(ship.result.face) && ship.result.face >= 1 &&
           ship.result.face <= 6, `${label}: ${ship.shipId}'s open face is one d6 face.`);
       }
-      return { role: roleOf(actor), via: browserOf(actor) ? 'browser-sdk' : 'http', groupId, coordinate: view.coordinate,
+      return { role: roleOf(actor), via: browserOf(actor) ? 'browser-sdk' : 'http', groupId, serverGroupId: view.groupId,
+        coordinate: view.coordinate,
         keys: Object.keys(view).sort(), ships: view.ships.map(({ shipId, status, canAttempt }) => ({ shipId, status, canAttempt })),
         faces: Object.fromEntries(view.ships.filter((ship) => ship.result?.face !== undefined)
           .map((ship) => [ship.shipId, ship.result.face])) };
@@ -1362,6 +1363,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       assert.ok(before.scoutModifier + before.priorLosses + 6 < HOME_THRESHOLD, 'The first attempt is a certain loss on the Home rule.');
       lossEntry.hiddenBeforeAttempt = before;
       lossEntry.memberView = await memberNebulaView(recycler, 'Recycler before its attempt');
+      const lossGroupShips = (await fleetGroups()).find((group) => group.id === lossGroup)?.vesselIds ?? [];
+      lossEntry.groupMates = [];
+      for (const shipId of FLEET) {
+        if (shipId !== LOSS_SHIP && lossGroupShips.includes(shipId) && !(await shipOut(shipId))) lossEntry.groupMates.push(shipId);
+      }
       await provisionFuel(4, [LOSS_SHIP]);
       const fuelBefore = (await resources())[LOSS_SHIP].fuel;
       // The Recycler's own console, through the real crew panel.
@@ -1429,8 +1435,14 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       lossEntry.reload = { replay: replay.result.status ?? null, replayOutcome: replay.result.outcome,
         freshRequest: fresh.ok ? { status: fresh.result.status, outcome: fresh.result.outcome } : { refused: fresh.message } };
       await page.screenshot({ path: join(evidenceDirectory, 'v2-capybara-after-reload.png'), fullPage: true });
-      lossEntry.groupViewAfterLoss = await memberNebulaView(eo, 'Executive Officer after the Capybara loss');
-      assert.equal(lossEntry.groupViewAfterLoss.groupId, lossEntry.memberView.groupId, 'The AEGIS crew jumped with the Capybara.');
+      // C4.2's combat-dependent partition decides which crews share the Capybara's group, so the AEGIS crew is not
+      // always there. The reader is the crew of the first other ship (fleet order) in that group, else the Captain.
+      const groupReader = lossEntry.groupMates.length ? byRole(SHIP_CREW[lossEntry.groupMates[0]]) : captain;
+      lossEntry.groupViewAfterLoss = await memberNebulaView(groupReader, `${roleOf(groupReader)} after the Capybara loss`);
+      assert.equal(lossEntry.groupViewAfterLoss.groupId, lossEntry.memberView.groupId,
+        `The ${roleOf(groupReader)} is in the Capybara's jumping group.`);
+      assert.equal(lossEntry.groupViewAfterLoss.serverGroupId, lossEntry.memberView.serverGroupId,
+        `The server places the ${roleOf(groupReader)} in the Capybara's group.`);
       assert.equal(lossEntry.groupViewAfterLoss.faces[LOSS_SHIP], attempt.die,
         'Another crew member of the jumping group reads the Capybara\'s open face.');
       attempts.push({ shipId: LOSS_SHIP, cycle: attempt.cycle, outcome: attempt.outcome, actor: 'capybara-recycler' });
