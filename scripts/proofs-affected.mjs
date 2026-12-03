@@ -143,9 +143,11 @@ export const EVERY_RUNNER_FILES = new Set([
  * holds each member's own document, which every callable reads to authorise
  * its caller and passes to helpers. Changes to either reach a runner through
  * the callables it calls by name (`claimSeat`, `assignRole`, `advanceTurn`).
- * `current` is the id of every singleton document.
+ * `current` is the id of every singleton document, and `serverState` is a
+ * collection of named singleton documents (`navigation`, `missionDeck`,
+ * `pdfEscortWing`) whose document id names the projection instead.
  */
-export const STRUCTURAL_SEGMENTS = new Set(['sessions', 'players', 'current']);
+export const STRUCTURAL_SEGMENTS = new Set(['sessions', 'players', 'current', 'serverState']);
 
 /** Changed line ranges per file from a unified diff (`git diff -U0`). */
 export function parseDiff(text) {
