@@ -198,12 +198,20 @@ export interface PlayerDiscoveryProjection {
   readonly pursuitDistance: number;
   /** Server-owned pursuit value for this member's current fleet group only. */
   readonly pursuitValue?: number;
+  /**
+   * #655: the printed chart rule changing this member's own group's pursuit now:
+   * `holds` while every ship of it is in the Ion Nebula, `no-reduction` while this
+   * ship is at the Level 5 Planet. Server-owned.
+   */
+  readonly pursuitSiteRule?: PursuitSiteRule;
   readonly navigationLogs: readonly ShipNavigationLogEntry[];
   readonly systemHistory?: SystemHistoryForShip;
   /** Arrival-derived N/O/P identities discovered by this player's current group. */
   readonly candidateReveals?: readonly CandidateReveal[];
   readonly revision: number;
 }
+
+export type PursuitSiteRule = 'holds' | 'no-reduction';
 
 export interface OrganiserSiteProjection {
   readonly code: string;
@@ -700,7 +708,9 @@ export interface WolfAttackDecisionSummary {
     reason?: 'no-configured-executive-officer' | 'executive-officer-disconnected' |
       'no-current-executive-officer' | 'waiting-for-commander' | 'waiting-for-force-field' |
       'no-targets' | 'uncharged' | 'damaged' | 'damage-unknown' |
-      'no-configured-admiral' | 'no-current-admiral' | 'admiral-disconnected';
+      'no-configured-admiral' | 'no-current-admiral' | 'admiral-disconnected' |
+      /** #655: AEGIS is in the other part of a split fleet. */
+      'aegis-in-other-part';
   }>;
   readonly forceField: Readonly<{
     status: 'pending' | 'selected' | 'passed' | 'unavailable' | 'not-needed';
@@ -715,7 +725,7 @@ export interface WolfAttackDecisionSummary {
     actionCount?: number;
     selectedActionCount?: number;
     reason?: 'automatic-progress-pending' | 'no-configured-executive-officer' | 'no-configured-admiral' |
-      'no-current-executive-officer' | 'no-current-admiral' | 'malformed-current-range';
+      'no-current-executive-officer' | 'no-current-admiral' | 'malformed-current-range' | 'aegis-in-other-part';
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
@@ -1716,6 +1726,11 @@ export interface GameSession {
   readonly debriefSnapshot?: SessionDebriefSnapshot;
   readonly pressDispatch?: PressDispatchState;
   readonly fleetTicker?: FleetTickerState;
+  /**
+   * Present only while the fleet is split: the vessels in the reader's part,
+   * which are the only ones its Press dispatches and ticker broadcasts reach.
+   */
+  readonly broadcastAudience?: { readonly vesselIds: readonly string[] };
   readonly maintenanceCycles?: Readonly<Record<string, MaintenanceCycle>>;
   /** Optional small-ship state; resources are always borrowed from hostShipId. */
   readonly smallShipStates?: Readonly<Partial<Record<SmallShipId, SmallShipState>>>;
@@ -1822,6 +1837,12 @@ export interface GameSession {
   readonly pursuitGroups?: Readonly<Record<string, number>>;
   /** Active-GM decision gate for the printed optional pursuit emergency jump. */
   readonly pursuitEmergencyWindow?: PursuitEmergencyWindow;
+  /**
+   * 655-A-parity: the whole fleet is paused while the facilitator rules on a
+   * pursuit emergency in another part of a split fleet. A boolean only: parts may
+   * not communicate, so the reader never learns that part, its ships or its score.
+   */
+  readonly fleetPausedForRulingElsewhere?: true;
   /** Facilitator-only decision authority received from the protected organiser projection. */
   readonly pursuitEmergencyWindowAuthority?: PursuitEmergencyWindowAuthority;
   /** Facilitator-only server mapping from each plotted ship to its fleet group. */

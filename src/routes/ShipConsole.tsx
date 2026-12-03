@@ -354,6 +354,8 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           code: 'gm-damage-log-link',
           message: 'The damage draw log could not be refreshed.',
         }),
+        // #649: only this ship's cards, which the rules allow inside a split fleet's part.
+        undefined, ship.id,
       );
       unsubscribe = subscribeShipConfetti(
         session.id,
@@ -702,16 +704,20 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           </button>
         </section>
       </section>
-      <aside className="ship-console__instruments" aria-label={`${ship.name} instruments`}>
+      {/* #655 mn3: on a desktop with enlarged text the rail scrolls on its own, so it takes
+          keyboard focus (Safari's Option-Tab skips a scroller that does not). */}
+      <aside className="ship-console__instruments" tabIndex={0} aria-label={`${ship.name} instruments`}>
         <PursuitTracker
           currentTurn={session.currentTurn ?? 1}
           shipId={ship.id}
           shipName={ship.name}
           shipCoordinate={shipCoordinate}
           redAlertActive={session.fleetRedAlert?.active === true}
+          emergencyWindowStatus={session.pursuitEmergencyWindow?.status}
           {...(fleetGroupId && session.playerDiscovery?.groupId === fleetGroupId &&
             session.playerDiscovery.pursuitValue !== undefined
-            ? { pursuitValue: session.playerDiscovery.pursuitValue }
+            ? { pursuitValue: session.playerDiscovery.pursuitValue,
+              pursuitSiteRule: session.playerDiscovery.pursuitSiteRule }
             : {})}
           {...(session.playerDiscovery?.pursuitDistance !== undefined
             ? { pursuitDistance: session.playerDiscovery.pursuitDistance }

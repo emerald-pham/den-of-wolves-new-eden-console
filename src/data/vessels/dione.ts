@@ -1,9 +1,10 @@
 import fas from '@/assets/flags/fas.png';
+import { SHIP_NAMES } from '../shipNames';
 import { defineShip } from './templates';
 
 export default defineShip({
   id: 'dione',
-  name: 'Dione',
+  name: SHIP_NAMES.dione,
   vesselType: 'Luxury cruiser',
   nation: 'Federated Atlantic Syndicate',
   nationShort: 'F.A.S.',

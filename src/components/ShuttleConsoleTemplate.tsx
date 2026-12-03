@@ -196,7 +196,9 @@ export default function ShuttleConsoleTemplate({
         </RoleConsoleTemplate>
       </section>
 
-      <aside className="ship-console__instruments" aria-label={`${shuttle.consoleName} instruments`}>
+      {/* #655 mn3: on a desktop with enlarged text the rail scrolls on its own, so it takes
+          keyboard focus (Safari's Option-Tab skips a scroller that does not). */}
+      <aside className="ship-console__instruments" tabIndex={0} aria-label={`${shuttle.consoleName} instruments`}>
         <section className="ship-shuttlebay shuttle-console__systems cic-frame" aria-label="Shuttle systems">
           <p className="ship-shuttlebay__eyebrow">Navigation // live position</p>
           <h2>Shuttle status</h2>

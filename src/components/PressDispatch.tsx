@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Shuttlecraft } from '@/data/shuttles';
+import { findVessel } from '@/data/ships';
 import { dismissPressDispatch, publishPressDispatch } from '@/lib/pressDispatchService';
 import { normalizePressDispatch } from '@/lib/pressDispatchState';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -7,6 +8,13 @@ import { commandFailureMessage } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import PressEventLog from './PressEventLog';
 import { PressDispatchDesk } from './PressDispatchDesk';
+
+function shipLabel(shipId: string): string {
+  const vessel = findVessel(shipId);
+  const label = vessel && 'shortName' in vessel && typeof vessel.shortName === 'string'
+    ? vessel.shortName : vessel?.name ?? shipId;
+  return label.toUpperCase();
+}
 
 export default function PressDispatch({ shuttle }: {
   readonly shuttle: Pick<Shuttlecraft, 'captainRoleId' | 'operatorShort'>;
@@ -26,6 +34,8 @@ export default function PressDispatch({ shuttle }: {
   // the ordinary endgame phase gates and server authority checks intact.
   const gameplayFrozen = ['success', 'failure', 'debrief', 'closed'].includes(session?.phase ?? '');
   const authorized = hasPressAuthority && !gameplayFrozen;
+  // While the fleet is split, dispatches reach only the ships in Press's part.
+  const reach = session?.broadcastAudience?.vesselIds.map(shipLabel);
 
   async function publish(): Promise<void> {
     const dispatch = text.trim();
@@ -67,6 +77,7 @@ export default function PressDispatch({ shuttle }: {
       sending={sending}
       dismissingId={dismissing}
       notice={notice}
+      {...(reach ? { reach } : {})}
       status={gameplayFrozen
         ? 'Endgame evaluation // gameplay dispatches frozen'
         : !authorized ? 'Press Officer authority required' : ''}

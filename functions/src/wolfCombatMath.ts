@@ -74,6 +74,22 @@ function uniqueStrings(values: readonly string[], label: string): void {
   if (new Set(values).size !== values.length) throw new Error(`${label} must not contain duplicates.`);
 }
 
+/**
+ * A configured ring is the printed order restricted to the ships it targets:
+ * the six- or seven-ship table, the five-ship table without the Dione, or one
+ * part of a split fleet (#648).
+ */
+export function isPrintedOrderWolfTargetRing(ring: readonly unknown[]): ring is WolfTargetRing {
+  if (ring.length < 1) return false;
+  let cursor = 0;
+  for (const target of ring) {
+    const index = (EXPANDED_WOLF_TARGET_RING as readonly unknown[]).indexOf(target, cursor);
+    if (index < 0) return false;
+    cursor = index + 1;
+  }
+  return true;
+}
+
 function targetRingIsValid(ring: WolfTargetRing): void {
   if (ring.length < 1 || new Set(ring).size !== ring.length) {
     throw new Error('The Wolf target ring must contain unique targets.');
@@ -1610,11 +1626,8 @@ export function finalizeWolfAttack(input: WolfAttackFinalizationInput): WolfCalc
   }
   const targetRing = input.targetRing ?? CORE_WOLF_TARGET_RING;
   targetRingIsValid(targetRing);
-  const smallRing = CORE_WOLF_TARGET_RING.filter(target => target !== 'dione');
-  if (JSON.stringify(targetRing) !== JSON.stringify(smallRing) &&
-      JSON.stringify(targetRing) !== JSON.stringify(CORE_WOLF_TARGET_RING) &&
-      JSON.stringify(targetRing) !== JSON.stringify(EXPANDED_WOLF_TARGET_RING)) {
-    throw new Error('The configured Wolf target ring must match the supported five-, six-, or seven-ship order.');
+  if (!isPrintedOrderWolfTargetRing(targetRing)) {
+    throw new Error('The configured Wolf target ring must follow the printed ship order.');
   }
   const rangeOrder = WOLF_ATTACK_RANGES.map(value => `${value}-range`);
   if (!input.targeting || JSON.stringify(input.targeting.ring) !== JSON.stringify(targetRing) ||
@@ -1858,11 +1871,8 @@ export function calculateWolfAttack(input: WolfAttackCalculationInput): WolfCalc
   }
   const targetRing = input.targetRing ?? CORE_WOLF_TARGET_RING;
   targetRingIsValid(targetRing);
-  const smallRing = CORE_WOLF_TARGET_RING.filter(target => target !== 'dione');
-  if (JSON.stringify(targetRing) !== JSON.stringify(smallRing) &&
-      JSON.stringify(targetRing) !== JSON.stringify(CORE_WOLF_TARGET_RING) &&
-      JSON.stringify(targetRing) !== JSON.stringify(EXPANDED_WOLF_TARGET_RING)) {
-    throw new Error('The configured Wolf target ring must match the supported five-, six-, or seven-ship order.');
+  if (!isPrintedOrderWolfTargetRing(targetRing)) {
+    throw new Error('The configured Wolf target ring must follow the printed ship order.');
   }
   for (const target of targetRing) {
     const state = input.fleetState[target];

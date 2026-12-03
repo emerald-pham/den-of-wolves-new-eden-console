@@ -154,6 +154,32 @@ it('requires the current-cycle Commander address before offering amnesty and rec
   expect([...mock.documents.keys()].filter((path) => path.includes('/events/') && path.includes('amnesty'))).toHaveLength(0);
 });
 
+it('refuses an amnesty answer from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  // #647: the Dione Captain now stands aboard AEGIS in fleet-2; the captain's console stayed with Dione in fleet-1.
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  mock.documents.get('sessions/s1/players/dione-captain')!.fleetGroupId = 'fleet-2';
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['dione', 'icebreaker'], memberUids: [] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['dione-captain'],
+    memberShipIds: { 'dione-captain': 'aegis' } });
+  put('sessions/s1/wolfCommanderAmnesty/current', {
+    type: 'wolf-amnesty-offer', sessionId: 's1', offerId: 'amnesty-3-1', cycle: 3, revision: 1,
+    commanderUid: 'commander', targetShipId: 'dione', targetUid: 'dione-captain',
+    condition: 'surrender-by-medium-jump-to-0101',
+    responseDeadline: new Date(Date.now() + 60_000).toISOString(),
+    status: 'offered',
+  });
+  const before = structuredClone([...mock.documents.entries()]);
+
+  await expect(respondToWolfAmnesty.run(request({
+    sessionId: 's1', requestId: 'amnesty-response-cross-part', expectedRevision: 1, answer: 'accept',
+  }, 'dione-captain'))).rejects.toMatchObject({
+    code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/),
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect([...mock.documents.entries()]).toEqual(before);
+});
+
 it('accepts a target captain response without deciding the bargain, then requires explicit GM consequence text', async () => {
   put('sessions/s1/wolfCommanderAmnesty/current', {
     type: 'wolf-amnesty-offer', sessionId: 's1', offerId: 'amnesty-3-1', cycle: 3, revision: 1,

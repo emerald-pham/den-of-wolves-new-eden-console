@@ -11,6 +11,7 @@ const mock = vi.hoisted(() => ({
   receipts: {} as Record<string, Record<string, unknown>>,
   navigation: {} as Record<string, unknown>,
   smallMovements: {} as Record<string, Record<string, unknown>>,
+  fleetGroups: [] as Record<string, unknown>[],
 }));
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
@@ -27,6 +28,7 @@ vi.mock('firebase-admin/firestore', () => ({
 }));
 
 import { jumpSmallShip, runSmallShipMaintenance, runVulcanAdditionalLabour, setSmallShipDocking } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
   return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
@@ -68,6 +70,7 @@ beforeEach(() => {
     shipNavigationLogs: {},
   };
   mock.smallMovements = {};
+  mock.fleetGroups = [];
   mock.get.mockReset();
   mock.update.mockReset();
   mock.set.mockReset();
@@ -77,6 +80,7 @@ beforeEach(() => {
       return fields ? snapshot(fields) : snapshot({}, false);
     }
     if (path === navigationStateDocumentPath('s1')) return snapshot(mock.navigation);
+    if (path === 'sessions/s1/fleetGroups') return { docs: mock.fleetGroups.map((group) => snapshot(group)) };
     if (path.includes('/smallShipMovements/')) {
       const fields = mock.smallMovements[path];
       return fields ? snapshot(fields) : snapshot({}, false);
@@ -194,6 +198,23 @@ it('rejects re-docking a jumped craft to a host at a different live coordinate',
     ...dockingBase, hostShipId: 'dione', expectedRevision: 2, requestId: 'dock-away-craft',
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('refuses re-docking an attached craft at a host in another part of a split fleet (#647)', async () => {
+  mock.session.activeVesselIds = ['aegis', 'dione'];
+  mock.session.fleetPartitionRevision = 1;
+  mock.session.smallShipStates = {
+    warrior: { ...emptySmallShipState('warrior', 'aegis'), dockingRevision: 1 },
+  };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] },
+  ];
+  await expect(setSmallShipDocking.run(request({
+    ...dockingBase, smallShipId: 'warrior', hostShipId: 'dione', expectedRevision: 1, requestId: 'dock-split',
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });
 
 it('rejects arbitrary hosts, non-GM docking, and malformed present state', async () => {
@@ -995,4 +1016,149 @@ it('replays a Vulcan Additional Labour receipt as the previous release (0.5.87) 
   } finally {
     vi.useRealTimers();
   }
+});
+
+// A craft Captain commands the craft only from the part of the fleet the craft
+// is docked in (#647). A scout taxi that carried the Captain away leaves the
+// craft's console behind; the facilitator stays exempt.
+describe('small-craft Captain consoles in a split fleet (#647)', () => {
+  const splitWithCaptainAt = (captainShipId: 'aegis' | 'dione') => {
+    mock.session.fleetPartitionRevision = 1;
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: captainShipId === 'aegis' ? ['u1'] : ['crew-a'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: captainShipId === 'dione' ? ['u1'] : ['crew-d'] },
+    ];
+  };
+
+  beforeEach(() => {
+    mock.role = 'player';
+    mock.session.activeVesselIds = ['aegis', 'dione'];
+  });
+
+  it('refuses small-ship maintenance from a Captain in another part than the docked craft', async () => {
+    mock.replacementRoleId = 'gorgoneion-captain';
+    mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
+    splitWithCaptainAt('dione');
+
+    await expect(runSmallShipMaintenance.run(request({
+      ...maintenanceBase, instanceId: undefined, requestId: 'split-maintenance',
+    }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('keeps small-ship maintenance working for a Captain in the craft\'s own part', async () => {
+    mock.replacementRoleId = 'gorgoneion-captain';
+    mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
+    splitWithCaptainAt('aegis');
+
+    await expect(runSmallShipMaintenance.run(request({
+      ...maintenanceBase, instanceId: undefined, requestId: 'split-maintenance-same-part',
+    }))).resolves.toMatchObject({ status: 'committed', action: 'begin' });
+  });
+
+  const vulcanSession = () => {
+    mock.replacementRoleId = 'vulcan-captain';
+    mock.session = {
+      ...mock.session,
+      turnPhase: { turn: 1, airspace: { state: 'lifted' } },
+      shipResources: {
+        aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 },
+        dione: { ore: 0, fuel: 3, food: 2, water: 4, materials: 0, securityTeams: 2 },
+      },
+      shipDamage: {},
+      smallShipStates: { vulcan: {
+        ...emptySmallShipState('vulcan', 'aegis'),
+        cycle: { step: 5, revision: 0, turn: 1, results: {}, charges: ['additional-labour-1'] },
+      } },
+      maintenanceCycles: {
+        aegis: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] },
+        dione: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] },
+      },
+    };
+  };
+  const labour = {
+    sessionId: 's1', requestId: 'split-labour', expectedRevision: 0, targetExpectedRevision: 0,
+    sourceConsoleId: 'additional-labour-1', targetShipId: 'aegis', targetConsoleId: 'jump-drive',
+  };
+
+  it('refuses Vulcan Additional Labour from a Captain in another part than the docked craft', async () => {
+    vulcanSession();
+    splitWithCaptainAt('dione');
+
+    await expect(runVulcanAdditionalLabour.run(request(labour)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('refuses Vulcan Additional Labour aimed at a ship in another part of the fleet', async () => {
+    vulcanSession();
+    splitWithCaptainAt('aegis');
+
+    await expect(runVulcanAdditionalLabour.run(request({ ...labour, targetShipId: 'dione', targetConsoleId: 'hydroponics' })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  // #651: a Wolf attack on one part holds only that part. The labour reads the
+  // phase of Vulcan's host, AEGIS in fleet-1, and of its target.
+  const declareSplitAttack = (target: { id: string; vesselIds: readonly string[] }) => {
+    mock.session.turnPhase = attackRestrictedTurnPhase(1);
+    const attack = declaredSplitAttack(1, target);
+    const base = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (path: string) =>
+      path === wolfAttackStatePath('s1') ? snapshot(attack) : base(path));
+  };
+  const phaseRefusal = 'transfer is only available during Coordination Phase.';
+
+  it('runs Vulcan Additional Labour in the part a Wolf attack spares, and not in the attacked part (#651)', async () => {
+    vulcanSession();
+    splitWithCaptainAt('aegis');
+    declareSplitAttack({ id: 'fleet-2', vesselIds: ['dione'] });
+    await expect(runVulcanAdditionalLabour.run(request(labour))).resolves.toMatchObject({ status: 'committed' });
+
+    mock.update.mockClear(); mock.set.mockClear();
+    vulcanSession();
+    declareSplitAttack({ id: 'fleet-1', vesselIds: ['aegis'] });
+    await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'held-labour' })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: phaseRefusal });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('refuses the facilitator\'s Vulcan Additional Labour aimed into the attacked part from a spared host (#651)', async () => {
+    vulcanSession();
+    mock.role = 'gm';
+    splitWithCaptainAt('aegis');
+    declareSplitAttack({ id: 'fleet-2', vesselIds: ['dione'] });
+    await expect(runVulcanAdditionalLabour.run(request({
+      ...labour, instanceId: 'gm1', targetShipId: 'dione', targetConsoleId: 'hydroponics',
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: phaseRefusal });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+});
+
+// While the fleet is split, the Press reads an entry only while its audience
+// ship is in the Press part (#649). A small craft is in no part, so its
+// survivor news is tagged at write time with the ship it is docked at (#654).
+it('tags a small craft\'s Press entry with the ship it is docked at (#654)', async () => {
+  const baseState = emptySmallShipState('gorgoneion', 'aegis');
+  mock.session.smallShipStates = {
+    gorgoneion: {
+      ...baseState, population: 1_000, unrest: 10,
+      mutiny: {
+        status: 'resolved', revision: 1, triggerUnrest: 8, triggeredAt: 'earlier',
+        recoveredAt: 'earlier', recoveryRequestId: 'earlier-recovery', reduction: 2,
+      },
+      cycle: { ...baseState.cycle, step: 3, revision: 3, turn: 1 },
+    },
+  };
+  await runSmallShipMaintenance.run(request({ ...maintenanceBase, action: 'riot', expectedRevision: 3, requestId: 'tagged-riot' }));
+
+  const pressWrites = mock.set.mock.calls.filter(([path]) => String(path).includes('/pressLog/'));
+  expect(pressWrites).toHaveLength(1);
+  expect(pressWrites[0]?.[1]).toMatchObject({ vesselId: 'gorgoneion', audienceShipId: 'aegis' });
 });

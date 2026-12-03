@@ -105,6 +105,17 @@ it('resolves attendance against only the current private calculation and opens a
   expect(mock.documents.get('sessions/s1/commandReceipts/arrest-resolution-1')?.result).toEqual(result);
 });
 
+it('refuses a posse member from another part of a split fleet (#647)', async () => {
+  // u7 is with the other part of the fleet and cannot stand in the posse.
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'],
+    memberUids: ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u7'] });
+  await expect(resolveArrestPosse.run(request()))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.documents.has('sessions/s1/arrestCases/u2')).toBe(false);
+});
+
 it('records a failed posse without creating prisoner status when attendance is short', async () => {
   const result = await resolveArrestPosse.run(request({ ...baseData, presentPlayerUids: ['u3', 'u4'] }));
   expect(result).toMatchObject({ outcome: 'not-arrested', presentPlayers: 2, requiredPlayers: 5 });

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { JOINT_ENGINEERING_ROLE_IDS, findConsoleRole } from '@/data/roles';
 import { replacementRoleFor } from '@/data/replacementRoles';
-import { subscribeCivilUnrestGrievance, subscribeCivilUnrestPublic } from '@/lib/firestore';
+import { subscribeCivilUnrestGrievance, subscribeCivilUnrestPublic, subscribeCivilUnrestPublicShips } from '@/lib/firestore';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { phaseForSession } from '@/lib/turnPhase';
 import { submitCivilUnrestGrievance } from '@/lib/sessionService';
 import { clearSessionDraft, readSessionDraft } from '@/lib/sessionDraftStorage';
@@ -50,17 +51,21 @@ export default function CivilUnrestGrievancePanel({
   const sessionId = session?.id;
   const me = useSessionStore((state) => state.me);
   const activeVesselIds = session?.activeVesselIds;
+  // #649: while the fleet is split, a member reads and speaks only for the ships in their own part.
+  const partShipIds = me?.role === 'gm' ? undefined : readerFleetPartShipIds(session);
+  const partKey = partShipIds ? JSON.stringify(partShipIds) : '';
   const identity = JSON.stringify([
     sessionId, me?.uid, me?.role, me?.activeConsoleRoleId, me?.assignedRoleId, me?.replacementRoleId,
-    me?.replacementStatus, activeVesselIds,
+    me?.replacementStatus, activeVesselIds, partKey,
   ]);
   const ships = useMemo(() => teamShips(
     me?.replacementStatus == null ? me?.activeConsoleRoleId : null,
     me?.replacementStatus == null ? me?.assignedRoleId : null,
     me?.replacementStatus == null ? me?.replacementRoleId : null,
-    activeVesselIds,
+    partKey ? JSON.parse(partKey) as string[] : activeVesselIds,
   ), [me?.activeConsoleRoleId, me?.assignedRoleId, me?.replacementRoleId,
-    me?.replacementStatus, activeVesselIds]);
+    me?.replacementStatus, activeVesselIds, partKey]);
+  const publicAudience = partKey ? 'Public — your part of the fleet' : 'Public — all session members';
   const teamShipKey = ships.join('|');
   const affectedShips = useMemo(() => (activeVesselIds ?? AFFECTED_SHIP_IDS)
     .filter((shipId) => shipId in SHIP_NAMES), [activeVesselIds]);
@@ -85,9 +90,12 @@ export default function CivilUnrestGrievancePanel({
   useEffect(() => {
     if (!sessionId || !me?.uid) return;
     let current = true;
-    const unsubscribers = [subscribeCivilUnrestPublic(sessionId, (projection) => {
+    const onPublic = (projection: CivilUnrestPublicProjection | null) => {
       if (current) setPublicProjection(projection && projection.crisisId === crisisId ? projection : null);
-    })];
+    };
+    const unsubscribers = [partKey
+      ? subscribeCivilUnrestPublicShips(sessionId, crisisId, JSON.parse(partKey) as string[], onPublic)
+      : subscribeCivilUnrestPublic(sessionId, onPublic)];
     if (crisisAcceptingGrievances) {
       readShipIds.forEach((teamShipId) => {
         unsubscribers.push(subscribeCivilUnrestGrievance(sessionId, teamShipId, (grievance) => {
@@ -98,7 +106,7 @@ export default function CivilUnrestGrievancePanel({
     setTeamGrievances({});
     return () => { current = false; unsubscribers.forEach((unsubscribe) => unsubscribe()); };
   }, [sessionId, me?.uid, identity, crisisId, crisisAcceptingGrievances, readShipIds, readShipKey,
-    listenerGeneration]);
+    listenerGeneration, partKey]);
 
   useEffect(() => {
     if (!ships.includes(shipId)) setShipId(ships[0] ?? '');
@@ -161,7 +169,7 @@ export default function CivilUnrestGrievancePanel({
           {publicProjection.grievances.map((grievance) => (
             <article key={grievance.shipId} className="civil-unrest-grievance__entry">
               <strong>{SHIP_NAMES[grievance.shipId] ?? grievance.shipId}</strong>
-              <span className="civil-unrest-grievance__audience">Public — all session members</span>
+              <span className="civil-unrest-grievance__audience">{publicAudience}</span>
               <p>{grievance.text}</p>
             </article>
           ))}
@@ -191,7 +199,7 @@ export default function CivilUnrestGrievancePanel({
         <article className="civil-unrest-grievance__entry" aria-label="Your current team grievance">
           <strong>Your current grievance</strong>
           <span className="civil-unrest-grievance__audience">
-            {current.visibility === 'public' ? 'Public — all session members' : 'Private — your current team and facilitators'}
+            {current.visibility === 'public' ? publicAudience : 'Private — your current team and facilitators'}
           </span>
           <p>{current.text}</p>
         </article>
@@ -208,7 +216,7 @@ export default function CivilUnrestGrievancePanel({
               Private — your current team and facilitators</label>
             <label><input type="radio" name="civil-unrest-audience" value="public"
               checked={visibility === 'public'} disabled={!canEdit} onChange={() => setVisibility('public')} />
-              Public — all session members</label>
+              {publicAudience}</label>
           </fieldset>
           <button type="button" className="cic-action-button" disabled={!canEdit || busy || !text.trim()} onClick={submit}>
             {current ? 'Revise grievance' : 'Submit grievance'}

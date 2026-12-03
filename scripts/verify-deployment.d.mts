@@ -26,6 +26,8 @@ export interface DeploymentVerificationOptions {
   readonly hostingUrl?: string;
   readonly region?: string;
   readonly functionNames?: string;
+  /** Every Function source exports; each must appear in the production listing. */
+  readonly exportedFunctionNames?: readonly string[];
   readonly previousFunctionRevisions?: Readonly<Record<string, string>>;
   /** When set with a Hosting target, proves the site gate and noindex headers. */
   readonly expectedSitePasswordHash?: string;

@@ -9,6 +9,7 @@ import { commandError } from './commandErrors';
 import { EventVisibility, buildAuthoritativeEventEnvelope } from './eventEnvelope';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { fleetGroupRecord } from './fleetGroups';
+import { FLEET_PART_CONSOLE_REFUSAL, readFleetParts, requireFleetPartAdmitted } from './fleetPartAdmission';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
 import { admitActor, playerRecordMeets, requireSignedInUid } from './actor';
 import { parseShuttleControl } from './shuttleControl';
@@ -228,6 +229,7 @@ export const repairMaliades = onCall(CALLABLE_RUNTIME_OPTIONS, async request => 
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const groupId = actor.get('fleetGroupId');
     const groupSnapshot = typeof groupId === 'string' ? await tx.get(db.doc(`sessions/${command.sessionId}/fleetGroups/${groupId}`)) : undefined;
+    const fleetParts = await readFleetParts(tx, command.sessionId, session);
     type Fresh = Readonly<{ next: ReturnType<typeof repairMaliadesState>; expectedHostShipId: string; damageToRepair: number }>;
     // Every check a new repair ran before, in the same order, through its
     // three-field compare; a replay never runs it.
@@ -312,6 +314,8 @@ export const repairMaliades = onCall(CALLABLE_RUNTIME_OPTIONS, async request => 
           if (!playerRecordMeets(['not-escaping'], actor, new Date())) {
             throw new HttpsError('permission-denied', DIONE_ENGINEER_REFUSAL);
           }
+          // #647: the Dione Engineer console works only from Dione's part of a split fleet.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, FLEET_PART_CONSOLE_REFUSAL);
         },
         revision: unstoredStaleRevision(assess),
       },

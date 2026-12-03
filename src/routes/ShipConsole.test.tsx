@@ -479,6 +479,69 @@ it('places the pursuit tracker beneath shipboard DRADIS and uses this ship posit
   expect(tracker).toHaveTextContent('RED ALERT ACTIVE');
 });
 
+// #655 S1: the console passes the window's status, so the tracker matches the banner once the jump is offered.
+it('shows the offered emergency jump on the pursuit tracker after the facilitator offers it', () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 6,
+    playerDiscovery: {
+      groupId: 'fleet-1', shipId: 'capybara', currentCoordinate: '8378',
+      knownCoordinates: ['0000', '8378'],
+      knownSystems: { 'system-01': '0000', 'system-17': '8378' },
+      pursuitDistance: 6, pursuitValue: 10, navigationLogs: [], revision: 1,
+    },
+    pursuitEmergencyWindow: {
+      type: 'pursuit-emergency-window', status: 'offered', cycle: 6, openedAt: '2026-12-03T10:00:00.000Z',
+    },
+  });
+
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara']}>
+      <Routes>
+        <Route path="/roles" element={<p>Roles route</p>} />
+        <Route path="/console" element={<p>Fleet roster</p>} />
+        <Route path="/ships/:shipId" element={<ShipConsole />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('Emergency jump offered');
+  expect(tracker).not.toHaveTextContent('Facilitator deciding');
+});
+
+// #655 S2: the console passes the reader's own projected site rule to the tracker.
+it('shows pursuit holding on the tracker while the projection says the part is held', () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 4,
+    playerDiscovery: {
+      groupId: 'fleet-1', shipId: 'capybara', currentCoordinate: '1096',
+      knownCoordinates: ['0000', '1096'],
+      knownSystems: { 'system-01': '0000', 'system-09': '1096' },
+      pursuitDistance: 4, pursuitValue: 6, pursuitSiteRule: 'holds', navigationLogs: [], revision: 1,
+    },
+  });
+
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara']}>
+      <Routes>
+        <Route path="/roles" element={<p>Roles route</p>} />
+        <Route path="/console" element={<p>Fleet roster</p>} />
+        <Route path="/ships/:shipId" element={<ShipConsole />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // Holding');
+  expect(tracker).not.toHaveTextContent('reaches 10 in');
+});
+
 it('shows candidate discoveries only when the fresh current player group matches', () => {
   const current = useSessionStore.getState().session;
   if (!current) throw new Error('Expected the test session.');
@@ -1442,6 +1505,18 @@ it('shows authoritative AEGIS damage and its drawn card without exposing a damag
   expect(damageCards).toHaveTextContent(/reactor.*damaged.*10♥/i);
   expect(damageCards).toHaveTextContent(/armoured hull i.*damage absorbed.*card recycled.*6♥/i);
   expect(damageCards).toHaveTextContent(/ship destroyed.*no damage card remained/i);
+});
+
+it('reads only this ship damage cards, which the rules allow inside a split fleet part (#649)', async () => {
+  render(
+    <MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  await waitFor(() => expect(subscribeDamageDraws).toHaveBeenCalledWith(
+    's1', expect.any(Function), expect.any(Function), undefined, 'aegis',
+  ));
 });
 
 it.each([

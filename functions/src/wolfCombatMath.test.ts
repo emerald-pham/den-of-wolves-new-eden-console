@@ -1124,3 +1124,36 @@ describe('central Wolf combat math', () => {
     expect(assignment.targetInstanceIds).toHaveLength(2);
   });
 });
+
+// #648: an attack on one part of a split fleet resolves over that part's own
+// ring, the printed order restricted to its ships.
+describe('split fleet target rings', () => {
+  const ring = ['icebreaker', 'quellon', 'shepherd'] as const;
+  function splitPartInput() {
+    const targeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, ring, () => 0);
+    const roster = wolfCombatRoster(targeting);
+    const ranges = (['long-range', 'medium-range', 'short-range'] as const).map((range) => ({
+      range, targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
+      dice: [], assignments: [], targetShifts: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
+      destructionDamageByTarget: noDestructionDamage(),
+    }));
+    const fleetState = Object.fromEntries(ring.map((target) => [target, completeFleetState()[target]]));
+    return { requestId: 'attack-split-part', targeting, roster, ranges,
+      boardingDefence: [{ target: 'icebreaker' as const, securityTeams: 0 }],
+      forceFieldTargetId: null, targetRing: ring, phase: startTurnPhase(1, 1_000), now: 2_000,
+      fleetState, randomInt: () => 0 };
+  }
+
+  it('finalizes an attack on one part over that part\'s ordered ring', () => {
+    const resolved = finalizeWolfAttack(splitPartInput());
+    expect(resolved.targeting.ring).toEqual(ring);
+    expect(resolved.targeting.rolls.every(({ target }) => (ring as readonly string[]).includes(target))).toBe(true);
+  });
+
+  it('still refuses a ring out of the printed order', () => {
+    const input = splitPartInput();
+    const reversed = [...ring].reverse();
+    expect(() => finalizeWolfAttack({ ...input, targetRing: reversed,
+      targeting: { ...input.targeting, ring: reversed } })).toThrow(/ring/i);
+  });
+});

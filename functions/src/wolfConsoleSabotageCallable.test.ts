@@ -23,7 +23,9 @@ const mock = vi.hoisted(() => {
     };
   };
   const ref = (path: string) => ({ path, id: path.split('/').at(-1) ?? '' });
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? { docs: [...documents.keys()].filter((path) => path.startsWith(`${target.path}/`)).map(snapshot) }
+    : snapshot(target.path));
   const set = vi.fn((target: { path: string }, fields: Fields) =>
     documents.set(target.path, { ...fields }));
   const update = vi.fn((target: { path: string }, fields: Fields) =>
@@ -126,6 +128,43 @@ it('starts a private server-timed console visit for a verified Wolf and active s
     status: 'observing', startedAtMillis: 1_000_000,
     facilitatorUid: 'gm-uid', facilitatorInstanceId: 'gm-1',
   });
+});
+
+// #647: the Wolf must stand at the console, so the ship must be in the Wolf's
+// part of a split fleet. AEGIS and Dione are in different parts here.
+function splitFleet(wolfPart: 'fleet-1' | 'fleet-2'): void {
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'],
+    memberUids: wolfPart === 'fleet-1' ? ['gm-uid', 'wolf-uid'] : ['gm-uid'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['dione'],
+    memberUids: wolfPart === 'fleet-2' ? ['wolf-uid'] : [] });
+}
+
+it('refuses a console visit to a ship in another part of a split fleet (#647)', async () => {
+  splitFleet('fleet-1');
+  await expect(startWolfConsoleVisit.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'visit-split', expectedCycle: 2,
+    targetUid: 'wolf-uid', targetShipId: 'dione',
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.documents.has('sessions/s1/wolfConsoleVisits/visit-split')).toBe(false);
+});
+
+it('refuses to resolve sabotage once a scout taxi carried the Wolf to another part (#647)', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  splitFleet('fleet-2');
+  await startWolfConsoleVisit.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'visit-1', expectedCycle: 2,
+    targetUid: 'wolf-uid', targetShipId: 'dione',
+  }));
+  splitFleet('fleet-1');
+  vi.mocked(Date.now).mockReturnValue(1_010_000);
+  mock.set.mockClear(); mock.update.mockClear();
+  await expect(resolveWolfConsoleSabotage.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'resolve-split', visitId: 'visit-1',
+    expectedCycle: 2, mode: 'chosen', chosenSystemId: 'reactor',
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
 });
 
 it('resolves chosen console damage with four suspicion after ten seconds', async () => {

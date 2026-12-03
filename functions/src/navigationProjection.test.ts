@@ -530,3 +530,89 @@ it.each(['__proto__', 'constructor', 'toString'])('projects reserved-name UID %s
   expect(own.knownCoordinates).toContain('4454');
   expect(own.knownCoordinates).not.toContain('5143');
 });
+
+// #654: while the fleet is split, a member who joined with no role, seat or
+// console waits in a holding area. The server keeps them in fleet-1 only as a
+// holding place, so their private discovery projection carries no part's ships,
+// pursuit, candidate reveals or mission craft, only their own knowledge.
+describe('the discovery projection of a member held for placement (#654)', () => {
+  const held = player({ fleetGroupId: 'fleet-1', assignedRoleId: null, replacementRoleId: null,
+    seatId: null, activeConsoleRoleId: null });
+  const reveals = [{ code: 'N' as const, title: 'Ring world sighted' }];
+  const withParts = (pursuitGroups: Record<string, number>) => ({
+    ...navigation, pursuitGroups, missionCommittedCraftIdsByHostShip: { dione: ['starlight'] },
+    missionExploredCoordinatesByUid: { newcomer: ['6798'] },
+  });
+
+  it('writes no part\'s data for a held member while the fleet is split', () => {
+    const set = vi.fn();
+    writePlayerDiscoveryProjection({ set }, firestore.doc('sessions/s1/playerDiscoveries/newcomer'), held,
+      withParts({ 'fleet-1': 2, 'fleet-2': 7 }), 4, ['dione'], reveals);
+    const written = set.mock.calls[0]?.[1] as Record<string, unknown>;
+
+    expect(written).toMatchObject({ groupId: 'fleet-1', fleetGroupVesselIds: [], revision: 4,
+      knownCoordinates: ['0000', '6798'], navigationLogs: [] });
+    for (const key of ['pursuitValue', 'candidateReveals', 'missionCommittedCraftIds', 'shipId', 'currentCoordinate']) {
+      expect(written).not.toHaveProperty(key);
+    }
+    expect(JSON.stringify(written)).not.toContain('dione');
+  });
+
+  it('keeps a roleless member\'s group data while the fleet is whole', () => {
+    expect(playerDiscoveryProjection(held, withParts({ 'fleet-1': 2 }), 4, ['dione', 'shepherd'], reveals, 'newcomer'))
+      .toMatchObject({ groupId: 'fleet-1', fleetGroupVesselIds: ['dione', 'shepherd'], pursuitValue: 2,
+        candidateReveals: reveals, missionCommittedCraftIds: ['starlight'] });
+  });
+
+  it('gives a placed late joiner their ship\'s part as before', () => {
+    expect(playerDiscoveryProjection(player({ fleetGroupId: 'fleet-2', replacementRoleId: 'shepherd-captain' }),
+      withParts({ 'fleet-1': 2, 'fleet-2': 7 }), 4, ['shepherd'], reveals, 'newcomer'))
+      .toMatchObject({ groupId: 'fleet-2', fleetGroupVesselIds: ['shepherd'], pursuitValue: 7, candidateReveals: reveals });
+  });
+});
+
+// #655 S2: the printed chart holds pursuit while every ship of a part sits in the
+// Ion Nebula, and a jump into the Level 5 Planet never reduces it (organiser star
+// chart, codes I and G). Chart A: 1096 is the Ion Nebula and 6964 the Level 5 Planet.
+describe('the pursuit site rule in the reader\'s own discovery projection (#655)', () => {
+  const at = (coordinates: Record<string, string>) => ({
+    ...navigationState({ shipGalacticCoordinates: coordinates, pursuitGroups: { 'fleet-1': 6 } },
+      Object.keys(coordinates)),
+  });
+  const captain = player({ fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain' });
+
+  it('says pursuit holds while every ship of the reader\'s part is in the Ion Nebula', () => {
+    expect(playerDiscoveryProjection(captain, at({ dione: '1096', shepherd: '1096' }), 4,
+      ['dione', 'shepherd'], undefined, 'u1', undefined, 'A')).toMatchObject({ pursuitSiteRule: 'holds' });
+  });
+
+  it('says nothing once one ship of the part is outside the Ion Nebula', () => {
+    expect(playerDiscoveryProjection(captain, at({ dione: '1096', shepherd: '5143' }), 4,
+      ['dione', 'shepherd'], undefined, 'u1', undefined, 'A')).not.toHaveProperty('pursuitSiteRule');
+  });
+
+  it('reads the selected chart, not chart A\'s systems', () => {
+    expect(playerDiscoveryProjection(captain, at({ dione: '1096', shepherd: '1096' }), 4,
+      ['dione', 'shepherd'], undefined, 'u1', undefined, 'B')).not.toHaveProperty('pursuitSiteRule');
+  });
+
+  it('says the jump did not reduce pursuit while the reader\'s ship is at the Level 5 Planet', () => {
+    expect(playerDiscoveryProjection(captain, at({ dione: '6964', shepherd: '5143' }), 4,
+      ['dione', 'shepherd'], undefined, 'u1', undefined, 'A')).toMatchObject({ pursuitSiteRule: 'no-reduction' });
+  });
+
+  it('writes the rule through the projection writer', () => {
+    const set = vi.fn();
+    writePlayerDiscoveryProjection({ set }, firestore.doc('sessions/s1/playerDiscoveries/u1'), captain,
+      at({ dione: '1096', shepherd: '1096' }), 4, ['dione', 'shepherd'], undefined, undefined, 'A');
+    expect(set.mock.calls[0]?.[1]).toMatchObject({ pursuitSiteRule: 'holds' });
+  });
+
+  it('gives a member held for placement no rule', () => {
+    const held = player({ fleetGroupId: 'fleet-1', assignedRoleId: null, replacementRoleId: null,
+      seatId: null, activeConsoleRoleId: null });
+    const split = { ...at({ dione: '1096', shepherd: '1096' }), pursuitGroups: { 'fleet-1': 6, 'fleet-2': 6 } };
+    expect(playerDiscoveryProjection(held, split, 4, ['dione', 'shepherd'], undefined, 'u1', undefined, 'A'))
+      .not.toHaveProperty('pursuitSiteRule');
+  });
+});

@@ -1454,6 +1454,84 @@ it('keeps Advance and Skip available for every numbered cycle', async () => {
   expect(advanceTurn).toHaveBeenCalledWith({ skipTurnStartAnnouncement: true });
 });
 
+it('holds the cycle control with a reason and remedy while the fleet partition is unconfirmed (#646)', async () => {
+  const user = userEvent.setup();
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 2 });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(advanceTurn).mockRejectedValue(Object.assign(new Error('private server text'), {
+    code: 'functions/failed-precondition',
+    details: { commandError: 'invalid-phase', reason: 'fleet-partition-unconfirmed' },
+  }));
+  renderConsole();
+
+  const turnControls = await screen.findByRole('region', { name: /cycle controls/i });
+  expect(within(turnControls).queryByRole('region', { name: 'Cycle advance hold' })).not.toBeInTheDocument();
+  await user.click(within(turnControls).getByRole('button', { name: 'Advance to Cycle 3' }));
+
+  const hold = await within(turnControls).findByRole('region', { name: 'Cycle advance hold' });
+  expect(within(hold).getByText('Cycle held // fleet partition unconfirmed')).toBeVisible();
+  expect(within(hold).getByText('A fleet group has ships in more than one system.')).toBeVisible();
+  expect(within(hold).getByText('Confirm separated fleet groups in the fleet group panel, then advance the cycle.')).toBeVisible();
+
+  vi.mocked(advanceTurn).mockResolvedValue(undefined);
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 3 });
+  await waitFor(() => expect(within(turnControls).queryByRole('region', { name: 'Cycle advance hold' })).not.toBeInTheDocument());
+});
+
+it('warns before Advance while a fleet group has ships in more than one system (#655)', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 2,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' },
+    shipGalacticCoordinates: { aegis: '5143', dione: '1096', shepherd: '1096' } });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const turnControls = await screen.findByRole('region', { name: /cycle controls/i });
+  const warning = within(turnControls).getByRole('region', { name: 'Fleet partition warning' });
+  expect(within(warning).getByText('Fleet partition unconfirmed // the cycle will hold at Advance')).toBeVisible();
+  expect(within(warning).getByText('A fleet group has ships in more than one system.')).toBeVisible();
+  expect(within(warning).getByText('Confirm separated fleet groups in the fleet group panel, then advance the cycle.')).toBeVisible();
+  expect(advanceTurn).not.toHaveBeenCalled();
+});
+
+it('shows no partition warning while every fleet group is in one system (#655)', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 2,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' },
+    shipGalacticCoordinates: { aegis: '5143', dione: '5143', shepherd: '1096' },
+    shipDamage: {} });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const turnControls = await screen.findByRole('region', { name: /cycle controls/i });
+  expect(within(turnControls).queryByRole('region', { name: 'Fleet partition warning' })).not.toBeInTheDocument();
+});
+
+it('ignores a destroyed ship left in another system when warning about the partition (#655)', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 2,
+    activeVesselIds: ['aegis', 'dione'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1' },
+    shipGalacticCoordinates: { aegis: '5143', dione: '1096' },
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: true } } });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const turnControls = await screen.findByRole('region', { name: /cycle controls/i });
+  expect(within(turnControls).queryByRole('region', { name: 'Fleet partition warning' })).not.toBeInTheDocument();
+});
+
 it('offers local and shared replay controls for the current turn transmission', async () => {
   const user = userEvent.setup();
   const activeSession = useSessionStore.getState().session;
@@ -2257,6 +2335,33 @@ it('shows the authoritative group pursuit beneath every grouped ship resource co
     expect(tracker).toHaveTextContent('RED ALERT ACTIVE');
     expect(ship.lastElementChild).toBe(tracker);
   }
+});
+
+// #655 S2: the facilitator's tracker reads the organiser chart, so a group held in
+// the Ion Nebula shows no countdown there either.
+it('shows pursuit holding on a facilitator ship tracker while its whole group is in a holding system', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 4,
+    pursuitGroups: { 'fleet-1': 6, 'fleet-2': 6 },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', icebreaker: 'fleet-2', capybara: 'fleet-2',
+      shepherd: 'fleet-2', quellon: 'fleet-2', 'refinery-124': 'fleet-2' },
+    shipGalacticCoordinates: { aegis: '1096', dione: '5143', icebreaker: '5143', capybara: '5143',
+      shepherd: '5143', quellon: '5143', 'refinery-124': '5143' },
+    organiserSites: { '1096': { code: 'I', name: 'Ion Nebula', candidate: false, summary: '' } },
+  });
+  renderConsole();
+
+  const fleet = await screen.findByRole('region', { name: /fleet resource controls/i });
+  const aegis = within(within(fleet).getByRole('group', { name: 'AEGIS resource controls' }))
+    .getByRole('region', { name: 'Pursuit tracker' });
+  const dione = within(within(fleet).getByRole('group', { name: 'Dione resource controls' }))
+    .getByRole('region', { name: 'Pursuit tracker' });
+  expect(aegis).toHaveTextContent('WOLF PURSUIT TRACK // Holding');
+  expect(dione).toHaveTextContent('WOLF PURSUIT TRACK // 2 cycles');
 });
 
 it('keeps resource stores read-only until enabled and resets after leaving', async () => {

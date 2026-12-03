@@ -17,10 +17,11 @@ const mock = vi.hoisted(() => {
     };
   };
   const get = vi.fn(async (target: { path: string }) => {
-    if (target.path === 'sessions/s1/players') {
+    if (target.path === 'sessions/s1/players' || target.path === 'sessions/s1/fleetGroups') {
+      const collection = target.path;
       return {
         docs: [...documents.keys()]
-          .filter((path) => /^sessions\/s1\/players\/[^/]+$/.test(path))
+          .filter((path) => path.startsWith(`${collection}/`) && !path.slice(collection.length + 1).includes('/'))
           .map(snapshot),
       };
     }
@@ -563,4 +564,70 @@ it('refuses a transfer whose request id is a destruction\'s unheld-craft record 
     .rejects.toMatchObject({ code: 'invalid-argument' });
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
+});
+
+// #651: a Wolf attack on one part of a split fleet restricts the one session
+// airspace; the transfer-phase gate reads the spared part's open airspace.
+function declareSplitAttack(targetGroupVesselIds: unknown): void {
+  const now = Date.now();
+  mock.documents.get('sessions/s1')!.turnPhase = {
+    turn: 2, teamPhaseEndsAt: new Date(now - 60_000).toISOString(),
+    openAirspaceEndsAt: new Date(now + 600_000).toISOString(),
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  };
+  put('sessions/s1/wolfAttackState/current', {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 2, airspaceLocked: true,
+    targetGroupId: 'fleet-9', targetGroupVesselIds,
+  });
+}
+
+it('hands a shuttle off in the part of a split fleet a Wolf attack spares, and not in the attacked part (#651)', async () => {
+  declareSplitAttack(['dione']);
+  await expect(transferShuttleControlCommand.run(request({ ...command, requestId: 'spared-part' })))
+    .resolves.toMatchObject({ status: 'committed', holderUid: 'crew' });
+
+  mock.update.mockClear(); mock.set.mockClear();
+  declareSplitAttack(['aegis']);
+  await expect(transferShuttleControlCommand.run(request({
+    sessionId: 's1', requestId: 'held-part', shuttleId: 'starlight', action: 'reclaim', expectedRevision: 1,
+  }))).rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/Coordination Phase/) });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+// #647: while the fleet is split, a craft and its new holder stay in one part.
+// AEGIS is in fleet-1 and Icebreaker in fleet-2.
+function splitFleet(fleet1: readonly string[], fleet2: readonly string[], berths: Fields = {}): void {
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: [...fleet1],
+    ...(Object.keys(berths).length ? { memberShipIds: berths } : {}) });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: [...fleet2] });
+  for (const uid of fleet1) mock.documents.get(`sessions/s1/players/${uid}`)!.fleetGroupId = 'fleet-1';
+  for (const uid of fleet2) mock.documents.get(`sessions/s1/players/${uid}`)!.fleetGroupId = 'fleet-2';
+}
+
+it('refuses an owner reclaim of a craft docked with its holder in another part of a split fleet (#647)', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  session.shuttleDockings = [
+    { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: 'SESSION START' },
+    { shuttleId: 'starlight', shipId: 'icebreaker', dockedAt: '2026-11-30T10:00:00.000Z' },
+    { shuttleId: 'highwall', shipId: 'icebreaker', dockedAt: 'SESSION START' },
+  ];
+  session.shuttleControl = {
+    starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'crew', revision: 1 },
+  };
+  splitFleet(['wing'], ['crew', 'other']);
+  await expect(transferShuttleControlCommand.run(request({
+    sessionId: 's1', requestId: 'split-reclaim', shuttleId: 'starlight', action: 'reclaim', expectedRevision: 1,
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('refuses a handoff that would dock the craft at a taxied holder\'s role ship in another part (#647)', async () => {
+  // The Icebreaker miner rode a scout taxi to AEGIS; their role ship stays in fleet-2.
+  splitFleet(['wing', 'crew'], ['other'], { crew: 'aegis' });
+  await expect(transferShuttleControlCommand.run(request({ ...command, requestId: 'split-handoff' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });

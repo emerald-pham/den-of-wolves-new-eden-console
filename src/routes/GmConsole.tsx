@@ -23,6 +23,7 @@ import GmMutinyRecovery from '@/components/GmMutinyRecovery';
 import { GmSetupChecklist } from '@/components/GmSetupChecklist';
 import UnionCraftStartingHostPanel from '@/components/UnionCraftStartingHostPanel';
 import PursuitTracker from '@/components/PursuitTracker';
+import { pursuitSiteRuleForShip } from '@/data/pursuit';
 import JumpFailureAdjudicationPanel from '@/components/JumpFailureAdjudicationPanel';
 import PursuitEmergencyWindowPanel from '@/components/PursuitEmergencyWindowPanel';
 import LiveChangeRegion from '@/components/LiveChangeRegion';
@@ -106,7 +107,8 @@ import { useMotionPreference } from '@/lib/motionPreference';
 import { hasActiveTurnTimer, phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
 import { facilitatorQueueFor } from '@/lib/facilitatorQueue';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { FLEET_PARTITION_HOLD, isFleetPartitionHold, normalizeCommandError } from '@/lib/commandErrors';
+import { unconfirmedFleetPartitionGroupIds } from '@/lib/fleetPartitionWarning';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   resetSessionWaiver,
@@ -684,6 +686,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const pressTriggerRef = useRef<HTMLButtonElement>(null);
   const pressDialogRef = useRef<HTMLElement>(null);
   const [advancingTurn, setAdvancingTurn] = useState(false);
+  /** The cycle the server held for an unconfirmed fleet partition (#646); cleared when the cycle moves on. */
+  const [partitionHoldTurn, setPartitionHoldTurn] = useState<number | null>(null);
   const [skippingTurn, setSkippingTurn] = useState(false);
   const [confirmTurnAdvance, setConfirmTurnAdvance] = useState(false);
   const [confirmTurnOverride, setConfirmTurnOverride] = useState(false);
@@ -2060,8 +2064,10 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       } else {
         await advanceTurn();
       }
-    } catch {
-      // The shared interception notice reports the server rejection.
+      setPartitionHoldTurn(null);
+    } catch (cause) {
+      // The shared interception notice reports the server rejection; a partition hold also stays beside the control.
+      if (isFleetPartitionHold(cause)) setPartitionHoldTurn(currentTurn);
     } finally {
       setAdvancingTurn(false);
       setSkippingTurn(false);
@@ -2627,7 +2633,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
           </button>
         ))}
       </div>
-      {expanded && <DradisEffectControls expanded />}
+      {expanded && <DradisEffectControls expanded viewerShipId={viewer?.id} />}
     </div>
   );
 
@@ -2752,6 +2758,21 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   : 'Replay last transmission // Everyone'}
               </button>
             </div>
+            {partitionHoldTurn !== currentTurn && !endgameEvaluation && currentTurn > 0 &&
+              unconfirmedFleetPartitionGroupIds(session).length > 0 && (
+              <section className="gm-event-alert gm-event-alert--critical" aria-label="Fleet partition warning">
+                <p>Fleet partition unconfirmed // the cycle will hold at Advance</p>
+                <p>{FLEET_PARTITION_HOLD.reason}</p>
+                <p>{FLEET_PARTITION_HOLD.remedy}</p>
+              </section>
+            )}
+            {partitionHoldTurn === currentTurn && (
+              <section className="gm-event-alert gm-event-alert--critical" aria-label="Cycle advance hold">
+                <p>Cycle held // fleet partition unconfirmed</p>
+                <p>{FLEET_PARTITION_HOLD.reason}</p>
+                <p>{FLEET_PARTITION_HOLD.remedy}</p>
+              </section>
+            )}
             <section className="gm-turn-control__airspace" aria-label="Airspace time controls">
               <p className="gm-console__status">Airspace extension // +5 minutes</p>
               <div className="gm-turn-control__actions">
@@ -3824,6 +3845,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       shipName={ship.name}
                       shipCoordinate={shipCoordinate}
                       redAlertActive={session.fleetRedAlert?.active === true}
+                      emergencyWindowStatus={session.pursuitEmergencyWindow?.status}
+                      pursuitSiteRule={pursuitSiteRuleForShip(ship.id, session)}
                       {...(session.shipFleetGroupIds?.[ship.id] &&
                         session.pursuitGroups?.[session.shipFleetGroupIds[ship.id]!] !== undefined
                         ? { pursuitValue: session.pursuitGroups[session.shipFleetGroupIds[ship.id]!] }

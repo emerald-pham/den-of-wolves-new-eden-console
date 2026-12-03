@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { subscribeConnectedPlayers } from '@/lib/firestore';
 import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, type FleetGroupNote, type FleetTaxiShuttleId } from '@/lib/fleetGroupService';
 import type { Player } from '@/types/game';
@@ -24,8 +25,14 @@ export default function FleetGroupWorkspace() {
   const gm = useSessionStore(state => state.gmInstance);
   const ready = !!session && !!me && me.sessionId === session.id && session.phase === 'active' &&
     connection === 'live' && freshness === 'server' && !!me.fleetGroupId;
+  // A mid-split joiner with no role, seat or console is held for placement and
+  // refused notes, plot and roster (#654). Placement often keeps their group id,
+  // so the held state is part of the key that reloads them (as in AppHeader).
+  const heldForPlacement = session?.fleetPartitionRevision !== undefined &&
+    me?.role === 'player' && typeof me.assignedRoleId !== 'string' && me.replacementRoleId == null &&
+    typeof me.seatId !== 'string' && typeof me.activeConsoleRoleId !== 'string';
   const audience = `${session?.id}/${me?.uid}/${me?.fleetGroupId}/${gm?.id}`;
-  const key = `${audience}/${ready}`;
+  const key = `${audience}/${heldForPlacement}/${ready}`;
   const activeKey = useRef(key); activeKey.current = key;
   const { transport } = useCommandClient();
   const actions = useMemo(() => createCurrentFleetGroupActions(transport), [key, transport]);
@@ -98,6 +105,7 @@ export default function FleetGroupWorkspace() {
   return <FleetGroupPanel groupId={me.fleetGroupId!} actorUid={me.uid} notes={notes} draft={draft} busy={busy} notice={notice}
     navigation={projection} scannedCoordinates={scannedCoordinates} taxiDestinations={taxiDestinations}
     taxiShuttles={taxiShuttles} taxiPlayers={taxiPlayers} canShare={me.role === 'player' && !!projection && scannedCoordinates.length > 0}
+    {...(me.role === 'player' ? { partShipIds: readerFleetPartShipIds(session) ?? null } : {})}
     onDraft={setDraft} onSend={() => void run('send')} onRefresh={() => void run('read')}
     onShare={(coordinate, recipients) => void run('share', { coordinate, recipientShipIds: recipients })}
     onTaxi={input => void run('taxi', input)}

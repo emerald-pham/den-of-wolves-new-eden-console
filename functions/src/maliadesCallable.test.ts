@@ -12,7 +12,12 @@ const mock = vi.hoisted(() => {
     const fields = documents.get(path);
     return { exists: fields !== undefined, id: path.split('/').at(-1) ?? '', ref: ref(path), get: (field: string) => fields?.[field], data: () => fields };
   };
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // #647: a fleet-group collection read returns every stored part.
+  const groupDocs = (path: string) => ({ docs: [...documents.keys()]
+    .filter((key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/'))
+    .map((key) => snapshot(key)) });
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? groupDocs(target.path) : snapshot(target.path));
   const ref = (path: string) => ({
     path, id: path.split('/').at(-1) ?? '', get: async () => { referenceReads.push(path); return snapshot(path); },
   });
@@ -32,7 +37,7 @@ const mock = vi.hoisted(() => {
     documents.set(target.path, current);
   });
   const runTransaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({ get, set, update }));
-  return { documents, get, set, update, referenceReads, db: { doc: ref, runTransaction } };
+  return { documents, get, set, update, referenceReads, db: { doc: ref, collection: ref, runTransaction } };
 });
 
 vi.mock('firebase-admin/firestore', () => ({
@@ -289,4 +294,24 @@ it.each([
     code: 'permission-denied', message: 'Only the active Dione Engineer may use Maliades.',
   });
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+});
+
+// #647: a scout taxi carried the Dione Engineer into AEGIS's part; Dione stayed in the other part.
+it('refuses a Maliades repair from a Dione Engineer console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, fleetPartitionRevision: 1, activeVesselIds: ['dione', 'aegis'],
+    shuttleDockings: [{ shuttleId: 'maliades', shipId: 'aegis', dockedAt: 'now' }],
+    maliadesState: { revision: 2, attackId: 'attack-2', attackCycle: 2, launched: true, damage: 1, destroyed: false,
+      medium: null, short: null },
+    shipDamage: { ...session.shipDamage as Fields, aegis: { damagedSystemIds: [], destroyed: false } },
+    shipResources: { ...session.shipResources as Fields,
+      aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 4, securityTeams: 9 } } });
+  put('sessions/s1/players/holder', { ...mock.documents.get('sessions/s1/players/holder')!, fleetGroupId: 'fleet-2' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['dione'], memberUids: [] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['holder'],
+    memberShipIds: { holder: 'aegis' } });
+  await expect(repairMaliades.run(request(repairRequest({ requestId: 'cross-part', expectedRevision: 2,
+    expectedHostShipId: 'aegis' }))))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expectNoRepairWrites('cross-part');
 });

@@ -213,8 +213,10 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
    * Every current fighter launch owner the server is waiting on explicitly
    * passes (targeting holds until each eligible source decides); the exact
    * retry replays. Ineligible sources are recorded and left to the server.
+   * `skipSourceIds` names sources a caller has shown cannot defend this
+   * attack (for example a launch host outside the attacked part of a split fleet).
    */
-  async function passEligibleFighterLaunches() {
+  async function passEligibleFighterLaunches({ skipSourceIds = [] } = {}) {
     const launches = [];
     // The PDF Escort Wing and Maliades are launch sources only when the attack
     // registered them as battle-table craft (read-only, as the server does).
@@ -229,7 +231,7 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
       ['maliades', 'dione-engineer', 'getDioneMaliadesLaunch', {}, registered('maliades', 'shuttle', 'dione-engineer')],
     ]) {
       const actor = f.byRole(roleId);
-      if (!actor || !source) continue;
+      if (!actor || !source || skipSourceIds.includes(sourceId)) continue;
       const view = await command(actor, getter, query);
       if (!view.eligible) {
         launches.push({ sourceId, eligible: false, reason: view.reason ?? null });

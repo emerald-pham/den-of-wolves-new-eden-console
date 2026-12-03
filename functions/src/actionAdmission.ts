@@ -55,6 +55,19 @@ import type { ActorRequirement } from './actor';
  *   requires it exactly for such a row.
  */
 
+/*
+ * Fleet-part admission (#647). Beyond its row, while the fleet is split every
+ * command that names another ship, player or craft, or that runs on a role
+ * console's ship, also applies the one shared rule in `fleetPartAdmission.ts`:
+ * the target must be in the actor's current part of the fleet (a fleet group).
+ * Facilitator direct edits are exempt; a facilitator command that records a
+ * player's physical action (a posse, a VIP Host visit, a Wolf console visit, a
+ * small craft re-docking) checks the player's or craft's part instead. A fleet
+ * that never split reads nothing more and behaves as before. Each row that
+ * applies the rule names its anchor and target in a call-site sentence that
+ * begins "While the fleet is split (#647)"; a facilitator-only row has none.
+ */
+
 export type AdmissionPath = readonly ActorRequirement[];
 
 export type WolfAttackHold = 'holds' | 'allowed' | Readonly<{ exception: string }>;
@@ -258,7 +271,9 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Same Quellon Explorer and fleet-group authority as the roll; no candidate ' +
-      'disposition; Scouting action phase.',
+      'disposition; Scouting action phase.' +
+      ' While the fleet is split (#647), the Quellon console works only for a player in Quellon\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the allocation runs where the Hummingbird\'s host is outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.HUMMINGBIRD_EXPLORER,
     openQuestion: 'Unlike rollHummingbirdHarvest, allocation does not call ' +
       'requireUsableShip for Quellon or the host, so a mutinous ship does not block allocation.',
@@ -284,7 +299,8 @@ export const ACTION_ADMISSION = {
       'activeConsoleRoleId null, the console holder the row names); also requires a live captain ' +
       'consent for the same turn and vessel revision; once per ship per cycle. In-play refusal: ' +
       'requireShipInPlay refuses a target ship that is out of the fleet\'s play (it reached New Eden), ' +
-      'so a consent given before arrival can never be applied (#594).',
+      'so a consent given before arrival can never be applied (#594).' +
+      ' While the fleet is split (#647), the purged ship must be in the Commissar\'s current part of the fleet.',
     handlerAuthorization: 'Before the receipt: a pending replacement (replacementStatus set) is ' +
       'refused with "Join the session first.", as before.',
     openQuestion: 'requireCommissarActor does not check escapeState; other replacement-role ' +
@@ -300,7 +316,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['dockingRevision'],
     callSite: 'Same sole Gorgoneion Captain check; the request actorUid must equal the caller, ' +
       'hostShipId and dealtCount 0 must match, and the inspected five card IDs must equal the ' +
-      'current deck top.',
+      'current deck top.' +
+      ' While the fleet is split (#647), Gorgoneion mission support is refused, because the one mission deck serves every part.',
     handlerAuthorization: 'Before the receipt, as before: the caller must be the unique current ' +
       'Gorgoneion Captain replacement (no pending replacement, console, seat or escape).',
   },
@@ -376,7 +393,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedSetupRevision'],
     callSite: 'Target must be a player-role record with a live eligibility decision; setup ' +
-      'mismatch returns "stale", eligibility mismatch throws.',
+      'mismatch returns "stale", eligibility mismatch throws.' +
+      ' While the fleet is split (#647), the role\'s ship (a small craft\'s host) must be in the target player\'s current part of the fleet.',
   },
   assignRole: {
     actor: [['active-player', 'verified-facilitator']],
@@ -414,7 +432,8 @@ export const ACTION_ADMISSION = {
     revision: 'not-applicable',
     revisionFields: [],
     callSite: 'Only expectedCycle (current turn) is bound; requires Team Phase with airspace ' +
-      'restricted and no timer pause, and exactly one active VIP Host player who is not the caller.',
+      'restricted and no timer pause, and exactly one active VIP Host player who is not the caller.' +
+      ' While the fleet is split (#647), the visited ship must be in the VIP Host\'s current part of the fleet.',
   },
   authorArbourVision: {
     actor: [['active-player', 'verified-facilitator']],
@@ -455,7 +474,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Coordination Phase in an active session, the named ship usable (not in mutiny) and in a fleet ' +
       'group that discovered the Deep Nebula; the ship must be at the Nebula, not destroyed, not already ' +
-      'jumped this cycle, with a charged undamaged Jump Drive and its printed long-jump fuel.',
+      'jumped this cycle, with a charged undamaged Jump Drive and its printed long-jump fuel.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     actorAfterReceipt: 'An active configured role aboard the named ship (pending or historical replacement ' +
       'refused), or for a facilitator the scoped GM ship console write grant for that ship; a crew member ' +
       'who later lost the ship still reads back their own committed attempt.',
@@ -477,7 +497,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Holder of both the shuttle control and the pending departure, in its fleet group; ' +
       'craft not committed to a mission; expectedDepartureRequestId and expectedCycle also ' +
       'compared. In-play refusal: requireShipInPlay refuses a requested destination that left the ' +
-      'fleet\'s play after the request (#598).',
+      'fleet\'s play after the request (#598).' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the hold spares a transit whose requested origin and destination are both outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
     actorAfterReceipt: 'The holder of both the shuttle control and its pending departure, refused with the ' +
       'failed-precondition conflict its domain step always gave; a former holder still reads back a command ' +
@@ -514,7 +535,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Player path needs activeConsoleRoleId wing-commander plus requireConsoleAuthority ' +
       '(pending replacement refused, AEGIS not in mutiny); GM path needs a scoped GM ship write ' +
-      'grant for aegis; Maintenance action phase.',
+      'grant for aegis; Maintenance action phase.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     handlerAuthorization: 'Before the receipt: a pending replacement and a mutinous AEGIS are ' +
       'refused, and a GM needs a scoped GM ship write grant for aegis.',
   },
@@ -559,7 +581,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedCycle', 'expectedChoiceRevision'],
     callSite: 'Same Boa Recycler and Boa control holder checks as the workspace read (an active, ' +
       'non-escaping player holding Boa), for a new choice only; expectedCycle must also match and ' +
-      'the opportunity must belong to the caller\'s fleet group.',
+      'the opportunity must belong to the caller\'s fleet group.' +
+      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet.',
     actorAfterReceipt: 'The current active Boa Recycler holding Boa in their fleet group, refused with the ' +
       'permission-denied (or session, disposition and vessel refusal) its preconditions always gave; an exact ' +
       'retry still replays after the Recycler leaves, disconnects or the session closes.',
@@ -794,7 +817,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Module\'s own active check (role player, escape refused, presence fresh) without a ' +
       'pending-replacement refusal; holder of the transit and control in the transit fleet group; ' +
       'refused after the ordinary airspace deadline. In-play refusal: a destination that left the ' +
-      'fleet\'s play during the transit takes no docking; the shuttle stays in transit (#598).',
+      'fleet\'s play during the transit takes no docking; the shuttle stays in transit (#598).' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the hold spares an arrival whose origin and destination are both outside that part, until the open-airspace window closes.',
     openQuestion: 'completeShuttleArrival does not refuse a pending replacement ' +
       '(replacementStatus), while requestShuttleDeparture, beginShuttleTransit and ' +
       'retargetShuttleTransit do through requirePlayerShipActionAuthority.',
@@ -834,7 +858,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Caller must be the current Captain of the named ship (activeConsoleRoleId equals ' +
       'the ship\'s captain role, the console holder the row names); turn one or later. In-play ' +
-      'refusal: requireShipInPlay refuses a ship that is out of the fleet\'s play (#594).',
+      'refusal: requireShipInPlay refuses a ship that is out of the fleet\'s play (#594).' +
+      ' While the fleet is split (#647), the Captain\'s own ship must be in the Captain\'s current part of the fleet.',
     handlerAuthorization: 'Before the receipt: the ship is active, its captain role is configured, ' +
       'and replacementAuthorityAllowsRole allows the captain role (a pending replacement is refused), ' +
       'all with the captain consent refusal.',
@@ -994,7 +1019,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Non-GM path does not check role: it needs an active console role aboard the host ' +
       'ship (activeConsoleRoleId) with valid replacement authority and a usable host ship, and ' +
       'refuses pending replacement and escape only when role is player; Team phase only; a mismatch ' +
-      'writes a stale receipt.',
+      'writes a stale receipt.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     openQuestion: 'Dock has no Wolf attack check while jumpVoyage33 holds; dock runs only in Team ' +
       'phase.',
     ownReceipt: 'Its domain receipt in voyage33MovementRequests answers every retry and must agree with its ' +
@@ -1014,7 +1040,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Dione only. The console holder is a role aboard Dione, a Joint Engineering role for ' +
       'it or the Dione VIP Host replacement (maintenanceConsoleHolderUid); VIP Lounge charged at ' +
       'maintenance step 5; Maintenance action phase. A replay is answered before any card is ' +
-      'selected; a stale revision selects nothing and the command transaction stores its reply.',
+      'selected; a stale revision selects nothing and the command transaction stores its reply.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     handlerAuthorization: 'Before the receipt, requireMaintenanceRoleAuthority\'s actor-admitted variant: ' +
       'a pending replacement, the configured role and replacement rules aboard the ship, the console ' +
       'named by consoleRoleId, a usable ship, and a GM\'s scoped Dione write grant.',
@@ -1037,7 +1064,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Current shuttle holder in a fleet group containing the docked source; Coordination ' +
       'phase and expectedCycle; refused while a survivor alert is open on the source or destination ' +
       'ship. In-play refusal: requireShipInPlay refuses a docked source or destination ship out of the ' +
-      'fleet\'s play (#587).',
+      'fleet\'s play (#587).' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the evacuation runs where its source dock and destination ship are both outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
     actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict its domain step ' +
       'always gave; a former holder still reads back a command they committed.',
@@ -1052,7 +1080,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedAlphaRevision', 'expectedBravoRevision'],
     callSite: 'Player path needs activeConsoleRoleId wing-commander plus requireConsoleAuthority; ' +
       'GM path needs a scoped GM ship write grant for aegis; requires a running, unpaused Team ' +
-      'Phase of the current cycle.',
+      'Phase of the current cycle.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     openQuestion: 'Non-GM path does not require role === \'player\'; ' +
       'requirePlayerShipActionAuthority only refuses escape when role is player.',
     handlerAuthorization: 'Before the receipt: a pending replacement, a mutinous AEGIS and the ' +
@@ -1073,7 +1102,8 @@ export const ACTION_ADMISSION = {
       'Scientist holding Endeavour; an Engineering Shuttle needs its current holder; Ring sabotage is ' +
       'facilitator-only. Fresh actions need the active phase and an open Coordination Phase. In-play ' +
       'refusal: shipActionClosureRefusal refuses any action for a ship out of the fleet\'s play, even ' +
-      'through the GM (#587).',
+      'through the GM (#587).' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     handlerAuthorization: 'Ring sabotage and fleet-group choice are facilitator-only in the domain step; ' +
       'ship, research and shuttle actions are limited to the current ship crew, Scientist or shuttle holder.',
   },
@@ -1408,7 +1438,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Console is the P.D.F. Colonel or AEGIS Wing Commander for the chosen source, ' +
       'aboard the source host ship and in the same fleet group as the unique current Fighter Ace; ' +
-      'pending replacement refused.',
+      'pending replacement refused.' +
+      ' While the fleet is split (#647), the source officer\'s console ship (AEGIS or Refinery 124) must be in the officer\'s current part of the fleet.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   investigateAsIntelligenceAgent: {
@@ -1447,7 +1478,8 @@ export const ACTION_ADMISSION = {
       'ship role, not a specific station) and refuses a pending replacement or historical ' +
       'replacement role; GM path needs the scoped GM ship console write grant for that ship; ' +
       'mutiny-resolution allowance skips requireUsableShip; refused in single-player demo; during a ' +
-      'pursuit emergency window only an emergency jump while the window is offered.',
+      'pursuit emergency window only an emergency jump while the window is offered.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     openQuestion: 'Role is not checked on the non-GM path, so the escape/replacement refusal only ' +
       'applies while role is player; a non-gm, non-player record holding a ship console role would ' +
       'bypass it.',
@@ -1469,7 +1501,8 @@ export const ACTION_ADMISSION = {
       'expectedOrigin',
     ],
     callSite: 'Same small-ship Captain replacement authority as the workspace; the current host ' +
-      'coordinate is compared with expectedOrigin like a revision.',
+      'coordinate is compared with expectedOrigin like a revision.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: the injected small-ship Captain authority (an active ' +
       'player; a pending replacement, then an escaping player, refused; a live GM instance or the craft\'s ' +
       'Captain replacement role), then only the entitled Captain, never a GM, may jump.',
@@ -1483,7 +1516,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedMovementRevision', 'expectedDockingRevision'],
     callSite: 'Same host-ship console authority as dock (role not checked on the non-GM path); ' +
-      'Coordination phase; Voyage must still be docked with the selected host.',
+      'Coordination phase; Voyage must still be docked with the selected host.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     ownReceipt: 'Its domain receipt in voyage33MovementRequests answers every retry and must agree with its ' +
       'shared command marker: a domain receipt without its marker is refused, and the marker\'s stored ' +
       'reply must equal the domain reply. A stored stale reply also stages the movement header. The ' +
@@ -1668,7 +1702,8 @@ export const ACTION_ADMISSION = {
       'is not connected (canOperateRole), with replacement authority allowing it; officer ' +
       'dispensers may need a second connected officer\'s approval; Press shuttle needs the active ' +
       'Press Officer holder with no core station. GM path: live instance plus a ship console write ' +
-      'grant for that ship. AEGIS dispenser disabled; one use per ship except Press.',
+      'grant for that ship. AEGIS dispenser disabled; one use per ship except Press.' +
+      ' While the fleet is split (#647), a player may fire only a dispenser on a ship in their current part of the fleet; the Press shuttle and the GM path are unchanged.',
     handlerAuthorization: 'Before the Press receipt, as before: a pending replacement, a GM\'s ship ' +
       'write grant, active gameplay, the ship, the Press holder or console rule, a spent dispenser ' +
       'and the role\'s firing decision.',
@@ -1698,7 +1733,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Player must operate the AEGIS Admiral console via requireConsoleAuthority (another ' +
       'AEGIS role may operate it when the AEGIS crew is not fully connected; AEGIS not in mutiny; ' +
-      'pending replacement refused); GM path needs a scoped AEGIS write grant; turn one or later.',
+      'pending replacement refused); GM path needs a scoped AEGIS write grant; turn one or later.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     handlerAuthorization: 'Before the receipt: the AEGIS console rules (a pending replacement, a ' +
       'mutinous AEGIS, which crew member may operate the Admiral console) and, for a GM, a scoped ' +
       'AEGIS write grant.',
@@ -1772,7 +1808,8 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Read-only candidate workspace for the caller\'s current fleet group (a player) or a chosen ' +
       'group (the GM); only entitled discoveries appear; private calculations reach only a verified GM ' +
-      'instance; it stays readable after the ending so original results remain available.',
+      'instance; it stays readable after the ending so original results remain available.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
   },
   readEndeavourEcmDeviceWorkspace: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -1836,7 +1873,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedMaintenanceRevision'],
     callSite: 'Current service-shuttle holder in a fleet group containing the docked host; ' +
-      'Coordination phase; expectedCycle also compared; a mismatch returns a stale reply.',
+      'Coordination phase; expectedCycle also compared; a mismatch returns a stale reply.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the recharge runs where the shuttle\'s dock is outside that part.',
     actorAfterReceipt: 'The current service-shuttle holder, refused with the failed-precondition conflict a new ' +
       'recharge always gave; a non-holder\'s stale command is refused, not answered, by the recharge procedure ' +
       'its stale reply re-runs.',
@@ -1880,7 +1918,8 @@ export const ACTION_ADMISSION = {
       'Elected President (presidentialOffices.presidentUid, no pending replacement) needs ' +
       'no console; without an elected office the bound Dione President station holder must pass ' +
       'requireConsoleAuthority; GM path needs a scoped Dione write grant; addresses only in Team ' +
-      'Phase.',
+      'Phase.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
   },
   recordPresidentialVisit: {
     actor: [
@@ -1893,7 +1932,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedCapitalRevision', 'expectedVesselRevision'],
     callSite: 'Same President office authority as recordPresidentActionCommand; Coordination ' +
       'phase only; target ship must be active and have unrest above zero. In-play refusal: ' +
-      'requireShipInPlay refuses a target ship out of the fleet\'s play (#587).',
+      'requireShipInPlay refuses a target ship out of the fleet\'s play (#587).' +
+      ' While the fleet is split (#647), the visited ship must be in the President\'s current part of the fleet.',
   },
   recordWolfAmnestyConsequence: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1918,7 +1958,9 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRecyclingRevision', 'expectedCycle'],
     callSite: 'Assigned Capybara Recycler holding Boa control, fleet group membership, Capybara ' +
-      'enabled, live Coordination window; expectedCycle also compared.',
+      'enabled, live Coordination window; expectedCycle also compared.' +
+      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), recycling runs where the Boa\'s dock is outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
     actorAfterReceipt: 'The assigned Capybara Recycler, refused with permission-denied, then the current Boa ' +
       'holder, refused with the failed-precondition conflict its recycling procedure always gave; a former holder ' +
@@ -1956,7 +1998,8 @@ export const ACTION_ADMISSION = {
     revision: 'not-applicable',
     revisionFields: [],
     callSite: 'Console is the P.D.F. Colonel; pending replacement refused; caller must be in the ' +
-      'expected current fleet group; Press hand-off needs Press enabled.',
+      'expected current fleet group; Press hand-off needs Press enabled.' +
+      ' While the fleet is split (#647), the Refinery 124 console works only for a player in Refinery 124\'s current part of the fleet.',
     handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
       'must still be in the expected fleet group of a session in its gameplay phase.',
   },
@@ -2028,7 +2071,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Current Blacksmith control holder (no named role checked), fleet group containing ' +
       'the docked host, live Coordination window (airspace lifted, no timer pause, before ' +
-      'deadline); expectedCycle and expectedHostShipId also compared.',
+      'deadline); expectedCycle and expectedHostShipId also compared.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Blacksmith\'s dock is outside that part.',
     actorAfterReceipt: 'The current Blacksmith holder, refused with the failed-precondition conflict its repair ' +
       'procedure always gave; a former holder still reads back a repair they committed.',
   },
@@ -2038,7 +2082,9 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Refinery 124 Engineer both assigned and on console, holding Chacau control, fleet ' +
-      'group containing the docked host, live Coordination window; expectedCycle also compared.',
+      'group containing the docked host, live Coordination window; expectedCycle also compared.' +
+      ' While the fleet is split (#647), the Refinery 124 console works only for a player in Refinery 124\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Chacau\'s dock is outside that part.',
     actorAfterReceipt: 'The Refinery 124 Engineer, assigned and on console, then the Chacau holder, each refused ' +
       'with the failed-precondition conflict a new repair always gave, before any stale reply; a former holder ' +
       'still reads back a repair they committed.',
@@ -2049,7 +2095,9 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
     callSite: 'Capybara Captain console holding Macaw control, fleet group containing the docked ' +
-      'host, live Coordination window; expectedCycle and expectedHostShipId also compared.',
+      'host, live Coordination window; expectedCycle and expectedHostShipId also compared.' +
+      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Macaw\'s dock is outside that part.',
     openQuestion: 'No explicit pursuit emergency window check, while Macaw permissioned ' +
       'dismantling calls requirePursuitEmergencyWindowAbsent.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
@@ -2061,7 +2109,9 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Active Dione Engineer console (activeConsoleRoleId plus bound assignment) holding ' +
       'Philia control, fleet group containing the docked host, live Coordination window; ' +
-      'expectedCycle and expectedHostShipId also compared.',
+      'expectedCycle and expectedHostShipId also compared.' +
+      ' While the fleet is split (#647), the Dione console works only for a player in Dione\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where Philia\'s dock is outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   repairGorgoneionWithDrones: {
@@ -2073,7 +2123,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the current Gorgoneion Captain replacement role (replacementRoleId ' +
       '\'gorgoneion-captain\', no pending replacementStatus, no seat or active console); Gorgoneion ' +
       'must be admitted, docked at the expected host and not in mutiny; live unpaused Coordination ' +
-      'window only; no GM path.',
+      'window only; no GM path.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
       'Captain refusal (permission-denied), then anyone but the current Gorgoneion Captain replacement.',
   },
@@ -2085,7 +2136,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the core-seated Dione Engineer with activeConsoleRoleId ' +
       '\'dione-engineer\' holding Maliades, in a fleet group containing the expected host where ' +
       'Maliades is docked and fuelled; refused during a pursuit emergency window; live Team Phase ' +
-      'only; pending replacementStatus is not checked; no GM path.',
+      'only; pending replacementStatus is not checked; no GM path.' +
+      ' While the fleet is split (#647), the Dione console works only for a player in Dione\'s current part of the fleet.',
     openQuestion: 'A stale expected revision returns a \'stale\' reply without mutating rather than ' +
       'throwing (recorded as required). The Team Phase check does not refuse a timerPause, unlike ' +
       'other Team Phase actions here. Like repairConsolesFromAlly but unlike the drone repairs, it ' +
@@ -2102,7 +2154,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the current Warrior Captain replacement role (replacementRoleId ' +
       '\'warrior-captain\', no pending replacementStatus, no seat or active console); Warrior must be ' +
       'admitted, docked at the expected host and not in mutiny; live unpaused Coordination window ' +
-      'only; no GM path.',
+      'only; no GM path.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
       'Captain refusal (permission-denied), then anyone but the current Warrior Captain replacement.',
   },
@@ -2121,7 +2174,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must hold the printed scout entitlement through its bound role or seat ' +
       '(requireScoutEntitlement); craft entitlements also need activeConsoleRoleId equal to the ' +
       'craft owner role; anchor and receiving ships not in mutiny; Scouting action phase; no GM ' +
-      'path.',
+      'path.' +
+      ' While the fleet is split (#647), the scout entitlement works only for a player in its anchor ship\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the request runs where the entitlement\'s anchor ship, and a craft\'s dock, are outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
   },
   requestShuttleDeparture: {
@@ -2132,7 +2187,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Current shuttle holder in its fleet group; craft not committed to an away mission; ' +
       'SNN Press shuttle refused when Press is disabled; open airspace or Press access; ' +
       'expectedCycle also compared. In-play refusal: requireShipInPlay refuses a destination out of ' +
-      'the fleet\'s play (#598).',
+      'the fleet\'s play (#598).' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the hold spares a departure whose origin dock and destination are both outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
     actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict its domain step ' +
       'always gave; a former holder still reads back a command they committed.',
@@ -2148,7 +2204,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player must hold an active role aboard the target ship (or a Joint Engineering ' +
       'role covering it), plus requireConsoleAuthority for an optional consoleRoleId; pending ' +
       'replacement refused; GM path also needs the scoped GM ship-console write grant; ' +
-      'expectedCycle must equal the current turn; ship must be usable; maintenance step 4 window.',
+      'expectedCycle must equal the current turn; ship must be usable; maintenance step 4 window.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     handlerAuthorization: 'Before the receipt, in its preflight and its commit, requireMaintenanceRoleAuthority\'s ' +
       'actor-admitted variant (the console holder is maintenanceConsoleHolderUid): a pending replacement, the ' +
       'configured role and replacement rules aboard the ship, the console named by consoleRoleId, a GM\'s scoped ' +
@@ -2166,7 +2223,8 @@ export const ACTION_ADMISSION = {
       'Dione VIP Host replacement (maintenanceConsoleHolderUid); the caller must own the unspent VIP ' +
       'card; unrest-check reroll window at step 4; Maintenance action phase. A replay is answered ' +
       'before any die is rolled; a stale revision rolls nothing and the command transaction stores ' +
-      'its reply.',
+      'its reply.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     handlerAuthorization: 'Before the receipt, requireMaintenanceRoleAuthority\'s actor-admitted variant ' +
       'with mutiny allowed: a pending replacement, the configured role and replacement rules aboard ' +
       'the ship, the console named by consoleRoleId, and a GM\'s scoped ship write grant.',
@@ -2184,7 +2242,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Also requires expectedCycle to equal the current turn; target and every present ' +
-      'posse member must be active player-role records (members without pending replacement).',
+      'posse member must be active player-role records (members without pending replacement).' +
+      ' While the fleet is split (#647), every posse member must be in the arrest target\'s current part of the fleet.',
   },
   resolveMaliadesMedium: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -2267,7 +2326,8 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Needs an observing console visit from this cycle within its timing window; the ' +
       'observed player must still be a live non-escaping Wolf in the same cover role; expectedCycle ' +
-      'must equal the current cycle.',
+      'must equal the current cycle.' +
+      ' While the fleet is split (#647), the visited ship must still be in the Wolf\'s current part of the fleet.',
     openQuestion: 'expectedCycle is a required cycle guard, not a state revision; classified ' +
       'not-applicable.',
   },
@@ -2277,7 +2337,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Console: must be the offer\'s target uid and currently Captain (Admiral for aegis) ' +
-      'of the offered ship; pending replacement refused.',
+      'of the offered ship; pending replacement refused.' +
+      ' While the fleet is split (#647), the captain answers only from the offered ship\'s current part of the fleet.',
     handlerAuthorization: 'Before the receipt: a pending replacement is refused, a current offer ' +
       'must exist, and the caller must be its target uid.',
     openQuestion: 'Escape state is not checked for the responding captain.',
@@ -2300,7 +2361,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Holder of both the transit and the shuttle control, caller\'s fleet group must ' +
       'equal the transit\'s; role is not checked, and escape and pending replacement are refused ' +
       'only when role is player; open airspace; expectedCycle also compared. In-play refusal: ' +
-      'requireShipInPlay refuses a new destination out of the fleet\'s play (#598).',
+      'requireShipInPlay refuses a new destination out of the fleet\'s play (#598).' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the hold spares a retarget whose origin, current destination and new destination are all outside that part.',
     openQuestion: 'retargetShuttleTransit does not require role player, while ' +
       'requestShuttleDeparture, beginShuttleTransit and completeShuttleArrival do.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement and, for role ' +
@@ -2358,7 +2420,9 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Caller must operate the Quellon Explorer console (pending replacement refused) ' +
       'with fuelled Hummingbird docked to a ship in the caller\'s fleet group; no candidate ' +
-      'disposition; Quellon and host not in mutiny; Scouting action phase; no GM path.',
+      'disposition; Quellon and host not in mutiny; Scouting action phase; no GM path.' +
+      ' While the fleet is split (#647), the Quellon console works only for a player in Quellon\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the roll runs where the Hummingbird\'s host is outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.HUMMINGBIRD_EXPLORER,
   },
   runHighwallMining: {
@@ -2390,7 +2454,8 @@ export const ACTION_ADMISSION = {
       'requireConsoleAuthority for any consoleRoleId), a Joint Engineering role for that ship, or ' +
       'the Dione VIP Host replacement; GM path needs a scoped GM ship write grant; ship not in ' +
       'mutiny; Maintenance action phase. The console holder is maintenanceConsoleHolderUid. A replay ' +
-      'is answered before any die is rolled; a stale revision stores its reply with the fixed server inputs.',
+      'is answered before any die is rolled; a stale revision stores its reply with the fixed server inputs.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     handlerAuthorization: 'Before the receipt, requireMaintenanceRoleAuthority\'s actor-admitted variant: a ' +
       'pending replacement, the configured role and replacement rules aboard the ship, the console named by ' +
       'consoleRoleId, a GM\'s scoped ship write grant and a usable ship.',
@@ -2406,7 +2471,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path must hold the small-craft Captain replacement role for that craft ' +
       '(replacementRoleId, activeConsoleRoleId null, no pending replacement); GM path needs no ' +
       'scoped ship grant; craft docked with an active host and not in mutiny; Maintenance action ' +
-      'phase.',
+      'phase.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part); the GM path is exempt.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement is refused, and the craft must be ' +
       'well formed and docked with an active host, except when a retry\'s receipt binds the host it was ' +
       'committed with.',
@@ -2422,7 +2488,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path needs an active configured console role aboard Voyage 33-0\'s current ' +
       'host ship (requireShipCounterAuthority, host not in mutiny, pending replacement refused); GM ' +
       'path needs no scoped grant; reconcileOnly mode is a GM-instance-only read; Maintenance ' +
-      'action phase.',
+      'action phase.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     openQuestion: 'Player path does not require role === \'player\' (requireShipCounterAuthority ' +
       'checks only non-GM role aboard the host); escape refusal applies only when role is player.',
     handlerAuthorization: 'Voyage 33-0\'s admission, well-formed state and docked host are checked before the ' +
@@ -2440,7 +2507,9 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision', 'targetExpectedRevision'],
     callSite: 'Player path must hold the Vulcan Captain replacement role (activeConsoleRoleId ' +
       'null; pending replacement refused by requirePlayerShipActionAuthority); GM path needs no ' +
-      'scoped grant; Vulcan docked with an active host and not in mutiny; Transfer action phase.',
+      'scoped grant; Vulcan docked with an active host and not in mutiny; Transfer action phase.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part), and so must the target ship; the GM path is exempt.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the labour runs where Vulcan\'s host and the target ship are both outside that part.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement is refused, and Vulcan must be ' +
       'well-formed and docked with an active fleet host.',
   },
@@ -2451,7 +2520,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision', 'expectedCycle'],
     callSite: 'Caller must have assignedRoleId and activeConsoleRoleId \'shepherd-scientist\', no ' +
       'pending replacementStatus, hold Endeavour and be in the Shepherd fleet group; target must be ' +
-      'another active player with a loyalty secret; live unpaused Team Phase only; no GM path.',
+      'another active player with a loyalty secret; live unpaused Team Phase only; no GM path.' +
+      ' While the fleet is split (#647), the tested player must be in the Scientist\'s current part of the fleet.',
     openQuestion: 'No escape-state check and no pursuit emergency window check, unlike ' +
       'advanceEndeavourResearchTrack, buildEndeavourScienceDevice and activateEndeavourEcmDevice, ' +
       'which refuse an escaping Scientist.',
@@ -2498,13 +2568,16 @@ export const ACTION_ADMISSION = {
   sendScoutTaxiCourier: {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: { exception: 'A delivery, and the replay of one, waits until the attack releases the ' +
-      'fleet; reconcileOnly delivers nothing and is never held.' },
+      'fleet, unless the attack holds another part of a split fleet and the shuttle\'s dock and the ' +
+      'target ship are both outside it (#651); reconcileOnly delivers nothing and is never held.' },
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedNavigationRevision'],
     callSite: 'Console is Starlight or Hummingbird shuttle control (holderUid and ownerUid are ' +
       'the caller, printed owner role, no replacement role); pending replacement refused; ' +
-      'expectedCycle must match; Coordination with airspace lifted; mission craft not committed; ' +
-      'reconcileOnly path skips phase and attack checks but delivers nothing.',
+      'expectedCycle must match; Coordination with airspace lifted, or the spared part\'s open airspace; ' +
+      'mission craft not committed; ' +
+      'reconcileOnly path skips phase and attack checks but delivers nothing.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), a delivery runs where the shuttle\'s dock and the target ship are both outside that part.',
     handlerAuthorization: 'Before the receipt: a pending replacement, the scout rosters and fleet ' +
       'groups, and the locked navigation authority are refused.',
     actorAfterReceipt: 'The shuttle\'s printed owner who owns and holds its control, for a delivery, refused ' +
@@ -2522,7 +2595,8 @@ export const ACTION_ADMISSION = {
     ],
     callSite: 'Console is Starlight or Hummingbird shuttle control (holderUid is the caller, ' +
       'printed owner role); pending replacement refused; caller must be in expectedGroupId; ' +
-      'expectedCycle must match; Coordination with airspace lifted.',
+      'expectedCycle must match; Coordination with airspace lifted, or the spared part\'s open airspace.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the hold spares a taxi whose dock and target ship are both outside that part.',
     handlerAuthorization: 'Before the receipt: a pending replacement and an unlocked or missing ' +
       'navigation authority are refused.',
     actorAfterReceipt: 'The shuttle\'s printed owner who owns and holds its control, refused with the ' +
@@ -2630,7 +2704,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Player must operate the AEGIS Admiral console via requireConsoleAuthority (another ' +
       'AEGIS role may operate it when the crew is not fully connected); GM path needs a scoped ' +
-      'AEGIS write grant; raising has a 10-minute cooldown; requestId is optional.',
+      'AEGIS write grant; raising has a 10-minute cooldown; requestId is optional.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     handlerAuthorization: 'Before the receipt: a player must operate the Admiral console under ' +
       'requireConsoleAuthority (pending replacement, mutinous AEGIS, replacement and crew rules); a GM ' +
       'needs the scoped AEGIS write grant.',
@@ -2679,7 +2754,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Not GM-only: any active configured console role aboard the named ship may lock or ' +
       'unlock it (requireUsableShip applies); GM path needs the scoped GM ship console write grant; ' +
-      'pending replacement refused; active gameplay phase.',
+      'pending replacement refused; active gameplay phase.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     openQuestion: 'Role is not checked on the non-GM path, so the escape/replacement refusal only ' +
       'applies while role is player.',
     handlerAuthorization: 'Before the receipt: a non-facilitator needs a configured active role aboard ' +
@@ -2702,7 +2778,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only on an active host ship (for an undock, the host its receipt was bound to); ' +
       'instanceId required; no scoped GM ship write grant; craft not mission-committed or in ' +
-      'mutiny; lifted airspace when a phase clock exists.',
+      'mutiny; lifted airspace when a phase clock exists.' +
+      ' While the fleet is split (#647), an attached craft re-docks only with a host in its current host\'s part of the fleet.',
     openQuestion: 'No Wolf attack-state read; the lifted-airspace requirement may indirectly ' +
       'block docking during an attack.',
   },
@@ -2767,7 +2844,8 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'The target player must be a live, active, unreplaced, non-escaping Wolf agent or ' +
       'cultist in its assigned cover role (and the active Press holder if the cover is Press) with ' +
-      'no Wolf action yet this cycle; expectedCycle must equal the current cycle.',
+      'no Wolf action yet this cycle; expectedCycle must equal the current cycle.' +
+      ' While the fleet is split (#647), the sabotaged ship must be in the Wolf\'s current part of the fleet.',
     openQuestion: 'expectedCycle is a required cycle guard (used as the fingerprint ' +
       'expectedRevision), not a state revision, so revision is recorded as not-applicable.',
   },
@@ -2838,7 +2916,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the sole current base Capybara Captain replacement role holder ' +
       '(replacementRoleId \'capybara-small-captain\', no pending replacementStatus, no seat or active ' +
       'console); base-capybara vessel mode, small ship admitted, docked at the expected host and ' +
-      'not in mutiny; live unpaused Coordination window only; no GM path.',
+      'not in mutiny; live unpaused Coordination window only; no GM path.' +
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player, or anyone but the sole ' +
       'current base Capybara Captain replacement, hears the Captain refusal (permission-denied).',
   },
@@ -2848,7 +2927,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
     callSite: 'Current shuttle control holder in a fleet group containing the docked host; ' +
-      'Coordination phase; pending replacement refused.',
+      'Coordination phase; pending replacement refused.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), cargo moves where the shuttle\'s dock is outside that part.',
     actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict a new transfer ' +
       'always gave, before any stale reply; a former holder still reads back a transfer they committed.',
   },
@@ -2870,7 +2950,9 @@ export const ACTION_ADMISSION = {
       'its remedy, only a craft docked at a ship the held draw destroys; the held attack is then ' +
       're-checked at once. In-play refusal: after the ' +
       'quarantine limit (#595), requireShipInPlay refuses a handoff or reclaim that would dock the shuttle at a ship out of the ' +
-      'fleet\'s play; a shuttle already docked there may still be handed to a ship in play (#598).',
+      'fleet\'s play; a shuttle already docked there may still be handed to a ship in play (#598).' +
+      ' While the fleet is split (#647), a reclaim or hand-off needs the craft\'s current dock, its new dock and the new holder in the owner\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), a transfer runs where the shuttle\'s dock is outside that part, and a reclaim where its previous and new hosts both are.',
     openQuestion: 'The printed owner role, not the current control holder, is the player who may ' +
       'transfer control.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement, a player presenting a GM ' +
@@ -2884,7 +2966,9 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Player path checks only that the caller currently owns the unspent card (no ' +
       'console, ship or replacement check); GM path needs a scoped Dione write grant; target must ' +
-      'be an active player; Transfer action phase.',
+      'be an active player; Transfer action phase.' +
+      ' While the fleet is split (#647), the recipient must be in the giver\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), a card changes hands where every ship in the players\' part is outside the attacked part; the facilitator\'s path reads the target\'s part.',
     handlerAuthorization: 'Before the receipt, for a facilitator only: Dione is active in the ' +
       'session and the presented GM instance holds a scoped Dione write grant.',
     openQuestion: 'The player path does not refuse escaping players or a pending replacement, ' +
@@ -2919,7 +3003,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path: the Admiral console, or another AEGIS role when the full AEGIS crew ' +
       'is not connected, with replacement authority allowing it and no pending replacement (role ' +
       'player is not required); GM path: live instance plus a ship console write grant for AEGIS; ' +
-      'AEGIS not in mutiny; Press must be enabled.',
+      'AEGIS not in mutiny; Press must be enabled.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
   },
   updatePoliticalCapital: {
     actor: [
@@ -2931,7 +3016,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision', 'crisisRevision'],
     callSite: 'Same President office authority as recordPresidentActionCommand; the named ' +
-      'resolved crisis outcome must match crisisRevision exactly; turn one or later.',
+      'resolved crisis outcome must match crisisRevision exactly; turn one or later.' +
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
   },
   upgradeEndeavourFieldTargets: {
     actor: [['active-player', 'player-role', 'not-escaping']],
@@ -2940,7 +3026,9 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedUpgradeRevision', 'expectedCycle'],
     callSite: 'Shepherd Scientist bound assignment with no replacement role, holding Endeavour ' +
       'control, Endeavour docked in the holder\'s fleet group and targets on ships in that group, ' +
-      'live Coordination window.',
+      'live Coordination window.' +
+      ' While the fleet is split (#647), the Shepherd console works only for a player in Shepherd\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the upgrade runs where the Endeavour\'s dock and every target ship are outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
     actorAfterReceipt: 'The bound Shepherd Scientist with no replacement role, refused with the failed-precondition ' +
       'conflict, then the Endeavour holder, refused with permission-denied, as a new upgrade always did, before any ' +

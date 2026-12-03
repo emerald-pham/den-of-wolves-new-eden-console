@@ -317,3 +317,23 @@ it('replays a Voyage 33-0 maintenance receipt as the previous release (0.5.87) s
     vi.useRealTimers();
   }
 });
+
+// While the fleet is split, the Press reads an entry only while its audience
+// ship is in the Press part (#649). Voyage 33-0 is in no part, so its survivor
+// news is tagged at write time with the ship it is docked at (#654).
+it('tags a Voyage 33-0 Press entry with the ship it is docked at (#654)', async () => {
+  const state = emptyVoyage33MaintenanceState('aegis');
+  mock.session.voyage33Maintenance = {
+    ...state, population: 10_000, unrest: 10,
+    mutiny: {
+      status: 'resolved', revision: 1, triggerUnrest: 8, triggeredAt: 'earlier',
+      recoveredAt: 'earlier', recoveryRequestId: 'earlier-recovery', reduction: 2,
+    },
+    cycle: { ...state.cycle, step: 3, revision: 3, turn: 1 },
+  };
+  await runVoyage33Maintenance.run(request({ ...base, action: 'riot', expectedRevision: 3, requestId: 'tagged-voyage-riot' }));
+
+  const pressWrites = mock.set.mock.calls.filter(([path]) => String(path).includes('/pressLog/'));
+  expect(pressWrites).toHaveLength(1);
+  expect(pressWrites[0]?.[1]).toMatchObject({ vesselId: 'voyage-33-0', audienceShipId: 'aegis' });
+});

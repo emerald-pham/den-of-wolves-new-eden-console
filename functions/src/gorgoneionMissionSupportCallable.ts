@@ -15,6 +15,7 @@ import {
   type MissionDeckState,
 } from './missionDeck';
 import { parseSmallShipState } from './smallShip';
+import { readFleetPartsWith, requireFleetPartAdmitted } from './fleetPartAdmission';
 import { isActiveSessionMember, requireSignedInUid } from './actor';
 
 type Data = Record<string, unknown>;
@@ -32,6 +33,8 @@ type Transaction = {
   delete(reference: unknown): void;
 };
 
+const GORGONEION_SPLIT_FLEET =
+  'Gorgoneion mission support waits while the fleet is split: the one mission deck serves every part.';
 const ROLE_ID = 'gorgoneion-captain' as const;
 const SMALL_SHIP_ID = 'gorgoneion' as const;
 const ACTION = 'gorgoneion-mission-support' as const;
@@ -143,10 +146,18 @@ export function createGorgoneionMissionSupportCallables(
         const deckSnapshot = requireDocumentSnapshot(deckRead);
         requireCurrentCaptain(actor, players.docs, actorUid);
         if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+        const fleetParts = await readFleetPartsWith(
+          async (path) => requirePlayerQuery(await transaction.get(dependencies.db.collection(path))),
+          sessionId, session,
+        );
         const context = requireCurrentMissionSupportContext(session, actor, deckSnapshot);
         if (hasSupportAction(context.deckData)) {
           failClosed('Gorgoneion mission support has already been used.');
         }
+        // #649: the deck cards are shown only while support could be applied:
+        // the one shared mission deck reaches every part of a split fleet.
+        requireFleetPartAdmitted(fleetParts, { shipId: context.hostShipId },
+          { shipIds: (fleetParts ?? []).flatMap((part) => part.vesselIds) }, GORGONEION_SPLIT_FLEET);
         const reply = projectionReply(sessionId, actorUid, context);
         // Older production starts omitted the zero cursor. The callable
         // validates that legacy deck as undealt, but the private read rules
@@ -389,6 +400,10 @@ export function createApplyGorgoneionMissionSupportCallable(
       const actor = requireDocumentSnapshot(actorRead);
       const players = requirePlayerQuery(playersRead);
       const deckSnapshot = requireDocumentSnapshot(deckRead);
+      const fleetParts = await readFleetPartsWith(
+        async (path) => requirePlayerQuery(await transaction.get(dependencies.db.collection(path))),
+        command.sessionId, session,
+      );
       const captainOnly = 'Only the connected current Gorgoneion Captain may use mission support.';
       let context: CurrentMissionSupportContext | undefined;
       const { outcome, reply } = await runCommandReceipt<GorgoneionMissionSupportApplyReply>(
@@ -411,6 +426,10 @@ export function createApplyGorgoneionMissionSupportCallable(
                 failClosed('Gorgoneion mission support has already been used.');
               }
               if (command.hostShipId !== context.hostShipId) failClosed(GORGONEION_DOCK_CHANGED);
+              // #647, fail closed: the one shared mission deck reaches every part of
+              // the fleet, so support is admitted only while the fleet is one part.
+              requireFleetPartAdmitted(fleetParts, { shipId: context.hostShipId },
+                { shipIds: (fleetParts ?? []).flatMap((part) => part.vesselIds) }, GORGONEION_SPLIT_FLEET);
             },
             // A moved dock is refused, never stored.
             revision: {

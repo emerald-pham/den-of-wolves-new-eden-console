@@ -430,3 +430,16 @@ it('refuses a non-holder\'s first request with the base Capybara Captain refusal
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.documents.has('sessions/s1/commandReceipts/non-holder-first')).toBe(false);
 });
+
+// The Capybara Captain moves cargo only from the docked host's part of a split
+// fleet: a scout taxi that carried the Captain away leaves the hold behind (#647).
+it('refuses Cargo Transfer from a Captain in another part of a split fleet than the docked craft (#647)', async () => {
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['other'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['captain'] });
+
+  await expect(transferBaseCapybaraCargo.run(request(command)))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});

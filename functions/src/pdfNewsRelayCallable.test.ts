@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Fields = Record<string, unknown>;
 const mock = vi.hoisted(() => {
@@ -88,7 +88,7 @@ it('hands only the relayed text to the Press intake when the Colonel explicitly 
   expect(entries).toHaveLength(1);
   const entry = mock.documents.get(entries[0]!)!;
   expect(entry).toEqual({ type: 'pdf-news-relay', sourceId: 'pdf-news-relay:relay-1', cycle: 2,
-    recordedAt: expect.any(String), text: 'Wolves sighted beyond the outer marker.' });
+    recordedAt: expect.any(String), text: 'Wolves sighted beyond the outer marker.', audienceShipId: 'refinery-124' });
   expect(JSON.stringify(entry)).not.toMatch(/colonel|fleet-1/);
   expect(mock.documents.get('sessions/s1/pdfNewsRelayAudits/relay-1')).toMatchObject({ handedToPress: true });
 });
@@ -136,6 +136,65 @@ it('rejects a relay addressed to another fleet group', async () => {
   await expect(calls.relayPdfColonelNews.run(request({ ...relay, expectedGroupId: 'fleet-2' })))
     .rejects.toMatchObject({ code: 'permission-denied' });
   expect(mock.writes).not.toHaveBeenCalled();
+});
+
+it('refuses a relay from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  // #647: the Colonel now stands aboard AEGIS in fleet-2; the P.D.F. Colonel console stayed with Refinery 124 in fleet-1.
+  Object.assign(mock.documents.get('sessions/s1')!, { fleetPartitionRevision: 1 });
+  Object.assign(mock.documents.get('sessions/s1/players/colonel')!, { fleetGroupId: 'fleet-2' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['refinery-124'], memberUids: ['engineer'],
+    memberShipIds: { engineer: 'refinery-124' } });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['admiral', 'colonel'],
+    memberShipIds: { admiral: 'aegis', colonel: 'aegis' } });
+  const before = snapshotAll();
+
+  await expect(calls.relayPdfColonelNews.run(request({ ...relay, expectedGroupId: 'fleet-2' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.writes).not.toHaveBeenCalled();
+  expect(snapshotAll()).toEqual(before);
+});
+
+describe('a split fleet (#649)', () => {
+  beforeEach(() => {
+    Object.assign(mock.documents.get('sessions/s1')!, { fleetPartitionRevision: 1, pressHolderUid: 'press' });
+    put('sessions/s1/players/press', { role: 'player', connected: true, fleetGroupId: 'fleet-2',
+      assignedRoleId: null, activeConsoleRoleId: 'press-officer' });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['admiral', 'press'] });
+  });
+
+  it('refuses the Press hand-off while the Press Officer is in another part, and still relays to the group without it', async () => {
+    const before = snapshotAll();
+    await expect(calls.relayPdfColonelNews.run(request({ ...relay, handToPress: true })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/another part of the fleet/) });
+    expect(snapshotAll()).toEqual(before);
+
+    await expect(calls.relayPdfColonelNews.run(request({ ...relay, requestId: 'relay-2' })))
+      .resolves.toMatchObject({ status: 'committed', handedToPress: false });
+    expect(paths('sessions/s1/pressLog/')).toEqual([]);
+  });
+
+  it('hands the relay to a Press Officer in the Colonel part, for that part only', async () => {
+    Object.assign(mock.documents.get('sessions/s1/players/press')!, { fleetGroupId: 'fleet-1' });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['refinery-124'], memberUids: ['colonel', 'engineer', 'press'] });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['admiral'] });
+
+    await expect(calls.relayPdfColonelNews.run(request({ ...relay, handToPress: true })))
+      .resolves.toMatchObject({ status: 'committed', handedToPress: true });
+    const [entry] = paths('sessions/s1/pressLog/');
+    expect(mock.documents.get(entry!)).toMatchObject({ type: 'pdf-news-relay', audienceShipId: 'refinery-124' });
+  });
+
+  it('gives no group notes to a member who joined mid-split and holds no role yet', async () => {
+    await calls.relayPdfColonelNews.run(request());
+    put('sessions/s1/players/newcomer', { role: 'player', connected: true, fleetGroupId: 'fleet-1',
+      assignedRoleId: null, replacementRoleId: null, seatId: null, activeConsoleRoleId: null });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['refinery-124'], memberUids: ['colonel', 'engineer', 'newcomer'] });
+
+    await expect(calls.readFleetGroupMessages.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'newcomer')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(calls.readFleetGroupMessages.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'engineer')))
+      .resolves.toMatchObject({ messages: [{ id: 'relay-1' }] });
+  });
 });
 
 it('rejects a relay during an active Wolf attack and allows it once normal movement reopens', async () => {

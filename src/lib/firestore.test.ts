@@ -392,6 +392,20 @@ it('hydrates only the privacy-safe pursuit-emergency marker from the member-read
   })).not.toHaveProperty('pursuitEmergencyWindow');
 });
 
+// 655-A-parity: the other part of a split fleet reads only that play is paused
+// for a ruling elsewhere; nothing about the paused part survives hydration.
+it('hydrates the fleet-wide pause for a ruling in another part as a boolean only', () => {
+  const scoped = { ...sessionData(12), phase: 'active', currentTurn: 4, activeVesselIds: ['aegis', 'shepherd'],
+    memberSessionScope: { groupId: 'fleet-2', vesselIds: ['shepherd'], craftIds: [] } };
+  const paused = sessionFrom('paused-elsewhere', { ...scoped, fleetPausedForRulingElsewhere: true,
+    pursuitEmergencyPausedShipIds: ['aegis'] });
+  expect(paused.fleetPausedForRulingElsewhere).toBe(true);
+  expect(paused).not.toHaveProperty('pursuitEmergencyPausedShipIds');
+  expect(paused).not.toHaveProperty('pursuitEmergencyWindow');
+  expect(sessionFrom('not-paused', { ...scoped, fleetPausedForRulingElsewhere: 'yes' }))
+    .not.toHaveProperty('fleetPausedForRulingElsewhere');
+});
+
 it('hydrates only a safe Boa recycling cycle ledger', () => {
   expect(sessionFrom('boa-recycling', {
     ...sessionData(20), boaRecycling: { cycle: 3, revision: 4, exchangesThisCycle: 2 },
@@ -4778,6 +4792,31 @@ it('redacts cached candidate names, accepts only the exact code/title schema, an
   expect(onPlayerDiscovery).toHaveBeenLastCalledWith(null);
 });
 
+// #655 S2: the reader's own projected pursuit site rule reaches the tracker; an
+// unknown value is dropped rather than shown.
+it('hydrates only a known pursuit site rule from the private member discovery projection', () => {
+  const { callbacks } = captureSessionListener();
+  const onPlayerDiscovery = vi.fn();
+  const stop = subscribeSessionState('site-rule', 'site-reader', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onPlayerDiscovery,
+    onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+  });
+  const projection = { groupId: 'fleet-1', shipId: 'aegis', revision: 3, currentCoordinate: '1096',
+    fleetGroupVesselIds: ['aegis'], knownCoordinates: ['0000', '1096'], knownSystems: {}, navigationLogs: [],
+    pursuitValue: 6 };
+  const publish = (data: unknown) => callbacks[2]?.({ metadata: { fromCache: false }, exists: () => true, data: () => data });
+  for (const pursuitSiteRule of ['holds', 'no-reduction'] as const) {
+    publish({ ...projection, pursuitSiteRule });
+    expect(onPlayerDiscovery).toHaveBeenLastCalledWith(expect.objectContaining({ pursuitSiteRule }));
+  }
+  for (const pursuitSiteRule of ['frozen', 1, null]) {
+    publish({ ...projection, pursuitSiteRule });
+    expect(onPlayerDiscovery).toHaveBeenLastCalledWith(expect.objectContaining({ pursuitValue: 6 }));
+    expect(onPlayerDiscovery.mock.lastCall?.[0]).not.toHaveProperty('pursuitSiteRule');
+  }
+  stop();
+});
+
 it('hydrates only a valid local mission craft allowlist from the private member discovery projection', () => {
   const { callbacks } = captureSessionListener();
   const onPlayerDiscovery = vi.fn();
@@ -5984,4 +6023,39 @@ it('#628 review nit: delivers a range summary waiting for a configured operator 
     send({ ...state, decisionSummary: summary });
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
   }
+});
+
+it('delivers a summary that places AEGIS in the other part of a split fleet (#655)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['dione', 'icebreaker', 'quellon'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'long-range', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-split', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const summary = { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+    commandAndControl: { status: 'unavailable', actors: [], reason: 'aegis-in-other-part' }, forceField: { status: 'not-needed' },
+    range: { range: 'long-range', status: 'pending', actors: [], actionCount: 1, reason: 'aegis-in-other-part' } };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state, decisionSummary: summary }) });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+});
+
+// While the fleet is split, the member projection names the reader's part (ticket 644).
+it('hydrates the ships a split fleet part reaches, and nothing for a whole fleet or malformed value', () => {
+  expect(sessionFrom('split', { ...sessionData(12), broadcastAudience: { vesselIds: ['aegis', 'dione'] } })
+    .broadcastAudience).toEqual({ vesselIds: ['aegis', 'dione'] });
+  expect(sessionFrom('whole', sessionData(12)).broadcastAudience).toBeUndefined();
+  expect(sessionFrom('malformed', { ...sessionData(12), broadcastAudience: { vesselIds: ['aegis', 7] } })
+    .broadcastAudience).toBeUndefined();
 });

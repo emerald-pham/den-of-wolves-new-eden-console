@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve as resolvePath, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { ALL_DEPLOYMENT_TARGETS, exportedFunctionNamesAt } from './deployment-targets.mjs';
 
 const execFileAsync = promisify(execFile);
 export const PUBLIC_FUNCTIONS = Object.freeze([
@@ -264,7 +265,7 @@ export async function verifyBuiltSiteGate({
   });
 }
 
-async function verifyFunctions({ functionNames, projectId, region, runCommand }) {
+async function verifyFunctions({ functionNames, exportedFunctionNames, projectId, region, runCommand }) {
   const listOutput = await runCommand('gcloud', [
     'functions', 'list', '--v2', `--project=${projectId}`, `--regions=${region}`, '--format=json',
   ]);
@@ -274,6 +275,13 @@ async function verifyFunctions({ functionNames, projectId, region, runCommand })
   }
 
   const byName = new Map(functions.map((record) => [functionName(record), record]));
+  // #639 (absorbing #558): a Function deleted by a failed release and then
+  // restored in source is never named again, so check every export against
+  // this same listing rather than reading production a second time.
+  if (exportedFunctionNames !== undefined) {
+    const missing = [...new Set(exportedFunctionNames)].filter((name) => !byName.has(name)).sort();
+    if (missing.length) throw new Error(`Exported Functions missing from production: ${missing.join(', ')}.`);
+  }
   for (const record of functions) {
     if (record?.state !== 'ACTIVE') {
       throw new Error(`Function ${functionName(record) || '<unknown>'} is ${String(record?.state)}.`);
@@ -422,6 +430,7 @@ export async function verifyDeployment({
   hostingUrl = `https://${projectId}.web.app`,
   region = 'us-central1',
   functionNames = '',
+  exportedFunctionNames,
   previousFunctionRevisions,
   expectedSitePasswordHash,
   fetchImpl = globalThis.fetch,
@@ -438,7 +447,7 @@ export async function verifyDeployment({
     result.hosting = true;
   }
   if (selectedTargets.includes('functions')) {
-    await verifyFunctions({ functionNames, projectId, region, runCommand });
+    await verifyFunctions({ functionNames, exportedFunctionNames, projectId, region, runCommand });
     await verifySelectedFunctionRevisions({ functionNames, previousRevisions: previousFunctionRevisions, projectId, region, runCommand });
     result.functions = true;
   }
@@ -447,6 +456,44 @@ export async function verifyDeployment({
     result.firestore = true;
   }
   return result;
+}
+
+/** The verifier options for a deployment named on the command line. */
+export function verificationOptions(options, { previousFunctionRevisions, expectedSitePasswordHash } = {}) {
+  return {
+    targets: options.targets,
+    projectId: options.project,
+    expectedVersion: options.version,
+    hostingUrl: options['hosting-url'] || undefined,
+    region: options.region || undefined,
+    functionNames: options['function-names'] || '',
+    // The checkout Deploy runs from is the commit it deploys.
+    exportedFunctionNames: targetList(options.targets).includes('functions')
+      ? exportedFunctionNamesAt('HEAD') : undefined,
+    previousFunctionRevisions,
+    expectedSitePasswordHash,
+  };
+}
+
+/**
+ * What a command-line run lacks before it may verify anything. A run that
+ * names no surface, project or version would verify nothing and report a
+ * green deployment, so each mode lists the inputs it cannot do without.
+ */
+export function deploymentInputProblems(options) {
+  const present = (name) => typeof options[name] === 'string' && options[name].trim() !== '';
+  if (present('built-dist')) return [];
+  const required = present('capture-functions') ? ['capture-functions', 'project', 'output'] : ['targets', 'project', 'version'];
+  const targets = present('targets') ? targetList(options.targets) : [];
+  if (!present('capture-functions') && targets.includes('functions') && present('function-names')) {
+    required.push('function-revisions-file');
+  }
+  const problems = [];
+  const missing = required.filter((name) => !present(name));
+  if (missing.length) problems.push(`Missing required deployment inputs: ${missing.map((name) => `--${name}`).join(', ')}.`);
+  const unknown = targets.filter((target) => !ALL_DEPLOYMENT_TARGETS.includes(target));
+  if (unknown.length) problems.push(`Unknown deployment targets: ${unknown.join(', ')}.`);
+  return problems;
 }
 
 function parseOptions(argv) {
@@ -465,6 +512,11 @@ function parseOptions(argv) {
 
 if (process.argv[1] && process.argv[1].endsWith('/verify-deployment.mjs')) {
   const options = parseOptions(process.argv.slice(2));
+  const problems = deploymentInputProblems(options);
+  if (problems.length) {
+    for (const problem of problems) console.error(problem);
+    process.exit(1);
+  }
   if (options['built-dist']) {
     verifyBuiltSiteGate({
       distDirectory: options['built-dist'],
@@ -496,16 +548,7 @@ if (process.argv[1] && process.argv[1].endsWith('/verify-deployment.mjs')) {
     const expectedSitePasswordHash = targetList(options.targets).includes('hosting')
       ? readSitePasswordHash(await readFile(new URL(`../${SITE_ACCESS_SOURCE}`, import.meta.url), 'utf8'))
       : undefined;
-    verifyDeployment({
-    targets: options.targets,
-    projectId: options.project,
-    expectedVersion: options.version,
-    hostingUrl: options['hosting-url'] || undefined,
-    region: options.region || undefined,
-    functionNames: options['function-names'] || '',
-    previousFunctionRevisions,
-    expectedSitePasswordHash,
-  }).then(() => {
+    verifyDeployment(verificationOptions(options, { previousFunctionRevisions, expectedSitePasswordHash })).then(() => {
     console.log('Deployment verification passed.');
   }).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));

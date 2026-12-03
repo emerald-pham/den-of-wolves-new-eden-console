@@ -54,3 +54,22 @@ it('does not report a dispatch as transmitted when the same dispatch is already 
   expect(screen.queryByText('Dispatch transmitted')).not.toBeInTheDocument();
   expect(transport.calls).toHaveLength(1);
 });
+
+// While the fleet is split, Press reaches only its own part (ticket 644).
+it('names the ships a dispatch will reach while the fleet is split', () => {
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, broadcastAudience: { vesselIds: ['aegis', 'dione'] } });
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <PressDispatch shuttle={{ captainRoleId: 'press-officer', operatorShort: 'SNN' }} />
+  </CommandClientContext.Provider>);
+
+  expect(screen.getByText('Fleet split // Dispatches reach AEGIS, DIONE only')).toBeVisible();
+});
+
+it('names no ships while the fleet is whole', () => {
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <PressDispatch shuttle={{ captainRoleId: 'press-officer', operatorShort: 'SNN' }} />
+  </CommandClientContext.Provider>);
+
+  expect(screen.queryByText(/Fleet split/)).not.toBeInTheDocument();
+});

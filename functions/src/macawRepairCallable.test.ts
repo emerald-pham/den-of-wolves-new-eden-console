@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -10,7 +10,12 @@ const mock = vi.hoisted(() => {
     return { exists: fields !== undefined, id: path.split('/').at(-1) ?? '', ref: ref(path),
       get: (field: string) => fields?.[field], data: () => fields };
   };
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // #647: a fleet-group collection read returns every stored part.
+  const groupDocs = (path: string) => ({ docs: [...documents.keys()]
+    .filter((key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/'))
+    .map((key) => snapshot(key)) });
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? groupDocs(target.path) : snapshot(target.path));
   const set = vi.fn((target: { path: string }, fields: Fields) => documents.set(target.path, { ...fields }));
   const update = vi.fn((target: { path: string }, fields: Fields) => {
     const current = { ...(documents.get(target.path) ?? {}) };
@@ -46,6 +51,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: (event: unknown) => unknown) => ({ run: h }) }));
 
 import { repairConsolesFromMacaw } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 
 const command = {
   sessionId: 's1', requestId: 'macaw-repair-1', expectedControlRevision: 2,
@@ -305,4 +311,50 @@ it('refuses an escaping caller off the Captain console with the holder refusal, 
   await expect(repairConsolesFromMacaw.run(request({ ...command, requestId: 'escaping-off-console' }, 'escaper')))
     .rejects.toMatchObject({ code: 'permission-denied', message: 'Only a connected Macaw holder may repair consoles.' });
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});
+
+// #647: a scout taxi carried the Capybara Captain into AEGIS's part; Capybara (and its Scrap) stayed in the other part.
+it('refuses a Macaw repair from a Capybara Captain console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, fleetPartitionRevision: 1, activeVesselIds: ['capybara', 'aegis'],
+    shuttleDockings: [{ shuttleId: 'macaw', shipId: 'aegis', dockedAt: 'now' }],
+    shipDamage: { ...session.shipDamage as Fields, aegis: { damagedSystemIds: ['reactor'], destroyed: false } },
+    shipResources: { ...session.shipResources as Fields,
+      aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 } } });
+  put('sessions/s1/players/holder', { ...mock.documents.get('sessions/s1/players/holder')!, fleetGroupId: 'fleet-2' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['capybara'], memberUids: [] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['holder'],
+    memberShipIds: { holder: 'aegis' } });
+  await expect(repairConsolesFromMacaw.run(request({ ...command, requestId: 'cross-part',
+    expectedHostShipId: 'aegis', systemIds: ['reactor'] })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});
+
+// #651: a Wolf attack on one part of a split fleet holds only that part. The
+// Macaw reads the phase of its dock, capybara in fleet-1; fleet-2 holds aegis.
+describe('a Macaw repair while a Wolf attack holds one part of a split fleet (#651)', () => {
+  const dockPart = { id: 'fleet-1', vesselIds: ['capybara'] };
+  const otherPart = { id: 'fleet-2', vesselIds: ['aegis'] };
+  function declareSplitAttack(target: typeof dockPart): void {
+    const session = mock.documents.get('sessions/s1')!;
+    session.activeVesselIds = ['capybara', 'aegis'];
+    session.turnPhase = attackRestrictedTurnPhase(3);
+    put('sessions/s1/fleetGroups/fleet-2', { ...otherPart, memberUids: [] });
+    put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
+  }
+
+  it.each([
+    ['commits when the attack holds the other part', otherPart, undefined],
+    ['refuses when the attack holds the dock\'s part', dockPart, 'transfer is only available during Coordination Phase.'],
+  ] as const)('%s', async (_name, target, refusal) => {
+    declareSplitAttack(target);
+    const run = repairConsolesFromMacaw.run(request(command));
+    if (refusal === undefined) {
+      await expect(run).resolves.toMatchObject({ status: 'committed' });
+    } else {
+      await expect(run).rejects.toMatchObject({ code: 'failed-precondition', message: refusal });
+      expect(mock.update).not.toHaveBeenCalled();
+    }
+  });
 });

@@ -12,7 +12,8 @@ it('labels the current group, location, roster, pursuit, and communication bound
 
   const context = screen.getByRole('region', { name: 'Current fleet group and location' });
   expect(context).toHaveAttribute('data-fleet-group-id', 'fleet-2');
-  expect(context).toHaveTextContent('FLEET-2');
+  // Table parity (A3): the internal group id is not player copy.
+  expect(context).not.toHaveTextContent('FLEET-2');
   expect(context).toHaveTextContent('6798');
   expect(context).toHaveTextContent('DIONE');
   expect(context).toHaveTextContent('SHEPHERD');
@@ -41,4 +42,15 @@ it('does not turn unknown vessel identifiers into invented ship names', () => {
   const context = screen.getByRole('region', { name: 'Current fleet group and location' });
   expect(context).toHaveTextContent('AEGIS');
   expect(context).toHaveTextContent('UNKNOWN-VESSEL');
+});
+
+// Table parity (A3): a split part is named by its ships, not by "FLEET-1".
+it('names a split part by its ships and an unsplit fleet as the whole fleet', () => {
+  const { unmount } = render(<FleetGroupContext groupId="fleet-2" currentCoordinate="6798"
+    vesselIds={['dione', 'shepherd']} partShipIds={['dione', 'shepherd']} pursuitValue={7} />);
+  expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('Your part of the fleet: Dione and Shepherd');
+  unmount();
+
+  render(<FleetGroupContext groupId="fleet-1" currentCoordinate="0000" vesselIds={['aegis', 'dione']} pursuitValue={2} />);
+  expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('The whole fleet');
 });

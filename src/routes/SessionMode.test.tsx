@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -587,6 +587,75 @@ it('composes a createSession snapshot into an enabled Press role card', () => {
   );
 
   expect(screen.getByRole('link', { name: /press officer/i })).toHaveAttribute('href', '/press');
+});
+
+it('holds the Press card closed with the server reason until the split fleet places the member or rejoins', () => {
+  const heldReason = 'Press opens once the facilitator places you in your part of the fleet.';
+  const session = useSessionStore.getState().session;
+  const me = useSessionStore.getState().me;
+  if (!session || !me) throw new Error('Expected the test session.');
+  useSessionStore.getState().setGmInstance(null);
+  // A mid-split joiner with no role, seat or console: the member projection
+  // names no part for their broadcasts while they wait for the facilitator.
+  useSessionStore.getState().setMe({ ...me, role: 'player', assignedRoleId: null, activeConsoleRoleId: null });
+  useSessionStore.getState().setSession({
+    ...session, phase: 'active', pressEnabled: true, fleetPartitionRevision: 2,
+    broadcastAudience: { vesselIds: [] },
+  });
+
+  render(
+    <MemoryRouter initialEntries={['/console']}>
+      <Routes>
+        <Route path="/console" element={<SessionMode mode="console" />} />
+        <Route path="/press" element={<p>SNN console</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  const held = screen.getByRole('button', { name: /press officer/i });
+  expect(held).toBeDisabled();
+  expect(held).toHaveAccessibleDescription(heldReason);
+  expect(screen.getByText(heldReason)).toBeVisible();
+  expect(screen.queryByRole('link', { name: /press officer/i })).not.toBeInTheDocument();
+
+  // Placement gives the member a role on their ship.
+  act(() => useSessionStore.getState().setMe({ ...me, role: 'player', assignedRoleId: 'admiral', activeConsoleRoleId: null }));
+  expect(screen.getByRole('link', { name: /press officer/i })).toHaveAttribute('href', '/press');
+  expect(screen.queryByText(heldReason)).not.toBeInTheDocument();
+
+  // A roleless member is held again, then the parts rejoin: the partition
+  // revision stays on the session, but no part confines the member any more.
+  act(() => useSessionStore.getState().setMe({ ...me, role: 'player', assignedRoleId: null, activeConsoleRoleId: null }));
+  expect(screen.getByRole('button', { name: /press officer/i })).toBeDisabled();
+  act(() => useSessionStore.getState().setSession({
+    ...session, phase: 'active', pressEnabled: true, fleetPartitionRevision: 3,
+  }));
+  expect(screen.getByRole('link', { name: /press officer/i })).toHaveAttribute('href', '/press');
+  expect(screen.queryByText(heldReason)).not.toBeInTheDocument();
+});
+
+// Table parity (A2): a member held for placement sees an empty ticker and roster,
+// so the role screen says why and what happens next.
+it('tells a member held for placement why they are held and what happens next', () => {
+  const status = 'The fleet is split. The facilitator will place you with a ship and give you a role. ' +
+    'Until then you hear no part\u2019s broadcasts.';
+  const session = useSessionStore.getState().session;
+  const me = useSessionStore.getState().me;
+  if (!session || !me) throw new Error('Expected the test session.');
+  useSessionStore.getState().setGmInstance(null);
+  useSessionStore.getState().setMe({ ...me, role: 'player', assignedRoleId: null, activeConsoleRoleId: null });
+  useSessionStore.getState().setSession({
+    ...session, phase: 'active', fleetPartitionRevision: 2, broadcastAudience: { vesselIds: [] },
+  });
+
+  render(<MemoryRouter initialEntries={['/console']}><Routes>
+    <Route path="/console" element={<SessionMode mode="console" />} />
+  </Routes></MemoryRouter>);
+
+  expect(screen.getByRole('status', { name: 'Awaiting placement' })).toHaveTextContent(status);
+
+  act(() => useSessionStore.getState().setMe({ ...me, role: 'player', assignedRoleId: 'admiral', activeConsoleRoleId: null }));
+  expect(screen.queryByRole('status', { name: 'Awaiting placement' })).not.toBeInTheDocument();
 });
 
 it('hides Press discovery when the authoritative toggle is disabled, independent of core roles', () => {

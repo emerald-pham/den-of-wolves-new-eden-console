@@ -1,7 +1,10 @@
 import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { memberSessionProjection, memberSessionScope } from './memberSession';
+import { isUnplacedSplitJoiner, memberSessionProjection, memberSessionScope } from './memberSession';
+import { navigationStateDocumentPath } from './navigationProjection';
+import { isPursuitEmergencyWindowAuthority } from './pursuitEmergencyWindow';
 import { sessionDebriefProjection } from './sessionDebrief';
+import { fleetGroupRecord } from './fleetGroups';
 
 function wire(value: unknown): unknown {
   if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {
@@ -55,6 +58,13 @@ function closedHistorySession(session: DocumentSnapshot, sessionId: string,
     ...(projected.gameOutcome !== undefined ? { gameOutcome: projected.gameOutcome } : {}),
     ...(debriefSnapshot ? { debriefSnapshot } : {}),
   }) as Record<string, unknown>;
+}
+
+/** Whether the fleet is split, and the reader's whole group and its lineage, read with the same snapshot. */
+function fleetSplitScope(groupValues: readonly unknown[], groupId: string) {
+  const own = groupValues.map(fleetGroupRecord).find(group => group?.id === groupId);
+  return { fleetSplit: groupValues.length > 1, fleetGroupVesselIds: own ? [...own.vesselIds] : [],
+    fleetGroupLineageIds: [...(own?.mergedGroupIds ?? [])] };
 }
 
 /**
@@ -119,18 +129,38 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         };
       }
       if (!Array.isArray(scope.vesselIds)) throw new HttpsError('failed-precondition', 'Session roster is unavailable.');
+      // #649/#654: a mid-split joiner with no role waits in a holding area and
+      // belongs to no part: no ships, no part's broadcasts and no part's records.
+      const awaitingPlacement = scope.groupId !== 'gm' && session.get('fleetPartitionRevision') !== undefined &&
+        isUnplacedSplitJoiner(actor.data(), groups.docs.length > 1);
+      if (awaitingPlacement) scope = { ...scope, vesselIds: [], awaitingPlacement: true };
       const craftIds = scope.vesselIds.length === 0 ? [] : departures.docs.flatMap(departure =>
         departure.get('fleetGroupId') === scope.groupId &&
         ['requested', 'in-transit'].includes(String(departure.get('status')))
           ? [departure.id] : []);
-      const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid') };
+      // #648: the parts a DRADIS contact or a pursuit emergency concern. The root
+      // marker carries no part, so the protected navigation authority names the
+      // parts at risk; a split fleet whose authority is unreadable shows no part.
+      let pursuitEmergencyGroupIds: readonly string[] | undefined;
+      if (session.get('pursuitEmergencyWindow') !== undefined) {
+        const navigation = await tx.get(db.doc(navigationStateDocumentPath(sessionId)));
+        const authority = navigation.exists ? navigation.get('pursuitEmergencyWindow') : undefined;
+        pursuitEmergencyGroupIds = isPursuitEmergencyWindowAuthority(authority) ? [...authority.groupIds]
+          : groups.docs.length > 1 ? [] : undefined;
+      }
+      const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid'),
+        ...(session.get('dradisContactGroupId') !== undefined
+          ? { dradisContactGroupId: session.get('dradisContactGroupId') } : {}),
+        ...(pursuitEmergencyGroupIds ? { pursuitEmergencyGroupIds } : {}) };
       return {
         type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
         connectionGeneration: actor.get('connectionGeneration') ?? 1,
         assignedRoleId: actor.get('assignedRoleId') ?? null,
         activeConsoleRoleId: actor.get('activeConsoleRoleId') ?? null,
         session: withReaderDebrief(session, wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
-          presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid })) as Record<string, unknown>,
+          presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
+          ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId),
+          ...(awaitingPlacement ? { fleetGroupVesselIds: [] } : {}) })) as Record<string, unknown>,
         scope.groupId),
       };
     }, { readOnly: true });

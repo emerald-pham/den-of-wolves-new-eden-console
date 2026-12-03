@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { subscribePressLog } from '@/lib/pressLogService';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import type { PressLogEntry } from '@/lib/pressLogState';
 import { useSessionStore } from '@/store/useSessionStore';
 
@@ -72,6 +73,9 @@ export default function PressEventLog() {
     hasPressRole && sessionId && session?.pressEnabled !== false &&
     connection === 'live' && freshness === 'server',
   );
+  // #649: while the fleet is split, the Press reads only its own part's intake.
+  const partShipIds = readerFleetPartShipIds(session);
+  const partKey = partShipIds ? JSON.stringify(partShipIds) : '';
   const [entries, setEntries] = useState<readonly PressLogEntry[]>([]);
   const [ready, setReady] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -81,6 +85,7 @@ export default function PressEventLog() {
     setReady(false);
     setUnavailable(false);
     if (!canRead || !sessionId) return undefined;
+    const part: readonly string[] | undefined = partKey ? JSON.parse(partKey) as string[] : undefined;
     return subscribePressLog(
       sessionId,
       (next) => {
@@ -93,8 +98,9 @@ export default function PressEventLog() {
         setReady(true);
         setUnavailable(true);
       },
+      ...(part ? [part] : []),
     );
-  }, [canRead, sessionId]);
+  }, [canRead, sessionId, partKey]);
 
   if (!hasPressRole || !sessionId) return null;
 

@@ -583,3 +583,23 @@ it('replays a ballot receipt as release 0.5.86 stored it', async () => {
   expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
 });
+
+it('accepts ballots only from the part of a split fleet that holds the Dione (#649)', async () => {
+  await configurePresidentialElection.run(request({
+    sessionId: 's1', instanceId: 'gm-instance', requestId: 'configure-election', expectedRevision: 0,
+    policy: { ...policy, vicePresidentEnabled: false },
+  }));
+  Object.assign(mock.documents.get('sessions/s1')!, {
+    fleetPartitionRevision: 1, activeVesselIds: ['dione', 'icebreaker', 'shepherd'],
+  });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['dione'], memberUids: ['u2'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker', 'shepherd'], memberUids: ['u3', 'u4'] });
+
+  await expect(castPresidentialBallot.run(request({
+    sessionId: 's1', requestId: 'ballot-u3', expectedRevision: 1, presidentUid: 'u2',
+  }, 'u3'))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/Dione/) });
+  expect(mock.documents.has('sessions/s1/presidentialElections/current/ballots/u3')).toBe(false);
+  await expect(castPresidentialBallot.run(request({
+    sessionId: 's1', requestId: 'ballot-u2', expectedRevision: 1, presidentUid: 'u3',
+  }, 'u2'))).resolves.toMatchObject({ status: 'committed' });
+});

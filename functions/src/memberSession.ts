@@ -13,6 +13,9 @@ import { parseBoaRecyclingLedger } from './boaRecycling';
 import { parseMaliadesState } from './maliadesState';
 import { maliadesOperationalView } from './maliadesOperationalView';
 import { publicShipActionClosures } from './shipActionClosures';
+import {
+  combinedFleetTicker, emptyFleetTickerState, fleetTickerAudienceHasSource, fleetTickerAudienceView, fleetTickerState,
+} from './fleetTickerState';
 
 export interface MemberSessionScope {
   readonly groupId: string;
@@ -20,6 +23,14 @@ export interface MemberSessionScope {
   readonly craftIds?: readonly string[];
   readonly actorUid?: string;
   readonly presidentialBallotSubmitted?: boolean;
+  /** True while the fleet has more than one group; read with the source documents. */
+  readonly fleetSplit?: boolean;
+  /** Every vessel in the reader's fleet group, including for Press, whose vessel scope is empty. */
+  readonly fleetGroupVesselIds?: readonly string[];
+  /** The parts the reader's group absorbed when parts rejoined; their alarms concern it too. */
+  readonly fleetGroupLineageIds?: readonly string[];
+  /** #654: a mid-split joiner held for placement, who belongs to no part yet. */
+  readonly awaitingPlacement?: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -42,6 +53,19 @@ export function memberSessionScope(playerValue: unknown, groupValues: readonly u
     vesselIds: player.activeConsoleRoleId === 'press-officer' || player.assignedRoleId === 'press-officer'
       ? [] : [...entitled[0].vesselIds],
   };
+}
+
+/**
+ * #649: a player who joined mid-split with no role, seat or console waits in
+ * the initial group only as a holding place (#646), so no part's ships are
+ * theirs until a role places them. The facilitator is never held: their record
+ * has no role because GMs act through `gmInstances`, as the rules, discovery
+ * and member-session predicates already read it.
+ */
+export function isUnplacedSplitJoiner(playerValue: unknown, fleetSplit: boolean): boolean {
+  const player = record(playerValue);
+  return fleetSplit && player.role === 'player' && typeof player.assignedRoleId !== 'string' && player.replacementRoleId == null &&
+    typeof player.seatId !== 'string' && typeof player.activeConsoleRoleId !== 'string';
 }
 
 const PUBLIC_FIELDS = [
@@ -189,6 +213,25 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
       : root.currentMemberIsPresident === true;
   } else { delete result.presidentialOffices;delete result.currentMemberIsPresident; }
   const currentMemberIsPresident = result.currentMemberIsPresident === true;
+  // #648: on a split fleet the DRADIS contact and the pursuit emergency marker
+  // reach only their parts. With no part recorded every member sees them.
+  // A part absorbed by a rejoin is now the reader's own (#645).
+  if (scope.groupId !== 'gm') {
+    const lineage = new Set([scope.groupId, ...(scope.fleetGroupLineageIds ?? [])]);
+    if (root.dradisContactGroupId !== undefined && !lineage.has(String(root.dradisContactGroupId))) {
+      delete result.dradisContactTriggeredAt;
+    }
+    if (root.pursuitEmergencyGroupIds !== undefined && (!Array.isArray(root.pursuitEmergencyGroupIds) ||
+        !root.pursuitEmergencyGroupIds.some(id => lineage.has(String(id))))) delete result.pursuitEmergencyWindow;
+    // 655-A-parity: the whole fleet holds while the facilitator rules, so a
+    // reader outside the parts at risk learns only that play is paused for a
+    // ruling elsewhere: a boolean, never the part, its ships or its score
+    // (Facilitator's Guide, "Other adjudications": parts may not communicate).
+    if (root.pursuitEmergencyWindow !== undefined && result.pursuitEmergencyWindow === undefined ||
+        root.pursuitEmergencyWindow === undefined && root.fleetPausedForRulingElsewhere === true) {
+      result.fleetPausedForRulingElsewhere = true;
+    }
+  }
   result.pressClaimed = root.pressClaimed === true || typeof root.pressHolderUid === 'string';
   for (const key of MEMBER_VESSEL_MAP_FIELDS) result[key] = selectedMap(root[key], ships);
   result.smallShipStates = selectedMap(smallShips, ships);
@@ -247,10 +290,107 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
       (ships.has(String(record(entry).shipId)) || pressCraft.has(String(record(entry).shuttleId))));
   result.confettiUsedShipIds = (Array.isArray(root.confettiUsedShipIds) ? root.confettiUsedShipIds : [])
     .filter(id => ships.has(String(id)) || craft.has(String(id)));
+  if (scope.groupId !== 'gm' && scope.awaitingPlacement === true) projectAwaitingPlacement(root, result);
+  else {
+    if (scope.groupId !== 'gm') projectBroadcastAudience(root, scope, result);
+    if (scope.groupId !== 'gm' && scope.fleetSplit === true) projectSplitFleetRecords(root, scope, result);
+    else if (scope.groupId === 'gm' && root.fleetTicker !== undefined &&
+        fleetTickerState(root.fleetTicker).split !== undefined) {
+      // Only a facilitator hears every part; a member keeps its own part's stream above.
+      result.fleetTicker = combinedFleetTicker(root.fleetTicker);
+    }
+  }
   result.memberSessionScope = { groupId: scope.groupId, vesselIds: [...ships], craftIds: [...craft] };
   return result;
 }
 
+/**
+ * #654: a member who joined mid-split with no role waits in a holding area.
+ * The initial group only keeps them on the server (#646), so they hear no
+ * part's ticker, dispatches, warning, announcement, election or alarms, and
+ * their broadcasts reach no ship, until a role places them with their ship.
+ */
+function projectAwaitingPlacement(root: Record<string, unknown>, result: Record<string, unknown>): void {
+  result.broadcastAudience = { vesselIds: [] };
+  if (root.fleetTicker !== undefined) result.fleetTicker = emptyFleetTickerState();
+  if (root.pressDispatch !== undefined) result.pressDispatch = { dispatches: [], revision: 0 };
+  for (const key of ['fleetRedAlert', 'turnStartAnnouncement', 'presidentialElection', 'presidentialOffices',
+    'currentMemberBallotSubmitted', 'currentMemberIsPresident', 'dradisContactTriggeredAt',
+    'pursuitEmergencyWindow'] as const) delete result[key];
+  // 655-A-parity: a held member is paused with everyone, but belongs to no part.
+  if (root.pursuitEmergencyWindow !== undefined || root.fleetPausedForRulingElsewhere === true) {
+    result.fleetPausedForRulingElsewhere = true;
+  }
+}
+
+/**
+ * While the fleet is split, players may not communicate between its parts.
+ * Each reader receives only its own part's ticker stream, the dispatches on
+ * it and, when the part holds AEGIS, the Admiral's warning. An unsplit fleet
+ * keeps the combined stream unchanged.
+ */
+function projectBroadcastAudience(
+  root: Record<string, unknown>,
+  scope: MemberSessionScope,
+  result: Record<string, unknown>,
+): void {
+  if (root.fleetTicker === undefined || fleetTickerState(root.fleetTicker).split === undefined) return;
+  // Name the reach only when broadcasts are actually confined to the reader's part.
+  if (scope.fleetSplit === true) result.broadcastAudience = { vesselIds: [...(scope.fleetGroupVesselIds ?? [])] };
+  result.fleetTicker = fleetTickerAudienceView(root.fleetTicker, scope.groupId);
+  const dispatch = record(root.pressDispatch);
+  const dispatches = Array.isArray(dispatch.dispatches) ? dispatch.dispatches : [];
+  result.pressDispatch = {
+    dispatches: dispatches.filter((entry) => typeof record(entry).id === 'string' &&
+      fleetTickerAudienceHasSource(root.fleetTicker, scope.groupId, String(record(entry).id))),
+    // Another part's publications must not move this reader's counter.
+    revision: scope.actorUid !== undefined && root.pressHolderUid === scope.actorUid &&
+      Number.isSafeInteger(dispatch.revision) ? dispatch.revision : 0,
+  };
+  if (!(scope.fleetGroupVesselIds ?? []).includes('aegis')) delete result.fleetRedAlert;
+}
+
+
+/**
+ * While the fleet is split, players may not communicate between its parts. The
+ * rules are silent on the turn-start announcement and the election, so the
+ * fail-closed readings (#649) are: the President's formal announcements, the
+ * election and its office holders belong to the part holding the Dione, and
+ * each part hears the survivor total of its own ships. An unsplit fleet, and a
+ * rejoined one, keep the fleet-wide records unchanged.
+ */
+function projectSplitFleetRecords(
+  root: Record<string, unknown>,
+  scope: MemberSessionScope,
+  result: Record<string, unknown>,
+): void {
+  const partShips = scope.fleetGroupVesselIds ?? [];
+  const holdsDione = partShips.includes('dione');
+  const announcement = record(result.turnStartAnnouncement);
+  if (result.turnStartAnnouncement !== undefined) {
+    const formal = holdsDione && Array.isArray(announcement.formalAnnouncements) ? announcement.formalAnnouncements : [];
+    const survivors = record(root.shipSurvivors);
+    const partSurvivors = partShips.reduce((total, shipId) => total + (
+      Number.isSafeInteger(survivors[shipId]) && Number(survivors[shipId]) >= 0 ? Number(survivors[shipId]) : 0), 0);
+    if (announcement.formalOnly === true && formal.length === 0) delete result.turnStartAnnouncement;
+    else {
+      result.turnStartAnnouncement = {
+        turn: announcement.turn, survivorPopulation: partSurvivors,
+        ...(announcement.revision !== undefined ? { revision: announcement.revision } : {}),
+        ...(formal.length > 0 ? { formalAnnouncements: formal } : {}),
+        ...(announcement.formalOnly === true ? { formalOnly: true } : {}),
+      };
+    }
+  }
+  if (!holdsDione) {
+    delete result.presidentialElection;
+    delete result.currentMemberBallotSubmitted;
+    if (result.currentMemberIsPresident !== true) {
+      delete result.presidentialOffices;
+      delete result.currentMemberIsPresident;
+    }
+  }
+}
 
 function safelyParsed<T>(value: unknown, parse: (value: unknown) => T): T | undefined {
   if (value === undefined) return undefined;

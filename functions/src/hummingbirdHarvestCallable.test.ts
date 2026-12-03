@@ -19,7 +19,12 @@ const mock = vi.hoisted(() => {
     };
   };
   const ref = (path: string) => ({ path, id: path.split('/').at(-1) ?? '' });
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // A fleet-group collection read answers with every stored group (#647).
+  const collection = (path: string) => ({ docs: [...documents.keys()]
+    .filter((key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/'))
+    .map(snapshot) });
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? collection(target.path) : snapshot(target.path));
   const set = vi.fn((target: { path: string }, fields: Fields) => {
     documents.set(target.path, { ...fields });
   });
@@ -33,7 +38,7 @@ const mock = vi.hoisted(() => {
     documents.set(target.path, current);
   });
   const runTransaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({ get, update, set }));
-  return { documents, get, update, set, runTransaction, db: { doc: ref, runTransaction } };
+  return { documents, get, update, set, runTransaction, db: { doc: ref, collection: ref, runTransaction } };
 });
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
@@ -130,6 +135,22 @@ it('denies a fresh Hummingbird harvest roll before RNG when Quellon is in mutiny
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(cryptoMock.randomInt).not.toHaveBeenCalled();
   expect(mock.documents.has('sessions/s1/hummingbirdHarvests/u1')).toBe(false);
+});
+
+// #647: a scout taxi carried the Explorer to AEGIS's part, where Hummingbird is docked; Quellon stayed behind.
+it('refuses a Hummingbird harvest roll from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  dockHummingbirdWithPeer();
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['quellon'], memberUids: [] });
+  put('sessions/s1/fleetGroups/fleet-2', {
+    id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u1'], memberShipIds: { u1: 'aegis' },
+  });
+  mock.documents.get('sessions/s1/players/u1')!.fleetGroupId = 'fleet-2';
+  await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'hummingbird-remote-console' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
 });
 
 it('rolls private server dice once and replays the exact roll without new randomness', async () => {
@@ -316,6 +337,35 @@ it('denies wrong actor, wrong phase, stale docking, and a second same-turn harve
     .resolves.toMatchObject({ status: 'stale', harvest: { status: 'pending', revision: 1 } });
   expect(cryptoMock.randomInt).not.toHaveBeenCalled();
   expect(mock.update.mock.calls.length + mock.set.mock.calls.length).toBe(writes);
+});
+
+// #651: a Wolf attack on one part of a split fleet restricts the one session
+// airspace; the scouting-phase gate reads the spared part's open airspace.
+function declareSplitAttack(targetGroupVesselIds: unknown): void {
+  (mock.documents.get('sessions/s1')!.turnPhase as Fields).airspace =
+    { state: 'restricted', tickerActive: true, pressAccess: false };
+  put('sessions/s1/wolfAttackState/current', {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 1, airspaceLocked: true,
+    targetGroupId: 'fleet-9', targetGroupVesselIds,
+  });
+}
+
+it('rolls and allocates a Hummingbird harvest in the part of a split fleet a Wolf attack spares (#651)', async () => {
+  declareSplitAttack(['aegis']);
+  await expect(rollHummingbirdHarvest.run(request(rollRequest)))
+    .resolves.toMatchObject({ status: 'committed', harvest: { status: 'pending', hostShipId: 'quellon' } });
+  await expect(allocateHummingbirdHarvest.run(request({
+    sessionId: 's1', requestId: 'hummingbird-allocate-1', expectedRevision: 1, foodDieIndex: 0,
+  }))).resolves.toMatchObject({ status: 'committed', harvest: { status: 'resolved' } });
+});
+
+it('still refuses a Hummingbird roll before RNG in the attacked part of a split fleet (#651)', async () => {
+  declareSplitAttack(['quellon']);
+  cryptoMock.randomInt.mockClear();
+  await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'held-part' })))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/Coordination Phase/) });
+  expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+  expect(mock.documents.get('sessions/s1/hummingbirdHarvests/u1')).toBeUndefined();
 });
 
 it('checks the action phase before sampling or writing a new roll', async () => {

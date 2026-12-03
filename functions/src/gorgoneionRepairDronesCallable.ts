@@ -16,6 +16,7 @@ import {
 import { serviceRechargeDamageState, serviceRechargeResourceState } from './serviceShuttleRecharge';
 import { turnPhaseState } from './turnZero';
 import { isResourceShipId } from './resources';
+import { readFleetParts, requireSmallCraftCaptainAdmitted } from './fleetPartAdmission';
 import { isSmallShipInMutiny, parseSmallShipState } from './smallShip';
 
 const ROLE_ID = 'gorgoneion-captain' as const;
@@ -165,6 +166,7 @@ export const repairGorgoneionWithDrones = onCall<{
   return db.runTransaction(async (tx) => {
     const [session, actor, event] = await Promise.all([tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const fleetParts = await readFleetParts(tx, command.sessionId, session);
     let currentCycle: unknown;
     let smallShipState: ReturnType<typeof parseSmallShipState> | undefined;
     let hostShipId = '';
@@ -272,6 +274,8 @@ export const repairGorgoneionWithDrones = onCall<{
           if (typeof host !== 'string' || !isResourceShipId(host) || !activeVesselIds.includes(host)) {
             throw new HttpsError('failed-precondition', 'Gorgoneion is not docked with a current eligible host.');
           }
+          // The Captain repairs the host only from its part of a split fleet (#647).
+          requireSmallCraftCaptainAdmitted(fleetParts, uid, { hostShipId: host });
           hostShipId = host;
           hostResources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
           hostDamage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);

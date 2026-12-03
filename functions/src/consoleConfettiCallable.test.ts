@@ -291,3 +291,26 @@ it.each([
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+// A ship's dispenser is fired from that ship's table: while the fleet is split,
+// a player a scout taxi carried to another part cannot fire it (#647).
+it('refuses a ship dispenser in another part of a split fleet (#647)', async () => {
+  mock.full = false;
+  const unsplit = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (ref: string | { path: string }) => {
+    const path = typeof ref === 'string' ? ref : ref.path;
+    if (path === 'sessions/s1/fleetGroups') {
+      return { docs: [
+        { id: 'fleet-1', vesselIds: ['dione'], memberUids: ['crew-d'] },
+        { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u1'] },
+      ].map(group => ({ id: group.id, exists: true, data: () => group, get: (key: string) => (group as Record<string, unknown>)[key] })) };
+    }
+    const snapshot = await unsplit(ref);
+    if (path !== 'sessions/s1') return snapshot;
+    return { ...snapshot, get: (key: string) => key === 'fleetPartitionRevision' ? 1 : snapshot.get(key) };
+  });
+
+  await expect(popShipConfetti.run(callableRequest(data, 'u1')))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.set).not.toHaveBeenCalled();
+});

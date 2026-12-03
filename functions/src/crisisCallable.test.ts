@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { callableRequest } from './testing/requests';
 
 type Fields = Record<string, unknown>;
@@ -21,7 +21,11 @@ const mock = vi.hoisted(() => {
     collection: (name: string) => collection(`${path}/${name}`),
   });
   const collection = (path: string) => ({ path, doc: (id: string) => ref(`${path}/${id}`) });
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // A path with an odd number of segments names a collection (the fleet's parts, #649).
+  const get = vi.fn(async (target: { path: string }) => target.path.split('/').length % 2 === 1
+    ? { docs: [...documents.keys()].filter((path) => path.startsWith(`${target.path}/`) &&
+      !path.slice(target.path.length + 1).includes('/')).map(snapshot) }
+    : snapshot(target.path));
   const set = vi.fn((target: { path: string }, fields: Fields) => {
     documents.set(target.path, { ...fields });
   });
@@ -887,4 +891,77 @@ it('lets the facilitator release an arrived ship\'s quarantine and then close it
     title: 'Outbreak', details: 'Private.', requestId: 'outbreak-close-after-arrival',
     expectedRevision: 5, state: 'closed' as const,
   }))).resolves.toMatchObject({ state: 'closed', revision: 6 });
+});
+
+describe('a split fleet (#649)', () => {
+  function splitFleet(): void {
+    Object.assign(mock.documents.get('sessions/s1')!, {
+      fleetPartitionRevision: 1, activeVesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd'],
+    });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker', 'shepherd'], memberUids: ['u2'] });
+  }
+  const outbreak = {
+    ...baseData, crisisId: 'outbreak-1', crisisKind: 'disease-outbreak',
+    diseaseOutbreak: { affectedShipIds: ['shepherd'], workRestrictions: 'Reduced work capacity.', escalationRisk: 'Further spread.' },
+  };
+
+  it('names the Dione and the affected ships as the audience of a report delivered during the split', async () => {
+    splitFleet();
+    await transitionCrisis.run(request(outbreak));
+    await transitionCrisis.run(request({ ...outbreak, requestId: 'outbreak-delivery', expectedRevision: 1, state: 'delivered' }));
+    expect(mock.documents.get('sessions/s1/crisisReports/current')?.audienceShipIds).toEqual(['dione', 'shepherd']);
+  });
+
+  it('writes no audience on a report delivered while the fleet has never split', async () => {
+    await transitionCrisis.run(request(outbreak));
+    await transitionCrisis.run(request({ ...outbreak, requestId: 'outbreak-delivery', expectedRevision: 1, state: 'delivered' }));
+    expect(mock.documents.get('sessions/s1/crisisReports/current')).not.toHaveProperty('audienceShipIds');
+  });
+
+  function unrestFor(uid: string, roleId: string): void {
+    Object.assign(mock.documents.get('sessions/s1')!, { turnState: { phase: 'team' } });
+    put(`sessions/s1/players/${uid}`, { uid, role: 'player', connected: true, assignedRoleId: roleId, activeConsoleRoleId: roleId });
+    put('sessions/s1/crisisState/current', {
+      type: 'crisis-state', sessionId: 's1', crisisKind: 'civil-unrest', crisisId: 'civil-unrest',
+      state: 'delivered', revision: 4, title: 'Civil unrest', details: 'GM notes',
+    });
+  }
+  const grievance = {
+    sessionId: 's1', requestId: 'grievance-1', crisisId: 'civil-unrest', expectedCrisisRevision: 4,
+    expectedGrievanceRevision: 0, affectedShipId: 'icebreaker', visibility: 'public', text: 'We need supplies publicly.',
+  };
+
+  it('keeps each public grievance in a per-ship copy that only its own part reads, and removes it when made private', async () => {
+    splitFleet();
+    unrestFor('u2', 'icebreaker-miner');
+    await expect(submitCivilUnrestGrievance.run(request(grievance, 'u2'))).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.documents.get('sessions/s1/civilUnrestPublic/ship-icebreaker')).toMatchObject({
+      type: 'civil-unrest-public-ship', sessionId: 's1', crisisId: 'civil-unrest', state: 'delivered', revision: 4,
+      shipId: 'icebreaker', text: 'We need supplies publicly.', grievanceRevision: 1,
+    });
+    await submitCivilUnrestGrievance.run(request({
+      ...grievance, requestId: 'grievance-2', expectedGrievanceRevision: 1, visibility: 'private', text: 'Quietly now.',
+    }, 'u2'));
+    expect(mock.documents.has('sessions/s1/civilUnrestPublic/ship-icebreaker')).toBe(false);
+  });
+
+  it('refuses a grievance for a ship in another part of the fleet', async () => {
+    splitFleet();
+    unrestFor('u1', 'joint-engineering-shepherd-icebreaker');
+    await expect(submitCivilUnrestGrievance.run(request(grievance, 'u1')))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.documents.has('sessions/s1/civilUnrestGrievances/icebreaker')).toBe(false);
+  });
+
+  it('retires the per-ship public copies when the crisis closes', async () => {
+    const unrest = { ...baseData, crisisId: 'unrest-a', crisisKind: 'civil-unrest', title: 'Civil Unrest A' };
+    await transitionCrisis.run(request(unrest));
+    put('sessions/s1/civilUnrestPublic/ship-dione', { type: 'civil-unrest-public-ship', shipId: 'dione' });
+    const states = [['delivered', 1], ['debated', 2], ['resolved', 3], ['announced', 4], ['closed', 5]] as const;
+    for (const [state, expectedRevision] of states) {
+      await transitionCrisis.run(request({ ...unrest, requestId: `a-${state}`, expectedRevision, state }));
+    }
+    expect(mock.documents.has('sessions/s1/civilUnrestPublic/ship-dione')).toBe(false);
+  });
 });

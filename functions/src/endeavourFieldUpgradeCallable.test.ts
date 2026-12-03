@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { serviceRechargeUpgradeState } from './serviceShuttleRecharge';
 
@@ -16,7 +16,12 @@ const mock = vi.hoisted(() => {
       data: () => fields,
     };
   };
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // A fleet-group collection read answers with every stored group (#647).
+  const collection = (path: string) => ({ docs: [...documents.keys()]
+    .filter((key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/'))
+    .map(snapshot) });
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? collection(target.path) : snapshot(target.path));
   const set = vi.fn((target: { path: string }, fields: Fields) =>
     documents.set(target.path, { ...fields }));
   const update = vi.fn((target: { path: string }, fields: Fields) => {
@@ -69,6 +74,7 @@ import {
   readEndeavourResearchWorkspace,
   upgradeEndeavourFieldTargets,
 } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 
 const targets = (...pairs: readonly [string, string][]) =>
   pairs.map(([shipId, systemId]) => ({ shipId, systemId }));
@@ -400,6 +406,24 @@ it('rejects a non-holder, a target outside the holder fleet, and a missing docki
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+// #647: a scout taxi carried the Scientist and Endeavour to AEGIS's part; Shepherd stayed behind.
+it('refuses a field upgrade from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  session.fleetPartitionRevision = 1;
+  session.shuttleDockings = [{ shuttleId: 'endeavour', shipId: 'aegis', dockedAt: 'now' }];
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['shepherd', 'quellon'], memberUids: [] });
+  put('sessions/s1/fleetGroups/fleet-2', {
+    id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['holder'], memberShipIds: { holder: 'aegis' },
+  });
+  mock.documents.get('sessions/s1/players/holder')!.fleetGroupId = 'fleet-2';
+  await expect(upgradeEndeavourFieldTargets.run(request({
+    ...command, requestId: 'upgrade-remote-console', expectedHostShipId: 'aegis',
+    targets: targets(['aegis', 'reactor']),
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('refuses a non-holder\'s first request with the Endeavour-holder refusal it always gave', async () => {
   // Regression guard (#481, risk review 2 N11): the row dropped console-holder; the step still refuses a non-holder.
   // The Scientist still owns Endeavour but has handed its control to a connected fleet-mate.
@@ -487,4 +511,35 @@ it('rejects a console that is already installed on a later cycle without chargin
     targets: targets(['shepherd', 'reactor']),
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+});
+
+// #651: a Wolf attack on one part of a split fleet holds only that part. The
+// field upgrade reads the phase of its dock, Shepherd, and of every ship it
+// targets. Shepherd and AEGIS are in fleet-1; Quellon is in fleet-2.
+describe('an Endeavour field upgrade while a Wolf attack holds one part of a split fleet (#651)', () => {
+  const dockPart = { id: 'fleet-1', vesselIds: ['shepherd', 'aegis'] };
+  const otherPart = { id: 'fleet-2', vesselIds: ['quellon'] };
+  function declareSplitAttack(target: typeof dockPart): void {
+    mock.documents.get('sessions/s1')!.turnPhase = attackRestrictedTurnPhase(3);
+    put('sessions/s1/fleetGroups/fleet-1', { ...dockPart, memberUids: ['holder'] });
+    put('sessions/s1/fleetGroups/fleet-2', { ...otherPart, memberUids: [] });
+    put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
+  }
+  const phaseRefusal = 'transfer is only available during Coordination Phase.';
+
+  it.each([
+    ['commits when the attack holds the other part', otherPart, command.targets, undefined],
+    ['refuses when the attack holds the dock\'s part', dockPart, command.targets, phaseRefusal],
+    ['refuses a target in the attacked part although the dock is spared', otherPart,
+      targets(['shepherd', 'reactor'], ['quellon', 'reactor']), phaseRefusal],
+  ] as const)('%s', async (_name, target, upgradeTargets, refusal) => {
+    declareSplitAttack(target);
+    const run = upgradeEndeavourFieldTargets.run(request({ ...command, targets: upgradeTargets }));
+    if (refusal === undefined) {
+      await expect(run).resolves.toMatchObject({ status: 'committed' });
+    } else {
+      await expect(run).rejects.toMatchObject({ code: 'failed-precondition', message: refusal });
+      expect(mock.update).not.toHaveBeenCalled();
+    }
+  });
 });

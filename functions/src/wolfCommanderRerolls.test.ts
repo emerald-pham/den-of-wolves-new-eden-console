@@ -81,3 +81,16 @@ it('exposes a closed reroll window without re-publishing any reroll choices', ()
   });
   expect(JSON.stringify(view)).not.toMatch(/initialDie|finalDie|modifierOrder|damage|private/i);
 });
+
+// #648: each part of a split fleet is attacked over its own ring, the printed
+// order restricted to that part's ships. Without the attack's configured ring
+// the parser still refuses every subset other than the five-ship table.
+it('accepts a split part\'s ordered receipt only against the attack\'s configured ring (#648)', () => {
+  const ring = ['icebreaker', 'quellon', 'shepherd'] as const;
+  const receipt = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, ring, () => 0);
+  expect(parseWolfTargetingReceipt(receipt)).toBeUndefined();
+  expect(parseWolfTargetingReceipt(receipt, ring)).toEqual(receipt);
+  expect(parseWolfTargetingReceipt(receipt, ['icebreaker', 'quellon'])).toBeUndefined();
+  const reversed = [...ring].reverse();
+  expect(parseWolfTargetingReceipt({ ...receipt, ring: reversed }, reversed)).toBeUndefined();
+});

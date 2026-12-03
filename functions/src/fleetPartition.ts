@@ -80,3 +80,29 @@ export function reconcilePartitionMember(groups: readonly FleetGroupRecord[], ui
   const group = { ...initial, memberUids: [...initial.memberUids, uid] };
   return { group, groups: groups.map(current => current.id === group.id ? group : current) };
 }
+
+/**
+ * The groups whose ships still in play sit in more than one system (#646). The
+ * cycle may not leave the jump phase until a facilitator confirms the partition;
+ * a ship that has left play (destroyed, or holding a closure) never holds it.
+ */
+export function fleetGroupsAwaitingPartition(navigation: Pick<NavigationState, 'shipGalacticCoordinates'>,
+  groups: readonly FleetGroupRecord[], leftPlay: (shipId: string) => boolean): string[] {
+  return groups.filter(group => new Set(group.vesselIds.filter(shipId => !leftPlay(shipId))
+    .map(shipId => navigation.shipGalacticCoordinates[shipId])).size > 1).map(group => group.id);
+}
+
+/**
+ * Move a member whose role now stands on another ship into the group holding that
+ * ship (#646). Returns undefined when they already share it, or no group holds it.
+ */
+export function planMemberPlacement(groups: readonly FleetGroupRecord[], uid: string, shipId: string) {
+  const from = groups.find(group => group.memberUids.includes(uid));
+  const to = groups.find(group => group.vesselIds.includes(shipId));
+  if (!from || !to || from.id === to.id) return undefined;
+  const fromShipIds = Object.fromEntries(Object.entries(from.memberShipIds ?? {}).filter(([member]) => member !== uid));
+  return {
+    from: { ...from, memberUids: from.memberUids.filter(member => member !== uid), memberShipIds: fromShipIds },
+    to: { ...to, memberUids: [...to.memberUids, uid], memberShipIds: { ...(to.memberShipIds ?? {}), [uid]: shipId } },
+  };
+}

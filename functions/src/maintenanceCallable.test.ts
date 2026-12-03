@@ -2209,6 +2209,101 @@ it('allows a ship officer and assigned joint engineer, but denies another ship',
   await expect(runMaintenance.run(request({ ...data, shipId: 'shepherd' }))).rejects.toMatchObject({ code: 'permission-denied' });
 });
 
+// #647: a scout taxi carried the Admiral (u1) from AEGIS's part to Dione's part.
+// While the fleet is split, the AEGIS console left behind no longer works from
+// Dione; the same command still works in a fleet that never split.
+function taxiedAdmiralMaintenance(split: boolean) {
+  mock.activeRoleIds = recommendedRoleIds(14);
+  const groups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: [] as string[] },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u1'], memberShipIds: { u1: 'dione' } },
+  ];
+  mock.get.mockImplementation(async (path: string) => path.includes('/maintenanceRequests/')
+    ? { exists: false, get: () => undefined }
+    : path === 'sessions/s1/serverState/navigation'
+      ? { exists: true, data: () => mock.navigation, get: (key: string) => mock.navigation?.[key] }
+      : path === 'sessions/s1/fleetGroups'
+        ? { docs: groups.map((group) => ({ id: group.id, exists: true, data: () => group,
+          get: (key: string) => (group as Record<string, unknown>)[key] })) }
+        : ({
+    exists: true,
+    id: path.split('/').at(-1),
+    get: (key: string) => path.includes('/players/')
+      ? ({ connected: true, role: 'player', activeConsoleRoleId: 'admiral', fleetGroupId: split ? 'fleet-2' : 'fleet-1' } as Record<string, unknown>)[key]
+      : ({ activeRoleIds: mock.activeRoleIds, turnPhase: mock.turnPhase, chartId: 'A', chartSelectionLocked: true,
+        ...(split ? { fleetPartitionRevision: 1 } : {}) } as Record<string, unknown>)[key],
+  }));
+}
+
+it('refuses a role console whose ship a scout taxi left in another part of a split fleet (#647)', async () => {
+  taxiedAdmiralMaintenance(true);
+  await expect(runMaintenance.run(request({ ...data, instanceId: undefined, requestId: 'maintenance-remote-console' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('keeps the same role console working in a fleet that never split (#647 control)', async () => {
+  taxiedAdmiralMaintenance(false);
+  await expect(runMaintenance.run(request({ ...data, instanceId: undefined, requestId: 'maintenance-unsplit-console' })))
+    .resolves.toMatchObject({ step: 1 });
+});
+
+// #647: Joint Engineering and the Dione VIP Host replacement act without the
+// ship-crew console check, so they need the part check of their own. Quellon
+// and Refinery 124 (or AEGIS and the Dione) sit in different parts.
+function splitFleetMaintenance(player: Record<string, unknown>, groups: Array<Record<string, unknown>>) {
+  mock.activeRoleIds = recommendedRoleIds(14);
+  mock.get.mockImplementation(async (path: string) => path.includes('/maintenanceRequests/')
+    ? { exists: false, get: () => undefined }
+    : path === 'sessions/s1/serverState/navigation'
+      ? { exists: true, data: () => mock.navigation, get: (key: string) => mock.navigation?.[key] }
+      : path === 'sessions/s1/fleetGroups'
+        ? { docs: groups.map((group) => ({ id: group.id, exists: true, data: () => group,
+          get: (key: string) => group[key] })) }
+        : ({
+    exists: true,
+    id: path.split('/').at(-1),
+    get: (key: string) => path.includes('/players/')
+      ? ({ connected: true, role: 'player', ...player } as Record<string, unknown>)[key]
+      : ({ activeRoleIds: mock.activeRoleIds, turnPhase: mock.turnPhase, chartId: 'A', chartSelectionLocked: true,
+        fleetPartitionRevision: 1 } as Record<string, unknown>)[key],
+  }));
+}
+const jointEngineerInQuellonPart = () => splitFleetMaintenance(
+  { activeConsoleRoleId: 'joint-engineering-quellon-refinery', fleetGroupId: 'fleet-1' },
+  [{ id: 'fleet-1', vesselIds: ['quellon'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['refinery-124'], memberUids: [] }],
+);
+
+it('refuses Joint Engineering maintenance on its paired ship in another part of a split fleet (#647)', async () => {
+  jointEngineerInQuellonPart();
+  await expect(runMaintenance.run(request({ ...data, shipId: 'refinery-124', instanceId: undefined,
+    consoleRoleId: 'joint-engineering-quellon-refinery', requestId: 'joint-remote-ship' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('keeps Joint Engineering maintenance on the paired ship in its own part of a split fleet (#647 control)', async () => {
+  jointEngineerInQuellonPart();
+  await expect(runMaintenance.run(request({ ...data, shipId: 'quellon', instanceId: undefined,
+    consoleRoleId: 'joint-engineering-quellon-refinery', requestId: 'joint-own-ship' })))
+    .resolves.toMatchObject({ step: 1 });
+});
+
+it('refuses the Dione VIP Host carried by a scout taxi to another part of a split fleet (#647)', async () => {
+  splitFleetMaintenance({ activeConsoleRoleId: null, replacementRoleId: 'vip-host', fleetGroupId: 'fleet-2' }, [
+    { id: 'fleet-1', vesselIds: ['dione'], memberUids: [] },
+    { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u1'], memberShipIds: { u1: 'aegis' } },
+  ]);
+  await expect(runMaintenance.run(request({ ...data, shipId: 'dione', instanceId: undefined,
+    requestId: 'vip-host-remote-ship' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('accepts the paired Joint Engineering console identity for its maintenance workspace', async () => {
   mock.activeRoleIds = recommendedRoleIds(14);
   mock.get.mockImplementation(async (path: string) => path.includes('/maintenanceRequests/')
@@ -2671,6 +2766,78 @@ it('opens one pursuit emergency decision when pursuit reaches 10 and blocks late
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('names the paused part on the session root when one part of a split fleet reaches the pursuit end (#655)', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:20:07.000Z'));
+  mock.currentTurn = 2;
+  mock.activeVesselIds = ['aegis', 'dione', 'shepherd'];
+  mock.activeRoleIds = ['admiral', 'dione-captain', 'shepherd-captain'];
+  mock.turnPhase = {
+    turn: 2,
+    teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+  };
+  mock.navigation = {
+    revision: 8,
+    shipGalacticCoordinates: { aegis: '5143', dione: '5143', shepherd: '1096' },
+    shipNavigationLogs: { aegis: [], dione: [], shepherd: [] },
+    pursuitGroups: { 'fleet-1': 8, 'fleet-2': 4 },
+  };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['dione', 'aegis'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+  ];
+  mock.discoveryPlayers = [
+    { id: 'u1', fields: { fleetGroupId: 'fleet-1', assignedRoleId: 'aegis-captain' } },
+    { id: 'u2', fields: { fleetGroupId: 'fleet-2', assignedRoleId: 'shepherd-captain' } },
+  ];
+
+  await advanceTurn.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'advance-test-split-pursuit-pause', expectedTurn: 2,
+  }));
+
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    currentTurn: 3,
+    pursuitEmergencyWindow: expect.objectContaining({ status: 'awaiting-gm-decision' }),
+    pursuitEmergencyPausedShipIds: ['aegis', 'dione'],
+  }));
+});
+
+it('names no part when the whole fleet reaches the pursuit end together (#655)', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:20:07.000Z'));
+  mock.currentTurn = 2;
+  mock.activeVesselIds = ['aegis', 'shepherd'];
+  mock.activeRoleIds = ['admiral', 'shepherd-captain'];
+  mock.turnPhase = {
+    turn: 2,
+    teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+  };
+  mock.navigation = {
+    revision: 8,
+    shipGalacticCoordinates: { aegis: '5143', shepherd: '5143' },
+    shipNavigationLogs: { aegis: [], shepherd: [] },
+    pursuitGroups: { 'fleet-1': 8 },
+  };
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['u1', 'u2'] }];
+  mock.discoveryPlayers = [
+    { id: 'u1', fields: { fleetGroupId: 'fleet-1', assignedRoleId: 'aegis-captain' } },
+    { id: 'u2', fields: { fleetGroupId: 'fleet-1', assignedRoleId: 'shepherd-captain' } },
+  ];
+
+  await advanceTurn.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'advance-test-whole-pursuit-pause', expectedTurn: 2,
+  }));
+
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    pursuitEmergencyWindow: expect.objectContaining({ status: 'awaiting-gm-decision' }),
+    pursuitEmergencyPausedShipIds: 'delete-field',
+  }));
 });
 
 it('blocks a cycle transition when stored pursuit authority is malformed', async () => {

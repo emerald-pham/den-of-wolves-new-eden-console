@@ -3222,6 +3222,26 @@ it.each(['long-range', 'medium-range', 'short-range'])('lets the Wing Commander 
   });
 });
 
+it('refuses Fighter Ace permission from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
+  // #647: the Wing Commander now stands aboard Shepherd in fleet-2; the Wing Commander console stayed with AEGIS in fleet-1.
+  const f = admitCurrentAce('fighter-wing-alpha');
+  put('sessions/s1', { ...testState.documents.get('sessions/s1')!, fleetPartitionRevision: 1 });
+  put('sessions/s1/players/wc-1', { ...testState.documents.get('sessions/s1/players/wc-1')!, fleetGroupId: 'fleet-2' });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  const berths = Object.fromEntries(Object.entries(group.memberShipIds as Record<string, string>)
+    .filter(([uid]) => uid !== 'wc-1'));
+  put('sessions/s1/fleetGroups/fleet-1', { ...group,
+    vesselIds: (group.vesselIds as string[]).filter((shipId) => shipId !== 'shepherd'),
+    memberUids: (group.memberUids as string[]).filter((uid) => uid !== 'wc-1'), memberShipIds: berths });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['wc-1'],
+    memberShipIds: { 'wc-1': 'shepherd' } });
+  const saved = structuredClone([...testState.documents]);
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).rejects.toMatchObject({
+    code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/),
+  });
+  expect([...testState.documents]).toEqual(saved);
+});
+
 it('refuses a further Wing Commander Ace permission once the Ace has acted in this attack', async () => {
   const f = admitCurrentAce('fighter-wing-alpha');
   await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));

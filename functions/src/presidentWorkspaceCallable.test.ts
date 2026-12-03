@@ -24,6 +24,8 @@ const mock = vi.hoisted(() => ({
   outcomeExists: true, outcomeId: 'crisis-1', outcomeRevision: 4,
   outcomeCapitalGranted: false,
   legacyPaths: new Set<string>(),
+  fleetPartitionRevision: undefined as unknown,
+  fleetGroups: [] as Record<string, unknown>[],
 }));
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
@@ -60,7 +62,7 @@ beforeEach(() => {
     presidentialOffices: undefined,
     capitalState: undefined,
     politicalCapital: undefined, outcomeExists: true, outcomeId: 'crisis-1', outcomeRevision: 4,
-    outcomeCapitalGranted: false,
+    outcomeCapitalGranted: false, fleetPartitionRevision: undefined, fleetGroups: [],
   });
   mock.update.mockReset();
   mock.set.mockReset();
@@ -86,6 +88,11 @@ beforeEach(() => {
     if (path.startsWith('sessionStartRequests/') ||
         /\/(setupMutationRequests|gmResponsibilityRequests|seatMutationRequests|loyaltyAssignmentRequests)\//.test(path)) {
       return { exists: mock.legacyPaths.has(path), get: () => undefined };
+    }
+    if (path.endsWith('/fleetGroups')) {
+      return { docs: mock.fleetGroups.map((group) => ({
+        id: group.id, exists: true, data: () => group, get: (key: string) => group[key],
+      })) };
     }
     if (path.endsWith('/players')) {
       return {
@@ -125,6 +132,7 @@ beforeEach(() => {
       unrestAlerts: mock.unrestAlerts,
       turnPhase: mock.turnPhase,
       turnState: mock.turnState,
+      fleetPartitionRevision: mock.fleetPartitionRevision,
     };
     return { id: 's1', exists: mock.sessionExists, get: (key: string) => fields[key] };
   });
@@ -167,6 +175,24 @@ it('atomically spends one political capital and reduces one ship unrest during C
   expect(event).toMatchObject({ type: 'presidential-visit', shipId: 'dione', unrest: 2,
     politicalCapitalBalance: 1 });
   expect(JSON.stringify(event)).not.toMatch(/route|docking|approval/);
+});
+
+it('refuses a Presidential visit to a ship in another part of a split fleet (#647)', async () => {
+  setCoordinationVisitFixture();
+  mock.activeVesselIds = ['dione', 'aegis'];
+  mock.shipUnrest = { dione: 3, aegis: 3 };
+  mock.vesselActionRevisions = { dione: 5, aegis: 5 };
+  mock.fleetPartitionRevision = 1;
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['dione'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['aegis'], memberUids: [] },
+  ];
+  await expect(recordPresidentialVisit.run(request({
+    sessionId: 's1', requestId: 'visit-split', shipId: 'aegis',
+    expectedCapitalRevision: 2, expectedVesselRevision: 5,
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });
 
 it('rejects a Presidential visit outside Coordination without spending either counter', async () => {

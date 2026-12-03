@@ -39,6 +39,8 @@ export function CrisisReportContent({ report }: { report: CrisisReport }) {
   );
 }
 
+const REOPEN_AFTER_MS = 15_000;
+
 export default function CrisisReportPanel() {
   const sessionId = useSessionStore((state) => state.session?.id);
   const uid = useSessionStore((state) => state.me?.uid);
@@ -47,14 +49,20 @@ export default function CrisisReportPanel() {
   const connectionGeneration = useSessionStore((state) => state.me?.connectionGeneration);
   const identity = JSON.stringify([sessionId, uid]);
   const [projection, setProjection] = useState<{ identity: string; report: CrisisReport | null } | null>(null);
+  // While the fleet is split (#649) a report for another part is denied, which
+  // ends the listener; it opens again after a pause so a later report arrives.
+  const [listenerGeneration, setListenerGeneration] = useState(0);
   useEffect(() => {
     if (!sessionId || !uid) return;
     let current = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = subscribeCrisisReport(sessionId, (report) => {
       if (current) setProjection({ identity, report });
+    }, () => {
+      if (current && retry === undefined) retry = setTimeout(() => setListenerGeneration((value) => value + 1), REOPEN_AFTER_MS);
     });
-    return () => { current = false; unsubscribe(); };
-  }, [sessionId, uid, identity, connectionGeneration]);
+    return () => { current = false; if (retry !== undefined) clearTimeout(retry); unsubscribe(); };
+  }, [sessionId, uid, identity, connectionGeneration, listenerGeneration]);
   const report = projection?.identity === identity ? projection.report : null;
   return report ? <CrisisReportContent key={`${identity}:${report.crisisId}`} report={report} /> : null;
 }
