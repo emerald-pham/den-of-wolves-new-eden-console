@@ -3705,7 +3705,10 @@ it('hands the Battle Sheet to the Admiral once the Executive Officer seat is vac
   expect(await lockLongRange('admiral-1', 'admiral-after-vacancy')).toMatchObject({ choiceStatus: 'targets-required' });
 });
 
-it('holds the Admiral\'s locked hits, assignable by no one, when an Executive Officer is seated before targets are assigned (#628)', async () => {
+// 635-A2 (supersedes the hold this case asserted under 635-A1): the seated
+// Executive Officer now operates the Battle Sheet and assigns the hits the
+// Admiral already rolled; the Admiral no longer can.
+it('lets a newly seated Executive Officer assign the hits the Admiral locked before targets were assigned (#628, 635-A2)', async () => {
   admiralOperatesBattleSheet();
   await lockLongRange('admiral-1', 'admiral-lock-then-seat');
   seatAegisPlayer('xo-1', 'executive-officer');
@@ -3713,9 +3716,10 @@ it('holds the Admiral\'s locked hits, assignable by no one, when an Executive Of
     expectedTurn: 1, expectedRevision: 5, range: 'long-range',
     assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }] }, uid));
   await expect(assign('admiral-1', 'admiral-assign-after-seat')).rejects.toMatchObject({ code: 'permission-denied' });
-  await expect(assign('xo-1', 'xo-assign-admiral-lock')).rejects.toMatchObject({ code: 'failed-precondition' });
-  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
-    currentStep: 'long-range', revision: 5, rangeDecisions: { 'long-range': { status: 'locked', actorUid: 'admiral-1' } } });
+  await expect(assign('xo-1', 'xo-assign-admiral-lock')).resolves.toMatchObject({ status: 'committed',
+    currentStep: 'medium-range', committedContacts: 1 });
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/xo-assign-admiral-lock'))
+    .toMatchObject({ actorUid: 'xo-1', actorRoleId: 'executive-officer', lockActorUid: 'admiral-1' });
 });
 
 it('lets the Admiral buy enriched warheads with no Executive Officer seated and records the Admiral as the buyer (#628)', async () => {
