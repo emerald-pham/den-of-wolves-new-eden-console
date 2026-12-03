@@ -13,6 +13,7 @@ import test, {after, before} from 'node:test';
 import {createServer, preview} from 'vite';
 import {chromium, webkit} from 'playwright';
 import {optionalProofEngine} from './proof-tooling-browser-lifecycle.mjs';
+import {READABLE_TEXT, measureWordBreaks, shownSplit, unhyphenatedSplits} from './large-text-measure.mjs';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -118,64 +119,6 @@ const WHOLE_WORD_LABELS = ['.jump-drive__power-scale span', '.jump-drive__teleme
 const HEADINGS_AND_BUTTONS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', '.console-workspace__eyebrow', 'button'].join(',');
 // Everything a player reads as a heading, control or label.
 const HEADINGS_CONTROLS_AND_LABELS = [WHOLE_WORD_LABELS, HEADINGS_AND_BUTTONS, 'label'].join(',');
-
-// Each word split across lines inside the visible matches of `selector`, with the
-// character positions where a new line starts. A break straight after a written
-// hyphen (or soft hyphen) is a hyphenation point. Any other break counts as one
-// only when the engine still makes it with anywhere-breaking switched off, which
-// leaves hyphenation as its only way into a word.
-async function measureWordBreaks(page, selector, within = '.console-workspace') {
-  return page.evaluate(({selector, within}) => {
-    const visible = (element) => {
-      const style = getComputedStyle(element);
-      const box = element.getBoundingClientRect();
-      return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 2 && box.height > 2;
-    };
-    const lineStarts = (node, start, length) => {
-      const starts = [];
-      let top = null;
-      for (let index = start; index < start + length; index += 1) {
-        const range = document.createRange();
-        range.setStart(node, index);
-        range.setEnd(node, index + 1);
-        const rect = range.getClientRects()[0];
-        if (!rect || rect.width === 0) continue;
-        if (top !== null && Math.abs(rect.top - top) > 2) starts.push(index - start);
-        top = rect.top;
-      }
-      return starts;
-    };
-    const splits = [];
-    for (const element of document.querySelectorAll(selector)) {
-      if (!element.closest(within) || !visible(element)) continue;
-      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        for (const match of node.data.matchAll(/\S+/g)) {
-          const breaks = lineStarts(node, match.index, match[0].length);
-          if (breaks.length === 0) continue;
-          const written = breaks.filter((at) => /[-\u2010\u00ad]/.test(match[0][at - 1]));
-          const rest = breaks.filter((at) => !written.includes(at));
-          let hyphenated = [];
-          if (rest.length > 0) {
-            const previous = [element.style.overflowWrap, element.style.wordBreak];
-            element.style.setProperty('overflow-wrap', 'normal', 'important');
-            element.style.setProperty('word-break', 'normal', 'important');
-            const kept = lineStarts(node, match.index, match[0].length);
-            [element.style.overflowWrap, element.style.wordBreak] = previous;
-            hyphenated = rest.filter((at) => kept.includes(at));
-          }
-          const label = element.textContent.trim().replace(/\s+/g, ' ').slice(0, 40);
-          splits.push({word: match[0], label, tag: element.tagName.toLowerCase(),
-            breaks, hyphenationPoints: [...written, ...hyphenated]});
-        }
-      }
-    }
-    return splits;
-  }, {selector, within});
-}
-
-const shownSplit = ({tag, label, word, breaks}) =>
-  `${tag} "${label}": "${breaks.reduce((text, at, index) => `${text.slice(0, at + index * 3)} / ${text.slice(at + index * 3)}`, word)}"`;
 
 // Width a select needs to show an option as its current choice: the same control,
 // sized to that one option, measured by the engine outside the page layout.
@@ -1053,10 +996,6 @@ async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sf
     await devServer.close();
   }
 }
-
-const READABLE_TEXT = ['h1', 'h2', 'h3', 'h4', 'h5', 'p', 'li', 'label', 'strong', 'span', 'dt', 'dd', 'button', 'summary'].join(',');
-const unhyphenatedSplits = (splits) => splits
-  .filter(({breaks, hyphenationPoints}) => breaks.some((at) => !hyphenationPoints.includes(at)));
 
 test('at 320x844 with 200% text, the candidate preparation panel keeps whole words', async () => {
   let split = [];
