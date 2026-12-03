@@ -342,8 +342,9 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
         const opportunityDocs = requireQuery(opportunitiesRead).docs;
         if (!choicesRead || !clearancesRead) fail('failed-precondition', 'The mission opportunity workspace is unavailable.');
         // #620: the Recycler's own picks a fleet regroup cleared this cycle, with the reason. Parts of a
-        // split fleet may not communicate (D7-S3), so a line is shown only while Boa is at that system
-        // with the part that holds it.
+        // split fleet may not communicate (D7-S3): the lineage condition keeps the line inside the part
+        // that holds that system. The coordinate condition only keeps it to the system Boa is at, so the
+        // Recycler's own part also sees it only there; the facilitator's notice reports it either way.
         const lineage = new Set([context.groupId, ...groupLineage(context.group)]);
         const clearedChoices: BoaMissionReclamationClearedChoice[] = clearancesRead.flatMap((clearance) => {
           const definition = missionCardForCode(clearance.siteCode);
