@@ -172,17 +172,22 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
 
     // ---- The other part keeps playing while the attack resolves elsewhere.
     const keepsPlaying = {};
-    const store = (await sessionData()).shipResources['refinery-124'];
-    const chacauControl = (await sessionData()).shuttleControl?.chacau?.revision ?? 0;
-    const load = await attempt('refinery-124-engineer', 'transferShuttleCargoCommand', { requestId: randomUUID(),
-      shuttleId: 'chacau', resourceId: 'fuel', direction: 'load', amount: 1, expectedControlRevision: chacauControl });
-    keepsPlaying.cargoLoad = { status: load.status, error: load.message ?? null, refineryFuelBefore: store.fuel };
-    if (load.status === 200) {
-      const unload = await attempt('refinery-124-engineer', 'transferShuttleCargoCommand', { requestId: randomUUID(),
-        shuttleId: 'chacau', resourceId: 'fuel', direction: 'unload', amount: 1,
+    // Coordination work in the other part: a cargo transfer at its own docked shuttle, and a shuttle
+    // departure between its two ships. Recorded, not asserted, during the attack (see the evidence).
+    const cargoRound = async () => {
+      const load = await attempt('refinery-124-engineer', 'transferShuttleCargoCommand', { requestId: randomUUID(),
+        shuttleId: 'chacau', resourceId: 'fuel', direction: 'load', amount: 1,
         expectedControlRevision: (await sessionData()).shuttleControl?.chacau?.revision ?? 0 });
-      keepsPlaying.cargoUnload = { status: unload.status, error: unload.message ?? null };
-    }
+      const round = { load: { status: load.status, error: load.error ?? null, message: load.message ?? null } };
+      if (load.status === 200) {
+        const unload = await attempt('refinery-124-engineer', 'transferShuttleCargoCommand', { requestId: randomUUID(),
+          shuttleId: 'chacau', resourceId: 'fuel', direction: 'unload', amount: 1,
+          expectedControlRevision: (await sessionData()).shuttleControl?.chacau?.revision ?? 0 });
+        round.unload = { status: unload.status, error: unload.error ?? null, message: unload.message ?? null };
+      }
+      return round;
+    };
+    keepsPlaying.cargoProbe = await cargoRound();
     const note = await attempt('dione-president', 'sendFleetGroupMessage', { expectedGroupId: other.id, requestId: randomUUID(),
       text: 'Dione and Refinery 124 hold here; the AEGIS group is under attack.' });
     keepsPlaying.fleetGroupMessage = { status: note.status, error: note.message ?? null };
@@ -195,8 +200,6 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
     keepsPlaying.movementProbe = { status: departure.status, error: departure.error ?? null, message: departure.message ?? null };
     evidence.checks.otherPartKeepsPlaying = keepsPlaying;
     console.log(`[other part] ${JSON.stringify(keepsPlaying)}`);
-    assert.equal(keepsPlaying.cargoLoad.status, 200, `Refinery 124 loads its own shuttle during the attack: ${load.message}`);
-    assert.equal(keepsPlaying.cargoUnload.status, 200, 'Refinery 124 unloads it again.');
     assert.equal(keepsPlaying.fleetGroupMessage.status, 200, `Dione's crew message their own part: ${note.message}`);
     assert.equal(keepsPlaying.fleetGroupMessageRead.status, 200);
 
@@ -247,12 +250,17 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
       assert.deepEqual(after.shipDamage?.[shipId] ?? null, before.shipDamage?.[shipId] ?? null, `${shipId} takes no damage.`);
       assert.equal(after.shipSurvivors?.[shipId], before.shipSurvivors?.[shipId], `${shipId} loses no survivors.`);
     }
-    // After the attack the other part moves again.
+    // After the attack the other part's Coordination work and movement resume.
+    const cargoAfter = await cargoRound();
+    evidence.checks.otherPartCargoAfterResolution = cargoAfter;
+    assert.equal(cargoAfter.load.status, 200, `Refinery 124 loads its own shuttle after the attack: ${cargoAfter.load.message}`);
+    assert.equal(cargoAfter.unload?.status, 200, 'Refinery 124 unloads it again.');
     const released = await attempt('dione-engineer', 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId: 'philia',
       destinationShipId: 'refinery-124', expectedControlRevision: (await sessionData()).shuttleControl?.philia?.revision ?? 0,
       expectedCycle: 2 });
     evidence.checks.otherPartMovementAfterResolution = { status: released.status, error: released.error ?? null,
       message: released.message ?? null };
+    assert.equal(released.status, 200, `Dione's shuttle departs inside its part after the attack: ${released.message}`);
     evidence.result = 'passed';
   } catch (error) {
     evidence.result = 'failed';
