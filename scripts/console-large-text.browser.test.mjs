@@ -4259,3 +4259,22 @@ test('on the Deep Nebula loss screen and the escape screen, readouts have amber 
   }
   assert.deepEqual([...new Set(problems)], [], [...new Set(problems)].join('\n'));
 });
+
+// #617, 0.5.93 typography review nit: the Deep Nebula panel's prose reads at 1.4 to 1.7 line
+// spacing, as comparable prose does (the loss lede 1.7, the debrief 1.4), not the face's normal ~1.16.
+test('the Deep Nebula panel\'s rules, note and result lines are spaced at least 1.4 lines in the ship console (#617)', async () => {
+  const problems = [];
+  for (const rootFontSize of ['16px', '32px']) {
+    await withConsolePage(NEBULA_SHIP, PHONE, async (page) => {
+      await applyLiveState(page, NEBULA_SHIP.live);
+      await page.locator(`${NEBULA_PANEL} [role="note"]`).waitFor({state: 'visible', timeout: 10_000});
+      problems.push(...(await page.evaluate((panel) => [...document.querySelectorAll(
+        `${panel} p:not(.ship-resources__eyebrow), ${panel} li > span`)].flatMap((element) => {
+        const style = getComputedStyle(element);
+        const spacing = style.lineHeight === 'normal' ? null : parseFloat(style.lineHeight) / parseFloat(style.fontSize);
+        return spacing !== null && spacing >= 1.4 - 0.005 ? [] : [`"${element.textContent.trim().slice(0, 32)}" line-height ${style.lineHeight}`];
+      }), NEBULA_PANEL)).map((problem) => `${rootFontSize}: ${problem}`));
+    }, {rootFontSize});
+  }
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
