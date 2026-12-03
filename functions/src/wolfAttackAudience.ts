@@ -492,6 +492,11 @@ const MEMBER_VIEW_FIELDS: ReadonlySet<string> = new Set([
  * open tab reloads; the tab drops it rather than losing the whole attack. Every
  * known field, and everything nested in it, still goes through
  * `isWolfAttackMemberView`. Writers never use this: they keep the exact check.
+ * Because an old tab drops what it does not know, a new field must never change
+ * how an existing field reads (for example a flag saying the cards are partial).
+ * Such a field must bump `schemaVersion` or change the existing field's shape, so
+ * old tabs refuse the view (readers check `schemaVersion` exactly) instead of
+ * showing it with the wrong meaning (batch D risk review 4, D4-5).
  */
 export function knownWolfAttackMemberViewFields(value: unknown): unknown {
   if (!record(value)) return value;
