@@ -4907,6 +4907,9 @@ body {
   .gm-casting-board__assign { width: 100%; justify-content: stretch; }
   .gm-casting-board__assign select,
   .gm-casting-board__action { flex: 1 1 100%; width: 100%; }
+  /* The replacement actions are 1rem uppercase; half the inline padding lets ELIGIBILITY and
+     REPLACEMENT fit a 320px phone. */
+  .gm-casting-board--replacement .gm-casting-board__action { padding-inline: 0.5rem; }
   .ship-console__counters { grid-template-columns: 1fr; }
   .ship-resources ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ship-console__privacy-controls { grid-template-columns: 1fr; }
