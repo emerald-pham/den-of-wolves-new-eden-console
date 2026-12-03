@@ -127,10 +127,26 @@ function shortFighterLossText(roll: WolfAttackMemberLockedRoll, range: string | 
     ? ` Each 1 or 2 at Short Range destroys a fighter: ${plural(lost, 'fighter', 'fighters')} lost.` : '';
 }
 
-/** C3-L: the faces of one locked action, after the lock only, with any fighters it cost (N7). */
+/**
+ * #659, the D4-1 follow-up: the Maliades sheet costs the Maliades 1 damage for each
+ * 1, 2 or 3 at Medium Range and each 1 at Short Range. The server applies the same
+ * per-face `selfDamage` from the locked die (`resolveMaliadesMedium` and
+ * `resolveMaliadesShort` in functions/src/maliadesState.ts).
+ */
+function maliadesSelfDamageText(roll: WolfAttackMemberLockedRoll, range: string | undefined): string {
+  const name = range?.replace('-range', '');
+  if (roll.sourceId !== 'maliades' || (name !== 'medium' && name !== 'short')) return '';
+  const [faces, worst] = name === 'medium' ? ['1, 2 or 3', 3] : ['1', 1];
+  const damage = roll.faces.filter((face) => face <= worst).length;
+  return damage > 0
+    ? ` Each ${faces} at ${rangeTitle(name)} damages the Maliades: ${damage} damage to the Maliades.` : '';
+}
+
+/** C3-L: the faces of one locked action, after the lock only, with any fighters (N7) or Maliades damage it cost. */
 export function lockedRollText(roll: WolfAttackMemberLockedRoll, range?: string): string {
   const hits = `${plural(roll.hits, 'hit', 'hits')} of ${roll.damagePerHit} damage`;
   return roll.faces.length > 0
-    ? `${rangeWeaponLabel(roll.sourceId)} rolled ${roll.faces.join(', ')}: ${hits}.${shortFighterLossText(roll, range)}`
+    ? `${rangeWeaponLabel(roll.sourceId)} rolled ${roll.faces.join(', ')}: ${hits}.` +
+      `${shortFighterLossText(roll, range)}${maliadesSelfDamageText(roll, range)}`
     : `${rangeWeaponLabel(roll.sourceId)}: no dice, ${hits}.`;
 }
