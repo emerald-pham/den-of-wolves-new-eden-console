@@ -107,7 +107,8 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       const chosen = await Promise.all([chooseBoaMissionReclamationOpportunity.run(request('boa', choice)),
         chooseBoaMissionReclamationOpportunity.run(request('boa', choice))]);
       assert.deepEqual(new Set(chosen.map(reply => reply.status)), new Set(['committed', 'replayed']));
-      await assert.rejects(chooseBoaMissionReclamationOpportunity.run(request('captain', choice)), /another player/);
+      await assert.rejects(chooseBoaMissionReclamationOpportunity.run(request('captain', choice)),
+        { code: 'permission-denied', message: /^This Boa choice request belongs to a different actor\.$/ });
       assert.equal((await choiceRef.get()).get('status'), 'selected');
 
       const deal = request('gm', { sessionId: id, instanceId: 'bridge', requestId: 'start-boa', expectedSetupRevision: 1,
