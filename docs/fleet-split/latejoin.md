@@ -25,7 +25,8 @@ replacement role, seat or console, they belong to no part:
 | `broadcastAudience` | same | `{ vesselIds: [] }`, also before the stored ticker has its own parts |
 | Turn-start announcement, election, office holders | same | None |
 | DRADIS contact and pursuit emergency marker | same | None |
-| Group notes | `groupNoteAuthority` (#649) | Refused (unchanged) |
+| Group notes | `groupNoteAuthority` (#649) | Refused (unchanged); the facilitator is never held and keeps their own group's notes |
+| Press station | `refreshPresence` | Refused until placed ("Press opens once the facilitator places you in your part of the fleet.") |
 | Roster (`players`) | `firestore.rules` `isCurrentOperationalMember` | Denied; their own record stays readable |
 | Seats, crisis report, public grievances, damage cards, Press intake | `isReaderPartMember` (shared by every #649 helper) | Denied |
 | Crisis report written without an audience | `crisisReports` | Denied |
@@ -43,7 +44,13 @@ session that has split, whose group does not hold every active ship. The project
 joiner into the group holding their ship. From then on the projection and every rule use that
 group, so a late joiner placed in `fleet-2` reads no `fleet-1` roster, ticker,
 `broadcastAudience` or record. The header personnel count reopens when a held member is placed
-in the group they were already held in (`AppHeader`, `heldForPlacement`).
+in the group they were already held in (`AppHeader`, `heldForPlacement`), and so does the group
+panel's notes, plot and roster (`FleetGroupWorkspace` key).
+
+**Press holders have a part.** A held member cannot take the Press station, which would end the
+hold without the facilitator. A current Press holder (any member holding a console) is no late
+joiner for the replacement exemption, so a role on a ship in another part is refused. A past
+Press holder who released the station leaves no trace and still counts as a late joiner.
 
 **Small-craft Press entries.** `writePressLogEvent` now takes the command's session snapshot.
 `pressLogAudienceShipId` maps a small craft or Voyage 33-0 to the active ship it is docked at

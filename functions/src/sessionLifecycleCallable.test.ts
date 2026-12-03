@@ -869,6 +869,34 @@ describe('presence lease', () => {
     expect(read('sessions/s1/players/u2')).toMatchObject({ activeConsoleRoleId: 'press-officer' });
   });
 
+  // Risk review 2 SF2: a member who joined mid-split with no role waits for the
+  // facilitator to place them (#654). Taking the free Press station would end
+  // that hold by itself and scope them into fleet-1 without the facilitator.
+  it('refuses Press to a newcomer held for placement while the fleet is split, and allows it once the parts rejoin', async () => {
+    mock.setRejectReadsAfterWrite(true);
+    session({ phase: 'active', pressEnabled: true, activeRoleIds: ['admiral', 'shepherd-captain'],
+      activeVesselIds: ['aegis', 'shepherd'], fleetPartitionRevision: 1 });
+    player({ assignedRoleId: null, replacementRoleId: null, fleetGroupId: 'fleet-1' });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: [] });
+
+    await expect(refreshPresence.run(request({
+      sessionId: 's1', activeConsoleRoleId: 'press-officer',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'Press opens once the facilitator places you in your part of the fleet.',
+    });
+    expect(read('sessions/s1/players/u1')).toMatchObject({ activeConsoleRoleId: null });
+    expect(read('sessions/s1')?.pressHolderUid).toBeUndefined();
+
+    mock.documents.delete('sessions/s1/fleetGroups/fleet-2');
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['u1'] });
+    await expect(refreshPresence.run(request({
+      sessionId: 's1', activeConsoleRoleId: 'press-officer',
+    }))).resolves.toEqual({ sessionId: 's1' });
+    expect(read('sessions/s1/players/u1')).toMatchObject({ activeConsoleRoleId: 'press-officer' });
+  });
+
   it('revokes stale Press authority while preserving a claimed core seat', async () => {
     session({ pressEnabled: true, activeRoleIds: ['admiral'] });
     player({ assignedRoleId: null, seatId: 'admiral', activeConsoleRoleId: 'press-officer' });
