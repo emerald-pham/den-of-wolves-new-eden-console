@@ -3073,7 +3073,10 @@ body {
 .ship-role-select .session-mode__panel {
   width: min(76rem, 100%);
   display: grid;
-  grid-template-columns: minmax(15rem, 0.78fr) minmax(30rem, 1.45fr);
+  /* The column minimums stop at their default-text size: media queries still
+     measure the 16px default, so at 200% text rem minimums would no longer fit
+     the desktop panel and the page would scroll sideways (ticket 617). */
+  grid-template-columns: minmax(min(15rem, 240px), 0.78fr) minmax(min(30rem, 480px), 1.45fr);
   align-items: end;
   gap: clamp(1.5rem, 4vw, 3.5rem);
 }
