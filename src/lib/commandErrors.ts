@@ -186,7 +186,10 @@ const SPLIT_FLEET_RULING_PAUSE =
  */
 function pursuitEmergencyPauseMessage(cause: unknown): string | undefined {
   const value = details(cause);
-  if (rawCode(cause) !== 'failed-precondition' || value?.reason !== 'pursuit-emergency-window') return undefined;
+  if (rawCode(cause) !== 'failed-precondition') return undefined;
+  // Review 6 N1: a split fleet's refusal names only a ruling.
+  if (value?.reason === 'fleet-ruling-pause') return SPLIT_FLEET_RULING_PAUSE;
+  if (value?.reason !== 'pursuit-emergency-window') return undefined;
   const ids = (value as { readonly pausedShipIds?: unknown }).pausedShipIds;
   const knownPausedPart = Array.isArray(ids) && ids.length > 0 &&
     ids.every(id => typeof id === 'string' && shipDisplayName(id) !== undefined);

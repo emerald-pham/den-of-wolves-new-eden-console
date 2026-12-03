@@ -22194,6 +22194,12 @@ export const jumpShip = onCall<{
             if (pausedShipIds !== undefined && !pausedShipIds.includes(change.shipId)) {
               requirePursuitEmergencyWindowAbsent(session);
             }
+            // Review 6 N3: once offered, the facilitator has decided; only the offered jump remains.
+            if (emergencyWindow.status === 'offered' && !change.emergency) {
+              throw commandError('failed-precondition',
+                'Jump actions are paused until pursuit drops below 10. Only the offered emergency jump is allowed.',
+                'invalid-phase');
+            }
             if (!change.emergency || emergencyWindow.status !== 'offered') {
               throw commandError('failed-precondition',
                 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.', 'invalid-phase');

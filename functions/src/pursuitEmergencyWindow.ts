@@ -143,7 +143,8 @@ export function requirePursuitEmergencyWindowAbsent(
   throw new HttpsError(
     'failed-precondition',
     fleetSplit ? SPLIT_FLEET_RULING_PAUSE : offered ? PURSUIT_EMERGENCY_OFFERED_PAUSE : PURSUIT_EMERGENCY_PAUSE,
-    { commandError: 'invalid-phase', reason: 'pursuit-emergency-window',
+    // Review 6 N1: for a split fleet even the token names only a ruling, not the window.
+    { commandError: 'invalid-phase', reason: fleetSplit ? 'fleet-ruling-pause' : 'pursuit-emergency-window',
       ...(fleetSplit ? { fleetSplit: true } : {}), ...(offered ? { windowStatus: 'offered' } : {}) },
   );
 }
