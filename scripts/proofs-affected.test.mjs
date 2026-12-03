@@ -21,3 +21,11 @@ test('a runner that calls a changed callable through its harness is listed, and 
   });
   assert.deepEqual(result.map(({ runner }) => runner), ['scripts/test-alpha.emulator.mjs']);
 });
+
+test('a runner that reads a changed projection document is listed', () => {
+  const result = affectedRunners({
+    projections: ['wolfAttackWindow'],
+    sources: fixtureSources,
+  });
+  assert.deepEqual(result, [{ runner: 'scripts/test-gamma.emulator.mjs', reasons: ['reads wolfAttackWindow'] }]);
+});
