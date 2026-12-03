@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { serviceRechargeUpgradeState } from './serviceShuttleRecharge';
 
@@ -74,6 +74,7 @@ import {
   readEndeavourResearchWorkspace,
   upgradeEndeavourFieldTargets,
 } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 
 const targets = (...pairs: readonly [string, string][]) =>
   pairs.map(([shipId, systemId]) => ({ shipId, systemId }));
@@ -510,4 +511,35 @@ it('rejects a console that is already installed on a later cycle without chargin
     targets: targets(['shepherd', 'reactor']),
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+});
+
+// #651: a Wolf attack on one part of a split fleet holds only that part. The
+// field upgrade reads the phase of its dock, Shepherd, and of every ship it
+// targets. Shepherd and AEGIS are in fleet-1; Quellon is in fleet-2.
+describe('an Endeavour field upgrade while a Wolf attack holds one part of a split fleet (#651)', () => {
+  const dockPart = { id: 'fleet-1', vesselIds: ['shepherd', 'aegis'] };
+  const otherPart = { id: 'fleet-2', vesselIds: ['quellon'] };
+  function declareSplitAttack(target: typeof dockPart): void {
+    mock.documents.get('sessions/s1')!.turnPhase = attackRestrictedTurnPhase(3);
+    put('sessions/s1/fleetGroups/fleet-1', { ...dockPart, memberUids: ['holder'] });
+    put('sessions/s1/fleetGroups/fleet-2', { ...otherPart, memberUids: [] });
+    put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
+  }
+  const phaseRefusal = 'transfer is only available during Coordination Phase.';
+
+  it.each([
+    ['commits when the attack holds the other part', otherPart, command.targets, undefined],
+    ['refuses when the attack holds the dock\'s part', dockPart, command.targets, phaseRefusal],
+    ['refuses a target in the attacked part although the dock is spared', otherPart,
+      targets(['shepherd', 'reactor'], ['quellon', 'reactor']), phaseRefusal],
+  ] as const)('%s', async (_name, target, upgradeTargets, refusal) => {
+    declareSplitAttack(target);
+    const run = upgradeEndeavourFieldTargets.run(request({ ...command, targets: upgradeTargets }));
+    if (refusal === undefined) {
+      await expect(run).resolves.toMatchObject({ status: 'committed' });
+    } else {
+      await expect(run).rejects.toMatchObject({ code: 'failed-precondition', message: refusal });
+      expect(mock.update).not.toHaveBeenCalled();
+    }
+  });
 });

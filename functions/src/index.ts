@@ -21667,6 +21667,21 @@ export const setDioneEnabled = onCall<{
   return rejectLegacySetupMutation();
 });
 
+/**
+ * Refuse a ship jump or map move in a Demo session. It runs in the receipt
+ * envelope's authorize step, after the declared actor and the action's own
+ * authority, so a non-member learns nothing about the session's mode, and
+ * before the receipt read, so a replay is refused too (#481).
+ */
+function requireNotDemoJump(session: DocumentSnapshot): void {
+  const demoDenial = getSinglePlayerDemoJumpDenial(
+    session.get('singlePlayerDemo') !== undefined && session.get('singlePlayerDemo') !== null,
+  );
+  if (demoDenial) {
+    throw commandError('failed-precondition', demoDenial.message, 'invalid-phase');
+  }
+}
+
 /** Move one fleet ship on the organiser chart and write the bridge audit trail. */
 export const moveShipToLocation = onCall<{
   sessionId?: string;
@@ -21690,12 +21705,6 @@ export const moveShipToLocation = onCall<{
   return db.runTransaction(async (tx) => {
     const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
     const { session, player } = command;
-    const demoDenial = getSinglePlayerDemoJumpDenial(
-      session.get('singlePlayerDemo') !== undefined && session.get('singlePlayerDemo') !== null,
-    );
-    if (demoDenial) {
-      throw commandError('failed-precondition', demoDenial.message, 'invalid-phase');
-    }
     const [voyageMovementSnapshot, storedNavigation, players, fleetGroups] = await Promise.all([
       tx.get(voyage33MovementRef(change.sessionId)),
       tx.get(navigationStateRef(change.sessionId)),
@@ -21707,6 +21716,7 @@ export const moveShipToLocation = onCall<{
       admission: {
         action: 'moveShipToLocation',
         actor: facilitatorAdmissionActor(uid, command),
+        authorize: () => requireNotDemoJump(session),
         denialWording: { 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
           requireActionPhase(session, 'movement', 'facilitator');
@@ -22145,12 +22155,6 @@ export const jumpShip = onCall<{
   return db.runTransaction(async (tx) => {
     const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
     const { session, player } = command;
-    const demoDenial = getSinglePlayerDemoJumpDenial(
-      session.get('singlePlayerDemo') !== undefined && session.get('singlePlayerDemo') !== null,
-    );
-    if (demoDenial) {
-      throw commandError('failed-precondition', demoDenial.message, 'invalid-phase');
-    }
     const [storedNavigation, players, fleetGroups, voyageMovementSnapshot] = await Promise.all([
       tx.get(navigationStateRef(change.sessionId)),
       tx.get(db.collection(`sessions/${change.sessionId}/players`)),
@@ -22163,9 +22167,12 @@ export const jumpShip = onCall<{
       admission: {
         action: 'jumpShip',
         actor: shipCrewActor(uid, command, change.shipId),
-        authorize: () => requireShipCrewAuthority(tx, change.sessionId, uid, command, change.shipId, {
-          instanceId: change.instanceId, scopedGmGrant: true, allowMutinyResolution: true,
-        }),
+        authorize: async () => {
+          await requireShipCrewAuthority(tx, change.sessionId, uid, command, change.shipId, {
+            instanceId: change.instanceId, scopedGmGrant: true, allowMutinyResolution: true,
+          });
+          requireNotDemoJump(session);
+        },
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
           if (emergencyWindow) {
@@ -45001,9 +45008,8 @@ async function readHummingbirdCommand(tx: Transaction, sessionId: string, uid: s
 }
 
 /** The Hummingbird's host keeps its open airspace while a Wolf attack holds another part (#651). */
-function requireHummingbirdScoutingPhase(command: HummingbirdCommand): void {
-  requireActionPhase(command.session, 'scouting', 'player',
-    turnPhaseForShips(command.session, command.wolfAttack, [command.hostShipId]));
+function hummingbirdScoutingPhase(command: HummingbirdCommand): unknown {
+  return turnPhaseForShips(command.session, command.wolfAttack, [command.hostShipId]);
 }
 
 /**
@@ -45332,7 +45338,7 @@ export const rollHummingbirdHarvest = onCall<{
     const replay = await replayCommandReceipt(tx, db, receipt);
     if (replay) return { replay: replay.reply } as const;
     requireFreshHummingbirdRoll(command.session, command.player, hostShipId);
-    requireHummingbirdScoutingPhase(command);
+    requireActionPhase(command.session, 'scouting', 'player', hummingbirdScoutingPhase(command));
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
     const staleReply: HummingbirdStaleReply = (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
       state, command.session, uid, data.requestId, data.expectedRevision, hostShipId,
@@ -45364,7 +45370,7 @@ export const rollHummingbirdHarvest = onCall<{
         ...roll.receipt.admission,
         preconditions: () => {
           requireFreshHummingbirdRoll(session, player, roll.hostShipId);
-          requireHummingbirdScoutingPhase(roll.command);
+          requireActionPhase(roll.command.session, 'scouting', 'player', hummingbirdScoutingPhase(roll.command));
         },
         revision: unstoredStaleRevision(assessed),
       },
@@ -45436,7 +45442,7 @@ export const allocateHummingbirdHarvest = onCall<{
     const preconditions = () => {
       requireFreshHummingbirdCandidateAuthority(session, player, hostShipId);
       requireCurrentHummingbirdGameplayCycle(session);
-      requireHummingbirdScoutingPhase(command);
+      requireActionPhase(command.session, 'scouting', 'player', hummingbirdScoutingPhase(command));
     };
     preconditions();
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);

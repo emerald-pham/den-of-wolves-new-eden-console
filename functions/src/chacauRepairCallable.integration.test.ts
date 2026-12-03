@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -58,6 +58,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: (event: unknown) => unknown) => ({ run: h }) }));
 
 import { repairConsolesFromChacau } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 
 const command = {
   sessionId: 's1', requestId: 'chacau-1', expectedControlRevision: 2,
@@ -349,4 +350,32 @@ it('refuses a Chacau repair from a Refinery 124 Engineer console a scout taxi ca
     expectedHostShipId: 'aegis', systemIds: ['reactor'] })))
     .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});
+
+// #651: a Wolf attack on one part of a split fleet holds only that part. The
+// Chacau reads the phase of its dock, refinery-124 in fleet-1; fleet-2 holds aegis.
+describe('a Chacau repair while a Wolf attack holds one part of a split fleet (#651)', () => {
+  const dockPart = { id: 'fleet-1', vesselIds: ['refinery-124'] };
+  const otherPart = { id: 'fleet-2', vesselIds: ['aegis'] };
+  function declareSplitAttack(target: typeof dockPart): void {
+    const session = mock.documents.get('sessions/s1')!;
+    session.activeVesselIds = ['refinery-124', 'aegis'];
+    session.turnPhase = attackRestrictedTurnPhase(3);
+    put('sessions/s1/fleetGroups/fleet-2', { ...otherPart, memberUids: [] });
+    put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
+  }
+
+  it.each([
+    ['commits when the attack holds the other part', otherPart, undefined],
+    ['refuses when the attack holds the dock\'s part', dockPart, 'transfer is only available during Coordination Phase.'],
+  ] as const)('%s', async (_name, target, refusal) => {
+    declareSplitAttack(target);
+    const run = repairConsolesFromChacau.run(request(command));
+    if (refusal === undefined) {
+      await expect(run).resolves.toMatchObject({ status: 'committed' });
+    } else {
+      await expect(run).rejects.toMatchObject({ code: 'failed-precondition', message: refusal });
+      expect(mock.update).not.toHaveBeenCalled();
+    }
+  });
 });
