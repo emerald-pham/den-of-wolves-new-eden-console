@@ -252,6 +252,13 @@ describe('a regrouped fleet keeps one opportunity per printed mission system (#6
     ]);
   });
 
+  it('retires an absorbed part\'s older Unstable Star arrival that its own later attempt superseded (#620, D7R-N2 P6)', () => {
+    const older = arrival('fleet-2', '8378', 'shepherd', 3, true);
+    const played = arrival('fleet-2', '8378', 'shepherd', 4, true);
+    expect(partition([older, played], { started: [played.id], groups: rejoinedAt1413, coordinates: allAt1413 }))
+      .toEqual([{ fromId: older.id, retiredInto: played.id }]);
+  });
+
   it('retires a cycle-scoped Unstable Star arrival into the same cycle of the group it joins', () => {
     const coordinates = { ...atRegroup, aegis: '8378', shepherd: '8378' };
     const aegis = arrival('fleet-1', '8378', 'aegis', 4, true);
