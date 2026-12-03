@@ -30,10 +30,16 @@ function electionAction(callable: string, payload: Readonly<Record<string, unkno
   };
 }
 
+/**
+ * Fix the election procedure. `confirmSplitElectorate` is the facilitator's
+ * explicit answer to the server's split-fleet electorate question (#620).
+ */
 export async function configurePresidentialElection(policy: PresidentialElectionPolicyInput,
-  commands: CommandClient = defaultCommandClient): Promise<void> {
+  commands: CommandClient = defaultCommandClient,
+  decision?: { readonly confirmSplitElectorate?: boolean }): Promise<void> {
   await expectReply(commands.send(electionAction('configurePresidentialElection',
-    { policy: { ...policy, eligibleVoterUids: [...policy.eligibleVoterUids] } },
+    { policy: { ...policy, eligibleVoterUids: [...policy.eligibleVoterUids] },
+      ...(decision?.confirmSplitElectorate ? { confirmSplitElectorate: true } : {}) },
     'Claim the facilitator console before fixing election procedure.')));
 }
 

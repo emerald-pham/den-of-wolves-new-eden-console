@@ -49159,17 +49159,52 @@ function isElectionCommandReply(value: unknown): value is Record<string, unknown
     ['scheduled', 'open', 'tie-pending', 'resolved', 'no-winner'].includes(String(value.state));
 }
 
+/**
+ * #620: while the fleet is split, ballots come only from the part holding the
+ * Dione (#649), so a voter in another part cannot vote until the parts rejoin.
+ * The rules are silent on elections during a split and the procedure is the
+ * table's own decision, so the facilitator is asked rather than refused
+ * outright: nothing is fixed until they confirm, as with the vacancy decision.
+ */
+function requireSplitElectorateDecision(
+  fleetParts: Awaited<ReturnType<typeof readFleetParts>>,
+  electorate: readonly string[],
+  voters: readonly ElectionEligibleVoter[],
+  namesByUid: Readonly<Record<string, string>>,
+): void {
+  const waiting = electorate.filter(voterUid =>
+    !admitFleetPart(fleetParts, { playerUid: voterUid }, { shipIds: ['dione'] }).admitted);
+  if (waiting.length === 0) return;
+  const shipByUid = new Map(voters.map(voter => [voter.uid, voter.shipId]));
+  const named = waiting.map(voterUid => {
+    const shipId = shipByUid.get(voterUid) ?? '';
+    const ship = (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId;
+    return `${namesByUid[voterUid] ?? 'Fleet member'}${ship ? ` (${ship})` : ''}`;
+  });
+  const list = named.length === 1 ? named[0]! : `${named.slice(0, -1).join(', ')} and ${named.at(-1)!}`;
+  const explanation = `While the fleet is split, only the part of the fleet with the Dione can vote. ${list} ` +
+    `${named.length === 1 ? 'is' : 'are'} in another part and cannot vote until the parts rejoin. Nothing is fixed ` +
+    'yet: confirm to fix this electorate anyway, or choose voters from the Dione\'s part.';
+  throw new HttpsError('failed-precondition', explanation, {
+    commandError: 'conflict', resolutionRequired: 'split-electorate', explanation,
+  });
+}
+
 /** Freeze roster-derived voting policy once, before the first ballot exists. */
 export const configurePresidentialElection = onCall<{
   sessionId?: unknown; instanceId?: unknown; requestId?: unknown; expectedRevision?: unknown; policy?: unknown;
+  confirmSplitElectorate?: unknown;
 }>(async request => {
   const uid = commandCallerUid(request.auth), raw = request.data;
   const base = electionRequestBase(raw, 'election policy');
-  if (!isRecord(raw) || Object.keys(raw).some(key => !['sessionId','instanceId','requestId','expectedRevision','policy'].includes(key)) ||
-      typeof raw.instanceId !== 'string' || !/^[\w-]{1,128}$/.test(raw.instanceId) || !isRecord(raw.policy)) {
+  if (!isRecord(raw) || Object.keys(raw).some(key =>
+    !['sessionId','instanceId','requestId','expectedRevision','policy','confirmSplitElectorate'].includes(key)) ||
+      typeof raw.instanceId !== 'string' || !/^[\w-]{1,128}$/.test(raw.instanceId) || !isRecord(raw.policy) ||
+      (raw.confirmSplitElectorate !== undefined && raw.confirmSplitElectorate !== true)) {
     throw new HttpsError('invalid-argument', 'Invalid election policy request.');
   }
-  const data = { ...base, instanceId: raw.instanceId, policy: raw.policy };
+  const data = { ...base, instanceId: raw.instanceId, policy: raw.policy,
+    confirmSplitElectorate: raw.confirmSplitElectorate === true };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const electionRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current`);
   const auditRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current/audit/${data.requestId}`);
@@ -49194,6 +49229,7 @@ export const configurePresidentialElection = onCall<{
     const [election, players] = await Promise.all([
       tx.get(electionRef), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
     ]);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'configurePresidentialElection',
@@ -49229,6 +49265,9 @@ export const configurePresidentialElection = onCall<{
           const name = profileByUid.get(candidateUid)?.get('displayName');
           return [candidateUid, typeof name === 'string' && name.trim() ? cleanName(name, 'Fleet member', 40) : 'Fleet member'];
         }));
+        if (!data.confirmSplitElectorate) {
+          requireSplitElectorateDecision(fleetParts, policy.eligibleVoterUids, voters, candidateNamesByUid);
+        }
         const stored: StoredPresidentialElection = { type: 'presidential-election', sessionId: data.sessionId,
           revision: 1, state: 'scheduled', policy, candidateIdsByUid, candidateNamesByUid };
         const projection = publicElectionProjection(stored);

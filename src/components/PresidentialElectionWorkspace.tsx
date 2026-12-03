@@ -24,7 +24,8 @@ export interface PresidentialElectionWorkspaceViewProps {
   readonly ballotSubmitted: boolean;
   /** Roster IDs are supplied only to the facilitator's policy editor. */
   readonly facilitatorVoters?: readonly { readonly uid: string; readonly displayName: string }[];
-  readonly onConfigurePolicy: (policy: PresidentialElectionPolicyInput) => Promise<void>;
+  readonly onConfigurePolicy: (policy: PresidentialElectionPolicyInput,
+    decision?: { readonly confirmSplitElectorate: true }) => Promise<void>;
   readonly onCastBallot: (ballot: { readonly presidentCandidateId: string; readonly vicePresidentCandidateId?: string }) => Promise<void>;
   readonly onResolveElection: (decision?: { readonly presidentCandidateId?: string; readonly vicePresidentCandidateId?: string;
     readonly confirmVicePresidentVacancy?: boolean }) => Promise<void>;
@@ -41,13 +42,22 @@ function label(value: string): string {
 }
 
 function vicePresidentVacancyExplanation(error: unknown): string | undefined {
+  return resolutionExplanation(error, 'vice-president-vacancy');
+}
+
+/** #620: the server's split-fleet electorate question, naming the voters who cannot vote while split. */
+function splitElectorateExplanation(error: unknown): string | undefined {
+  return resolutionExplanation(error, 'split-electorate');
+}
+
+function resolutionExplanation(error: unknown, resolutionRequired: string): string | undefined {
   if (!error || typeof error !== 'object') return undefined;
   // A normalised CommandFailure keeps the server refusal, with its structured details, as its cause.
   const refusal = error instanceof Error && error.cause && typeof error.cause === 'object' ? error.cause : error;
   const details = (refusal as { readonly details?: unknown }).details ?? (error as { readonly details?: unknown }).details;
   if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
   const value = details as Record<string, unknown>;
-  return value.resolutionRequired === 'vice-president-vacancy' && typeof value.explanation === 'string'
+  return value.resolutionRequired === resolutionRequired && typeof value.explanation === 'string'
     ? value.explanation : undefined;
 }
 
@@ -73,6 +83,7 @@ export function PresidentialElectionWorkspaceView({
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState('');
   const [vacancyExplanation, setVacancyExplanation] = useState('');
+  const [splitElectorateQuestion, setSplitElectorateQuestion] = useState('');
   const [locallySubmitted, setLocallySubmitted] = useState(false);
 
   useEffect(() => { setVacancyExplanation(''); }, [projection?.revision, projection?.state]);
@@ -84,19 +95,24 @@ export function PresidentialElectionWorkspaceView({
   const canCast = live && ballotWindowOpen && Boolean(currentUserUid) && !ballotSubmitted && !locallySubmitted &&
     Boolean(ballotPresident) && (!projection?.policy.vicePresidentEnabled || Boolean(ballotVicePresident));
 
-  async function configure(event: FormEvent): Promise<void> {
-    event.preventDefault();
+  async function configure(event: FormEvent | null, confirmSplitElectorate = false): Promise<void> {
+    event?.preventDefault();
     if (!live || !isFacilitator || pending || eligibleVoterUids.length < 2 ||
         (vicePresidentEnabled && eligibleVoterUids.length < 3)) return;
-    setPending(true); setStatus('');
+    setPending(true); setStatus(''); setSplitElectorateQuestion('');
     try {
-      await onConfigurePolicy({
+      const policy = {
         eligibleVoterUids, votingSystem, populationWeighting, openCycle, closeCycle,
         vicePresidentEnabled, campaigning, supplyUse, campaignInstructions, tieRule,
-      });
+      };
+      await (confirmSplitElectorate
+        ? onConfigurePolicy(policy, { confirmSplitElectorate: true })
+        : onConfigurePolicy(policy));
       setStatus('Election procedure fixed before ballots open.');
     } catch (error) {
-      setStatus(commandFailureMessage(error));
+      const question = splitElectorateExplanation(error);
+      if (question) setSplitElectorateQuestion(question);
+      else setStatus(commandFailureMessage(error));
     } finally { setPending(false); }
   }
 
@@ -257,6 +273,12 @@ export function PresidentialElectionWorkspaceView({
           (vicePresidentEnabled && eligibleVoterUids.length < 3) || closeCycle < openCycle || !campaignInstructions.trim()}>
           {pending ? 'Saving…' : 'Fix procedure before ballots'}
         </button>
+        {splitElectorateQuestion && <div role="alert">
+          <p>{splitElectorateQuestion}</p>
+          <button type="button" disabled={!live || pending} onClick={() => void configure(null, true)}>
+            Fix this electorate anyway
+          </button>
+        </div>}
       </form> : <p role="status">The facilitator has not published an election procedure.</p>}
     </>}
     {!live && <p role="status">Election actions require a fresh live session.</p>}
@@ -274,7 +296,7 @@ export default function PresidentialElectionWorkspace() {
   return <PresidentialElectionWorkspaceView projection={session?.presidentialElection ?? null} live={live}
     currentUserUid={me?.uid ?? null} isFacilitator={false} currentCycle={session?.currentTurn ?? 1}
     ballotSubmitted={session?.currentMemberBallotSubmitted === true} facilitatorVoters={[]}
-    onConfigurePolicy={(policy) => configurePresidentialElection(policy, commands)}
+    onConfigurePolicy={(policy, decision) => configurePresidentialElection(policy, commands, decision)}
     onCastBallot={(ballot) => castPresidentialBallot(ballot, commands)}
     onResolveElection={(decision) => resolvePresidentialElection(decision, commands)} />;
 }

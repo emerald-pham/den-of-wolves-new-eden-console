@@ -3606,7 +3606,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
               currentCycle={session?.currentTurn ?? 1}
               ballotSubmitted={session?.currentMemberBallotSubmitted === true}
               facilitatorVoters={electionVoters}
-              onConfigurePolicy={configurePresidentialElection}
+              onConfigurePolicy={(policy, decision) => configurePresidentialElection(policy, undefined, decision)}
               onCastBallot={castPresidentialBallot}
               onResolveElection={resolvePresidentialElection}
             />
