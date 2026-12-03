@@ -180,6 +180,47 @@ it('E2.2 gives the original GM the facilitator audit of every group after closur
   expect(response.session).not.toHaveProperty('shipResources');
 });
 
+// #613 (capy2 G2): during `debrief` the facilitator's live read carries the
+// GM-only die faces of a settled-fleet ending, as the closed-history audit
+// does; a member's live read still carries only its own group's results.
+const settledFleetDebrief = {
+  type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+  cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:00:00.000Z',
+  outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'O',
+    cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z' },
+  candidate: { code: 'O', groups: [
+    { groupId: 'fleet-1', requirements: [{ id: 'O-requirements', status: 'met' }],
+      rolls: [{ id: 'aegis', result: 'success', audience: 'members' },
+        { id: 'aegis-die', face: 5, result: 'success', audience: 'gm' }],
+      losses: [], humanCalls: [],
+      path: [{ action: 'nebula-jump', result: 'reached', shipId: 'aegis', fuelSpent: 6, audience: 'members' }] },
+    { groupId: 'fleet-2', requirements: [{ id: 'O-requirements', status: 'met' }],
+      rolls: [{ id: 'shepherd', result: 'failure', audience: 'members' },
+        { id: 'shepherd-die', face: 2, result: 'failure', audience: 'gm' }],
+      losses: [{ shipId: 'shepherd', reason: 'lost-in-nebula', audience: 'members' }], humanCalls: [],
+      path: [{ action: 'nebula-jump', result: 'lost', shipId: 'shepherd', fuelSpent: 6, audience: 'members' }] },
+  ] },
+};
+
+it('gives the live facilitator the GM-only die faces during debrief while a member reads only its own results (#613)', async () => {
+  projectSession.mockImplementation((_source, sessionId) => ({ id: sessionId, phase: 'debrief',
+    activeVesselIds: ['aegis', 'shepherd'] }));
+  Object.assign(records['sessions/s1']!, { phase: 'debrief', debriefSnapshot: settledFleetDebrief });
+  records['sessions/s1/players/gm1'] = { connected: true, role: 'gm' };
+
+  const facilitator = await read(request(undefined, 'gm1'));
+  expect(facilitator.session.debriefSnapshot).toEqual(settledFleetDebrief);
+
+  const member = await read(request());
+  expect(member.session.debriefSnapshot.candidate).toEqual({ code: 'O', groups: [{
+    requirements: [{ id: 'O-requirements', status: 'met' }],
+    rolls: [{ id: 'shepherd', result: 'failure' }],
+    losses: [{ shipId: 'shepherd', reason: 'lost-in-nebula' }], humanCalls: [],
+    path: [{ action: 'nebula-jump', result: 'lost', shipId: 'shepherd', fuelSpent: 6 }],
+  }] });
+  expect(JSON.stringify(member.session.debriefSnapshot)).not.toMatch(/face|-die|audience|aegis/);
+});
+
 it('E2.2 does not relax disconnected reads while the session is still live', async () => {
   records['sessions/s1'] = { ...records['sessions/s1']!, phase: 'debrief', debriefSnapshot: closedDebrief };
   records['sessions/s1/players/u1'] = { ...records['sessions/s1/players/u1']!, connected: false };
