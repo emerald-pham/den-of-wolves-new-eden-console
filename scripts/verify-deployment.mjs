@@ -458,6 +458,23 @@ export async function verifyDeployment({
   return result;
 }
 
+/** The verifier options for a deployment named on the command line. */
+export function verificationOptions(options, { previousFunctionRevisions, expectedSitePasswordHash } = {}) {
+  return {
+    targets: options.targets,
+    projectId: options.project,
+    expectedVersion: options.version,
+    hostingUrl: options['hosting-url'] || undefined,
+    region: options.region || undefined,
+    functionNames: options['function-names'] || '',
+    // The checkout Deploy runs from is the commit it deploys.
+    exportedFunctionNames: targetList(options.targets).includes('functions')
+      ? exportedFunctionNamesAt('HEAD') : undefined,
+    previousFunctionRevisions,
+    expectedSitePasswordHash,
+  };
+}
+
 function parseOptions(argv) {
   const options = {};
   for (let index = 0; index < argv.length; index += 1) {
@@ -505,19 +522,7 @@ if (process.argv[1] && process.argv[1].endsWith('/verify-deployment.mjs')) {
     const expectedSitePasswordHash = targetList(options.targets).includes('hosting')
       ? readSitePasswordHash(await readFile(new URL(`../${SITE_ACCESS_SOURCE}`, import.meta.url), 'utf8'))
       : undefined;
-    verifyDeployment({
-    targets: options.targets,
-    projectId: options.project,
-    expectedVersion: options.version,
-    hostingUrl: options['hosting-url'] || undefined,
-    region: options.region || undefined,
-    functionNames: options['function-names'] || '',
-    // The checkout Deploy runs from is the commit it deploys.
-    exportedFunctionNames: targetList(options.targets).includes('functions')
-      ? exportedFunctionNamesAt('HEAD') : undefined,
-    previousFunctionRevisions,
-    expectedSitePasswordHash,
-  }).then(() => {
+    verifyDeployment(verificationOptions(options, { previousFunctionRevisions, expectedSitePasswordHash })).then(() => {
     console.log('Deployment verification passed.');
   }).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
