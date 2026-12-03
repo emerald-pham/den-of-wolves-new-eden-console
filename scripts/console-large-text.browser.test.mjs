@@ -2153,3 +2153,93 @@ test('in WebKit on 320 and 390 px phones with 200% text, the facilitator\'s elec
     }
     assert.deepEqual(failures, [], `facilitator election workspace in WebKit at 200% text:\n${failures.join('\n')}`);
   });
+
+// #655 B1: the pause banner at pursuit 10 is the first thing in the page, under the
+// fixed header, the fleet ticker and, on ship routes, the DRADIS plot. A scratch page
+// without that chrome cannot show whether a player can read it, so this opens it in
+// the real app shell on a real route. Every line of the banner must be topmost at some
+// reachable scroll position: here, the line scrolled towards the middle of the screen.
+const PAUSE_WINDOW = {type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3, openedAt: STAMP};
+const PAUSE_SCENES = [
+  {
+    name: 'paused-ship', route: '/ships/aegis/roles/admiral',
+    state: (() => {
+      const state = preparedSession('admiral');
+      state.session.pursuitEmergencyWindow = PAUSE_WINDOW;
+      return state;
+    })(),
+    ready: '.console-workspace',
+  },
+  {
+    name: 'paused-offered-roles', route: '/console',
+    state: (() => {
+      const state = preparedSession('admiral');
+      state.session.pursuitEmergencyWindow = {...PAUSE_WINDOW, status: 'offered'};
+      return state;
+    })(),
+    ready: '.fleet-pause-banner',
+  },
+];
+const PAUSE_VIEWPORTS = [{width: 360, height: 740}, PHONE, DESKTOP, {width: 844, height: 390}];
+
+async function measurePauseBannerReadability(page) {
+  return page.evaluate(async () => {
+    const problems = [];
+    const banner = document.querySelector('.fleet-pause-banner');
+    if (!banner) return ['no .fleet-pause-banner in the page'];
+    const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    for (const paragraph of banner.querySelectorAll('p')) {
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      const lines = [...range.getClientRects()].filter((rect) => rect.width > 2 && rect.height > 2)
+        .map((rect) => ({top: rect.top + scrollY, left: rect.left, right: rect.right, height: rect.height}));
+      const label = paragraph.textContent.trim().replace(/\s+/g, ' ').slice(0, 40);
+      for (const [index, line] of lines.entries()) {
+        scrollTo(0, Math.max(0, line.top + line.height / 2 - innerHeight / 2));
+        await frame();
+        const y = line.top - scrollY + line.height / 2;
+        for (const fraction of [0.05, 0.5, 0.95]) {
+          const x = line.left + (line.right - line.left) * fraction;
+          const top = document.elementFromPoint(x, y);
+          if (!top || !paragraph.contains(top) && top !== paragraph) {
+            const cover = top ? `${top.tagName.toLowerCase()}.${String(top.className).trim().split(/\s+/).join('.')}` : 'nothing';
+            problems.push(`"${label}" line ${index + 1} at ${Math.round(fraction * 100)}% is under ${cover}`);
+            break;
+          }
+        }
+      }
+    }
+    scrollTo(0, 0);
+    return problems;
+  });
+}
+
+async function pauseBannerProblems(engine, engineName) {
+  const problems = [];
+  for (const scene of PAUSE_SCENES) {
+    for (const viewport of PAUSE_VIEWPORTS) {
+      for (const rootFontSize of ['16px', '32px']) {
+        await withConsolePage({...scene, ready: `${scene.ready}`}, viewport, async (page) => {
+          await page.locator('.fleet-pause-banner').waitFor({state: 'visible', timeout: 15_000});
+          const size = `${viewport.width}x${viewport.height}-root${rootFontSize.replace('px', '')}`;
+          await page.screenshot({path: `${EVIDENCE}/pause-banner-${scene.name}-${engineName}-${size}.png`});
+          for (const problem of await measurePauseBannerReadability(page)) {
+            problems.push(`${scene.name} ${size}: ${problem}`);
+          }
+        }, {rootFontSize, engine});
+      }
+    }
+  }
+  return problems;
+}
+
+test('the pause banner reads in full inside the real app shell on phones, desktop and short landscape, at default and 200% text (#655)', async () => {
+  const problems = await pauseBannerProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], `Pause banner hidden in the app shell:\n${problems.join('\n')}`);
+});
+
+test('in WebKit, the pause banner reads in full inside the real app shell (#655)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await pauseBannerProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], `Pause banner hidden in WebKit:\n${problems.join('\n')}`);
+  });
