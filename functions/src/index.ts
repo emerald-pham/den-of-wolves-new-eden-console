@@ -13235,7 +13235,15 @@ export const assignReplacementRole = onCall<{
     if (eligibility.get('eligible') !== true) throw noLiveEligibility();
         // #647: a replacement role's ship (a small craft's host) is in the player's own part of a split fleet.
         // #646: a late joiner who has never held a role has no part yet; it is placed with its ship below.
-        const lateJoiner = typeof target.get('assignedRoleId') !== 'string' && target.get('replacementRoleId') == null;
+        // A role that ended leaves its trace: a re-role still awaited after a death or mutiny, a berth in
+        // a group, or a past replacement assignment, which an explicit departure does not clear.
+        const lateJoiner = role.vesselId !== undefined && hasFleetPartition(authority.session) &&
+          typeof target.get('assignedRoleId') !== 'string' &&
+          target.get('replacementRoleId') == null && target.get('replacementStatus') == null &&
+          !(fleetGroupSnapshots.docs ?? []).some(snapshot =>
+            fleetGroupRecord(snapshot.data())?.memberShipIds?.[assignment.targetUid] !== undefined) &&
+          (await tx.get(db.collection(`sessions/${assignment.sessionId}/replacementAssignments`)
+            .where('targetUid', '==', assignment.targetUid).limit(1))).empty;
         if (role.vesselId !== undefined && !lateJoiner) {
           const craft = smallShipId(role.vesselId);
           const roleShip = craft ? storedSmallShipState(authority.session, craft)?.hostShipId ?? role.vesselId : role.vesselId;
