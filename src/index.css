@@ -3089,6 +3089,33 @@ body {
   overflow-wrap: break-word;
 }
 
+/* The escape and Deep Nebula loss readouts are CIC readouts (ticket 617, typography review
+   mn2): amber System reference labels over cyan values, set at the lede's 0.8rem so a value
+   never outsizes the paragraph that explains it, and without the browser's 40px indent. */
+.session-mode__readouts {
+  display: grid;
+  gap: 0.65rem;
+  margin: 1.25rem 0;
+  font-family: var(--cic-mono);
+}
+
+.session-mode__readouts > div { min-width: 0; }
+
+.session-mode__readouts dt {
+  color: var(--cic-amber);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.session-mode__readouts dd {
+  margin: 0.2rem 0 0;
+  color: var(--cic-cyan);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .session-mode__back {
   display: inline-flex;
   align-items: center;
