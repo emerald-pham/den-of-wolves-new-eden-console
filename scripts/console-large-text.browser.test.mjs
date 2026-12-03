@@ -3095,7 +3095,9 @@ for (const [engineName, engine] of [['chromium', () => browser], ['webkit', () =
     {skip: engineName === 'chromium' || webkitBrowser ? false : 'WebKit is not installed'}, async () => {
       const normal = await fixProcedureButtonType(engine(), '16px');
       const large = await fixProcedureButtonType(engine(), '32px');
-      assert.equal(normal.family.replace(/\s/g, ''), normal.mono.replace(/\s/g, ''), 'the button uses the console type');
+      // Engines differ in which family names they quote, so compare the names alone.
+      const names = (family) => family.replace(/["'\s]/g, '');
+      assert.equal(names(normal.family), names(normal.mono), 'the button uses the console type');
       assert.ok(Math.abs(large.size - 2 * normal.size) < 0.5,
         `the button grows from ${normal.size}px to ${large.size}px when the root text doubles`);
     });
