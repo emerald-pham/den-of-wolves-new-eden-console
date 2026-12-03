@@ -35,6 +35,7 @@ export default function CommunicationError() {
       heading={<>Error — {timeout ? display.code : `Wolf Communications Interception Code: ${display.code}`}</>}
       dismissLabel="Dismiss error"
       onDismiss={() => clear(null)}
+      reserveSpace={error.kind === 'station-selection-required'}
     >
       <span>{display.message}</span>
       {error.queuedCommandNotCompleted && (

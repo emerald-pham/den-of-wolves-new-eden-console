@@ -3004,6 +3004,7 @@ body {
     max(0.75rem, env(safe-area-inset-right)) +
     var(--ship-plot-widget-size) + clamp(1.5rem, 4vw, 3rem)
   );
+  padding-bottom: calc(2rem + var(--cic-notice-clearance, 0px));
 }
 
 .ship-role-select .session-mode__panel {
@@ -3044,6 +3045,9 @@ body {
   min-height: 100dvh;
   margin: 0 auto;
   padding: clamp(6rem, 12vh, 8rem) clamp(1rem, 4vw, 3rem) 3rem;
+  /* The station-loss notice stays up while the player chooses: every station
+     can scroll clear of it (#461 story 49). */
+  padding-bottom: calc(3rem + var(--cic-notice-clearance, 0px));
 }
 
 .fleet-roster__header {
