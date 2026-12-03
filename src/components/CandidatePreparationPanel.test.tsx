@@ -259,3 +259,18 @@ it('L2.3 replaces the pre-disconnect contribution readout with the current serve
   expect(screen.queryByRole('button', { name: /Contribute.*materials/i })).not.toBeInTheDocument();
   expect(service.execute).not.toHaveBeenCalled();
 });
+// Risk review 5, D5-1: the member variant of the #602 test. A member's live
+// session carries the server's per-part cursor, which the research write now
+// moves; the panel re-reads on that, not on updatedAt.
+it('refreshes current blockers for a member when the server moves the per-part cursor', async () => {
+  useSessionStore.setState(state => ({ session: { ...state.session!, memberSessionCursor: 'a'.repeat(64),
+    updatedAt: '2026-10-05T12:00:00.000Z' } }));
+  render(<CandidatePreparationPanel />);
+  await screen.findByRole('heading', { name: 'Ancient Jump Ring' });
+  const updated = path('N'); Object.assign(updated, { researchCount: 1, blockers: ['Contribute 4 research.'] });
+  service.read.mockResolvedValue({ type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6,
+    revision: 4, edition: 'home', editionLocked: false, paths: [updated] });
+  act(() => useSessionStore.setState(state => ({ session: { ...state.session!, memberSessionCursor: 'b'.repeat(64),
+    updatedAt: '2026-10-05T13:00:00.000Z' } })));
+  expect(await screen.findByText('Contribute 4 research.')).toBeInTheDocument();
+});

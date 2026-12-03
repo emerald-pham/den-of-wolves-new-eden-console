@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
 
@@ -335,4 +335,51 @@ it('#623 returns a change cursor that moves with the member’s own part and not
   const own = (await read(request())).session.memberSessionCursor;
   expect(own).toEqual(expect.any(String));
   expect(own).not.toBe(first);
+});
+
+// Risk review 5, D5-1: a research contribution (#602) or the facilitator's N/O
+// edition choice (#606) writes only serverState/candidates and the root's
+// updatedAt, so the cursor of the projection alone did not move and an open
+// candidate panel kept its old blockers. The cursor also covers this reader's
+// own part's candidate sites and the edition, never the other part's sites or
+// the session-wide candidate revision, and none of it enters the session.
+describe('#623 D5-1 the change cursor follows this part’s candidate work', () => {
+  const site = (groupId: string, coordinate: string, researchIds: string[] = []) => ({ code: 'N', coordinate, groupId,
+    materials: 0, researchIds, ships: {}, reactors: {} });
+  beforeEach(() => {
+    records['sessions/s1/serverState/candidates'] = { revision: 3, edition: 'home', sites: {
+      'fleet-2:6798': site('fleet-2', '6798'), 'fleet-1:6798': site('fleet-1', '6798') } };
+  });
+  const cursor = async () => (await read(request())).session.memberSessionCursor;
+  const candidates = () => records['sessions/s1/serverState/candidates'] as {
+    revision: number; edition: string; sites: Record<string, ReturnType<typeof site>> };
+
+  it('moves when this part contributes research', async () => {
+    const before = await cursor();
+    Object.assign(candidates(), { revision: 4 });
+    candidates().sites['fleet-2:6798'] = site('fleet-2', '6798', ['reactor']);
+    expect(await cursor()).not.toBe(before);
+  });
+
+  it('moves when the facilitator changes the edition', async () => {
+    const before = await cursor();
+    Object.assign(candidates(), { revision: 4, edition: 'deluxe' });
+    expect(await cursor()).not.toBe(before);
+  });
+
+  it('does not move for the other part’s candidate work or the shared revision', async () => {
+    const before = await cursor();
+    for (let write = 1; write <= 3; write += 1) {
+      Object.assign(candidates(), { revision: 3 + write });
+      candidates().sites['fleet-1:6798'] = site('fleet-1', '6798', Array.from({ length: write }, (_, i) => `lab-${i}`));
+      candidates().sites[`fleet-1:14${write}3`] = site('fleet-1', `14${write}3`);
+      expect(await cursor()).toBe(before);
+    }
+  });
+
+  it('adds no candidate state to the session it returns', async () => {
+    const session = (await read(request())).session;
+    expect(JSON.stringify(session)).not.toContain('researchIds');
+    expect(session).not.toHaveProperty('candidates');
+  });
 });
