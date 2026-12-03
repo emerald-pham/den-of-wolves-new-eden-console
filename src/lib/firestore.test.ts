@@ -108,6 +108,23 @@ it('keeps a lost Nebula ship\'s own face from the member read, and drops a malfo
   ]) expect(read(malformed)).toBeUndefined();
 });
 
+it('keeps a lost Nebula ship\'s own face through the scoped member read\'s local projection (#613 left behind)', () => {
+  // Every real member read carries its scope, and the client projects it again; the server added the face after
+  // its own projection, so the local projection must not drop it.
+  const value = sessionFrom('nebula-loss-scoped', {
+    ...sessionData(12), activeRoleIds: ['capybara-recycler'],
+    memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis', 'capybara'], craftIds: [] },
+    shipActionClosures: { capybara: { reason: 'lost-in-nebula', cycle: 4, populationLost: 18500 } },
+    currentMemberNebulaLoss: { shipId: 'capybara', face: 3, edition: 'home' },
+  });
+
+  expect(value.currentMemberNebulaLoss).toEqual({ shipId: 'capybara', face: 3, edition: 'home' });
+  expect(sessionFrom('nebula-loss-scoped-secret', {
+    ...sessionData(12), memberSessionScope: { groupId: 'fleet-1', vesselIds: ['capybara'], craftIds: [] },
+    currentMemberNebulaLoss: { shipId: 'capybara', face: 3, edition: 'home', total: 5 },
+  }).currentMemberNebulaLoss).toBeUndefined();
+});
+
 it('hydrates the elected President’s capped crisis-award status from the member projection', () => {
   const value = sessionFrom('president-crisis-award', {
     ...sessionData(8), phase: 'active', currentTurn: 2,

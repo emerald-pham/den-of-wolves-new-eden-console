@@ -3790,6 +3790,9 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     // the second projection cannot rebuild it.
     if (session.broadcastAudience) projected.broadcastAudience = session.broadcastAudience;
     if (cursor) projected.memberSessionCursor = cursor;
+    // 613-A-parity: the server attached this reader's own lost ship's open die
+    // face after its projection; the local projection has no copy to rebuild it.
+    if (session.currentMemberNebulaLoss) projected.currentMemberNebulaLoss = session.currentMemberNebulaLoss;
     // Table parity C2: the server kept only the craft lost with this reader's own part's ships.
     if (session.lostShuttles && Object.keys(session.lostShuttles).length > 0) {
       projected.lostShuttles = session.lostShuttles;
