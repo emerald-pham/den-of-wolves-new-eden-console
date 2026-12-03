@@ -627,6 +627,19 @@ export function pruneOrphanedConfigurations(state, worktreeExists = existsSync) 
   return { ...state, configurations: (state.configurations ?? []).filter((configuration) => reserved.has(configuration.worktree) || worktreeExists(configuration.worktree)) };
 }
 
+/**
+ * Drop, in place, every configured row whose worktree directory is gone and
+ * that no live process reserves; `onPrune` receives `{ slot, worktree }` for each.
+ */
+function pruneRemovedWorktreeRows(state, onPrune = () => {}, worktreeExists = existsSync) {
+  const kept = pruneOrphanedConfigurations(state, worktreeExists).configurations;
+  for (const configuration of state.configurations ?? []) {
+    if (!kept.includes(configuration)) onPrune({ slot: configuration.slot, worktree: configuration.worktree });
+  }
+  state.configurations = kept;
+  return state;
+}
+
 export async function readCoordinationState(filePath = coordinationFilePath()) {
   return pruneDeadReservations(await readStateUnlocked(filePath));
 }
@@ -883,9 +896,9 @@ function occupiedPortsReason(ports) {
  * `unusableSlots` maps a row to the reason it is never chosen; `onSkip`
  * receives `{ slot, reason }` for each unusable or listening row passed over.
  */
-export async function reserveAvailableConfiguredEmulatorSlot({ filePath = coordinationFilePath(), preferredSlot, worktree = process.cwd(), availableSlots = Array.from({ length: EMULATOR_SLOT_COUNT }, (_, slot) => slot), portsForSlot = (slot) => [...Object.values(emulatorPortsForSlot(slot)), vitePortForSlot(slot)], portCheck = isPortFree, unusableSlots = {}, onSkip = () => {} }) {
+export async function reserveAvailableConfiguredEmulatorSlot({ filePath = coordinationFilePath(), preferredSlot, worktree = process.cwd(), availableSlots = Array.from({ length: EMULATOR_SLOT_COUNT }, (_, slot) => slot), portsForSlot = (slot) => [...Object.values(emulatorPortsForSlot(slot)), vitePortForSlot(slot)], portCheck = isPortFree, unusableSlots = {}, onSkip = () => {}, onPrune }) {
   return withCoordinationLock(filePath, async () => {
-    const state = pruneDeadReservations(await readStateUnlocked(filePath));
+    const state = pruneRemovedWorktreeRows(pruneDeadReservations(await readStateUnlocked(filePath)), onPrune);
     // Without a preferred row, a worktree keeps the row it already owns.
     const ownedSlot = preferredSlot === undefined
       ? (state.configurations ?? []).find((candidate) => candidate.worktree === worktree && availableSlots.includes(candidate.slot))?.slot
@@ -925,6 +938,25 @@ export async function releaseConfiguredEmulatorSlot(configuration, filePath = co
       && !coordinationReservations(state).some((candidate) => candidate.slot === displaced.slot && candidate.worktree !== displaced.worktree)
     ) state.configurations.push(displaced);
     await writeStateUnlocked(filePath, state);
+  });
+}
+
+/**
+ * Release, on request, the configured row of a worktree that still exists,
+ * such as a finished lane kept on disk. Refuses while any live process from
+ * that worktree still holds an emulator reservation. Returns the rows removed.
+ */
+export async function releaseWorktreeConfiguration({ filePath = coordinationFilePath(), worktree = process.cwd() } = {}) {
+  return withCoordinationLock(filePath, async () => {
+    const state = pruneDeadReservations(await readStateUnlocked(filePath));
+    const running = (state.reservations ?? []).filter((reservation) => reservation.worktree === worktree);
+    if (running.length) {
+      throw new Error(`Cannot release the emulator row of ${worktree}: ${running.map((reservation) => `${reservation.kind} on slot ${reservation.slot}`).join(', ')} still running. Stop it first.`);
+    }
+    const released = (state.configurations ?? []).filter((configuration) => configuration.worktree === worktree);
+    state.configurations = (state.configurations ?? []).filter((configuration) => configuration.worktree !== worktree);
+    await writeStateUnlocked(filePath, state);
+    return released.map(({ slot }) => ({ slot, worktree }));
   });
 }
 

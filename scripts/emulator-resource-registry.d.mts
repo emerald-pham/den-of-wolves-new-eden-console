@@ -446,11 +446,21 @@ export function reserveAvailableConfiguredEmulatorSlot(options: {
   readonly portCheck?: (port: number) => Promise<boolean>;
   readonly unusableSlots?: Readonly<Record<number, string>>;
   readonly onSkip?: (skipped: SkippedEmulatorSlot) => void;
+  readonly onPrune?: (pruned: PrunedEmulatorRow) => void;
 }): Promise<ConfiguredEmulatorSlot>;
 export interface SkippedEmulatorSlot {
   readonly slot: number;
   readonly reason: string;
 }
+/** A configured row dropped because its worktree no longer exists, or released on request. */
+export interface PrunedEmulatorRow {
+  readonly slot: number;
+  readonly worktree: string;
+}
+export function releaseWorktreeConfiguration(options?: {
+  readonly filePath?: string;
+  readonly worktree?: string;
+}): Promise<readonly PrunedEmulatorRow[]>;
 export function releaseConfiguredEmulatorSlot(configuration: ConfiguredEmulatorSlot, filePath?: string): Promise<void>;
 export function reserveEmulatorSlot(options: {
   readonly filePath?: string;
