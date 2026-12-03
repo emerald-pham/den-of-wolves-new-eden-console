@@ -2907,6 +2907,21 @@ function shuttleControl(value: unknown): NonNullable<GameSession['shuttleControl
   }));
 }
 
+/** #630: the facilitator's record of craft lost with destroyed ships; malformed entries are dropped. */
+function lostShuttles(value: unknown): NonNullable<GameSession['lostShuttles']> {
+  const stored = recordValue(value);
+  if (!stored) return {};
+  const knownShuttleIds = new Set(SHUTTLECRAFT.map((shuttle) => shuttle.id));
+  return Object.fromEntries(Object.entries(stored).flatMap(([shuttleId, entry]) => {
+    const raw = recordValue(entry);
+    const parsedShuttleId = parseEntityId('shuttle', shuttleId);
+    const destroyedHostShipId = raw ? parseEntityId('vessel', raw.destroyedHostShipId) : undefined;
+    if (!raw || !knownShuttleIds.has(shuttleId) || parsedShuttleId !== shuttleId || raw.shuttleId !== shuttleId ||
+        !destroyedHostShipId || typeof raw.lostAt !== 'string' || !raw.lostAt) return [];
+    return [[shuttleId, { shuttleId: parsedShuttleId, destroyedHostShipId, lostAt: raw.lostAt }]];
+  }));
+}
+
 function retainedShuttles(value: unknown): NonNullable<GameSession['retainedShuttles']> {
   const stored = recordValue(value);
   if (!stored) return {};
@@ -3672,6 +3687,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     warriorRepairDrones: warriorRepairDrones(data.warriorRepairDrones),
     ...(currentHighwallMining ? { highwallMining: currentHighwallMining } : {}),
     retainedShuttles: retained,
+    lostShuttles: lostShuttles(data.lostShuttles),
     attackScrapPickups: attackScrapPickups(data.attackScrapPickups),
     ...boaReclamationPendingField(data.boaReclamationPending),
     ...(quarantine ? { quarantineDocking: quarantine } : {}),

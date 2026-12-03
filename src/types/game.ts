@@ -1571,6 +1571,13 @@ export interface AttackScrapPickup {
   readonly destroyed: boolean;
 }
 
+/** #630: a craft no player held, lost with its destroyed ship; facilitator-only. */
+export interface LostShuttleEntry {
+  readonly shuttleId: ShuttleId;
+  readonly destroyedHostShipId: VesselId;
+  readonly lostAt: string;
+}
+
 export interface RetainedShuttleEntry {
   readonly status: 'retained';
   readonly shuttleId: ShuttleId;
@@ -1746,6 +1753,8 @@ export interface GameSession {
   readonly maliadesState?: MaliadesStateRecord | MaliadesOperationalView;
   readonly highwallMining?: HighwallMiningState;
   readonly retainedShuttles?: Readonly<Record<string, RetainedShuttleEntry>>;
+  /** #630: craft lost with destroyed ships, from the GM-only session document. */
+  readonly lostShuttles?: Readonly<Record<string, LostShuttleEntry>>;
   /**
    * Facilitator-only deal-preview flag: mission opportunities with a pending
    * Boa reclamation choice. It never names the chosen task, and member
