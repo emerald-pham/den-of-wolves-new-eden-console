@@ -5100,7 +5100,12 @@ function updatedTurnState(
   return updateTurnStateForPhase(phase, current);
 }
 
-/** Backfill a missing entity only at a real Team-to-Coordination boundary. */
+/**
+ * Backfill a missing entity only at a real Team-to-Coordination boundary. An
+ * entity that is present but out of context (a clock moved without it) still
+ * carries the highest revision any browser accepted, so the rebuilt entity
+ * continues past it: the phase revision never moves backwards (#623, S13).
+ */
 function phaseTransitionTurnState(
   session: DocumentSnapshot,
   phase: ActiveTurnPhase,
@@ -5118,7 +5123,8 @@ function phaseTransitionTurnState(
   }
   const maxTurn = sessionTurnLimit(session);
   if (!maxTurn || phase.airspace.state !== 'lifted') return undefined;
-  return turnStateForPhase(phase, maxTurn, 2, phase.teamPhaseEndsAt);
+  const storedRevision = turnStateState(session.get('turnState'))?.phaseRevision ?? 0;
+  return turnStateForPhase(phase, maxTurn, Math.max(2, storedRevision + 1), phase.teamPhaseEndsAt);
 }
 
 function advanceTurnInTransaction(

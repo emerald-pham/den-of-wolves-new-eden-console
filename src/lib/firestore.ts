@@ -4073,7 +4073,7 @@ export function subscribeSessionState(
           }
           handlers.onSessionFreshness?.(true);
         } else if (acceptServerSessionAuthority(
-          sessionSnapshotAuthority, session, raisedCursor, false, true,
+          sessionSnapshotAuthority, session, raisedCursor, false, true, true,
         )) {
           handlers.onSession(session);
           handlers.onSessionFreshness?.(true);
@@ -4244,7 +4244,8 @@ export function subscribeSessionState(
             const session = sessionFrom(sessionId, data);
             // This serialized transaction read confirms current content even if a legacy
             // writer did not advance its timestamp. A changed callable cursor fences it.
-            if (acceptServerSessionAuthority(sessionSnapshotAuthority, session, undefined, false, true)) {
+            // It began after the last accepted payload, so it is current (#623 S13).
+            if (acceptServerSessionAuthority(sessionSnapshotAuthority, session, undefined, false, true, true)) {
               handlers.onSession(session);
               startSeats(readerFleetPartShipIds(session),
                 typeof response.assignedRoleId === 'string' ? response.assignedRoleId : null);
@@ -4308,7 +4309,13 @@ export function subscribeSessionState(
             sessionSnapshotAuthority,
             session,
             cursor,
-          )) return;
+          )) {
+            // A later server snapshot the lifecycle fence refused is either a
+            // delayed one or the server's own lowered phase revision (#623 S13).
+            // A fresh server read decides, instead of freezing until the cycle ends.
+            confirmAmbiguousSession();
+            return;
+          }
         }
         handlers.onSession(session);
         if (fromCache) {
