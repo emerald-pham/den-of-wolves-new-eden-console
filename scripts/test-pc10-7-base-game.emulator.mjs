@@ -441,6 +441,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
           record('the confirmed split opened a pursuit emergency decision (#629/#655)', { cycle,
             pausedAdvance: paused.error.message });
           await resolvePursuitEmergency(cycle);
+          const afterRuling = await sessionData();
+          if (afterRuling.phase !== 'active') return afterRuling;
         }
         firstAdvance = await call('gm', 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
       }
@@ -490,27 +492,56 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         assert.ok(vesselIds, `The window's group ${groupId} is a stored fleet group: ${JSON.stringify(opened)}`);
         assert.equal(pursuit, 10, `The window's group ${groupId} is at Pursuit 10 when the window opens: ${JSON.stringify(opened)}`);
       }
+      const groups = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs
+        .filter((doc) => emergencyWindow.groupIds.includes(doc.id));
+      const { usable } = await readiness();
+      const depth = (coordinate) => jumpDistanceBetween('0000', coordinate);
+      // Only a ship in play with a crew member still aboard can jump: a destroyed ship or a ship whose crew fled,
+      // died or was re-roled has no one to take it deeper. The emergency jump is once per game per ship, and a ship
+      // in mutiny cannot act, as the server's eligibility reads them (`pursuitEmergencyEligibleVessels`): a window a
+      // confirmed split opens later in the cycle can hold a ship that already jumped at the cycle-start window.
+      const sessionBefore = await sessionData();
+      const inMutiny = (id) => {
+        const record = sessionBefore.shipMutinies?.[id];
+        return record?.status === 'active' || ((sessionBefore.shipUnrest?.[id] ?? 0) >= 8 && record?.status !== 'resolved');
+      };
+      const eligibleByGroup = [];
+      for (const group of groups) {
+        const crewed = [];
+        for (const id of group.get('vesselIds').filter((vesselId) => SHIPS.includes(vesselId) && usable(vesselId) &&
+          sessionBefore.shipJumpStates?.[vesselId]?.emergencyJumpUsed !== true && !inMutiny(vesselId))) {
+          const crew = await crewFor(id, [JUMPER[id]]);
+          if (crew) crewed.push({ shipId: id, crew });
+        }
+        // The first eligible ship in the runner's order: the one furthest from 0000 takes the group deeper.
+        crewed.sort((a, b) => depth(navBefore.shipGalacticCoordinates[b.shipId]) - depth(navBefore.shipGalacticCoordinates[a.shipId]));
+        eligibleByGroup.push({ group, crewed });
+      }
+      const unanswerable = eligibleByGroup.filter(({ crewed }) => crewed.length === 0).map(({ group }) => group.id);
+      if (unanswerable.length > 0) {
+        // No crewed ship of a part at Pursuit 10 can make the jump, so the facilitator declines it and the Wolves
+        // catch the fleet (Player's Guide v1.1: Pursuit 10 ends the game unless the emergency jump is offered).
+        const declined = await gmAccepted('advanceTurn', { requestId: randomUUID(), expectedTurn: emergencyWindow.cycle,
+          overridePhaseTimer: true, pursuitEmergencyDecision: 'decline',
+          expectedPursuitNavigationRevision: emergencyWindow.navigationRevision });
+        const after = await sessionData();
+        const outcome = { cycle, window: { status: emergencyWindow.status, groupIds: emergencyWindow.groupIds,
+          navigationRevision: emergencyWindow.navigationRevision }, pursuitBefore: navBefore.pursuitGroups,
+          decision: 'decline', unanswerableGroups: unanswerable, declinedPhase: declined?.phase ?? null,
+          phase: after.phase, gameOutcome: after.gameOutcome ?? null };
+        (evidence.checks.pursuitEmergency ??= []).push(outcome);
+        record('pursuit 10: facilitator declined the emergency jump (no eligible crewed ship)', outcome);
+        return outcome;
+      }
       const offer = { requestId: randomUUID(), expectedTurn: emergencyWindow.cycle, overridePhaseTimer: true,
         pursuitEmergencyDecision: 'offer', expectedPursuitNavigationRevision: emergencyWindow.navigationRevision };
       const offered = await gmAccepted('advanceTurn', offer);
       assert.equal(offered.pursuitEmergencyWindow?.status, 'offered', 'The facilitator offers the emergency jump.');
       const replayOffer = await call('gm', 'advanceTurn', { instanceId, ...offer });
-      const groups = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs
-        .filter((doc) => emergencyWindow.groupIds.includes(doc.id));
-      const { usable } = await readiness();
-      const depth = (coordinate) => jumpDistanceBetween('0000', coordinate);
       const jumps = [];
-      for (const group of groups) {
-        // Only a ship in play with a crew member still aboard can jump: a destroyed ship or a ship whose crew fled,
-        // died or was re-roled has no one to take it deeper.
-        const crewed = [];
-        for (const id of group.get('vesselIds').filter((vesselId) => SHIPS.includes(vesselId) && usable(vesselId))) {
-          const crew = await crewFor(id, [JUMPER[id]]);
-          if (crew) crewed.push({ shipId: id, crew });
-        }
-        assert.ok(crewed.length > 0, `A crewed ship in ${group.id} can make the emergency jump: ${JSON.stringify(group.get('vesselIds'))}`);
-        const furthest = Math.max(...crewed.map(({ shipId: id }) => depth(navBefore.shipGalacticCoordinates[id])));
-        const { shipId, crew: jumper } = crewed.find(({ shipId: id }) => depth(navBefore.shipGalacticCoordinates[id]) === furthest);
+      for (const { group, crewed } of eligibleByGroup) {
+        const { shipId, crew: jumper } = crewed[0];
+        const furthest = depth(navBefore.shipGalacticCoordinates[shipId]);
         const origin = navBefore.shipGalacticCoordinates[shipId];
         const destination = STAR_CHART_COORDINATES
           .filter((c) => depth(c) > furthest && !['L', 'M', 'G', 'I'].includes(organiserSitesForChart('A')[c]?.code))
