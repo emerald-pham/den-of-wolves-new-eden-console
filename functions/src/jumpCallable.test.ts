@@ -4580,3 +4580,15 @@ describe('the cycle holds while a fleet group has ships in more than one system 
     await expect(advance('left-play-ship')).resolves.toMatchObject({ currentTurn: 3 });
   });
 });
+
+// #115 (P635): a new jump or chart move names the vessel revision it was written against.
+it.each([
+  ['jumpShip', () => jumpShip.run(request({ ...data, requestId: 'no-revision-jump', destination: '5143' }))],
+  ['moveShipToLocation', () => moveShipToLocation.run(request({ ...data, requestId: 'no-revision-move', destination: '5143' }))],
+] as const)('refuses a new %s that omits its expected revision, before any write', async (_name, run) => {
+  await expect(run()).rejects.toMatchObject({
+    code: 'invalid-argument', details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});

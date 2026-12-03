@@ -299,3 +299,15 @@ it('keeps a GM population ruling and its committed amount in one facilitator-onl
       redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
     });
 });
+
+// #115 (P635): a new population command names the vessel revision it was written against.
+it.each([
+  ['adjustShipPopulation', () => adjustShipPopulation.run(request({ ...data, requestId: 'no-revision-population', expectedRevision: undefined }))],
+  ['dismissPopulationAlert', () => dismissPopulationAlert.run(request({ ...data, requestId: 'no-revision-dismiss', expectedRevision: undefined }))],
+] as const)('refuses a new %s that omits its expected revision, before any write', async (_name, run) => {
+  await expect(run()).rejects.toMatchObject({
+    code: 'invalid-argument', details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});

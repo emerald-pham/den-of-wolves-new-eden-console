@@ -1454,3 +1454,13 @@ it('backfills an add-damage receipt committed without its facilitator detail onc
   await addShipDamage.run(command);
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+// #115 (P635): a new repair names the vessel revision it was written against.
+it('refuses a new repairAllShipDamage that omits its expected revision, before any write', async () => {
+  const { repairAllShipDamage } = await import('./index');
+  await expect(repairAllShipDamage.run(request({ ...data, requestId: 'no-revision-repair' }))).rejects.toMatchObject({
+    code: 'invalid-argument', details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
