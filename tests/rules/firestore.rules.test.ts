@@ -1591,6 +1591,47 @@ describe('session header', () => {
       });
       await assertFails(getDocFromServer(doc(as('alice'), audiencePath)));
     }
+
+    // Batch D risk review 3, N3: a member held for placement during a split sits in
+    // the attacked part's roster with no role, seat or console, and reads none of
+    // its cards or faces until the facilitator places them.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, SESSION), { name: 'Test table', joinCode: 'WOLF', phase: 'active', ownerUid: 'gm1',
+        activeVesselIds: ['aegis', 'icebreaker'], fleetPartitionRevision: 1 });
+      await setDoc(doc(db, `${SESSION}/players/bob`), {
+        uid: 'bob', role: 'player', displayName: 'Bob', fleetGroupId: 'fleet-2', connected: true,
+        assignedRoleId: 'icebreaker-captain', activeConsoleRoleId: 'icebreaker-captain',
+      });
+      await setDoc(doc(db, `${SESSION}/players/carol`), {
+        uid: 'carol', role: 'player', displayName: 'Carol', fleetGroupId: 'fleet-2', connected: true,
+        assignedRoleId: null, replacementRoleId: null, seatId: null, activeConsoleRoleId: null,
+      });
+      await setDoc(doc(db, `${SESSION}/fleetGroups/fleet-2`), {
+        id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: ['bob', 'carol'], memberShipIds: { bob: 'icebreaker' },
+      });
+      await setDoc(doc(db, audiencePath), { ...declaredAudience, audienceGroupId: 'fleet-2' });
+    });
+    await assertSucceeds(getDocFromServer(doc(as('bob'), audiencePath)));
+    await assertFails(getDocFromServer(doc(as('carol'), audiencePath)));
+
+    // N3: the rules bound both lists: at most 40 cards and at most the three combat ranges.
+    const card = declaredAudience.contacts[0]!;
+    const cards = (count: number) => Array.from({ length: count }, (_, index) => ({ ...card, contactId: `contact-${index + 1}` }));
+    const ranges = (names: readonly string[]) => names.map((range) => ({ range, dice: [] }));
+    for (const [shape, readable] of [
+      [{ contacts: cards(40), lockedDice: ranges(['long', 'medium', 'short']) }, true],
+      [{ contacts: cards(41) }, false],
+      [{ lockedDice: ranges(['long', 'medium', 'short', 'boarding']) }, false],
+      [{ contacts: 'contact-1' }, false],
+      [{ lockedDice: { medium: [3, 4] } }, false],
+    ] as const) {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), audiencePath), { ...declaredAudience, audienceGroupId: 'fleet-2', ...shape });
+      });
+      const read = getDocFromServer(doc(as('bob'), audiencePath));
+      await (readable ? assertSucceeds(read) : assertFails(read));
+    }
   });
 
   it('shares drawn damage cards with members but denies strangers and every client write', async () => {
