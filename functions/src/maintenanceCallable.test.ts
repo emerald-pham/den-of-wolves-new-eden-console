@@ -1555,6 +1555,23 @@ it('#630 refuses a riot before any die when a crew member\'s escape record is ma
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+// Review 8 N9 (#620): a re-roled player serves on their replacement role's ship,
+// so a later loss of their first ship is not their escape. The readiness check and
+// the escape marking share one rule, so a re-roled Admiral now serving as the
+// Quellon's Doctor does not block a riot on the AEGIS, even with an unreadable record.
+it('does not count a re-roled player\'s first ship as theirs when that ship could be lost', async () => {
+  const maintenance = riotReadinessFixture();
+  mock.discoveryPlayers[0]!.fields = { ...mock.discoveryPlayers[0]!.fields, displayName: 'Adama',
+    replacementRoleId: 'doctor', replacementStatus: null, activeConsoleRoleId: null, seatId: null,
+    escapeState: { status: 'pending' } };
+  void maintenance;
+
+  const outcome = await runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-reroled-first-ship',
+  })).then(() => undefined, (error: unknown) => error);
+  expect(String((outcome as Error | undefined)?.message ?? '')).not.toMatch(/Adama.*escape record/);
+});
+
 // #630: the begin step's environmental hazard (an Ion Nebula, an Unstable
 // Star) draws ship damage, which can destroy the ship. At a hazard location the
 // same readiness checks as the riot run before any die is drawn.
