@@ -3345,6 +3345,31 @@ it('declares in a multi-group game after the Ring consumed an Engineering Shuttl
   expect(mock.documents.get('sessions/s1')!.shuttleDockings).toEqual(dockings);
 });
 
+// #630: an unheld craft that no living ship of its group could take is lost
+// with its destroyed ship. Like a consumed craft it has no docking row and
+// never returns, so the next declaration neither parks nor seats it.
+it('declares after a craft was lost with its destroyed ship, leaving that craft out of play', async () => {
+  const allDockings = initialShuttleDockingsForRoles(activeRoleIds);
+  const dockings = allDockings.filter((docking) => docking.shuttleId !== 'philia');
+  session({
+    shuttleDockings: dockings,
+    shuttleVisitLog: allDockings.map((docking) => ({
+      id: `${docking.shuttleId}-start`, shuttleId: docking.shuttleId, shipId: docking.shipId,
+      action: 'docked', occurredAt: docking.dockedAt,
+    })),
+    lostShuttles: { philia: { shuttleId: 'philia', destroyedHostShipId: 'dione', lostAt: '2026-10-03T12:00:00.000Z' } },
+  });
+
+  await expect(declareWolfAttack.run(request({ ...baseData, requestId: 'after-lost-craft' })))
+    .resolves.toMatchObject({ status: 'committed', type: 'wolf-attack-declaration' });
+
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.parkedCraftIds).not.toContain('philia');
+  expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
+    .not.toContain('philia');
+  expect(mock.documents.get('sessions/s1')!.shuttleDockings).toEqual(dockings);
+});
+
 it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
   'leaves a ship that reached New Eden by the %s out of the Wolf target ring while the rest of the fleet stays targetable (#587)',
   async (_route, via) => {
