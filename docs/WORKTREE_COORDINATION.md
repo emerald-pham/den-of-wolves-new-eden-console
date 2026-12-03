@@ -104,9 +104,14 @@ discarded truthfully. When a lane's worktree has already been removed and its
 branch landed through an integration branch, run
 `npm run coordination:finish -- --id <entry-id>` from any checkout of this
 repository: it records the entry as landed once `main` contains the lane's
-branch (its local or `origin/` ref, or `--branch-sha <sha>` when both are
-gone), without re-running the lane's check plan, and refuses while the lane
-worktree still exists or `main` lacks the branch.
+branch (its local or `origin/` ref, or `--branch-sha <sha>` only when both are
+gone). It does not re-run the lane's check plan, but it requires what a normal
+landed finish requires: a passing `coordination:validate` result recorded at
+that exact commit and, when the profile derived from the lane's own diff or
+its recorded profile needs one, the exact-head security review receipt below.
+It refuses while the lane worktree still exists, while `main` lacks the
+branch, when either requirement is missing, or when it cannot derive the
+lane's profile (no recorded `startBranchSha`, or a diff it cannot read).
 
 The runtime threat-model manifest and its validator are a narrow security-
 governance exception. A registered change to `security/threat-model.json` or
@@ -115,7 +120,8 @@ with a free-form review note. `coordination:validate` requires a JSON receipt
 whose `kind` is `independent-security-review`, reviewer is `gpt-6.1-sol` at
 `xhigh`, outcome is `approved`, and `commitSha` is the exact candidate HEAD;
 the receipt also carries a non-empty summary and ISO `reviewedAt` timestamp.
-`coordination:finish` checks that same receipt against the landed commit. CI
+`coordination:finish` checks that same receipt against the landed commit,
+including for a removed lane finished from another checkout. CI
 validates the manifest and mappings, but does not manufacture this review
 receipt. Coordination remains optional for ordinary work.
 
