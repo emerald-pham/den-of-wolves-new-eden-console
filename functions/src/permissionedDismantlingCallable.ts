@@ -12,7 +12,7 @@ import {
   shuttleDockingsAreKnownAndUnique,
   shuttleHostIsAllowed,
 } from './craftOwnership';
-import { playerRecordMeets, requireSignedInUid } from './actor';
+import { isActiveSessionMember, playerRecordMeets, requireSignedInUid } from './actor';
 import { isResourceShipId, type ShipResourceInventory } from './resources';
 import { ROLE_IDS } from './roleConfiguration';
 import { parseShuttleControl } from './shuttleControl';
@@ -482,11 +482,22 @@ function currentTargetPlayer(
 /**
  * The session exists and the caller has a player record in it. A caller with no
  * record is refused, with the action's own actor refusal, before the phase or any
- * proposal is read, so it learns nothing about either (#660).
+ * proposal is read, so it learns nothing about either (#660). Revoke and apply
+ * use it: a granter or proposer who has since left keeps the refusals they had.
  */
 function requireSessionMember(session: DocumentSnapshot, actor: DocumentSnapshot, nonMemberDenial: string): void {
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   if (!actor.exists) denied(nonMemberDenial);
+}
+
+/**
+ * As `requireSessionMember`, for propose, consent and decline, which only an
+ * active player may take: a kicked, disconnected or stale former member is not
+ * a member either, so it hears the same refusal before the phase (#660).
+ */
+function requireActiveSessionMember(session: DocumentSnapshot, actor: DocumentSnapshot, nonMemberDenial: string): void {
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  if (!actor.exists || !isActiveSessionMember(actor)) denied(nonMemberDenial);
 }
 
 function requireActiveSession(session: DocumentSnapshot): void {
@@ -1004,7 +1015,7 @@ export function createPermissionedDismantlingCallables(
       const [session, actor, proposalSnapshot, targetStateSnapshot, inboxSnapshot] = await Promise.all([
         tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef), tx.get(targetStateRef), tx.get(inboxRef),
       ]);
-      requireSessionMember(session, actor, 'A connected active player is required to operate this engineering craft.');
+      requireActiveSessionMember(session, actor, 'A connected active player is required to operate this engineering craft.');
       requireActiveSession(session);
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
@@ -1128,7 +1139,7 @@ export function createPermissionedDismantlingCallables(
       const [session, actor, proposalSnapshot, consentSnapshot] = await Promise.all([
         tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef), tx.get(consentRef),
       ]);
-      requireSessionMember(session, actor, 'Only a different active player currently assigned to the target ship may consent.');
+      requireActiveSessionMember(session, actor, 'Only a different active player currently assigned to the target ship may consent.');
       requireActiveSession(session);
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
@@ -1259,7 +1270,7 @@ export function createPermissionedDismantlingCallables(
       const [session, actor, proposalSnapshot] = await Promise.all([
         tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef),
       ]);
-      requireSessionMember(session, actor, 'Only a different active player currently assigned to the target ship may decline.');
+      requireActiveSessionMember(session, actor, 'Only a different active player currently assigned to the target ship may decline.');
       requireActiveSession(session);
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {

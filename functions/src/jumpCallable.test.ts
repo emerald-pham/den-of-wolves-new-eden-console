@@ -4740,3 +4740,58 @@ describe('ship counter callables refuse a non-member before the active-vessel ch
     expect(mock.set).not.toHaveBeenCalled();
   });
 });
+
+// #660 risk review 1, N1: a kicked or disconnected former member is not a
+// session member either, so it hears the same refusal for a ship the session
+// runs and for one it does not.
+describe('ship counter callables refuse a former member before the active-vessel check (#660)', () => {
+  const formerRecords = [
+    ['kicked', { uid: 'former', role: 'player', connected: true, assignedRoleId: 'dione-captain',
+      kickedAt: '2026-09-30T16:00:00.000Z' }],
+    ['disconnected', { uid: 'former', role: 'player', connected: false, assignedRoleId: 'dione-captain' }],
+  ] as const;
+  const base = { sessionId: 's1', instanceId: 'gm1', expectedRevision: 0 };
+  const calls = [
+    ['moveShipToLocation', { destination: '5143' }],
+    ['jumpShip', { destination: '5143' }],
+    ['attemptNebulaJump', {}],
+    ['setShipConsoleLock', { locked: true }],
+    ['adjustShipResource', { resourceId: 'food', delta: 1 }],
+    ['adjustShipUnrest', { delta: 1 }],
+    ['dismissUnrestAlert', {}],
+    ['addShipDamage', {}],
+    ['adjustShipPopulation', { delta: 1 }],
+    ['applyShipCounterSteps', { counter: 'resource', resourceId: 'fuel', steps: [1] }],
+    ['dismissPopulationAlert', {}],
+    ['repairAllShipDamage', {}],
+    ['rollbackMaintenance', {}],
+  ] as const;
+
+  it.each(formerRecords.flatMap(([state, record]) => calls.map(([name, fields]) => [name, state, record, fields] as const)))(
+    '%s refuses a %s former member', async (name, _state, record, fields) => {
+      const baseGet = mock.get.getMockImplementation()!;
+      mock.get.mockImplementation(async (ref: unknown) => {
+        const path = typeof ref === 'string' ? ref : String((ref as { path?: unknown }).path ?? '');
+        if (path === 'sessions/s1/players/former') {
+          return { exists: true, id: 'former', ref: { path }, get: (field: string) => (record as Record<string, unknown>)[field],
+            data: () => ({ ...record }) };
+        }
+        return baseGet(ref);
+      });
+      const callable = (jumpCallables as unknown as Record<string, { run(request: unknown): Promise<unknown> }>)[name]!;
+      const refusal = async (shipId: string) => {
+        try {
+          await callable.run(request({ ...base, ...fields, shipId, requestId: `former-${name}-${shipId}` }, 'former'));
+        } catch (error) {
+          const { code, message } = error as { code?: unknown; message?: unknown };
+          return { code, message };
+        }
+        throw new Error(`${name} admitted a former member.`);
+      };
+      const active = await refusal('dione');
+      expect(active.code).toBe('permission-denied');
+      await expect(refusal('capybara')).resolves.toEqual(active);
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalled();
+    });
+});
