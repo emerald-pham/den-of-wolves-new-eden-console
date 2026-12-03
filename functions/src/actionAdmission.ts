@@ -272,7 +272,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Same Quellon Explorer and fleet-group authority as the roll; no candidate ' +
       'disposition; Scouting action phase.' +
-      ' While the fleet is split (#647), the Quellon console works only for a player in Quellon\'s current part of the fleet.',
+      ' While the fleet is split (#647), the Quellon console works only for a player in Quellon\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the allocation runs where the Hummingbird\'s host is outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.HUMMINGBIRD_EXPLORER,
     openQuestion: 'Unlike rollHummingbirdHarvest, allocation does not call ' +
       'requireUsableShip for Quellon or the host, so a mutinous ship does not block allocation.',
@@ -496,7 +497,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Holder of both the shuttle control and the pending departure, in its fleet group; ' +
       'craft not committed to a mission; expectedDepartureRequestId and expectedCycle also ' +
       'compared. In-play refusal: requireShipInPlay refuses a requested destination that left the ' +
-      'fleet\'s play after the request (#598).',
+      'fleet\'s play after the request (#598).' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the hold spares a transit whose requested origin and destination are both outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
     actorAfterReceipt: 'The holder of both the shuttle control and its pending departure, refused with the ' +
       'failed-precondition conflict its domain step always gave; a former holder still reads back a command ' +
@@ -815,7 +817,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Module\'s own active check (role player, escape refused, presence fresh) without a ' +
       'pending-replacement refusal; holder of the transit and control in the transit fleet group; ' +
       'refused after the ordinary airspace deadline. In-play refusal: a destination that left the ' +
-      'fleet\'s play during the transit takes no docking; the shuttle stays in transit (#598).',
+      'fleet\'s play during the transit takes no docking; the shuttle stays in transit (#598).' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the hold spares an arrival whose origin and destination are both outside that part, until the open-airspace window closes.',
     openQuestion: 'completeShuttleArrival does not refuse a pending replacement ' +
       '(replacementStatus), while requestShuttleDeparture, beginShuttleTransit and ' +
       'retargetShuttleTransit do through requirePlayerShipActionAuthority.',
@@ -1061,7 +1064,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Current shuttle holder in a fleet group containing the docked source; Coordination ' +
       'phase and expectedCycle; refused while a survivor alert is open on the source or destination ' +
       'ship. In-play refusal: requireShipInPlay refuses a docked source or destination ship out of the ' +
-      'fleet\'s play (#587).',
+      'fleet\'s play (#587).' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the evacuation runs where its source dock and destination ship are both outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
     actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict its domain step ' +
       'always gave; a former holder still reads back a command they committed.',
@@ -1869,7 +1873,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedMaintenanceRevision'],
     callSite: 'Current service-shuttle holder in a fleet group containing the docked host; ' +
-      'Coordination phase; expectedCycle also compared; a mismatch returns a stale reply.',
+      'Coordination phase; expectedCycle also compared; a mismatch returns a stale reply.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the recharge runs where the shuttle\'s dock is outside that part.',
     actorAfterReceipt: 'The current service-shuttle holder, refused with the failed-precondition conflict a new ' +
       'recharge always gave; a non-holder\'s stale command is refused, not answered, by the recharge procedure ' +
       'its stale reply re-runs.',
@@ -1954,7 +1959,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedRecyclingRevision', 'expectedCycle'],
     callSite: 'Assigned Capybara Recycler holding Boa control, fleet group membership, Capybara ' +
       'enabled, live Coordination window; expectedCycle also compared.' +
-      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet.',
+      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), recycling runs where the Boa\'s dock is outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
     actorAfterReceipt: 'The assigned Capybara Recycler, refused with permission-denied, then the current Boa ' +
       'holder, refused with the failed-precondition conflict its recycling procedure always gave; a former holder ' +
@@ -2065,7 +2071,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Current Blacksmith control holder (no named role checked), fleet group containing ' +
       'the docked host, live Coordination window (airspace lifted, no timer pause, before ' +
-      'deadline); expectedCycle and expectedHostShipId also compared.',
+      'deadline); expectedCycle and expectedHostShipId also compared.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Blacksmith\'s dock is outside that part.',
     actorAfterReceipt: 'The current Blacksmith holder, refused with the failed-precondition conflict its repair ' +
       'procedure always gave; a former holder still reads back a repair they committed.',
   },
@@ -2076,7 +2083,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Refinery 124 Engineer both assigned and on console, holding Chacau control, fleet ' +
       'group containing the docked host, live Coordination window; expectedCycle also compared.' +
-      ' While the fleet is split (#647), the Refinery 124 console works only for a player in Refinery 124\'s current part of the fleet.',
+      ' While the fleet is split (#647), the Refinery 124 console works only for a player in Refinery 124\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Chacau\'s dock is outside that part.',
     actorAfterReceipt: 'The Refinery 124 Engineer, assigned and on console, then the Chacau holder, each refused ' +
       'with the failed-precondition conflict a new repair always gave, before any stale reply; a former holder ' +
       'still reads back a repair they committed.',
@@ -2088,7 +2096,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
     callSite: 'Capybara Captain console holding Macaw control, fleet group containing the docked ' +
       'host, live Coordination window; expectedCycle and expectedHostShipId also compared.' +
-      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet.',
+      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Macaw\'s dock is outside that part.',
     openQuestion: 'No explicit pursuit emergency window check, while Macaw permissioned ' +
       'dismantling calls requirePursuitEmergencyWindowAbsent.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
@@ -2101,7 +2110,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Active Dione Engineer console (activeConsoleRoleId plus bound assignment) holding ' +
       'Philia control, fleet group containing the docked host, live Coordination window; ' +
       'expectedCycle and expectedHostShipId also compared.' +
-      ' While the fleet is split (#647), the Dione console works only for a player in Dione\'s current part of the fleet.',
+      ' While the fleet is split (#647), the Dione console works only for a player in Dione\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where Philia\'s dock is outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   repairGorgoneionWithDrones: {
@@ -2165,7 +2175,8 @@ export const ACTION_ADMISSION = {
       '(requireScoutEntitlement); craft entitlements also need activeConsoleRoleId equal to the ' +
       'craft owner role; anchor and receiving ships not in mutiny; Scouting action phase; no GM ' +
       'path.' +
-      ' While the fleet is split (#647), the scout entitlement works only for a player in its anchor ship\'s current part of the fleet.',
+      ' While the fleet is split (#647), the scout entitlement works only for a player in its anchor ship\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the request runs where the entitlement\'s anchor ship, and a craft\'s dock, are outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
   },
   requestShuttleDeparture: {
@@ -2176,7 +2187,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Current shuttle holder in its fleet group; craft not committed to an away mission; ' +
       'SNN Press shuttle refused when Press is disabled; open airspace or Press access; ' +
       'expectedCycle also compared. In-play refusal: requireShipInPlay refuses a destination out of ' +
-      'the fleet\'s play (#598).',
+      'the fleet\'s play (#598).' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the hold spares a departure whose origin dock and destination are both outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
     actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict its domain step ' +
       'always gave; a former holder still reads back a command they committed.',
@@ -2349,7 +2361,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Holder of both the transit and the shuttle control, caller\'s fleet group must ' +
       'equal the transit\'s; role is not checked, and escape and pending replacement are refused ' +
       'only when role is player; open airspace; expectedCycle also compared. In-play refusal: ' +
-      'requireShipInPlay refuses a new destination out of the fleet\'s play (#598).',
+      'requireShipInPlay refuses a new destination out of the fleet\'s play (#598).' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the hold spares a retarget whose origin, current destination and new destination are all outside that part.',
     openQuestion: 'retargetShuttleTransit does not require role player, while ' +
       'requestShuttleDeparture, beginShuttleTransit and completeShuttleArrival do.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement and, for role ' +
@@ -2408,7 +2421,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must operate the Quellon Explorer console (pending replacement refused) ' +
       'with fuelled Hummingbird docked to a ship in the caller\'s fleet group; no candidate ' +
       'disposition; Quellon and host not in mutiny; Scouting action phase; no GM path.' +
-      ' While the fleet is split (#647), the Quellon console works only for a player in Quellon\'s current part of the fleet.',
+      ' While the fleet is split (#647), the Quellon console works only for a player in Quellon\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the roll runs where the Hummingbird\'s host is outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.HUMMINGBIRD_EXPLORER,
   },
   runHighwallMining: {
@@ -2494,7 +2508,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path must hold the Vulcan Captain replacement role (activeConsoleRoleId ' +
       'null; pending replacement refused by requirePlayerShipActionAuthority); GM path needs no ' +
       'scoped grant; Vulcan docked with an active host and not in mutiny; Transfer action phase.' +
-      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part), and so must the target ship; the GM path is exempt.',
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part), and so must the target ship; the GM path is exempt.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the labour runs where Vulcan\'s host and the target ship are both outside that part.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement is refused, and Vulcan must be ' +
       'well-formed and docked with an active fleet host.',
   },
@@ -2553,13 +2568,16 @@ export const ACTION_ADMISSION = {
   sendScoutTaxiCourier: {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: { exception: 'A delivery, and the replay of one, waits until the attack releases the ' +
-      'fleet; reconcileOnly delivers nothing and is never held.' },
+      'fleet, unless the attack holds another part of a split fleet and the shuttle\'s dock and the ' +
+      'target ship are both outside it (#651); reconcileOnly delivers nothing and is never held.' },
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedNavigationRevision'],
     callSite: 'Console is Starlight or Hummingbird shuttle control (holderUid and ownerUid are ' +
       'the caller, printed owner role, no replacement role); pending replacement refused; ' +
-      'expectedCycle must match; Coordination with airspace lifted; mission craft not committed; ' +
-      'reconcileOnly path skips phase and attack checks but delivers nothing.',
+      'expectedCycle must match; Coordination with airspace lifted, or the spared part\'s open airspace; ' +
+      'mission craft not committed; ' +
+      'reconcileOnly path skips phase and attack checks but delivers nothing.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), a delivery runs where the shuttle\'s dock and the target ship are both outside that part.',
     handlerAuthorization: 'Before the receipt: a pending replacement, the scout rosters and fleet ' +
       'groups, and the locked navigation authority are refused.',
     actorAfterReceipt: 'The shuttle\'s printed owner who owns and holds its control, for a delivery, refused ' +
@@ -2577,7 +2595,8 @@ export const ACTION_ADMISSION = {
     ],
     callSite: 'Console is Starlight or Hummingbird shuttle control (holderUid is the caller, ' +
       'printed owner role); pending replacement refused; caller must be in expectedGroupId; ' +
-      'expectedCycle must match; Coordination with airspace lifted.',
+      'expectedCycle must match; Coordination with airspace lifted, or the spared part\'s open airspace.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the hold spares a taxi whose dock and target ship are both outside that part.',
     handlerAuthorization: 'Before the receipt: a pending replacement and an unlocked or missing ' +
       'navigation authority are refused.',
     actorAfterReceipt: 'The shuttle\'s printed owner who owns and holds its control, refused with the ' +
@@ -2908,7 +2927,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
     callSite: 'Current shuttle control holder in a fleet group containing the docked host; ' +
-      'Coordination phase; pending replacement refused.',
+      'Coordination phase; pending replacement refused.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), cargo moves where the shuttle\'s dock is outside that part.',
     actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict a new transfer ' +
       'always gave, before any stale reply; a former holder still reads back a transfer they committed.',
   },
@@ -2931,7 +2951,8 @@ export const ACTION_ADMISSION = {
       're-checked at once. In-play refusal: after the ' +
       'quarantine limit (#595), requireShipInPlay refuses a handoff or reclaim that would dock the shuttle at a ship out of the ' +
       'fleet\'s play; a shuttle already docked there may still be handed to a ship in play (#598).' +
-      ' While the fleet is split (#647), a reclaim or hand-off needs the craft\'s current dock, its new dock and the new holder in the owner\'s current part of the fleet.',
+      ' While the fleet is split (#647), a reclaim or hand-off needs the craft\'s current dock, its new dock and the new holder in the owner\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), a transfer runs where the shuttle\'s dock is outside that part, and a reclaim where its previous and new hosts both are.',
     openQuestion: 'The printed owner role, not the current control holder, is the player who may ' +
       'transfer control.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement, a player presenting a GM ' +
@@ -2946,7 +2967,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path checks only that the caller currently owns the unspent card (no ' +
       'console, ship or replacement check); GM path needs a scoped Dione write grant; target must ' +
       'be an active player; Transfer action phase.' +
-      ' While the fleet is split (#647), the recipient must be in the giver\'s current part of the fleet.',
+      ' While the fleet is split (#647), the recipient must be in the giver\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), a card changes hands where every ship in the players\' part is outside the attacked part; the facilitator\'s path reads the target\'s part.',
     handlerAuthorization: 'Before the receipt, for a facilitator only: Dione is active in the ' +
       'session and the presented GM instance holds a scoped Dione write grant.',
     openQuestion: 'The player path does not refuse escaping players or a pending replacement, ' +
@@ -3005,7 +3027,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Shepherd Scientist bound assignment with no replacement role, holding Endeavour ' +
       'control, Endeavour docked in the holder\'s fleet group and targets on ships in that group, ' +
       'live Coordination window.' +
-      ' While the fleet is split (#647), the Shepherd console works only for a player in Shepherd\'s current part of the fleet.',
+      ' While the fleet is split (#647), the Shepherd console works only for a player in Shepherd\'s current part of the fleet.' +
+      ' While a Wolf attack holds another part of a split fleet (#651), the upgrade runs where the Endeavour\'s dock and every target ship are outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
     actorAfterReceipt: 'The bound Shepherd Scientist with no replacement role, refused with the failed-precondition ' +
       'conflict, then the Endeavour holder, refused with permission-denied, as a new upgrade always did, before any ' +
