@@ -2245,3 +2245,75 @@ test('a ship lost in the Deep Nebula shows its crew the face it rolled, the mark
   }
   assert.deepEqual(failures, [], `Deep Nebula loss screen:\n${failures.join('\n')}`);
 });
+
+// #620 review-2 N6, S1 and N1: on the facilitator's ship card, the crew-note hint stays a short
+// block at 200% text (the shipped wording takes 10 lines on a 390 px phone at 200% text; the
+// first wording took about 20, so 12 is the bound), and the
+// card's "crew reads" note and the ship census's population note read in full, in survivors,
+// inside their boxes, at phone, desktop and short-landscape sizes.
+const CREW_NOTE_RULINGS = {shepherd: {
+  population: {counter: 'population', change: -2000, note: 'The infirmary was overrun.', cycle: 3},
+  fuel: {counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak vented the reserve.', cycle: 3},
+}};
+const GM_CREW_NOTE = {name: 'gm-crew-note', route: '/gm',
+  state: gmPreparedSession({shipCounterRulingNotes: CREW_NOTE_RULINGS}),
+  ready: '.gm-fleet-resource-ship__note'};
+const SHIP_RULING_NOTE = {name: 'ship-ruling-note', route: '/ships/shepherd/roles/shepherd-scientist',
+  state: (() => {
+    const state = preparedSession('shepherd-scientist');
+    state.session.shipCounterRulingNotes = CREW_NOTE_RULINGS;
+    return state;
+  })(), ready: '.ship-counter-ruling'};
+
+// Each watched box: its whole text inside its own width, and inside the viewport.
+async function measureNoteBoxes(page, selectors) {
+  return page.evaluate((selectors) => selectors.flatMap((selector) => {
+    const element = document.querySelector(selector);
+    if (!element) return [`${selector} is not shown`];
+    const box = element.getBoundingClientRect();
+    const problems = [];
+    if (element.scrollWidth > element.clientWidth + 1) problems.push(`${selector} text is wider than its box`);
+    if (box.left < -0.5 || box.right > innerWidth + 0.5) problems.push(`${selector} leaves the viewport`);
+    return problems;
+  }).concat(document.documentElement.scrollWidth > innerWidth
+    ? [`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`] : []), selectors);
+}
+
+test('the facilitator\'s crew-note hint stays short and both ruling notes read in full at 200% text (#620)', async () => {
+  const failures = [];
+  const SHORT_LANDSCAPE = {width: 844, height: 390};
+  for (const [viewport, rootFontSize] of [[PHONE, '32px'], [DESKTOP, undefined], [DESKTOP, '32px'],
+    [SHORT_LANDSCAPE, '32px']]) {
+    const at = `${viewport.width}x${viewport.height}${rootFontSize ? ' root 32px' : ''}`;
+    await withConsolePage(GM_CREW_NOTE, viewport, async (page) => {
+      const card = page.getByRole('group', {name: 'Shepherd resource controls'});
+      await card.locator('.gm-fleet-resource-ship__note').scrollIntoViewIfNeeded();
+      await page.screenshot({path: `${EVIDENCE}/gm-crew-note-${viewport.width}x${viewport.height}${rootFontSize ? '-root32' : ''}.png`});
+      const crewReads = await card.getByRole('note', {name: 'What the Shepherd crew reads'}).innerText();
+      if (!/Survivor Population −2,000 survivors — The infirmary was overrun\./.test(crewReads)) {
+        failures.push(`${at}: the GM card reads "${crewReads}"`);
+      }
+      const hintLines = await page.evaluate(() => {
+        const hint = document.querySelector('#shepherd-crew-note-hint');
+        return hint ? Math.round(hint.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(hint).lineHeight)) : 0;
+      });
+      if (hintLines < 1 || hintLines > 12) failures.push(`${at}: the crew-note hint takes ${hintLines} lines`);
+      for (const problem of await measureNoteBoxes(page, ['#shepherd-crew-note-hint', '.gm-fleet-resource-ship__crew-reads'])) {
+        failures.push(`${at} GM: ${problem}`);
+      }
+    }, {rootFontSize});
+    await withConsolePage(SHIP_RULING_NOTE, viewport, async (page) => {
+      const note = page.getByRole('note', {name: 'Facilitator ruling on Survivor Population'});
+      await note.scrollIntoViewIfNeeded();
+      await page.screenshot({path: `${EVIDENCE}/ship-ruling-note-${viewport.width}x${viewport.height}${rootFontSize ? '-root32' : ''}.png`});
+      const text = await note.innerText();
+      if (!/Survivor Population −2,000 survivors — The infirmary was overrun\./.test(text)) {
+        failures.push(`${at}: the ship census reads "${text}"`);
+      }
+      for (const problem of await measureNoteBoxes(page, ['.ship-census .ship-counter-ruling'])) {
+        failures.push(`${at} ship: ${problem}`);
+      }
+    }, {rootFontSize});
+  }
+  assert.deepEqual(failures, [], `Crew ruling notes:\n${failures.join('\n')}`);
+});

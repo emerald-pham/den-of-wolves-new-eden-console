@@ -40,6 +40,7 @@ import DioneMaliadesLaunch from '@/components/DioneMaliadesLaunch';
 import SameTableTradeWorkspace from '@/components/SameTableTradeWorkspace';
 import PermissionedDismantlingPanel from '@/components/PermissionedDismantlingPanel';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
+import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
 
 type ConfettiStyle = CSSProperties & Record<`--${string}`, string | number>;
 const CONFETTI_PIECES = Array.from({ length: 48 }, (_, index) => ({
@@ -880,10 +881,9 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
 
 /** #620: the facilitator's own words for the crew, beside the counter they ruled on. */
 function CounterRulingNote({ label, note }: { readonly label: string; readonly note: ShipCounterRulingNote }) {
-  const change = note.change > 0 ? `+${note.change}` : `−${Math.abs(note.change)}`;
   return (
     <p className="ship-counter-ruling" role="note" aria-label={`Facilitator ruling on ${label}`}>
-      Facilitator: {label} {change} — {note.note}
+      Facilitator: {label} {counterRulingChangeText(note)} — {note.note}
     </p>
   );
 }

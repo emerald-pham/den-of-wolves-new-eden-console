@@ -51,6 +51,7 @@ vi.mock('firebase-admin/firestore', () => ({
 import {
   adjustShipResource, adjustShipUnrest, applyShipCounterSteps, dismissPopulationAlert, dismissUnrestAlert,
 } from './index';
+import { parseShipCounterRulingNotes } from './counterRulingNotes';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
   // #115: every new command carries the vessel revision its console observed.
@@ -129,6 +130,26 @@ it('keeps the facilitator\'s public note with the ruling it explains, for that s
   expect(mock.update).toHaveBeenLastCalledWith('sessions/s1', expect.objectContaining({
     'shipCounterRulingNotes.dione.unrest': { counter: 'unrest', change: 1, note: 'Shore leave was cancelled.', cycle: 3 },
   }));
+});
+
+// #620 review-2 S1: a population ruling moves survivors in printed track steps, so its stored
+// change is a survivor count (the Dione's first step is 100,000 to 95,000). The crew reads the
+// note only through the shared parser, so the parser must keep that survivor change, while a
+// change no printed track can make, or an unrest change above the dial, is still dropped.
+it('keeps a noted population ruling readable by the crew, in survivors', async () => {
+  mock.turn = 3; mock.population = 100_000;
+  await expect(applyShipCounterSteps.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'population', steps: [-1],
+    publicNote: 'The infirmary was overrun.',
+  }))).resolves.toMatchObject({ amount: 95_000 });
+  const stored = (mock.update.mock.lastCall?.[1] as Record<string, unknown>)['shipCounterRulingNotes.dione.population'];
+  expect(stored).toEqual({ counter: 'population', change: -5000, note: 'The infirmary was overrun.', cycle: 3 });
+  expect(parseShipCounterRulingNotes({ dione: { population: stored } })).toEqual({ dione: { population: stored } });
+
+  expect(parseShipCounterRulingNotes({ dione: {
+    population: { counter: 'population', change: -100_001, note: 'Too many.', cycle: 3 },
+    unrest: { counter: 'unrest', change: 13, note: 'Too many.', cycle: 3 },
+  } })).toEqual({});
 });
 
 it('refuses a blank or over-long public note before any write', async () => {
