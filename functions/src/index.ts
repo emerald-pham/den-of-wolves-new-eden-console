@@ -2651,6 +2651,17 @@ type MaintenanceHazardAuthority =
       readonly navigationSnapshot: DocumentSnapshot;
     };
 
+/** #630: whether the ship's protected location carries an environmental maintenance hazard; false when unreadable. */
+function maintenanceLocationHasHazard(storedNavigation: DocumentSnapshot, session: DocumentSnapshot, shipId: string): boolean {
+  const raw = storedNavigation.exists ? storedNavigation.get('shipGalacticCoordinates') : undefined;
+  const coordinate = isRecord(raw) ? raw[shipId] : undefined;
+  const chart = session.get('chartId');
+  if (typeof coordinate !== 'string' || !isStarSystemCoordinate(coordinate) ||
+      (chart !== 'A' && chart !== 'B' && chart !== 'C')) return false;
+  return environmentalMaintenanceHazard(chart, coordinate) !== undefined &&
+    environmentalMaintenanceHazard(chart, coordinate) !== null;
+}
+
 function maintenanceHazardAuthority(
   storedNavigation: DocumentSnapshot,
   session: DocumentSnapshot,
@@ -47220,18 +47231,27 @@ export const runMaintenance = onCall<{
       ...maintenanceReceipt(data, uid, fingerprint, () => ({})),
       admission: maintenanceAdmission(tx, 'runMaintenance', command, data, uid, false),
     });
-    // #630: a riot could destroy the ship. Everything that would refuse that is
-    // checked here, before its dice are drawn below, whatever they would be.
-    if (!replay && data.action === 'riot') {
-      const players = await tx.get(db.collection(`sessions/${data.sessionId}/players`));
-      requireShipDestructionReady(command.snapshot, players.docs ?? [], data.shipId);
-    }
     return replay;
   });
   if (preflight) return preflight.reply;
   await enforceExpensiveCallableRateLimit(db, {
     callableName: 'runMaintenance', sessionId: data.sessionId, uid,
   });
+  // #630: a riot, and the begin step's environmental hazard, draw ship damage
+  // that could destroy the ship. Everything that would refuse that is checked
+  // here, after the rate limit and before the dice below are drawn, whatever
+  // they would be. Whether the ship sits at a hazard is fixed by its location,
+  // not by any die; an unreadable location is refused by the step itself.
+  if (data.action === 'riot' || data.action === 'begin') {
+    await db.runTransaction(async tx => {
+      const [session, players] = await Promise.all([
+        tx.get(ref), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
+      ]);
+      if (data.action === 'begin' &&
+          !maintenanceLocationHasHazard(await tx.get(navigationStateRef(data.sessionId)), session, data.shipId)) return;
+      requireShipDestructionReady(session, players.docs ?? [], data.shipId);
+    });
+  }
 
   // These server-owned values are fixed after request/authority validation and
   // before the mutating transaction, so callback retries cannot reroll or
