@@ -122,6 +122,18 @@ it('names where a regroup cleared the Recycler’s choice, and limits an every-c
   expect(outpost).not.toHaveTextContent(/\bhere\b/);
 });
 
+// #620 risk review 7 (D7R-N3): "this cycle" closes the system, not the Boa choice.
+it('puts this cycle on the kept Unstable Star mission, not on its Boa choice', async () => {
+  workspaceReplies.push(workspace({ clearedChoices: [
+    { missionOpportunityId: 'arrival-fleet-2-A-8378-cycle-3', siteName: 'Unstable Star', coordinate: '8378',
+      taskOpportunityId: 'J-2', reason: 'kept-arrival-has-choice' },
+  ] }));
+  renderPanel();
+  const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
+  const line = await within(panel).findByText(/J-2 choice for Unstable Star \/\/ 8378 was cleared/);
+  expect(line).toHaveTextContent(/keeps one away mission at this system this cycle, which already has a Boa choice\.$/);
+});
+
 it('shows only the current fleet’s mission tasks and binds the pre-deal choice to server revisions', async () => {
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });

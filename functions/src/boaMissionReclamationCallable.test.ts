@@ -269,6 +269,25 @@ describe('Boa mission reclamation callables', () => {
     });
   });
 
+  // #620 risk review 7 (D7R-N3): the lineage keeps the line inside the part; the
+  // coordinate keeps it to the system Boa is at, even for the Recycler's own part.
+  it('keeps the Recycler\'s own part\'s cleared line for the system Boa is at (#620, D7R-N3)', async () => {
+    put('sessions/s1/boaMissionReclamationClearedChoices/arrival-fleet-2-A-6837', {
+      type: 'boa-mission-reclamation-cleared-choice', sessionId: SESSION, opportunityId: 'arrival-fleet-2-A-6837',
+      keptOpportunityId: 'arrival-fleet-1-A-6837', actorUid: ACTOR, opportunityTaskId: 'D-1', chart: 'A',
+      coordinate: '6837', siteCode: 'D', groupId: 'fleet-1', reason: 'site-mission-started', clearedCycle: 2,
+      clearedByRequestId: 'regroup-1', clearedAt: 'server-time' });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      clearedChoices: [],
+    });
+    put('sessions/s1/serverState/navigation', {
+      shipGalacticCoordinates: { capybara: '6837', aegis: '6837' }, revision: 5,
+    });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      clearedChoices: [expect.objectContaining({ missionOpportunityId: 'arrival-fleet-2-A-6837', coordinate: '6837' })],
+    });
+  });
+
   // #620 risk review 7 (D7-S2): Boa is offered only what the deal accepts for a merged fleet.
   it('offers and accepts no task at a site a part absorbed into the Recycler\'s group already started (#620, D7-S2)', async () => {
     put('sessions/s1/fleetGroups/fleet-1', {
