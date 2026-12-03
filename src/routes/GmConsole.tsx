@@ -3225,8 +3225,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     these locked dice and is {offline ? 'offline' : 'away from the Battle Sheet'}.</p>
                   <p>Release range stays closed while they hold the seat, because the choice of targets is still
                     theirs. When they return to the Battle Sheet, they assign the dice.</p>
+                  {/* Batch C risk review 4, R4-N1: an Admiral seated aboard AEGIS takes the Battle Sheet (#628). */}
                   <p>If they have left the game, record them removed in Facilitator replacement roles, then assign
-                    them a replacement role. That frees the seat and opens Release range here.</p>
+                    them a replacement role. {summary.battleSheetOperator === 'admiral'
+                    ? 'That frees the seat and opens Release range here.'
+                    : 'That frees the seat: an Admiral seated aboard AEGIS then takes the Battle Sheet and assigns ' +
+                      'these dice; with none, Release range opens here.'}</p>
                   <p>Kick works only on a connected player.</p>
                 </section>;
               })()}
