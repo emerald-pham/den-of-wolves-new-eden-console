@@ -681,6 +681,8 @@ it('#624 releases a targeting hold when the facilitator re-checks it after its c
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const held = structuredClone(mock.documents.get('sessions/s1/wolfAttackState/current')!);
   expect(held).toMatchObject({ currentStep: 'targeting', resolutionBlocker: { step: 'targeting' } });
+  player('gm-1', { role: 'gm' });
+  put('sessions/s1/gmInstances/gm-1', { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
 
   // Only a verified facilitator may re-check; a refusal and a re-check with the cause unfixed change nothing.
   await expect(recheckWolfAttackHold.run(request({ sessionId: 's1', instanceId: 'gm-1',
