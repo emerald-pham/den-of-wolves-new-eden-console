@@ -67,3 +67,14 @@ it('shows the client guard copy when the setup cannot be chosen now, not a gener
   expect(await screen.findByRole('status')).toHaveTextContent('The setup request is invalid.');
   expect(transport.calls).toEqual([]);
 });
+it('names an unplaced craft and how to place it, without blocking anything (#620)', () => {
+  render(<UnionCraftStartingHostPanelView craftId="ally" hostShipIds={['shepherd', 'icebreaker']} currentHostId={null} onChoose={vi.fn()} />);
+  expect(screen.getByRole('note', { name: 'Ally placement' })).toHaveTextContent(
+    'Ally has no starting host. Choose Shepherd or Icebreaker below and save it before you start production. ' +
+    'Start is still allowed, but an unplaced Ally stays out of play.');
+  expect(screen.getByRole('combobox', { name: /ally starting host/i })).toBeEnabled();
+});
+it('drops the placement hint once the craft has a saved host (#620)', () => {
+  render(<UnionCraftStartingHostPanelView craftId="wobbly" hostShipIds={['quellon', 'refinery-124']} currentHostId="quellon" onChoose={vi.fn()} />);
+  expect(screen.queryByRole('note', { name: 'Wobbly placement' })).not.toBeInTheDocument();
+});

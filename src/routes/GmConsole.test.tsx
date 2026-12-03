@@ -3460,6 +3460,25 @@ it('exposes ordinary production start and retires caller-controlled Wolf assignm
   expect(setupControls().getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' })).toBeInTheDocument();
 });
 
+it('names an unplaced Wobbly in the production start panel and still allows start (#620)', async () => {
+  const user = userEvent.setup();
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) {
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'casting', currentTurn: 0, setupConfirmed: true,
+      setupRevision: 4, activeRoleIds: [...recommendedRoleIds(8), 'joint-engineering-quellon-refinery'],
+      activeVesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd'], shuttleDockings: [] });
+  }
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  await user.click(await setupToggle());
+  const start = screen.getByRole('group', { name: 'Ordinary production start' });
+  expect(within(start).getByRole('note', { name: 'Wobbly placement' })).toHaveTextContent(
+    'Wobbly has no starting host. Choose Quellon or Refinery 124 below and save it before you start production.');
+  expect(within(start).getByRole('button', { name: /start production/i })).toBeEnabled();
+});
+
 it('commits ordinary production only on the second click and renders the private receipt', async () => {
   const user = userEvent.setup();
   const activeSession = useSessionStore.getState().session;
