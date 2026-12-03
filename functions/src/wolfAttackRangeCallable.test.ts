@@ -1364,6 +1364,38 @@ it('#635 refuses the range release while the seated operator who locked it has r
   expect(entropy.randomInt).not.toHaveBeenCalled();
 });
 
+// 635-A2 (batch C risk review 2, R2-S2): coverage for an existing guard. Only
+// the player who locked the dice assigns them while they still operate the
+// Battle Sheet; a second admitted operator of the same role is refused.
+it('#635 refuses a second operator the dice another current operator locked', async () => {
+  await commitWolfRangeActionChoice.run(request({
+    sessionId: 's1', requestId: 'lock-long-635-second', expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+  }));
+  const lockedRevision = testState.documents.get('sessions/s1/wolfAttackState/current')!.revision as number;
+  put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true });
+  put('sessions/s1/gmInstances/gm-1', { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  seatAegisPlayer('xo-2', 'executive-officer');
+  const assign = (uid: string, requestId: string) => assignWolfRangeTargets.run(request({
+    sessionId: 's1', requestId, expectedTurn: 1, expectedRevision: lockedRevision, range: 'long-range',
+    assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }],
+  }, uid));
+
+  await expect(assign('xo-2', 'second-operator-assign')).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'Commit the AEGIS use/pass choice before assigning targets.' });
+  expect(testState.documents.has('sessions/s1/commandReceipts/second-operator-assign')).toBe(false);
+  await expect(releaseWolfRangeLock.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'release-while-locker-operates', expectedTurn: 1,
+    expectedRevision: lockedRevision, range: 'long-range',
+  }, 'gm-1'))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'No locked range is waiting without a Battle Sheet operator.' });
+
+  await expect(assign('xo-1', 'locker-assign')).resolves.toMatchObject({ status: 'committed', committedContacts: 1 });
+  const audit = testState.documents.get('sessions/s1/wolfAttackState/current/audit/locker-assign')!;
+  expect(audit).toMatchObject({ type: 'wolf-range-target-assignment', actorUid: 'xo-1' });
+  expect(audit).not.toHaveProperty('lockActorUid');
+});
+
 it('reconstructs a partially selected Medium Range lock after an entitled reconnect', async () => {
   const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   const targetSnapshot = (attack.combatRoster as Array<{ instanceId: string; target: string }>).map(({ instanceId, target }) => ({ instanceId, target }));
