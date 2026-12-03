@@ -603,6 +603,39 @@ it.each([
     .toEqual([]);
 });
 
+it('gives the facilitator a merged part\'s earlier notes with its own, oldest first (#620 review 8 N6)', async () => {
+  seedFacilitatorPartNotes();
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm', 'wing'],
+    memberShipIds: { wing: 'aegis' }, mergedGroupIds: ['fleet-3'] });
+  put('sessions/s1/fleetGroupMessages/fleet-3', { groupId: 'fleet-3', messages: [
+    { id: 'note-earlier', actorUid: 'wing', text: 'Before the merge.', sentAt: '2026-01-01T00:00:30.000Z' }] });
+  const reply = await calls.readFacilitatorFleetGroupNotes.run(request({ sessionId: 's1', instanceId: 'gm-1' }, 'gm')) as {
+    parts: Array<{ groupId: string; messages: Array<{ id: string }> }> };
+  expect(reply.parts[0]).toMatchObject({ groupId: 'fleet-1' });
+  expect(reply.parts[0]!.messages.map(note => note.id)).toEqual(['note-earlier', 'note-aegis']);
+});
+
+// Review 8 N7: one part's damaged notes are marked unavailable; the other parts still show.
+it('marks only the part whose stored notes are malformed as unavailable (#620 review 8 N7)', async () => {
+  seedFacilitatorPartNotes();
+  put('sessions/s1/fleetGroupMessages/fleet-2', { groupId: 'fleet-2', messages: 'not a list' });
+  await expect(calls.readFacilitatorFleetGroupNotes.run(request({ sessionId: 's1', instanceId: 'gm-1' }, 'gm')))
+    .resolves.toEqual({ parts: [
+      { groupId: 'fleet-1', shipIds: ['aegis'], messages: [
+        { id: 'note-aegis', actorUid: 'wing', text: 'AEGIS holds at the jump point.', sentAt: '2026-01-01T00:01:00.000Z' }] },
+      { groupId: 'fleet-2', shipIds: ['quellon', 'shepherd'], messages: [], notesUnavailable: true },
+    ] });
+});
+
+// Review 8 N4: during a split-fleet ruling pause the facilitator still reads the notes they rule on.
+it('gives the facilitator every part\'s notes during a split-fleet ruling pause (#620 review 8 N4)', async () => {
+  seedFacilitatorPartNotes();
+  Object.assign(mock.documents.get('sessions/s1')!, { pursuitEmergencyWindow: {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3, openedAt: '2026-09-06T12:10:07.000Z' } });
+  await expect(calls.readFacilitatorFleetGroupNotes.run(request({ sessionId: 's1', instanceId: 'gm-1' }, 'gm')))
+    .resolves.toMatchObject({ parts: [{ groupId: 'fleet-1' }, { groupId: 'fleet-2' }] });
+});
+
 // Review 8 N8 (#660): a missing session is refused exactly as a crew member is,
 // so the refusal never tells anyone whether a session exists.
 it('refuses a missing session exactly as it refuses a crew member every part\'s notes (#660)', async () => {
