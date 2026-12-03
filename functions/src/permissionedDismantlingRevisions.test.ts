@@ -116,7 +116,7 @@ const cargo = (requestId: string, direction: 'load' | 'unload', expectedRevision
   ({ auth: { uid: 'captain' }, data: {
     sessionId: 's1', requestId, expectedCycle: 4, expectedRevision, expectedHostShipId: 'dione',
     expectedDockingRevision: 2, resourceId: 'materials', direction, amount: 1,
-  } }) as CallableRequest<Fields>;
+  } }) as unknown as CallableRequest<Fields>;
 
 it('stales a pending dismantling consent when a cargo transfer changes the target ship and a second one reverts it (#623)', async () => {
   seed();
