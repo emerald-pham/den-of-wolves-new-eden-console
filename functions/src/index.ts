@@ -7974,21 +7974,32 @@ export const transferShuttleControlCommand = onCall<{
         }
         let docking: ReturnType<typeof resolveHolderBasedDocking>;
         try {
-          docking = resolveHolderBasedDocking({
-            shuttleId: data.shuttleId,
-            holder: {
-              uid: target.id,
-              role: 'player',
-              assignedRoleId: target.get('assignedRoleId'),
-              activeConsoleRoleId: target.get('activeConsoleRoleId'),
-              replacementRoleId: target.get('replacementRoleId'),
-              replacementStatus: target.get('replacementStatus'),
-              escapeState: target.get('escapeState'),
-            },
-            dockings: rawDockings,
-            activeVesselIds: rawActiveVesselIds,
-            occurredAt,
-          });
+          // A hold's remedy changes custody only (b2fix5 R1): the craft stays at
+          // its current dock and no visit is written. Moving it would change the
+          // boarding inputs the held Wolf draw was made with and draw again. As
+          // the craft does not move, the recipient's ship need not be a host it
+          // could dock at (#624, absorbing #633): a Union craft docks only at
+          // named ships.
+          const currentDock = remedyTransfer
+            ? rawDockings.filter((entry) => entry.shuttleId === data.shuttleId) : [];
+          if (remedyTransfer && currentDock.length !== 1) throw new Error('The shuttle has no unique current dock.');
+          docking = remedyTransfer
+            ? { previousHostShipId: currentDock[0]!.shipId, hostShipId: currentDock[0]!.shipId, dockings: rawDockings }
+            : resolveHolderBasedDocking({
+              shuttleId: data.shuttleId,
+              holder: {
+                uid: target.id,
+                role: 'player',
+                assignedRoleId: target.get('assignedRoleId'),
+                activeConsoleRoleId: target.get('activeConsoleRoleId'),
+                replacementRoleId: target.get('replacementRoleId'),
+                replacementStatus: target.get('replacementStatus'),
+                escapeState: target.get('escapeState'),
+              },
+              dockings: rawDockings,
+              activeVesselIds: rawActiveVesselIds,
+              occurredAt,
+            });
         } catch (cause) {
           throw commandError(
             'failed-precondition',
@@ -8001,14 +8012,6 @@ export const transferShuttleControlCommand = onCall<{
         if (!actorIsFacilitator) {
           requireFleetPartAdmitted(fleetParts, { playerUid: uid },
             { shipIds: [docking.previousHostShipId, docking.hostShipId], playerUids: [target.id] });
-        }
-        // A hold's remedy changes custody only (b2fix5 R1): the craft stays at
-        // its current dock and no visit is written. Moving it would change the
-        // boarding inputs the held Wolf draw was made with and draw again. The
-        // recipient must still have a ship the craft could dock at.
-        if (remedyTransfer) {
-          docking = { previousHostShipId: docking.previousHostShipId, hostShipId: docking.previousHostShipId,
-            dockings: rawDockings };
         }
         const storedQuarantine = session.get('quarantineDocking');
         const quarantine = parseQuarantineDockingState(storedQuarantine);
