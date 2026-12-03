@@ -2065,6 +2065,41 @@ describe('GM instance commands', () => {
     expect(useSessionStore.getState().pendingCommands).toEqual([]);
   });
 
+  it.each([
+    { shown: 'the same session and uid', sessionId: 's1', uid: 'u1', notice: true },
+    { shown: 'another session', sessionId: 's2', uid: 'u1', notice: false },
+    { shown: 'another uid', sessionId: 's1', uid: 'u2', notice: false },
+  ])('records a replayed stale seat reply\'s notice only while $shown is shown (#502)', async ({ sessionId, uid, notice }) => {
+    useSessionStore.getState().enqueueCommand({
+      id: 'command-stale-seat', kind: 'claimSeat',
+      payload: { sessionId: 's1', seatId: 'admiral', expectedSetupRevision: 4, requestId: 'claim-replay-stale' },
+      createdAt: new Date().toISOString(),
+      queuedWithServerAuthority: true,
+    });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'resumeSession') return callableReturning({ data: { session, player } });
+      if (name === 'claimSeat') {
+        return Object.assign(vi.fn(async () => {
+          // While the replay is in flight the browser comes to show another session or identity.
+          if (sessionId !== 's1' || uid !== 'u1') {
+            useSessionStore.getState().setIdentity({ ...session, id: sessionId }, { ...player, sessionId, uid });
+          }
+          return { data: {
+            status: 'stale', requestId: 'claim-replay-stale', entity: 'seat', seatId: 'admiral',
+            expectedRevision: 4, currentRevision: 5,
+          } };
+        }), { stream: vi.fn() });
+      }
+      return callableRejecting(new Error(`Unexpected callable ${name}`));
+    });
+
+    await connect();
+
+    expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'claimSeat');
+    expect(useSessionStore.getState().pendingCommands).toEqual([]);
+    expect(useSessionStore.getState().communicationError?.code ?? null).toBe(notice ? 'stale' : null);
+  });
+
   it('replays a server-authorized queued command after refreshing the session on reconnect', async () => {
     useSessionStore.getState().setGmInstance({
       id: 'instance-1', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',

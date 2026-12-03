@@ -51,3 +51,17 @@ it('needs a new choice for a new station-loss notice', () => {
 
   expect(deliberateStationChoicePending()).toBe(false);
 });
+
+it('keeps the choice while queued actions from before and after the loss are reported in the same notice (#461 story 48)', () => {
+  useSessionStore.getState().setCommunicationError({
+    ...stationLoss('Your previous station is no longer available.'), issuedAt: '2026-09-12T00:10:00.000Z',
+  });
+  renderChooser();
+  click('Shepherd // Scientist');
+
+  useSessionStore.getState().markQueuedCommandNotCompleted('2026-09-12T00:09:00.000Z');
+  useSessionStore.getState().markQueuedCommandNotCompleted('2026-09-12T00:11:00.000Z');
+
+  expect(useSessionStore.getState().communicationError).toMatchObject({ queuedAfterChange: true });
+  expect(deliberateStationChoicePending()).toBe(true);
+});

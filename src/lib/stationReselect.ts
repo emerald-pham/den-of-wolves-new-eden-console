@@ -25,7 +25,8 @@ useSessionStore.subscribe((state, previous) => {
   const prev = previous.communicationError;
   if (deliberateFor === null || prev !== deliberateFor || next === prev) return;
   if (next?.kind === 'station-selection-required' && next.queuedCommandNotCompleted === true &&
-      prev.queuedCommandNotCompleted !== true && next.code === prev.code && next.message === prev.message) {
+      prev.kind === next.kind && next.code === prev.code && next.message === prev.message &&
+      next.issuedAt === prev.issuedAt) {
     deliberateFor = next;
   }
 });

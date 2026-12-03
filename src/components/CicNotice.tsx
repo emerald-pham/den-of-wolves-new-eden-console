@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 const REGION_CLASS = 'cic-notice-region';
@@ -26,10 +26,43 @@ interface CicNoticeProps {
   readonly dismissLabel: string;
   readonly onDismiss: () => void;
   readonly children: ReactNode;
+  /**
+   * A standing notice the player must act beside: while it is shown, the page
+   * may reserve `--cic-notice-clearance` below its content so nothing stays
+   * under the notice (#461 story 49).
+   */
+  readonly reserveSpace?: boolean;
+}
+
+const CLEARANCE = '--cic-notice-clearance';
+
+/** Publishes how far the notice region reaches up from the bottom of the viewport. */
+function useNoticeClearance(active: boolean): void {
+  useLayoutEffect(() => {
+    if (!active) return;
+    const region = noticeRegion();
+    const root = document.documentElement;
+    const update = () => {
+      const top = region.getBoundingClientRect().top;
+      root.style.setProperty(CLEARANCE, `${Math.max(0, Math.ceil(window.innerHeight - top))}px`);
+    };
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update);
+    observer?.observe(region);
+    window.addEventListener('resize', update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', update);
+      root.style.removeProperty(CLEARANCE);
+    };
+  }, [active]);
 }
 
 /** The shared square CIC corner notice: heading, body lines and a 44px dismiss control. */
-export default function CicNotice({ role, tone, heading, dismissLabel, onDismiss, children }: CicNoticeProps) {
+export default function CicNotice({
+  role, tone, heading, dismissLabel, onDismiss, children, reserveSpace = false,
+}: CicNoticeProps) {
+  useNoticeClearance(reserveSpace);
   return createPortal(
     <aside className="cic-notice cic-frame" data-tone={tone} role={role}>
       <strong>{heading}</strong>
