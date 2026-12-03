@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { lazy, Suspense, type ComponentType } from 'react';
+import { useScrollableTabStop } from '@/hooks/useScrollableTabStop';
 import PressConfetti from './PressConfetti';
 import PressDispatch from './PressDispatch';
 import RoleAssignment from './RoleAssignment';
@@ -86,6 +87,7 @@ export default function ShuttleConsoleTemplate({
   permissionedDismantling,
   returnTo,
 }: Props) {
+  const instrumentsRail = useScrollableTabStop<HTMLElement>();
   const host = SHIPS.find((ship) => ship.id === docking?.shipId);
   const location = docking ? `Docked // ${host?.name ?? docking.shipId}` : 'In transit';
   const workspaceCapabilities = controlPreview ? [] : shuttle.capabilities.filter(capability => SHUTTLE_CAPABILITIES[capability].placement === 'workspace');
@@ -197,8 +199,9 @@ export default function ShuttleConsoleTemplate({
       </section>
 
       {/* #655 mn3: on a desktop with enlarged text the rail scrolls on its own, so it takes
-          keyboard focus (Safari's Option-Tab skips a scroller that does not). */}
-      <aside className="ship-console__instruments" tabIndex={0} aria-label={`${shuttle.consoleName} instruments`}>
+          keyboard focus (Safari's Option-Tab skips a scroller that does not); #617: only there. */}
+      <aside className="ship-console__instruments" ref={instrumentsRail.ref} tabIndex={instrumentsRail.tabIndex}
+        aria-label={`${shuttle.consoleName} instruments`}>
         <section className="ship-shuttlebay shuttle-console__systems cic-frame" aria-label="Shuttle systems">
           <p className="ship-shuttlebay__eyebrow">Navigation // live position</p>
           <h2>Shuttle status</h2>

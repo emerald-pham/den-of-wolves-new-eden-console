@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import LostCraftNotice from '@/components/LostCraftNotice';
+import { useScrollableTabStop } from '@/hooks/useScrollableTabStop';
 import { useConsoleStationEntry } from '@/lib/useConsoleStationEntry';
 import { createPortal } from 'react-dom';
 import { Link, Navigate, useParams } from 'react-router-dom';
@@ -75,6 +76,7 @@ function currentTableShipForPlayer(player: Player): string | undefined {
 }
 
 export default function ShipConsole({ observer = false }: { observer?: boolean }) {
+  const instrumentsRail = useScrollableTabStop<HTMLElement>();
   const { shipId, roleId } = useParams();
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
@@ -730,8 +732,9 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
         </section>
       </section>
       {/* #655 mn3: on a desktop with enlarged text the rail scrolls on its own, so it takes
-          keyboard focus (Safari's Option-Tab skips a scroller that does not). */}
-      <aside className="ship-console__instruments" tabIndex={0} aria-label={`${ship.name} instruments`}>
+          keyboard focus (Safari's Option-Tab skips a scroller that does not); #617: only there. */}
+      <aside className="ship-console__instruments" ref={instrumentsRail.ref} tabIndex={instrumentsRail.tabIndex}
+        aria-label={`${ship.name} instruments`}>
         <PursuitTracker
           currentTurn={session.currentTurn ?? 1}
           shipId={ship.id}
