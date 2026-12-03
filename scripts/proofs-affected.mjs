@@ -37,7 +37,23 @@ export function pathSegments(source) {
   return segments;
 }
 
-const LOCAL_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
+const LOCAL_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
+
+/**
+ * The repository paths a module may name with a relative import or require.
+ * Compiled Functions (`functions/lib/x.js`) map back to their source
+ * (`functions/src/x.ts`).
+ */
+function importTargets(path, source) {
+  const targets = [];
+  for (const [, specifier] of source.matchAll(LOCAL_IMPORT)) {
+    const target = posix.normalize(posix.join(posix.dirname(path), specifier));
+    const compiled = /^functions\/lib\/(.+)\.js$/.exec(target);
+    if (compiled) targets.push(`functions/src/${compiled[1]}.ts`);
+    targets.push(target, `${target}.ts`, `${target}.mjs`, `${target}.js`);
+  }
+  return targets;
+}
 
 /** The runner and every local module it imports, transitively, that `sources` holds. */
 function closure(runner, sources) {
@@ -47,11 +63,8 @@ function closure(runner, sources) {
     const path = pending.pop();
     if (seen.has(path) || sources[path] === undefined) continue;
     seen.add(path);
-    for (const [, specifier] of sources[path].matchAll(LOCAL_IMPORT)) {
-      const target = posix.normalize(posix.join(posix.dirname(path), specifier));
-      for (const candidate of [target, `${target}.ts`, `${target}.mjs`, `${target}.js`]) {
-        if (sources[candidate] !== undefined) pending.push(candidate);
-      }
+    for (const target of importTargets(path, sources[path])) {
+      if (sources[target] !== undefined) pending.push(target);
     }
   }
   return [...seen];
@@ -64,22 +77,29 @@ function closure(runner, sources) {
  * runner or a local module it imports (runners pass callable names as
  * strings). It reads a projection when the projection's Firestore path
  * segment appears in a string or template literal there. It is also listed
- * when the runner or one of those modules is itself in `changedFiles`.
+ * when the runner or one of those modules is itself in `changedFiles`, or
+ * when one of them loads a Functions module in `modules` directly (from
+ * source or compiled `functions/lib`), as runners that call handlers
+ * in-process do.
  *
  * @param {{ callables?: Iterable<string>, projections?: Iterable<string>,
- *   changedFiles?: Iterable<string>, sources: Record<string, string> }} input
+ *   changedFiles?: Iterable<string>, modules?: Iterable<string>,
+ *   sources: Record<string, string> }} input
  *   `sources` maps repository paths to text for every runner and the local
  *   modules they import.
  * @returns {{ runner: string, reasons: string[] }[]} sorted by runner path.
  */
-export function affectedRunners({ callables = [], projections = [], changedFiles = [], sources }) {
+export function affectedRunners({ callables = [], projections = [], changedFiles = [], modules = [], sources }) {
   const changed = new Set(changedFiles);
+  const affectedModules = new Set(modules);
   const names = [...new Set(callables)].map((name) => [name, tokenPattern(name)]);
   const documents = [...new Set(projections)];
   const result = [];
   for (const runner of Object.keys(sources).filter(isRunner).sort()) {
     const files = closure(runner, sources);
     const reasons = files.filter((file) => changed.has(file)).sort().map((file) => `changed ${file}`);
+    const loaded = new Set(files.flatMap((file) => importTargets(file, sources[file])));
+    for (const module of [...affectedModules].sort()) if (loaded.has(module)) reasons.push(`loads ${module}`);
     for (const [name, pattern] of names) {
       if (files.some((file) => pattern.test(sources[file]))) reasons.push(`calls ${name}`);
     }
