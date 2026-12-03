@@ -779,6 +779,35 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(await h.read(paths().detail)).toEqual({ ...committedDetail, createdAt: expect.anything() });
     });
 
+    // #115 review N3: a backfill records when the command was committed, not
+    // when it was retried, so the receipts panel keeps it in its original place.
+    it('a replay backfills its audit and facilitator detail with the receipt\'s commit time, not the replay\'s (#115)', async () => {
+      await advance({ declaredDetail: true });
+      await h.remove(paths().audit);
+      await h.remove(paths().detail);
+      const receipt = await h.read(paths().receipt) as Record<string, unknown>;
+      await h.seed(paths().receipt, { ...receipt, createdAt: 'committed-earlier' });
+
+      await expect(advance({ declaredDetail: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().audit)).toMatchObject({ createdAt: 'committed-earlier' });
+      expect(await h.read(paths().detail)).toMatchObject({ createdAt: 'committed-earlier' });
+    });
+
+    // #115 review N2: a reply committed before its action declared a detail may
+    // hold values a detail cannot. The exact retry still answers with the stored
+    // reply; it only skips the detail.
+    it('an exact replay still answers when its stored reply cannot form the facilitator detail it lacks (#115)', async () => {
+      await advance({ declaredDetail: true });
+      await h.remove(paths().detail);
+      const receipt = await h.read(paths().receipt) as Record<string, unknown>;
+      const deep = { a: { b: { c: { d: { e: { f: { g: { h: { i: { j: 1 } } } } } } } } } };
+      const stored = { ...(receipt.result as Record<string, unknown>), legacyNote: deep };
+      await h.seed(paths().receipt, { ...receipt, result: stored });
+
+      await expect(advance({ declaredDetail: true })).resolves.toEqual({ outcome: 'replayed', reply: stored });
+      expect(await h.read(paths().detail)).toBeUndefined();
+    });
+
     it('an action that declares its detail writes none for a stale reply, and a preflight leaves a missing one to the transaction (#115)', async () => {
       await h.seed(paths().session, { counter: 0, revision: 3 });
       await expect(advance({ declaredDetail: true })).resolves.toMatchObject({ outcome: 'stale' });
