@@ -2931,12 +2931,14 @@ export const ACTION_ADMISSION = {
       're-checked at once. In-play refusal: after the ' +
       'quarantine limit (#595), requireShipInPlay refuses a handoff or reclaim that would dock the shuttle at a ship out of the ' +
       'fleet\'s play; a shuttle already docked there may still be handed to a ship in play (#598).' +
-      ' While the fleet is split (#647), a reclaim or hand-off needs the craft\'s current dock, its new dock and the new holder in the owner\'s current part of the fleet.',
+      ' While the fleet is split (#647), a reclaim or hand-off needs the craft\'s current dock, its new dock and the new holder in the owner\'s current part of the fleet.' +
+      ' A hold\'s remedy changes custody only, so its recipient needs no ship the craft could dock at (#624).',
     openQuestion: 'The printed owner role, not the current control holder, is the player who may ' +
       'transfer control.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement, a player presenting a GM ' +
       'instance (permission-denied), an unavailable or ambiguous printed owner (failed-precondition), then a ' +
-      'player who is not that printed owner (permission-denied).',
+      'player who is not that printed owner (permission-denied). A verified facilitator\'s reclaim of a craft ' +
+      'whose printed owner role nobody holds is admitted and leaves the craft with no custody, as it starts (#624).',
   },
   transferVipCard: {
     actor: [['active-player', 'player-role'], ['active-player', 'verified-facilitator']],

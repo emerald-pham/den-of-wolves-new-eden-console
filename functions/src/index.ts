@@ -7416,10 +7416,8 @@ type ShuttleControlReply = Readonly<{
   action: 'handoff' | 'reclaim';
   shuttleId: string;
   previousHolderUid: string;
-  holderUid: string;
-  ownerUid: string;
   revision: number;
-}>;
+} & ({ holderUid: string; ownerUid: string } | { released: true })>;
 
 function shuttleOwnerRoleForPlayer(player: DocumentSnapshot): string | undefined {
   const assigned = player.get('assignedRoleId');
@@ -7505,6 +7503,22 @@ function retainedShuttleTransitionForDestruction(
   const shipName = (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[destroyedHostShipId] ?? destroyedHostShipId;
   const refuse = (shuttleId: string): never => {
     const craftName = craftLabelForRefusal(shuttleId);
+    // #624: with its printed owner's role unseated there is nobody to hand the
+    // craft back to; the facilitator's reclaim leaves it unheld, as it starts.
+    const ownerRoleId = enabledCraft.get(shuttleId)?.ownerRoleId;
+    if (ownerRoleId !== undefined && !roster.some((player) => shuttleOwnerRoleForPlayer(player) === ownerRoleId)) {
+      const refusal = commandError(
+        'failed-precondition',
+        `The ${craftName} custody record does not match this session's players, and nobody holds its printed ` +
+          `owner's role, so ${shipName} cannot be destroyed with it aboard. ` +
+          `${remedyTiming === 'wolf-attack-hold' ? 'Have' : 'In the Coordination Phase, have'} the facilitator ` +
+          'use Reclaim control in Shuttle control, which leaves it with no holder, as it starts. ' +
+          (remedyTiming === 'wolf-attack-hold' ? 'The craft stays docked where it is.' : 'Then try again.'),
+        'conflict',
+      );
+      Object.defineProperty(refusal, 'unseatedOwnerCraftId', { value: shuttleId });
+      throw refusal;
+    }
     throw commandError(
       'failed-precondition',
       `The ${craftName} custody record does not match this session's players, so ${shipName} cannot be ` +
@@ -7750,6 +7764,19 @@ function shuttleControlOwner(players: readonly DocumentSnapshot[], shuttleId: st
   return { ownerRoleId, ownerUid, owner: rosterPlayerDocs.find((player) => player.id === ownerUid)!, roleHolders };
 }
 
+/**
+ * #624: the craft's printed owner role is in the catalog but no rostered
+ * player holds it. Such a craft starts with no custody (`initialShuttleControl`),
+ * so a custody record naming someone else has no printed owner to return to.
+ */
+function shuttlePrintedOwnerUnseated(players: readonly DocumentSnapshot[], shuttleId: string): boolean {
+  const ownerRoleId = ROLE_OWNED_CRAFT_CATALOG.find((craft) =>
+    craft.id === shuttleId && craft.kind === 'shuttle')?.ownerRoleId;
+  return ownerRoleId !== undefined && !players.some((player) =>
+    player.exists && player.get('role') === 'player' && !isKickedRecord(player) &&
+    shuttleOwnerRoleForPlayer(player) === ownerRoleId);
+}
+
 /** The shuttle's recipient: an active player record, or undefined. */
 function connectedShuttleRecipient(players: readonly DocumentSnapshot[], targetUid: string): DocumentSnapshot | undefined {
   const target = players.filter((player) => isActiveSessionMember(player)).find((player) => player.id === targetUid);
@@ -7825,6 +7852,9 @@ export const transferShuttleControlCommand = onCall<{
   let heldCraftIds: ReadonlySet<string> = new Set();
   // A facilitator's handoff that is a Wolf custody hold's remedy (b2fix5 R1).
   let remedyTransfer = false;
+  // #624: a facilitator's reclaim of a craft whose printed owner is unseated
+  // leaves it unheld, as such a craft starts.
+  let releaseUnseated = false;
   const committed = await db.runTransaction(async tx => {
     const [session, actor, players, instance, wolfAttack] = await Promise.all([
       tx.get(sessionRef),
@@ -7853,6 +7883,34 @@ export const transferShuttleControlCommand = onCall<{
       if (!control) throw new Error('Shuttle control is read only after the transfer preconditions.');
       return control;
     };
+    // #624: the craft stays docked where it is with no custody; nothing moves,
+    // so no visit, quarantine or host check applies.
+    const releaseUnseatedOwnerCraft = (): CommandStepResult<ShuttleControlReply> => {
+      const current = shuttles()[data.shuttleId]!;
+      const dock = rawDockings.filter((entry) => entry.shuttleId === data.shuttleId);
+      if (dock.length !== 1) {
+        throw commandError('failed-precondition', 'The shuttle has no unique current dock.', 'conflict');
+      }
+      const remaining = Object.fromEntries(Object.entries(shuttles())
+        .filter(([shuttleId]) => shuttleId !== data.shuttleId));
+      const reply: ShuttleControlReply = {
+        status: 'committed', sessionId: data.sessionId, requestId: data.requestId, action: 'reclaim',
+        shuttleId: data.shuttleId, previousHolderUid: current.holderUid, released: true,
+        revision: current.revision + 1,
+      };
+      const writes = recordCommandWrites();
+      writes.update(sessionRef, { shuttleControl: remaining });
+      writes.delete(departureRef);
+      writes.set(auditRef, {
+        type: 'shuttle-control-audit', sessionId: data.sessionId, requestId: data.requestId,
+        shuttleId: data.shuttleId, action: 'reclaim', actorUid: uid, actorRole: 'facilitator',
+        ownerUid: null, previousHolderUid: current.holderUid, holderUid: null,
+        previousHostShipId: dock[0]!.shipId, hostShipId: dock[0]!.shipId,
+        previousRevision: current.revision, revision: current.revision + 1,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      return { kind: 'commit', reply, writes: writes.writes };
+    };
     const { reply } = await runCommandReceipt<ShuttleControlReply>(tx, db, {
       admission: {
         action: 'transferShuttleControlCommand',
@@ -7864,6 +7922,11 @@ export const transferShuttleControlCommand = onCall<{
           requirePlayerReplacementSettled(actor);
           if (!actorIsFacilitator && data.instanceId !== undefined) {
             throw new HttpsError('permission-denied', 'A connected player or facilitator is required.');
+          }
+          if (actorIsFacilitator && data.action === 'reclaim' &&
+              shuttlePrintedOwnerUnseated(players.docs, data.shuttleId)) {
+            releaseUnseated = true;
+            return;
           }
           printed = shuttleControlOwner(players.docs, data.shuttleId);
           if (!actorIsFacilitator && uid !== printed.ownerUid) {
@@ -7914,6 +7977,10 @@ export const transferShuttleControlCommand = onCall<{
               'conflict',
             );
           }
+          // A craft whose printed owner is unseated has no starting custody to build.
+          if (!control?.[data.shuttleId] && releaseUnseated) {
+            throw commandError('failed-precondition', 'Shuttle control is unavailable.', 'conflict');
+          }
           if (!control?.[data.shuttleId]) {
             const dockedShuttleIds = new Set(dockings.map((docking) => docking.shuttleId));
             const enabledCraft = roleOwnedCraftForRoles(activeRoleIds)
@@ -7941,6 +8008,7 @@ export const transferShuttleControlCommand = onCall<{
         isRecord(value) && value.sessionId === data.sessionId && value.shuttleId === data.shuttleId,
       replayed: (stored) => ({ ...stored, status: 'replayed' }),
       step: (): CommandStepResult<ShuttleControlReply> => {
+        if (releaseUnseated) return releaseUnseatedOwnerCraft();
         const { ownerRoleId, ownerUid, owner: ownerRecord } = owner();
         const current = shuttles()[data.shuttleId]!;
         const targetUid = data.action === 'reclaim' ? ownerUid : data.targetUid!;
@@ -29465,10 +29533,15 @@ async function reconcileWolfAttackBoarding(
         'wolf-attack-hold'),
     })).filter(({ transition }) => transition !== undefined);
   } catch (error) {
+    const unseatedOwner = isRecord(error) && typeof error.unseatedOwnerCraftId === 'string';
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
-      remedy: 'Fix the craft custody named above: in Shuttle control, the facilitator uses Hand off control to ' +
-        "give it to a connected player in its printed owner's fleet group, which is allowed while this hold " +
-        "stands. The craft stays docked where it is, and the attack finishes as soon as that is done.",
+      remedy: unseatedOwner
+        ? 'Fix the craft custody named above: in Shuttle control, the facilitator uses Reclaim control, which ' +
+          'is allowed while this hold stands and leaves the craft with no holder. The craft stays docked where ' +
+          'it is, and the attack finishes as soon as that is done.'
+        : 'Fix the craft custody named above: in Shuttle control, the facilitator uses Hand off control to ' +
+          "give it to a connected player in its printed owner's fleet group, which is allowed while this hold " +
+          "stands. The craft stays docked where it is, and the attack finishes as soon as that is done.",
       ...(heldFinalization ? {} : {
         keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt } },
       }) });
