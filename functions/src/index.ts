@@ -3061,10 +3061,11 @@ async function missionOpportunityForMovement(
   sourceTransitionId: string,
 ): Promise<MissionOpportunityEligibility | undefined> {
   let opportunity: MissionOpportunityEligibility | undefined;
+  const group = movementFleetGroup(groups, shipId);
   try {
     opportunity = firstArrivalMissionOpportunity({
       chart,
-      group: movementFleetGroup(groups, shipId),
+      group,
       coordinates: navigationBeforeMove.shipGalacticCoordinates,
       systemHistory: navigationBeforeMove.systemHistory,
       movedShipId: shipId,
@@ -3080,6 +3081,12 @@ async function missionOpportunityForMovement(
     );
   }
   if (!opportunity) return undefined;
+  // #620 (risk review 7): a merged fleet gets exactly what an unsplit fleet would, so a site a
+  // part of its lineage already started (J and K: this cycle) opens no second arrival.
+  const lineageStarts = await Promise.all(
+    lineageMissionStartIds(opportunity, group.mergedGroupIds ?? [], cycle).map((id) =>
+      tx.get(db.doc(`sessions/${sessionId}/missionStartSnapshots/${id}`))));
+  if (lineageStarts.some((start) => start.exists)) return undefined;
   const legacyOpportunity = legacyCycleRepeatableMissionOpportunity(opportunity);
   if (legacyOpportunity) {
     const legacyStored = await tx.get(db.doc(
