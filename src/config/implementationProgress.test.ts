@@ -1,10 +1,13 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CHANGELOG } from '../changelog';
 import {
   formatImplementationProgress,
   readImplementationProgress,
+  readReleasedVersion,
   validateImplementationProgress,
   validateReleaseFragment,
 } from '../../scripts/validate-implementation-progress.mjs';
@@ -15,6 +18,36 @@ const catalog = JSON.parse(inputs.catalogSource) as {
   prompts: Array<{ id: string; status: string; changeClass: string; releases: string[]; evidenceIds: string }>;
   evidence: Array<Record<string, string>>;
 };
+type Prompts = Array<{ id: string; status: string }>;
+const tally = (prompts: Prompts) => {
+  const count = (status: string) => prompts.filter(row => row.status === status).length;
+  return {
+    done: count('done'), partial: count('partial'), active: count('in-progress'),
+    missing: count('missing'), blocked: count('blocked'), total: prompts.length,
+  };
+};
+/**
+ * The changelog as a release writes it: the current entry records the given catalog's counts. Tests start
+ * from this instead of the checked-in entry, which lags the catalog between a closeout and the next release.
+ */
+const releasedChangelog = (prompts: Prompts, override: Partial<{ percentage: string }> = {}) => {
+  const counts = tally(prompts);
+  const percentage = override.percentage ?? `${((counts.done / counts.total) * 100).toFixed(2)}%`;
+  return inputs.changelogSource.replace(/implementationProgress:\s*{[\s\S]*?}/, `implementationProgress: {
+      completed: ${counts.done}, total: ${counts.total}, percentage: '${percentage}',
+      done: ${counts.done}, partial: ${counts.partial}, active: ${counts.active}, missing: ${counts.missing}, blocked: ${counts.blocked},
+    }`);
+};
+const released = () => structuredClone(catalog) as unknown as { prompts: Prompts };
+/** Validate against a changelog; by default its current entry's version is the released one on main. */
+const validate = (
+  edited: { prompts: Prompts },
+  changelogSource: string,
+  releasedVersion: string | null = inputs.applicationVersion,
+) => validateImplementationProgress({
+  ...inputs, catalogSource: JSON.stringify(edited), changelogSource, releasedVersion,
+});
+
 const pc09Ids = '471 472 473 580 605a 474 475 476 477 478 479 480 481 482 483 484 490 491 492 493 494 621 214 503a 506 508 513 514 516 517 519 520 521 521a 521b 524 645 523b 523c 524b 524c 524d 528 529 537 538 539 540 180'.split(' ');
 
 describe('catalog-backed implementation progress', () => {
@@ -52,7 +85,8 @@ describe('catalog-backed implementation progress', () => {
     expect(pc08?.implementationProgress).toMatchObject({
       completed: 654, total: 751, percentage: '87.08%', partial: 10, missing: 87,
     });
-    expect(catalog.prompts.filter(row => row.status === 'done' && !pc09Ids.includes(row.id))).toHaveLength(666);
+    expect(catalog.prompts.filter(row => row.status === 'done' && !pc09Ids.includes(row.id)))
+      .toHaveLength(tally(catalog.prompts).done - pc09Ids.length);
     expect(CHANGELOG.find(entry => entry.version === '0.5.65')?.implementationProgress?.completed).toBe(605);
     expect(CHANGELOG.find(entry => entry.version === '0.5.66')?.implementationProgress?.completed).toBe(605);
     expect(pc08?.implementationPrompts?.map(String)).not.toContain('605a');
@@ -70,16 +104,21 @@ describe('catalog-backed implementation progress', () => {
       completed: 703, total: 751, percentage: '93.61%',
       done: 703, partial: 6, active: 0, missing: 42, blocked: 0,
     });
-    expect(catalog.prompts.filter(row => row.status === 'done')).toHaveLength(715);
-    expect(catalog.prompts.filter(row => row.status === 'partial')).toHaveLength(15);
-    expect(catalog.prompts.filter(row => row.status === 'missing')).toHaveLength(21);
+    const now = tally(catalog.prompts);
+    const recorded = CHANGELOG[0]?.implementationProgress;
+    if (!recorded) throw new Error('Expected the current release entry to record its progress.');
+    expect(now.total).toBe(recorded.total);
+    expect(now.done).toBeGreaterThanOrEqual(recorded.done);
+    expect(now.done + now.partial + now.active).toBeGreaterThanOrEqual(recorded.done + recorded.partial + recorded.active);
     expect(catalog.prompts.find(row => row.id === '605a')?.evidenceIds.split(';'))
       .toContain('E-PC09-P605A-ACTIVATION-20261004');
   });
 
   it('derives the current summary from the catalog and requires the current changelog totals to match', () => {
-    const result = validateImplementationProgress(inputs);
+    const live = validateImplementationProgress(inputs);
+    const result = validate(released(), releasedChangelog(catalog.prompts));
 
+    expect(live.errors).toEqual([]);
     expect(result.errors).toEqual([]);
     expect(result.summary?.total).toBe(catalog.prompts.length);
     expect(formatImplementationProgress(result.summary)).toContain(
@@ -90,18 +129,18 @@ describe('catalog-backed implementation progress', () => {
       completed: result.summary?.complete,
       total: result.summary?.total,
       blocked: result.summary?.blocked,
+      state: 'current',
     });
   });
 
   it('accepts a one-field status edit and derives all lifecycle metadata from it', () => {
-    const edited = structuredClone(catalog) as unknown as {
-      prompts: Array<{ id: string; status: string }>;
-    };
+    const edited = released();
+    const changelogSource = releasedChangelog(edited.prompts);
     const target = edited.prompts[0];
     if (!target) throw new Error('Catalog fixture has no first prompt.');
-    const before = validateImplementationProgress({ ...inputs, catalogSource: JSON.stringify(edited) });
+    const before = validate(edited, changelogSource);
     target.status = target.status === 'done' ? 'partial' : 'done';
-    const after = validateImplementationProgress({ ...inputs, catalogSource: JSON.stringify(edited) });
+    const after = validate(edited, changelogSource);
 
     expect(before.errors).toEqual([]);
     expect(after.errors.join('\n')).toContain('changelog');
@@ -150,6 +189,82 @@ describe('catalog-backed implementation progress', () => {
 
     expect(result.errors).toEqual([]);
     expect(result.fragment.validated).toBe(true);
+  });
+
+  describe('after a verified closeout, before the next release entry', () => {
+    it('reports a closeout since the release as awaiting the next release entry, not a mismatch', () => {
+      const edited = released();
+      const changelogSource = releasedChangelog(edited.prompts);
+      const atRelease = validate(edited, changelogSource);
+      const target = edited.prompts.find(row => row.status === 'missing');
+      if (!target) throw new Error('Catalog fixture has no missing prompt to close.');
+      target.status = 'done';
+
+      const afterCloseout = validate(edited, changelogSource);
+
+      expect(atRelease.errors).toEqual([]);
+      expect(atRelease.releaseProgress?.state).toBe('current');
+      expect(afterCloseout.errors).toEqual([]);
+      expect(afterCloseout.releaseProgress?.state).toBe('closeout-awaiting-release-entry');
+      expect(afterCloseout.notices?.join('\n')).toMatch(
+        new RegExp(`changelog ${inputs.applicationVersion.replaceAll('.', '\\.')} .*closeout.*next release entry`),
+      );
+    });
+
+    it('reports a count that no closeout since the release explains as a real mismatch', () => {
+      const reopened = released();
+      const changelogSource = releasedChangelog(reopened.prompts);
+      const target = reopened.prompts.find(row => row.status === 'done');
+      if (!target) throw new Error('Catalog fixture has no done prompt to reopen.');
+      target.status = 'missing';
+      const ahead = released();
+      const closed = ahead.prompts.find(row => row.status === 'missing');
+      if (!closed) throw new Error('Catalog fixture has no missing prompt to close.');
+      const miswritten = releasedChangelog(ahead.prompts, { percentage: '1.00%' });
+      closed.status = 'done';
+
+      for (const result of [validate(reopened, changelogSource), validate(ahead, miswritten)]) {
+        expect(result.releaseProgress?.state).toBe('mismatch');
+        expect(result.errors.join('\n')).toContain('but the ledger has');
+        expect(result.errors.join('\n')).toContain('real mismatch');
+        expect(result.notices ?? []).toEqual([]);
+      }
+    });
+
+    it('holds a new, unreleased entry to the catalog counts, so stale counts there are a real mismatch', () => {
+      const edited = released();
+      const staleEntry = releasedChangelog(edited.prompts);
+      const target = edited.prompts.find(row => row.status === 'missing');
+      if (!target) throw new Error('Catalog fixture has no missing prompt to close.');
+      target.status = 'done';
+
+      for (const releasedVersion of ['0.0.1', null]) {
+        const result = validate(edited, staleEntry, releasedVersion);
+        expect(result.releaseProgress?.state).toBe('mismatch');
+        expect(result.errors.join('\n')).toContain('but the ledger has');
+        expect(result.errors.join('\n')).toContain('real mismatch');
+        expect(result.errors.join('\n')).toContain('not released');
+        expect(result.notices ?? []).toEqual([]);
+      }
+    });
+
+    it('takes the released version from origin/main, and has none without it', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const repo = mkdtempSync(join(tmpdir(), 'released-version-'));
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+      try {
+        git('init', '-q');
+        writeFileSync(join(repo, 'package.json'), JSON.stringify({ version: '1.2.3' }));
+        git('add', 'package.json');
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'release');
+        expect(readReleasedVersion({ cwd: repo })).toBeNull();
+        git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+        writeFileSync(join(repo, 'package.json'), JSON.stringify({ version: '1.2.4' }));
+        expect(readReleasedVersion({ cwd: repo })).toBe('1.2.3');
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+      }
+    });
   });
 
   it('reads the catalog as an explicit input while preserving historical changelog text', () => {

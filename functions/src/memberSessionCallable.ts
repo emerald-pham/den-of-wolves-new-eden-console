@@ -129,8 +129,11 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         };
       }
       if (!Array.isArray(scope.vesselIds)) throw new HttpsError('failed-precondition', 'Session roster is unavailable.');
-      if (scope.groupId !== 'gm' && session.get('fleetPartitionRevision') !== undefined &&
-          isUnplacedSplitJoiner(actor.data(), groups.docs.length > 1)) scope = { ...scope, vesselIds: [] };
+      // #649/#654: a mid-split joiner with no role waits in a holding area and
+      // belongs to no part: no ships, no part's broadcasts and no part's records.
+      const awaitingPlacement = scope.groupId !== 'gm' && session.get('fleetPartitionRevision') !== undefined &&
+        isUnplacedSplitJoiner(actor.data(), groups.docs.length > 1);
+      if (awaitingPlacement) scope = { ...scope, vesselIds: [], awaitingPlacement: true };
       const craftIds = scope.vesselIds.length === 0 ? [] : departures.docs.flatMap(departure =>
         departure.get('fleetGroupId') === scope.groupId &&
         ['requested', 'in-transit'].includes(String(departure.get('status')))
@@ -156,7 +159,8 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         activeConsoleRoleId: actor.get('activeConsoleRoleId') ?? null,
         session: withReaderDebrief(session, wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
           presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
-          ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId) })) as Record<string, unknown>,
+          ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId),
+          ...(awaitingPlacement ? { fleetGroupVesselIds: [] } : {}) })) as Record<string, unknown>,
         scope.groupId),
       };
     }, { readOnly: true });

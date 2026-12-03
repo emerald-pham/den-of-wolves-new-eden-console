@@ -43,6 +43,16 @@ const connectedPlayer = (uid: string): Player => ({
   joinedAt: '2026-01-01T00:00:00.000Z',
 });
 
+/**
+ * The progress the current release entry records. The changelog-totals check ties it to the catalog, so these
+ * tests follow each release instead of pinning one release's counts.
+ */
+function currentReleaseProgress() {
+  const progress = CHANGELOG[0]?.implementationProgress;
+  if (!progress) throw new Error('Expected the current release entry to record its progress.');
+  return progress;
+}
+
 beforeEach(() => {
   useSessionStore.getState().reset();
   useSessionStore.getState().setSession({
@@ -668,8 +678,12 @@ it('opens a readable changelog in a bounded scroll region from settings', async 
   expect(toggle).toHaveAttribute('aria-expanded', 'true');
   expect(screen.getByRole('heading', { name: 'Changelog' })).toBeVisible();
   expect(screen.getByRole('region', { name: /changelog entries/i })).toBeVisible();
-  expect(await screen.findByText(/current build catalog: 714 of 751 complete \(95\.07%\)/i)).toBeVisible();
-  expect(screen.getByText(/11 partial · 26 not yet implemented/i)).toBeVisible();
+  const current = currentReleaseProgress();
+  expect(await screen.findByText(
+    `Current build catalog: ${current.completed} of ${current.total} complete (${current.percentage})`,
+    { exact: false },
+  )).toBeVisible();
+  expect(screen.getByText(`${current.partial} partial · ${current.missing} not yet implemented`, { exact: false })).toBeVisible();
   expect(await screen.findByRole('heading', { name: `Build ${APP_VERSION}` })).toBeVisible();
   expect(screen.getByText(/read what changed without leaving your session/i)).toBeVisible();
   expect(screen.queryByText(/component|refactor|typescript/i)).not.toBeInTheDocument();
@@ -788,8 +802,9 @@ it('renders current and retained repair history with progress and keyboard stop 
   expect(within(previousRechargeEntry).getByText(
     'A stale recharge does not spend resources or add a charge.',
   )).toBeVisible();
+  const current = currentReleaseProgress();
   expect(within(newestEntry).getByText(
-    '714 of 751 planned items are complete in the catalog snapshot used to build this release (95.07%).',
+    `${current.completed} of ${current.total} planned items are complete in the catalog snapshot used to build this release (${current.percentage}).`,
   )).toBeVisible();
   const completedPc08Entry = releaseHeading('Build 0.5.67').closest('article');
   if (!completedPc08Entry) throw new Error('Expected the preserved 0.5.67 PC08 release entry.');
@@ -1171,4 +1186,27 @@ it('shows an update prompt without blocking the current session surface', async 
   expect(screen.getByText('Update available // apply when ready')).toBeVisible();
   expect(screen.getByRole('button', { name: /apply update/i })).toBeVisible();
   expect(screen.getByRole('button', { name: /settings/i })).toBeVisible();
+});
+
+it('reopens the personnel count when a member held for placement mid-split is given a role in the same group (#654)', async () => {
+  // A mid-split joiner waits in fleet-1 with no role; the rules deny them the roster until they are placed.
+  useSessionStore.getState().setSession({ ...useSessionStore.getState().session!, phase: 'active', fleetPartitionRevision: 1 });
+  useSessionStore.getState().setMe({ ...connectedPlayer('u1'), fleetGroupId: 'fleet-1', assignedRoleId: null, replacementRoleId: null });
+  const listeners: Array<{ onPlayers: (players: readonly Player[]) => void; ended: boolean }> = [];
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
+    const listener = { onPlayers, ended: false };
+    listeners.push(listener);
+    return () => { listener.ended = true; };
+  });
+  const open = () => listeners.filter((listener) => !listener.ended);
+  render(<MemoryRouter><AppHeader /></MemoryRouter>);
+  await act(async () => { await Promise.resolve(); });
+  act(() => open().forEach((listener) => { listener.ended = true; listener.onPlayers([]); }));
+
+  // The facilitator places them with a ship that fleet-1 holds: the group does not change.
+  act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, replacementRoleId: 'admiral' }));
+  await act(async () => { await Promise.resolve(); });
+  act(() => open().forEach((listener) => listener.onPlayers([connectedPlayer('u1'), connectedPlayer('u2')])));
+
+  expect(await screen.findByText('2 connected to CIC')).toBeVisible();
 });

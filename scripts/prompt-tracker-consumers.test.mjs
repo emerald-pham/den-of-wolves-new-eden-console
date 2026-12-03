@@ -22,9 +22,11 @@ test('generated views use one tracker-resolved catalog snapshot', async () => {
 
     const sourceCatalog = loadPromptCatalog();
     const catalog = structuredClone(sourceCatalog);
-    const prompt = catalog.prompts.find(({ id }) => id === '181');
-    assert.equal(prompt.status, 'missing');
+    // Any still-missing prompt will do, so a closeout of one never breaks this test.
+    const prompt = catalog.prompts.find(({ status }) => status === 'missing');
+    assert.ok(prompt, 'the saved catalog has a missing prompt to move');
     prompt.status = 'partial';
+    const count = (status) => sourceCatalog.prompts.filter((row) => row.status === status).length;
     await writeFile(resolve(cwd, 'docs/implementation-prompts.json'), stableCatalogJson(sourceCatalog));
 
     await generatePromptViews({ cwd, catalog });
@@ -32,10 +34,11 @@ test('generated views use one tracker-resolved catalog snapshot', async () => {
     const progress = await readFile(resolve(cwd, 'docs/IMPLEMENTATION_PROGRESS.md'), 'utf8');
     const plan = await readFile(resolve(cwd, 'docs/IMPLEMENTATION_PLAN.md'), 'utf8');
     const dependencies = await readFile(resolve(cwd, 'docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md'), 'utf8');
-    assert.match(progress, /715 done · 16 partial · 20 missing/);
-    assert.match(progress, /^\| 181 \| partial \|/m);
-    assert.match(plan, /^- \[ \] Prompt 181$/m);
-    assert.match(dependencies, /^\| 181 \|[^\n]*\| partial \|/m);
+    // The views count the passed catalog, so the moved prompt shifts one from missing to partial.
+    assert.ok(progress.includes(`${count('done')} done · ${count('partial') + 1} partial · ${count('missing') - 1} missing`), progress.slice(0, 400));
+    assert.match(progress, new RegExp(`^\\| ${prompt.id} \\| partial \\|`, 'm'));
+    assert.match(plan, new RegExp(`^- \\[ \\] Prompt ${prompt.id}$`, 'm'));
+    assert.match(dependencies, new RegExp(`^\\| ${prompt.id} \\|[^\\n]*\\| partial \\|`, 'm'));
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
