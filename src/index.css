@@ -7108,7 +7108,7 @@ body {
   background: color-mix(in srgb, var(--cic-void) 97%, transparent);
 }
 /* Bound the fixed two-word GM heading to its actual panel, retaining CIC type. */
-.gm-console > .ship-console__identity { container-type: inline-size; }
+.gm-console > .ship-console__identity { container: gm-console / inline-size; }
 .gm-console > .ship-console__identity > .ship-console__name {
   font-size: min(clamp(3.3rem, 12vw, 8.5rem), 22cqi);
 }
@@ -8160,12 +8160,63 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   .gm-fleet-resource-ship__header h3 { overflow-wrap: break-word; }
 }
 /* The expanded DRADIS: its decorative orientation label moves below Close DRADIS where
-   the two no longer fit side by side. Both are sized in rem, so the query is in rem: at
-   default text it never applies on a 320px phone or wider. */
+   the two no longer fit side by side. Both are sized in rem, so the query is in rem; at
+   default text it applies only where the plot is narrower than 320px (a 320px phone). */
 .ship-plot { container-name: ship-plot; }
-@container ship-plot (width < 17.5rem) {
+@container ship-plot (width < 20rem) {
   .ship-plot[data-expanded='true'] .dradis-label {
     top: calc(max(0.75rem, env(safe-area-inset-top)) + max(44px, 2.15rem + 2px) + 0.35rem);
-    right: max(0.75rem, env(safe-area-inset-right));
   }
+}
+
+/* Ticket 617: the facilitator console on a phone at enlarged text. The console's identity
+   panel is an inline-size container; at default text its content is never under 15rem
+   (240px) on a 320px phone or wider, so none of this applies there. At 150% to 200% text on phones the
+   nested gutters give their width to the text, and body text, notes and counters stop where
+   a 15-letter word (ACKNOWLEDGEMENT) or a six-digit count still fits a line. Rules on :where()
+   apply only to text that inherits its size; classed text keeps its own smaller size. */
+@container gm-console (width < 15rem) {
+  .gm-console .gm-console__module,
+  .gm-console .wolf-amnesty,
+  .gm-console .small-ship-operations__card,
+  .gm-console .same-table-trade-baseline,
+  .gm-console .pursuit-tracker,
+  .gm-console .starmap__readout,
+  .gm-console .gm-next-actions__item { padding-inline: 8px; }
+  .gm-console .gm-next-actions__list { padding-left: 0; }
+  .gm-console .gm-event-alert,
+  .gm-console .gm-fleet-resource-ship__scavenge,
+  .gm-console .boarding-security-workspace__boundary { padding-inline: 8px; }
+  .gm-console .gm-event-alert ul { padding-left: 12px; }
+  .gm-console .starmap__header,
+  .gm-console .starmap__instrument-strip { padding-inline: 8px; }
+  .gm-console .starmap__body { grid-template-columns: minmax(0, 1fr); padding: 8px; }
+  .gm-console .starmap__viewport-chrome { right: 8px; left: 8px; flex-direction: column; gap: 2px; }
+  .gm-console .starmap__viewport-chrome span:last-child { text-align: left; }
+  .gm-console .starmap__projection-note { right: 4px; left: 4px; padding-inline: 4px; }
+
+  :where(.gm-console) :where(p, li, strong, span, dd, td, a, em, small, b) { font-size: min(1em, 6vw); }
+  .gm-console .gm-console__hint { font-size: min(0.66rem, 5.6vw); }
+  .gm-console .gm-console__balance-guidance { font-size: min(0.875rem, 6vw); }
+  .gm-console .gm-console__status,
+  .gm-console .starmap__readout-empty { font-size: min(0.875rem, 6vw); }
+  .gm-console .gm-next-actions__item { font-size: min(0.66rem, 5.6vw); }
+  .gm-console .gm-next-actions__item strong { font-size: min(0.72rem, 5.6vw); }
+  .gm-console .eyebrow { font-size: min(0.68rem, 4.6vw); }
+  .gm-console .cic-overline { font-size: min(0.65rem, 4.8vw); }
+  .gm-console .gm-emergency-pause__warning,
+  .gm-console .gm-emergency-pause__note { font-size: min(0.66rem, 5.2vw); }
+  .gm-console .starmap__instrument-strip strong,
+  .gm-console .starmap__projection-note { font-size: min(0.68rem, 5vw); }
+  .gm-console .starmap__viewport-chrome { font-size: min(0.6rem, 4.5vw); }
+  .gm-console .pursuit-tracker__countdown,
+  .gm-console .pursuit-tracker__countdown strong[data-pending='true'] { font-size: min(0.62rem, 5vw); }
+  /* Player names (a 17-letter surname), ISO deadlines and the boarding boundary note. */
+  .gm-console .gm-event-alert li { font-size: min(1em, 4.8vw); }
+  .gm-console .boarding-security-workspace__boundary { font-size: min(0.78rem, 5.4vw); }
+  .gm-console .gm-wolf-preparation .gm-console__status,
+  .gm-console .gm-wolf-preparation .gm-console__hint { font-size: min(0.68rem, 4.6vw); }
+  /* A counter's value takes the row above its - and + buttons. */
+  .gm-console .ship-counter__controls { grid-template-columns: 1fr 1fr; }
+  .gm-console .ship-counter__controls > strong { grid-column: 1 / -1; grid-row: 1; text-align: center; font-size: min(1em, 8vw); }
 }
