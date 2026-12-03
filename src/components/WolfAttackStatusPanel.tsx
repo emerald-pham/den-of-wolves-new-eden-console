@@ -88,7 +88,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
           range={view.currentStep.endsWith('-range') ? view.currentStep : null} />
       </>}
       {view.lockedDice && view.lockedDice.length > 0 && <>
-        <h3 className="wolf-attack-status__subhead">AEGIS dice, locked</h3>
+        <h3 className="wolf-attack-status__subhead">Dice rolled at each range</h3>
         <WolfLockedDiceList lockedDice={view.lockedDice} />
       </>}
       {view.remainingThreatCount !== undefined && view.returningThreatCount !== undefined &&
