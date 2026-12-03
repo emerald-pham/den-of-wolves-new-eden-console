@@ -310,3 +310,29 @@ it('keeps a DRADIS contact and pursuit marker named for an absorbed part visible
   expect(session).toHaveProperty('dradisContactTriggeredAt');
   expect(session.pursuitEmergencyWindow).toEqual(marker);
 });
+
+// #623: members re-sampled DRADIS and re-read the candidate workspace on every
+// write to the session root, including writes to the other part of a split
+// fleet and writes that changed nothing they can see. The reader returns a
+// per-part change cursor derived only from this member's own projection, so it
+// moves when their part changes and says nothing about how often the other part
+// is written.
+it('#623 returns a change cursor that moves with the member’s own part and not with the other part', async () => {
+  Object.assign(records['sessions/s1']!, { updatedAt: '2026-10-03T01:00:00.000Z' });
+  const first = (await read(request())).session.memberSessionCursor;
+  expect(first).toEqual(expect.any(String));
+
+  // Another part's ship and an unrelated root touch: nothing this member sees changes.
+  for (let write = 1; write <= 3; write += 1) {
+    Object.assign(records['sessions/s1']!, { updatedAt: `2026-10-03T01:00:0${write}.000Z`,
+      shipResources: { aegis: { fuel: 90 - write }, shepherd: { fuel: 3 } } });
+    expect((await read(request())).session.memberSessionCursor).toBe(first);
+  }
+
+  // The member's own ship changes: the cursor moves.
+  Object.assign(records['sessions/s1']!, { updatedAt: '2026-10-03T01:00:09.000Z',
+    shipResources: { aegis: { fuel: 87 }, shepherd: { fuel: 2 } } });
+  const own = (await read(request())).session.memberSessionCursor;
+  expect(own).toEqual(expect.any(String));
+  expect(own).not.toBe(first);
+});

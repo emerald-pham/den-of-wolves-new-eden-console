@@ -24,8 +24,10 @@ export function useFleetGroupNavigation(enabled:boolean,gmViewerShipId?:string):
   Boolean(me?.uid)&& (gm?Boolean(gmViewerShipId&&instance?.uid===me?.uid&&instance.sessionId===session.id):Boolean(me?.fleetGroupId));
  const identity=fresh?JSON.stringify([session?.id,me?.uid,me?.fleetGroupId,me?.role,gmViewerShipId,instance?.id,
   session?.currentTurn,session?.playerDiscovery?.revision,session?.fleetPartitionRevision]):'';
- // Any other session write may move a contact: sample again, keeping the same-audience plot meanwhile.
- const updatedAt=fresh?session?.updatedAt:undefined;
+ // A change this reader can see may move a contact: sample again, keeping the same-audience plot meanwhile.
+ // A member follows the server's per-part cursor, so writes to another part of a split fleet or to
+ // fields this member never sees ask for nothing (#623). Other reads fall back to the root write time.
+ const updatedAt=fresh?session?.memberSessionCursor??session?.updatedAt:undefined;
  const [sample,setSample]=useState<{identity:string;projection:LocalDradisNavigation}>();
  const previousIdentity=useRef(identity);
  const lastRequestAt=useRef(Number.NEGATIVE_INFINITY);

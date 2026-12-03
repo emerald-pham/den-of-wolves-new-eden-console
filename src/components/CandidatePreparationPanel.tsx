@@ -96,6 +96,8 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
   const readBlocker = !started && connection === 'live' && freshness === 'server'
     ? 'Awaiting GM start // candidate operations open from Cycle 1.'
     : 'Reconnect to receive current candidate actions and original results.';
+  // #623: a member follows its per-part cursor, so another part's writes cause no re-read.
+  const changeSignal = session?.memberSessionCursor ?? session?.updatedAt;
   useEffect(() => {
     let cancelled = false; setWorkspace(undefined);
     if (!ready || !groupId) { setPending(undefined); setMessage(''); return; }
@@ -111,7 +113,7 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
       });
     read(0);
     return () => { cancelled = true; if (retry) clearTimeout(retry); };
-  }, [ready, groupId, session?.id, session?.currentTurn, session?.phase, session?.updatedAt,
+  }, [ready, groupId, session?.id, session?.currentTurn, session?.phase, changeSignal,
     me?.uid, me?.role, gmInstance?.id, gmInstance?.uid, gmInstance?.sessionId, gmInstance?.claimedAt, refresh]);
   if (!session || !me || (me.role !== 'gm' && me.role !== 'player')) return null;
   async function execute(attempt: CandidateAttempt) {

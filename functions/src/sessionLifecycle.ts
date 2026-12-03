@@ -1,7 +1,13 @@
 export const SESSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export const PRESENCE_LEASE_MS = 45_000;
-/** Keep repeated heartbeat retries out of the roster/census reconciliation path. */
-export const PRESENCE_RECONCILIATION_INTERVAL_MS = 5_000;
+/**
+ * Keep periodic heartbeats and their retries out of the roster/census
+ * reconciliation path. The app heartbeats every 10 s, so a member reconciles
+ * fully on at most every third heartbeat; the full path reads every player,
+ * secret and the census, and at a full table those read locks held writers
+ * such as resumeSession until Firestore aborted them (#623).
+ */
+export const PRESENCE_RECONCILIATION_INTERVAL_MS = 30_000;
 
 export function deletionDeadline(disconnectedAt: Date): Date {
   return new Date(disconnectedAt.getTime() + SESSION_RETENTION_MS);

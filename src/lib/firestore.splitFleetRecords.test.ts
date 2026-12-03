@@ -234,3 +234,27 @@ it('keeps the reader part\'s counter-ruling notes through the client projection'
   });
   stop();
 });
+
+it('#623 keeps the server per-part change cursor through the client projection', async () => {
+  // The DRADIS hook and the candidate workspace follow this cursor instead of
+  // the session root's updatedAt, so it must reach the painted session.
+  listeners.length = 0;
+  const cursor = 'a'.repeat(64);
+  const call = vi.fn().mockResolvedValue({ data: {
+    type: 'current-member-session', sessionId: 'split-cursor', actorUid: 'u1', groupId: 'fleet-1',
+    connectionGeneration: 1, assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral',
+    session: { name: 'Table', joinCode: '4008', phase: 'active', currentTurn: 2, playerCount: 8,
+      activeRoleIds: recommendedRoleIds(8), ownerUid: 'gm', createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z', fleetPartitionRevision: 1, memberSessionCursor: cursor,
+      activeVesselIds: ['aegis', 'dione', 'shepherd'], broadcastAudience: { vesselIds: ['aegis', 'dione'] },
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis', 'dione'], craftIds: [] },
+      shuttleDockings: [], shuttleVisitLog: [] },
+  } });
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  const onSession = vi.fn();
+  const stop = subscribeSessionState('split-cursor', 'u1', { sessionReadAudience: 'member',
+    onSession, onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn() });
+  await vi.waitFor(() => expect(onSession).toHaveBeenCalled());
+  expect(onSession.mock.lastCall![0].memberSessionCursor).toBe(cursor);
+  stop();
+});

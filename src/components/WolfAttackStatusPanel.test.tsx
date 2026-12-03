@@ -141,7 +141,7 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     expect(board).toHaveTextContent('Wolf contact 1 — Wolf Cruiser — attacking ICEBREAKER — 2 of 3 damage left');
     expect(board).toHaveTextContent('If destroyed at Medium Range: 1 damage to ICEBREAKER.');
     expect(board).toHaveTextContent('Wolf contact 2 — Wolf Battlestation — attacking AEGIS — 6 of 6 damage left');
-    expect(screen.queryByRole('list', { name: 'Locked AEGIS dice' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Locked dice' })).not.toBeInTheDocument();
   });
 
   it('says a Battlestation cannot take damage at Short Range', () => {
@@ -157,7 +157,7 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
       { range: 'medium', dice: [{ actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers',
         faces: [3, 4], hits: 1, damagePerHit: 1 }] },
     ] }} />);
-    const dice = screen.getByRole('list', { name: 'Locked AEGIS dice' });
+    const dice = screen.getByRole('list', { name: 'Locked dice' });
     expect(dice).toHaveTextContent('Long Range: Missile launchers: no dice, 1 hit of 3 damage.');
     expect(dice).toHaveTextContent('Medium Range: Point-defence lasers rolled 3, 4: 1 hit of 1 damage.');
   });
@@ -172,8 +172,25 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     ] }} />);
     expect(screen.getByRole('heading', { name: 'Dice rolled at each range' })).toBeVisible();
     expect(screen.queryByRole('heading', { name: /AEGIS dice/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('list', { name: 'Locked AEGIS dice' }))
+    expect(screen.getByRole('list', { name: 'Locked dice' }))
       .toHaveTextContent('Long Range: Gorgoneion Missile Array rolled 6, 2, 3: 1 hit of 1 damage.');
+  });
+
+  // Batch D risk review 4, D4-4: an operator who passes a range with nothing to
+  // roll commits an empty lock. The heading appears only once a die line exists.
+  it('shows no dice heading for a passed range with nothing rolled, and shows it once a later range rolls (D4-4)', () => {
+    const { unmount } = render(<WolfAttackStatusView view={{ ...declared, lockedDice: [{ range: 'long', dice: [] }] }} />);
+    expect(screen.queryByRole('heading', { name: 'Dice rolled at each range' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Locked dice' })).not.toBeInTheDocument();
+    unmount();
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', lockedDice: [
+      { range: 'long', dice: [] },
+      { range: 'medium', dice: [{ actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers',
+        faces: [3, 4], hits: 1, damagePerHit: 1 }] },
+    ] }} />);
+    expect(screen.getByRole('heading', { name: 'Dice rolled at each range' })).toBeVisible();
+    expect(screen.getByRole('list', { name: 'Locked dice' }))
+      .toHaveTextContent('Medium Range: Point-defence lasers rolled 3, 4: 1 hit of 1 damage.');
   });
 
   // Batch D risk review 3, N7: at Short Range each fighter rolls one die, and a 1 or
@@ -199,6 +216,25 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     expect(lines).toContain('Short Range: Bravo Fighter Wing rolled 1, 2, 4, 5: 2 hits of 1 damage. ' +
       'Each 1 or 2 at Short Range destroys a fighter: 2 fighters lost.');
     expect(lines).toContain('Short Range: Point-defence lasers rolled 1, 3: 1 hit of 1 damage.');
+  });
+
+  // Batch D risk review 4, D4-1: the PDF Escort Wing's fighters follow the same
+  // Short Range rule as the AEGIS wings (a 1 or 2 destroys that fighter), and the
+  // server takes the fighter, so its faces line says so too. Medium Range costs nothing.
+  it('says a PDF Escort Wing 1 or 2 at Short Range cost a fighter (D4-1)', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', lockedDice: [
+      { range: 'medium', dice: [{ actionId: 'pdf-escort-wing-medium-0', sourceId: 'pdf-escort-wing',
+        faces: [2], hits: 0, damagePerHit: 1 }] },
+      { range: 'short', dice: [
+        { actionId: 'pdf-escort-wing-short-0', sourceId: 'pdf-escort-wing', faces: [2], hits: 0, damagePerHit: 1 },
+        { actionId: 'pdf-escort-wing-short-1', sourceId: 'pdf-escort-wing', faces: [5], hits: 1, damagePerHit: 1 },
+      ] },
+    ] }} />);
+    const lines = screen.getAllByRole('listitem').map((item) => item.textContent);
+    expect(lines).toContain('Medium Range: PDF Escort Wing rolled 2: 0 hits of 1 damage.');
+    expect(lines).toContain('Short Range: PDF Escort Wing rolled 2: 0 hits of 1 damage. ' +
+      'Each 1 or 2 at Short Range destroys a fighter: 1 fighter lost.');
+    expect(lines).toContain('Short Range: PDF Escort Wing rolled 5: 1 hit of 1 damage.');
   });
 
   // Batch D risk review 3, N5: the cards are on the battle table before the

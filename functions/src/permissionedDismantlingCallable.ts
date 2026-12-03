@@ -213,29 +213,39 @@ interface StoredConsent extends PermissionedDismantlingProposal {
   readonly consumedByUid?: string;
 }
 
-interface StoredTargetState {
+type StoredTargetState = {
   readonly type: 'permissioned-dismantling-target-state';
   readonly sessionId: string;
   readonly targetShipId: string;
   readonly revision: number;
   readonly fingerprint: string;
-  readonly observedSessionUpdatedAt: unknown;
   readonly updatedAt: unknown;
-}
+} & ({ readonly observedSessionUpdatedAt: unknown } | { readonly observedVesselActionRevision: number });
+
+/**
+ * The version a target revision observed besides the target's values. A
+ * current session keeps a per-ship action revision that the target ship's own
+ * actions (jumps, maintenance, production, damage and repairs) advance, so the
+ * consent is bound to the target ship alone and survives unrelated session
+ * writes (#623). A legacy session without that revision falls back to the
+ * whole session's updatedAt, as before.
+ */
+type ObservedTargetVersion =
+  | { readonly kind: 'vessel'; readonly revision: number }
+  | { readonly kind: 'session'; readonly updatedAt: unknown };
 
 /**
  * This callable's private revision is paired with a fingerprint of the target
- * damage and resource ledgers and the session's updatedAt version. The
- * fingerprint catches changed target values; updatedAt also catches a target
- * change that is later reverted before apply. Session mutations must continue
- * to advance updatedAt, as the existing server callables do.
+ * damage and resource ledgers and the observed target version. The
+ * fingerprint catches changed target values; the version also catches a target
+ * change that is later reverted before apply.
  */
 interface CurrentTargetState {
   readonly damage: ShipDamageState;
   readonly resources: ShipResourceInventory;
   readonly revision: number;
   readonly fingerprint: string;
-  readonly observedSessionUpdatedAt: unknown;
+  readonly observed: ObservedTargetVersion;
   readonly stateExists: boolean;
   readonly stateNeedsRefresh: boolean;
 }
@@ -286,9 +296,8 @@ const CONSENT_BASE_KEYS = [
   'targetShipId', 'targetConsoleId', 'targetRevision',
   'controlRevision', 'status', 'createdAt',
 ] as const;
-const TARGET_STATE_KEYS = [
-  'type', 'sessionId', 'targetShipId', 'revision', 'fingerprint',
-  'observedSessionUpdatedAt', 'updatedAt',
+const TARGET_STATE_BASE_KEYS = [
+  'type', 'sessionId', 'targetShipId', 'revision', 'fingerprint', 'updatedAt',
 ] as const;
 const APPLY_REPLY_KEYS = [
   'status', 'sessionId', 'requestId', 'proposalId', 'consentId', 'targetShipId',
@@ -607,14 +616,54 @@ function parseStoredTargetState(
   sessionId: string,
   targetShipId: string,
 ): StoredTargetState {
-  if (!isRecord(value) || !exactKeys(value, TARGET_STATE_KEYS) ||
+  const sessionScoped = isRecord(value) &&
+    exactKeys(value, [...TARGET_STATE_BASE_KEYS, 'observedSessionUpdatedAt']) &&
+    isSessionVersion(value.observedSessionUpdatedAt);
+  const vesselScoped = isRecord(value) &&
+    exactKeys(value, [...TARGET_STATE_BASE_KEYS, 'observedVesselActionRevision']) &&
+    isVesselActionRevision(value.observedVesselActionRevision);
+  if (!isRecord(value) || (!sessionScoped && !vesselScoped) ||
       value.type !== 'permissioned-dismantling-target-state' ||
       value.sessionId !== sessionId || value.targetShipId !== targetShipId ||
       !Number.isSafeInteger(value.revision) || (value.revision as number) < 0 ||
-      !isHash(value.fingerprint) || !isSessionVersion(value.observedSessionUpdatedAt)) {
+      !isHash(value.fingerprint)) {
     precondition('The private permissioned-dismantling target revision is malformed.');
   }
   return value as unknown as StoredTargetState;
+}
+
+function isVesselActionRevision(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+/** The target ship's own action revision, or the session version for a legacy session. */
+function observedTargetVersion(session: DocumentSnapshot, targetShipId: string): ObservedTargetVersion {
+  const revisions = session.get('vesselActionRevisions');
+  if (isRecord(revisions) && isVesselActionRevision(revisions[targetShipId])) {
+    return { kind: 'vessel', revision: revisions[targetShipId] };
+  }
+  const updatedAt = session.get('updatedAt');
+  if (!isSessionVersion(updatedAt)) {
+    precondition('The active session revision is unavailable or malformed.');
+  }
+  return { kind: 'session', updatedAt };
+}
+
+function storedObservedVersion(stored: StoredTargetState): ObservedTargetVersion {
+  return 'observedVesselActionRevision' in stored
+    ? { kind: 'vessel', revision: stored.observedVesselActionRevision }
+    : { kind: 'session', updatedAt: stored.observedSessionUpdatedAt };
+}
+
+function sameObservedVersion(left: ObservedTargetVersion, right: ObservedTargetVersion): boolean {
+  if (left.kind === 'vessel' && right.kind === 'vessel') return left.revision === right.revision;
+  return left.kind === 'session' && right.kind === 'session' && sameSessionVersion(left.updatedAt, right.updatedAt);
+}
+
+function observedVersionFields(observed: ObservedTargetVersion) {
+  return observed.kind === 'vessel'
+    ? { observedVesselActionRevision: observed.revision }
+    : { observedSessionUpdatedAt: observed.updatedAt };
 }
 
 function readCurrentTargetState(
@@ -628,20 +677,17 @@ function readCurrentTargetState(
   if (!damage || !resources) {
     precondition('The target damage or resource state is unavailable or malformed.');
   }
-  const observedSessionUpdatedAt = session.get('updatedAt');
-  if (!isSessionVersion(observedSessionUpdatedAt)) {
-    precondition('The active session revision is unavailable or malformed.');
-  }
+  const observed = observedTargetVersion(session, targetShipId);
   const fingerprint = targetFingerprint(damage, resources);
   if (!stateSnapshot.exists) {
     return {
-      damage, resources, fingerprint, revision: 0, observedSessionUpdatedAt,
+      damage, resources, fingerprint, revision: 0, observed,
       stateExists: false, stateNeedsRefresh: true,
     };
   }
   const stored = parseStoredTargetState(stateSnapshot.data(), sessionId, targetShipId);
   const changed = stored.fingerprint !== fingerprint ||
-    !sameSessionVersion(stored.observedSessionUpdatedAt, observedSessionUpdatedAt);
+    !sameObservedVersion(storedObservedVersion(stored), observed);
   if (changed && stored.revision === Number.MAX_SAFE_INTEGER) {
     precondition('The target ship revision cannot advance safely.');
   }
@@ -649,7 +695,7 @@ function readCurrentTargetState(
     damage,
     resources,
     fingerprint,
-    observedSessionUpdatedAt,
+    observed,
     revision: changed ? stored.revision + 1 : stored.revision,
     stateExists: true,
     stateNeedsRefresh: changed,
@@ -671,7 +717,7 @@ function syncTargetState(
     targetShipId,
     revision: current.revision,
     fingerprint: current.fingerprint,
-    observedSessionUpdatedAt: current.observedSessionUpdatedAt,
+    ...observedVersionFields(current.observed),
     updatedAt: serverTimestamp(),
   };
   if (current.stateExists) tx.set(stateRef, value);
@@ -1569,12 +1615,19 @@ export function createPermissionedDismantlingCallables(
         ...(macaw ? { macawRepairs } : {}),
         updatedAt: appliedAt,
       });
-      tx.update(targetStateRef, {
+      // The apply writes the target itself: a legacy session observes this
+      // write's own updatedAt; a current one keeps the unchanged ship revision.
+      const appliedState: StoredTargetState = {
+        type: 'permissioned-dismantling-target-state',
+        sessionId: command.sessionId,
+        targetShipId: proposal.targetShipId,
         revision: target.revision + 1,
         fingerprint: nextFingerprint,
-        observedSessionUpdatedAt: appliedAt,
+        ...observedVersionFields(target.observed.kind === 'vessel'
+          ? target.observed : { kind: 'session', updatedAt: appliedAt }),
         updatedAt: appliedAt,
-      });
+      };
+      tx.set(targetStateRef, appliedState);
       tx.update(proposalRef, {
         status: 'applied',
         appliedByUid: actorUid,

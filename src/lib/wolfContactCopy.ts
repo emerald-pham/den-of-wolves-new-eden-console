@@ -92,6 +92,12 @@ export function contactSummaryText(contact: WolfAttackMemberContact): string {
   return `${contactLabel(contact.contactId)} — ${wolfShipLabel(contact.wolfShipId)} — ${target} — ${contactDamageText(contact)}`;
 }
 
+/**
+ * Batch D risk review 4, D4-3: the attacked part's cards keep a dialled contact's
+ * committed target until the range commits (N1); an operator's panel says why.
+ */
+export const COMMANDER_DIAL_PENDING_NOTE = 'Commander dial pending: the new target shows when this range commits.';
+
 /** E5: what destroying this card does at the current range. */
 export function contactEffectText(contact: WolfAttackMemberContact, range: string): string | null {
   const effect = contact.rangeEffect;
@@ -105,13 +111,17 @@ export function contactEffectText(contact: WolfAttackMemberContact, range: strin
     : `If destroyed at ${rangeTitle(range)}: no effect.`;
 }
 
+/** The fighter wings whose fighters each roll one die at Short Range and are lost on a 1 or 2. */
+const SHORT_RANGE_FIGHTER_SOURCES: ReadonlySet<string> = new Set(['aegis-alpha-wing', 'aegis-bravo-wing', 'pdf-escort-wing']);
+
 /**
- * Batch D risk review 3, N7: at Short Range each AEGIS fighter rolls one die and a
- * 1 or 2 destroys that fighter (Fighter Wing sheet; `resolveAegisFighterWingShort`).
+ * Batch D risk review 3, N7, and review 4, D4-1: at Short Range each AEGIS or PDF
+ * Escort Wing fighter rolls one die and a 1 or 2 destroys that fighter (Fighter Wing
+ * and PDF Escort Fighter Wing sheets; `resolveAegisFighterWingShort` and the PDF
+ * escort state's Short Range loss).
  */
 function shortFighterLossText(roll: WolfAttackMemberLockedRoll, range: string | undefined): string {
-  if (range?.replace('-range', '') !== 'short' ||
-      (roll.sourceId !== 'aegis-alpha-wing' && roll.sourceId !== 'aegis-bravo-wing')) return '';
+  if (range?.replace('-range', '') !== 'short' || !SHORT_RANGE_FIGHTER_SOURCES.has(roll.sourceId)) return '';
   const lost = roll.faces.filter((face) => face <= 2).length;
   return lost > 0
     ? ` Each 1 or 2 at Short Range destroys a fighter: ${plural(lost, 'fighter', 'fighters')} lost.` : '';

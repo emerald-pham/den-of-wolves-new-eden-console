@@ -6,12 +6,27 @@ import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, ty
 import type { Player } from '@/types/game';
 import FleetGroupPanel from './FleetGroupPanel';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
 
 const TAXI_SHUTTLES = {
   starlight: { ownerRoleId: 'wing-commander', anchorShipId: 'aegis' },
   hummingbird: { ownerRoleId: 'quellon-explorer', anchorShipId: 'quellon' },
 } as const;
+
+/**
+ * #623: a plot read refused because the member's navigation revision had not
+ * caught up (the server's failed-precondition) or because the member's budget
+ * was spent (429) is sampled again on its own, within this bounded budget.
+ */
+const NAVIGATION_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+const NAVIGATION_RETRY_AFTER_CAP_MS = 30_000;
+function navigationRetryDelay(error: unknown, attempt: number): number | undefined {
+  const delay = NAVIGATION_RETRY_DELAYS_MS[attempt];
+  if (delay === undefined || !(error instanceof CommandFailure)) return undefined;
+  if (error.error.kind === 'conflict' || error.error.kind === 'stale-revision') return delay;
+  if (error.error.kind !== 'rate-limited') return undefined;
+  return Math.max(delay, Math.min(NAVIGATION_RETRY_AFTER_CAP_MS, (error.error.retryAfterSeconds ?? 0) * 1_000));
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -42,14 +57,18 @@ export default function FleetGroupWorkspace() {
   const [draft, setDraft] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  // #623: the plot belongs to one committed navigation and fleet membership
+  // revision. A jump moves the revision, so the pre-jump plot stops being
+  // presented as current and a fresh sample is read.
+  const readsNavigation = ready && me?.role === 'player';
+  const navigationKey = `${key}/${session?.playerDiscovery?.revision}/${session?.fleetPartitionRevision}`;
+  const [navigationRefresh, setNavigationRefresh] = useState(0);
+  const [navigationNotice, setNavigationNotice] = useState('');
   useEffect(() => {
     let current = true; setLoaded(null); setLoadedNavigation(null); setNotice(''); setBusy(false); setConnectedPlayers([]);
     if (!ready) return () => { current = false; };
     void actions.read().then(reply => { if (current) setLoaded({ key, notes: reply.messages }); })
       .catch(error => { if (current) setNotice(caughtErrorMessage(error, 'Group notes could not be loaded.')); });
-    if (me!.role === 'player') void actions.readNavigation().then(projection => {
-      if (current) setLoadedNavigation({ key, projection });
-    }).catch(error => { if (current) setNotice(caughtErrorMessage(error, 'Current group navigation is unavailable.')); });
     if (me!.role === 'player') {
       const unsubscribe = subscribeConnectedPlayers(session!.id, players => {
         if (current && activeKey.current === key) setConnectedPlayers(players.filter(player =>
@@ -59,10 +78,32 @@ export default function FleetGroupWorkspace() {
     }
     return () => { current = false; };
   }, [actions, key, ready]);
+  useEffect(() => {
+    let current = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    setNavigationNotice('');
+    if (!readsNavigation) return () => { current = false; };
+    const sample = (attempt: number) => void actions.readNavigation().then(projection => {
+      if (!current) return;
+      setLoadedNavigation({ key: navigationKey, projection }); setNavigationNotice('');
+    }).catch(error => {
+      if (!current) return;
+      const delay = navigationRetryDelay(error, attempt);
+      // A revision that has not caught up is retried quietly; a spent budget says why the plot waits.
+      if (delay !== undefined) {
+        if (error instanceof CommandFailure && error.error.kind === 'rate-limited') {
+          setNavigationNotice(caughtErrorMessage(error, 'Current group navigation is unavailable.'));
+        }
+        retry = setTimeout(() => sample(attempt + 1), delay);
+      } else setNavigationNotice(caughtErrorMessage(error, 'Current group navigation is unavailable.'));
+    });
+    sample(0);
+    return () => { current = false; if (retry) clearTimeout(retry); };
+  }, [actions, navigationKey, readsNavigation, navigationRefresh]);
   useEffect(() => { setDraft(''); }, [audience]);
   if (!ready) return null;
   const notes = loaded?.key === key ? loaded.notes : [];
-  const projection = loadedNavigation?.key === key ? loadedNavigation.projection : null;
+  const projection = loadedNavigation?.key === navigationKey ? loadedNavigation.projection : null;
   const run = async (kind: 'read' | 'send' | 'partition' | 'share' | 'taxi', value?: unknown) => {
     setBusy(true); setNotice('');
     try {
@@ -102,11 +143,13 @@ export default function FleetGroupWorkspace() {
     return isRecord(control) && control.ownerUid === me.uid && control.holderUid === me.uid;
   });
   const taxiPlayers = connectedPlayers.filter(player => player.uid !== me.uid).map(player => ({ uid: player.uid, label: player.displayName }));
-  return <FleetGroupPanel groupId={me.fleetGroupId!} actorUid={me.uid} notes={notes} draft={draft} busy={busy} notice={notice}
+  return <FleetGroupPanel groupId={me.fleetGroupId!} actorUid={me.uid} notes={notes} draft={draft} busy={busy}
+    notice={notice || navigationNotice}
     navigation={projection} scannedCoordinates={scannedCoordinates} taxiDestinations={taxiDestinations}
     taxiShuttles={taxiShuttles} taxiPlayers={taxiPlayers} canShare={me.role === 'player' && !!projection && scannedCoordinates.length > 0}
     {...(me.role === 'player' ? { partShipIds: readerFleetPartShipIds(session) ?? null } : {})}
-    onDraft={setDraft} onSend={() => void run('send')} onRefresh={() => void run('read')}
+    onDraft={setDraft} onSend={() => void run('send')}
+    onRefresh={() => { if (readsNavigation) setNavigationRefresh(value => value + 1); void run('read'); }}
     onShare={(coordinate, recipients) => void run('share', { coordinate, recipientShipIds: recipients })}
     onTaxi={input => void run('taxi', input)}
     {...(canConfirm ? { onConfirm: () => void run('partition') } : {})} />;

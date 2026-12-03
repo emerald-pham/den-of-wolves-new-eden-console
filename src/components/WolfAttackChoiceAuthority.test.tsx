@@ -383,6 +383,6 @@ it('shows the attacked part\'s Wolf cards and locked faces beside the operator\'
 
   expect(await screen.findByRole('option', { name: 'Wolf contact 1 — Wolf Cruiser, 3 of 3 damage left — attacking AEGIS' }))
     .toHaveValue('contact-1');
-  expect(screen.getByRole('list', { name: 'Locked AEGIS dice' }))
+  expect(screen.getByRole('list', { name: 'Locked dice' }))
     .toHaveTextContent('Missile launchers rolled 5, 1, 2, 3: 1 hit of 1 damage.');
 });

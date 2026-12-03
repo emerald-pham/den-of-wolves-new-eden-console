@@ -93,7 +93,8 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
         <WolfContactList contacts={view.contacts}
           range={view.currentStep.endsWith('-range') ? view.currentStep : null} />
       </>}
-      {view.lockedDice && view.lockedDice.length > 0 && <>
+      {/* Batch D risk review 4, D4-4: a range passed with nothing to roll locks no dice, so no heading. */}
+      {view.lockedDice?.some(({ dice }) => dice.length > 0) && <>
         <h3 className="wolf-attack-status__subhead">Dice rolled at each range</h3>
         <WolfLockedDiceList lockedDice={view.lockedDice} />
       </>}

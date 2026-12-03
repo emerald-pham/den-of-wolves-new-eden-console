@@ -41,11 +41,15 @@ function hasWingCommanderTarget(
     (action.sourceId === 'aegis-alpha-wing' || action.sourceId === 'aegis-bravo-wing');
 }
 
-/** #659 E5: a target option names the Wolf card once the attacked part has it. */
+/**
+ * #659 E5: a target option names the Wolf card once the attacked part has it.
+ * D4-3: a card's committed target wins over the operator's pending Commander dial.
+ */
 function targetOptionText(contactId: string, targetShipId: string, card: WolfAttackMemberContact | undefined): string {
-  return card
-    ? `${contactLabel(contactId)} — ${wolfShipLabel(card.wolfShipId)}, ${contactDamageText(card)} — attacking ${fleetShipLabel(targetShipId)}`
-    : `${contactLabel(contactId)} — attacking ${fleetShipLabel(targetShipId)}`;
+  if (!card) return `${contactLabel(contactId)} — attacking ${fleetShipLabel(targetShipId)}`;
+  const committed = card.targetShipId ?? targetShipId;
+  return `${contactLabel(contactId)} — ${wolfShipLabel(card.wolfShipId)}, ${contactDamageText(card)} — ` +
+    `attacking ${fleetShipLabel(committed)}${committed === targetShipId ? '' : ' — Commander dial pending'}`;
 }
 
 
@@ -95,16 +99,18 @@ export function WolfRangeActionPanelView({
   const rangeFaces = locked
     ? (lockedDice ?? []).filter(({ range }) => `${range}-range` === view.range) : [];
   const unavailableWeapons = view.unavailableWeapons ?? [];
-  // Batch D risk review 3, N2: the operator's view already applies a pending
-  // Commander dial; the attacked part's cards keep the committed target. On this
-  // panel each contact shows the one target its target choices use.
+  // Batch D risk review 3, N2, as ruled for review 4, D4-3: the operator's view
+  // already applies a pending Commander dial; the attacked part's cards keep the
+  // committed target until the range commits. This panel shows the committed
+  // target, never the uncommitted dial, and notes where a dial is pending.
   const operatorTargets = new Map(view.contacts.map(({ contactId, targetShipId }) => [contactId, targetShipId]));
-  const boardContacts = (memberContacts ?? []).map((card) => {
-    const targetShipId = operatorTargets.get(card.contactId);
-    return targetShipId === undefined ? card : { ...card, targetShipId };
-  });
+  const boardContacts = memberContacts ?? [];
+  const dialPendingContactIds = new Set(boardContacts.filter(({ contactId, targetShipId }) => {
+    const operatorTarget = operatorTargets.get(contactId);
+    return targetShipId !== undefined && operatorTarget !== undefined && operatorTarget !== targetShipId;
+  }).map(({ contactId }) => contactId));
   const contactBoard = boardContacts.length > 0
-    ? <WolfContactList contacts={boardContacts} range={view.range} /> : null;
+    ? <WolfContactList contacts={boardContacts} range={view.range} dialPendingContactIds={dialPendingContactIds} /> : null;
   const assignmentState = useMemo(() => {
     const assignableSlots = view.hitSlots.filter(({ actionId }) => !wingCommanderTargetIds.has(actionId));
     const assignments: RangeAssignment[] = assignableSlots.map(({ actionId, count }) => {
