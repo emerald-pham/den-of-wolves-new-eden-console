@@ -5019,8 +5019,8 @@ describe('regrouped fleets and mission arrivals (#620)', () => {
     expect(mock.set).toHaveBeenCalledWith(`sessions/s1/boaMissionReclamationClearedChoices/${shepherd}`, {
       type: 'boa-mission-reclamation-cleared-choice', sessionId: 's1', opportunityId: shepherd,
       keptOpportunityId: aegis, actorUid: 'boa-player', opportunityTaskId: 'D-2', chart: 'A', coordinate: '6837',
-      siteCode: 'D', reason: 'kept-arrival-has-choice', clearedCycle: 4, clearedByRequestId: 'regroup-clear',
-      clearedAt: 'server-time' });
+      siteCode: 'D', groupId: 'fleet-1', reason: 'kept-arrival-has-choice', clearedCycle: 4,
+      clearedByRequestId: 'regroup-clear', clearedAt: 'server-time' });
     expect(mock.set).toHaveBeenCalledWith(recordPath('regroup-clear'), expect.objectContaining({
       retired: [expect.objectContaining({ boaPick: 'cleared', boaPickActorUid: 'boa-player', boaPickTaskId: 'D-2' })] }));
   });
@@ -5035,7 +5035,8 @@ describe('regrouped fleets and mission arrivals (#620)', () => {
       retiredArrivals: [{ retiredOpportunityId: aegis, boaPick: 'cleared' }] });
     expect(mock.delete).toHaveBeenCalledWith(choicePath(aegis));
     expect(mock.set).toHaveBeenCalledWith(`sessions/s1/boaMissionReclamationClearedChoices/${aegis}`,
-      expect.objectContaining({ keptOpportunityId: shepherd, reason: 'site-mission-started', opportunityTaskId: 'D-3' }));
+      expect.objectContaining({ keptOpportunityId: shepherd, groupId: 'fleet-1', reason: 'site-mission-started',
+        opportunityTaskId: 'D-3' }));
     expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
       [`boaReclamationPending.${aegis}`]: 'delete-field' }));
   });

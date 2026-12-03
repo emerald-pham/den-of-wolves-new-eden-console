@@ -239,7 +239,7 @@ describe('Boa mission reclamation callables', () => {
     const clearance = (opportunityId: string, fields: Fields = {}) => put(
       `sessions/s1/boaMissionReclamationClearedChoices/${opportunityId}`, {
         type: 'boa-mission-reclamation-cleared-choice', sessionId: SESSION, opportunityId, keptOpportunityId: ARRIVAL,
-        actorUid: ACTOR, opportunityTaskId: 'L-2', chart: 'A', coordinate: '5143', siteCode: 'L',
+        actorUid: ACTOR, opportunityTaskId: 'L-2', chart: 'A', coordinate: '5143', siteCode: 'L', groupId: 'fleet-1',
         reason: 'kept-arrival-has-choice', clearedCycle: 2, clearedByRequestId: 'regroup-1', clearedAt: 'server-time',
         ...fields });
     clearance('arrival-fleet-2-A-5143');
@@ -249,6 +249,39 @@ describe('Boa mission reclamation callables', () => {
       clearedChoices: [{ missionOpportunityId: 'arrival-fleet-2-A-5143', siteName: 'Active Wolf Outpost',
         coordinate: '5143', taskOpportunityId: 'L-2', reason: 'kept-arrival-has-choice' }],
     });
+  });
+
+  // #620 risk review 7 (D7-S3): parts of a split fleet may not communicate, so the
+  // line reaches the Recycler only while Boa is with the part that holds that system.
+  it('tells the Recycler about a cleared pick only while Boa is with the part that holds that system (#620, D7-S3)', async () => {
+    const clearance = (opportunityId: string, fields: Fields) => put(
+      `sessions/s1/boaMissionReclamationClearedChoices/${opportunityId}`, {
+        type: 'boa-mission-reclamation-cleared-choice', sessionId: SESSION, opportunityId, keptOpportunityId: opportunityId,
+        actorUid: ACTOR, opportunityTaskId: 'D-1', chart: 'A', coordinate: '6837', siteCode: 'D', groupId: 'fleet-2',
+        reason: 'site-mission-started', clearedCycle: 2, clearedByRequestId: 'regroup-1', clearedAt: 'server-time',
+        ...fields });
+    // P4: the Shepherd's part regrouped at 6837 while Boa's part is at 5143.
+    clearance('arrival-fleet-2-A-6837', {});
+    // Another part's regroup at Boa's own system, before any partition joined them.
+    clearance('arrival-fleet-3-A-5143', { coordinate: '5143', siteCode: 'L', groupId: 'fleet-3' });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      clearedChoices: [],
+    });
+  });
+
+  // #620 risk review 7 (D7-S2): Boa is offered only what the deal accepts for a merged fleet.
+  it('offers and accepts no task at a site a part absorbed into the Recycler\'s group already started (#620, D7-S2)', async () => {
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', memberUids: [ACTOR], vesselIds: ['capybara', 'aegis'], mergedGroupIds: ['fleet-2'],
+    });
+    put('sessions/s1/missionStartSnapshots/arrival-fleet-2-A-5143', { type: 'away-mission-start-snapshot' });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      opportunities: [],
+    });
+    await expect(callables.chooseBoaMissionReclamationOpportunity(request({ ...command, requestId: 'boa-lineage-played' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.documents.has(`sessions/s1/boaMissionReclamationChoices/${ARRIVAL}`)).toBe(false);
+    expect(mock.documents.has('sessions/s1/commandReceipts/boa-lineage-played')).toBe(false);
   });
 
   it('shows the Recycler a lapsed choice this cycle without offering that location again', async () => {
