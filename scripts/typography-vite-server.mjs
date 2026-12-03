@@ -1,9 +1,26 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { createServer as createNetServer } from 'node:net';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+/**
+ * Ask the OS for a free loopback port. Vite reads `port: 0` as unset and
+ * walks up from 5173, straight into the emulator rows' Vite ports.
+ */
+async function freeLoopbackPort() {
+  const probe = createNetServer();
+  await new Promise((resolvePromise, reject) => {
+    probe.once('error', reject);
+    probe.listen({ host: '127.0.0.1', port: 0 }, resolvePromise);
+  });
+  const address = probe.address();
+  await new Promise((resolvePromise) => probe.close(resolvePromise));
+  assert.ok(address && typeof address !== 'string', 'The OS did not assign a free port.');
+  return address.port;
+}
 
 /**
  * Start a Vite dev server for one typography reference root, loading Vite
@@ -22,7 +39,8 @@ export async function startTypographyViteServer({ root, repositoryRoot = root, p
       configFile: resolve(root, 'vite.config.ts'),
       cacheDir,
       plugins,
-      server: { host: '127.0.0.1', port: 0, strictPort: false },
+      // strictPort: fail rather than drift onto another row's port.
+      server: { host: '127.0.0.1', port: await freeLoopbackPort(), strictPort: true },
       logLevel: 'silent',
     });
     const resolvedRoot = await realpath(root);
