@@ -141,7 +141,7 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     expect(board).toHaveTextContent('Wolf contact 1 — Wolf Cruiser — attacking ICEBREAKER — 2 of 3 damage left');
     expect(board).toHaveTextContent('If destroyed at Medium Range: 1 damage to ICEBREAKER.');
     expect(board).toHaveTextContent('Wolf contact 2 — Wolf Battlestation — attacking AEGIS — 6 of 6 damage left');
-    expect(screen.queryByRole('list', { name: 'Locked AEGIS dice' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Locked dice' })).not.toBeInTheDocument();
   });
 
   it('says a Battlestation cannot take damage at Short Range', () => {
@@ -157,7 +157,7 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
       { range: 'medium', dice: [{ actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers',
         faces: [3, 4], hits: 1, damagePerHit: 1 }] },
     ] }} />);
-    const dice = screen.getByRole('list', { name: 'Locked AEGIS dice' });
+    const dice = screen.getByRole('list', { name: 'Locked dice' });
     expect(dice).toHaveTextContent('Long Range: Missile launchers: no dice, 1 hit of 3 damage.');
     expect(dice).toHaveTextContent('Medium Range: Point-defence lasers rolled 3, 4: 1 hit of 1 damage.');
   });
@@ -172,7 +172,7 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     ] }} />);
     expect(screen.getByRole('heading', { name: 'Dice rolled at each range' })).toBeVisible();
     expect(screen.queryByRole('heading', { name: /AEGIS dice/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('list', { name: 'Locked AEGIS dice' }))
+    expect(screen.getByRole('list', { name: 'Locked dice' }))
       .toHaveTextContent('Long Range: Gorgoneion Missile Array rolled 6, 2, 3: 1 hit of 1 damage.');
   });
 

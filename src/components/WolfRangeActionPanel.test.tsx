@@ -303,7 +303,7 @@ it('names each contact\'s Wolf ship type, damage left and effect at this range o
   expect(board).toHaveTextContent('If destroyed at Medium Range: no effect.');
   expect(board).toHaveTextContent('Wolf contact 3 — Wolf Destroyer — attacking ICEBREAKER — destroyed');
   expect(screen.queryByText(/not shown on this console yet/i)).not.toBeInTheDocument();
-  expect(screen.getByRole('list', { name: 'Locked AEGIS dice' }))
+  expect(screen.getByRole('list', { name: 'Locked dice' }))
     .toHaveTextContent('Missile launchers rolled 6, 2, 5, 1: 2 hits of 1 damage.');
 });
 
@@ -313,7 +313,7 @@ it('shows no faces while the use/pass choice is still open (#659 C3-L)', () => {
       faces: [], hits: 1, damagePerHit: 3 }] }]}
     onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
 
-  expect(screen.queryByRole('list', { name: 'Locked AEGIS dice' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('list', { name: 'Locked dice' })).not.toBeInTheDocument();
   expect(screen.queryByText(/rolled/i)).not.toBeInTheDocument();
   expect(screen.getByRole('list', { name: 'Wolf contacts' })).toHaveTextContent('Wolf contact 2 — Wolf Cruiser');
 });
