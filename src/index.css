@@ -7784,3 +7784,38 @@ body {
   color: var(--cic-danger);
   text-shadow: none;
 }
+
+/* #655 B1: notices at the top of every route (the pursuit pause banner, the crisis
+   report, the fleet-group workspace) start below the fixed header, as
+   .private-loyalty-flow does, and paint above the ambient DRADIS field. On a ship
+   route they keep clear of the aboard DRADIS plot: beside it while it is fixed at the
+   top right, below it where it scrolls with the page on phones and short screens.
+   Empty, the flow takes no room and each route keeps its own header clearance. */
+.app-top-flow:not(:empty) {
+  position: relative;
+  z-index: 1;
+  padding-top: calc(var(--app-header-height, 4.25rem) + max(0.75rem, env(safe-area-inset-top)));
+}
+.app-top-flow .deferred-crisis-notice { margin-top: 1rem; }
+html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:not(:empty) {
+  padding-right: calc(var(--ship-plot-widget-size) + max(0.75rem, env(safe-area-inset-right)) + 0.75rem);
+}
+@media (max-width: 42rem), (max-height: 42rem) {
+  html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:not(:empty) {
+    padding-top: calc(var(--console-plot-top) + var(--ship-plot-widget-size) + 0.75rem);
+    padding-right: 0;
+  }
+  /* The flow above has already cleared the plot, so the console starts right below it. */
+  html:has(.app-top-flow:not(:empty)) .ship-console,
+  html:has(.app-top-flow:not(:empty)) .ship-console:not(.shuttle-console) {
+    padding-top: 1rem;
+  }
+}
+/* In short landscape the wrapped status header can fill most of the screen, so while a
+   top-of-route notice is showing the header scrolls away with the page, as it already
+   does on a gameplay ship console, and the notice can be read in full below it. */
+@media (max-height: 42rem) and (min-width: 48.01rem) {
+  html:has(.app-top-flow:not(:empty)) .app-header {
+    position: absolute;
+  }
+}
