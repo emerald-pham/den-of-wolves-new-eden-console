@@ -19574,6 +19574,8 @@ export const readFleetGroupNavigation = onCall(async request => {
     throw new HttpsError('permission-denied', 'A current session member is required.');
   }
   await enforceExpensiveCallableRateLimit(db, { callableName: 'readFleetGroupNavigation', sessionId: data.sessionId, uid });
+  // The sample commits nothing: a read-only transaction keeps one consistent
+  // snapshot without locking the session root and every player record (#623).
   return db.runTransaction(async tx => {
     const [session, actor, navigationSnapshot, players, groupSnapshots] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}`)),
@@ -19694,7 +19696,7 @@ export const readFleetGroupNavigation = onCall(async request => {
     return { groupId: group.id, navigationRevision: data.expectedNavigationRevision,
       fleetPartitionRevision: partitionRevision as number, sampledAt, ships, transits, dockedShuttles,
       dockedFighterWings };
-  });
+  }, { readOnly: true });
 });
 
 /** One authorized courier round trip; this never opens ordinary cross-group reads. */
