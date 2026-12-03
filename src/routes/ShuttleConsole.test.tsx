@@ -3770,3 +3770,104 @@ it('offers the facilitator Reclaim control only once the GM roster shows nobody 
     action: 'reclaim', expectedRevision: 2,
   } }]));
 });
+
+// R5R-N2: the printed role a player holds is read as the server reads it: the
+// assigned role, or an active Press Officer console. Any other active console
+// does not make a seated player the craft's printed owner.
+it('offers no transfer to a seated player whose only claim to the printed role is an active console', () => {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', activeRoleIds: ['admiral', 'executive-officer'],
+    shuttleDockings: [{ shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' }],
+    shuttleVisitLog: [{ id: 'visit-pallas', shuttleId: 'pallas', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' }],
+    shuttleControl: { pallas: {
+      shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo-1', holderUid: 'xo-1', revision: 3,
+    } },
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  state.setMe({ ...state.me!, uid: 'u1', displayName: 'Console visitor', assignedRoleId: null,
+    activeConsoleRoleId: 'executive-officer', fleetGroupId: 'fleet-1' });
+  render(<MemoryRouter initialEntries={['/shuttles/pallas']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(within(control).queryByRole('button', { name: 'Hand off control' })).not.toBeInTheDocument();
+  expect(within(control).queryByRole('button', { name: 'Reclaim control' })).not.toBeInTheDocument();
+});
+
+// R5R-N2: the Press Officer is the one role the server reads from an active
+// console (`shuttleOwnerRoleForPlayer`), so a Press Officer seated that way is
+// the SNN Press shuttle's printed owner and may take it back.
+it('offers Reclaim control to a Press Officer seated by console when another player holds the Press shuttle', () => {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', activeRoleIds: ['admiral', 'executive-officer'], pressEnabled: true,
+    shuttleDockings: [{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }],
+    shuttleVisitLog: [{ id: 'visit-press', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked',
+      occurredAt: 'SESSION START' }],
+    shuttleControl: { 'snn-press-shuttle': {
+      shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'former-press', holderUid: 'former-press',
+      revision: 2,
+    } },
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  state.setMe({ ...state.me!, uid: 'u1', displayName: 'Press Officer', assignedRoleId: null,
+    activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1' });
+  render(<MemoryRouter initialEntries={['/shuttles/snn-press-shuttle']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(within(control).getByRole('button', { name: 'Reclaim control' })).toBeInTheDocument();
+});
+
+// R5-S1: a 0.5.91 mutiny swap left the Pallas custody naming the former
+// Executive Officer, who now holds the Admiral role. The server lets the
+// current Executive Officer reclaim it and refuses the former one, so Shuttle
+// control offers the transfer to the player who holds the printed role.
+it('offers Reclaim control to the current printed owner, not the stale custody owner, after a role swap', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', activeRoleIds: ['admiral', 'executive-officer'],
+    shuttleDockings: [{ shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' }],
+    shuttleVisitLog: [{ id: 'visit-pallas', shuttleId: 'pallas', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' }],
+    shuttleControl: { pallas: {
+      shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'former-xo', holderUid: 'former-xo', revision: 3,
+    } },
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  const formerXo = { ...state.me!, uid: 'former-xo', displayName: 'Former XO', assignedRoleId: 'admiral',
+    activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1' };
+  const currentXo = { ...state.me!, uid: 'u1', displayName: 'Current XO', assignedRoleId: 'executive-officer',
+    activeConsoleRoleId: 'executive-officer', fleetGroupId: 'fleet-1' };
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([formerXo, currentXo]);
+    return vi.fn();
+  });
+  const renderConsole = () => render(<MemoryRouter initialEntries={['/shuttles/pallas']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  // The former Executive Officer still holds the Pallas, but no longer owns it.
+  state.setMe(formerXo);
+  let view = renderConsole();
+  const staleControl = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(within(staleControl).queryByRole('button', { name: 'Hand off control' })).not.toBeInTheDocument();
+  expect(within(staleControl).queryByRole('button', { name: 'Reclaim control' })).not.toBeInTheDocument();
+  view.unmount();
+
+  // The current Executive Officer owns it and may take it back.
+  state.setMe(currentXo);
+  view = renderConsole();
+  await user.click(within(screen.getByRole('region', { name: 'Shuttle control' }))
+    .getByRole('button', { name: 'Reclaim control' }));
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'transferShuttleControlCommand', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'pallas', action: 'reclaim', expectedRevision: 3,
+  } }]));
+  view.unmount();
+});

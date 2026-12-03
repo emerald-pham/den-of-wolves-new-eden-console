@@ -1493,3 +1493,42 @@ on the owner's choice and the changelog's reload line. Follow-ups were folded
 into #617 and #620; the rest are recorded in the execution record.
 Exact-commit CI, deployment and gameplay on the live site are not yet
 verified.
+
+### Batch C release candidate — 2026-12-03
+
+Version 0.5.92 is the batch C release candidate, built as one integration
+branch (`integration/batch-c-20261203`) on the 0.5.91 release. It ships:
+
+- Craft lost with a destroyed ship when no ship in its part can take it, and
+  no die rolled before a refusal at the riot, the hazard begin step, a failed
+  jump's damage and a Nebula jump (#630).
+- A cause and a working remedy for every Wolf attack hold, a facilitator
+  re-check, and Release range for dice locked before the Battle Sheet changed
+  hands, which the current operator otherwise assigns (#624, #635).
+- Pursuit scored per part on a split, without destroyed or closed ships, with
+  the emergency decision at once when a split leaves a part at 10, and a
+  receipt on the pursuit tracker (#629).
+- Facilitator data and stale replies that never outlive their authority, and
+  a clearer station-loss notice and chooser (#502, with #109's audience
+  evidence).
+- A facilitator-only detail receipt for every ruling and automatic procedure,
+  required revisions on nine vessel commands, and separate receipt lists
+  (#115, #114 J1.3).
+- Held late joiners refused the candidate workspace (#654, S10).
+- A mutiny captain swap that carries its craft custody, so it no longer
+  blocks a riot (#630, found by the full Base game and repaired before
+  release), and an airspace deadline that no longer stops the cycle while a
+  craft is held by the crew of a lost ship (#662, a 0.5.91 defect).
+
+The catalog reads 715/751 (95.21%), unchanged since 0.5.91; no prompt status
+changed in this batch.
+
+Per-ticket acceptance, the risk reviews and their repairs, recorded
+assumptions, the deploy window, changed tests and follow-ups are in the
+[batch C 0.5.92 execution record](BATCH_C_0_5_92_EXECUTION_RECORD.md).
+
+Risk reviews 4 and 5 approved (review 5 after two fix rounds), and the
+independent typography review signed off the candidate. Not met in this
+candidate: the #654 Nebula workspace and debrief candidate groups for a held
+reader arrive with batch B (#613, risk review 4 R4-S1). Exact-commit CI,
+deployment and gameplay on the live site are not yet verified.
