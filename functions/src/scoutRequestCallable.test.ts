@@ -481,3 +481,24 @@ it('requires the requester and target fields and rejects unrecognized payload ke
   }))).rejects.toMatchObject({ code: 'invalid-argument' });
   expect(mock.create).not.toHaveBeenCalled();
 });
+
+// #660: a caller with no player record learns nothing about the session's
+// lifecycle or action phase; the membership refusal comes first.
+it.each([
+  ['active gameplay', () => undefined],
+  ['lobby', (session: Fields) => { session.phase = 'lobby'; delete session.currentTurn; delete session.turnPhase; }],
+  ['debrief', (session: Fields) => { session.phase = 'debrief'; }],
+  ['restricted airspace', (session: Fields) => { session.turnPhase = { turn: 2, airspace: { state: 'restricted' } }; }],
+  ['malformed current cycle', (session: Fields) => { session.currentTurn = 0; }],
+  ['unset rosters', (session: Fields) => { delete session.activeRoleIds; delete session.activeVesselIds; }],
+] as const)('refuses a non-member the same way during %s, with no write (#660)', async (_label, mutate) => {
+  mutate(mock.documents.get('sessions/s1')!);
+  await expect(requestScout.run(request({
+    sessionId: 's1', requestId: 'outsider-scout', entitlementId: 'starlight', targetCoordinate: '5143',
+  }, 'outsider'))).rejects.toMatchObject({
+    code: 'permission-denied',
+    message: 'Only a connected player may request scouting.',
+  });
+  expect(mock.create).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});

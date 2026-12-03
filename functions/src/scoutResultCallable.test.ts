@@ -34,7 +34,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 }));
 
 import {
-  listMyScoutReports, listPendingScoutRequests, readMyScoutDiscoveryNote,
+  listGmScoutResolutionLog, listMyScoutReports, listPendingScoutRequests, readMyScoutDiscoveryNote,
   readPrivateScoutResult, createResolvePendingScoutRequest,
 } from './scoutResultCallable';
 
@@ -272,4 +272,31 @@ describe('private scout result callables', () => {
     await expect(readMyScoutDiscoveryNote.run(callableRequest(noteRequest, 'scientist-1')))
       .rejects.toMatchObject({ code: 'permission-denied' });
   });
+});
+
+// #660: a caller with no player record learns nothing about the session's
+// phase from a scout read or resolution; the authority refusal comes first.
+describe('scout callables refuse a non-member the same way whatever the session phase (#660)', () => {
+  const gmData = { sessionId: 'session-1', instanceId: 'gm-browser' };
+  const callables = [
+    ['readPrivateScoutResult', () => readPrivateScoutResult.run(callableRequest({
+      sessionId: 'session-1', requestId: 'scan-1',
+    }, 'outsider')), 'This scouting result is unavailable.'],
+    ['listPendingScoutRequests', () => listPendingScoutRequests.run(callableRequest(gmData, 'outsider')),
+      'A live owned GM instance is required.'],
+    ['listGmScoutResolutionLog', () => listGmScoutResolutionLog.run(callableRequest(gmData, 'outsider')),
+      'A live owned GM instance is required.'],
+    ['resolvePendingScoutRequest', () => resolvePendingScoutRequest.run(callableRequest({
+      ...gmData, requestId: 'scan-1',
+    }, 'outsider')), 'A live owned GM instance is required.'],
+  ] as const;
+
+  it.each(['active', 'lobby', 'debrief', 'closed'].flatMap((phase) =>
+    callables.map(([name, call, message]) => [name, phase, call, message] as const)))(
+    '%s in a %s session', async (_name, phase, call, message) => {
+      mock.documents.get('sessions/session-1')!.phase = phase;
+      await expect(call()).rejects.toMatchObject({ code: 'permission-denied', message });
+      expect(mock.create).not.toHaveBeenCalled();
+      expect(commitMapKnowledge).not.toHaveBeenCalled();
+    });
 });

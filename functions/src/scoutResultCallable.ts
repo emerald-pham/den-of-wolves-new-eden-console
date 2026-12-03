@@ -159,13 +159,18 @@ export async function resolveCommittedScoutRequest(
       tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
       gm ? undefined : tx.get(db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`)),
     ]);
-    if (!session.exists || session.get('phase') !== 'active') {
+    if (!session.exists) {
       if (!gm) return { status: 'unavailable' as const };
       throw new HttpsError('failed-precondition', 'This scouting session is not active.');
     }
+    // #660: the GM is authorized before the phase is read, so a non-member learns nothing about it.
     const facilitator = gm
       ? gmViewer(sessionId, gm.actorUid, player!, instance!, nowMs)
       : { type: 'automatic-server' as const };
+    if (session.get('phase') !== 'active') {
+      if (!gm) return { status: 'unavailable' as const };
+      throw new HttpsError('failed-precondition', 'This scouting session is not active.');
+    }
     const pendingData = pending.data();
     if (!record(pendingData) || pendingData.requestId !== requestId ||
         pendingData.sessionId !== sessionId || !id(pendingData.entitlementId) ||
@@ -278,7 +283,7 @@ export const readPrivateScoutResult = onCall(CALLABLE_RUNTIME_OPTIONS, async (re
       tx.get(db.doc(`sessions/${sessionId}/scoutResults/${raw.requestId}`)),
       raw.instanceId ? tx.get(db.doc(`sessions/${sessionId}/gmInstances/${raw.instanceId}`)) : Promise.resolve(null),
     ]);
-    if (!session.exists || session.get('phase') !== 'active') {
+    if (!session.exists) {
       throw new HttpsError('failed-precondition', 'This scouting session is not active.');
     }
     const viewer = player.get('role') === 'gm' && instance
@@ -286,6 +291,10 @@ export const readPrivateScoutResult = onCall(CALLABLE_RUNTIME_OPTIONS, async (re
       : playerViewer(sessionId, actorUid, player, nowMs);
     const result = projectPrivateScoutResult(stored.data(), viewer);
     if (!result) throw new HttpsError('permission-denied', 'This scouting result is unavailable.');
+    // #660: only a reader the result is for learns the session's phase.
+    if (session.get('phase') !== 'active') {
+      throw new HttpsError('failed-precondition', 'This scouting session is not active.');
+    }
     return result;
   });
 });
@@ -304,10 +313,14 @@ export const listPendingScoutRequests = onCall(CALLABLE_RUNTIME_OPTIONS, async (
       tx.get(db.doc(`sessions/${sessionId}/gmInstances/${raw.instanceId}`)),
       tx.get(db.collection(`sessions/${sessionId}/scoutRequests`)),
     ]);
-    if (!session.exists || session.get('phase') !== 'active') {
+    if (!session.exists) {
       throw new HttpsError('failed-precondition', 'This scouting session is not active.');
     }
+    // #660: the GM is authorized before the phase is read, so a non-member learns nothing about it.
     gmViewer(sessionId, actorUid, player, instance, nowMs);
+    if (session.get('phase') !== 'active') {
+      throw new HttpsError('failed-precondition', 'This scouting session is not active.');
+    }
     const pending = requests.docs.filter((doc) => doc.get('sessionId') === sessionId &&
       doc.get('type') === 'scout-request' && doc.get('status') === 'requested' &&
       doc.get('resolution') === 'pending' &&
@@ -341,10 +354,14 @@ export const listGmScoutResolutionLog = onCall(CALLABLE_RUNTIME_OPTIONS, async r
       tx.get(db.doc(`sessions/${sessionId}/gmInstances/${raw.instanceId}`)),
       tx.get(db.collection(`sessions/${sessionId}/scoutResolutionAudits`)),
     ]);
-    if (!session.exists || session.get('phase') !== 'active') {
+    if (!session.exists) {
       throw new HttpsError('failed-precondition', 'This scouting session is not active.');
     }
+    // #660: the GM is authorized before the phase is read, so a non-member learns nothing about it.
     gmViewer(sessionId, actorUid, player, instance, nowMs);
+    if (session.get('phase') !== 'active') {
+      throw new HttpsError('failed-precondition', 'This scouting session is not active.');
+    }
     return audits.docs.flatMap(snapshot => {
       const audit = snapshot.data();
       if (!record(audit) || audit.type !== 'scout-resolution-audit' ||

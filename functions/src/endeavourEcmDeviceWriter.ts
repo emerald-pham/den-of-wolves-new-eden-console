@@ -312,10 +312,14 @@ export const readEndeavourEcmDeviceWorkspace = onCall<{ sessionId?: unknown }>(
         tx.get(sessionRef), tx.get(actorRef), tx.get(researchRef), tx.get(deviceRef),
         tx.get(navigationRef), tx.get(groupsRef),
       ]);
-      if (!session.exists || session.get('phase') !== 'active') {
+      if (!session.exists) {
         throw new HttpsError('failed-precondition', 'The ECM Device is available only during active gameplay.');
       }
+      // #660: the Scientist is authorized before the phase is read, so a non-member learns nothing about it.
       const authority = await requireCurrentScientist(tx, session, actor, sessionId, uid);
+      if (session.get('phase') !== 'active') {
+        throw new HttpsError('failed-precondition', 'The ECM Device is available only during active gameplay.');
+      }
       return buildWorkspace(sessionId, session, authority, research, device, navigation, groups);
     });
   },
