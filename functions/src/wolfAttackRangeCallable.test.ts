@@ -3556,6 +3556,36 @@ it.each(['pdf-escort-fighter-wing', 'fighter-wing-alpha'])('excludes the survivi
   expect([...testState.documents]).toEqual(saved);
 });
 
+// Batch D risk review 3, N1: a Commander dial stays private until its range commits.
+// A Fighter Ace acting after the dial persists a roster that already carries it,
+// so the attacked part must still see the contact's committed target until then.
+it('keeps a pending Commander dial off the attacked part\'s contact cards after a Fighter Ace acts (N1)', async () => {
+  const f = admitCurrentAce();
+  const project = () => projectWolfAttackMemberView({ sessionId: 's1',
+    state: testState.documents.get(f.path), serverTime: new Date().toISOString() });
+  const committedTarget = project().contacts?.[10]?.targetShipId;
+  expect(committedTarget).toEqual(expect.any(String));
+  const dial = await applyWolfCommanderRangeTargetAdjustment.run(request({ sessionId: 's1', requestId: 'commander-before-ace-n1',
+    attackId: 'wolf-attack-test-1', expectedTurn: 1, expectedRevision: 4, range: 'medium-range', rosterIndex: 10, delta: 1 }, 'wolf-commander'));
+  expect(dial.toTarget).not.toBe(committedTarget);
+  await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
+  await commitPdfFighterAceCombat.run(request(f.actionPayload(), 'ace-current'));
+  expect((testState.documents.get(f.path)!.combatRoster as Array<Fields>)[10]).toMatchObject({ target: dial.toTarget });
+
+  const afterAce = project();
+  expect(afterAce.contacts?.[10]).toMatchObject({ contactId: 'contact-11', targetShipId: committedTarget });
+  expect(JSON.stringify(afterAce)).not.toMatch(/commander-before-ace-n1|wolf-commander/);
+
+  for (const [sourceId, uid] of [['fighter-wing-alpha', 'wc-1'], ['pdf-escort-fighter-wing', 'colonel-1'], ['maliades', 'engineer-1']]) {
+    const handler = sourceId === 'fighter-wing-alpha' ? commitWolfFighterRangeActionChoice : commitWolfEscortRangeActionChoice;
+    await handler.run(request({ sessionId: 's1', sourceId, range: 'medium-range', requestId: `n1-pass-${sourceId}`,
+      expectedTurn: 1, expectedRevision: testState.documents.get(f.path)!.revision, actions: [] }, uid));
+  }
+  await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'n1-medium-lock', expectedTurn: 1,
+    expectedRevision: testState.documents.get(f.path)!.revision, range: 'medium-range', actionIds: [] }));
+  expect(project().contacts?.[10]).toMatchObject({ contactId: 'contact-11', targetShipId: dial.toTarget });
+});
+
 it('rejects an Ace action using a fighter already committed to ordinary range combat', async () => {
   const f = admitCurrentAce();
   await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
