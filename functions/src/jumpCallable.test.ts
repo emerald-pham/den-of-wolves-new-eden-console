@@ -4130,6 +4130,22 @@ describe('a confirmed split that re-bases a part to pursuit 10 opens the decisio
     }));
   });
 
+  // #607 reading (srvfix finding 3): a part with no ship left in play has nothing to surround.
+  it('opens no decision and ends no game when the part at 10 has no ship left in play', async () => {
+    mock.coordinate = '1413';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.damage = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, { damagedSystemIds: [], destroyed: true }]));
+
+    await confirm('split-wrecks-to-ten');
+
+    expect(navigationWrite()).toMatchObject({ pursuitGroups: { 'fleet-1': 9, 'fleet-2': 10 } });
+    expect(navigationWrite()).not.toHaveProperty('pursuitEmergencyWindow');
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      pursuitEmergencyWindow: expect.anything() }));
+  });
+
   it('opens nothing when the re-based parts stay below 10', async () => {
     mock.coordinate = '1413';
     mock.pursuitGroups = { 'fleet-1': 8 };
