@@ -75,6 +75,9 @@ async function seedSession(path: string, groups: Readonly<Record<string, { vesse
         roleId, label: roleId, factionId, status: 'claimed', holderUid, claimedAt: null,
       });
     }
+    for (const shipId of ['aegis', 'shepherd', 'snn-press-shuttle']) {
+      await setDoc(doc(db, `${path}/shipConfetti/${shipId}`), { type: 'ship-confetti', shipId, createdAt: new Date() });
+    }
     for (const [id, audienceShipId] of [['press-dione', 'dione'], ['press-shepherd', 'shepherd']] as const) {
       await setDoc(doc(db, `${path}/pressLog/${id}`), {
         type: 'survivor-change', sourceId: id, cause: 'ship-maintenance', vesselId: audienceShipId,
@@ -195,5 +198,20 @@ describe('Press intake', () => {
 
   it('gives the Press Officer the whole intake once the parts have rejoined', async () => {
     await assertSucceeds(getDocs(collection(as('press'), `${rejoined}/pressLog`)));
+  });
+});
+
+describe('ship confetti dispensers', () => {
+  // A dispenser pop is news from its ship; another part must not see it (#645 N2).
+  it('give a member only the dispensers of ships in their own part, and the SNN dispenser', async () => {
+    await assertSucceeds(getDoc(doc(as('alpha'), `${split}/shipConfetti/aegis`)));
+    await assertFails(getDoc(doc(as('alpha'), `${split}/shipConfetti/shepherd`)));
+    await assertSucceeds(getDoc(doc(as('bravo'), `${split}/shipConfetti/shepherd`)));
+    await assertSucceeds(getDoc(doc(as('press'), `${split}/shipConfetti/snn-press-shuttle`)));
+    await assertSucceeds(getDoc(doc(as('gm'), `${split}/shipConfetti/shepherd`)));
+  });
+
+  it('give every member every dispenser once the parts have rejoined', async () => {
+    await assertSucceeds(getDoc(doc(as('alpha'), `${rejoined}/shipConfetti/shepherd`)));
   });
 });
