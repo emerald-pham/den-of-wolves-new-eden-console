@@ -40,6 +40,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
+import { applyCaptainRoleSwap, chooseReplacementCaptain } from './pc10-mutiny-recovery.mjs';
 
 const script = 'node scripts/test-pc10-7-base-game.emulator.mjs';
 const PLAYERS = 13;
@@ -68,7 +69,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
     stopAfter: STOP_AFTER, diagnosticFastClock: FAST_CLOCK, sourceCommit: git('rev-parse', 'HEAD'), worktreeClean: git('status', '--porcelain') === '',
     nodeVersion: process.version, project: process.env.VITE_FIREBASE_PROJECT_ID, preparedScene: false,
     shortcuts: ['local GM access grant', 'browser setup seat claim/console open over HTTP with its own token',
-      'HTTP actors refresh their emulator ID tokens'],
+      'HTTP actors refresh their emulator ID tokens',
+      'after a mutiny captain role swap, both swapped members reopen their new stations with refreshPresence (a browser member through its own page SDK)'],
     startedAt: new Date().toISOString(), cycles: [], steps: [], checks: {}, interruptions: [],
   };
   // Bind the complete compiled Functions tree the emulator loaded, not only its index.
@@ -91,6 +93,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
   };
   let app, browser, f;
   const members = {};
+  // The roles the two browsers hold now: a mutiny captain role swap moves a browser member to its new role (#651).
+  const browserRoles = [...BROWSER_ROLES];
   try {
     app = await startEmulatorApp();
     browser = await chromium.launch({ headless: true,
@@ -174,6 +178,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
 
     // ---- Who can still act: a destroyed ship's crew flees; a mutinous ship's crew cannot act for it.
     const { shipForRole } = require('../functions/lib/crewAccess.js');
+    const { captainRoleForShip } = require('../functions/lib/mutiny.js');
     async function readiness() {
       const s = await sessionData();
       const players = (await db.collection(`sessions/${sessionId}/players`).get()).docs;
@@ -210,14 +215,40 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         if (mutinyAttempts.has(attempt)) continue;
         mutinyAttempts.add(attempt);
         const prior = now.shipCommandCaptains?.[shipId];
-        const officer = roles.find((roleId) => shipForRole(roleId) === shipId &&
-          !escaped.has(f.byRole(roleId).localId) && f.byRole(roleId).localId !== prior);
+        // The new captain is an officer other than the printed captain, whom the server never accepts (#651).
+        const captainRoleId = captainRoleForShip(shipId);
+        const officer = chooseReplacementCaptain({ shipId, roles, shipForRole, captainRoleId,
+          uidOf: (roleId) => f.byRole(roleId).localId, escapedUids: escaped, priorCaptainUid: prior });
         if (!officer) { handled.push({ field: 'mutiny', shipId, status: 'no-officer' }); continue; }
         await grant(shipId);
+        const newCaptainUid = f.byRole(officer).localId;
+        const unrestBefore = now.shipUnrest?.[shipId] ?? null;
         const resolved = await call('gm', 'resolveShipMutiny', { requestId: randomUUID(), shipId,
-          newCaptainUid: f.byRole(officer).localId, reduction: 2, expectedRevision: await vesselRevision(shipId) });
+          newCaptainUid, reduction: 2, expectedRevision: await vesselRevision(shipId) });
         handled.push({ field: 'mutiny', shipId, roleId: officer, status: resolved.status === 200 ? resolved.result.status : 'refused',
           unrest: resolved.result?.unrest ?? null, error: resolved.error?.message ?? null });
+        assert.equal(resolved.status, 200, `resolveShipMutiny ${shipId} with ${officer}: ${resolved.error?.message}`);
+        assert.equal(resolved.result.status, 'committed', `The facilitator installs ${officer} as ${shipId}'s captain.`);
+        // A seated printed captain swaps roles and seats with the new captain; the runner's labels follow.
+        const installed = (await db.doc(`sessions/${sessionId}/players/${newCaptainUid}`).get()).data();
+        const swapped = installed.assignedRoleId === captainRoleId;
+        if (swapped) {
+          applyCaptainRoleSwap({ roles, browserRoles, members, captainRoleId, officerRoleId: officer });
+          for (const roleId of [captainRoleId, officer]) {
+            const station = await call(roleId, 'refreshPresence', { activeConsoleRoleId: roleId });
+            assert.equal(station.status, 200, `${roleId} takes up the new station: ${station.error?.message}`);
+            const holder = (await db.doc(`sessions/${sessionId}/players/${f.byRole(roleId).localId}`).get()).data();
+            assert.equal(holder.assignedRoleId, roleId, `The swapped member now holds ${roleId}.`);
+            assert.equal(holder.activeConsoleRoleId, roleId, `The swapped member holds the ${roleId} console.`);
+          }
+        }
+        const { s: recovered, usable: inPlay, mutiny: stillMutinous } = await readiness();
+        assert.equal(recovered.shipMutinies?.[shipId]?.status, 'resolved', `${shipId}'s mutiny ends.`);
+        assert.equal(stillMutinous(shipId), false, `${shipId} is no longer in mutiny.`);
+        assert.ok(inPlay(shipId), `${shipId} is back in play under its new captain.`);
+        (evidence.checks.mutinyRecoveries ??= []).push({ cycle: now.currentTurn, label, shipId, captainRoleId, officer,
+          mode: swapped ? 'role-swap' : 'acting-appointment', unrestBefore, unrestAfter: resolved.result.unrest,
+          mutinyAfter: recovered.shipMutinies[shipId], recoveredAt: new Date().toISOString(), browserRoles: [...browserRoles] });
       }
       for (const player of (await db.collection(`sessions/${sessionId}/players`).get()).docs) {
         if (player.get('escapeState')?.status !== 'pending') continue;
@@ -368,7 +399,21 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
 
     async function advanceCycle(cycle) {
       await serviceInterruptions(`before advancing cycle ${cycle}`);
-      const result = await gmAccepted('advanceTurn', { requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
+      // #646: the advance waits while a fleet group has ships in more than one system (here, after a lone
+      // emergency jump). The facilitator confirms the separated fleet groups, then advances.
+      const firstAdvance = await call('gm', 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
+      if (firstAdvance.status !== 200 && /a fleet group has ships in more than one system/.test(firstAdvance.error?.message ?? '')) {
+        const partitionRequest = { requestId: randomUUID(), expectedNavigationRevision: (await navigation()).revision };
+        const partition = await gmAccepted('confirmFleetPartition', partitionRequest);
+        assert.deepEqual(await gmAccepted('confirmFleetPartition', partitionRequest), partition, 'An exact partition retry replays.');
+        const groups = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs.map((doc) =>
+          ({ id: doc.id, vesselIds: doc.get('vesselIds') }));
+        (evidence.checks.fleetPartitions ??= []).push({ cycle, hold: firstAdvance.error.message, partition, groups });
+        record('facilitator confirmed the separated fleet groups (#646)', { cycle, groups });
+      }
+      if (firstAdvance.status === 200) assert.notEqual(firstAdvance.result?.status, 'stale', 'gm advanceTurn returned stale authority');
+      const result = firstAdvance.status === 200 ? firstAdvance.result
+        : await gmAccepted('advanceTurn', { requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
       let s = await sessionData();
       record('facilitator advanced the cycle', { from: cycle, to: s.currentTurn, phase: s.phase, result: result?.phase ?? null });
       if (s.phase === 'active' && s.pursuitEmergencyWindow) {
@@ -914,7 +959,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const wolves = Object.entries(cards).filter(([, kind]) => kind === 'wolf-agent').map(([roleId]) => roleId);
       assert.equal(wolves.length, 1, 'One Wolf agent at 12 players.');
       const wolf = wolves[0];
-      const bystander = roles.find((roleId) => roleId !== wolf && !BROWSER_ROLES.includes(roleId));
+      const bystander = roles.find((roleId) => roleId !== wolf && !browserRoles.includes(roleId));
       const foreignCard = await entitledRead(bystander, `sessions/${sessionId}/secrets/loyalty-${f.byRole(wolf).localId}`);
       assert.notEqual(foreignCard.status, 200, 'Another member cannot read the Wolf agent\'s card.');
       const request = { requestId: randomUUID(), expectedCycle: cycle,
@@ -1021,7 +1066,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         result: snapshot.result ?? null, cause: snapshot.cause ?? null, ledger };
       assert.equal(s.phase, 'debrief', 'Advancing the final cycle enters the debrief.');
       assert.ok(ledger, 'The final-cycle debrief freezes the server survivor ledger.');
-      for (const roleId of BROWSER_ROLES) {
+      for (const roleId of browserRoles) {
         const member = members[roleId];
         const dialog = member.page.getByRole('dialog', { name: 'Endgame evaluation' });
         await dialog.waitFor({ timeout: 120_000 });
@@ -1032,7 +1077,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         await member.page.screenshot({ path: join(evidenceDirectory, `debrief-${roleId}.png`), fullPage: true });
       }
       // A member whose ship survived continues from the ending back to the ship's Roles view by keyboard.
-      const readerRole = BROWSER_ROLES.find((roleId) => !s.shipDamage?.[shipForRole(roleId)]?.destroyed) ?? BROWSER_ROLES[0];
+      const readerRole = browserRoles.find((roleId) => !s.shipDamage?.[shipForRole(roleId)]?.destroyed) ?? browserRoles[0];
       const reader = members[readerRole];
       const dialog = reader.page.getByRole('dialog', { name: 'Endgame evaluation' });
       await dialog.getByRole('button', { name: 'Continue', exact: true }).focus();
@@ -1219,6 +1264,13 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
   } finally {
     evidence.completedAt = new Date().toISOString();
     evidence.actions = actions;
+    // A recovered ship is back in play: its own crew's first accepted command after the recovery (#651).
+    for (const recovery of evidence.checks.mutinyRecoveries ?? []) {
+      const next = actions.find((action) => action.at > recovery.recoveredAt && action.status === 200 &&
+        action.actor !== 'gm' && require('../functions/lib/crewAccess.js').shipForRole(action.actor) === recovery.shipId &&
+        !/^(get|read|list|resume|refreshPresence)/.test(action.name));
+      recovery.backInPlay = next ? { at: next.at, actor: next.actor, via: next.via, name: next.name } : null;
+    }
     evidence.heartbeatFailures = f?.heartbeatFailures;
     evidence.browserErrors = Object.fromEntries(Object.entries(members).map(([name, member]) => [name, member.errors]));
     await writeFile(join(evidenceDirectory, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
