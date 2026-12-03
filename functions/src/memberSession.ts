@@ -276,7 +276,9 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
     .filter(id => ships.has(String(id)) || craft.has(String(id)));
   if (scope.groupId !== 'gm') projectBroadcastAudience(root, scope, result);
   if (scope.groupId !== 'gm' && scope.fleetSplit === true) projectSplitFleetRecords(root, scope, result);
-  else if (root.fleetTicker !== undefined && fleetTickerState(root.fleetTicker).split !== undefined) {
+  else if (scope.groupId === 'gm' && root.fleetTicker !== undefined &&
+      fleetTickerState(root.fleetTicker).split !== undefined) {
+    // Only a facilitator hears every part; a member keeps its own part's stream above.
     result.fleetTicker = combinedFleetTicker(root.fleetTicker);
   }
   result.memberSessionScope = { groupId: scope.groupId, vesselIds: [...ships], craftIds: [...craft] };
