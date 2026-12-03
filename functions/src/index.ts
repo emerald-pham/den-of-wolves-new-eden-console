@@ -42747,7 +42747,9 @@ export const consentCommissarPurge = onCall<{
         const alreadyConsented = existing?.turn === sessionTurn(session.get('currentTurn')) &&
           existing.captainUid === uid &&
           existing.captainRoleId === captainRoleId &&
-          existing.unrest !== undefined && commissarConsentStillHolds(existing, session, consent.shipId, currentRevision);
+          existing.unrest !== undefined && commissarConsentStillHolds(existing, session, consent.shipId, currentRevision) &&
+          // #623 R-N1: a repeat consent re-records the live revision, which a 0.5.92 Commissar tab still compares.
+          existing.vesselRevision === currentRevision;
         if (!alreadyConsented) {
           consents[consent.shipId] = {
             turn: sessionTurn(session.get('currentTurn')),
