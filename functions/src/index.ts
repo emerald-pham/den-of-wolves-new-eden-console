@@ -7335,15 +7335,16 @@ export const startGame = onCall<{
           pursuitGroupChanges: FieldValue.delete(),
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
+        // The facilitator's per-part receipts belong to the scores they were recorded with (#620).
+        // Cleared first, so the starting projection below is the document's last write.
+        writes.set(gmDiscoveryProjectionRef(start.sessionId), {
+          pursuitPartReceipts: FieldValue.delete(),
+        }, { mergeFields: ['pursuitPartReceipts'] });
         writes.set(gmDiscoveryProjectionRef(start.sessionId), {
           pursuitGroups: initialPursuitGroups,
           shipFleetGroupIds: Object.fromEntries(initialGroup.vesselIds.map((shipId) => [shipId, initialGroup.id])),
           updatedAt: FieldValue.serverTimestamp(),
         }, { mergeFields: ['pursuitGroups', 'shipFleetGroupIds', 'updatedAt'] });
-        // The facilitator's per-part receipts belong to the scores they were recorded with (#620).
-        writes.set(gmDiscoveryProjectionRef(start.sessionId), {
-          pursuitPartReceipts: FieldValue.delete(),
-        }, { mergeFields: ['pursuitPartReceipts'] });
         for (const player of players.docs) {
           if (!player.exists || isKickedRecord(player)) continue;
           writes.set(playerDiscoveryProjectionRef(start.sessionId, player.id), {
