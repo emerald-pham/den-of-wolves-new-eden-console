@@ -196,6 +196,11 @@ A mismatch with the table in either direction is a defect. Automation replaces
 bookkeeping, not choices: a decision a player or facilitator makes at the table
 stays theirs in the console.
 
+Visible is not enough: a mechanic a player should know about is clear where
+that player acts. Say in plain words what happened, why, and what it changes. A
+bare number with no cause, a state with no explanation, or a result shown only
+in a log, on another screen or to the GM, counts as hidden.
+
 ### Installed app icon
 
 The installed New Eden Console uses a static DRADIS ball for its browser
