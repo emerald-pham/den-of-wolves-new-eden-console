@@ -237,6 +237,35 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     expect(lines).toContain('Short Range: PDF Escort Wing rolled 5: 1 hit of 1 damage.');
   });
 
+  // #659 (D4-1 follow-up): the Maliades sheet costs the Maliades 1 damage for each
+  // 1, 2 or 3 at Medium Range and each 1 at Short Range, and the server applies that
+  // `selfDamage` from the locked die. The faces line says so; other faces cost nothing.
+  it('says when a Maliades face damaged the Maliades itself, at Medium and Short Range', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', lockedDice: [
+      { range: 'medium', dice: [{ actionId: 'maliades-medium-0', sourceId: 'maliades',
+        faces: [3], hits: 0, damagePerHit: 1 }] },
+      { range: 'short', dice: [
+        { actionId: 'maliades-short-0', sourceId: 'maliades', faces: [1], hits: 0, damagePerHit: 1 },
+        { actionId: 'maliades-short-1', sourceId: 'maliades', faces: [2], hits: 1, damagePerHit: 1 },
+      ] },
+    ] }} />);
+    const lines = screen.getAllByRole('listitem').map((item) => item.textContent);
+    expect(lines).toContain('Medium Range: Maliades rolled 3: 0 hits of 1 damage. ' +
+      'Each 1, 2 or 3 at Medium Range damages the Maliades: 1 damage to the Maliades.');
+    expect(lines).toContain('Short Range: Maliades rolled 1: 0 hits of 1 damage. ' +
+      'Each 1 at Short Range damages the Maliades: 1 damage to the Maliades.');
+    expect(lines).toContain('Short Range: Maliades rolled 2: 1 hit of 1 damage.');
+  });
+
+  it('says nothing about Maliades damage for a Medium Range hit', () => {
+    render(<WolfAttackStatusView view={{ ...declared, lockedDice: [
+      { range: 'medium', dice: [{ actionId: 'maliades-medium-0', sourceId: 'maliades',
+        faces: [4], hits: 1, damagePerHit: 1 }] },
+    ] }} />);
+    expect(screen.getByRole('list', { name: 'Locked dice' }))
+      .toHaveTextContent(/^Medium Range: Maliades rolled 4: 1 hit of 1 damage\.$/);
+  });
+
   // Batch D risk review 3, N5: the cards are on the battle table before the
   // Gorgoneion chooses its Force Field, but no target is known yet.
   it('lists the Wolf cards without a target before Targeting, and says when the targets come (N5)', () => {
