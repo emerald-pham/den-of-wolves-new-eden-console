@@ -7263,6 +7263,8 @@ export const startGame = onCall<{
         const initialPursuitGroups = { [initialGroup.id]: 2 };
         writes.set(navigationStateRef(start.sessionId), {
           pursuitGroups: initialPursuitGroups,
+          // A credited distance belongs to the score it was recorded with (#629).
+          pursuitGroupDistances: FieldValue.delete(),
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
         writes.set(gmDiscoveryProjectionRef(start.sessionId), {
