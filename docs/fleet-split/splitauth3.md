@@ -115,7 +115,8 @@ None for this slice. The read-only console projections stay with #649.
   its Captain.
 - **Confetti.** A ship dispenser belongs to its ship's part. The Press shuttle dispenser is left
   unchanged, because the Press is the ticker lane's (#644) concern and the Press shuttle is not a
-  fleet-group vessel.
+  fleet-group vessel. After the risk review (N2), a member also reads only the `shipConfetti`
+  documents of their own part's ships; the SNN dispenser document stays readable by members.
 - **Facilitators.** Facilitators stay exempt wherever a GM path exists: maintenance, Vulcan and
   confetti. The other four commands have no GM path.
 
