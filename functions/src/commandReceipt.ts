@@ -505,12 +505,10 @@ function enforceDeclaredRevision<R>(
   const fields = declaredRevisionFields(row, admission).filter(([, field]) => !field.beforeReceipt);
   const expected = revision.expected === undefined ? fingerprintExpected : revision.expected;
   const kind = revision.unstored ? 'stale-unstored' : 'stale';
-  if (expected !== null || row.revision !== 'legacy-optional') {
-    if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
-      throw admissionDenied('missing-revision');
-    }
-    if (expected !== revision.current) return { kind, reply: revision.stale() };
+  if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
+    throw admissionDenied('missing-revision');
   }
+  if (expected !== revision.current) return { kind, reply: revision.stale() };
   const moved = fields.find(([, field]) => field.expected !== field.current)?.[1];
   if (!moved) return undefined;
   return { kind, reply: moved.stale ? moved.stale() : revision.stale() };

@@ -17,8 +17,9 @@ import type { ActorRequirement } from './actor';
  *   the attack keeps airspace restricted); an `exception` names the action's
  *   own attack predicate.
  * - `revision`: `required` refuses a missing or mismatched expected revision
- *   (a stored stale reply with no write counts as refused);
- *   `legacy-optional` compares it only when the client sends one;
+ *   (a stored stale reply with no write counts as refused); an exact replay
+ *   of a stored receipt is answered before this check, so a receipt stored
+ *   without a revision still replays;
  *   `not-applicable` carries none.
  * - `openQuestion` records where this action disagrees with actions of the
  *   same kind. Behaviour is unchanged; see PRODUCT_MILESTONE_ASSUMPTIONS.md
@@ -72,7 +73,7 @@ export type AdmissionPath = readonly ActorRequirement[];
 
 export type WolfAttackHold = 'holds' | 'allowed' | Readonly<{ exception: string }>;
 
-export type RevisionRule = 'required' | 'legacy-optional' | 'not-applicable';
+export type RevisionRule = 'required' | 'not-applicable';
 
 export type ActionAdmissionDeclaration = Readonly<{
   actor: readonly AdmissionPath[];
@@ -184,7 +185,7 @@ export const ACTION_ADMISSION = {
     // An escaping player hears the escape refusal before the facilitator one.
     actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true; no scoped GM ship write ' +
       'grant.',
@@ -193,7 +194,7 @@ export const ACTION_ADMISSION = {
     // An escaping player hears the escape refusal before the facilitator one.
     actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true (canAdjustShipCounter requires ' +
       'gm role plus instanceId); no scoped GM ship write grant required; ship must be active in ' +
@@ -203,7 +204,7 @@ export const ACTION_ADMISSION = {
     // An escaping player hears the escape refusal before the facilitator one.
     actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true; no scoped GM ship write ' +
       'grant; blocked while the GM unrest alert is undismissed.',
@@ -979,7 +980,7 @@ export const ACTION_ADMISSION = {
   dismissPopulationAlert: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true; instanceId required; no ' +
       'scoped GM ship write grant.',
@@ -1000,7 +1001,7 @@ export const ACTION_ADMISSION = {
   dismissUnrestAlert: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only through the declared facilitator path; instanceId required by the ' +
       'request guard; the ship must be active in the session; no scoped GM ship write grant.',
@@ -1468,7 +1469,7 @@ export const ACTION_ADMISSION = {
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'holds',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Non-GM path needs an active configured console role aboard the named ship (any ' +
       'ship role, not a specific station) and refuses a pending replacement or historical ' +
@@ -1629,7 +1630,7 @@ export const ACTION_ADMISSION = {
     // An escaping player hears the escape refusal before the facilitator one.
     actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'holds',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only (canAdjustShipCounter with gmOnly=true) without a scoped ship write grant; ' +
       'ship must be active; facilitator movement action phase; refused in single-player demo; stale ' +
@@ -2030,13 +2031,11 @@ export const ACTION_ADMISSION = {
     // An escaping player hears the escape refusal before the facilitator one.
     actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true with a scoped GM ship write ' +
       'grant.',
     handlerAuthorization: HANDLER_AUTHORIZATION.GM_SHIP_WRITE_GRANT,
-    openQuestion: 'addShipDamage requires expectedRevision on new commands, but ' +
-      'repairAllShipDamage still accepts a new command without it.',
   },
   repairConsolesFromAlly: {
     // An escaping holder hears the Ally permission refusal, which the shared
@@ -2731,7 +2730,7 @@ export const ACTION_ADMISSION = {
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Not GM-only: any active configured console role aboard the named ship may lock or ' +
       'unlock it (requireUsableShip applies); GM path needs the scoped GM ship console write grant; ' +
