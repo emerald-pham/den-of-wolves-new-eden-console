@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
 import type { WolfRangeActionChoiceView } from '@/types/game';
@@ -318,27 +318,57 @@ it('shows no faces while the use/pass choice is still open (#659 C3-L)', () => {
   expect(screen.getByRole('list', { name: 'Wolf contacts' })).toHaveTextContent('Wolf contact 2 — Wolf Cruiser');
 });
 
-// Batch D risk review 3, N2: the operator's own range view already applies a
-// pending Commander dial, while the attacked part's cards keep the committed
-// target until the range commits. On the operator's panel one contact shows one
-// target: the board follows the operator's view, the same as the target choices.
-it('shows one target per contact on the operator\'s panel while a Commander dial is pending (N2)', () => {
+// Batch D risk review 3, N2, as ruled for review 4, D4-3 (coordinator decision,
+// recorded as an assumption): the operator's own range view already applies a
+// pending Commander dial, while the attacked part's cards keep the committed target
+// until the range commits. Both operator panels (the Executive Officer's and an
+// operating Admiral's) show the committed target with a plain "Commander dial
+// pending" note, the same target the attack status panel beside them shows. The
+// uncommitted dial target is never shown, on the board or in a target choice.
+const dialledView: WolfRangeActionChoiceView = { ...pendingView,
+  contacts: [
+    { contactId: 'contact-1', targetShipId: 'aegis', available: true },
+    { contactId: 'contact-2', targetShipId: 'aegis', available: true },
+    { contactId: 'contact-3', targetShipId: 'icebreaker', available: false },
+  ] };
+const DIAL_NOTE = 'Commander dial pending: the new target shows when this range commits.';
+
+it('shows the committed target and a Commander dial pending note while a dial is pending (N2, D4-3)', () => {
   render(<WolfRangeActionPanelView
-    view={{ ...pendingView, choiceStatus: 'targets-required',
-      contacts: [
-        { contactId: 'contact-1', targetShipId: 'aegis', available: true },
-        { contactId: 'contact-2', targetShipId: 'aegis', available: true },
-        { contactId: 'contact-3', targetShipId: 'icebreaker', available: false },
-      ],
+    view={{ ...dialledView, choiceStatus: 'targets-required',
       hitSlots: [{ actionId: 'aegis-missile-launchers-medium', count: 2, damagePerHit: 1 }] }}
     memberContacts={cruiserContacts} lockedDice={mediumFaces}
     onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
 
-  const board = screen.getByRole('list', { name: 'Wolf contacts' });
-  expect(board).toHaveTextContent('Wolf contact 2 — Wolf Cruiser — attacking AEGIS — 2 of 3 damage left');
-  expect(board).toHaveTextContent('If destroyed at Medium Range: 1 damage to AEGIS.');
-  expect(board).not.toHaveTextContent(/attacking DIONE|damage to DIONE/);
-  expect(screen.getAllByRole('option', { name: 'Wolf contact 2 — Wolf Cruiser, 2 of 3 damage left — attacking AEGIS' })[0])
-    .toHaveValue('contact-2');
-  expect(screen.queryByRole('option', { name: /attacking DIONE/ })).not.toBeInTheDocument();
+  const cards = within(screen.getByRole('list', { name: 'Wolf contacts' })).getAllByRole('listitem');
+  expect(cards[1]).toHaveTextContent('Wolf contact 2 — Wolf Cruiser — attacking DIONE — 2 of 3 damage left');
+  expect(cards[1]).toHaveTextContent('If destroyed at Medium Range: 1 damage to DIONE.');
+  expect(cards[1]).toHaveTextContent(DIAL_NOTE);
+  expect(cards[1]).not.toHaveTextContent(/AEGIS/);
+  expect(cards[0]).toHaveTextContent('Wolf contact 1 — Wolf Fighter Wing — attacking AEGIS');
+  expect(cards[0]).not.toHaveTextContent(/Commander dial/);
+  expect(screen.getAllByRole('option', {
+    name: 'Wolf contact 2 — Wolf Cruiser, 2 of 3 damage left — attacking DIONE — Commander dial pending',
+  })[0]).toHaveValue('contact-2');
+  expect(screen.queryByRole('option', { name: /Wolf contact 2 .*attacking AEGIS/ })).not.toBeInTheDocument();
+  expect(screen.getAllByRole('option', { name: 'Wolf contact 1 — Wolf Fighter Wing, 1 of 1 damage left — attacking AEGIS' })[0])
+    .toHaveValue('contact-1');
+});
+
+it('shows the same note on the use or pass choice before the dice lock (D4-3)', () => {
+  render(<WolfRangeActionPanelView view={dialledView} memberContacts={cruiserContacts}
+    onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
+
+  const cards = within(screen.getByRole('list', { name: 'Wolf contacts' })).getAllByRole('listitem');
+  expect(cards[1]).toHaveTextContent('Wolf contact 2 — Wolf Cruiser — attacking DIONE');
+  expect(cards[1]).toHaveTextContent(DIAL_NOTE);
+  expect(screen.getAllByText(/Commander dial pending/)).toHaveLength(1);
+});
+
+it('shows no Commander dial note when the operator\'s targets match the cards (D4-3)', () => {
+  render(<WolfRangeActionPanelView view={pendingView} memberContacts={cruiserContacts}
+    onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
+
+  expect(screen.getByRole('list', { name: 'Wolf contacts' })).toHaveTextContent('Wolf contact 2 — Wolf Cruiser — attacking DIONE');
+  expect(screen.queryByText(/Commander dial/)).not.toBeInTheDocument();
 });
