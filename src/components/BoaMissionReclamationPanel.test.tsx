@@ -85,6 +85,24 @@ it('tells the Recycler when their choice lapsed at the deal and the mission was 
   expect(notice).toHaveTextContent(/dealt without the Boa adjustment/);
 });
 
+// #620: a fleet regroup retired the arrival the Recycler had picked a task on, and the
+// pick could not carry over to the one away mission the regrouped fleet keeps there.
+it('tells the Recycler when a regroup cleared their choice, and why', async () => {
+  workspaceReplies.push(workspace({ clearedChoices: [
+    { missionOpportunityId: 'arrival-fleet-2-A-5143', siteName: 'Asterion', coordinate: '5143',
+      taskOpportunityId: 'L-2', reason: 'kept-arrival-has-choice' },
+    { missionOpportunityId: 'arrival-fleet-3-A-5143', siteName: 'Asterion', coordinate: '5143',
+      taskOpportunityId: 'L-1', reason: 'site-mission-started' },
+  ] }));
+  renderPanel();
+  const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
+  const kept = await within(panel).findByText(/L-2 choice for Asterion \/\/ 5143 was cleared/);
+  expect(kept).toHaveTextContent(/keeps one away mission at this system/);
+  expect(kept).toHaveTextContent(/already has a Boa choice/);
+  const started = within(panel).getByText(/L-1 choice for Asterion \/\/ 5143 was cleared/);
+  expect(started).toHaveTextContent(/already started this system’s away mission/);
+});
+
 it('shows only the current fleet’s mission tasks and binds the pre-deal choice to server revisions', async () => {
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
