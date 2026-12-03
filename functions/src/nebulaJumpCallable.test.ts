@@ -1004,7 +1004,7 @@ describe('A mixed-route ending explains every route and names the first arrival 
       { id: 'aegis-die', face: 6, result: 'success' }, { id: 'dione-die', face: 6, result: 'success' }]) }] } });
     const ringGroup = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['icebreaker'] });
     expect(JSON.stringify(ringGroup)).not.toMatch(/aegis|dione|"face"/);
-    const gm =sessionDebriefProjection(session().debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true });
+    const gm = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true });
     expect(gm).toMatchObject({ candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-1',
       rolls: expect.arrayContaining([{ id: 'aegis-die', face: 6, result: 'success', audience: 'members' },
         { id: 'dione-die', face: 6, result: 'success', audience: 'members' }]) })]) } });
