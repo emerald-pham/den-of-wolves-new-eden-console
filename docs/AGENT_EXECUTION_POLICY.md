@@ -553,12 +553,13 @@ they read.
   that each listed runner was rerun on the candidate or waived with a reason,
   and reports an unlisted runner the change can reach as a finding. An
   unlisted runner is not waived by its absence, and every entry the command
-  prints under "Emulator proofs with no runner found", "Not analysed" or
-  "Client files not analysed" needs the same rerun or waiver.
+  prints under "Not analysed — must rerun or waive", "Emulator proofs with no
+  runner found", "Not analysed" or "Client files not analysed" needs the same
+  rerun or waiver.
 - **Release.** Before starting candidate CI, the owner runs it against
   `origin/main` on the reconciled candidate and records, in the release record,
-  each listed runner with its rerun result (session or run id) or its waiver
-  and reason. A runner rerun on an earlier candidate counts only if no later
+  each listed runner, and each runner a not-analysed entry can reach, with its
+  rerun result (session or run id) or its waiver and reason. A runner rerun on an earlier candidate counts only if no later
   change it is listed for landed after that run.
 
 Implementers put the list in their evidence file; the owner decides reruns.

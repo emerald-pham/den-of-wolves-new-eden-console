@@ -79,9 +79,11 @@ they reach, relatively or through `@/`. A runner is listed when:
   a reference given to `set`, `update`, `create`, `delete` or `add`, passed
   to any call that is not a read (`get`, `where` and similar), or named by the
   `reference` of a write plan (`{ kind: 'update', reference, fields }`);
-  variables and reference helpers such as `navigationStateRef` are followed,
-  and a changed declaration also writes what the helpers it calls write, in
-  any module, transitively. Code that only
+  variables, reference helpers such as `navigationStateRef` and path-string
+  helpers such as `db.doc(choicePath(id))` are followed (a helper built from
+  another, a string constant, and a literal fallback such as
+  `` input.path ?? `sessions/…` `` count too), and a changed declaration also
+  writes what the helpers it calls write, in any module, transitively. Code that only
   reads a path does not mark it changed. `sessions`, `players`, `current` and
   `serverState` are too common to name a projection and are left out; the
   `serverState` document id (`navigation`, `pdfEscortWing`) is kept.
@@ -94,7 +96,16 @@ they reach, relatively or through `@/`. A runner is listed when:
 
 The analysis prefers listing too many runners to missing one: a name that only
 collides with a local variable still counts. What it cannot trace it prints,
-and each of those needs a rerun or a waiver by hand, never a silent zero:
+and each of those needs a rerun or a waiver by hand. When nothing is traced but
+something is printed here, the runner list reads "none traced" and points to it:
+
+- **Not analysed — must rerun or waive**: a changed declaration that writes a
+  `.doc()` or `.collection()` reference whose path the tool cannot resolve
+  (such as `db.doc(p.deck)`), named with its declaration and file; and a
+  changed scheduler or trigger export (`onSchedule`, `onDocumentWritten`,
+  `onTaskDispatched` and similar, directly or through the factory it calls)
+  that writes a `sessions` or `players` document, which no runner calls by
+  name and whose segments name no projection.
 
 - **Emulator proofs with no runner found**: an `*.emulator.*` proof file that
   is not a runner and that no wrapper's Vitest `include` names.
@@ -105,8 +116,10 @@ and each of those needs a rerun or a waiver by hand, never a silent zero:
   names) against them. A server change that changes a callable prints the same
   browser-member reminder.
 
-A callable whose name a runner builds at run time is not matched. An unlisted
-runner is therefore not waived: if the change can reach it, rerun it or record
+A callable whose name a runner builds at run time is not matched, and a
+reference built inside a callback handed to another function (such as
+`(path) => db.doc(path)`) is not seen as a write. An unlisted runner is
+therefore not waived: if the change can reach it, rerun it or record
 a waiver with a reason like any listed one.
 
 Rerun every listed runner on the candidate, or waive it with a reason (for
