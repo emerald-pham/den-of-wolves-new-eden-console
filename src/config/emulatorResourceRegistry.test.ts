@@ -951,6 +951,28 @@ describe('emulator rows of removed worktrees and explicit release', () => {
     }
   });
 
+  it('auto keeps the row of a worktree it cannot stat, and prunes only one that is truly gone', async () => {
+    const rows = await rowFixture();
+    const locked = resolve(rows.directory, 'locked');
+    try {
+      await mkdir(locked);
+      const unreadable = await rows.worktree('locked/live-lane');
+      const lane = await rows.worktree('new-lane');
+      await rows.configureRow(unreadable, 0);
+      // The worktree still exists, but its parent denies search (EACCES), as
+      // an unmounted volume or a permissions change would make it look gone.
+      await chmod(locked, 0o000);
+
+      const result = await rows.configureRow(lane);
+      expect(result.pruned).toEqual([]);
+      expect(result.configuration.slot).not.toBe(0);
+      expect((await rows.rows()).find((row) => row.slot === 0)).toEqual({ slot: 0, worktree: unreadable });
+    } finally {
+      await chmod(locked, 0o755).catch(() => undefined);
+      await rows.cleanup();
+    }
+  });
+
   it('releases the row of a worktree that still exists, on request, and frees it for another', async () => {
     const rows = await rowFixture();
     try {
