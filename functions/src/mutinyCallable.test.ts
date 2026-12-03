@@ -130,6 +130,26 @@ it('atomically swaps captain and officer seats while preserving loyalty owners a
 
 });
 
+// #630 mutiny custody: a captain swap moves the whole role, so the craft printed
+// to each swapped role now belong to its new holder. A craft the former role
+// holder kept goes with the role; one handed to another player stays with them.
+it('moves the swapped roles\' craft custody to their new role holders', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  mock.documents.set('sessions/s1', { ...session, shuttleControl: {
+    philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'new', holderUid: 'new', revision: 2 },
+    maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'new', holderUid: 'pilot', revision: 1 },
+    pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo', holderUid: 'xo', revision: 0 },
+  } });
+
+  await expect(resolveShipMutiny.run(request())).resolves.toMatchObject({ status: 'committed' });
+
+  expect(mock.documents.get('sessions/s1')?.shuttleControl).toEqual({
+    philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'old', holderUid: 'old', revision: 3 },
+    maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'old', holderUid: 'pilot', revision: 2 },
+    pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo', holderUid: 'xo', revision: 0 },
+  });
+});
+
 it('rejects non-GM authority, an unclaimed target seat, and stale revision without changing state', async () => {
   await expect(resolveShipMutiny.run(request(command, 'old'))).rejects.toMatchObject({ code: 'permission-denied' });
   expect(mock.update).not.toHaveBeenCalled();
