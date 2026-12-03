@@ -2873,3 +2873,29 @@ test('in WebKit on a 320px phone with 200% text, moving back through the facilit
     const problems = await gmBackwardFocusProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], problems.join('\n'));
   });
+
+// #617 (typography review 4, nit-1): the instruments rail took a Tab stop at every size, but it
+// scrolls on its own only on a desktop with enlarged text. Elsewhere it was a non-scrolling focus
+// stop up to 2556px tall, its ring mostly off screen. It is a Tab stop exactly where it scrolls.
+const RAIL_PAGES = [ESCAPE_PAGES.find(({name}) => name === 'admiral-ship'), PAGES[0]];
+const RAIL_CASES = [[{width: 360, height: 740}, '32px'], [PHONE, '16px'], [{width: 844, height: 390}, '32px'],
+  [{width: 1024, height: 600}, '32px'], [DESKTOP, '16px'], [DESKTOP, '32px']];
+
+test('the instruments rail is a Tab stop only where it can scroll (#617)', async () => {
+  const problems = [];
+  for (const target of RAIL_PAGES) {
+    for (const [viewport, rootFontSize] of RAIL_CASES) {
+      await withConsolePage({...target, ready: '.ship-console__instruments'}, viewport, async (page) => {
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const rail = await page.locator('.ship-console__instruments').first().evaluate((element) => ({
+          scrolls: element.scrollHeight > element.clientHeight + 1, tabStop: element.tabIndex >= 0 && element.hasAttribute('tabindex'),
+          height: Math.round(element.getBoundingClientRect().height),
+        }));
+        if (rail.scrolls !== rail.tabStop) {
+          problems.push(`${target.name} ${viewport.width}x${viewport.height} root ${rootFontSize}: the ${rail.height}px rail ${rail.scrolls ? 'scrolls but is not' : 'does not scroll but is'} a Tab stop`);
+        }
+      }, {rootFontSize});
+    }
+  }
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
