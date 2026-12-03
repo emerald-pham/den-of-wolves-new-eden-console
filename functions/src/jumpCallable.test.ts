@@ -4502,7 +4502,9 @@ describe('the cycle holds while a fleet group has ships in more than one system 
     mock.currentTurn = 4;
     mock.navigationRevision = 8;
     mock.fleetPartitionRevision = 1;
-    const fleetTwo = ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
+    mock.activeRoleIds = ['admiral', 'dione-captain', 'icebreaker-captain',
+      'shepherd-captain', 'quellon-captain', 'refinery-124-captain'];
+    const fleetTwo =['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
     mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
       { id: 'fleet-2', vesselIds: fleetTwo, memberUids: ['u2'] }];
     mock.pursuitGroups = { 'fleet-1': 3, 'fleet-2': 4 };
