@@ -68,8 +68,8 @@ describe('Wolf aftermath status panel', () => {
 // AEGIS fights without it, and its attack view says why. The reader's own part
 // is all this reveals.
 describe('Wolf attack on a part without the AEGIS', () => {
-  const declared = { ...view, status: 'declared', currentStep: 'long-range', range: 'long', results: [],
-    audienceGroupId: 'fleet-2' } as const satisfies WolfAttackMemberView;
+  const declared: WolfAttackMemberView = { ...view, status: 'declared', currentStep: 'long-range', range: 'long',
+    results: [] };
   const line = 'AEGIS is not with your part of the fleet, so this attack has no AEGIS Battle Sheet: ' +
     'no AEGIS weapons, Command and Control or Battle Sheet boarding re-rolls.';
   const seed = (partShipIds: readonly string[] | undefined) => {
