@@ -2571,6 +2571,44 @@ it('updates a GM counter immediately and sends rapid changes in one ordered batc
   }
 });
 
+// #620 (table parity C4): the facilitator may write a public note for the crew; it travels with the
+// next counter ruling on that ship, and the field clears once the ruling is sent.
+it('sends a written crew note with the next counter ruling on that ship, then clears it (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) useSessionStore.getState().setSession({
+    ...activeSession,
+    shipResources: {
+      ...INITIAL_SHIP_RESOURCES,
+      dione: { ...INITIAL_SHIP_RESOURCES.dione!, fuel: 6 },
+    },
+  });
+  vi.mocked(applyShipCounterSteps).mockResolvedValueOnce({
+    amount: 5, alertRaised: false, revision: 1, idempotencyKey: 'k', auditId: 'a', actorUid: 'u1',
+    actorRoleId: null, vesselId: 'dione', turn: 1, phase: 'active',
+  } as never);
+  renderConsole();
+  const fleet = await screen.findByRole('region', { name: /fleet resource controls/i });
+  const dione = within(fleet).getByRole('group', { name: 'Dione resource controls' });
+  fireEvent.click(within(fleet).getByRole('button', { name: /ship numbers write mode/i }));
+  const note = within(dione).getByRole('textbox', { name: 'Public note for the Dione crew (optional)' });
+  fireEvent.change(note, { target: { value: 'A coolant leak vented the reserve.' } });
+
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(within(dione).getByRole('button', { name: /decrease strytium fuel/i }));
+    await act(async () => { vi.advanceTimersByTime(250); });
+  } finally {
+    vi.useRealTimers();
+  }
+
+  expect(applyShipCounterSteps).toHaveBeenCalledWith(
+    'dione', { counter: 'resource', resourceId: 'fuel' }, [-1], 'A coolant leak vented the reserve.',
+  );
+  await waitFor(() => expect(note).toHaveValue(''));
+});
+
 it('keeps stale GM counter steps for an explicit retry against the refreshed value', async () => {
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);

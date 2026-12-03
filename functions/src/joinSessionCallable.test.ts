@@ -1200,3 +1200,45 @@ it('tells only the destroyed ship’s own part which craft were lost with it', a
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+// #620 (table parity C4): a facilitator's public note on a counter ruling is read beside
+// that ship's counter. While the fleet is split only the ship's own part reads it, and a
+// malformed note shows nothing rather than a partial record.
+it('gives a facilitator counter-ruling note only to the ruled ship\'s part', async () => {
+  const roles = [...recommendedRoleIds(18)];
+  const vessels = activeVesselIdsForRoles(roles);
+  const aegisNote = { counter: 'unrest', change: 1, note: 'Shore leave was cancelled.', cycle: 2 };
+  const fields = { name: 'Table one', joinCode: '482109', phase: 'active', currentTurn: 2,
+    playerCount: 18, chartId: 'A', expansion: 'base', turnLimit: 8,
+    activeRoleIds: roles, activeVesselIds: vessels, shuttleDockings: [],
+    shipCounterRulingNotes: {
+      aegis: { unrest: aegisNote },
+      dione: { fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak.', cycle: 2 } },
+      shepherd: { unrest: { counter: 'unrest', change: 1, note: '', cycle: 2 } },
+    },
+  };
+  const readAs = async (groupId: 'fleet-1' | 'fleet-2', roleId: string) => {
+    mock.get.mockImplementation(({ path }: { path: string }) => {
+      if (path === 'sessions/s1') return snapshot(fields);
+      if (path === 'sessions/s1/players/u1') return snapshot({ connected: true, role: 'player',
+        fleetGroupId: groupId, assignedRoleId: roleId, activeConsoleRoleId: roleId });
+      if (path === 'sessions/s1/fleetGroups') return { docs: [
+        snapshot({ id: 'fleet-1', vesselIds: vessels.filter(id => id !== 'aegis'),
+          memberUids: groupId === 'fleet-1' ? ['u1'] : ['foreign'] }, true, 'fleet-1'),
+        snapshot({ id: 'fleet-2', vesselIds: ['aegis'], memberUids: groupId === 'fleet-2' ? ['u1'] : ['foreign'] },
+          true, 'fleet-2'),
+      ] };
+      if (path === 'sessions/s1/shuttleDepartures') return { docs: [] };
+      throw new Error(`Unexpected read: ${path}`);
+    });
+    return (await getCurrentMemberSession.run({ auth: { uid: 'u1' }, data: { sessionId: 's1' } } as
+      CallableRequest<{ sessionId: string }>) as { session: Record<string, unknown> }).session;
+  };
+
+  expect((await readAs('fleet-2', 'admiral')).shipCounterRulingNotes).toEqual({ aegis: { unrest: aegisNote } });
+  expect((await readAs('fleet-1', 'shepherd-captain')).shipCounterRulingNotes).toEqual({
+    dione: { fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak.', cycle: 2 } },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});

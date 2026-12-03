@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -644,6 +644,36 @@ it('tracks civil unrest read-only under census with the resource visual language
   expect(within(tracker).getByText('4 / 7')).toBeInTheDocument();
   expect(within(tracker).queryByRole('button')).not.toBeInTheDocument();
   expect(adjustShipUnrest).not.toHaveBeenCalled();
+});
+
+// #620 (table parity C4): a facilitator's public note on a counter ruling is read beside that
+// counter for the ruling's cycle; an earlier cycle's note and a hidden census show none.
+it('reads the facilitator\'s public note beside the counter it rules on, for this cycle only', () => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...session,
+    currentTurn: 3,
+    shipUnrest: { capybara: 4 },
+    shipCounterRulingNotes: { capybara: {
+      unrest: { counter: 'unrest', change: 1, note: 'Shore leave was cancelled.', cycle: 3 },
+      fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'An old leak.', cycle: 2 },
+    } },
+  });
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara/roles/capybara-captain']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const census = screen.getByRole('region', { name: 'Capybara census' });
+  expect(within(census).getByRole('note', { name: 'Facilitator ruling on Civil Unrest' }))
+    .toHaveTextContent('Facilitator: Civil Unrest +1 — Shore leave was cancelled.');
+  expect(within(screen.getByRole('region', { name: 'Capybara resource stores' }))
+    .queryByRole('note')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Hide unrest and population' }));
+  expect(within(census).queryByRole('note')).not.toBeInTheDocument();
 });
 
 it('breaks the unrest dial when the authoritative value is above seven', () => {

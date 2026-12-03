@@ -4849,6 +4849,28 @@ it('sends one ordered counter batch and applies only the server-confirmed amount
   expect(result).toMatchObject({ amount: 8, alertRaised: false, revision: 1, idempotencyKey: expect.any(String) });
 });
 
+// #620: the facilitator's public note travels with the ruling only when one was written.
+it('sends the facilitator\'s public note with a counter batch only when one is written', async () => {
+  useSessionStore.getState().setIdentity({
+    ...session,
+    shipResources: { dione: { ore: 0, fuel: 6, food: 0, water: 0, materials: 0, securityTeams: 0 } },
+  }, { ...player, role: 'gm' });
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance({
+    id: 'gm1', sessionId: 's1', uid: 'u1', name: 'GM', deviceLabel: 'Test', claimedAt: 'now',
+  });
+  const call = Object.assign(vi.fn(async (payload: Record<string, unknown>) =>
+    counterBatchResponse(payload, { amount: 5, appliedSteps: [-1] })), { stream: vi.fn() });
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+
+  await applyShipCounterSteps('dione', { counter: 'resource', resourceId: 'fuel' }, [-1], 'A coolant leak.');
+  expect(call).toHaveBeenLastCalledWith(expect.objectContaining({ publicNote: 'A coolant leak.' }));
+
+  await applyShipCounterSteps('dione', { counter: 'resource', resourceId: 'fuel' }, [-1]);
+  expect(call.mock.lastCall?.[0]).not.toHaveProperty('publicNote');
+});
+
 it.each([
   ['resource', { counter: 'resource', resourceId: 'fuel' } as const, 7],
   ['unrest', { counter: 'unrest' } as const, 8],

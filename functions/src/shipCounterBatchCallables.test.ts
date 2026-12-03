@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({
   set: vi.fn(),
   retry: false, retryFuel: undefined as number | undefined,
   unrestAlerts: {} as Record<string, unknown>, populationAlerts: {} as Record<string, unknown>,
+  rulingNotes: undefined as unknown, turn: undefined as number | undefined,
 }));
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
@@ -43,7 +44,7 @@ vi.mock('firebase-admin/firestore', () => ({
       return result;
     },
   }),
-  FieldValue: { serverTimestamp: () => 'server-time' },
+  FieldValue: { serverTimestamp: () => 'server-time', delete: () => 'delete-field' },
   Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
 }));
 
@@ -66,7 +67,7 @@ beforeEach(() => {
   mock.fuel = 6; mock.unrest = 7; mock.population = 16_000;
   mock.phase = 'active'; mock.revision = 0;
   mock.retry = false; mock.retryFuel = undefined;
-  mock.unrestAlerts = {}; mock.populationAlerts = {};
+  mock.unrestAlerts = {}; mock.populationAlerts = {}; mock.rulingNotes = undefined; mock.turn = undefined;
   mock.update.mockReset();
   mock.receipts = {};
   mock.audits = {};
@@ -98,9 +99,58 @@ beforeEach(() => {
         shipSurvivors: { dione: mock.population, capybara: mock.population },
         unrestAlerts: mock.unrestAlerts,
         populationAlerts: mock.populationAlerts,
+        currentTurn: mock.turn,
+        shipCounterRulingNotes: mock.rulingNotes,
       };
     return { exists: true, get: (key: string) => fields[key] };
   });
+});
+
+// #620 (table parity C4): a facilitator ruling reaches the crew as a bare number unless the
+// facilitator writes a public note for it. The note is the facilitator's own text, kept beside
+// that ship's counter for the ruling's cycle; nothing in it is derived from the command.
+it('keeps the facilitator\'s public note with the ruling it explains, for that ship and counter', async () => {
+  mock.turn = 3;
+  await expect(applyShipCounterSteps.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'resource',
+    resourceId: 'fuel', steps: [-1, -1], publicNote: '  A coolant leak vented the reserve.  ',
+  }))).resolves.toMatchObject({ amount: 4 });
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    'shipResources.dione.fuel': 4,
+    'shipCounterRulingNotes.dione.fuel': {
+      counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak vented the reserve.', cycle: 3,
+    },
+  }));
+
+  await applyShipCounterSteps.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'unrest', steps: [1],
+    requestId: 'noted-unrest', publicNote: 'Shore leave was cancelled.',
+  }));
+  expect(mock.update).toHaveBeenLastCalledWith('sessions/s1', expect.objectContaining({
+    'shipCounterRulingNotes.dione.unrest': { counter: 'unrest', change: 1, note: 'Shore leave was cancelled.', cycle: 3 },
+  }));
+});
+
+it('refuses a blank or over-long public note before any write', async () => {
+  for (const publicNote of ['   ', 'x'.repeat(241), 7]) {
+    await expect(applyShipCounterSteps.run(request({
+      sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'unrest', steps: [1], publicNote,
+    }))).rejects.toMatchObject({ code: 'invalid-argument' });
+  }
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('withdraws a counter\'s note when a later ruling on it carries none, and leaves the others', async () => {
+  mock.rulingNotes = { dione: {
+    unrest: { counter: 'unrest', change: 1, note: 'Shore leave was cancelled.', cycle: 3 },
+    fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak.', cycle: 3 },
+  } };
+  await applyShipCounterSteps.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'unrest', steps: [-1],
+  }));
+  const patch = mock.update.mock.lastCall?.[1] as Record<string, unknown>;
+  expect(patch['shipCounterRulingNotes.dione.unrest']).toBe('delete-field');
+  expect(patch).not.toHaveProperty('shipCounterRulingNotes.dione.fuel');
 });
 
 it('applies rapid resource steps in their click order inside one transaction', async () => {
