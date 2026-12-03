@@ -14,9 +14,11 @@ import { captureMaintenanceUndo, restoreMaintenanceUndo, type MaintenanceUndoFie
 import { projectMaintenanceEvent } from './maintenanceEvent';
 import { canOperateRole, shipForRole } from './crewAccess';
 import {
+  escapeRepairHeldShipIds,
   escapeStateForDestruction,
   fleePlayerEscapeState,
   parsePlayerEscapeState,
+  planEscapeRecordRepair,
   type PlayerEscapeState,
 } from './escapeState';
 import { advanceMaintenance, chargeableConsoleIds, MAINTENANCE_RULES, emptyMaintenanceCycle, parseMaintenanceCycle, rerollMaintenanceUnrest, type MaintenanceCycle } from './maintenance';
@@ -40640,47 +40642,31 @@ type EscapeRecordRepairResult = Readonly<{
   targetUid: string;
   outcome: 'restored' | 'cleared';
   escapeState?: PlayerEscapeState;
+  /** Review 8 N2: the unreadable record this repair replaced, bounded. */
+  replaced: string;
 }>;
+
+const ESCAPE_REPAIR_REPLACED_LIMIT = 300;
 
 function isEscapeRecordRepairResult(
   value: unknown, sessionId: string, requestId: string, targetUid: string,
 ): value is EscapeRecordRepairResult {
   return isRecord(value) && value.status === 'committed' && value.sessionId === sessionId &&
     value.requestId === requestId && value.targetUid === targetUid &&
+    typeof value.replaced === 'string' && value.replaced.length <= ESCAPE_REPAIR_REPLACED_LIMIT &&
     ((value.outcome === 'cleared' && value.escapeState === undefined) ||
       (value.outcome === 'restored' && parsePlayerEscapeState(value.escapeState) !== undefined));
 }
 
-/**
- * #620: the escape record a malformed one is repaired to. A crew member who
- * still holds a lost ship returns to that ship's escape choice, keeping every
- * part of the stored record that still reads; one who holds no lost ship has
- * no escape to make, so the record is cleared.
- */
-function repairedEscapeRecord(
-  raw: unknown, lostShipIds: readonly string[], requestId: string,
-): PlayerEscapeState | null {
-  if (lostShipIds.length === 0) return null;
-  const stored = isRecord(raw) ? raw : {};
-  const shipId = typeof stored.shipId === 'string' && lostShipIds.includes(stored.shipId)
-    ? stored.shipId
-    : lostShipIds.length === 1 ? lostShipIds[0] : undefined;
-  if (shipId === undefined) {
-    throw commandError(
-      'failed-precondition',
-      'This crew member holds more than one lost ship, so the escape to restore is unclear. Nothing was changed.',
-      'conflict',
-    );
+/** The replaced record as bounded text the facilitator can read back (review 8 N2). */
+function replacedEscapeRecordText(raw: unknown): string {
+  let text: string;
+  try {
+    text = JSON.stringify(raw) ?? String(raw);
+  } catch {
+    text = String(raw);
   }
-  const fled = stored.status === 'fled' && typeof stored.fleeRequestId === 'string' && stored.fleeRequestId.length > 0;
-  return {
-    status: fled ? 'fled' : 'pending',
-    shipId,
-    destructionEventId: typeof stored.destructionEventId === 'string' && stored.destructionEventId.length > 0
-      ? stored.destructionEventId : `facilitator-repair-${requestId}`,
-    revision: Number.isSafeInteger(stored.revision) && (stored.revision as number) >= 1 ? stored.revision as number : 1,
-    ...(fled ? { fleeRequestId: stored.fleeRequestId as string } : {}),
-  };
+  return text.slice(0, ESCAPE_REPAIR_REPLACED_LIMIT);
 }
 
 /**
@@ -40688,6 +40674,7 @@ function repairedEscapeRecord(
  * malformed escape record, which otherwise refuses every action that reads it.
  * The facilitator is checked before the record is read; the repair is one
  * write in this transaction, and a record that already reads is left alone.
+ * A facilitator recovery tool, it also runs during a ruling pause (review 8 N4).
  */
 export const repairCrewEscapeRecord = onCall<{
   sessionId?: unknown;
@@ -40719,7 +40706,7 @@ export const repairCrewEscapeRecord = onCall<{
         action: 'repairCrewEscapeRecord',
         actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
-        preconditions: () => requireActiveGameplayPhase(authority.session),
+        preconditions: () => requireActiveGameplayPhase(authority.session, true),
       },
       fingerprint,
       label: 'escape record repair',
@@ -40738,15 +40725,40 @@ export const repairCrewEscapeRecord = onCall<{
             'This crew member\'s escape record already reads correctly. Nothing was changed.', 'conflict');
         }
         const damage = shipDamage(authority.session.get('shipDamage'));
-        const lostShipIds = playerAuthoritativeVesselIds(target).filter((shipId) => damage[shipId]?.destroyed === true);
-        const next = repairedEscapeRecord(stored, lostShipIds, repair.requestId);
+        const replacementRoleId = target.get('replacementRoleId');
+        // Review 8 S1: a re-roled player holds only the replacement role's ship.
+        const lostShipIds = escapeRepairHeldShipIds({
+          replacementStatus: target.get('replacementStatus'),
+          replacementRoleId,
+          replacementShipId: typeof replacementRoleId === 'string'
+            ? replacementRoleFor(replacementRoleId)?.vesselId : undefined,
+          roleShipIds: [shipForRole(target.get('assignedRoleId')), shipForRole(target.get('activeConsoleRoleId'))],
+        }).filter((shipId) => damage[shipId]?.destroyed === true);
+        const plan = planEscapeRecordRepair(stored, lostShipIds, `facilitator-repair-${repair.requestId}`);
+        if (plan.outcome === 'unclear') {
+          throw commandError(
+            'failed-precondition',
+            'This crew member holds more than one lost ship, so the escape to restore is unclear. Nothing was changed.',
+            'conflict',
+          );
+        }
+        const next = plan.outcome === 'restored' ? plan.escapeState : null;
+        const replaced = replacedEscapeRecordText(stored);
         const writes = recordCommandWrites();
-        writes.update(targetRef, { escapeState: next });
+        writes.update(targetRef, {
+          escapeState: next,
+          // Review 8 N2: what the facilitator replaced, and the line the crew member reads.
+          escapeRepair: {
+            requestId: repair.requestId, outcome: plan.outcome, ...(next ? { shipId: next.shipId } : {}),
+            replaced, actorUid: uid, cycle: sessionTurn(authority.session.get('currentTurn')),
+            recordedAt: new Date().toISOString(),
+          },
+        });
+        const base = { status: 'committed' as const, sessionId: repair.sessionId, requestId: repair.requestId,
+          targetUid: repair.targetUid, replaced };
         const reply: EscapeRecordRepairResult = next
-          ? { status: 'committed', sessionId: repair.sessionId, requestId: repair.requestId,
-            targetUid: repair.targetUid, outcome: 'restored', escapeState: next }
-          : { status: 'committed', sessionId: repair.sessionId, requestId: repair.requestId,
-            targetUid: repair.targetUid, outcome: 'cleared' };
+          ? { ...base, outcome: 'restored', escapeState: next }
+          : { ...base, outcome: 'cleared' };
         return { kind: 'commit', reply, writes: writes.writes };
       },
     });
