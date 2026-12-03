@@ -198,12 +198,20 @@ export interface PlayerDiscoveryProjection {
   readonly pursuitDistance: number;
   /** Server-owned pursuit value for this member's current fleet group only. */
   readonly pursuitValue?: number;
+  /**
+   * #655: the printed chart rule changing this member's own group's pursuit now:
+   * `holds` while every ship of it is in the Ion Nebula, `no-reduction` while this
+   * ship is at the Level 5 Planet. Server-owned.
+   */
+  readonly pursuitSiteRule?: PursuitSiteRule;
   readonly navigationLogs: readonly ShipNavigationLogEntry[];
   readonly systemHistory?: SystemHistoryForShip;
   /** Arrival-derived N/O/P identities discovered by this player's current group. */
   readonly candidateReveals?: readonly CandidateReveal[];
   readonly revision: number;
 }
+
+export type PursuitSiteRule = 'holds' | 'no-reduction';
 
 export interface OrganiserSiteProjection {
   readonly code: string;

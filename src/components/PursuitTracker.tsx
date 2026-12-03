@@ -4,6 +4,7 @@ import {
   pursuitDistanceForCoordinate,
   pursuitStatusForScore,
 } from '@/data/pursuit';
+import type { PursuitSiteRule } from '@/types/game';
 import LiveChangeRegion from './LiveChangeRegion';
 
 interface PursuitTrackerProps {
@@ -20,6 +21,13 @@ interface PursuitTrackerProps {
    * whether to take it (Facilitator's Guide, "Jump failures — Emergency jump").
    */
   readonly emergencyWindowStatus?: 'awaiting-gm-decision' | 'offered' | undefined;
+  /**
+   * #655: the printed chart rule changing this group's pursuit now. `holds`: the
+   * whole group is in a system where the track does not rise (Ion Nebula).
+   * `no-reduction`: a jump into this system does not reduce it (Level 5 Planet).
+   * The copy says "this system" and never names it.
+   */
+  readonly pursuitSiteRule?: PursuitSiteRule | undefined;
 }
 
 const TRACK_SEGMENTS = Array.from({ length: MAX_PURSUIT }, (_, index) => index);
@@ -42,6 +50,7 @@ export default function PursuitTracker({
   pursuitValue,
   redAlertActive = false,
   emergencyWindowStatus,
+  pursuitSiteRule,
 }: PursuitTrackerProps) {
   const coordinate = shipCoordinate || '0000';
   const entitledDistance = pursuitDistanceForCoordinate(coordinate, pursuitDistance);
@@ -57,6 +66,8 @@ export default function PursuitTracker({
   const emergencyWindow = hasAuthoritativeValue && pursuitScore >= MAX_PURSUIT ? emergencyWindowStatus : undefined;
   const decisionPending = emergencyWindow === 'awaiting-gm-decision';
   const jumpOffered = emergencyWindow === 'offered';
+  const holding = hasAuthoritativeValue && emergencyWindow === undefined && pursuitScore < MAX_PURSUIT &&
+    pursuitSiteRule === 'holds';
   const mapDepth = entitledDistance === 0 ? 'Start system' : `-${entitledDistance} pursuit distance`;
   const statusLabel = !hasAuthoritativeValue
     ? currentTurn < 1 ? 'STANDBY // CYCLE 0' : 'AWAITING CIC HANDSHAKE'
@@ -98,7 +109,9 @@ export default function PursuitTracker({
               ? 'Facilitator deciding'
               : jumpOffered
                 ? 'Emergency jump offered'
-                : <>{failureCountdown} <small>{failureCountdown === 1 ? 'cycle' : 'cycles'}</small></>}
+                : holding
+                  ? 'Holding'
+                  : <>{failureCountdown} <small>{failureCountdown === 1 ? 'cycle' : 'cycles'}</small></>}
         </strong>
       </p>
       {jumpOffered && (
@@ -106,9 +119,16 @@ export default function PursuitTracker({
           Take it from a Jump Drive console. If pursuit is still 10 when no ship can make one, the game ends.
         </p>
       )}
-      {hasAuthoritativeValue && emergencyWindow === undefined && pursuitScore < MAX_PURSUIT && (
+      {holding && (
         <p className="pursuit-tracker__basis">
-          Rises 2 each cycle and drops 1 for each system between your furthest ship and the start system.
+          Every ship in this fleet group is in this system, so pursuit does not rise each cycle.
+          {' '}Once one leaves, it rises 2 each cycle again.
+        </p>
+      )}
+      {hasAuthoritativeValue && emergencyWindow === undefined && pursuitScore < MAX_PURSUIT && !holding && (
+        <p className="pursuit-tracker__basis">
+          Rises 2 each cycle and drops 1 for each system between your furthest ship and the start system
+          {pursuitSiteRule === 'no-reduction' ? ', but a jump into this system does not reduce it' : ''}.
           {' '}Without jump progress it reaches 10 in {failureCountdownLabel}.
         </p>
       )}
@@ -137,7 +157,9 @@ export default function PursuitTracker({
             : jumpOffered
               ? `${pursuitScore} of ${MAX_PURSUIT}; the facilitator offered an emergency jump; ` +
                 'take it from a Jump Drive console'
-              : `${pursuitScore} of ${MAX_PURSUIT}; reaches ${MAX_PURSUIT} in ${failureCountdownLabel} without jump progress`}
+              : holding
+                ? `${pursuitScore} of ${MAX_PURSUIT}; holding while every ship in this fleet group stays in this system`
+                : `${pursuitScore} of ${MAX_PURSUIT}; reaches ${MAX_PURSUIT} in ${failureCountdownLabel} without jump progress`}
         role="progressbar"
       >
         {TRACK_SEGMENTS.map((segment) => (

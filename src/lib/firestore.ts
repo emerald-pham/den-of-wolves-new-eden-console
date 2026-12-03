@@ -2214,6 +2214,9 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
     ...(projectedPursuitValue !== undefined && projectedPursuitValue <= 10
       ? { pursuitValue: projectedPursuitValue }
       : {}),
+    ...(raw?.pursuitSiteRule === 'holds' || raw?.pursuitSiteRule === 'no-reduction'
+      ? { pursuitSiteRule: raw.pursuitSiteRule }
+      : {}),
     navigationLogs: shipId ? logs[shipId] ?? [] : [],
     ...(ownHistory ? { systemHistory: ownHistory } : {}),
     ...(candidateReveals !== undefined ? { candidateReveals } : {}),

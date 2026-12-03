@@ -2597,6 +2597,12 @@ function transactionDocumentSnapshot(
   } as unknown as DocumentSnapshot;
 }
 
+/** The session's chart as the pursuit writers read it, chart A by default. */
+function sessionPursuitChart(session: Pick<DocumentSnapshot, 'get'>): 'A' | 'B' | 'C' {
+  const chart = session.get('chartId');
+  return chart === 'B' || chart === 'C' ? chart : 'A';
+}
+
 function lockedNavigationChart(session: Pick<DocumentSnapshot, 'get'>): 'A' | 'B' | 'C' {
   const chart = session.get('chartId');
   if ((session.get('chartSelectionLocked') !== true && session.get('configurationLocked') !== true) ||
@@ -3491,6 +3497,7 @@ function publishDiscoveryProjections(
       fleetGroupVesselIds,
       candidateReveals,
       currentGroupShipId,
+      chart,
     );
   }
 }
@@ -13497,7 +13504,7 @@ export const assignReplacementRole = onCall<{
           { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId
             : placedGroupId(assignment.targetUid, field, target.get(field)) },
           navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
-          targetGroup?.memberShipIds?.[assignment.targetUid],
+          targetGroup?.memberShipIds?.[assignment.targetUid], sessionPursuitChart(authority.session),
         );
         writes.update(targetRef, {
           replacementRoleId: assignment.replacementRoleId,
@@ -20499,6 +20506,7 @@ export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
           group.vesselIds,
           candidateReveals,
           group.memberShipIds?.[uid],
+          sessionPursuitChart(sessionDoc),
         );
         tx.update(sessionRef, {
           deleteAfter: null,
@@ -20560,6 +20568,7 @@ export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
           group.vesselIds,
           candidateReveals,
           group.memberShipIds?.[uid],
+          sessionPursuitChart(sessionDoc),
         );
       }
       tx.update(sessionRef, { deleteAfter: null, updatedAt: FieldValue.serverTimestamp() });
@@ -20788,6 +20797,7 @@ export const resumeSession = onCall<{ sessionId?: string }>(async (request) => {
       group.vesselIds,
       candidateReveals,
       group.memberShipIds?.[uid],
+      sessionPursuitChart(currentSession),
     );
     tx.update(sessionRef, {
       deleteAfter: null,
