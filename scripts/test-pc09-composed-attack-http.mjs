@@ -10,6 +10,7 @@ import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs
 import { createPc09BrowserProof } from './pc09-browser-proof.mjs';
 import { runPc09DeductionPrelude } from './pc09-deduction-prelude.mjs';
 import { runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const evidencePath = process.env.PC09_ATTACK_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_UI_URL;
@@ -359,9 +360,7 @@ try {
   // Optional ships are admitted in Coordination, then the next normal Team
   // phase charges their systems. The GM explicitly defers the first window.
   const setupCycle = (await f.session.get()).get('currentTurn');
-  const firstPhase = (await f.session.get()).get('turnPhase');
-  await f.session.update({ turnPhase: { ...firstPhase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600_000).toISOString() } });
+  await f.session.update(endedTeamPhaseClock((await f.session.get()).data(), { openAirspaceMs: 600_000 }));
   await command(wing, 'beginOpenAirspacePhase', { expectedTurn: setupCycle });
   await command(f.gm, 'setSmallShipDocking', { instanceId: f.instanceId, requestId: randomUUID(),
     smallShipId: 'gorgoneion', hostShipId: 'aegis', docked: true, expectedRevision: 0 });
@@ -406,10 +405,8 @@ try {
         ...(action === 'reactor' ? { consoles } : {}) });
     }
   }
-  const phase = (await f.session.get()).get('turnPhase');
   // The only privileged fixture mutation accelerates this disposable clock.
-  await f.session.update({ turnPhase: { ...phase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600_000).toISOString() } });
+  await f.session.update(endedTeamPhaseClock((await f.session.get()).data(), { openAirspaceMs: 600_000 }));
   await command(wing, 'beginOpenAirspacePhase', { expectedTurn: attackTurn });
   const cargoSession = await f.session.get();
   const boaCargo = await exactRetry(f.byRole('capybara-recycler'), 'transferShuttleCargoCommand', {

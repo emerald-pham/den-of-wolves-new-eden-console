@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const require = createRequire(new URL('../functions/package.json', import.meta.url));
 const { ROLE_OWNED_CRAFT_CATALOG } = require('../functions/lib/craftOwnership.js');
@@ -149,11 +150,7 @@ async function runUnionScenario() {
     }
     unionChecks.legalEightPlayerUnionHostsAndGroupLocalStartingProjection = true;
 
-    const phase = start.turnPhase;
-    await u.session.update({ turnPhase: { ...phase,
-      teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-      openAirspaceEndsAt: new Date(Date.now() + 600000).toISOString(),
-    } });
+    await u.session.update(endedTeamPhaseClock((await u.session.get()).data(), { openAirspaceMs: 600000 }));
     await command(u.byRole('wing-commander'), 'beginOpenAirspacePhase', { expectedTurn: start.currentTurn });
     for (const shuttleId of craftIds) {
       const owner = u.byRole(ownerRoles[shuttleId]);

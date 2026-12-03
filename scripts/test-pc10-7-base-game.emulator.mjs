@@ -41,6 +41,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 import { applyCaptainRoleSwap, chooseReplacementCaptain } from './pc10-mutiny-recovery.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const script = 'node scripts/test-pc10-7-base-game.emulator.mjs';
 const PLAYERS = 13;
@@ -386,8 +387,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       assert.equal(phase.turn, cycle);
       if (FAST_CLOCK) {
         // Diagnostic runs only: the prior runners' disposable clock acceleration.
-        await session.update({ turnPhase: { ...phase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-          openAirspaceEndsAt: new Date(Date.now() + 900_000).toISOString() } });
+        await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 900_000 }));
         record('diagnostic clock acceleration', { cycle });
       }
       const wait = FAST_CLOCK ? 0 : Date.parse(phase.teamPhaseEndsAt) - Date.now();

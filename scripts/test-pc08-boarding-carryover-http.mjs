@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const evidencePath = process.env.PC08_BOARDING_CARRYOVER_EVIDENCE_PATH;
 assert.ok(evidencePath, 'An external evidence path is required.');
@@ -84,11 +85,9 @@ async function capturePredicateInputs(state, sessionState) {
   }, null, 2) + '\n');
 }
 async function open(cycle) {
-  const phase = (await session.get()).get('turnPhase');
   // Accelerate only this disposable clock; dice, roles, resources and results
   // are obtained through normal authenticated game commands.
-  await session.update({ turnPhase: { ...phase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600000).toISOString() } });
+  await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 600000 }));
   await command(f.byRole('wing-commander'), 'beginOpenAirspacePhase', { expectedTurn: cycle });
 }
 async function replace(actor, role) {

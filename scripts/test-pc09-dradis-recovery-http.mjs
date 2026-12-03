@@ -6,6 +6,7 @@ import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const uiUrl = process.env.PC09_DRADIS_UI_URL;
 const evidencePath = process.env.PC09_DRADIS_EVIDENCE_PATH;
@@ -142,9 +143,7 @@ try {
     keepAlive: true, expansion: 'capybara', browserRoleId: 'executive-officer', joinBrowserPlayer: joinThroughUi,
   });
   eo = f.byRole('executive-officer');
-  const phase = (await f.session.get()).get('turnPhase');
-  await f.session.update({ turnPhase: { ...phase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600_000).toISOString() } });
+  await f.session.update(endedTeamPhaseClock((await f.session.get()).data(), { openAirspaceMs: 600_000 }));
   await command(eo, 'beginOpenAirspacePhase', { expectedTurn: 1 });
   await command(f.gm, 'setWolfAttackWindow', { instanceId: f.instanceId, requestId: randomUUID(), expectedRevision: 0, status: 'due' });
   const prepared = await command(f.gm, 'stageWolfAttackPreparation', { instanceId: f.instanceId, requestId: randomUUID(),

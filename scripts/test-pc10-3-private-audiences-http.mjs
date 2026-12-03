@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { writeFile } from 'node:fs/promises';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 // PC10.3 Q1/Q2 (#264-#268): normal local Auth tokens, HTTP callables and Firestore
 // REST reads under the real rules. Loyalty comes from the facilitator's normal
@@ -150,9 +151,7 @@ try {
   checks.organiserChartGmOnly = true;
 
   // Q2.2: a normal split keeps each group's navigation facts inside it, across reconnect.
-  const clock = (await session.get()).get('turnPhase');
-  await session.update({ turnPhase: { ...clock, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600000).toISOString() } });
+  await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 600000 }));
   await command(wing, 'beginOpenAirspacePhase', { expectedTurn: 1 });
   const origin = (await db.doc(`sessions/${sessionId}/serverState/navigation`).get()).get('shipGalacticCoordinates').icebreaker;
   const nearby = STAR_CHART_COORDINATES.find(coordinate => coordinate !== origin && jumpDistanceBetween(origin, coordinate) === 1);
