@@ -2431,6 +2431,36 @@ it('keeps pre-deal Boa reclamation choices server-only for every client', async 
   }
 });
 
+// #620 (risk review 7, D7-N1): both records of a regroup hold the Recycler's hidden task.
+it('keeps regroup Boa clearances and partition mission records server-only for every client', async () => {
+  const clearancePath = `${SESSION}/boaMissionReclamationClearedChoices/arrival-fleet-2-A-6837`;
+  const recordPath = `${SESSION}/serverState/fleetPartitions/missionRecords/regroup-1`;
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), clearancePath), {
+      type: 'boa-mission-reclamation-cleared-choice', sessionId: 's1', opportunityId: 'arrival-fleet-2-A-6837',
+      keptOpportunityId: 'arrival-fleet-1-A-6837', actorUid: 'alice', opportunityTaskId: 'D-1', chart: 'A',
+      coordinate: '6837', siteCode: 'D', groupId: 'fleet-1', reason: 'site-mission-started', clearedCycle: 4,
+    });
+    await setDoc(doc(ctx.firestore(), recordPath), {
+      type: 'fleet-partition-mission-record', sessionId: 's1', requestId: 'regroup-1', actorUid: 'gm1', cycle: 4,
+      moved: [], retired: [{ retiredOpportunityId: 'arrival-fleet-2-A-6837', boaPickActorUid: 'alice', boaPickTaskId: 'D-1' }],
+    });
+  });
+  for (const [path, collectionPath] of [
+    [clearancePath, `${SESSION}/boaMissionReclamationClearedChoices`],
+    [recordPath, `${SESSION}/serverState/fleetPartitions/missionRecords`],
+  ] as const) {
+    for (const uid of ['alice', 'gm1', 'press', 'observer']) {
+      const target = doc(as(uid), path);
+      await assertFails(getDoc(target));
+      await assertFails(getDocs(collection(as(uid), collectionPath)));
+      await assertFails(setDoc(target, { forged: true }));
+      await assertFails(updateDoc(target, { forged: true }));
+      await assertFails(deleteDoc(target));
+    }
+  }
+});
+
 it('exposes immutable mission-start receipts only to the current facilitator', async () => {
   await env.withSecurityRulesDisabled(async (ctx) => {
     await setDoc(doc(ctx.firestore(), `${SESSION}/missionStartSnapshots/arrival-fleet-1-A-1413`), {

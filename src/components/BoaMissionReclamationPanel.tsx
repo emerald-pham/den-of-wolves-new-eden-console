@@ -17,6 +17,7 @@ import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   halvedBoaReclamationDifficulty,
+  type BoaMissionReclamationClearReason,
   type BoaMissionReclamationLapseReason,
   type BoaMissionReclamationWorkspaceOpportunity,
   type BoaMissionReclamationWorkspaceReply,
@@ -28,6 +29,18 @@ const LAPSE_EXPLANATIONS: Readonly<Record<BoaMissionReclamationLapseReason, stri
   'recycler-unavailable': 'the Boa Recycler was not active at the deal',
   'location-changed': 'the fleet location changed before the deal',
 };
+/**
+ * #620: why a fleet regroup cleared a pre-deal choice, and what the fleet keeps at the system the
+ * line names. The server shows the line only while Boa is with the part holding that system.
+ */
+const CLEAR_EXPLANATIONS: Readonly<Record<BoaMissionReclamationClearReason, (thisCycle: string) => string>> = {
+  'kept-arrival-has-choice': (thisCycle) =>
+    `ships regrouped there and the fleet keeps one away mission at this system${thisCycle}, which already has a Boa choice`,
+  'site-mission-started': (thisCycle) =>
+    `ships regrouped there and the fleet has already started this system’s away mission, so no second one is dealt${thisCycle}`,
+};
+/** An every-cycle site (Unstable Star and the like) has a cycle-scoped opportunity id. */
+const EVERY_CYCLE_OPPORTUNITY = /-cycle-\d+$/;
 import type { ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 
 interface Props {
@@ -198,6 +211,10 @@ export default function BoaMissionReclamationPanel({ control, docking }: Props) 
     {authorityReady && !loading && !error && workspace?.lapsedChoices.map((lapsed) =>
       <p role="status" key={`lapsed-${lapsed.missionOpportunityId}`}>
         Boa’s {lapsed.taskOpportunityId} choice for {lapsed.siteName} // {lapsed.coordinate} lapsed because {LAPSE_EXPLANATIONS[lapsed.reason]}. The mission was dealt without the Boa adjustment or Scrap replacement.
+      </p>)}
+    {authorityReady && !loading && !error && workspace?.clearedChoices?.map((cleared) =>
+      <p role="status" key={`cleared-${cleared.missionOpportunityId}`}>
+        Boa’s {cleared.taskOpportunityId} choice for {cleared.siteName} // {cleared.coordinate} was cleared because {CLEAR_EXPLANATIONS[cleared.reason](EVERY_CYCLE_OPPORTUNITY.test(cleared.missionOpportunityId) ? ' this cycle' : '')}.
       </p>)}
     {authorityReady && !loading && !error && workspace?.opportunities.length === 0 &&
       <p role="status">No unstarted mission-card opportunity is waiting at Boa’s current fleet location. Return after the group reaches a new system.</p>}

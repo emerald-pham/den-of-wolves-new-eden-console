@@ -89,6 +89,7 @@ export function planFleetGroupRejoins(
     const aliases = unique(colocated.flatMap(group => [
       ...(group.mergedGroupIds ?? []), group.id,
     ])).filter(id => id !== survivor.id).sort((a, b) => groupOrdinal(a) - groupOrdinal(b));
+    const inheritedHistory = [...unique(colocated.flatMap(group => [...(group.inheritedMissionStartIds ?? [])]))].sort();
     nextGroups.push({
       id: survivor.id,
       vesselIds: unique(colocated.flatMap(group => group.vesselIds)),
@@ -97,6 +98,8 @@ export function planFleetGroupRejoins(
         ? { memberShipIds: Object.assign({}, ...colocated.map(group => group.memberShipIds ?? {})) }
         : {}),
       ...(aliases.length ? { mergedGroupIds: aliases } : {}),
+      // #620 (D7R-N1): the regrouped fleet keeps every part's inherited played-site history.
+      ...(inheritedHistory.length ? { inheritedMissionStartIds: inheritedHistory } : {}),
     });
     pursuitGroups[survivor.id] = pursuitAfter;
     keepDistance(survivor.id, chosen.id);

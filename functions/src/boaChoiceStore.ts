@@ -1,6 +1,8 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import { parseStoredBoaReclamationChoice } from './boaMissionReclamation';
-import type { BoaMissionReclamationLapseReason } from './boaMissionReclamationContract';
+import type {
+  BoaMissionReclamationClearReason, BoaMissionReclamationLapseReason,
+} from './boaMissionReclamationContract';
 
 /**
  * The Boa choice store owns the whole lifecycle of a pre-deal Boa mission
@@ -95,22 +97,61 @@ export interface SettleBoaChoiceAtDealInput {
 
 /**
  * A pending mission arrival that a fleet partition re-keys to another group,
- * or retires because that group already holds the same opportunity.
+ * or retires because that group already holds the same opportunity. A
+ * retirement names the unstarted arrival its site keeps (`kept`), or none
+ * when that site's mission already started.
  */
 export type BoaChoiceArrivalMigration =
   | Readonly<{ fromId: string; opportunity: Readonly<{ id: string; groupId: string }> }>
-  | Readonly<{ fromId: string; retiredInto: string }>;
+  | Readonly<{ fromId: string; retiredInto: string;
+    kept?: Readonly<{ id: string; groupId: string; sourceCycle: number }>;
+    /** The part that holds the site after the partition: only a Recycler with Boa there is told of a clearance. */
+    groupId?: string }>;
+
+/** A pick on a retired arrival, moved to the kept arrival or cleared; the Recycler's own task stays server-side. */
+export interface BoaChoiceRetiredPick {
+  readonly fromId: string;
+  readonly keptId: string;
+  readonly actorUid: string;
+  readonly taskOpportunityId: string;
+}
+
+export interface BoaChoiceClearedPick extends BoaChoiceRetiredPick {
+  readonly reason: BoaMissionReclamationClearReason;
+  readonly groupId?: string;
+  readonly chart: string;
+  readonly coordinate: string;
+  readonly siteCode: string;
+}
 
 /** The choices that move with a partition's arrivals, and those retired with theirs. */
 export type BoaChoiceMigrationPlan =
   | Readonly<{
     status: 'ready';
     moves: readonly Readonly<{ fromId: string; toId: string; value: Data }>[];
-    /** Present only when a retired arrival carried a pending choice. */
+    /** Present only when a retired arrival carried a pending choice that could not move. */
     retiredIds?: readonly string[];
+    /** Picks on retired arrivals that moved to the kept arrival (#620); they are also in `moves`. */
+    carried?: readonly BoaChoiceRetiredPick[];
+    /** Picks on retired arrivals that were cleared, each with the line its Recycler sees (#620). */
+    cleared?: readonly BoaChoiceClearedPick[];
   }>
   /** A moving arrival has a choice that is not server-shaped: the partition fails closed. */
   | Readonly<{ status: 'malformed' }>;
+
+/** The Recycler's own record that a partition cleared their pick, and why. */
+export interface BoaChoiceClearance {
+  readonly opportunityId: string;
+  readonly keptOpportunityId: string;
+  readonly actorUid: string;
+  readonly taskOpportunityId: string;
+  readonly coordinate: string;
+  readonly siteCode: string;
+  /** The part that held the site after the partition (D7-S3). */
+  readonly groupId: string;
+  readonly reason: BoaMissionReclamationClearReason;
+  readonly clearedCycle: number;
+}
 
 const ROLE_ID = 'capybara-recycler';
 
@@ -132,6 +173,12 @@ function choicesPath(sessionId: string): string {
 function choicePath(sessionId: string, opportunityId: string): string {
   return `${choicesPath(sessionId)}/${opportunityId}`;
 }
+
+function clearancePath(sessionId: string, opportunityId: string): string {
+  return `sessions/${sessionId}/boaMissionReclamationClearedChoices/${opportunityId}`;
+}
+
+const CLEAR_REASONS: readonly BoaMissionReclamationClearReason[] = ['kept-arrival-has-choice', 'site-mission-started'];
 
 /** The session field that flags, for the facilitator only, that a location has a pending choice. */
 function pendingFlagField(opportunityId: string): string {
@@ -246,8 +293,11 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
      * keyed by its arrival, so a selected one moves with that arrival (and
      * lapses at the deal if its Recycler is not on that group's mission); a
      * settled one stays bound to its original location. A selected choice on a
-     * retired duplicate arrival is retired with it: its location no longer
-     * exists, and the kept arrival keeps its own choice, if any.
+     * retired duplicate arrival carries over to the arrival its site keeps,
+     * rebound to that location, when that arrival is unstarted and has no
+     * choice of its own (#620). Otherwise it is cleared, and its Recycler gets
+     * a line saying why: the kept arrival keeps its own choice, or the site's
+     * mission already started.
      */
     async readMigrations(
       transaction: BoaChoiceTransaction,
@@ -256,8 +306,13 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
     ): Promise<BoaChoiceMigrationPlan> {
       const snapshots = await Promise.all(migrations.map(({ fromId }) =>
         transaction.get(db.doc(choicePath(sessionId, fromId)))));
+      const keptIds = [...new Set(migrations.flatMap((migration) =>
+        'retiredInto' in migration && migration.kept ? [migration.kept.id] : []))];
+      const keptSnapshots = new Map(await Promise.all(keptIds.map(async (keptId) =>
+        [keptId, await transaction.get(db.doc(choicePath(sessionId, keptId))) as Snapshot] as const)));
       const moves: Readonly<{ fromId: string; toId: string; value: Data }>[] = [];
-      const retiredIds: string[] = [];
+      const retiring: Readonly<{ migration: Extract<BoaChoiceArrivalMigration, { retiredInto: string }>; value: Data;
+        choice: NonNullable<ReturnType<typeof parseStoredBoaReclamationChoice>> }>[] = [];
       for (const [index, migration] of migrations.entries()) {
         const snapshot = snapshots[index] as Snapshot;
         if (!snapshot.exists) continue;
@@ -265,7 +320,7 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
         if (!choice) return { status: 'malformed' };
         if (choice.status !== 'selected') continue;
         if (!('opportunity' in migration)) {
-          retiredIds.push(migration.fromId);
+          retiring.push({ migration, value: snapshot.data() as Data, choice });
           continue;
         }
         moves.push({ fromId: migration.fromId, toId: migration.opportunity.id, value: {
@@ -273,19 +328,50 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
           groupId: migration.opportunity.groupId, migratedFromOpportunityId: migration.fromId,
         } });
       }
-      return retiredIds.length === 0 ? { status: 'ready', moves } : { status: 'ready', moves, retiredIds };
+      // A kept arrival already has a choice when one moves to it, or one is stored there and stays.
+      const vacatedIds = new Set(migrations.map(({ fromId }) => fromId));
+      const takenIds = new Set([...moves.map(({ toId }) => toId),
+        ...keptIds.filter((keptId) => keptSnapshots.get(keptId)?.exists && !vacatedIds.has(keptId))]);
+      const retiredIds: string[] = [];
+      const carried: BoaChoiceRetiredPick[] = [];
+      const cleared: BoaChoiceClearedPick[] = [];
+      for (const { migration, value, choice } of retiring) {
+        const pick = { fromId: migration.fromId, keptId: migration.retiredInto, actorUid: choice.actorUid,
+          taskOpportunityId: choice.taskOpportunityId };
+        const kept = migration.kept;
+        if (kept && !takenIds.has(kept.id)) {
+          takenIds.add(kept.id);
+          moves.push({ fromId: migration.fromId, toId: kept.id, value: {
+            ...value, opportunityId: kept.id, groupId: kept.groupId, sourceCycle: kept.sourceCycle,
+            migratedFromOpportunityId: migration.fromId,
+          } });
+          carried.push(pick);
+          continue;
+        }
+        retiredIds.push(migration.fromId);
+        cleared.push({ ...pick, reason: kept ? 'kept-arrival-has-choice' : 'site-mission-started',
+          chart: choice.chart, coordinate: choice.coordinate, siteCode: choice.siteCode,
+          ...(migration.groupId ? { groupId: migration.groupId } : {}) });
+      }
+      return {
+        status: 'ready', moves,
+        ...(retiredIds.length > 0 ? { retiredIds } : {}),
+        ...(carried.length > 0 ? { carried } : {}),
+        ...(cleared.length > 0 ? { cleared } : {}),
+      };
     },
 
     /**
      * Move each planned choice and its facilitator flag, and remove each
-     * retired one with its flag. Returns the session fields that change the
-     * flags; the partition merges them into its own session update.
+     * retired one with its flag, leaving its Recycler a record of why
+     * (#620). Returns the session fields that change the flags; the partition
+     * merges them into its own session update.
      */
     applyMigrations(
       transaction: Pick<BoaChoiceTransaction, 'set' | 'delete'>,
       sessionId: string,
       plan: Extract<BoaChoiceMigrationPlan, { status: 'ready' }>,
-      write: Readonly<{ timestamp: unknown; deleteField: unknown }>,
+      write: Readonly<{ timestamp: unknown; deleteField: unknown; requestId?: string; cycle?: number }>,
     ): Data {
       // Clear every vacated location first, so an arrival that takes another's vacated identity keeps its choice.
       const vacatedIds = [...plan.moves.map(({ fromId }) => fromId), ...plan.retiredIds ?? []];
@@ -293,10 +379,40 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
       for (const move of plan.moves) {
         transaction.set(db.doc(choicePath(sessionId, move.toId)), { ...move.value, updatedAt: write.timestamp });
       }
+      for (const pick of plan.cleared ?? []) {
+        transaction.set(db.doc(clearancePath(sessionId, pick.fromId)), {
+          type: 'boa-mission-reclamation-cleared-choice', sessionId, opportunityId: pick.fromId,
+          keptOpportunityId: pick.keptId, actorUid: pick.actorUid, opportunityTaskId: pick.taskOpportunityId,
+          chart: pick.chart, coordinate: pick.coordinate, siteCode: pick.siteCode, groupId: pick.groupId ?? null,
+          reason: pick.reason,
+          clearedCycle: write.cycle ?? null, clearedByRequestId: write.requestId ?? null, clearedAt: write.timestamp,
+        });
+      }
       return Object.fromEntries([
         ...vacatedIds.map((vacatedId) => [pendingFlagField(vacatedId), write.deleteField]),
         ...plan.moves.map(({ toId }) => [pendingFlagField(toId), true]),
       ]);
+    },
+
+    /** Every well-formed record of a pick a partition cleared, for the Recycler's own line. */
+    async readClearances(transaction: BoaChoiceTransaction, sessionId: string): Promise<readonly BoaChoiceClearance[] | undefined> {
+      const query = await transaction.get(db.collection(`sessions/${sessionId}/boaMissionReclamationClearedChoices`));
+      if (!isRecord(query) || !Array.isArray(query.docs)) return undefined;
+      return (query.docs as Snapshot[]).flatMap((snapshot) => {
+        const value = snapshot.exists ? snapshot.data() : undefined;
+        if (!isRecord(value) || value.type !== 'boa-mission-reclamation-cleared-choice' || value.sessionId !== sessionId ||
+            value.opportunityId !== snapshot.id || typeof value.keptOpportunityId !== 'string' ||
+            typeof value.actorUid !== 'string' || typeof value.opportunityTaskId !== 'string' ||
+            typeof value.coordinate !== 'string' || typeof value.siteCode !== 'string' ||
+            typeof value.groupId !== 'string' ||
+            !CLEAR_REASONS.includes(value.reason as BoaMissionReclamationClearReason) ||
+            !Number.isSafeInteger(value.clearedCycle)) return [];
+        return [{
+          opportunityId: snapshot.id, keptOpportunityId: value.keptOpportunityId, actorUid: value.actorUid,
+          taskOpportunityId: value.opportunityTaskId, coordinate: value.coordinate, siteCode: value.siteCode,
+          groupId: value.groupId, reason: value.reason as BoaMissionReclamationClearReason, clearedCycle: value.clearedCycle as number,
+        }];
+      });
     },
   };
 }
