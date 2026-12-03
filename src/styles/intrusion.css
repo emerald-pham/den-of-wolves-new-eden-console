@@ -416,6 +416,21 @@
   .turn-start-announcement__message { font-size: clamp(min(1.15rem, 11vw), 3.4vw, 2.65rem); }
 }
 
+/* Ticket 617: the fleet transmission takes no input, so on a phone at enlarged text every
+   slide fits the screen. The overlay is fixed to the viewport, so as a size container it
+   lays out exactly as before; under 16rem of content width it is a phone at enlarged text
+   (at default text a 320px phone leaves it 272px). The overlines take their own line
+   height, and the console's gaps, header and slide stop taking height beyond their text. */
+.intrusion--fleet { container: fleet-transmission / size; }
+@container fleet-transmission (width < 16rem) {
+  .intrusion--fleet .intrusion__signal .cic-overline { display: block; line-height: 1.3; }
+  .turn-start-announcement__console { gap: 8px; padding-block: 12px; }
+  .turn-start-announcement__header { gap: 2px; padding-bottom: 6px; }
+  .turn-start-announcement__slide { min-height: 0; }
+  .turn-start-announcement__readouts { gap: 6px; padding-top: 6px; }
+  .turn-start-announcement__readout { gap: 2px; }
+}
+
 @keyframes cic-transmission {
   0% {
     opacity: 0;
