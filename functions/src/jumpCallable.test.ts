@@ -4885,6 +4885,123 @@ describe('the cycle holds while a fleet group has ships in more than one system 
   });
 });
 
+// #620 (risk review 8, R8-S1, R8-S2, R8-S3): when parts rejoin at a printed mission
+// system, the confirmation names each retired arrival and why, keeps that in a record
+// keyed by its request id, and settles a Recycler's Boa pick on the retired arrival.
+describe('regrouped fleets and mission arrivals (#620)', () => {
+  const recordPath = (requestId: string) => `sessions/s1/serverState/fleetPartitions/missionRecords/${requestId}`;
+  const arrival = (groupId: string, sourceShipId: string, sourceCycle: number) => ({
+    type: 'mission-opportunity', status: 'available', sessionId: 's1', id: `arrival-${groupId}-A-6837`, groupId,
+    chart: 'A', coordinate: '6837', siteCode: 'D', sourceShipId, sourceTransitionId: `jump-${sourceShipId}-arrival`,
+    sourceCycle,
+  });
+  const pick = (opportunityId: string, groupId: string, sourceCycle: number, task: string) => ({
+    type: 'boa-mission-reclamation-choice', schemaVersion: 1, status: 'selected', sessionId: 's1',
+    opportunityId, groupId, chart: 'A', coordinate: '6837', siteCode: 'D', sourceCycle,
+    actorUid: 'boa-player', actorRoleId: 'capybara-recycler', opportunityTaskId: task, controlRevision: 2,
+    revision: 1, requestId: `boa-${task}`, updatedAt: 'earlier' });
+  const choicePath = (id: string) => `sessions/s1/boaMissionReclamationChoices/${id}`;
+  const shepherd = 'arrival-fleet-2-A-6837';
+  const aegis = 'arrival-fleet-1-A-6837';
+  /** The AEGIS (fleet-1) and the Shepherd alone (fleet-2) meet at 6837; the rest of the fleet waits at 1413. */
+  const meetAt6837 = () => {
+    mock.currentTurn = 4;
+    mock.fleetPartitionRevision = 1;
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+      { id: 'fleet-3', vesselIds: ['dione', 'icebreaker', 'quellon', 'refinery-124'], memberUids: [] }];
+    mock.pursuitGroups = { 'fleet-1': 3, 'fleet-2': 4, 'fleet-3': 2 };
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.coordinate = '6837';
+    mock.coordinates = { dione: '1413', icebreaker: '1413', quellon: '1413', 'refinery-124': '1413' };
+  };
+  const confirm = (requestId: string) => (jumpCallables as unknown as {
+    confirmFleetPartition: { run: (request: unknown) => Promise<unknown> };
+  }).confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', requestId, expectedNavigationRevision: 0 }));
+
+  it('names the retired duplicate arrival and why, and keeps it in a record keyed by the request id', async () => {
+    meetAt6837();
+    mock.partitionOpportunities = [arrival('fleet-1', 'aegis', 3), arrival('fleet-2', 'shepherd', 4)];
+
+    await expect(confirm('regroup-6837')).resolves.toEqual({ status: 'committed', navigationRevision: 1,
+      groupIds: ['fleet-1', 'fleet-3'], retiredArrivals: [{
+        retiredOpportunityId: shepherd, keptOpportunityId: aegis, fromGroupId: 'fleet-2', groupId: 'fleet-1',
+        coordinate: '6837', siteCode: 'D', siteName: 'Abandoned Explorer Outpost', sourceShipId: 'shepherd',
+        sourceCycle: 4, reason: 'group-holds-arrival', boaPick: 'none' }] });
+    expect(mock.set).toHaveBeenCalledWith(recordPath('regroup-6837'), expect.objectContaining({
+      type: 'fleet-partition-mission-record', sessionId: 's1', requestId: 'regroup-6837', actorUid: 'u1',
+      cycle: 4, navigationRevision: 1,
+      retired: [expect.objectContaining({ retiredOpportunityId: shepherd, keptOpportunityId: aegis,
+        reason: 'group-holds-arrival', sourceShipId: 'shepherd', sourceTransitionId: 'jump-shepherd-arrival',
+        sourceCycle: 4, boaPick: 'none' })],
+    }));
+  });
+
+  it('retires the surviving group\'s own arrival at a site the absorbed part already played', async () => {
+    meetAt6837();
+    mock.partitionOpportunities = [arrival('fleet-2', 'shepherd', 3), arrival('fleet-1', 'aegis', 4)];
+    mock.startedOpportunityIds = [shepherd];
+
+    await expect(confirm('regroup-played')).resolves.toMatchObject({ retiredArrivals: [{
+      retiredOpportunityId: aegis, keptOpportunityId: shepherd, fromGroupId: 'fleet-1', groupId: 'fleet-1',
+      sourceShipId: 'aegis', reason: 'site-mission-started', boaPick: 'none' }] });
+    expect(mock.delete).toHaveBeenCalledWith(`sessions/s1/missionOpportunities/${aegis}`);
+    expect(mock.delete).not.toHaveBeenCalledWith(`sessions/s1/missionOpportunities/${shepherd}`);
+  });
+
+  it('carries a Recycler\'s pick on the retired arrival to the kept arrival, which has none', async () => {
+    meetAt6837();
+    mock.partitionOpportunities = [arrival('fleet-1', 'aegis', 3), arrival('fleet-2', 'shepherd', 4)];
+    mock.boaChoices[choicePath(shepherd)] = pick(shepherd, 'fleet-2', 4, 'D-2');
+
+    await expect(confirm('regroup-carry')).resolves.toMatchObject({
+      retiredArrivals: [{ retiredOpportunityId: shepherd, boaPick: 'carried' }] });
+    expect(mock.set).toHaveBeenCalledWith(choicePath(aegis), expect.objectContaining({
+      status: 'selected', opportunityId: aegis, groupId: 'fleet-1', sourceCycle: 3, opportunityTaskId: 'D-2',
+      migratedFromOpportunityId: shepherd, updatedAt: 'server-time' }));
+    expect(mock.delete).toHaveBeenCalledWith(choicePath(shepherd));
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      [`boaReclamationPending.${shepherd}`]: 'delete-field', [`boaReclamationPending.${aegis}`]: true }));
+  });
+
+  it('keeps the kept arrival\'s own pick and leaves the Recycler a line saying the other was cleared', async () => {
+    meetAt6837();
+    mock.partitionOpportunities = [arrival('fleet-1', 'aegis', 3), arrival('fleet-2', 'shepherd', 4)];
+    mock.boaChoices[choicePath(shepherd)] = pick(shepherd, 'fleet-2', 4, 'D-2');
+    mock.boaChoices[choicePath(aegis)] = pick(aegis, 'fleet-1', 3, 'D-1');
+
+    await expect(confirm('regroup-clear')).resolves.toMatchObject({
+      retiredArrivals: [{ retiredOpportunityId: shepherd, boaPick: 'cleared' }] });
+    expect(mock.set).not.toHaveBeenCalledWith(choicePath(aegis), expect.anything());
+    expect(mock.delete).toHaveBeenCalledWith(choicePath(shepherd));
+    expect(mock.set).toHaveBeenCalledWith(`sessions/s1/boaMissionReclamationClearedChoices/${shepherd}`, {
+      type: 'boa-mission-reclamation-cleared-choice', sessionId: 's1', opportunityId: shepherd,
+      keptOpportunityId: aegis, actorUid: 'boa-player', opportunityTaskId: 'D-2', chart: 'A', coordinate: '6837',
+      siteCode: 'D', reason: 'kept-arrival-has-choice', clearedCycle: 4, clearedByRequestId: 'regroup-clear',
+      clearedAt: 'server-time' });
+    expect(mock.set).toHaveBeenCalledWith(recordPath('regroup-clear'), expect.objectContaining({
+      retired: [expect.objectContaining({ boaPick: 'cleared', boaPickActorUid: 'boa-player', boaPickTaskId: 'D-2' })] }));
+  });
+
+  it('clears a pick on an arrival retired into a mission the absorbed part already started', async () => {
+    meetAt6837();
+    mock.partitionOpportunities = [arrival('fleet-2', 'shepherd', 3), arrival('fleet-1', 'aegis', 4)];
+    mock.startedOpportunityIds = [shepherd];
+    mock.boaChoices[choicePath(aegis)] = pick(aegis, 'fleet-1', 4, 'D-3');
+
+    await expect(confirm('regroup-played-pick')).resolves.toMatchObject({
+      retiredArrivals: [{ retiredOpportunityId: aegis, boaPick: 'cleared' }] });
+    expect(mock.delete).toHaveBeenCalledWith(choicePath(aegis));
+    expect(mock.set).toHaveBeenCalledWith(`sessions/s1/boaMissionReclamationClearedChoices/${aegis}`,
+      expect.objectContaining({ keptOpportunityId: shepherd, reason: 'site-mission-started', opportunityTaskId: 'D-3' }));
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      [`boaReclamationPending.${aegis}`]: 'delete-field' }));
+  });
+});
+
 // #115 (P635): a new jump or chart move names the vessel revision it was written against.
 it.each([
   ['jumpShip', () => jumpShip.run(request({ ...data, requestId: 'no-revision-jump', destination: '5143' }))],
