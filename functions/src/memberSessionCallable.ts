@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { isUnplacedSplitJoiner, memberSessionProjection, memberSessionScope } from './memberSession';
@@ -15,6 +16,34 @@ function wire(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(wire);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, wire(entry)]));
   return value;
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([key, entry]) => [key, canonical(entry)]));
+  }
+  return value;
+}
+
+/**
+ * #623: this member's change signal. A digest of exactly the session this
+ * reader receives, without the root's write time, so it moves only when
+ * something the reader can see changes. Writes to another part of a split
+ * fleet, or to fields this reader never sees, leave it unchanged; it is
+ * computed from nothing outside this reader's own projection, so it cannot
+ * reveal another part's state or how often it is written.
+ */
+export function memberSessionCursor(session: Record<string, unknown>): string {
+  const { updatedAt: _ignored, memberSessionCursor: _previous, ...visible } = session;
+  void _ignored; void _previous;
+  return createHash('sha256').update(JSON.stringify(canonical(visible))).digest('hex');
+}
+
+function withMemberSessionCursor(session: Record<string, unknown>): Record<string, unknown> {
+  return { ...session, memberSessionCursor: memberSessionCursor(session) };
 }
 
 interface DebriefReaderScope {
@@ -212,7 +241,7 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         connectionGeneration: actor.get('connectionGeneration') ?? 1,
         assignedRoleId: actor.get('assignedRoleId') ?? null,
         activeConsoleRoleId: actor.get('activeConsoleRoleId') ?? null,
-        session: nebulaLoss ? { ...projected, currentMemberNebulaLoss: nebulaLoss } : projected,
+        session: withMemberSessionCursor(nebulaLoss ? { ...projected, currentMemberNebulaLoss: nebulaLoss } : projected),
       };
     }, { readOnly: true });
   };

@@ -3774,6 +3774,9 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
   };
   const scope = recordValue(data.memberSessionScope);
   if (scope) {
+    // #623: the server's per-part change signal; anything else is ignored.
+    const cursor = typeof data.memberSessionCursor === 'string' && /^[0-9a-f]{64}$/.test(data.memberSessionCursor)
+      ? data.memberSessionCursor : undefined;
     const vesselIds = parseEntityIdArray('vessel', scope.vesselIds);
     const craftIds = parseEntityIdArray('shuttle', scope.craftIds);
     if (typeof scope.groupId !== 'string' || !/^(fleet-[1-9][0-9]*|gm)$/.test(scope.groupId) || !vesselIds || !craftIds) {
@@ -3786,6 +3789,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     // scope carries no split marker, and the Press scope names no vessels, so
     // the second projection cannot rebuild it.
     if (session.broadcastAudience) projected.broadcastAudience = session.broadcastAudience;
+    if (cursor) projected.memberSessionCursor = cursor;
     // Table parity C2: the server kept only the craft lost with this reader's own part's ships.
     if (session.lostShuttles && Object.keys(session.lostShuttles).length > 0) {
       projected.lostShuttles = session.lostShuttles;

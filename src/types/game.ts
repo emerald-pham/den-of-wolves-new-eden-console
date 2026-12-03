@@ -1760,6 +1760,12 @@ export interface PdfEscortWingMemberView {
 export interface GameSession {
   /** Server-filtered current read; legacy defaults must not widen this operational subset. */
   readonly memberSessionScope?: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly craftIds: readonly string[] };
+  /**
+   * #623: the member read's per-part change signal, a digest of exactly what
+   * this reader receives without the root's write time. Absent on facilitator
+   * and listener reads, which fall back to `updatedAt`.
+   */
+  readonly memberSessionCursor?: string;
   readonly fleetPartitionRevision?: number;
   /** Server-owned Cycle 1 cap for the optional single-player Demo. */
   readonly singlePlayerDemo?: {
