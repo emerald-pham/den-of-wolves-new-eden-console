@@ -7,8 +7,9 @@
  * New Eden at nine or more; the Deluxe printing adds nothing for earlier losses
  * and reaches New Eden at eight or more. Otherwise the ship is lost. The
  * facilitator must not tell players the accrued bonus in advance, so the
- * scouting count, the die and the total stay server-private; a player sees
- * only the ship's committed outcome and the fuel it paid.
+ * scouting count, the earlier-loss count and the total stay server-private.
+ * Each ship rolls its die in the open, so its fleet group sees the face with
+ * the committed outcome and the fuel it paid (613-A-parity).
  */
 
 export const NEBULA_CODE = 'O' as const;
