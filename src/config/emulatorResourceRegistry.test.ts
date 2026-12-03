@@ -1175,6 +1175,21 @@ describe('finishing a coordination entry whose removed lane landed through an in
     }
   });
 
+  it('refuses while it cannot tell whether the lane worktree is gone', async () => {
+    const lane = await landedLaneFixture();
+    const parent = resolve(lane.entry.worktree, '..', 'locked-parent');
+    try {
+      await mkdir(resolve(parent, 'lane'), { recursive: true });
+      const entry = { ...lane.entry, worktree: resolve(parent, 'lane') };
+      await writeFile(lane.filePath, `${JSON.stringify({ version: 1, entries: [entry], reservations: [], configurations: [] }, null, 2)}\n`);
+      await chmod(parent, 0o000);
+      await expectRefusedAndStillActive(lane, /still exists|cannot tell/i);
+    } finally {
+      await chmod(parent, 0o755).catch(() => undefined);
+      await lane.cleanup();
+    }
+  });
+
   it('refuses while the lane worktree still exists, which finishes from its own checkout', async () => {
     const lane = await landedLaneFixture();
     try {
