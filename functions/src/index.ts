@@ -2500,6 +2500,7 @@ function navigationProjectionFields(navigation: NavigationState): Record<string,
     ...(navigation.scoutedCoordinatesByShip
       ? { scoutedCoordinatesByShip: navigation.scoutedCoordinatesByShip } : {}),
     pursuitGroups: navigation.pursuitGroups,
+    ...(navigation.pursuitGroupDistances ? { pursuitGroupDistances: navigation.pursuitGroupDistances } : {}),
     ...(navigation.systemHistory ? { systemHistory: navigation.systemHistory } : {}),
     ...(navigation.candidatePlanCheckpoint
       ? { candidatePlanCheckpoint: navigation.candidatePlanCheckpoint } : {}),
@@ -2509,8 +2510,11 @@ function navigationProjectionFields(navigation: NavigationState): Record<string,
 /** Exact field ownership for gmDiscovery navigation writes; absent private
  * navigation fields are deleted rather than inherited from an old projection. */
 function gmNavigationProjectionFields(navigation: NavigationState): Record<string, unknown> {
+  // The credited distances (#629) stay in the protected navigation authority.
+  const fields = navigationProjectionFields(navigation);
+  delete fields.pursuitGroupDistances;
   return {
-    ...navigationProjectionFields(navigation),
+    ...fields,
     missionExploredCoordinatesByUid:
       navigation.missionExploredCoordinatesByUid ?? FieldValue.delete(),
     scoutedCoordinatesByShip: navigation.scoutedCoordinatesByShip ?? FieldValue.delete(),
@@ -2858,7 +2862,19 @@ function requireMovementPursuitAuthority(
   }
 }
 
+/**
+ * Whether a ship has left the fleet's play for pursuit distance (#629): the same
+ * reading as `fleetGroupLeftPlay` (a well-formed closure, or no closure and
+ * destroyed; a malformed closure keeps the ship in play).
+ */
+function shipLeftPlayForSession(session: Pick<DocumentSnapshot, 'get'>): (shipId: string) => boolean {
+  const closures = session.get('shipActionClosures');
+  const damage = shipDamage(session.get('shipDamage'));
+  return (shipId) => fleetGroupLeftPlay(closures, [shipId], (id) => damage[id]?.destroyed === true);
+}
+
 function movementPursuitNavigation(
+  session: Pick<DocumentSnapshot, 'get'>,
   navigation: NavigationState,
   fleetGroups: readonly FleetGroupRecord[],
   shipId: string,
@@ -2867,7 +2883,8 @@ function movementPursuitNavigation(
   origin: string,
 ): NavigationState {
   try {
-    return adjustPursuitForMovement(navigation, fleetGroups, shipId, destination, chart, origin);
+    return adjustPursuitForMovement(navigation, fleetGroups, shipId, destination, chart, origin,
+      shipLeftPlayForSession(session));
   } catch (cause) {
     throw commandError(
       'failed-precondition',
@@ -21674,7 +21691,7 @@ export const moveShipToLocation = onCall<{
           systemHistory: currentNavigation.systemHistory,
           pursuitGroups: currentNavigation.pursuitGroups,
         }, activeVesselIds);
-        const nextNavigation = movementPursuitNavigation(
+        const nextNavigation = movementPursuitNavigation(session,
           withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, eventIdPrefix),
           pursuitFleetGroups,
           change.shipId,
@@ -22337,7 +22354,7 @@ export const jumpShip = onCall<{
               scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
               systemHistory: currentNavigation.systemHistory, pursuitGroups: currentNavigation.pursuitGroups,
             }, activeVesselIds);
-            const nextNavigation = movementPursuitNavigation(
+            const nextNavigation = movementPursuitNavigation(session,
               withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, transitionId),
               emergencyGroups, change.shipId, move.destination, chart,
               currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000',
@@ -22664,7 +22681,7 @@ export const jumpShip = onCall<{
           systemHistory: currentNavigation.systemHistory,
           pursuitGroups: currentNavigation.pursuitGroups,
         }, activeVesselIds);
-        const nextNavigation = movementPursuitNavigation(
+        const nextNavigation = movementPursuitNavigation(session,
           withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, transitionId),
           pursuitFleetGroups,
           change.shipId,
@@ -23485,7 +23502,7 @@ export const adjudicateFailedJump = onCall<{
           scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
           systemHistory: currentNavigation.systemHistory, pursuitGroups: currentNavigation.pursuitGroups,
         }, activeVesselIds);
-        const nextNavigation = movementPursuitNavigation(
+        const nextNavigation = movementPursuitNavigation(session,
           withCandidateArrival(movedNavigation, shipId, move.destination, chart, transitionId),
           pursuitFleetGroups, shipId, move.destination, chart,
           currentNavigation.shipGalacticCoordinates[shipId] ?? '0000',
