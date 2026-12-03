@@ -52,9 +52,10 @@ import {
 } from './index';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
-  const withRevision = data.counter === undefined || data.expectedRevision !== undefined
+  // #115: every new command carries the vessel revision its console observed.
+  const withRevision = 'expectedRevision' in data
     ? data
-    : { ...data, expectedRevision: 0 };
+    : { ...data, expectedRevision: data.counter === undefined ? mock.revision : 0 };
   return callableRequest(withRevision.requestId === undefined
     ? { ...withRevision, requestId: 'test-counter' }
     : withRevision, uid);

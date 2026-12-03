@@ -4544,7 +4544,7 @@ it('allows an entitled player travel-lock action without the obsolete Turn 0 gat
   mock.activeConsoleRoleId = 'admiral';
   mock.currentTurn = 0;
   await expect(setShipConsoleLock.run(request({
-    sessionId: 's1', shipId: 'aegis', locked: true, requestId: 'lock-turn-zero',
+    sessionId: 's1', shipId: 'aegis', locked: true, requestId: 'lock-turn-zero', expectedRevision: 0,
   }))).resolves.toMatchObject({ locked: true });
   expect(mock.update).toHaveBeenCalled();
 });

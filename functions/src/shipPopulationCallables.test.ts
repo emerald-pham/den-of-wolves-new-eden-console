@@ -31,7 +31,9 @@ vi.mock('firebase-admin/firestore', () => ({
   FieldValue: { serverTimestamp: () => 'server-time' }, Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
 }));
 import { adjustShipPopulation, dismissPopulationAlert } from './index';
-function request(data: Record<string, unknown>, uid = 'u1') {
+function request(raw: Record<string, unknown>, uid = 'u1') {
+  // #115: every new command carries the vessel revision its console observed (0 in this session).
+  const data = 'expectedRevision' in raw ? raw : { ...raw, expectedRevision: 0 };
   return { data: data.requestId === undefined ? { ...data, requestId: 'test-population' } : data, auth: { uid } } as CallableRequest<{ sessionId: string; shipId: string; delta: number; instanceId: string }>;
 }
 beforeEach(() => {

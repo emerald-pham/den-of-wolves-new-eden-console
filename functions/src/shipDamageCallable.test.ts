@@ -1029,7 +1029,7 @@ it.each(['aegis', 'capybara'])('repairs all %s damage and restores its deck with
   mock.grantShip = shipId;
   const { repairAllShipDamage } = await import('./index');
   mock.damage = { [shipId]: { damagedSystemIds: ['reactor'], destroyed: true } };
-  await repairAllShipDamage.run(request({ ...data, shipId }));
+  await repairAllShipDamage.run(damageRequest({ ...data, shipId }));
   expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
     [`shipDamage.${shipId}`]: { damagedSystemIds: [], destroyed: false }, updatedAt: 'server-time',
     [`vesselActionRevisions.${shipId}`]: 1,
@@ -1040,7 +1040,7 @@ it('writes a metadata-only facilitator audit with repair, event, and receipt in 
   const { repairAllShipDamage } = await import('./index');
   const requestId = 'repair-audit-1';
 
-  await expect(repairAllShipDamage.run(request({ ...data, requestId }))).resolves.toMatchObject({
+  await expect(repairAllShipDamage.run(damageRequest({ ...data, requestId }))).resolves.toMatchObject({
     repaired: true, revision: 1, idempotencyKey: requestId,
   });
 
@@ -1292,7 +1292,7 @@ const DAMAGE_ACTIONS = [
   ['addShipDamage', () => addShipDamage.run(damageRequest({ ...data, requestId: 'escape-damage' }))],
   ['repairAllShipDamage', async () => {
     const { repairAllShipDamage } = await import('./index');
-    return repairAllShipDamage.run(request({ ...data, requestId: 'escape-repair' }));
+    return repairAllShipDamage.run(damageRequest({ ...data, requestId: 'escape-repair' }));
   }],
 ] as const;
 
