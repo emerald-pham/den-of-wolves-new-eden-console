@@ -2393,6 +2393,30 @@ it('offers current Highwall, Gorgoneion and Boa choices through private actor vi
     .rejects.toMatchObject({ code: 'permission-denied' });
 });
 
+// #660 risk review 1, S2: a caller with no player record hears the holder
+// refusal before the session phase, a pursuit pause or the open attack range.
+it.each(['highwall', 'gorgoneion-missile-array', 'boa'] as const)(
+  'refuses a stranger the %s support choice with one refusal in the lobby, with no attack, at an open range and in a pursuit pause (#660)',
+  async (sourceId) => {
+    admitRangeSupportChoices();
+    const session = testState.documents.get('sessions/s1')!;
+    const attackPath = 'sessions/s1/wolfAttackState/current';
+    const ask = () => getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId, range: 'short-range' }, 'stranger'));
+    const refusal = { code: 'permission-denied', message: `The current ${sourceId} support holder is required.` };
+
+    await expect(ask()).rejects.toMatchObject(refusal);
+    put('sessions/s1', { ...session, pursuitEmergencyWindow: { type: 'pursuit-emergency-window',
+      status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-10-02T12:05:00.000Z' } });
+    await expect(ask()).rejects.toMatchObject(refusal);
+    put('sessions/s1', session);
+    testState.documents.delete(attackPath);
+    await expect(ask()).rejects.toMatchObject(refusal);
+    put('sessions/s1', { ...session, phase: 'lobby' });
+    await expect(ask()).rejects.toMatchObject(refusal);
+    expect(testState.update).not.toHaveBeenCalled();
+    expect(testState.set).not.toHaveBeenCalled();
+  });
+
 it('accepts an admitted replacement Gorgoneion Captain outside the core setup role roster', async () => {
   admitRangeSupportChoices();
   const session = testState.documents.get('sessions/s1')!;
