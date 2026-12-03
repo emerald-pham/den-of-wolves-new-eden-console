@@ -124,7 +124,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         ...choice, requestId: 'boa-choice-late', taskOpportunityId: 'D-2', expectedChoiceRevision: 1,
       })), /already (started|been used)/);
       await assert.rejects(chooseBoaMissionReclamationOpportunity.run(request('boa', { ...choice, taskOpportunityId: 'D-2' })),
-        /different inputs/);
+        { code: 'failed-precondition', message: /^This Boa choice request id is bound to a different command\.$/ });
 
       const send = async (type, fields = {}) => {
         const revision = (await missionRef.get()).get('revision');
