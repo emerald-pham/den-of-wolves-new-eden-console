@@ -28847,13 +28847,17 @@ function wolfAttackDecisionSummary(
       : current?.reason === 'no-configured-executive-officer' ||
       current?.reason === 'no-current-executive-officer' || current?.reason === 'no-configured-admiral' ||
       current?.reason === 'no-current-admiral' ? current.reason : undefined;
-    const status = recorded === 'redirected' || recorded === 'passed' ? recorded : 'unavailable';
-    const reason = recorded === 'damaged' ? 'damaged'
-      : recorded === 'unavailable' ? recordedReason ?? 'uncharged'
-        : !executiveOfficerRoleConfigured ? noConfiguredOperator : noCurrentOperator;
+    // An `undamaged` record was charged, undamaged and operated with nothing
+    // to redirect: the attack had no targets (#629).
+    const status = recorded === 'redirected' || recorded === 'passed' ? recorded
+      : recorded === 'undamaged' ? 'not-needed' : 'unavailable';
+    const reason = recorded === 'undamaged' ? 'no-targets'
+      : recorded === 'damaged' ? 'damaged'
+        : recorded === 'unavailable' ? recordedReason ?? 'uncharged'
+          : !executiveOfficerRoleConfigured ? noConfiguredOperator : noCurrentOperator;
     commandAndControl = {
       status, actors: executiveOfficers.map(actor),
-      ...(status === 'unavailable' ? { reason } : {}),
+      ...(status === 'unavailable' || status === 'not-needed' ? { reason } : {}),
     };
   } else if (!targeting) {
     commandAndControl = { status: 'waiting-for-force-field', actors: [], reason: 'waiting-for-force-field' };
