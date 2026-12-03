@@ -22,7 +22,8 @@ import { advanceMaintenance, chargeableConsoleIds, MAINTENANCE_RULES, emptyMaint
 import { environmentalMaintenanceHazard } from './environmentalMaintenanceHazard';
 import { recordSystemHazard } from './systemHistory';
 import { candidateDiscoveryFromArrival, candidateDiscoveryFromScout } from './candidateDiscovery';
-import { parseCandidateCraftReservations, requireCandidateCraftNotConsumed, requireCandidateVesselsAvailable } from './candidateAvailability';
+import { requireCandidateCraftNotConsumed, requireCandidateVesselsAvailable } from './candidateAvailability';
+import { type LostShuttle, outOfPlayShuttleIds, parseLostShuttles } from './lostShuttles';
 import { recordCandidatePlanCheckpoint } from './candidatePlanCheckpoint';
 import { createCandidateCallables } from './candidatePathsCallable';
 import {
@@ -3913,7 +3914,7 @@ function requireWolfAttackParking(
   // not on the battle table, and keeps only its earlier visit history.
   let consumedShuttleIds: ReadonlySet<string>;
   try {
-    consumedShuttleIds = new Set(Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations'))));
+    consumedShuttleIds = new Set(outOfPlayShuttleIds(session));
   } catch {
     throw commandError('failed-precondition', 'The Wolf attack cannot be declared while craft parking is incomplete.', 'conflict');
   }
@@ -7557,21 +7558,27 @@ function retainedShuttleTransitionForDestruction(
   });
   const parkedHostById = new Map(unheldParkingDecisions.map((decision) =>
     [decision.shuttleId, decision.hostShipId] as const));
-  // Held craft leave with their holders; parked unheld craft move to their new
-  // host; an unheld craft with no living legal host stays where it was.
+  // #630: an unheld craft with no living legal host in the group is lost with
+  // the ship (assumption 630-A1). It leaves the dockings and custody for good,
+  // as a craft the Ring repair consumed does, so it never blocks a Team Phase.
+  const lostShuttleIds = [...unheldShuttleIds].filter((shuttleId) => !parkedHostById.has(shuttleId));
+  const lostIds = new Set(lostShuttleIds);
+  // Held craft leave with their holders; parked unheld craft move to their new host.
   const dockings = rawDockings.flatMap((docking) => {
     if (docking.shipId !== destroyedHostShipId) return [docking];
-    if (!unheldShuttleIds.has(docking.shuttleId)) return [];
     const hostShipId = parkedHostById.get(docking.shuttleId);
-    return [hostShipId ? { shuttleId: docking.shuttleId, shipId: hostShipId, dockedAt: retainedAt } : docking];
+    return hostShipId ? [{ shuttleId: docking.shuttleId, shipId: hostShipId, dockedAt: retainedAt }] : [];
   });
+  const lost: Record<string, LostShuttle> = { ...parseLostShuttles(session.get('lostShuttles')) };
+  for (const shuttleId of lostShuttleIds) lost[shuttleId] = { shuttleId, destroyedHostShipId, lostAt: retainedAt };
   return {
-    control,
+    control: Object.fromEntries(Object.entries(control).filter(([shuttleId]) => !lostIds.has(shuttleId))),
     dockings,
     retained: retention.retained,
     retainedShuttleIds: retention.retainedShuttleIds,
     unheldParkingDecisions,
-    strandedUnheldShuttleIds: [...unheldShuttleIds].filter((shuttleId) => !parkedHostById.has(shuttleId)),
+    lostShuttleIds,
+    lost,
   };
 }
 
@@ -7633,6 +7640,7 @@ function destroyedHostShuttlePatch(
     shuttleDockings: transition.dockings,
     shuttleControl: transition.control,
     retainedShuttles: transition.retained,
+    ...(transition.lostShuttleIds.length > 0 ? { lostShuttles: transition.lost } : {}),
     ...(shuttleVisitLog ? { shuttleVisitLog } : {}),
   };
 }
@@ -7652,11 +7660,11 @@ function writeUnheldCraftDestructionAudit(
   transition: DestroyedHostShuttleTransition | undefined,
 ): void {
   if (!transition || (transition.unheldParkingDecisions.length === 0 &&
-    transition.strandedUnheldShuttleIds.length === 0)) return;
+    transition.lostShuttleIds.length === 0)) return;
   writer.set(db.doc(`sessions/${sessionId}/shuttleControlAudit/unheld.${eventId}`), {
     type: 'unheld-craft-at-destroyed-host', sessionId, shipId, eventId,
     unheldCraftAtDestroyedHosts: {
-      parked: transition.unheldParkingDecisions, stranded: transition.strandedUnheldShuttleIds,
+      parked: transition.unheldParkingDecisions, lost: transition.lostShuttleIds,
     },
     createdAt: FieldValue.serverTimestamp(),
   });
@@ -29367,7 +29375,8 @@ async function reconcileWolfAttackBoarding(
   let retainedShuttles = session.get('retainedShuttles');
   const retainedShuttleIds: string[] = [];
   const unheldParkingDecisions: UnheldShuttleParkingDecision[] = [];
-  const strandedUnheldShuttleIds: string[] = [];
+  const lostShuttleIds: string[] = [];
+  let lostShuttles: Record<string, unknown> | undefined;
   for (const { target, transition } of shuttleTransitions) {
     if (!transition) continue;
     const affectedIds = (Array.isArray(session.get('shuttleDockings')) ? session.get('shuttleDockings') as Array<{ shuttleId?: unknown; shipId?: unknown }> : [])
@@ -29381,11 +29390,14 @@ async function reconcileWolfAttackBoarding(
       ...currentDockings.filter((docking) => !affectedIds.includes(docking.shuttleId as string)),
       ...affectedIds.flatMap((id) => nextById.has(id) ? [nextById.get(id)!] : []),
     ];
-    shuttleControl = { ...(isRecord(shuttleControl) ? shuttleControl : {}), ...transition.control };
+    shuttleControl = Object.fromEntries(Object.entries({
+      ...(isRecord(shuttleControl) ? shuttleControl : {}), ...transition.control,
+    }).filter(([shuttleId]) => !transition.lostShuttleIds.includes(shuttleId)));
     retainedShuttles = { ...(isRecord(retainedShuttles) ? retainedShuttles : {}), ...transition.retained };
     retainedShuttleIds.push(...transition.retainedShuttleIds);
     unheldParkingDecisions.push(...transition.unheldParkingDecisions);
-    strandedUnheldShuttleIds.push(...transition.strandedUnheldShuttleIds);
+    lostShuttleIds.push(...transition.lostShuttleIds);
+    if (transition.lostShuttleIds.length > 0) lostShuttles = { ...(lostShuttles ?? {}), ...transition.lost };
   }
   const shuttleVisitLog = shuttleVisitLogWithUnheldParking(
     session.get('shuttleVisitLog'), attackId, unheldParkingDecisions, committedAt);
@@ -29560,6 +29572,7 @@ async function reconcileWolfAttackBoarding(
     sessionPatch.shuttleDockings = shuttleDockings;
     sessionPatch.shuttleControl = shuttleControl;
     sessionPatch.retainedShuttles = retainedShuttles;
+    if (lostShuttles) sessionPatch.lostShuttles = lostShuttles;
     if (shuttleVisitLog) sessionPatch.shuttleVisitLog = shuttleVisitLog;
   }
   if (terminalOutcome) {
@@ -29684,8 +29697,8 @@ async function reconcileWolfAttackBoarding(
       ? { previousAttackId: state.get('previousAttackId') } : {}),
     ...(isRecord(state.get('carryover')) ? { carryover: state.get('carryover') } : {}),
     characterDeaths,
-    ...(unheldParkingDecisions.length > 0 || strandedUnheldShuttleIds.length > 0
-      ? { unheldCraftAtDestroyedHosts: { parked: unheldParkingDecisions, stranded: strandedUnheldShuttleIds } } : {}),
+    ...(unheldParkingDecisions.length > 0 || lostShuttleIds.length > 0
+      ? { unheldCraftAtDestroyedHosts: { parked: unheldParkingDecisions, lost: lostShuttleIds } } : {}),
     boardingRerollAvailability: {
       aegis: protocol.rerollChoices.aegis !== undefined ? { status: 'committed' }
         : (protocol.diceCounts.aegis ?? 0) > 0 && protocol.aegisRerollActorUid === undefined
@@ -35330,7 +35343,7 @@ function wolfBoardingCurrentAuthority(
   // #603: a shuttle the Ring repair consumed is out of play; a malformed record fails closed.
   let consumedShuttleIds: readonly string[];
   try {
-    consumedShuttleIds = Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations')));
+    consumedShuttleIds = outOfPlayShuttleIds(session);
   } catch {
     throw commandError('failed-precondition', 'The authoritative boarding shuttle support is malformed.', 'conflict');
   }
@@ -45395,7 +45408,7 @@ function requireShuttlesDockedAtTeamBoundary(session: DocumentSnapshot): void {
   // #591: a shuttle the Ring repair consumed is out of play and expects no row.
   let consumedShuttleIds: readonly string[];
   try {
-    consumedShuttleIds = Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations')));
+    consumedShuttleIds = outOfPlayShuttleIds(session);
   } catch {
     throw commandError('failed-precondition',
       'Every enabled shuttle must be docked or validly retained from a destroyed host before the next Team Phase.',
