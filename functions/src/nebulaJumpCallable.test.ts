@@ -1063,6 +1063,28 @@ describe('Each ship rolls its Deep Nebula die in the open (613-A-parity)', () =>
       .rejects.toMatchObject({ code: 'permission-denied' });
   });
 
+  // S7 (risk review 2): a player who joined mid-split with no role waits in
+  // fleet 1 only as a holding place (#649/#654) and belongs to no part, so they
+  // read none of its faces; fleet 1's placed crew still read them.
+  it('gives a member held for placement mid-split no face, while the placed crew still reads it', async () => {
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+    put('sessions/s1', { ...mock.documents.get('sessions/s1'), fleetPartitionRevision: 1 });
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['admiral-1', 'dione-1', 'newcomer-1'],
+    });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: [], memberUids: [] });
+    put('sessions/s1/players/newcomer-1', {
+      uid: 'newcomer-1', role: 'player', connected: true, fleetGroupId: 'fleet-1',
+      assignedRoleId: null, replacementRoleId: null, seatId: null, activeConsoleRoleId: null,
+    });
+
+    await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'newcomer-1')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'dione-1'))).resolves.toMatchObject({
+      ships: [{ shipId: 'aegis', result: { outcome: 'lost', face: 2 } }, { shipId: 'dione' }] });
+  });
+
   it('keeps each open face in its fleet group\'s debrief, and only there', async () => {
     scoutMarker('scan-1');
     scoutMarker('scan-2');
