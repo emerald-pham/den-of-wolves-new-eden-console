@@ -3599,11 +3599,11 @@ test('at default text size on 320 and 390 px phones, each facilitator fleet card
 
 // #617 gaps (from the #617 large-text lane): the facilitator replays the current cycle
 // transmission with the console's own "Replay last transmission // GM only" control, which runs
-// in the browser alone, and on phones at 200% text the transmission's header and readouts keep
-// whole words and show their text in full inside the phone.
+// in the browser alone, and on phones at 200% text the transmission's overlines, header, slide
+// and readouts keep whole words and show their text in full inside the phone.
 const GM_REPLAY = {name: 'gm-replay', route: '/gm', ready: '.gm-console .ship-console__name',
   state: gmPreparedSession({turnStartAnnouncement: {turn: 3, survivorPopulation: 41250, revision: 1}})};
-const TRANSMISSION = '.turn-start-announcement__console';
+const TRANSMISSION = '.intrusion--fleet .intrusion__signal';
 
 async function transmissionProblems(engine, engineName, sfMonoWidth) {
   const problems = [];
