@@ -43,3 +43,20 @@ it('tells a member held for placement they are waiting for a place instead of na
   expect(heading).toHaveTextContent('Waiting for the facilitator to place you in the fleet');
   expect(heading).not.toHaveTextContent('Your part of the fleet');
 });
+
+// #655 m3: the words beside the part's name match it (docs/PLAYER_COPY_LEXICON.md):
+// a member reads "your part of the fleet", and the facilitator keeps "fleet group".
+it('describes the notes and positions in the words of the reader\'s part name', () => {
+  const { unmount } = render(<FleetGroupPanel groupId="fleet-2" actorUid="player-1" notes={[]} draft="" busy={false}
+    notice="" partShipIds={['aegis', 'dione']} onDraft={vi.fn()} onSend={vi.fn()} onRefresh={vi.fn()} />);
+  const panel = screen.getByRole('region', { name: 'Fleet group communication' });
+  expect(panel).toHaveTextContent('Notes and announcements here stay with your part of the fleet.');
+  expect(panel).not.toHaveTextContent('stay with this fleet');
+  expect(screen.getByRole('region', { name: 'Ship positions' })).toBeInTheDocument();
+  unmount();
+
+  render(<FleetGroupPanel groupId="fleet-2" actorUid="gm" notes={[]} draft="" busy={false} notice=""
+    onDraft={vi.fn()} onSend={vi.fn()} onRefresh={vi.fn()} />);
+  expect(screen.getByRole('region', { name: 'Fleet group communication' }))
+    .toHaveTextContent('Notes and announcements here stay with this fleet group.');
+});

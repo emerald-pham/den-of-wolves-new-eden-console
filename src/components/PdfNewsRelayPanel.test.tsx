@@ -76,6 +76,18 @@ it('names the part the relay reaches by its ships', () => {
   expect(panel).not.toHaveTextContent('fleet-2');
 });
 
+// #655 m3: beside the part's name the relay says where replies appear in the same
+// words, not "the fleet group panel" (docs/PLAYER_COPY_LEXICON.md).
+it('says replies appear in the notes of the reader\'s part, in the words of its part name', () => {
+  seed({ activeVesselIds: ['aegis', 'dione', 'refinery-124', 'shepherd'], fleetPartitionRevision: 2,
+    broadcastAudience: { vesselIds: ['refinery-124', 'shepherd'] } });
+  renderPanel();
+
+  const panel = screen.getByRole('region', { name: 'P.D.F. Colonel news relay' });
+  expect(panel).toHaveTextContent('Replies appear in your part of the fleet’s notes.');
+  expect(panel).not.toHaveTextContent('fleet group panel');
+});
+
 it('hands only this relay to the Press when the Colonel explicitly chooses it, then resets the choice', async () => {
   const user = userEvent.setup();
   renderPanel();
