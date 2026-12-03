@@ -54,7 +54,8 @@ const mock = vi.hoisted(() => ({
     id: 'fleet-1',
     vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'],
     memberUids: ['u1'],
-  }] as Array<{ id: string; vesselIds: string[]; memberUids: string[]; memberShipIds?: Record<string,string> }>,
+  }] as Array<{ id: string; vesselIds: string[]; memberUids: string[]; memberShipIds?: Record<string,string>;
+    mergedGroupIds?: string[] }>,
   players: [{ id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } }] as Array<{
     id: string; fields: Record<string, unknown>;
   }>,
