@@ -1002,7 +1002,9 @@ describe('A mixed-route ending explains every route and names the first arrival 
     // 613-A-parity: fleet 1 rolled its dice in the open; the Ring group read none of them.
     expect(fleet1).toMatchObject({ candidate: { groups: [{ rolls: expect.arrayContaining([
       { id: 'aegis-die', face: 6, result: 'success' }, { id: 'dione-die', face: 6, result: 'success' }]) }] } });
-    const gm = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true });
+    const ringGroup = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['icebreaker'] });
+    expect(JSON.stringify(ringGroup)).not.toMatch(/aegis|dione|"face"/);
+    const gm =sessionDebriefProjection(session().debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true });
     expect(gm).toMatchObject({ candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-1',
       rolls: expect.arrayContaining([{ id: 'aegis-die', face: 6, result: 'success', audience: 'members' },
         { id: 'dione-die', face: 6, result: 'success', audience: 'members' }]) })]) } });

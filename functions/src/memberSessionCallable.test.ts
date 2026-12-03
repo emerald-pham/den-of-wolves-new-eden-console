@@ -181,8 +181,10 @@ it('E2.2 gives the original GM the facilitator audit of every group after closur
 });
 
 // #613 (capy2 G2): during `debrief` the facilitator's live read carries the
-// GM-only die faces of a settled-fleet ending, as the closed-history audit
-// does; a member's live read still carries only its own group's results.
+// die faces of a settled-fleet ending, as the closed-history audit does; a
+// member's live read still carries only its own group's results. The fixture
+// stores each face with audience `gm`, as a debrief frozen before 613-A-parity
+// does; a newer debrief opens each face to its own group.
 const settledFleetDebrief = {
   type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
   cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:00:00.000Z',
@@ -202,7 +204,7 @@ const settledFleetDebrief = {
   ] },
 };
 
-it('gives the live facilitator the GM-only die faces during debrief while a member reads only its own results (#613)', async () => {
+it('gives the live facilitator a pre-parity debrief\'s GM-only die faces while a member reads only its own results (#613)', async () => {
   projectSession.mockImplementation((_source, sessionId) => ({ id: sessionId, phase: 'debrief',
     activeVesselIds: ['aegis', 'shepherd'] }));
   Object.assign(records['sessions/s1']!, { phase: 'debrief', debriefSnapshot: settledFleetDebrief });

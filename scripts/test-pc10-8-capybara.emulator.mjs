@@ -1518,6 +1518,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       faces: facesOf(gmView.session?.debriefSnapshot) };
     const nebulaGroups = [...new Set(Object.keys(finalNebula.attempts).map(entryGroup))];
     debriefReads.nebulaGroups = nebulaGroups;
+    // The other-group check below is only exercised while the fleet arrives at the Nebula split, so a run that
+    // reached it as one group must fail here rather than pass without crossing a boundary (risk review 2, N10).
+    assert.notEqual(debriefReads['executive-officer'].groupId, debriefReads['shepherd-scientist'].groupId,
+      'The Executive Officer and the Shepherd Scientist read the debrief from different fleet groups.');
     for (const label of ['executive-officer', 'shepherd-scientist']) {
       const read = debriefReads[label];
       assert.equal(read.hasDebrief, true, `${label} reads the entitled debrief.`);
