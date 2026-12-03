@@ -176,6 +176,23 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
       .toHaveTextContent('Long Range: Gorgoneion Missile Array rolled 6, 2, 3: 1 hit of 1 damage.');
   });
 
+  // Batch D risk review 4, D4-4: an operator who passes a range with nothing to
+  // roll commits an empty lock. The heading appears only once a die line exists.
+  it('shows no dice heading for a passed range with nothing rolled, and shows it once a later range rolls (D4-4)', () => {
+    const { unmount } = render(<WolfAttackStatusView view={{ ...declared, lockedDice: [{ range: 'long', dice: [] }] }} />);
+    expect(screen.queryByRole('heading', { name: 'Dice rolled at each range' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Locked dice' })).not.toBeInTheDocument();
+    unmount();
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', lockedDice: [
+      { range: 'long', dice: [] },
+      { range: 'medium', dice: [{ actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers',
+        faces: [3, 4], hits: 1, damagePerHit: 1 }] },
+    ] }} />);
+    expect(screen.getByRole('heading', { name: 'Dice rolled at each range' })).toBeVisible();
+    expect(screen.getByRole('list', { name: 'Locked dice' }))
+      .toHaveTextContent('Medium Range: Point-defence lasers rolled 3, 4: 1 hit of 1 damage.');
+  });
+
   // Batch D risk review 3, N7: at Short Range each fighter rolls one die, and a 1 or
   // a 2 destroys that fighter (Fighter Wing sheet). The faces line says so; Medium
   // Range fighter dice and other sources cost nothing.
