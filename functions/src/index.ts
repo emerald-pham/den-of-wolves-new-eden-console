@@ -22948,9 +22948,6 @@ export const jumpShip = onCall<{
           if (change.failureRequestId && !sameFailure) {
             throw commandError('failed-precondition', 'The failed jump changed; refresh before using emergency drive.', 'conflict');
           }
-          // Review 8 N4 (#620, after #630): the emergency damage could destroy the
-          // ship, so every refusal a loss would raise comes before any card is drawn.
-          requireShipDestructionReady(session, players.docs ?? [], change.shipId);
           try {
             const emergency = resolveEmergencyJump({
               shipId: change.shipId, origin: currentCoordinate, destination,
