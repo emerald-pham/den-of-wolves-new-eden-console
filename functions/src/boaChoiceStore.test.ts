@@ -214,6 +214,25 @@ describe('Boa choice store', () => {
       await expect(inTransaction((transaction) => store.readChoice(transaction, SESSION, SPLIT_ARRIVAL))).resolves.toBeUndefined();
     });
 
+    it('drops the choice on a duplicate arrival the regroup retires, keeping the kept arrival choice (#646)', async () => {
+      await createSelectedChoice();
+      await inTransaction((transaction) => store.createChoice(transaction, {
+        sessionId: SESSION, opportunity: { ...OPPORTUNITY, id: SPLIT_ARRIVAL, groupId: 'fleet-2' }, actorUid: 'boa-player',
+        taskOpportunityId: 'L-2', controlRevision: 2, revision: 1, requestId: 'boa-choice-2', timestamp: 'server-time',
+      }));
+
+      await inTransaction(async (transaction) => {
+        const plan = await store.readMigrations(transaction, SESSION, [{ fromId: ARRIVAL, retiredInto: SPLIT_ARRIVAL }]);
+        if (plan.status !== 'ready') throw new Error('The retirement plan should be ready.');
+        transaction.update(memory.db.doc(`sessions/${SESSION}`), store.applyMigrations(transaction, SESSION, plan, WRITE));
+      });
+
+      await expect(inTransaction((transaction) => store.readChoice(transaction, SESSION, ARRIVAL))).resolves.toBeUndefined();
+      await expect(inTransaction((transaction) => store.readChoice(transaction, SESSION, SPLIT_ARRIVAL))).resolves
+        .toMatchObject({ status: 'selected', opportunityId: SPLIT_ARRIVAL, opportunityTaskId: 'L-2', updatedAt: 'server-time' });
+      expect(session().boaReclamationPending).toEqual({ [SPLIT_ARRIVAL]: true });
+    });
+
     it('reports a malformed choice on a moving arrival so the partition fails closed', async () => {
       await inTransaction((transaction) => store.createChoice(transaction, {
         sessionId: SESSION, opportunity: OPPORTUNITY, actorUid: 'boa-player', taskOpportunityId: 'L-99',

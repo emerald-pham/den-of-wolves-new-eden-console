@@ -4495,6 +4495,70 @@ describe('the cycle holds while a fleet group has ships in more than one system 
     await expect(advance('after-confirmation')).resolves.toMatchObject({ currentTurn: 3 });
   });
 
+  it('confirms a Shepherd rejoining the AEGIS at a system it already holds, keeping one opportunity, and advances', async () => {
+    // Session E8LdPcHJxnXVFDCYKL6s: in Cycle 3 only the AEGIS reached 6837; in Cycle 4 the Shepherd joined it.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+    mock.currentTurn = 4;
+    mock.navigationRevision = 8;
+    mock.fleetPartitionRevision = 1;
+    const fleetTwo = ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: fleetTwo, memberUids: ['u2'] }];
+    mock.pursuitGroups = { 'fleet-1': 3, 'fleet-2': 4 };
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.coordinate = '6837';
+    mock.coordinates = { dione: '1413', icebreaker: '1413', shepherd: '6837', quellon: '1413', 'refinery-124': '1413' };
+    const arrival = (groupId: string, sourceShipId: string, sourceCycle: number) => ({
+      type: 'mission-opportunity', status: 'available', sessionId: 's1', id: `arrival-${groupId}-A-6837`, groupId,
+      chart: 'A', coordinate: '6837', siteCode: 'D', sourceShipId, sourceTransitionId: `jump-${sourceShipId}-arrival`,
+      sourceCycle,
+    });
+    const aegisArrival = arrival('fleet-1', 'aegis', 3);
+    mock.partitionOpportunities = [aegisArrival, arrival('fleet-2', 'shepherd', 4)];
+    const advanceCycleFour = (requestId: string) => advanceTurn.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId, expectedTurn: 4, overridePhaseTimer: true,
+    }));
+    await expect(advanceCycleFour('before-regroup')).rejects.toMatchObject({ code: 'failed-precondition' });
+
+    const confirmFleetPartition = (jumpCallables as unknown as {
+      confirmFleetPartition: { run: (request: unknown) => Promise<unknown> };
+    }).confirmFleetPartition;
+    await expect(confirmFleetPartition.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'confirm-regroup', expectedNavigationRevision: 8,
+    }))).resolves.toMatchObject({ status: 'committed', groupIds: ['fleet-1', 'fleet-2'] });
+
+    // Feed the confirmation's committed writes back as the stored state.
+    const opportunityPath = 'sessions/s1/missionOpportunities/';
+    const written = mock.set.mock.calls.filter(([path]) => String(path).startsWith(opportunityPath))
+      .map(([, fields]) => fields as Record<string, unknown>);
+    const deleted = new Set(mock.delete.mock.calls.map(([path]) => String(path))
+      .filter(path => path.startsWith(opportunityPath)).map(path => path.slice(opportunityPath.length)));
+    mock.partitionOpportunities = [...mock.partitionOpportunities.filter(record => !deleted.has(record.id as string)
+      && !written.some(fields => fields.id === record.id)), ...written];
+    expect(mock.partitionOpportunities).toEqual([aegisArrival]);
+    const groupWrites = mock.set.mock.calls.filter(([path]) => String(path).startsWith('sessions/s1/fleetGroups/'));
+    mock.fleetGroups = groupWrites.map(([, fields]) => Object.fromEntries(
+      Object.entries(fields as Record<string, unknown>).filter(([key]) => key !== 'updatedAt'),
+    ) as typeof mock.fleetGroups[number]);
+    const navigationWrite = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/serverState/navigation')?.[1];
+    mock.pursuitGroups = (navigationWrite as { pursuitGroups: Record<string, number> }).pursuitGroups;
+    mock.navigationRevision = (navigationWrite as { revision: number }).revision;
+    for (const [path, fields] of mock.update.mock.calls) {
+      const player = mock.players.find(entry => path === `sessions/s1/players/${entry.id}`);
+      if (player) player.fields = { ...player.fields, ...(fields as Record<string, unknown>) };
+    }
+    mock.fleetPartitionRevision = 2;
+    mock.update.mockClear();
+    mock.set.mockClear();
+    mock.delete.mockClear();
+
+    await expect(advanceCycleFour('after-regroup')).resolves.toMatchObject({ currentTurn: 5 });
+  });
+
   it('leaves an unsplit fleet in one system to advance as before', async () => {
     twoShipFleet();
     mock.coordinates = { aegis: '1413', shepherd: '1413' };
