@@ -411,48 +411,69 @@ Existing tests changed, by lane:
 
 ## Release validation
 
-On the metadata head `ba07784ed`, clean tree, emulator row 3. Every CI
-`verify` step and the exact-SHA browser gates passed: unit 4,574/4,574,
-Functions 6,381/6,381, rules 218/218, lint 0 errors, both builds and their
-artifact checks, bundle size, the typography gate and browser check, large
-text 61/61 with its seven WebKit tests run (none skipped), the ticker browser
-gate with both lifecycle proofs, render performance, the threat model, the CI
-fingerprint, copy consistency and `git diff --check`.
+**Final head.** The final metadata head is `c2d85d789`: the reviewed
+`4c85f7ee7` plus the #662 changelog line and two documentation commits. A
+documentation-only commit with this section follows it. Every check below ran
+with a clean tree on emulator row 4.
 
-Native runners were chosen with batch B's `proofs:affected` tool (#657),
-which lists 47 because `firestore.indexes.json` changed. Passed: the
-command-receipt emulator suite (107), fleet groups, jump system, mission
-transaction, Voyage host sync, Wolf attack with an unheld craft, Battle Sheet
-Admiral, split-fleet Wolf attack, Nebula, maintenance refuel, mission privacy,
-jump concurrency, Boa reclamation, Ring, Explorer discovery, base-sparse,
-attack scrap, wing mission, Gorgoneion support and scout taxi.
+- **CI `verify` mirror, all passed:**
+  - unit 4,577/4,577 and Functions 6,395/6,395, with the strict test typecheck;
+  - rules 218/218 and lint (0 errors);
+  - both builds, with their deployment and Functions-artifact checks, and
+    bundle size;
+  - the typography gate (14/14) and its browser check, and font consistency
+    (66/66);
+  - large text 61/61, with none skipped. Its seven WebKit tests (47, 48, 51,
+    53, 56, 58 and 61) ran on WebKit 2336 through
+    `CONSOLE_TEXT_WEBKIT_EXECUTABLE`;
+  - the ticker browser gate, with its normal and reduced lifecycle proofs;
+  - render performance, site access, cycle briefing, console notices and
+    station reselect;
+  - the threat model, the CI fingerprint, copy consistency and
+    `git diff --check`.
+- **Native runners on the final head:**
+  - PC09 authenticated recovery passed with a roster of 20 and no prepared
+    scene. Browser errors and heartbeat failures were both empty.
+  - Capybara sparse passed (session `qLvSfOiMQInRjGB8unAs`).
+  - The full Capybara game passed (session `9MesCiEy02YtjdZgpZfr`,
+    `devClock: false`, about 42 minutes).
+- **Native runners on earlier heads, all passed:**
+  - On `746ffc71b` (the `1972825c8` code): maintenance matrix, Demo, PC10.3
+    private audiences, Starlight refuel, Voyage maintenance, the four PC10.1
+    runners, PC10.5 Station, the companion boundary, the eight PC10.3
+    reconnect runners and the live short-landscape ticker.
+  - On `ba07784ed`: command receipt (107), fleet groups, jump system, mission
+    transaction, Voyage host sync, Wolf attack with an unheld craft, Battle
+    Sheet Admiral, split-fleet Wolf attack, Nebula, maintenance refuel,
+    mission privacy, jump concurrency, Boa reclamation, Ring, Explorer
+    discovery, base-sparse, attack scrap, wing mission, Gorgoneion support and
+    scout taxi.
+- **From the mutiny lane:**
+  - The full Base game reached the debrief on `35fbf71fd` (session
+    `UzagbpB2VW3M2JOMbt7P`).
+  - The craft runner passed on `fe9849932` (#611 `96yszb47Z7HauzS85dH7`,
+    #606 `x9ItslFOxIROMsI0xfQu`).
+- **How the runners were chosen.** Batch B's `proofs:affected` tool (#657)
+  listed 47 runners, because `firestore.indexes.json` changed. Every listed
+  runner has a pass on one of these heads.
 
-**Stopped on a suspected product defect: the full Base game.** At the Cycle 5
-maintenance the AEGIS riot step was refused before its die: "The Pallas
-custody record does not match this session's players, so AEGIS cannot be
-destroyed with it aboard." In that cycle a normal `resolveShipMutiny` had
-installed the Executive Officer as AEGIS's captain, which swaps the Admiral and
-Executive Officer roles. The Pallas belongs to the Executive Officer's role,
-and its custody still names the former Executive Officer as owner, so the
-check that #630 now runs before every riot die refuses the AEGIS riot until a
-facilitator hands the craft off. Before batch C the same check ran only when
-the ship was actually destroyed. The coordinator decides the repair; the
-release stopped here.
-
-The craft runner's #606 case fails at a cycle advance held by batch A's
-#646 partition rule (a runner gap from 0.5.91; its #611 case passed). Two
-runners need emulators started by hand and were not run. Details and every
-runner not run are in the release preparer's validation notes.
+The full Base game first stopped on `ba07784ed`. That was the mutiny custody
+regression described above, and it was repaired before release. The release
+preparer's validation notes give every run, head and session.
 
 ## Proof gaps
 
-- Exact-commit CI, deployment and gameplay on the live site are not yet
+- Exact-commit CI, the deployment and gameplay on the live site are not yet
   verified.
-- The full Base game stopped at Cycle 5 on the suspected defect above; it has
-  not passed on this candidate.
-- 22 affected native runners were not run: 20 queued after the stop, among
-  them the Capybara games, the PC10.3 reconnect set and the authenticated
-  recovery proof, and the two that need emulators started by hand
-  (`test-pc07-maintenance-matrix`, `test-pc06-demo`).
+- Some native results come from heads earlier than the final one:
+  - **Repeated after the fix rounds:** the Base game, the craft runner, PC09
+    and the Capybara games.
+  - **Not repeated:** the runners last run on `746ffc71b` or `ba07784ed`.
+    Some of them reach code the risk review 5 fix rounds changed (mutiny,
+    destruction, the Wolf attack merge or the airspace closure). Those code
+    paths are covered by the Functions suite on the final head.
+- No native runner covers three cases, which callable tests prove instead:
+  - a session that had a captain swap under 0.5.91;
+  - a multi-ship Wolf destruction carrying a stale owner;
+  - an airspace closure with a retained craft (#662).
 - R4-S1 stays open in 0.5.92 (above).
-- The typography review is pending.
