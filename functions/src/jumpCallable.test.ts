@@ -2030,33 +2030,79 @@ it('accepts a pursuit-10 emergency jump without a charge or fuel and damages the
   );
 });
 
-// Review 8 N4 (#620, after #630): the emergency jump's damage could destroy the ship and
-// mark its crew for escape, so an unreadable crew escape record refuses before any card is drawn.
-it('refuses the offered emergency jump before its draw when a crew member\'s escape record is unreadable', async () => {
-  mock.charges = [];
-  mock.fuel = 0;
-  mock.pursuitGroups = { 'fleet-1': 10 };
-  mock.pursuitEmergencyWindow = {
-    type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
-    navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
-  };
-  mock.fleetGroups = [{ id: 'fleet-1',
-    vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u1', 'xo'] }];
-  mock.players = [
-    { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
-    { id: 'xo', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', displayName: 'Kara',
-      assignedRoleId: 'executive-officer', escapeState: { status: 'pending' } } },
-  ];
-  mock.update.mockClear();
-  mock.set.mockClear();
+// Review 8 re-review B1 (#620): the emergency jump draws ceil(n/2) of n eligible consoles,
+// so its damage can never destroy the ship (shipDamage destroys only on an empty deck).
+// Nothing is lost, so neither broken craft custody nor an unreadable crew escape record
+// may refuse it: during the pursuit-emergency window the facilitator cannot reclaim a
+// craft, and refusing here would leave only the failing decline.
+describe('the offered emergency jump commits whatever its crew and craft records say (#620, review 8 B1)', () => {
+  function offerEmergencyJump(): void {
+    mock.charges = [];
+    mock.fuel = 0;
+    mock.pursuitGroups = { 'fleet-1': 10 };
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+      navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+    };
+  }
 
-  await expect(jumpShip.run(vesselRequest({
-    ...data, requestId: 'emergency-unreadable-escape', destination: '5143', emergency: true,
-  }))).rejects.toMatchObject({ code: 'failed-precondition',
-    message: expect.stringMatching(/Kara's escape record cannot be read.*Repair escape record.*nothing was rolled/) });
-  expect(mock.randomInt).not.toHaveBeenCalled();
-  expect(mock.update).not.toHaveBeenCalled();
-  expect(mock.set).not.toHaveBeenCalled();
+  function expectJumpedWithNobodyMarked(result: unknown): void {
+    expect(result).toMatchObject({ status: 'jumped', emergency: true, shipId: 'aegis', damage: { destroyed: false } });
+    expect(mock.randomInt).toHaveBeenCalled();
+    const escapeWrites = mock.update.mock.calls.filter(([, fields]) =>
+      Object.keys((fields ?? {}) as Record<string, unknown>).some((key) => key.includes('escapeState')));
+    expect(escapeWrites).toEqual([]);
+  }
+
+  it('commits with a departed owner\'s craft docked aboard', async () => {
+    offerEmergencyJump();
+    mock.fleetGroups = [{ id: 'fleet-1',
+      vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u1', 'wing'] }];
+    mock.activeRoleIds = ['admiral', 'wing-commander'];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'wing', fields: { role: 'player', connected: false, fleetGroupId: 'fleet-1', displayName: 'Starbuck',
+        assignedRoleId: null, activeConsoleRoleId: null, seatId: null } },
+    ];
+    mock.shuttleFields = {
+      shuttleDockings: [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }],
+      shuttleControl: { starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander',
+        ownerUid: 'wing', holderUid: 'wing', revision: 1 } },
+    };
+    mock.update.mockClear();
+    mock.set.mockClear();
+    mock.randomInt.mockClear();
+
+    const result = await jumpShip.run(vesselRequest({
+      ...data, requestId: 'emergency-departed-owner-craft', destination: '5143', emergency: true,
+    }));
+
+    expectJumpedWithNobodyMarked(result);
+    const sessionWrites = mock.update.mock.calls.filter(([path]) => path === 'sessions/s1');
+    for (const [, fields] of sessionWrites) {
+      expect(Object.keys(fields as Record<string, unknown>).filter((key) => key.startsWith('shuttleControl'))).toEqual([]);
+    }
+  });
+
+  it('commits with a crew member\'s escape record unreadable', async () => {
+    offerEmergencyJump();
+    mock.fleetGroups = [{ id: 'fleet-1',
+      vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u1', 'xo'] }];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'xo', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', displayName: 'Kara',
+        assignedRoleId: 'executive-officer', escapeState: { status: 'pending' } } },
+    ];
+    mock.update.mockClear();
+    mock.set.mockClear();
+    mock.randomInt.mockClear();
+
+    const result = await jumpShip.run(vesselRequest({
+      ...data, requestId: 'emergency-unreadable-escape', destination: '5143', emergency: true,
+    }));
+
+    expectJumpedWithNobodyMarked(result);
+  });
 });
 
 it('ignores forged emergency-jump damage cards and replays the server-drawn cards', async () => {
