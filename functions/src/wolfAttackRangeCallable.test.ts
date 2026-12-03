@@ -4274,3 +4274,25 @@ it('refuses a Fighter Ace action whose source Wing Commander took a replacement 
     .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/source commander/i) });
   expect([...testState.documents]).toEqual(saved);
 });
+
+// #659 C3-L: through the real range callables, the attacked part's projection shows
+// the contact cards from declaration and the AEGIS dice only once they are locked.
+it('#659 the attacked part sees contact cards before the lock and the locked faces only after it', async () => {
+  const before = projectWolfAttackMemberView({ sessionId: 's1',
+    state: testState.documents.get('sessions/s1/wolfAttackState/current'), serverTime: new Date().toISOString() });
+  expect(before.contacts?.[0]).toEqual({ contactId: 'contact-1', wolfShipId: 'wolf-fighter-wing',
+    targetShipId: expect.any(String), damageCapacity: 1, damageLeft: 1, destroyed: false,
+    rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'no-effect' } } });
+  expect(before.contacts).toHaveLength(15);
+  expect(before).not.toHaveProperty('lockedDice');
+
+  await commitWolfRangeActionChoice.run(request({
+    sessionId: 's1', requestId: 'lock-long-659', expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+  }));
+  const after = projectWolfAttackMemberView({ sessionId: 's1',
+    state: testState.documents.get('sessions/s1/wolfAttackState/current'), serverTime: new Date().toISOString() });
+  expect(after.lockedDice).toEqual([{ range: 'long', dice: [{ actionId: 'aegis-missile-launchers-long',
+    sourceId: 'aegis-missile-launchers', faces: [], hits: 1, damagePerHit: 3 }] }]);
+  expect(JSON.stringify(after)).not.toMatch(/xo-1|lock-long-659/);
+});

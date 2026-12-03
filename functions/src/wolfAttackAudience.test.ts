@@ -222,3 +222,150 @@ describe('Wolf attack audience for a split fleet', () => {
     }
   });
 });
+
+// #659 E5 / table parity C3-L: at the table the Wolf ship cards lie face up on the
+// battle table once the attack is declared, and the range dice are rolled in the
+// open. The attacked part sees each contact's card (type, damage left, what
+// destroying it does at this range) once targets exist, and the locked dice faces
+// only after the use/pass lock. Facilitator prep, actors and request ids never cross.
+describe('Wolf attack contacts and locked dice for the attacked part (#659)', () => {
+  const serverTime = '2026-10-02T19:40:00.000Z';
+  const targetingRolls = [
+    { rosterIndex: 0, shipId: 'wolf-destroyer', initialDie: 2, finalDie: 2, target: 'dione', modifiers: [] },
+    { rosterIndex: 1, shipId: 'wolf-cruiser', initialDie: 1, finalDie: 1, target: 'aegis', modifiers: [] },
+    { rosterIndex: 2, shipId: 'wolf-battlestation', initialDie: 4, finalDie: 4, target: 'quellon', modifiers: [] },
+  ];
+  const declaredAtTargeting = {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'wolf-attack-request-9', turn: 3, revision: 2,
+    currentStep: 'targeting', deadlineAt: '2026-10-02T20:00:00.000Z',
+    preparation: { shipIds: ['wolf-destroyer', 'wolf-cruiser', 'wolf-battlestation'], targetMode: 'pre-rolled',
+      notes: 'Homing beacon origin: keep secret.', compositionKind: 'homing-beacon' },
+    calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 3, step: 'targeting',
+      targeting: { ring: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'], rolls: targetingRolls,
+        modifierOrder: ['commander-reroll', 'target-shift', 'command-and-control-redirect'] } },
+  };
+  const atMedium = {
+    ...declaredAtTargeting, currentStep: 'medium-range', revision: 6,
+    combatRoster: [
+      { instanceId: '0:wolf-destroyer', shipId: 'wolf-destroyer', target: 'dione', damageTaken: 0, destroyed: false },
+      { instanceId: '1:wolf-cruiser', shipId: 'wolf-cruiser', target: 'icebreaker', damageTaken: 1, destroyed: false },
+      { instanceId: '2:wolf-battlestation', shipId: 'wolf-battlestation', target: 'quellon', damageTaken: 6, destroyed: true },
+    ],
+    rangeReceipts: [{ range: 'long-range' }],
+  };
+  const mediumLock = {
+    status: 'locked', range: 'medium-range', actorUid: 'xo-private-uid', actorRoleId: 'executive-officer',
+    requestId: 'request-private-1', actionIds: ['aegis-missile-launchers-medium', 'aegis-point-defence-lasers-medium'],
+    weaponActionIds: ['aegis-missile-launchers-medium', 'aegis-point-defence-lasers-medium'],
+    lock: { range: 'medium-range', dice: [
+      { actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers', range: 'medium-range',
+        rolls: [6, 2, 5, 1], successes: 2, damage: 2, damagePerHit: 1 },
+      { actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers', range: 'medium-range',
+        rolls: [3, 4], successes: 1, damage: 1, damagePerHit: 1 },
+    ] },
+  };
+  const longCommitted = {
+    status: 'committed', range: 'long-range', actorUid: 'xo-private-uid', requestId: 'request-private-0',
+    actionIds: ['aegis-missile-launchers-long'], weaponActionIds: ['aegis-missile-launchers-long'],
+    lock: { range: 'long-range', dice: [{ actionId: 'aegis-missile-launchers-long', sourceId: 'aegis-missile-launchers',
+      range: 'long-range', rolls: [], successes: 1, damage: 3, damagePerHit: 3 }] },
+    assignments: [], committedAt: '2026-10-02T19:36:00.000Z',
+  };
+
+  it('shows each contact\'s Wolf ship type, target and damage left once the declaration has targets', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1', state: declaredAtTargeting, serverTime });
+    expect(view.contacts).toEqual([
+      { contactId: 'contact-1', wolfShipId: 'wolf-destroyer', targetShipId: 'dione',
+        damageCapacity: 2, damageLeft: 2, destroyed: false },
+      { contactId: 'contact-2', wolfShipId: 'wolf-cruiser', targetShipId: 'aegis',
+        damageCapacity: 3, damageLeft: 3, destroyed: false },
+      { contactId: 'contact-3', wolfShipId: 'wolf-battlestation', targetShipId: 'quellon',
+        damageCapacity: 6, damageLeft: 6, destroyed: false },
+    ]);
+    expect(view).not.toHaveProperty('lockedDice');
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    expect(JSON.stringify(view)).not.toMatch(/notes|homing|compositionKind|initialDie|finalDie|preparation/i);
+  });
+
+  it('gives no contacts before targets exist (the pre-targeting Force Field stage)', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime, state: {
+      ...declaredAtTargeting, calculationReceipt: { type: 'wolf-combat-calculation-stage', step: 'pre-target-force-field',
+        composition: { shipIds: ['wolf-destroyer'], counts: {}, damageCapacity: 2 } } } });
+    expect(view).not.toHaveProperty('contacts');
+    expect(JSON.stringify(view)).not.toMatch(/wolf-destroyer/);
+  });
+
+  it('shows the current damage left and what destroying each contact does at this range', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1', state: atMedium, serverTime });
+    expect(view.contacts).toEqual([
+      { contactId: 'contact-1', wolfShipId: 'wolf-destroyer', targetShipId: 'dione', damageCapacity: 2,
+        damageLeft: 2, destroyed: false,
+        rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 1 } } },
+      { contactId: 'contact-2', wolfShipId: 'wolf-cruiser', targetShipId: 'icebreaker', damageCapacity: 3,
+        damageLeft: 2, destroyed: false,
+        rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 1 } } },
+      { contactId: 'contact-3', wolfShipId: 'wolf-battlestation', targetShipId: 'quellon', damageCapacity: 6,
+        damageLeft: 0, destroyed: true,
+        rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 3 } } },
+    ]);
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    const short = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime,
+      state: { ...atMedium, currentStep: 'short-range' } });
+    expect(short.contacts?.[2]?.rangeEffect).toEqual({ canBeDamaged: false, ifDestroyed: { kind: 'cannot-take-damage' } });
+    expect(short.contacts?.[0]?.rangeEffect).toEqual({ canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 1 } });
+  });
+
+  it('publishes no dice faces before the use/pass lock', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1', state: atMedium, serverTime });
+    expect(view).not.toHaveProperty('lockedDice');
+    expect(JSON.stringify(view)).not.toMatch(/faces|rolls/);
+  });
+
+  it('publishes the locked faces of every locked range after the lock, without actors or request ids', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime,
+      state: { ...atMedium, rangeDecisions: { 'long-range': longCommitted, 'medium-range': mediumLock } } });
+    expect(view.lockedDice).toEqual([
+      { range: 'long', dice: [{ actionId: 'aegis-missile-launchers-long', sourceId: 'aegis-missile-launchers',
+        faces: [], hits: 1, damagePerHit: 3 }] },
+      { range: 'medium', dice: [
+        { actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers',
+          faces: [6, 2, 5, 1], hits: 2, damagePerHit: 1 },
+        { actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers',
+          faces: [3, 4], hits: 1, damagePerHit: 1 },
+      ] },
+    ]);
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    expect(JSON.stringify(view)).not.toMatch(/private-uid|request-private|actorRoleId|weaponActionIds/);
+  });
+
+  it('keeps the resolved view aggregate-only: no contacts and no faces', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime, state: {
+      ...atMedium, status: 'resolved', currentStep: 'resolved',
+      rangeDecisions: { 'long-range': longCommitted } } });
+    expect(view).not.toHaveProperty('contacts');
+    expect(view).not.toHaveProperty('lockedDice');
+  });
+
+  it('rejects stored views that smuggle extra contact or dice fields, or misstate a card', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime,
+      state: { ...atMedium, rangeDecisions: { 'medium-range': mediumLock } } });
+    const contact = view.contacts![0]!;
+    const locked = view.lockedDice![0]!;
+    const withContact = (patch: Record<string, unknown>) => ({ ...view, contacts: [{ ...contact, ...patch }] });
+    expect(isWolfAttackMemberView(withContact({}))).toBe(true);
+    expect(isWolfAttackMemberView(withContact({ initialDie: 2 }))).toBe(false);
+    expect(isWolfAttackMemberView(withContact({ wolfShipId: 'wolf-mothership' }))).toBe(false);
+    expect(isWolfAttackMemberView(withContact({ damageLeft: 3 }))).toBe(false);
+    expect(isWolfAttackMemberView(withContact({ damageCapacity: 9 }))).toBe(false);
+    expect(isWolfAttackMemberView(withContact({ contactId: 'wolf-1' }))).toBe(false);
+    expect(isWolfAttackMemberView(withContact({ rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'no-effect' } } }))).toBe(false);
+    const withDice = (patch: Record<string, unknown>) => ({ ...view,
+      lockedDice: [{ ...locked, dice: [{ ...locked.dice[0]!, ...patch }] }] });
+    expect(isWolfAttackMemberView(withDice({}))).toBe(true);
+    expect(isWolfAttackMemberView(withDice({ actorUid: 'xo' }))).toBe(false);
+    expect(isWolfAttackMemberView(withDice({ faces: [7] }))).toBe(false);
+    expect(isWolfAttackMemberView(withDice({ hits: -1 }))).toBe(false);
+    expect(isWolfAttackMemberView({ ...view, status: 'resolved', currentStep: 'resolved', range: null })).toBe(false);
+    expect(isWolfAttackMemberView({ ...view, lockedDice: [{ ...locked, range: 'boarding' }] })).toBe(false);
+  });
+});
