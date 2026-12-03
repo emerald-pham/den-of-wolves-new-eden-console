@@ -446,6 +446,23 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const emergencyWindow = projection.data?.pursuitEmergencyWindow;
       assert.equal(emergencyWindow?.status, 'awaiting-gm-decision', 'The facilitator sees the pursuit emergency decision.');
       const navBefore = await navigation();
+      // The window's membership as the server opened it: its groups, their ships and each group's pursuit, read at
+      // the window's own navigation revision. Every group in the window must be at Pursuit 10 (the track's limit).
+      const partsAtOpen = await fleetParts();
+      const membership = emergencyWindow.groupIds.map((groupId) => ({ groupId,
+        vesselIds: partsAtOpen.find(({ id }) => id === groupId)?.vesselIds ?? null,
+        pursuit: navBefore.pursuitGroups?.[groupId] ?? null }));
+      const opened = { cycle, windowCycle: emergencyWindow.cycle, windowNavigationRevision: emergencyWindow.navigationRevision,
+        navigationRevision: navBefore.revision ?? null, groups: membership, pursuitGroups: navBefore.pursuitGroups ?? null,
+        fleetGroups: partsAtOpen };
+      (evidence.checks.pursuitEmergencyWindows ??= []).push(opened);
+      record('pursuit emergency window opened', opened);
+      assert.equal(navBefore.revision, emergencyWindow.navigationRevision,
+        'The pursuit scores are read at the navigation revision the window opened on.');
+      for (const { groupId, vesselIds, pursuit } of membership) {
+        assert.ok(vesselIds, `The window's group ${groupId} is a stored fleet group: ${JSON.stringify(opened)}`);
+        assert.equal(pursuit, 10, `The window's group ${groupId} is at Pursuit 10 when the window opens: ${JSON.stringify(opened)}`);
+      }
       const offer = { requestId: randomUUID(), expectedTurn: emergencyWindow.cycle, overridePhaseTimer: true,
         pursuitEmergencyDecision: 'offer', expectedPursuitNavigationRevision: emergencyWindow.navigationRevision };
       const offered = await gmAccepted('advanceTurn', offer);
@@ -473,8 +490,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         jumps.push({ groupId: group.id, shipId, actor: jumper, origin, destination, status: jumped.status,
           emergency: jumped.emergency ?? null, damage: after.shipDamage?.[shipId] ?? null,
           fuelAfter: after.shipResources?.[shipId]?.fuel ?? null });
-        await serviceInterruptions(`cycle ${cycle} ${shipId} emergency jump`);
       }
+      // The window pauses the whole fleet until every group in it has jumped (#655), and the pause refuses even the
+      // facilitator's alert dismissals. So the facilitator clears what the jumps raised once, after the last jump.
+      assert.equal((await sessionData()).pursuitEmergencyWindow, undefined,
+        'Once every group in the window has made its emergency jump, the window closes.');
+      await serviceInterruptions(`cycle ${cycle} emergency jumps`);
       const s = await sessionData();
       const outcome = { cycle, window: { status: emergencyWindow.status, groupIds: emergencyWindow.groupIds,
         navigationRevision: emergencyWindow.navigationRevision }, pursuitBefore: navBefore.pursuitGroups,
