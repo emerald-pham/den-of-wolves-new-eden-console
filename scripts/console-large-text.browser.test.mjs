@@ -2283,3 +2283,42 @@ test('at 1440x900 with 200% text, the pursuit tracker readout and status can be 
   }, {rootFontSize: '32px'});
   assert.deepEqual(problems, [], `Pursuit tracker hidden at 1440x900, 32px root:\n${problems.join('\n')}`);
 });
+
+// #655: the tracker's word states (holding in this system, facilitator deciding, emergency
+// jump offered) replace the cycle count with words. On a phone at 200% text each must wrap
+// inside the tracker instead of running past it and the edge of the screen. A saved offline
+// view has no pursuit value, so the tracker is mounted in a ship console's status rail.
+async function trackerWordProblems(engine, engineName) {
+  const problems = [];
+  for (const scene of ['tracker-holding', 'tracker-deciding', 'tracker-offered']) {
+    for (const viewport of [NARROW_PHONE, {width: 360, height: 740}]) {
+      await withHarnessPanel(scene, viewport, '.pursuit-tracker', async (page) => {
+        const size = `${viewport.width}x${viewport.height}`;
+        await page.locator('.pursuit-tracker').screenshot({path: `${EVIDENCE}/${scene}-${engineName}-${size}-root32.png`});
+        for (const problem of await page.evaluate(() => {
+          const found = [];
+          const edge = Math.min(innerWidth, document.querySelector('.pursuit-tracker').getBoundingClientRect().right);
+          for (const element of document.querySelectorAll('.pursuit-tracker__countdown strong, .pursuit-tracker__basis')) {
+            const box = element.getBoundingClientRect();
+            if (box.width > 2 && box.right > edge + 1) {
+              found.push(`"${element.textContent.trim().slice(0, 40)}" ends at ${Math.round(box.right)}, past ${Math.round(edge)}`);
+            }
+          }
+          return found;
+        })) problems.push(`${scene} ${size}: ${problem}`);
+      }, {rootFontSize: '32px', engine});
+    }
+  }
+  return problems;
+}
+
+test('on phones at 200% text, the pursuit tracker word states stay inside the tracker (#655)', async () => {
+  const problems = await trackerWordProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], `Pursuit tracker words overflow:\n${problems.join('\n')}`);
+});
+
+test('in WebKit on phones at 200% text, the pursuit tracker word states stay inside the tracker (#655)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await trackerWordProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], `Pursuit tracker words overflow in WebKit:\n${problems.join('\n')}`);
+  });
