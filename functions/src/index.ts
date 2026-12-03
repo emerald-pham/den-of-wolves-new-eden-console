@@ -738,6 +738,7 @@ import {
   wolfAttackDeclarationRevision,
   pStationRepeatPlanForFinalization,
 } from './wolfAttackDeclaration';
+import { turnPhaseForSparedPart } from './wolfAttackSparedPart';
 import {
   WOLF_ATTACK_STEPS,
   lockWolfRangeActions,
@@ -4696,12 +4697,14 @@ function requireActionPhase(
   session: DocumentSnapshot,
   action: ActionId,
   actorScope: ActorScope,
+  // The phase the action's ships read, such as a spared part's (#651).
+  turnPhase: unknown = session.get('turnPhase'),
 ): void {
   requireActiveGameplayPhase(session);
   const decision = decideActionAuthorization({
     action,
     actorScope,
-    turnPhase: session.get('turnPhase'),
+    turnPhase,
   });
   if (decision.allowed) return;
   if (decision.reason === 'unknown-phase') {
@@ -4713,6 +4716,14 @@ function requireActionPhase(
     `${action} is only available during ${label} Phase.`,
     'invalid-phase',
   );
+}
+
+/** The one ship a docked shuttle sits on, or none when that is not exactly known. */
+function shuttleDockedShipIds(rawDockings: unknown, shuttleId: string): readonly string[] {
+  if (!Array.isArray(rawDockings)) return [];
+  const docked = rawDockings.filter((docking) => isRecord(docking) && docking.shuttleId === shuttleId);
+  const shipId = docked.length === 1 ? (docked[0] as Record<string, unknown>).shipId : undefined;
+  return typeof shipId === 'string' && shipId.length > 0 ? [shipId] : [];
 }
 
 type PursuitEmergencyWindow = PursuitEmergencyWindowAuthority;
@@ -8247,9 +8258,10 @@ export const transferShuttleCargoCommand = onCall<{
     sessionId: data.sessionId, actorUid: uid, action: 'shuttle-cargo-transfer',
     requestId: data.requestId, revision: data.expectedControlRevision,
   };
+  const attackRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const group = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -8297,7 +8309,12 @@ export const transferShuttleCargoCommand = onCall<{
             );
           }
         },
-        preconditions: () => requireActionPhase(session, 'transfer', 'player'),
+        // Cargo moves on the shuttle's host, which keeps its open airspace
+        // while a Wolf attack holds another part of a split fleet (#651).
+        preconditions: () => requireActionPhase(session, 'transfer', 'player', turnPhaseForSparedPart(
+          session.get('turnPhase'), attack.exists ? attack.data() : undefined,
+          shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId), Date.now(),
+        )),
         revision: {
           get current() { return cargoState().currentControl.revision; },
           stale: () => {
