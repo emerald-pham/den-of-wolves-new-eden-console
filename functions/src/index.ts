@@ -69,6 +69,7 @@ import {
   pursuitEmergencyWindowAuthority,
   pursuitEmergencyWindowMarker,
   pursuitEmergencyPausedPartShipIds,
+  pursuitEmergencyPausedShipIds,
   requirePursuitEmergencyWindowAbsent,
   type PursuitEmergencyWindowAuthority,
   type PursuitEmergencyWindowMarker,
@@ -22186,6 +22187,13 @@ export const jumpShip = onCall<{
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
           if (emergencyWindow) {
+            // #655 N1: a ship outside the paused part of a split fleet gets the
+            // generic split pause, the same line as its banner, before any check
+            // that would name the emergency or tell an awaiting decision from an offer.
+            const pausedShipIds = pursuitEmergencyPausedShipIds(session);
+            if (pausedShipIds !== undefined && !pausedShipIds.includes(change.shipId)) {
+              requirePursuitEmergencyWindowAbsent(session);
+            }
             if (!change.emergency || emergencyWindow.status !== 'offered') {
               throw commandError('failed-precondition',
                 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.', 'invalid-phase');
