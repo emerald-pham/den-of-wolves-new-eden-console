@@ -4396,7 +4396,7 @@ body {
   padding-top: 0.35rem;
   border-top: 1px solid var(--cic-rule);
   color: var(--cic-ink);
-  font-size: 0.75rem;
+  font-size: 0.875rem;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
