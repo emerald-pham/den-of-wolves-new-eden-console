@@ -69,9 +69,10 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
 
   return <section className="fleet-group-workspace" aria-label="Fleet group communication">
     <h2>{partShipIds === undefined ? `Fleet group // ${groupId}` : fleetPartHeading(partShipIds ?? undefined)}</h2>
-    <p>Group notes and announcements stay with this fleet. The cycle and phase clock is shared across the session.</p>
-    <section aria-label="Current fleet group position">
-      <h3>Local group position</h3>
+    <p>Notes and announcements here stay with {partShipIds === undefined ? 'this fleet group'
+      : partShipIds ? 'your part of the fleet' : 'the fleet'}. The cycle and phase clock is shared across the session.</p>
+    <section aria-label="Ship positions">
+      <h3>Ship positions</h3>
       {navigation ? <>
         <p>Position sample // {new Date(navigation.sampledAt).toLocaleTimeString()}</p>
         <ul aria-label="Current group ships">{navigation.ships.map(ship => <li key={ship.shipId}>

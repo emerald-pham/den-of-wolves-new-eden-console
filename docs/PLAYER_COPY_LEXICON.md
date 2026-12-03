@@ -15,6 +15,7 @@ vendors, web-product jargon, or retired fictional middleware.
 | Shared connection | `fleet link` | Firebase or backend copy |
 | Optional setup controls | `enable` / `disable` | `turn on` / `turn off` |
 | Motion control | `Reduce motion` | announcing that an inactive system preference is off |
+| A split fleet's separated ships, to their own crews | `your part of the fleet`, named by its ships; `the whole fleet` when unsplit | `fleet group` or a group id in member copy (facilitator controls keep `fleet group`) |
 
 Call the numbered game clock a **cycle** in all player-facing labels, help,
 announcements, accessible names, errors, and release notes. Never label it a

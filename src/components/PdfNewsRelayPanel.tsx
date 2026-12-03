@@ -111,7 +111,7 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
   return <section className="console-workspace__section pdf-news-relay" aria-labelledby="pdf-news-relay-title">
     <h3 id="pdf-news-relay-title">P.D.F. Colonel news relay</h3>
     <p>Relay news to {partShipIds ? `your part of the fleet (${fleetPartShipNames(partShipIds)})` : 'the whole fleet'} outside
-      Wolf attacks. Group replies appear in the fleet group panel.</p>
+      Wolf attacks. Replies appear in {partShipIds ? 'your part of the fleet’s' : 'the fleet’s'} notes.</p>
     {!ready && <p role="status">Reconnect and refresh current P.D.F. Colonel authority to relay news.</p>}
     <label className="pdf-news-relay__field" htmlFor="pdf-news-relay-text">News for your current fleet group</label>
     <textarea id="pdf-news-relay-text" maxLength={MAX_RELAY_LENGTH} value={draft} disabled={busy}
