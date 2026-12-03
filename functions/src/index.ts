@@ -7632,11 +7632,14 @@ type DestroyedHostShuttleTransition = NonNullable<ReturnType<typeof retainedShut
 
 /**
  * #630 (absorbing #632): everything that could refuse destroying `shipId`,
- * checked before any die is drawn, whatever the die would be. A refusal then
- * never reveals whether the result would have destroyed the ship, and the
- * retry after its remedy discards no draw. Checks every craft custody record
- * aboard (the shared refusal names the craft and the remedy) and the escape
- * record of every crew member the loss would mark for escape.
+ * checked before any die is drawn, whatever the die would be. A refusal here
+ * never reveals whether the result would have destroyed the ship. This check
+ * runs in its own transaction, so a custody or roster change between it and
+ * the step's transaction can still refuse a destruction after the dice were
+ * drawn; that refusal stores no receipt, and its retry draws again. Checks
+ * every craft custody record aboard (the shared refusal names the craft and
+ * the remedy) and the escape record of every crew member the loss would mark
+ * for escape.
  */
 function requireShipDestructionReady(
   session: DocumentSnapshot,
@@ -7883,10 +7886,10 @@ export const transferShuttleControlCommand = onCall<{
   let heldCraftIds: ReadonlySet<string> = new Set();
   // A facilitator's handoff that is a Wolf custody hold's remedy (b2fix5 R1).
   let remedyTransfer = false;
-  // #624: a facilitator's reclaim of a craft whose printed owner is unseated
-  // leaves it unheld, as such a craft starts.
-  let releaseUnseated = false;
   const committed = await db.runTransaction(async tx => {
+    // #624: a facilitator's reclaim of a craft whose printed owner is unseated
+    // leaves it unheld, as such a craft starts. Decided afresh on every attempt.
+    let releaseUnseated = false;
     const [session, actor, players, instance, wolfAttack] = await Promise.all([
       tx.get(sessionRef),
       tx.get(actorRef),
@@ -29157,9 +29160,11 @@ function wolfAttackDecisionSummary(
     }
     let actionCount: number | undefined;
     try { actionCount = requireWolfRangeState(session, state, currentStep).actions.length; } catch { /* malformed or held state stays pending */ }
-    // #635: dice locked by someone who no longer operates the Battle Sheet wait on the facilitator's release.
+    // #635 (635-A2): dice locked by a former operator wait on the facilitator's
+    // release only while nobody operates the Battle Sheet; otherwise its current
+    // operator assigns them.
     const lockHolderGone = isRecord(rawDecision) && rawDecision.status === 'locked' &&
-      typeof rawDecision.actorUid === 'string' && !executiveOfficers.some((player) => player.id === rawDecision.actorUid);
+      typeof rawDecision.actorUid === 'string' && executiveOfficers.length === 0;
     range = {
       range: currentStep, status, actors: executiveOfficers.map(actor),
       ...(actionCount === undefined ? {} : { actionCount }),
@@ -33821,10 +33826,11 @@ export const commitWolfRangeActionChoice = onCall<{
 
 /**
  * Resolve a range's locked dice and move the attack on. The Battle Sheet operator
- * who locked them assigns their targets; #635: a verified facilitator releases a
- * lock whose operator no longer operates the Battle Sheet, and the dice then
- * resolve with no target assignment (635-A1). Targets a launched source already
- * committed for itself stand either way.
+ * who locked them assigns their targets, or, once they no longer operate it, its
+ * current operator does (635-A2). #635: while nobody operates the Battle Sheet, a
+ * verified facilitator releases the lock and the dice resolve with no target
+ * assignment. Targets a launched source already committed for itself stand
+ * either way.
  */
 function resolveLockedWolfRangeStep(params: Readonly<{
   session: DocumentSnapshot; state: DocumentSnapshot; pdfWing: DocumentSnapshot;
@@ -33859,8 +33865,13 @@ function resolveLockedWolfRangeStep(params: Readonly<{
       throw commandError('failed-precondition', 'The current fighter range choices are malformed.', 'conflict');
     }
     const decision = wolfRangeDecisionValue(state, range);
-    if (!isRecord(decision) || decision.status !== 'locked' ||
-        (actor.kind === 'operator' ? decision.actorUid !== actor.uid : typeof decision.actorUid !== 'string') ||
+    // 635-A2: the caller was admitted as the current operator; a lock its former
+    // operator holds passes to them.
+    const lockHolderOperates = (lockActorUid: unknown) => actor.kind === 'operator' &&
+      currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, actor.roleId, state)
+        .some((operator) => operator.id === lockActorUid);
+    if (!isRecord(decision) || decision.status !== 'locked' || typeof decision.actorUid !== 'string' ||
+        (actor.kind === 'operator' && decision.actorUid !== actor.uid && lockHolderOperates(decision.actorUid)) ||
         !Array.isArray(decision.actionIds) || !isRecord(decision.lock) || !Array.isArray(decision.lock.dice)) {
       throw commandError('failed-precondition', 'Commit the AEGIS use/pass choice before assigning targets.', 'invalid-phase');
     }
@@ -33881,7 +33892,7 @@ function resolveLockedWolfRangeStep(params: Readonly<{
     const assignmentActionIds = selectedActions
       .filter(({ actionId }) => weaponActionIds.includes(actionId) || !fixedTargetByActionId[actionId])
       .map(({ actionId }) => actionId);
-    // 635-A1: a facilitator release resolves the locked dice with no target assignment.
+    // #635: a facilitator release, made only while nobody operates the Battle Sheet, resolves the locked dice with no target assignment.
     const assignmentsInput: ReadonlyArray<Readonly<{ actionId: string; contactIds: readonly string[] }>> =
       actor.kind === 'operator' ? actor.assignments : assignmentActionIds.map((actionId) => ({ actionId, contactIds: [] }));
     if (!lock || actionIds.length !== selectedActions.length ||
@@ -34001,7 +34012,7 @@ function resolveLockedWolfRangeStep(params: Readonly<{
       range, turn: inputs.turn, revision: nextRevision,
       fromStep: range, toStep: nextStep, actorUid: actor.uid,
       actorRoleId: actor.kind === 'operator' ? actor.roleId : null, requestId,
-      ...(actor.kind === 'facilitator' ? { lockActorUid: decision.actorUid } : {}),
+      ...(decision.actorUid !== actor.uid ? { lockActorUid: decision.actorUid } : {}),
       assignments: assignments.map(({ actionId, targetInstanceIds }) => ({ actionId, targetInstanceIds })),
       receipt: applied.receipt, automaticSourceIds: rangeBundles.automaticSourceIds,
       deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
@@ -34084,12 +34095,11 @@ export const assignWolfRangeTargets = onCall<{
 });
 
 /**
- * #635: the facilitator's release of a range held because the Battle Sheet changed
- * hands after its dice were locked. The former operator is refused by the console
- * check and the new one by the lock's owner check, so nobody could assign the hits.
- * The rules roll range damage before targets are chosen and are silent on a new
- * operator; the fail-closed reading (635-A1) resolves the locked dice with no
- * target assignment. Refused while the locking operator still operates the sheet.
+ * #635: the facilitator's release of a range whose dice were locked by a former
+ * Battle Sheet operator while nobody operates the sheet now, so nobody can assign
+ * the hits. The release resolves the locked dice with no target assignment.
+ * Refused while anyone operates the sheet: its current operator assigns the
+ * locked dice instead (635-A2).
  */
 export const releaseWolfRangeLock = onCall<{
   sessionId?: unknown; instanceId?: unknown; requestId?: unknown; expectedTurn?: unknown;
@@ -34143,15 +34153,15 @@ export const releaseWolfRangeLock = onCall<{
           }
           requireActiveGameplayPhase(session);
         },
-        // The declared attack at this range, its dice locked by someone who no longer operates the Battle Sheet.
+        // The declared attack at this range, its dice locked while nobody operates the Battle Sheet.
         wolfAttackException: () => {
           rangeInputs();
           const decision = wolfRangeDecisionValue(state, range);
           const operators = currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, operatorRoleId, state);
           if (!isRecord(decision) || decision.status !== 'locked' || typeof decision.actorUid !== 'string' ||
-              operators.some((operator) => operator.id === decision.actorUid)) {
+              operators.length > 0) {
             throw commandError('failed-precondition',
-              'No locked range is waiting on a former Battle Sheet operator.', 'conflict');
+              'No locked range is waiting without a Battle Sheet operator.', 'conflict');
           }
         },
         revision: {
@@ -47380,10 +47390,12 @@ export const runMaintenance = onCall<{
     callableName: 'runMaintenance', sessionId: data.sessionId, uid,
   });
   // #630: a riot, and the begin step's environmental hazard, draw ship damage
-  // that could destroy the ship. Everything that would refuse that is checked
-  // here, after the rate limit and before the dice below are drawn, whatever
-  // they would be. Whether the ship sits at a hazard is fixed by its location,
-  // not by any die; an unreadable location is refused by the step itself.
+  // that could destroy the ship. What would refuse that is checked here, after
+  // the rate limit and before the dice below are drawn, whatever they would be.
+  // A change that lands between this check and the step's transaction can still
+  // refuse the destruction after the draw (see requireShipDestructionReady).
+  // Whether the ship sits at a hazard is fixed by its location, not by any die;
+  // an unreadable location is refused by the step itself.
   if (data.action === 'riot' || data.action === 'begin') {
     await db.runTransaction(async tx => {
       const [session, players] = await Promise.all([
@@ -47617,7 +47629,7 @@ export const runMaintenance = onCall<{
         'unrestAlerts',
         'populationAlerts',
         ...(retainedShuttleTransition
-          ? ['shuttleDockings', 'shuttleControl', 'retainedShuttles', 'shuttleVisitLog'] as const
+          ? ['shuttleDockings', 'shuttleControl', 'retainedShuttles', 'lostShuttles', 'shuttleVisitLog'] as const
           : []),
       ] : [];
       entries.push({ fields: captureMaintenanceUndo(field => snapshot.get(field), patch, immutableFields) });

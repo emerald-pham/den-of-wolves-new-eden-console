@@ -657,12 +657,14 @@ it('lets only the facilitator reclaim a craft whose printed owner is unseated, l
     'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'crew',
       holderUid: 'crew', revision: 2 },
   };
+  // Neither a player's reclaim nor a facilitator's handoff has a printed owner to act for.
   for (const [requestId, uid, extra] of [
     ['crew-reclaim', 'crew', {}],
     ['gm-handoff-unseated', 'gm', { instanceId: 'bridge', action: 'handoff', targetUid: 'wing' }],
   ] as const) {
     await expect(transferShuttleControlCommand.run(request({ ...command, requestId, shuttleId: 'snn-press-shuttle',
-      action: 'reclaim', targetUid: undefined, expectedRevision: 2, ...extra }, uid))).rejects.toBeDefined();
+      action: 'reclaim', targetUid: undefined, expectedRevision: 2, ...extra }, uid))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'The shuttle printed owner is unavailable or ambiguous.' });
   }
   expect(mock.update).not.toHaveBeenCalled();
 
@@ -675,5 +677,38 @@ it('lets only the facilitator reclaim a craft whose printed owner is unseated, l
     .toMatchObject({ shipId: 'aegis', dockedAt: 'SESSION START' });
   expect(mock.documents.get('sessions/s1/shuttleControlAudit/gm-release')).toMatchObject({
     actorRole: 'facilitator', previousHolderUid: 'crew', holderUid: null, hostShipId: 'aegis',
+  });
+});
+
+// #624 review S2: Firestore re-runs a transaction whose reads changed. When the
+// printed owner is seated between the attempts, the retry is an ordinary
+// reclaim to that owner, not a release left over from the first attempt.
+it('reclaims to a printed owner seated while the facilitator release was retried', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  session.activeRoleIds = ['wing-commander', 'icebreaker-miner', 'press-officer'];
+  session.shuttleControl = {
+    ...(session.shuttleControl as Fields),
+    'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'crew',
+      holderUid: 'crew', revision: 2 },
+  };
+  mock.runTransaction.mockImplementationOnce(async (callback: (tx: unknown) => unknown) => {
+    // The first attempt reads an unseated owner; its writes never commit.
+    const discarded = { get: mock.get, set: () => undefined, update: () => undefined, delete: () => undefined };
+    await callback(discarded);
+    put('sessions/s1/players/press', {
+      role: 'player', connected: true, assignedRoleId: 'press-officer', fleetGroupId: 'fleet-1',
+    });
+    return callback({ get: mock.get, set: mock.set, update: mock.update, delete: mock.remove });
+  });
+
+  const reply = await transferShuttleControlCommand.run(request({ ...command, requestId: 'gm-release-retried',
+    instanceId: 'bridge', shuttleId: 'snn-press-shuttle', action: 'reclaim', targetUid: undefined,
+    expectedRevision: 2 }, 'gm'));
+  expect(reply).not.toHaveProperty('released');
+  expect(reply).toMatchObject({ status: 'committed', action: 'reclaim', holderUid: 'press', ownerUid: 'press' });
+  expect((mock.documents.get('sessions/s1')!.shuttleControl as Record<string, Fields>)['snn-press-shuttle'])
+    .toMatchObject({ holderUid: 'press' });
+  expect(mock.documents.get('sessions/s1/shuttleControlAudit/gm-release-retried')).toMatchObject({
+    actorRole: 'facilitator', ownerUid: 'press', holderUid: 'press',
   });
 });

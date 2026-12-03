@@ -261,10 +261,10 @@ export const ACTION_ADMISSION = {
   releaseWolfRangeLock: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: { exception: 'Requires the declared attack at the requested range step, its dice locked by ' +
-      'someone who no longer operates the AEGIS Battle Sheet (#635).' },
+      'a former operator while nobody operates the AEGIS Battle Sheet (#635, 635-A2).' },
     revision: 'required',
     revisionFields: ['expectedTurn', 'expectedRevision'],
-    callSite: 'Session phase must be active. Resolves the locked dice with no target assignment (635-A1); ' +
+    callSite: 'Session phase must be active. Resolves the locked dice with no target assignment (635-A2); ' +
       'targets a launched source committed for itself stand.',
   },
   recheckWolfAttackHold: {
