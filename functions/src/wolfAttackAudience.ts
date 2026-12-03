@@ -257,18 +257,34 @@ function lockedRoll(value: unknown, range: string): WolfAttackMemberLockedRoll |
   };
 }
 
-/** Faces only for ranges whose use/pass choice the server has locked; nothing before. */
+/** A range the operator locked (and may since have committed). */
+const CHOSEN_RANGE_STATUSES = new Set(['locked', 'committed']);
+/**
+ * A range the server committed by itself: nobody had a choice there, the sources
+ * that act on their own resolved, or no Battle Sheet operator could choose. Its
+ * dice were rolled in the open like any other (batch D risk review 3, F1 and N6).
+ */
+const AUTOMATIC_RANGE_STATUSES = new Set(['auto-passed', 'auto-resolved', 'unavailable']);
+
+/**
+ * Faces only for ranges whose use/pass choice the server has locked, or which it
+ * committed automatically; nothing before. An automatic range that rolled no dice
+ * publishes nothing. An unknown status or a malformed lock publishes no faces at all.
+ */
 function projectLockedDice(state: Record<string, unknown>): WolfAttackMemberLockedRange[] | undefined {
   if (state.status !== 'declared' || !record(state.rangeDecisions)) return undefined;
   const locked: WolfAttackMemberLockedRange[] = [];
   for (const range of COMBAT_RANGES) {
     const decision = state.rangeDecisions[range];
     if (decision === undefined) continue;
-    if (!record(decision) || (decision.status !== 'locked' && decision.status !== 'committed') ||
+    const status = record(decision) ? String(decision.status) : '';
+    const automatic = AUTOMATIC_RANGE_STATUSES.has(status);
+    if (!record(decision) || (!CHOSEN_RANGE_STATUSES.has(status) && !automatic) ||
         !record(decision.lock) || decision.lock.range !== range || !Array.isArray(decision.lock.dice) ||
         decision.lock.dice.length > MAX_LOCKED_DICE) return undefined;
     const dice = decision.lock.dice.map((entry) => lockedRoll(entry, range));
     if (dice.some((entry) => entry === undefined)) return undefined;
+    if (automatic && dice.length === 0) continue;
     locked.push({ range: range.replace('-range', '') as WolfAttackMemberLockedRange['range'],
       dice: dice as WolfAttackMemberLockedRoll[] });
   }
