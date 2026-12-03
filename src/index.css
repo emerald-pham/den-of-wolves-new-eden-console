@@ -7819,3 +7819,17 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     position: absolute;
   }
 }
+
+/* #655 m1: on a desktop the status rail sits in the space under the fixed DRADIS plot.
+   With enlarged text it can be taller than that space; it then scrolls on its own
+   instead of the ship console cutting it off. The 4px ring keeps focus outlines
+   inside the scrolling box without moving its content. */
+@media (min-width: 42.01rem) and (min-height: 42.01rem) {
+  .ship-console__instruments {
+    width: calc(var(--ship-plot-widget-size) + 8px);
+    margin: -4px;
+    padding: 4px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
