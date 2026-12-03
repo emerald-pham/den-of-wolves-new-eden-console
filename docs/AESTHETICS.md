@@ -183,8 +183,12 @@ automation.
 
 #### Table parity
 
-The console is a digital version of the board game. It facilitates the printed
-game; it does not add rules or hide them. Whatever is open at the physical
+The console replaces the physical board entirely: its tracks, cards, tokens and
+the facilitator's bookkeeping. It facilitates the printed game; it does not add
+rules or hide them. A player reading only the screen, and above all the text
+beside each control, can understand the game: what the control does under the
+rules, what it costs, and why it is available or refused right now. Whatever is
+open at the physical
 table, such as a public track, a die rolled in the open or an announced result,
 is visible to every player who could see it there, with its calculation
 receipt. Whatever the printed game keeps secret, such as loyalty cards, Wolf
