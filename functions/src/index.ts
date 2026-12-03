@@ -49347,7 +49347,6 @@ export const configurePresidentialElection = onCall<{
     const [election, players] = await Promise.all([
       tx.get(electionRef), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
     ]);
-    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'configurePresidentialElection',
@@ -49369,7 +49368,10 @@ export const configurePresidentialElection = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isElectionCommandReply,
       unboundRecords: [auditRef.path],
-      step: (): CommandStepResult<Record<string, unknown>> => {
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        // #620 review-2 S2: the fleet's parts are read only for an admitted facilitator's new
+        // command, so a stranger never learns whether the partition record is malformed.
+        const fleetParts = await readFleetParts(tx, data.sessionId, session);
         const writes = recordCommandWrites();
         const voters = electionRoster(players.docs, session);
         const policy = normalizeElectionPolicy(data.policy, voters, sessionTurn(session.get('currentTurn')));
