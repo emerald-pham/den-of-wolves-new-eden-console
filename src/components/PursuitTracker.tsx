@@ -4,6 +4,7 @@ import {
   pursuitDistanceForCoordinate,
   pursuitStatusForScore,
 } from '@/data/pursuit';
+import type { PursuitSiteRule } from '@/types/game';
 import LiveChangeRegion from './LiveChangeRegion';
 import type { PursuitGroupChange } from '@/types/game';
 import { pursuitChangeReceipt } from '@/lib/pursuitReceipt';
@@ -18,8 +19,19 @@ interface PursuitTrackerProps {
   /** Table parity C1: the reader's own part's last recalculation. */
   readonly pursuitChange?: PursuitGroupChange;
   readonly redAlertActive?: boolean;
-  /** Table parity E3: at 10 the facilitator's emergency decision, not game over, is pending. */
-  readonly pursuitEmergencyWindowStatus?: 'awaiting-gm-decision' | 'offered' | undefined;
+  /**
+   * #655: the pursuit emergency window at 10. While it awaits the facilitator they
+   * decide whether to offer an emergency jump; once offered, the crew decides
+   * whether to take it (Facilitator's Guide, "Jump failures — Emergency jump").
+   */
+  readonly emergencyWindowStatus?: 'awaiting-gm-decision' | 'offered' | undefined;
+  /**
+   * #655: the printed chart rule changing this group's pursuit now. `holds`: the
+   * whole group is in a system where the track does not rise (Ion Nebula).
+   * `no-reduction`: a jump into this system does not reduce it (Level 5 Planet).
+   * The copy says "this system" and never names it.
+   */
+  readonly pursuitSiteRule?: PursuitSiteRule | undefined;
 }
 
 const TRACK_SEGMENTS = Array.from({ length: MAX_PURSUIT }, (_, index) => index);
@@ -42,7 +54,8 @@ export default function PursuitTracker({
   pursuitValue,
   pursuitChange,
   redAlertActive = false,
-  pursuitEmergencyWindowStatus,
+  emergencyWindowStatus,
+  pursuitSiteRule,
 }: PursuitTrackerProps) {
   const coordinate = shipCoordinate || '0000';
   const entitledDistance = pursuitDistanceForCoordinate(coordinate, pursuitDistance);
@@ -51,19 +64,24 @@ export default function PursuitTracker({
   const pursuitScore = authoritativeValue ?? 0;
   const status = pursuitStatusForScore(pursuitScore);
   const threatLevel = hasAuthoritativeValue ? pursuitThreatLevelForScore(pursuitScore) : 'tracked';
-  const pointsToFailure = Math.max(0, MAX_PURSUIT - pursuitScore);
-  const pointsToFailureLabel = `${pointsToFailure} ${pointsToFailure === 1 ? 'point' : 'points'} until ${MAX_PURSUIT}`;
-  // The track rises 2 at each cycle start, so with no further progress 10 arrives in ⌈points / 2⌉ cycles.
-  const cyclesWithoutProgress = Math.ceil(pointsToFailure / 2);
+  // Player's Guide, "Pursuit Track": +2 each cycle, -1 for each system of distance
+  // from the start, recalculated after each jump. With no progress it gains 2 a cycle.
+  const failureCountdown = Math.max(0, Math.ceil((MAX_PURSUIT - pursuitScore) / 2));
+  const failureCountdownLabel = `${failureCountdown} cycle${failureCountdown === 1 ? '' : 's'}`;
+  const emergencyWindow = hasAuthoritativeValue && pursuitScore >= MAX_PURSUIT ? emergencyWindowStatus : undefined;
+  const decisionPending = emergencyWindow === 'awaiting-gm-decision';
+  const jumpOffered = emergencyWindow === 'offered';
+  const holding = hasAuthoritativeValue && emergencyWindow === undefined && pursuitScore < MAX_PURSUIT &&
+    pursuitSiteRule === 'holds';
   const mapDepth = entitledDistance === 0 ? 'Start system' : `-${entitledDistance} pursuit distance`;
   const statusLabel = !hasAuthoritativeValue
     ? currentTurn < 1 ? 'STANDBY // CYCLE 0' : 'AWAITING CIC HANDSHAKE'
+    : decisionPending
+    ? 'DECISION PENDING // EMERGENCY JUMP'
+    : jumpOffered
+    ? 'EMERGENCY JUMP OFFERED'
     : status === 'surrounded'
-    ? pursuitEmergencyWindowStatus === 'awaiting-gm-decision'
-      ? 'SURROUNDED // FACILITATOR DECIDING ON AN EMERGENCY JUMP'
-      : pursuitEmergencyWindowStatus === 'offered'
-        ? 'SURROUNDED // EMERGENCY JUMP OFFERED'
-        : `SURROUNDED // TRACK REACHED ${MAX_PURSUIT} // GAME OVER`
+    ? 'SURROUNDED // GAME OVER'
     : status === 'critical'
       ? 'CRITICAL // WOLF FORCES CLOSING'
       : currentTurn < 1
@@ -86,14 +104,40 @@ export default function PursuitTracker({
         <h2>Pursuit</h2>
       </header>
 
-      <p className="pursuit-tracker__countdown" aria-live="polite">
-        <span>WOLF PURSUIT TRACK // {hasAuthoritativeValue ? `UNTIL ${MAX_PURSUIT} // ` : ''}</span>
-        <strong data-pending={!hasAuthoritativeValue} data-awaiting-cic={currentTurn > 0 && !hasAuthoritativeValue}>
-          {hasAuthoritativeValue
-            ? <>{pointsToFailure} <small>{pointsToFailure === 1 ? 'point' : 'points'}</small></>
-            : 'Awaiting CIC handshake'}
+      {/* #655 m4: while the emergency window is open the pause banner announces it. */}
+      <p className="pursuit-tracker__countdown" aria-live={emergencyWindow === undefined ? 'polite' : 'off'}>
+        <span>WOLF PURSUIT TRACK // </span>
+        <strong data-pending={!hasAuthoritativeValue || emergencyWindow !== undefined || holding}
+          data-awaiting-cic={currentTurn > 0 && !hasAuthoritativeValue}>
+          {!hasAuthoritativeValue
+            ? 'Awaiting CIC handshake'
+            : decisionPending
+              ? 'Facilitator deciding'
+              : jumpOffered
+                ? 'Emergency jump offered'
+                : holding
+                  ? 'Holding'
+                  : <>{failureCountdown} <small>{failureCountdown === 1 ? 'cycle' : 'cycles'}</small></>}
         </strong>
       </p>
+      {jumpOffered && (
+        <p className="pursuit-tracker__basis">
+          Take it from a Jump Drive console. If pursuit is still 10 when no ship can make one, the game ends.
+        </p>
+      )}
+      {holding && (
+        <p className="pursuit-tracker__basis">
+          Every ship on this track is in this system, so pursuit does not rise each cycle.
+          {' '}Once one leaves, it rises 2 each cycle again.
+        </p>
+      )}
+      {hasAuthoritativeValue && emergencyWindow === undefined && pursuitScore < MAX_PURSUIT && !holding && (
+        <p className="pursuit-tracker__basis">
+          Rises 2 each cycle and drops 1 for each system between your furthest ship and the start system
+          {pursuitSiteRule === 'no-reduction' ? ', but a jump into this system does not reduce it' : ''}.
+          {' '}Without jump progress it reaches 10 in {failureCountdownLabel}.
+        </p>
+      )}
 
       <div className="pursuit-tracker__readout">
         <p className="pursuit-tracker__metric">
@@ -103,15 +147,6 @@ export default function PursuitTracker({
         <p className="pursuit-tracker__metric pursuit-tracker__metric--map">
           <span>Distance from Home Systems // </span>
           <strong>{mapDepth}</strong>
-        </p>
-        <p className="pursuit-tracker__receipt" role="note" aria-label="How the pursuit track moves">
-          The track rises 2 at the start of each cycle, except while your whole part of the fleet is in the Ion
-          {' '}Nebula, and falls 1 for each system your part of the fleet sits from 0000 by the shortest route. The
-          {' '}higher it is, the more Wolf ships join each attack. At {MAX_PURSUIT} the Wolves surround this part of
-          {' '}the fleet and the game ends in failure unless the facilitator offers an emergency jump.
-          {hasAuthoritativeValue && pointsToFailure > 0
-            ? ` With no further progress, ${MAX_PURSUIT} arrives in ${cyclesWithoutProgress} ${cyclesWithoutProgress === 1 ? 'cycle' : 'cycles'}.`
-            : ''}
         </p>
         {hasAuthoritativeValue && pursuitChange && pursuitChange.scoreAfter === pursuitScore && (
           <p className="pursuit-tracker__receipt" role="note" aria-label="Last pursuit change">
@@ -126,9 +161,16 @@ export default function PursuitTracker({
         aria-valuemin={0}
         aria-valuemax={MAX_PURSUIT}
         aria-valuenow={pursuitScore}
-        aria-valuetext={hasAuthoritativeValue
-          ? `${pursuitScore} of ${MAX_PURSUIT}; ${pointsToFailureLabel}`
-          : 'Awaiting CIC handshake'}
+        aria-valuetext={!hasAuthoritativeValue
+          ? 'Awaiting CIC handshake'
+          : decisionPending
+            ? `${pursuitScore} of ${MAX_PURSUIT}; the facilitator is deciding whether to offer an emergency jump`
+            : jumpOffered
+              ? `${pursuitScore} of ${MAX_PURSUIT}; the facilitator offered an emergency jump; ` +
+                'take it from a Jump Drive console'
+              : holding
+                ? `${pursuitScore} of ${MAX_PURSUIT}; holding while every ship on this track stays in this system`
+                : `${pursuitScore} of ${MAX_PURSUIT}; reaches ${MAX_PURSUIT} in ${failureCountdownLabel} without jump progress`}
         role="progressbar"
       >
         {TRACK_SEGMENTS.map((segment) => (
@@ -142,6 +184,7 @@ export default function PursuitTracker({
         changeKey={`${shipId}:${statusLabel}:${coordinate}:${entitledDistance}:${hasAuthoritativeValue ? pursuitScore : 'pending'}:${threatLevel}`}
         message={statusLabel}
         role={null}
+        silent={emergencyWindow !== undefined}
       />
     </section>
   );

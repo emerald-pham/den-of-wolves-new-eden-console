@@ -23,6 +23,7 @@ import GmMutinyRecovery from '@/components/GmMutinyRecovery';
 import { GmSetupChecklist } from '@/components/GmSetupChecklist';
 import UnionCraftStartingHostPanel from '@/components/UnionCraftStartingHostPanel';
 import PursuitTracker from '@/components/PursuitTracker';
+import { pursuitSiteRuleForShip } from '@/data/pursuit';
 import JumpFailureAdjudicationPanel from '@/components/JumpFailureAdjudicationPanel';
 import PursuitEmergencyWindowPanel from '@/components/PursuitEmergencyWindowPanel';
 import LiveChangeRegion from '@/components/LiveChangeRegion';
@@ -4105,6 +4106,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       shipName={ship.name}
                       shipCoordinate={shipCoordinate}
                       redAlertActive={session.fleetRedAlert?.active === true}
+                      emergencyWindowStatus={session.pursuitEmergencyWindow?.status}
+                      pursuitSiteRule={pursuitSiteRuleForShip(ship.id, session)}
                       {...(session.shipFleetGroupIds?.[ship.id] &&
                         session.pursuitGroups?.[session.shipFleetGroupIds[ship.id]!] !== undefined
                         ? { pursuitValue: session.pursuitGroups[session.shipFleetGroupIds[ship.id]!] }

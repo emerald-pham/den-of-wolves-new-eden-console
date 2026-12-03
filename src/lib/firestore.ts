@@ -2220,6 +2220,9 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
       ? { pursuitValue: projectedPursuitValue }
       : {}),
     ...(pursuitChange && pursuitChange.scoreAfter === projectedPursuitValue ? { pursuitChange } : {}),
+    ...(raw?.pursuitSiteRule === 'holds' || raw?.pursuitSiteRule === 'no-reduction'
+      ? { pursuitSiteRule: raw.pursuitSiteRule }
+      : {}),
     navigationLogs: shipId ? logs[shipId] ?? [] : [],
     ...(ownHistory ? { systemHistory: ownHistory } : {}),
     ...(candidateReveals !== undefined ? { candidateReveals } : {}),
@@ -3679,6 +3682,8 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     ...(phaseClock ? { turnPhase: phaseClock } : {}),
     ...(turnState ? { turnState } : {}),
     ...(emergencyWindow ? { pursuitEmergencyWindow: emergencyWindow } : {}),
+    ...(!emergencyWindow && data.fleetPausedForRulingElsewhere === true
+      ? { fleetPausedForRulingElsewhere: true as const } : {}),
     ...(gameOutcome ? { gameOutcome } : {}),
     ...(survivorOutcome ? { survivorOutcome } : {}),
     ...(debriefSnapshot ? { debriefSnapshot } : {}),

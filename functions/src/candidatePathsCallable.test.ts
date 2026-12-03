@@ -1009,3 +1009,39 @@ describe('The candidate path keeps no dead Station P authority (#613)', () => {
     expect(transactionReads).not.toContain('sessions/s1/serverState/candidateStationLiberations');
   });
 });
+
+describe('A member held for placement mid-split reads no part\'s candidate reveals (#654)', () => {
+  /** fleet-1 has found the Ring; fleet-2 flies apart; a late joiner waits in fleet-1 with no role, seat or console. */
+  function seedHeldJoiner() {
+    addSecondFleetGroup();
+    put('sessions/s1/players/held', { role: 'player', connected: true, fleetGroupId: 'fleet-1' });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'],
+      memberUids: ['admiral', 'captain', 'gm', 'held'] });
+  }
+
+  it('refuses the held member the holding part\'s candidate workspace', async () => {
+    seedHeldJoiner();
+
+    const held = handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'held'));
+
+    await expect(held).rejects.toMatchObject({ code: 'permission-denied',
+      message: 'Candidate operations open once the facilitator gives you a role in your part of the fleet.' });
+  });
+
+  it('still gives a placed member of the holding part its Ring reveal', async () => {
+    seedHeldJoiner();
+
+    const placed = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+
+    expect(ringPath(placed)).toMatchObject({ code: 'N', coordinate: RING });
+  });
+
+  it('gives the other part only its own, empty, candidate workspace', async () => {
+    seedHeldJoiner();
+
+    const other = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-2' }, 'pilot'));
+
+    expect(other.paths).toEqual([]);
+    expect(JSON.stringify(other)).not.toContain(RING);
+  });
+});

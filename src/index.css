@@ -3118,6 +3118,16 @@ body {
   margin-bottom: clamp(2rem, 5vw, 4rem);
 }
 
+.fleet-roster__held {
+  max-width: 42rem;
+  margin: 1rem 0 0;
+  padding: 12px clamp(12px, 3vw, 16px);
+  border: 1px solid var(--cic-amber);
+  color: var(--cic-ink);
+  font: 0.875rem/1.5 var(--cic-mono);
+  overflow-wrap: anywhere;
+}
+
 .fleet-roster__filter {
   display: grid;
   /* The search box keeps the column width; its default 20-character size pushes a phone page sideways at 200% text. */
@@ -4429,6 +4439,13 @@ body {
 .pursuit-tracker__countdown small {
   font: 400 0.52rem/1 var(--cic-mono);
   letter-spacing: 0.08em;
+}
+
+.pursuit-tracker__basis {
+  margin: 0;
+  color: var(--cic-muted);
+  font: 0.75rem/1.45 var(--cic-mono);
+  overflow-wrap: anywhere;
 }
 
 .pursuit-tracker__metric {
@@ -6503,15 +6520,21 @@ body {
 }
 
 /* Short landscape ship consoles scroll the session chrome away with the page,
-   so its tall status block cannot cover damage, stores, or actions while reading. */
+   so its tall status block cannot cover damage, stores, or actions while reading.
+   A notice at the top of any route (.app-top-flow: the pause banner, the crisis report or,
+   throughout live play, the fleet-group workspace) does the same, so the notice can be read
+   in full below the header (ticket 655 B1). Either way the shared fleet ticker stays pinned at the
+   top: it is release-critical and stays on every joined screen (docs/TICKER_BEHAVIOR.md). */
 @media (max-height: 42rem) and (min-width: 48.01rem) {
   /* Let the composed ship status and maintenance document scroll while the
      shared live-news instrument remains present throughout that scroll. */
+  html:has(.app-top-flow:not(:empty)) .app-header,
   html:has(.ship-console--gameplay) .app-header {
     position: absolute;
     flex-wrap: wrap;
   }
 
+  html:has(.app-top-flow:not(:empty)) .app-header > .fleet-broadcast__reserve,
   html:has(.ship-console--gameplay) .app-header > .fleet-broadcast__reserve {
     display: block;
     flex: 0 0 100%;
@@ -6519,6 +6542,7 @@ body {
     min-height: 2.5rem;
   }
 
+  html:has(.app-top-flow:not(:empty)) .fleet-broadcast,
   html:has(.ship-console--gameplay) .fleet-broadcast {
     position: fixed;
     top: max(0.75rem, env(safe-area-inset-top));
@@ -6530,10 +6554,16 @@ body {
     min-height: 0;
   }
 
+  html:has(.app-top-flow:not(:empty)) .fleet-broadcast__ticker,
   html:has(.ship-console--gameplay) .fleet-broadcast__ticker {
     min-height: 0;
     max-height: 3rem;
     overflow: hidden;
+  }
+
+  /* Focus and in-page scrolling stop a top-of-route notice below the pinned ticker. */
+  html:has(.app-top-flow:not(:empty)) .app-top-flow > * {
+    scroll-margin-block-start: calc(max(0.75rem, env(safe-area-inset-top)) + 3rem);
   }
 
   html:has(.ship-console--gameplay) :where(
@@ -7864,3 +7894,60 @@ body {
   color: var(--cic-danger);
   text-shadow: none;
 }
+
+/* Ticket 655 B1: notices at the top of every route (the pursuit pause banner, the crisis
+   report, the fleet-group workspace) start below the fixed header, as
+   .private-loyalty-flow does, and paint above the ambient DRADIS field. On a ship
+   route they keep clear of the aboard DRADIS plot: beside it while it is fixed at the
+   top right, below it where it scrolls with the page on phones and short screens.
+   Empty, the flow takes no room and each route keeps its own header clearance. */
+.app-top-flow:not(:empty) {
+  position: relative;
+  z-index: 1;
+  padding-top: calc(var(--app-header-height, 4.25rem) + max(0.75rem, env(safe-area-inset-top)));
+}
+.app-top-flow .deferred-crisis-notice { margin-top: 1rem; }
+html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:not(:empty) {
+  padding-right: calc(var(--ship-plot-widget-size) + max(0.75rem, env(safe-area-inset-right)) + 0.75rem);
+}
+@media (max-width: 42rem), (max-height: 42rem) {
+  html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:not(:empty) {
+    padding-top: calc(var(--console-plot-top) + var(--ship-plot-widget-size) + 0.75rem);
+    padding-right: 0;
+  }
+  /* The flow above has already cleared the plot, so the console starts right below it. */
+  html:has(.app-top-flow:not(:empty)) .ship-console,
+  html:has(.app-top-flow:not(:empty)) .ship-console:not(.shuttle-console) {
+    padding-top: 1rem;
+  }
+}
+/* In short landscape the wrapped status header can fill most of the screen, so while a
+   top-of-route notice is showing the header scrolls away with the page and the fleet
+   ticker stays pinned: see the short landscape ship console rule above. */
+
+/* Ticket 655 m1: on a desktop the status rail sits in the space under the fixed DRADIS plot.
+   With enlarged text it can be taller than that space; it then scrolls on its own
+   instead of the ship console cutting it off. The 4px ring keeps focus outlines
+   inside the scrolling box without moving its content. */
+@media (min-width: 42.01rem) and (min-height: 42.01rem) {
+  .ship-console__instruments {
+    width: calc(var(--ship-plot-widget-size) + 8px);
+    margin: -4px;
+    padding: 4px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+/* Ticket 655 mn3: the rail takes keyboard focus so it can be scrolled from the keyboard. The ring
+   draws inside the 4px padding ring, clear of the scrolled content. */
+.ship-console__instruments:focus-visible {
+  outline: 2px solid var(--cic-amber);
+  outline-offset: -3px;
+}
+
+/* Ticket 655: the tracker's word states (holding, facilitator deciding, emergency jump offered)
+   wrap inside the tracker on a phone with enlarged text: the column never grows past the
+   tracker, and the header and countdown drop their second item to a new line when needed. */
+.pursuit-tracker { grid-template-columns: minmax(0, 1fr); }
+.pursuit-tracker__header,
+.pursuit-tracker__countdown { flex-wrap: wrap; }

@@ -250,6 +250,29 @@ it('projects the pursuit emergency marker only to a part at risk (#648)', async 
   expect((await read(request())).session.pursuitEmergencyWindow).toEqual(marker);
 });
 
+// 655-A-parity: the whole fleet is paused. Communication between parts is
+// restricted (Facilitator's Guide, "Other adjudications"), so the other part
+// reads a boolean only: never the paused ships, their part or their score.
+it('tells the other part only that play is paused for a ruling elsewhere (655-A-parity)', async () => {
+  const marker = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2,
+    openedAt: '2026-10-02T12:00:00.000Z' };
+  Object.assign(records['sessions/s1']!, { pursuitEmergencyWindow: marker, pursuitEmergencyPausedShipIds: ['icebreaker'] });
+  records['sessions/s1/serverState/navigation'] = {
+    pursuitEmergencyWindow: { ...marker, navigationRevision: 3, groupIds: ['fleet-1'] } };
+
+  const { session } = await read(request());
+  expect(session.fleetPausedForRulingElsewhere).toBe(true);
+  expect(session).not.toHaveProperty('pursuitEmergencyWindow');
+  expect(JSON.stringify(session)).not.toMatch(/pursuitEmergencyPausedShipIds|pausedShipIds|pursuitEmergencyGroupIds/);
+
+  // The paused part reads its own marker, not the boolean.
+  records['sessions/s1/serverState/navigation'] = {
+    pursuitEmergencyWindow: { ...marker, navigationRevision: 3, groupIds: ['fleet-2'] } };
+  const paused = (await read(request())).session;
+  expect(paused.pursuitEmergencyWindow).toEqual(marker);
+  expect(paused).not.toHaveProperty('fleetPausedForRulingElsewhere');
+});
+
 // #648: the DRADIS contact's part is read from the stored session root, which
 // the production public parser does not copy.
 it('projects a DRADIS contact only to the part it was triggered for (#648)', async () => {

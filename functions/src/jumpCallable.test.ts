@@ -88,6 +88,8 @@ const mock = vi.hoisted(() => ({
   /** #611: optional session shuttle fields; left out of the session when undefined. */
   shuttleFields: undefined as Record<string, unknown> | undefined,
   pursuitEmergencyWindow: undefined as Record<string, unknown> | undefined,
+  /** #655: the facilitator-only root list of the paused part's ships while the fleet is split. */
+  pursuitEmergencyPausedShipIds: undefined as string[] | undefined,
   transactionRetries: 0,
   randomInt: vi.fn(() => 6),
   randomUUID: vi.fn(() => 'jump-event'),
@@ -289,6 +291,7 @@ beforeEach(() => {
   mock.jumpFailures = {};
   mock.shuttleFields = undefined;
   mock.pursuitEmergencyWindow = undefined;
+  mock.pursuitEmergencyPausedShipIds = undefined;
   mock.transactionRetries = 0;
   mock.randomInt.mockReset();
   mock.randomInt.mockReturnValue(6);
@@ -440,6 +443,8 @@ beforeEach(() => {
           ...(mock.singlePlayerDemo ? { singlePlayerDemo: mock.singlePlayerDemo } : {}),
           ...(mock.gameOutcome ? { gameOutcome: mock.gameOutcome } : {}),
           ...(memberPursuitWindow ? { pursuitEmergencyWindow: memberPursuitWindow } : {}),
+          ...(mock.pursuitEmergencyPausedShipIds
+            ? { pursuitEmergencyPausedShipIds: mock.pursuitEmergencyPausedShipIds } : {}),
           missionCraftCommitments: mock.missionCraftCommitments,
           smallShipStates: mock.smallShipStates,
           voyage33Admission: mock.voyage33Admission,
@@ -1459,6 +1464,36 @@ it('changes only the moving ship fleet group and uses the full printed destinati
   );
 });
 
+// #655 S2: the moving part's members learn, from their own projection, when the
+// printed chart holds pursuit (Ion Nebula, chart A 1096) or withholds the jump's
+// reduction (Level 5 Planet, chart A 6964), so the tracker can say so.
+it.each([
+  ['1096', 'holds'],
+  ['6964', 'no-reduction'],
+  ['5143', undefined],
+] as const)('projects the pursuit site rule to the moving part after a move to %s', async (destination, rule) => {
+  mock.pursuitGroups = { 'fleet-1': 6, 'fleet-2': 6 };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'] },
+    { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u3'] },
+  ];
+  mock.players = [
+    { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+    { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'admiral' } },
+    { id: 'u3', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'dione-captain' } },
+  ];
+
+  await expect(moveShipToLocation.run(vesselRequest({
+    ...data, requestId: `site-rule-${destination}`, destination,
+  }))).resolves.toMatchObject({ destination });
+  const own = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/playerDiscoveries/u2')?.[1];
+  const other = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/playerDiscoveries/u3')?.[1];
+  expect(own).toMatchObject({ currentCoordinate: destination });
+  if (rule === undefined) expect(own).not.toHaveProperty('pursuitSiteRule');
+  else expect(own).toMatchObject({ pursuitSiteRule: rule });
+  expect(other).not.toHaveProperty('pursuitSiteRule');
+});
+
 it('starts no Station arrival attack for a group jumping to a Station another group liberated', async () => {
   // #577: the liberation record is server-only; movement must read it whichever group liberated it.
   mock.chartId = 'B';
@@ -2047,6 +2082,110 @@ it('lets a ship that already jumped this cycle take the offered pursuit-10 emerg
   }))).resolves.toMatchObject({
     status: 'jumped', emergency: true, shipId: 'aegis', destination: '5143',
     state: { lastJumpTurn: 1, emergencyJumpUsed: true },
+  });
+});
+
+// #655 N1: while one part of a split fleet is paused at pursuit 10, the other
+// part's crew may not learn of the emergency or tell an awaiting decision from an
+// offer (Facilitator's Guide, "Other adjudications"). Its refusal is the generic
+// split pause its banner shows; the paused part's own wording is unchanged.
+describe('jump refusals during a split fleet\'s pursuit emergency (#655 N1)', () => {
+  const splitWindow = (status: 'awaiting-gm-decision' | 'offered') => {
+    mock.pursuitGroups = { 'fleet-1': 10, 'fleet-2': 4 };
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: [] },
+    ];
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status, cycle: 1,
+      navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+    };
+    mock.pursuitEmergencyPausedShipIds = ['aegis'];
+    mock.grantedShipId = 'dione';
+  };
+
+  it.each([
+    ['awaiting-gm-decision', false],
+    ['awaiting-gm-decision', true],
+    ['offered', false],
+    ['offered', true],
+  ] as const)('gives the other part the generic split pause (window %s, emergency %s)', async (status, emergency) => {
+    splitWindow(status);
+    const refusal = await jumpShip.run(request({
+      ...data, shipId: 'dione', requestId: `other-part-${status}-${emergency}`, destination: '5143',
+      ...(emergency ? { emergency: true } : {}),
+    })).then(() => undefined, (error: unknown) => error);
+
+    expect(refusal).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+      details: expect.objectContaining({ commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true }),
+    });
+    // Review 6 N1: not even the reason token names the pursuit emergency.
+    expect(JSON.stringify(refusal)).not.toMatch(/pursuit|emergency|facilitator offer|AEGIS|aegis|offered|awaiting/i);
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  // Review 6 N3: once the facilitator has offered the jump, the decision is made; the
+  // paused part may take only the offered emergency jump until pursuit drops below 10.
+  it.each([
+    ['split', true],
+    ['unsplit', false],
+  ] as const)('tells the paused part of the %s fleet only the offered emergency jump is allowed during the offer', async (_label, split) => {
+    if (split) splitWindow('offered');
+    else {
+      mock.pursuitGroups = { 'fleet-1': 10 };
+      mock.pursuitEmergencyWindow = {
+        type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+        navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+      };
+    }
+    mock.grantedShipId = 'aegis';
+    const refusal = await jumpShip.run(request({
+      ...data, requestId: `paused-part-plain-jump-offered-${split}`, destination: '5143',
+    })).then(() => undefined, (error: unknown) => error);
+    expect(refusal).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Jump actions are paused until pursuit drops below 10. Only the offered emergency jump is allowed.',
+      details: expect.objectContaining({ commandError: 'invalid-phase' }),
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the paused part\'s own refusal for an ordinary jump', async () => {
+    splitWindow('awaiting-gm-decision');
+    mock.grantedShipId = 'aegis';
+    await expect(jumpShip.run(request({
+      ...data, requestId: 'paused-part-plain-jump', destination: '5143',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.',
+    });
+  });
+
+  // Risk review 7 N1: the step guard skips a failure-based emergency jump, so admission alone
+  // must refuse it while the facilitator is still deciding.
+  it('refuses the paused part\'s failure-based emergency jump while the facilitator is still deciding', async () => {
+    splitWindow('awaiting-gm-decision');
+    mock.grantedShipId = 'aegis';
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'current-failure' } };
+    mock.jumpFailures = {
+      'current-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'current-failure', shipId: 'aegis', origin: '0000', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 4,
+      },
+    };
+    await expect(jumpShip.run(request({
+      ...data, requestId: 'awaiting-failure-emergency', destination: '5143', emergency: true,
+      failureRequestId: 'current-failure',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.',
+      details: expect.objectContaining({ commandError: 'invalid-phase' }),
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
   });
 });
 
@@ -4661,6 +4800,72 @@ describe('the cycle holds while a fleet group has ships in more than one system 
     mock.set.mockClear();
 
     await expect(advance('after-confirmation')).resolves.toMatchObject({ currentTurn: 3 });
+  });
+
+  it('confirms a Shepherd rejoining the AEGIS at a system it already holds, keeping one opportunity, and advances', async () => {
+    // Session E8LdPcHJxnXVFDCYKL6s: in Cycle 3 only the AEGIS reached 6837; in Cycle 4 the Shepherd joined it.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+    mock.currentTurn = 4;
+    mock.navigationRevision = 8;
+    mock.fleetPartitionRevision = 1;
+    mock.activeRoleIds = ['admiral', 'dione-captain', 'icebreaker-captain',
+      'shepherd-captain', 'quellon-captain', 'refinery-124-captain'];
+    const fleetTwo =['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: fleetTwo, memberUids: ['u2'] }];
+    mock.pursuitGroups = { 'fleet-1': 3, 'fleet-2': 4 };
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.coordinate = '6837';
+    mock.coordinates = { dione: '1413', icebreaker: '1413', shepherd: '6837', quellon: '1413', 'refinery-124': '1413' };
+    const arrival = (groupId: string, sourceShipId: string, sourceCycle: number) => ({
+      type: 'mission-opportunity', status: 'available', sessionId: 's1', id: `arrival-${groupId}-A-6837`, groupId,
+      chart: 'A', coordinate: '6837', siteCode: 'D', sourceShipId, sourceTransitionId: `jump-${sourceShipId}-arrival`,
+      sourceCycle,
+    });
+    const aegisArrival = arrival('fleet-1', 'aegis', 3);
+    mock.partitionOpportunities = [aegisArrival, arrival('fleet-2', 'shepherd', 4)];
+    const advanceCycleFour = (requestId: string) => advanceTurn.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId, expectedTurn: 4, overridePhaseTimer: true,
+    }));
+    await expect(advanceCycleFour('before-regroup')).rejects.toMatchObject({ code: 'failed-precondition' });
+
+    const confirmFleetPartition = (jumpCallables as unknown as {
+      confirmFleetPartition: { run: (request: unknown) => Promise<unknown> };
+    }).confirmFleetPartition;
+    await expect(confirmFleetPartition.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'confirm-regroup', expectedNavigationRevision: 8,
+    }))).resolves.toMatchObject({ status: 'committed', groupIds: ['fleet-1', 'fleet-2'] });
+
+    // Feed the confirmation's committed writes back as the stored state.
+    const opportunityPath = 'sessions/s1/missionOpportunities/';
+    const written = mock.set.mock.calls.filter(([path]) => String(path).startsWith(opportunityPath))
+      .map(([, fields]) => fields as Record<string, unknown>);
+    const deleted = new Set(mock.delete.mock.calls.map(([path]) => String(path))
+      .filter(path => path.startsWith(opportunityPath)).map(path => path.slice(opportunityPath.length)));
+    mock.partitionOpportunities = [...mock.partitionOpportunities.filter(record => !deleted.has(record.id as string)
+      && !written.some(fields => fields.id === record.id)), ...written];
+    expect(mock.partitionOpportunities).toEqual([aegisArrival]);
+    const groupWrites = mock.set.mock.calls.filter(([path]) => String(path).startsWith('sessions/s1/fleetGroups/'));
+    mock.fleetGroups = groupWrites.map(([, fields]) => Object.fromEntries(
+      Object.entries(fields as Record<string, unknown>).filter(([key]) => key !== 'updatedAt'),
+    ) as typeof mock.fleetGroups[number]);
+    const navigationWrite = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/serverState/navigation')?.[1];
+    mock.pursuitGroups = (navigationWrite as { pursuitGroups: Record<string, number> }).pursuitGroups;
+    mock.navigationRevision = (navigationWrite as { revision: number }).revision;
+    for (const [path, fields] of mock.update.mock.calls) {
+      const player = mock.players.find(entry => path === `sessions/s1/players/${entry.id}`);
+      if (player) player.fields = { ...player.fields, ...(fields as Record<string, unknown>) };
+    }
+    mock.fleetPartitionRevision = 2;
+    mock.update.mockClear();
+    mock.set.mockClear();
+    mock.delete.mockClear();
+
+    await expect(advanceCycleFour('after-regroup')).resolves.toMatchObject({ currentTurn: 5 });
   });
 
   it('leaves an unsplit fleet in one system to advance as before', async () => {

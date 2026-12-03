@@ -71,6 +71,7 @@ import {
   pursuitEmergencyWindowAuthority,
   pursuitEmergencyWindowMarker,
   pursuitEmergencyPausedPartShipIds,
+  pursuitEmergencyPausedShipIds,
   requirePursuitEmergencyWindowAbsent,
   type PursuitEmergencyWindowAuthority,
   type PursuitEmergencyWindowMarker,
@@ -2612,6 +2613,12 @@ function transactionDocumentSnapshot(
   } as unknown as DocumentSnapshot;
 }
 
+/** The session's chart as the pursuit writers read it, chart A by default. */
+function sessionPursuitChart(session: Pick<DocumentSnapshot, 'get'>): 'A' | 'B' | 'C' {
+  const chart = session.get('chartId');
+  return chart === 'B' || chart === 'C' ? chart : 'A';
+}
+
 function lockedNavigationChart(session: Pick<DocumentSnapshot, 'get'>): 'A' | 'B' | 'C' {
   const chart = session.get('chartId');
   if ((session.get('chartSelectionLocked') !== true && session.get('configurationLocked') !== true) ||
@@ -3531,6 +3538,7 @@ function publishDiscoveryProjections(
       fleetGroupVesselIds,
       candidateReveals,
       currentGroupShipId,
+      chart,
     );
   }
 }
@@ -13738,7 +13746,7 @@ export const assignReplacementRole = onCall<{
           { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId
             : placedGroupId(assignment.targetUid, field, target.get(field)) },
           navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
-          targetGroup?.memberShipIds?.[assignment.targetUid],
+          targetGroup?.memberShipIds?.[assignment.targetUid], sessionPursuitChart(authority.session),
         );
         writes.update(targetRef, {
           replacementRoleId: assignment.replacementRoleId,
@@ -20448,9 +20456,12 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
             lockedNavigationChart(session), plan.groups, true, {
               sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs,
             }, undefined, pursuitDecision.window ? { window: pursuitDecision.window } : undefined);
+          // Vacate first: a retired duplicate leaves no document, and a moved arrival may take a vacated identity.
           for (const migration of missionMigrations) {
-            writeMissionOpportunity(writes, data.sessionId, migration.opportunity);
             writes.delete(db.doc(missionOpportunityDocumentPath(data.sessionId, migration.fromId)));
+          }
+          for (const migration of missionMigrations) {
+            if ('opportunity' in migration) writeMissionOpportunity(writes, data.sessionId, migration.opportunity);
           }
           for (const change of shuttleAudienceChanges) {
             writes.update(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${change.shuttleId}`), { fleetGroupId: change.toGroupId });
@@ -20778,6 +20789,7 @@ export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
           group.vesselIds,
           candidateReveals,
           group.memberShipIds?.[uid],
+          sessionPursuitChart(sessionDoc),
         );
         tx.update(sessionRef, {
           deleteAfter: null,
@@ -20839,6 +20851,7 @@ export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
           group.vesselIds,
           candidateReveals,
           group.memberShipIds?.[uid],
+          sessionPursuitChart(sessionDoc),
         );
       }
       tx.update(sessionRef, { deleteAfter: null, updatedAt: FieldValue.serverTimestamp() });
@@ -21067,6 +21080,7 @@ export const resumeSession = onCall<{ sessionId?: string }>(async (request) => {
       group.vesselIds,
       candidateReveals,
       group.memberShipIds?.[uid],
+      sessionPursuitChart(currentSession),
     );
     tx.update(sessionRef, {
       deleteAfter: null,
@@ -22455,6 +22469,19 @@ export const jumpShip = onCall<{
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
           if (emergencyWindow) {
+            // #655 N1: a ship outside the paused part of a split fleet gets the
+            // generic split pause, the same line as its banner, before any check
+            // that would name the emergency or tell an awaiting decision from an offer.
+            const pausedShipIds = pursuitEmergencyPausedShipIds(session);
+            if (pausedShipIds !== undefined && !pausedShipIds.includes(change.shipId)) {
+              requirePursuitEmergencyWindowAbsent(session);
+            }
+            // Review 6 N3: once offered, the facilitator has decided; only the offered jump remains.
+            if (emergencyWindow.status === 'offered' && !change.emergency) {
+              throw commandError('failed-precondition',
+                'Jump actions are paused until pursuit drops below 10. Only the offered emergency jump is allowed.',
+                'invalid-phase');
+            }
             if (!change.emergency || emergencyWindow.status !== 'offered') {
               throw commandError('failed-precondition',
                 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.', 'invalid-phase');

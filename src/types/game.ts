@@ -218,12 +218,20 @@ export interface PlayerDiscoveryProjection {
   readonly pursuitValue?: number;
   /** Table parity C1: this member's own part's last pursuit recalculation. */
   readonly pursuitChange?: PursuitGroupChange;
+  /**
+   * #655: the printed chart rule changing this member's own group's pursuit now:
+   * `holds` while every ship of it is in the Ion Nebula, `no-reduction` while this
+   * ship is at the Level 5 Planet. Server-owned.
+   */
+  readonly pursuitSiteRule?: PursuitSiteRule;
   readonly navigationLogs: readonly ShipNavigationLogEntry[];
   readonly systemHistory?: SystemHistoryForShip;
   /** Arrival-derived N/O/P identities discovered by this player's current group. */
   readonly candidateReveals?: readonly CandidateReveal[];
   readonly revision: number;
 }
+
+export type PursuitSiteRule = 'holds' | 'no-reduction';
 
 export interface OrganiserSiteProjection {
   readonly code: string;
@@ -1875,6 +1883,12 @@ export interface GameSession {
   readonly pursuitPartReceipts?: Readonly<Record<string, PursuitGroupChange>>;
   /** Active-GM decision gate for the printed optional pursuit emergency jump. */
   readonly pursuitEmergencyWindow?: PursuitEmergencyWindow;
+  /**
+   * 655-A-parity: the whole fleet is paused while the facilitator rules on a
+   * pursuit emergency in another part of a split fleet. A boolean only: parts may
+   * not communicate, so the reader never learns that part, its ships or its score.
+   */
+  readonly fleetPausedForRulingElsewhere?: true;
   /** Facilitator-only decision authority received from the protected organiser projection. */
   readonly pursuitEmergencyWindowAuthority?: PursuitEmergencyWindowAuthority;
   /** Facilitator-only server mapping from each plotted ship to its fleet group. */

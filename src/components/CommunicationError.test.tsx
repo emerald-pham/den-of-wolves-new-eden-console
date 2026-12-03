@@ -85,7 +85,7 @@ it('shows the stored reason-specific refusal, not generic phase guidance', () =>
 
   const alert = screen.getByRole('alert');
   expect(alert).toHaveTextContent(
-    'Gameplay is paused while the facilitator decides whether to offer an emergency jump to the part of the fleet with the Icebreaker.',
+    'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
   );
   expect(alert).not.toHaveTextContent('This command is unavailable during the current phase');
 });

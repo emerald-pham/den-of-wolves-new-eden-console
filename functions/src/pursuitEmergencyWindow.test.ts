@@ -24,14 +24,19 @@ describe('pursuit emergency pause admission (#655)', () => {
     expect(refusal({})).toBeUndefined();
   });
 
-  it('holds the whole split fleet and names the part whose pursuit reached the end', () => {
-    expect(refusal({ pursuitEmergencyWindow: marker, pursuitEmergencyPausedShipIds: ['aegis', 'dione'] }))
-      .toMatchObject({
-        code: 'failed-precondition',
-        message: 'Gameplay is paused while the facilitator decides whether to offer an emergency jump ' +
-          'to the part of the fleet with the AEGIS and Dione.',
-        details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', pausedShipIds: ['aegis', 'dione'] },
-      });
+  // 655-A-parity: communication between the parts of a split fleet is restricted
+  // (Facilitator's Guide, "Other adjudications"). The refusal reaches members of
+  // every part, so it names no ships; the paused part reads its own banner.
+  it('holds the whole split fleet without naming the paused part', () => {
+    const error = refusal({ pursuitEmergencyWindow: marker, pursuitEmergencyPausedShipIds: ['aegis', 'dione'] });
+    expect(error).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+      // #655 review 6 N1: the token names a ruling, not the pursuit emergency window.
+      details: { commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true },
+    });
+    expect((error as { details: Record<string, unknown> }).details).not.toHaveProperty('pausedShipIds');
+    expect((error as Error).message).not.toMatch(/AEGIS|Dione/);
   });
 
   it('keeps the whole-fleet wording when the fleet is not split', () => {
@@ -49,5 +54,26 @@ describe('pursuit emergency pause admission (#655)', () => {
       message: 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.',
     });
     expect((error as { details: Record<string, unknown> }).details).not.toHaveProperty('pausedShipIds');
+  });
+  // #655 N4: once offered, the crew decides whether to take the jump, as the banner says.
+  it('says the jump was offered once the facilitator offers it to an unsplit fleet', () => {
+    const error = refusal({ pursuitEmergencyWindow: { ...marker, status: 'offered' } });
+    expect(error).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused until pursuit drops below 10. ' +
+        'The facilitator offered an emergency jump; take it from a Jump Drive console.',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', windowStatus: 'offered' },
+    });
+    expect((error as Error).message).not.toContain('decides whether to offer');
+  });
+
+  it('keeps the split fleet\'s refusal generic after the offer, with no window status', () => {
+    const error = refusal({ pursuitEmergencyWindow: { ...marker, status: 'offered' },
+      pursuitEmergencyPausedShipIds: ['aegis', 'dione'] });
+    expect(error).toMatchObject({
+      message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+      details: { commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true },
+    });
+    expect((error as { details: Record<string, unknown> }).details).not.toHaveProperty('windowStatus');
   });
 });
