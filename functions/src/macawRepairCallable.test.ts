@@ -329,3 +329,19 @@ it('refuses a Macaw repair from a Capybara Captain console a scout taxi carried 
     .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
 });
+
+it('backfills a Macaw repair receipt committed without its facilitator detail once from the bound receipt on replay (#115)', async () => {
+  const detailPath = 'sessions/s1/actionAuditDetails/macaw-repair-1';
+  await repairConsolesFromMacaw.run(request(command));
+  const committedDetail = mock.documents.get(detailPath);
+  expect(committedDetail).toMatchObject({ audience: 'facilitator', requestId: 'macaw-repair-1' });
+  // The receipt and audit as a release before the action kept its detail left them.
+  mock.documents.delete(detailPath);
+  mock.set.mockClear();
+
+  await expect(repairConsolesFromMacaw.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.documents.get(detailPath)).toEqual(committedDetail);
+  mock.set.mockClear();
+  await expect(repairConsolesFromMacaw.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.set).not.toHaveBeenCalled();
+});

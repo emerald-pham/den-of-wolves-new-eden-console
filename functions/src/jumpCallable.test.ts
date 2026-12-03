@@ -168,6 +168,11 @@ function request(data: Record<string, unknown>, uid = 'u1') {
   return { data: data.requestId === undefined ? { ...data, requestId: 'test-jump' } : data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
 }
 
+/** #115: a new jump or move carries the vessel revision its console observed (0 unless a case sets one). */
+function vesselRequest(data: Record<string, unknown>, uid = 'u1') {
+  return request('expectedRevision' in data ? data : { ...data, expectedRevision: 0 }, uid);
+}
+
 const data = {
   sessionId: 's1',
   instanceId: 'bridge',
@@ -535,7 +540,7 @@ afterEach(() => {
 it('rejects malformed coordinates before reading or changing any authoritative state', async () => {
   mock.get.mockClear();
   for (const destination of [undefined, null, 5143, '', '513', '51430', '51a3', '51 3', '５１４３']) {
-    await expect(jumpShip.run(request({ ...data, destination }))).rejects.toMatchObject({
+    await expect(jumpShip.run(vesselRequest({ ...data, destination }))).rejects.toMatchObject({
       code: 'invalid-argument',
     });
   }
@@ -551,7 +556,7 @@ it('denies Demo jumps before replay or stale handling and leaves all state uncha
     requestId: 'demo-jump-replay',
     destination: '5143',
   };
-  const committed = await jumpShip.run(request(replayRequest));
+  const committed = await jumpShip.run(vesselRequest(replayRequest));
   expect(committed).toMatchObject({ status: 'jumped', destination: '5143' });
   const receipt = mock.set.mock.calls.find(([path]) =>
     path === 'sessions/s1/commandReceipts/demo-jump-replay')?.[1];
@@ -564,7 +569,7 @@ it('denies Demo jumps before replay or stale handling and leaves all state uncha
   mock.randomInt.mockClear();
   mock.randomUUID.mockClear();
 
-  await expect(jumpShip.run(request(replayRequest))).rejects.toMatchObject({
+  await expect(jumpShip.run(vesselRequest(replayRequest))).rejects.toMatchObject({
     code: 'failed-precondition',
     message: expect.stringMatching(/jumps are unavailable in demo mode/i),
   });
@@ -576,7 +581,7 @@ it('denies Demo jumps before replay or stale handling and leaves all state uncha
   mock.commandReceiptRecord = undefined;
   mock.update.mockClear();
   mock.set.mockClear();
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data,
     requestId: 'demo-jump-stale',
     destination: '5143',
@@ -592,7 +597,7 @@ it('denies Demo jumps before replay or stale handling and leaves all state uncha
 it('denies direct map relocation in Demo without changing location or navigation records', async () => {
   mock.singlePlayerDemo = { status: 'active', finalCycle: 1 };
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data,
     requestId: 'demo-map-relocation',
     destination: '5143',
@@ -673,13 +678,13 @@ it.each([
 ])('blocks jump and movement from a lifted phase with %s Wolf attack state', async (_label, attackState) => {
   mock.wolfAttackState = attackState;
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: `blocked-jump-${_label}`, destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
     message: expect.stringMatching(/Wolf attack is resolving automatically; normal movement remains blocked until server resolution/i),
   });
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: `blocked-move-${_label}`, destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
@@ -692,7 +697,7 @@ it.each([
 it('denies destroyed ships before movement or jump can change navigation state', async () => {
   mock.damage = { aegis: { damagedSystemIds: ['reactor'], destroyed: true } };
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'destroyed-jump', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
@@ -701,7 +706,7 @@ it('denies destroyed ships before movement or jump can change navigation state',
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.randomInt).not.toHaveBeenCalled();
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'destroyed-move', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
@@ -729,7 +734,7 @@ it('refuses to jump or move the expansion Capybara in a base session, without wr
 });
 
 it('adjusts protected pursuit from the server chart depth through facilitator movement and ship jumps', async () => {
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'pursuit-move', destination: '5143',
   }))).resolves.toMatchObject({ destination: '5143' });
   expect(mock.set).toHaveBeenCalledWith(
@@ -743,7 +748,7 @@ it('adjusts protected pursuit from the server chart depth through facilitator mo
   mock.coordinate = '0000';
   mock.set.mockClear();
   mock.update.mockClear();
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'pursuit-jump', destination: '5143',
   }))).resolves.toMatchObject({ status: 'jumped', destination: '5143' });
   expect(mock.set).toHaveBeenCalledWith(
@@ -763,8 +768,8 @@ it.each(['move', 'jump'] as const)('keeps immutable mission reward knowledge aft
     { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain' } },
   ];
   const reply = transition === 'move'
-    ? moveShipToLocation.run(request({ ...data, destination: '5143' }))
-    : jumpShip.run(request({ ...data, destination: '5143' }));
+    ? moveShipToLocation.run(vesselRequest({ ...data, destination: '5143' }))
+    : jumpShip.run(vesselRequest({ ...data, destination: '5143' }));
   await expect(reply).resolves.toMatchObject({ destination: '5143' });
   expect(mock.set.mock.calls.find(([path]) => path === 'sessions/s1/serverState/navigation')?.[1])
     .toMatchObject({ missionExploredCoordinatesByUid: mock.missionExploredCoordinatesByUid });
@@ -792,8 +797,8 @@ it.each(['move', 'jump'] as const)(
     ];
 
     const transitionCall = transition === 'move'
-      ? moveShipToLocation.run(request({ ...data, requestId: 'scout-then-move', destination: '5143' }))
-      : jumpShip.run(request({ ...data, requestId: 'scout-then-jump', destination: '5143' }));
+      ? moveShipToLocation.run(vesselRequest({ ...data, requestId: 'scout-then-move', destination: '5143' }))
+      : jumpShip.run(vesselRequest({ ...data, requestId: 'scout-then-jump', destination: '5143' }));
     await expect(transitionCall).resolves.toMatchObject({ destination: '5143' });
 
     const navigationWrite = mock.set.mock.calls.find(([path]) =>
@@ -829,7 +834,7 @@ it('persists a candidate arrival while keeping it out of another ship projection
     { id: 'u3', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'quellon-captain' } },
   ];
   mock.transactionRetries = 1;
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'candidate-arrival', destination: '6798',
   }))).resolves.toMatchObject({ destination: '6798' });
 
@@ -875,7 +880,7 @@ it('persists a candidate arrival while keeping it out of another ship projection
   mock.commandReceiptRecord = { fingerprint: receipt?.fingerprint, result: receipt?.result };
   mock.set.mockClear();
   mock.update.mockClear();
-  await moveShipToLocation.run(request({ ...data, requestId: 'candidate-arrival', destination: '6798' }));
+  await moveShipToLocation.run(vesselRequest({ ...data, requestId: 'candidate-arrival', destination: '6798' }));
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
@@ -887,13 +892,13 @@ it.each([
 ])('rejects candidate arrival with %s before any write', async (_label, requestId, chartId, chartLocked) => {
   mock.chartId = chartId as string;
   mock.chartLocked = chartLocked;
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: `candidate-${requestId}`, destination: '6798',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
     message: expect.stringMatching(/locked organiser chart is unavailable/i),
   });
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: `candidate-jump-${requestId}`, destination: '6798',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
@@ -904,7 +909,7 @@ it.each([
 });
 
 it('creates one group-scoped mission opportunity on first arrival and exposes its stable identity', async () => {
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'mission-first-arrival', destination: '1413',
   }))).resolves.toMatchObject({
     destination: '1413',
@@ -926,7 +931,7 @@ it('commits one mission, attack, and discovery when Firestore retries an arrival
   mock.transactionRetries = 1;
 
   const command = { ...data, requestId: 'retry-arrival-effects', destination: '5143' };
-  const result = await moveShipToLocation.run(request(command));
+  const result = await moveShipToLocation.run(vesselRequest(command));
   expect(result).toMatchObject({
     destination: '5143',
     missionOpportunityId: 'arrival-fleet-1-A-5143',
@@ -985,7 +990,7 @@ it('commits one mission, attack, and discovery when Firestore retries an arrival
 });
 
 it('creates the same first-arrival opportunity through an authoritative ship jump', async () => {
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'mission-jump-arrival', destination: '1413',
   }))).resolves.toMatchObject({
     status: 'jumped',
@@ -1016,7 +1021,7 @@ it('opens a mission opportunity on a jump that supersedes an unresolved failed j
     },
   };
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'mission-jump-after-failure', destination: '1413',
   }))).resolves.toMatchObject({
     status: 'jumped',
@@ -1047,7 +1052,7 @@ it('does not create another opportunity for a system already reached by the grou
     },
   };
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'mission-repeat-arrival', destination: '1413',
   }))).resolves.not.toHaveProperty('missionOpportunityId');
   expect(mock.set.mock.calls.some(([path]) =>
@@ -1066,7 +1071,7 @@ it('creates an Unstable Star opportunity again in a later cycle without duplicat
     },
   };
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'unstable-star-cycle-2', destination: '8378',
   }))).resolves.toMatchObject({
     missionOpportunityId: 'arrival-fleet-1-A-8378-cycle-2',
@@ -1086,7 +1091,7 @@ it('creates an Unstable Star opportunity again in a later cycle without duplicat
   };
   mock.missionOpportunityRecordPath =
     'sessions/s1/missionOpportunities/arrival-fleet-1-A-8378-cycle-2';
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'unstable-star-cycle-2-retry', destination: '8378',
   }))).resolves.not.toHaveProperty('missionOpportunityId');
   expect(mock.set.mock.calls.some(([path]) =>
@@ -1113,7 +1118,7 @@ it('does not duplicate a legacy Unstable Star opportunity during its deployment 
   mock.missionOpportunityRecordPath =
     'sessions/s1/missionOpportunities/arrival-fleet-1-A-8378';
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'unstable-star-upgrade-cycle-retry', destination: '8378',
   }))).resolves.not.toHaveProperty('missionOpportunityId');
   expect(mock.set.mock.calls.some(([path]) =>
@@ -1140,7 +1145,7 @@ it('allows a new-cycle Unstable Star opportunity after a valid older legacy reco
   mock.missionOpportunityRecordPath =
     'sessions/s1/missionOpportunities/arrival-fleet-1-A-8378';
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'unstable-star-after-upgrade', destination: '8378',
   }))).resolves.toMatchObject({
     missionOpportunityId: 'arrival-fleet-1-A-8378-cycle-3',
@@ -1162,7 +1167,7 @@ it('fails closed before movement writes when a legacy Unstable Star opportunity 
   mock.missionOpportunityRecordPath =
     'sessions/s1/missionOpportunities/arrival-fleet-1-A-8378';
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'unstable-star-malformed-legacy', destination: '8378',
   }))).rejects.toMatchObject({
     code: 'failed-precondition', details: { commandError: 'malformed-input' },
@@ -1183,7 +1188,7 @@ it('creates one cycle-scoped Wolf Supply Outpost opportunity without exposing se
     },
   };
 
-  const reply = await moveShipToLocation.run(request({
+  const reply = await moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'wolf-outpost-cycle-2', destination: '6943',
   }));
   expect(reply).toMatchObject({
@@ -1219,7 +1224,7 @@ it('does not duplicate a legacy Wolf Supply Outpost opportunity during its deplo
   mock.missionOpportunityRecordPath =
     'sessions/s1/missionOpportunities/arrival-fleet-1-A-6943';
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'wolf-outpost-upgrade-cycle-retry', destination: '6943',
   }))).resolves.not.toHaveProperty('missionOpportunityId');
   expect(mock.set.mock.calls.some(([path]) =>
@@ -1235,7 +1240,7 @@ it('does not reopen a previously created opportunity when legacy history is inco
     createdAt: 'server-time',
   };
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'mission-existing-opportunity', destination: '1413',
   }))).resolves.not.toHaveProperty('missionOpportunityId');
   expect(mock.set.mock.calls.some(([path]) =>
@@ -1250,7 +1255,7 @@ it('fails closed without navigation writes when a stored opportunity is malforme
     sourceTransitionId: 'navigation-corrupt-arrival', sourceCycle: 0,
   };
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'mission-malformed-opportunity', destination: '1413',
   }))).rejects.toMatchObject({
     code: 'failed-precondition', details: { commandError: 'malformed-input' },
@@ -1271,7 +1276,7 @@ it('fails closed without writes for forged non-empty opportunity source metadata
     ['mission-forged-transition', { sourceTransitionId: 'anything' }],
   ] as const) {
     mock.missionOpportunityRecord = { ...baseOpportunity, ...sourcePatch };
-    await expect(moveShipToLocation.run(request({
+    await expect(moveShipToLocation.run(vesselRequest({
       ...data, requestId, destination: '1413',
     }))).rejects.toMatchObject({
       code: 'failed-precondition', details: { commandError: 'malformed-input' },
@@ -1282,7 +1287,7 @@ it('fails closed without writes for forged non-empty opportunity source metadata
 });
 
 it('does not create away-mission opportunities at New Eden candidates', async () => {
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'candidate-arrival', destination: '6798',
   }))).resolves.not.toHaveProperty('missionOpportunityId');
   expect(mock.set.mock.calls.some(([path]) =>
@@ -1290,7 +1295,7 @@ it('does not create away-mission opportunities at New Eden candidates', async ()
 });
 
 it('atomically schedules group-local L arrival pressure with the printed attack minimums', async () => {
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'wolf-base-entry', destination: '5143',
   }))).resolves.toMatchObject({ status: 'jumped', destination: '5143' });
 
@@ -1322,7 +1327,7 @@ it('fails closed before navigation writes when stored L/M pressure is malformed'
     type: 'wolf-base-arrival-pressure-state', groupId: 'fleet-1', revision: 1,
     entries: [{ coordinate: '5143', status: 'operational' }],
   };
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'malformed-arrival-pressure', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition', details: { commandError: 'malformed-input' },
@@ -1346,7 +1351,7 @@ it('changes only the moving ship fleet group and uses the full printed destinati
     { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
   ];
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'deep-pursuit-move', destination: '8378',
   }))).resolves.toMatchObject({ destination: '8378' });
   expect(mock.set).toHaveBeenCalledWith(
@@ -1362,7 +1367,7 @@ it('starts no Station arrival attack for a group jumping to a Station another gr
     typeof path === 'string' && path.startsWith('sessions/s1/wolfAttackPressure/arrival-'));
 
   // Control: an unliberated Station still schedules its immediate arrival attack.
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'station-unliberated', destination: '1964',
   }))).resolves.toMatchObject({ destination: '1964' });
   expect(stationArrivals()).toHaveLength(1);
@@ -1374,7 +1379,7 @@ it('starts no Station arrival attack for a group jumping to a Station another gr
     liberation: { sequenceId: 'wolf-p-station-jump-other', sourceAttackId: 'wolf-attack-other-1',
       sourceTransitionId: 'jump-other', cycle: 1, liberatedAt: '2026-12-01T12:00:00.000Z' },
   };
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'station-liberated-elsewhere', destination: '1964',
   }))).resolves.toMatchObject({ destination: '1964' });
   expect(stationArrivals()).toEqual([]);
@@ -1402,7 +1407,7 @@ it('uses the locked chart to preserve pursuit at the Level 5 Planet destination'
   mock.chartId = 'B';
   mock.pursuitGroups = { 'fleet-1': 8 };
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'level-five-planet', destination: '2580',
   }))).resolves.toMatchObject({ destination: '2580' });
   expect(mock.set).toHaveBeenCalledWith(
@@ -1418,7 +1423,7 @@ it('fails closed without writes when successful movement has malformed fleet-gro
     memberUids: ['u1'],
   }];
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'malformed-pursuit-move', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
@@ -1431,7 +1436,7 @@ it('fails closed without writes when successful movement has malformed fleet-gro
 it('fails closed without writes when the raw pursuit map contains invalid authority', async () => {
   mock.pursuitGroups = { 'fleet-1': 2, intruder: 3 };
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'malformed-pursuit-map', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
@@ -1442,7 +1447,7 @@ it('fails closed without writes when the raw pursuit map contains invalid author
 });
 
 it('rejects an unprinted locked coordinate with a server-owned one-hour integrity lockout', async () => {
-  await expect(jumpShip.run(request({ ...data, destination: '0101' }))).resolves.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '0101' }))).resolves.toMatchObject({
     status: 'integrity-lockout',
     shipId: 'aegis',
     origin: '0000',
@@ -1468,7 +1473,7 @@ it('validates reachability from stored position even when the client supplies a 
   for (const [origin, destination] of [['5143', '0101'], ['0101', '5143'], ['5143', '5143']]) {
     mock.coordinate = origin!;
     mock.update.mockClear();
-    await expect(jumpShip.run(request({ ...data, destination, origin: '0000' }))).resolves.toMatchObject({
+    await expect(jumpShip.run(vesselRequest({ ...data, destination, origin: '0000' }))).resolves.toMatchObject({
       status: 'integrity-lockout', origin, destination,
     });
     const fields = mock.update.mock.calls[0]?.[1];
@@ -1482,7 +1487,7 @@ it('validates reachability from stored position even when the client supplies a 
 
   mock.coordinate = '5143';
   mock.update.mockClear();
-  await expect(jumpShip.run(request({ ...data, destination: '0000', origin: '0101' }))).resolves.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '0000', origin: '0101' }))).resolves.toMatchObject({
     status: 'jumped', origin: '5143', destination: '0000',
   });
   expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
@@ -1503,7 +1508,7 @@ it('uses the active GM instance and atomically moves, burns fuel, consumes charg
   mock.randomInt.mockReset();
   mock.randomInt.mockReturnValueOnce(4).mockReturnValueOnce(1);
 
-  await expect(jumpShip.run(request({ ...data, destination: '5143' }))).resolves.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '5143' }))).resolves.toMatchObject({
     status: 'jumped',
     shipId: 'aegis',
     origin: '0000',
@@ -1568,7 +1573,7 @@ it('uses the active GM instance and atomically moves, burns fuel, consumes charg
   mock.update.mockReset();
   mock.set.mockReset();
 
-  await expect(jumpShip.run(request({ ...data, destination: '5143' }))).resolves.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '5143' }))).resolves.toMatchObject({
     status: 'jumped',
     shipId: 'aegis',
     origin: '0000',
@@ -1620,7 +1625,7 @@ it('returns the exact Jump Drive receipt after an uncertain transport retry with
     expectedRevision: 0,
     destination: '5143',
   };
-  const committed = await jumpShip.run(request(command));
+  const committed = await jumpShip.run(vesselRequest(command));
   expect(committed).toMatchObject({ status: 'jumped', destination: '5143', fuelCost: 2 });
   const receipt = mock.set.mock.calls.find(([path]) =>
     path === `sessions/s1/commandReceipts/${command.requestId}`)?.[1];
@@ -1630,7 +1635,7 @@ it('returns the exact Jump Drive receipt after an uncertain transport retry with
   mock.update.mockClear();
   mock.randomInt.mockClear();
 
-  await expect(jumpShip.run(request(command))).resolves.toEqual(committed);
+  await expect(jumpShip.run(vesselRequest(command))).resolves.toEqual(committed);
 
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
@@ -1672,11 +1677,11 @@ it('rejects Coordination jumps while the server phase is Team', async () => {
     return { exists: true, get: (key: string) => fields[key] };
   });
 
-  await expect(jumpShip.run(request({ ...data, destination: '5143' }))).rejects.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '5143' }))).rejects.toMatchObject({
     code: 'failed-precondition',
     message: expect.stringMatching(/coordination phase/i),
   });
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'restricted-movement', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
@@ -1686,13 +1691,13 @@ it('rejects Coordination jumps while the server phase is Team', async () => {
   expect(mock.randomInt).not.toHaveBeenCalled();
 
   includePhaseClock = false;
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'missing-clock-jump', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
     message: expect.stringMatching(/no current server phase/i),
   });
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'missing-clock-movement', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
@@ -1708,7 +1713,7 @@ it('honours an existing integrity lock without changing authoritative state', as
     aegis: { integrityLockedUntil: new Date(Date.now() + 3_600_000).toISOString() },
   };
 
-  await expect(jumpShip.run(request({ ...data, destination: '5143' }))).resolves.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '5143' }))).resolves.toMatchObject({
     status: 'integrity-locked',
     shipId: 'aegis',
   });
@@ -1718,7 +1723,7 @@ it('honours an existing integrity lock without changing authoritative state', as
   mock.jumpStates = {};
   mock.damage = { aegis: { damagedSystemIds: ['jump-drive'], destroyed: false } };
   mock.randomInt.mockReturnValue(1);
-  await expect(jumpShip.run(request({ ...data, destination: '5143' }))).resolves.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '5143' }))).resolves.toMatchObject({
     status: 'drive-failure',
     shipId: 'aegis',
     failureRequestId: 'test-jump',
@@ -1731,7 +1736,7 @@ it('honours an existing integrity lock without changing authoritative state', as
   mock.damage = {};
   mock.jumpStates = { aegis: { lastJumpTurn: 1 } };
   mock.randomInt.mockClear();
-  await expect(jumpShip.run(request({ ...data, destination: '5143' }))).rejects.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '5143' }))).rejects.toMatchObject({
     code: 'failed-precondition',
     message: expect.stringMatching(/already jumped/i),
   });
@@ -1747,7 +1752,7 @@ it.each([
 ])('fails closed when stored Jump Drive %s is malformed', async (_field, state) => {
   mock.jumpStates = { aegis: state };
 
-  await expect(jumpShip.run(request({ ...data, destination: '5143' }))).rejects.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '5143' }))).rejects.toMatchObject({
     code: 'failed-precondition',
     details: expect.objectContaining({ commandError: 'malformed-input' }),
   });
@@ -1762,7 +1767,7 @@ it.each([
 ])('fails closed when %s is present but malformed', async (_label, state) => {
   mock.jumpStates = state;
 
-  await expect(jumpShip.run(request({ ...data, destination: '5143' }))).rejects.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '5143' }))).rejects.toMatchObject({
     code: 'failed-precondition',
     details: expect.objectContaining({ commandError: 'malformed-input' }),
   });
@@ -1782,7 +1787,7 @@ it('retains the current adjudicable failure when a later jump is not charged', a
     },
   };
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'later-not-charged', destination: '5143',
   }))).resolves.toMatchObject({ status: 'not-charged' });
 
@@ -1797,7 +1802,7 @@ it('records an under-fuel attempt without spending resources so an exact GM adju
   mock.update.mockClear();
   mock.set.mockClear();
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'under-fuel-attempt', destination: '9997',
   }))).resolves.toMatchObject({
     status: 'fuel-shortage', shipId: 'aegis', origin: '0000', destination: '9997',
@@ -1830,7 +1835,7 @@ it('accepts a pursuit-10 emergency jump without a charge or fuel and damages the
   mock.update.mockClear();
   mock.set.mockClear();
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'emergency-at-pursuit-ten', destination: '5143', emergency: true,
   }))).resolves.toMatchObject({
     status: 'jumped', emergency: true, shipId: 'aegis',
@@ -1866,7 +1871,7 @@ it('ignores forged emergency-jump damage cards and replays the server-drawn card
     cards: ['K♥'], damagedSystemIds: ['shuttle-bay-omega'], emergencyDamageEntropy: [0xffff_ffff], systemsToDamage: 0,
   };
 
-  const committed = await jumpShip.run(request(command));
+  const committed = await jumpShip.run(vesselRequest(command));
   // Ten eligible AEGIS consoles: the drive plus half (five) are damaged, each server draw taking index 0.
   expect(committed).toMatchObject({
     status: 'jumped', emergency: true,
@@ -1884,7 +1889,7 @@ it('ignores forged emergency-jump damage cards and replays the server-drawn card
   mock.randomInt.mockClear();
   mock.randomInt.mockReturnValue(0xffff_ffff);
 
-  await expect(jumpShip.run(request({ ...command, damageDraws: [{ card: 'Q♥', systemId: 'shuttle-bay-zeta' }] })))
+  await expect(jumpShip.run(vesselRequest({ ...command, damageDraws: [{ card: 'Q♥', systemId: 'shuttle-bay-zeta' }] })))
     .resolves.toEqual(committed);
   expect(mock.randomInt).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
@@ -1902,7 +1907,7 @@ it('applies a charged intact Icebreaker Ram Scoop to a successful emergency FTL 
   mock.update.mockClear();
   mock.set.mockClear();
 
-  const reply = await jumpShip.run(request({
+  const reply = await jumpShip.run(vesselRequest({
     ...data, shipId: 'icebreaker', requestId: 'icebreaker-emergency-ram-scoop',
     destination: '5143', emergency: true,
   }));
@@ -1938,7 +1943,7 @@ it('lets a ship that already jumped this cycle take the offered pursuit-10 emerg
   };
   mock.jumpStates = { aegis: { lastJumpTurn: 1 } };
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'second-jump-same-cycle', destination: '5143', emergency: true,
   }))).resolves.toMatchObject({
     status: 'jumped', emergency: true, shipId: 'aegis', destination: '5143',
@@ -1949,7 +1954,7 @@ it('lets a ship that already jumped this cycle take the offered pursuit-10 emerg
 it('still refuses a second ordinary jump in the same cycle', async () => {
   mock.jumpStates = { aegis: { lastJumpTurn: 1 } };
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'second-ordinary-jump-same-cycle', destination: '5143',
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
@@ -1963,7 +1968,7 @@ it('requires the active facilitator offer before a pursuit-10 emergency jump', a
   mock.fuel = 0;
   mock.pursuitGroups = { 'fleet-1': 10 };
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'emergency-before-facilitator-offer', destination: '5143', emergency: true,
   }))).rejects.toMatchObject({
     code: 'failed-precondition', message: expect.stringMatching(/facilitator.*offer/i),
@@ -1983,7 +1988,7 @@ it('requires an exact failure id before offering a failure-based emergency jump'
     },
   };
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'failure-emergency-no-id', destination: '5143', emergency: true,
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.update).not.toHaveBeenCalled();
@@ -2005,7 +2010,7 @@ it.each([
     },
   };
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'failure-emergency-exact-id', destination: '5143', emergency: true,
     failureRequestId: 'current-failure',
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
@@ -2023,7 +2028,7 @@ it('uses the new ship self-arrival when an older observer event follows it in th
     }],
   };
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, shipId: 'dione', requestId: 'dione-retry-after-observer', destination: '5143',
   }))).resolves.toMatchObject({
     status: 'jumped', shipId: 'dione', origin: '0000', destination: '5143', revision: 1,
@@ -2065,7 +2070,7 @@ it.each(['ordinary', 'emergency', 'adjudication'] as const)(
         sessionId: 's1', instanceId: 'bridge', requestId: `revision-${kind}`,
         expectedRevision: 0, failureRequestId: 'revision-failure', destination: '5143', consequence: 'full-d6-damage',
       }))
-      : await jumpShip.run(request({
+      : await jumpShip.run(vesselRequest({
         ...data, requestId: `revision-${kind}`, destination: '5143',
         ...(kind === 'emergency' ? { emergency: true } : {}),
       }));
@@ -2083,7 +2088,7 @@ it.each(['ordinary', 'emergency', 'adjudication'] as const)(
 it('increments manual-location navigation from its global cursor, independently of the vessel action revision', async () => {
   mock.navigationRevision = 41;
 
-  const reply = await moveShipToLocation.run(request({
+  const reply = await moveShipToLocation.run(vesselRequest({
     ...data, requestId: 'manual-location-global-navigation-cursor', destination: '5143', expectedRevision: 0,
   }));
 
@@ -2103,7 +2108,7 @@ it.each([
 ])('rejects a %s shared navigation cursor before manual-location writes', async (_label, revision) => {
   mock.navigationRevision = revision;
 
-  await expect(moveShipToLocation.run(request({
+  await expect(moveShipToLocation.run(vesselRequest({
     ...data, requestId: `manual-location-bad-navigation-${_label}`, destination: '5143', expectedRevision: 0,
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
 
@@ -2143,14 +2148,14 @@ it.each(['ordinary', 'emergency', 'adjudication', 'manual-location'] as const)(
       expectedRevision: 0,
     };
     if (kind === 'manual-location') {
-      await moveShipToLocation.run(request(movementRequest));
+      await moveShipToLocation.run(vesselRequest(movementRequest));
     } else if (kind === 'adjudication') {
       await adjudicateFailedJump.run(request({
         sessionId: 's1', instanceId: 'bridge', requestId: movementRequest.requestId,
         expectedRevision: 0, failureRequestId: 'host-movement-failure', destination: '5143', consequence: 'full-d6-damage',
       }));
     } else {
-      await jumpShip.run(request({
+      await jumpShip.run(vesselRequest({
         ...movementRequest,
         ...(kind === 'emergency' ? { emergency: true } : {}),
       }));
@@ -2193,7 +2198,7 @@ it('reconciles a valid legacy Voyage left behind when its host moves again', asy
   const destination = neighborsForCoordinate('1413')?.[0];
   expect(destination).toBeTruthy();
 
-  await jumpShip.run(request({ ...data, requestId: 'reconcile-stranded-voyage', destination: destination! }));
+  await jumpShip.run(vesselRequest({ ...data, requestId: 'reconcile-stranded-voyage', destination: destination! }));
 
   const sessionPatch = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1];
   const movementAfter = {
@@ -2219,7 +2224,7 @@ it('leaves Voyage untouched when its valid host is a different vessel', async ()
   const movementBefore = structuredClone(mock.voyage33Movement);
   const maintenanceBefore = structuredClone(mock.voyage33Maintenance);
 
-  await jumpShip.run(request({ ...data, requestId: 'foreign-docked-voyage', destination: '5143' }));
+  await jumpShip.run(vesselRequest({ ...data, requestId: 'foreign-docked-voyage', destination: '5143' }));
 
   const sessionPatch = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1];
   expect(sessionPatch?.voyage33Movement).toBe('delete-field');
@@ -2237,7 +2242,7 @@ it.each([
   setDockedVoyage();
   corrupt();
 
-  await expect(jumpShip.run(request({ ...data, requestId: 'malformed-docked-voyage', destination: '5143' })))
+  await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'malformed-docked-voyage', destination: '5143' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
@@ -2247,7 +2252,7 @@ it('does not move Voyage or write any movement state when its docked host is des
   setDockedVoyage();
   mock.damage = { aegis: { damagedSystemIds: [], destroyed: true } };
 
-  await expect(jumpShip.run(request({ ...data, requestId: 'destroyed-voyage-host', destination: '5143' })))
+  await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'destroyed-voyage-host', destination: '5143' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
@@ -2301,7 +2306,7 @@ it('rejects emergency and GM adjudication records whose document identity does n
       : snapshot;
   });
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'emergency-wrong-path', destination: '5143', emergency: true,
     failureRequestId: failureId,
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
@@ -2338,7 +2343,7 @@ it('does not double-count a Jump Drive that was already damaged before an emerge
   mock.damage = { aegis: { damagedSystemIds: ['jump-drive'], destroyed: false } };
   mock.survivors = { aegis: 2_500 };
 
-  const reply = await jumpShip.run(request({
+  const reply = await jumpShip.run(vesselRequest({
     ...data, requestId: 'emergency-pre-damaged-drive', destination: '5143', emergency: true,
   }));
   expect(reply).toMatchObject({ status: 'jumped', emergency: true });
@@ -2370,7 +2375,7 @@ it('records jump-damage mutiny atomically and still replays the exact receipt af
     ...data, requestId: 'jump-causes-mutiny', destination: '5143', emergency: true,
   };
 
-  const reply = await jumpShip.run(request(command));
+  const reply = await jumpShip.run(vesselRequest(command));
   const sessionUpdate = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1];
   expect(sessionUpdate).toHaveProperty('shipMutinies.aegis', expect.objectContaining({
     status: 'active', triggerUnrest: 8,
@@ -2384,7 +2389,7 @@ it('records jump-damage mutiny atomically and still replays the exact receipt af
   mock.update.mockClear();
   mock.set.mockClear();
 
-  await expect(jumpShip.run(request(command))).resolves.toEqual(reply);
+  await expect(jumpShip.run(vesselRequest(command))).resolves.toEqual(reply);
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
@@ -2567,7 +2572,7 @@ it('blocks stale ordinary jump requests while the GM is deciding about pursuit e
     type: 'pursuit-emergency-window', status: 'awaiting-gm-decision',
     cycle: 1, navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-28T12:20:07.000Z',
   };
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     ...data, requestId: 'ordinary-jump-during-pursuit-decision', destination: '5143',
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.update).not.toHaveBeenCalled();
@@ -2692,7 +2697,7 @@ it('chooses a blind-jump destination from the authoritative current node and bin
   mock.randomInt.mockReturnValue(1);
   const command = { ...data, requestId: 'blind-adjacent', blind: true };
 
-  const first = await jumpShip.run(request(command));
+  const first = await jumpShip.run(vesselRequest(command));
 
   expect(first).toMatchObject({ status: 'jumped', origin: '0000', destination: '1413', fuelCost: 2 });
   expect(first).not.toHaveProperty('neighborCandidates');
@@ -2708,7 +2713,7 @@ it('chooses a blind-jump destination from the authoritative current node and bin
   mock.randomInt.mockClear();
   mock.update.mockClear();
   mock.set.mockClear();
-  await expect(jumpShip.run(request(command))).resolves.toEqual(first);
+  await expect(jumpShip.run(vesselRequest(command))).resolves.toEqual(first);
   expect(mock.randomInt).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
@@ -2718,7 +2723,7 @@ it('reuses the same blind destination when Firestore retries the transaction cal
   mock.transactionRetries = 1;
   mock.randomInt.mockReset().mockReturnValueOnce(0).mockReturnValueOnce(1);
 
-  const reply = await jumpShip.run(request({ ...data, requestId: 'blind-transaction-retry', blind: true }));
+  const reply = await jumpShip.run(vesselRequest({ ...data, requestId: 'blind-transaction-retry', blind: true }));
 
   expect(reply).toMatchObject({ status: 'jumped', origin: '0000', destination: '5143' });
   expect(mock.randomInt).toHaveBeenCalledTimes(1);
@@ -2728,7 +2733,7 @@ it('reuses the same blind destination when Firestore retries the transaction cal
 it('rejects a blind jump when the authoritative current node is absent from the locked graph without mutation', async () => {
   mock.coordinate = '7777';
 
-  await expect(jumpShip.run(request({ ...data, requestId: 'blind-no-node', blind: true })))
+  await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'blind-no-node', blind: true })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
 
   expect(mock.randomInt).not.toHaveBeenCalled();
@@ -2739,7 +2744,7 @@ it('rejects a blind jump when the authoritative current node is absent from the 
 it('does not draw a blind destination before the ordinary jump charge requirement passes', async () => {
   mock.charges = [];
 
-  await expect(jumpShip.run(request({ ...data, requestId: 'blind-uncharged', blind: true })))
+  await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'blind-uncharged', blind: true })))
     .resolves.toMatchObject({ status: 'not-charged', origin: '0000' });
 
   expect(mock.randomInt).not.toHaveBeenCalled();
@@ -2752,7 +2757,7 @@ it('keeps the server-selected blind destination out of a failed fuel-shortage re
   mock.fuel = 1;
   mock.randomInt.mockReturnValue(1);
 
-  const reply = await jumpShip.run(request({ ...data, requestId: 'blind-fuel-shortage', blind: true }));
+  const reply = await jumpShip.run(vesselRequest({ ...data, requestId: 'blind-fuel-shortage', blind: true }));
 
   expect(reply).toMatchObject({ status: 'fuel-shortage', origin: '0000' });
   expect(reply).not.toHaveProperty('destination');
@@ -2768,7 +2773,7 @@ it.each([
   mock.icebreakerCharges = ['jump-drive', 'ram-scoop'];
   mock.grantedShipId = 'icebreaker';
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     sessionId: 's1', instanceId: 'bridge', shipId: 'icebreaker',
     requestId: `ram-scoop-${length}`, destination,
   }))).resolves.toMatchObject({ status: 'jumped', length, ramScoopOreGain: ore, remainingOre: ore });
@@ -2786,7 +2791,7 @@ it('adds the server-owned Ram Scoop upgrade bonus to the successful jump award',
   mock.upgrades = { icebreaker: ['ram-scoop'] };
   mock.grantedShipId = 'icebreaker';
 
-  await jumpShip.run(request({
+  await jumpShip.run(vesselRequest({
     sessionId: 's1', instanceId: 'bridge', shipId: 'icebreaker',
     requestId: 'ram-scoop-upgraded', destination: '5143',
   })).then((reply: unknown) => expect(reply).toMatchObject({ ramScoopOreGain: 15, remainingOre: 15 }));
@@ -2804,7 +2809,7 @@ it.each([
   mock.damage = damage;
   mock.grantedShipId = 'icebreaker';
 
-  await expect(jumpShip.run(request({
+  await expect(jumpShip.run(vesselRequest({
     sessionId: 's1', instanceId: 'bridge', shipId: 'icebreaker',
     requestId: `ram-scoop-denied-${_label}`, destination: '5143',
   }))).resolves.toMatchObject({ status: 'jumped' });
@@ -2988,7 +2993,7 @@ it('ignores a client-supplied Jump Drive integrity result and replays the server
     integrityRoll: 6, status: 'jumped', result: 'jumped',
   };
 
-  const committed = await jumpShip.run(request(command));
+  const committed = await jumpShip.run(vesselRequest(command));
   expect(committed).toMatchObject({ status: 'drive-failure', shipId: 'aegis', failureRequestId: 'forged-integrity' });
   expect(mock.randomInt).toHaveBeenCalledOnce();
   const receipt = mock.set.mock.calls.find(([path]) =>
@@ -2998,7 +3003,7 @@ it('ignores a client-supplied Jump Drive integrity result and replays the server
   mock.set.mockClear();
   mock.randomInt.mockClear();
 
-  await expect(jumpShip.run(request({ ...command, integrityRoll: 5 }))).resolves.toEqual(committed);
+  await expect(jumpShip.run(vesselRequest({ ...command, integrityRoll: 5 }))).resolves.toEqual(committed);
   expect(mock.randomInt).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
@@ -3059,7 +3064,7 @@ it('denies a player operating a different ship even with a valid printed destina
     return { exists: true, get: (key: string) => key === 'activeRoleIds' ? undefined : undefined };
   });
 
-  await expect(jumpShip.run(request({ ...data, destination: '5143' }))).rejects.toMatchObject({
+  await expect(jumpShip.run(vesselRequest({ ...data, destination: '5143' }))).rejects.toMatchObject({
     code: 'permission-denied',
   });
   expect(mock.update).not.toHaveBeenCalled();
@@ -3070,8 +3075,8 @@ for (const craftId of ['warrior', 'capybara-small'] as const) {
   it(`blocks a core host from carrying mission-bound ${craftId} through a jump`, async () => {
     mock.smallShipStates = { [craftId]: emptySmallShipState(craftId, 'aegis') };
     mock.missionCraftCommitments = { [craftId]: { missionId: 'mission-1', sourceCycle: 1 } };
-    await expect(jumpShip.run(request({ ...data, destination: '1413' }))).rejects.toThrow(/committed.*away mission/i);
-    await expect(moveShipToLocation.run(request({ ...data, requestId: 'held-relocation', destination: '1413' }))).rejects.toThrow(/committed.*away mission/i);
+    await expect(jumpShip.run(vesselRequest({ ...data, destination: '1413' }))).rejects.toThrow(/committed.*away mission/i);
+    await expect(moveShipToLocation.run(vesselRequest({ ...data, requestId: 'held-relocation', destination: '1413' }))).rejects.toThrow(/committed.*away mission/i);
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.randomInt).not.toHaveBeenCalled();
@@ -3320,7 +3325,7 @@ it('publishes remaining pursuit-emergency authority after a host jump and clears
     type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
     navigationRevision: 0, groupIds: ['fleet-1', 'fleet-2'], openedAt: '2026-09-06T12:10:07.000Z',
   };
-  const reply = await jumpShip.run(request({
+  const reply = await jumpShip.run(vesselRequest({
     ...data, requestId: 'remaining-group-emergency-projection', destination: '5143', emergency: true,
   }));
   expect(reply).toHaveProperty('pursuitEmergencyWindow.status', 'offered');
@@ -3340,7 +3345,7 @@ it('publishes remaining pursuit-emergency authority after a host jump and clears
   mock.pursuitEmergencyWindow = undefined;
   mock.pursuitGroups = { 'fleet-1': 2, 'fleet-2': 2 };
   mock.set.mockClear();
-  await jumpShip.run(request({ ...data, requestId: 'resolved-window-projection', destination: '5143' }));
+  await jumpShip.run(vesselRequest({ ...data, requestId: 'resolved-window-projection', destination: '5143' }));
   const resolved = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/gmDiscovery/current')?.[1];
   expect(resolved).toHaveProperty('pursuitEmergencyWindow', 'delete-field');
 });
@@ -3387,7 +3392,7 @@ describe('Quellon Explorer jump authority', () => {
   it('lets the seated Quellon Explorer commit one Quellon jump and replays a retry without a second jump', async () => {
     seatExplorer();
 
-    const committed = await jumpShip.run(request(explorerCommand));
+    const committed = await jumpShip.run(vesselRequest(explorerCommand));
     expect(committed).toMatchObject({
       status: 'jumped', shipId: 'quellon', origin: '0000', destination: '5143',
       length: 'short', fuelCost: 2, remainingFuel: 4,
@@ -3411,7 +3416,7 @@ describe('Quellon Explorer jump authority', () => {
     mock.set.mockClear();
     mock.randomInt.mockClear();
 
-    await expect(jumpShip.run(request(explorerCommand))).resolves.toEqual(committed);
+    await expect(jumpShip.run(vesselRequest(explorerCommand))).resolves.toEqual(committed);
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.randomInt).not.toHaveBeenCalled();
@@ -3420,7 +3425,7 @@ describe('Quellon Explorer jump authority', () => {
   it('rejects the Quellon Explorer jumping another ship without any write', async () => {
     seatExplorer();
 
-    await expect(jumpShip.run(request({ ...explorerCommand, shipId: 'aegis' }))).rejects.toMatchObject({
+    await expect(jumpShip.run(vesselRequest({ ...explorerCommand, shipId: 'aegis' }))).rejects.toMatchObject({
       code: 'permission-denied',
     });
     expect(mock.update).not.toHaveBeenCalled();
@@ -3430,7 +3435,7 @@ describe('Quellon Explorer jump authority', () => {
   it('rejects a caller who is not a session member without any write', async () => {
     seatExplorer({ memberUid: 'u1' });
 
-    await expect(jumpShip.run(request(explorerCommand, 'outsider'))).rejects.toMatchObject({
+    await expect(jumpShip.run(vesselRequest(explorerCommand, 'outsider'))).rejects.toMatchObject({
       code: 'permission-denied',
     });
     expect(mock.update).not.toHaveBeenCalled();
@@ -3606,7 +3611,7 @@ describe('pursuit never threatens a fleet group whose ships have all left play (
       type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
       navigationRevision: 0, groupIds: ['fleet-1', 'fleet-2'], openedAt: '2026-09-06T12:10:07.000Z',
     };
-    const reply = await jumpShip.run(request({
+    const reply = await jumpShip.run(vesselRequest({
       ...data, requestId: 'left-play-group-after-emergency', destination: '5143', emergency: true,
     }));
     expect(reply).toMatchObject({ status: 'jumped', emergency: true, pursuitEmergencyWindowCleared: true });
@@ -3909,7 +3914,7 @@ describe('a pursuit-limit failure ledger counts the ship at its population after
     mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
       .filter((systemId) => systemId !== 'storage' && systemId !== 'jump-drive'), destroyed: false } };
 
-    await jumpShip.run(request({ ...data, requestId: 'emergency-then-limit', destination: '5143', emergency: true }));
+    await jumpShip.run(vesselRequest({ ...data, requestId: 'emergency-then-limit', destination: '5143', emergency: true }));
 
     const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
     expect(session).toMatchObject({
@@ -4083,10 +4088,10 @@ describe('pursuit changes once per fleet-group jump, by the distance the group g
       mock.coordinates = { dione: '5143' };
       mock.pursuitGroups = { 'fleet-1': 1 };
       if (route === 'a facilitator move') {
-        await expect(moveShipToLocation.run(request({ ...data, requestId: 'follow-move', destination: '5143' })))
+        await expect(moveShipToLocation.run(vesselRequest({ ...data, requestId: 'follow-move', destination: '5143' })))
           .resolves.toMatchObject({ destination: '5143' });
       } else if (route === 'a ship jump') {
-        await expect(jumpShip.run(request({ ...data, requestId: 'follow-jump', destination: '5143' })))
+        await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'follow-jump', destination: '5143' })))
           .resolves.toMatchObject({ status: 'jumped', destination: '5143' });
       } else {
         mock.jumpStates = { aegis: { lastFailureRequestId: 'follow-failure' } };
@@ -4110,7 +4115,7 @@ describe('pursuit changes once per fleet-group jump, by the distance the group g
       .map((shipId) => [shipId, '5143']));
     // Cycle 3 at depth 1: 6 - 1 = 5. At depth 2 it is 6 - 2 = 4.
     mock.pursuitGroups = { 'fleet-1': 5 };
-    await expect(moveShipToLocation.run(request({ ...data, requestId: 'deeper-move', destination: '9997' })))
+    await expect(moveShipToLocation.run(vesselRequest({ ...data, requestId: 'deeper-move', destination: '9997' })))
       .resolves.toMatchObject({ destination: '9997' });
     expect(navigationPursuit()).toEqual({ 'fleet-1': 4 });
   });
@@ -4127,7 +4132,7 @@ describe('a movement rise to pursuit 10 offers the emergency decision after othe
     mock.jumpStates = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
       .map((shipId) => [shipId, { lastJumpTurn: 1 }]));
 
-    const reply = await jumpShip.run(request({ ...data, requestId: 'retreat-to-start', destination: '0000' }));
+    const reply = await jumpShip.run(vesselRequest({ ...data, requestId: 'retreat-to-start', destination: '0000' }));
 
     expect(reply).toMatchObject({ status: 'jumped', destination: '0000',
       pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1 } });
@@ -4141,7 +4146,7 @@ describe('a movement rise to pursuit 10 offers the emergency decision after othe
     mock.jumpStates = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
       .map((shipId) => [shipId, { emergencyJumpUsed: true }]));
 
-    const reply = await jumpShip.run(request({ ...data, requestId: 'last-emergency-left', destination: '0000' }));
+    const reply = await jumpShip.run(vesselRequest({ ...data, requestId: 'last-emergency-left', destination: '0000' }));
 
     expect(reply).toMatchObject({ status: 'jumped',
       pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1 } });
@@ -4160,7 +4165,7 @@ describe('a facilitator move that raises a group to pursuit 10 opens the decisio
     mock.coordinate = '5143';
     mock.pursuitGroups = { 'fleet-1': 9 };
 
-    const reply = await moveShipToLocation.run(request({ ...data, requestId: 'move-back-to-start', destination: '0000' }));
+    const reply = await moveShipToLocation.run(vesselRequest({ ...data, requestId: 'move-back-to-start', destination: '0000' }));
 
     expect(reply).toMatchObject({ destination: '0000',
       pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1 } });
@@ -4178,7 +4183,7 @@ describe('a facilitator move that raises a group to pursuit 10 opens the decisio
     mock.jumpStates = Object.fromEntries(['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
       .map((shipId) => [shipId, { emergencyJumpUsed: true }]));
 
-    const reply = await moveShipToLocation.run(request({ ...data, requestId: 'move-back-no-emergency', destination: '0000' }));
+    const reply = await moveShipToLocation.run(vesselRequest({ ...data, requestId: 'move-back-no-emergency', destination: '0000' }));
 
     // The reply's phase is its action envelope's; the outcome and the session say the game ended.
     expect(reply).toMatchObject({ gameOutcome: { cause: 'pursuit-limit', cycle: 1 } });
@@ -4264,7 +4269,7 @@ it('measures a facilitator move from the ships still in play, not a destroyed de
   mock.damage = { quellon: { damagedSystemIds: [], destroyed: true } };
   mock.pursuitGroups = { 'fleet-1': 3 };
 
-  await moveShipToLocation.run(request({ ...data, requestId: 'move-past-wreck', destination: '9997' }));
+  await moveShipToLocation.run(vesselRequest({ ...data, requestId: 'move-past-wreck', destination: '9997' }));
 
   // Credited 6, now 2 in play (AEGIS at 9997): 3 + 4.
   expect(mock.set).toHaveBeenCalledWith('sessions/s1/serverState/navigation', expect.objectContaining({
@@ -4400,7 +4405,7 @@ it('refuses a facilitator move while the pursuit emergency decision is open and 
     navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
   };
 
-  await expect(moveShipToLocation.run(request({ ...data, requestId: 'move-during-window', destination: '9997' })))
+  await expect(moveShipToLocation.run(vesselRequest({ ...data, requestId: 'move-during-window', destination: '9997' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
@@ -4574,4 +4579,16 @@ describe('the cycle holds while a fleet group has ships in more than one system 
     leavePlay();
     await expect(advance('left-play-ship')).resolves.toMatchObject({ currentTurn: 3 });
   });
+});
+
+// #115 (P635): a new jump or chart move names the vessel revision it was written against.
+it.each([
+  ['jumpShip', () => jumpShip.run(request({ ...data, requestId: 'no-revision-jump', destination: '5143' }))],
+  ['moveShipToLocation', () => moveShipToLocation.run(request({ ...data, requestId: 'no-revision-move', destination: '5143' }))],
+] as const)('refuses a new %s that omits its expected revision, before any write', async (_name, run) => {
+  await expect(run()).rejects.toMatchObject({
+    code: 'invalid-argument', details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });

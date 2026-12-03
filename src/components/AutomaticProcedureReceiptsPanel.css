@@ -12,6 +12,22 @@
   width: 100%;
 }
 
+/* Each audience keeps its own heading and scroll, so rulings never bury automatic receipts. */
+.automatic-receipts-panel__group + .automatic-receipts-panel__group {
+  border-top: 1px solid var(--cic-rule);
+  margin-top: 1rem;
+  padding-top: 1rem;
+}
+
+/* An audience heading labels structure, so it is amber, set above the receipt titles. */
+.automatic-receipts-panel .automatic-receipts-panel__group > h4 {
+  margin: 0 0 0.5rem;
+  color: var(--cic-amber);
+  font-size: 0.8125rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
 .automatic-receipts-panel__list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -24,7 +40,8 @@
 }
 
 .automatic-receipts-panel__receipt dd,
-.automatic-receipts-panel__receipt h4,
+.automatic-receipts-panel__receipt h5,
+.automatic-receipts-panel__receipt h6,
 .automatic-receipts-panel__receipt p {
   margin: 0;
   overflow-wrap: anywhere;

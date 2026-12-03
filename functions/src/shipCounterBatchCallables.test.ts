@@ -52,9 +52,10 @@ import {
 } from './index';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
-  const withRevision = data.counter === undefined || data.expectedRevision !== undefined
+  // #115: every new command carries the vessel revision its console observed.
+  const withRevision = 'expectedRevision' in data
     ? data
-    : { ...data, expectedRevision: 0 };
+    : { ...data, expectedRevision: data.counter === undefined ? mock.revision : 0 };
   return callableRequest(withRevision.requestId === undefined
     ? { ...withRevision, requestId: 'test-counter' }
     : withRevision, uid);
@@ -724,4 +725,25 @@ it('keeps ordered GM counter steps and the applied result in one facilitator-onl
     result: committed,
     redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
   });
+});
+
+// #115 (P635): a new counter command names the vessel revision it was written against.
+it.each([
+  ['adjustShipResource', () => adjustShipResource.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', resourceId: 'fuel', delta: 1,
+    requestId: 'no-revision-resource', expectedRevision: undefined,
+  }))],
+  ['adjustShipUnrest', () => adjustShipUnrest.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', delta: -1, requestId: 'no-revision-unrest', expectedRevision: undefined,
+  }))],
+  ['dismissUnrestAlert', () => {
+    mock.unrestAlerts = { dione: dioneUnrestAlert };
+    return dismissUnrestAlert.run(request({ ...dismissal, requestId: 'no-revision-dismiss', expectedRevision: undefined }));
+  }],
+] as const)('refuses a new %s that omits its expected revision, before any write', async (_name, run) => {
+  await expect(run()).rejects.toMatchObject({
+    code: 'invalid-argument', details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });

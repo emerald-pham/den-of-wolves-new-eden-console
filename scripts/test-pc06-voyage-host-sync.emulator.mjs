@@ -92,7 +92,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
     assert.ok(hostDestination, 'the locked chart supplies a host destination from the stranded host coordinate');
     const jumpCommand = {
       sessionId: id, instanceId: 'bridge', shipId: 'aegis',
-      destination: hostDestination, requestId: 'host-jump-before-redock',
+      destination: hostDestination, requestId: 'host-jump-before-redock', expectedRevision: 0,
     };
 
     try {
@@ -180,7 +180,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       });
       await jumpShip.run(request(gm, {
         sessionId: id, instanceId: 'bridge', shipId: 'dione',
-        destination: otherHostDestination, requestId: 'ordinary-navigation-after-voyage-sync',
+        destination: otherHostDestination, requestId: 'ordinary-navigation-after-voyage-sync', expectedRevision: 0,
       }));
       assert.deepEqual((await privateMovement.get()).get('movementState'), {
         ...movement, coordinate: hostDestination, revision: 1,
@@ -409,7 +409,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
 
       const reply = await jumpShip.run(request(gm, {
         sessionId: id, instanceId: 'bridge', shipId: 'aegis', destination: '5143',
-        requestId, emergency: true,
+        requestId, expectedRevision: 0, emergency: true,
       }));
       assert.equal(reply.status, 'jumped');
       assert.equal(reply.emergency, true);

@@ -100,7 +100,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       }
       assert.deepEqual((await session.get()).get('missionCraftCommitments'), {
         starlight: { missionId, sourceCycle: 2 }, highwall: { missionId, sourceCycle: 2 } });
-      await assert.rejects(jumpShip.run(request('gm', { sessionId: id, instanceId: 'bridge', requestId: 'held-host', shipId: 'aegis', destination: '5143' })), /committed.*away mission/i);
+      await assert.rejects(jumpShip.run(request('gm', { sessionId: id, instanceId: 'bridge', requestId: 'held-host', shipId: 'aegis', destination: '5143', expectedRevision: 0 })), /committed.*away mission/i);
       const send = async (uid, type, fields = {}) => {
         const revision = (await missionRef.get()).get('revision');
         return commitAwayMissionLifecycleCommand.run(request(uid, { sessionId: id, missionId, requestId: `${type}-${revision}`,
@@ -133,7 +133,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.deepEqual((await session.get()).get('missionCraftCommitments'), {
         starlight: { missionId, sourceCycle: 2 }, highwall: { missionId, sourceCycle: 2 } });
       const movementAfterResolution = request('gm', { sessionId: id, instanceId: 'bridge',
-        requestId: 'host-movement-after-resolution', shipId: 'aegis', destination: '0000' });
+        requestId: 'host-movement-after-resolution', shipId: 'aegis', destination: '0000', expectedRevision: 0 });
       await assert.rejects(moveShipToLocation.run(movementAfterResolution), /committed.*away mission/i);
       await assert.rejects(moveShipToLocation.run(movementAfterResolution), /committed.*away mission/i);
       assert.equal((await navigationRef.get()).get('shipGalacticCoordinates.aegis'), initialCoordinates.aegis);

@@ -4578,7 +4578,7 @@ it('allows an entitled player travel-lock action without the obsolete Turn 0 gat
   mock.activeConsoleRoleId = 'admiral';
   mock.currentTurn = 0;
   await expect(setShipConsoleLock.run(request({
-    sessionId: 's1', shipId: 'aegis', locked: true, requestId: 'lock-turn-zero',
+    sessionId: 's1', shipId: 'aegis', locked: true, requestId: 'lock-turn-zero', expectedRevision: 0,
   }))).resolves.toMatchObject({ locked: true });
   expect(mock.update).toHaveBeenCalled();
 });
@@ -5005,3 +5005,14 @@ it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
     expect(mock.update).not.toHaveBeenCalled();
   },
 );
+
+// #115 (P635): a new travel-lock change names the vessel revision it was written against.
+it('refuses a new setShipConsoleLock that omits its expected revision, before any write', async () => {
+  await expect(setShipConsoleLock.run(request({
+    sessionId: 's1', instanceId: 'bridge', shipId: 'aegis', locked: true, requestId: 'no-revision-lock',
+  }))).rejects.toMatchObject({
+    code: 'invalid-argument', details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});

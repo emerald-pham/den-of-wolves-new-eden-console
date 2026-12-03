@@ -8561,6 +8561,7 @@ export const transferShuttleCargoCommand = onCall<{
       audit: {
         action: 'shuttle-cargo-transfer',
         classifyReplay: () => receiptBoundReplayAudit(actionAudit, auditBinding.revision),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       step: (): CommandStepResult<ShuttleCargoTransferReply> => {
         const { group: record, rawDockings, control } = cargoState();
@@ -8610,7 +8611,6 @@ export const transferShuttleCargoCommand = onCall<{
             revision: auditBinding.revision,
             actorRoleId: actionAuditActorRoleId(actor),
             phase: vesselActionPhase(session),
-            detail: { choice: fingerprint.payload, result: reply },
           },
         };
       },
@@ -9210,6 +9210,7 @@ export const repairConsolesFromBlacksmith = onCall<{
       audit: {
         action: 'blacksmith-repair',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as BlacksmithRepairReply).repairRevision),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
@@ -9267,7 +9268,6 @@ export const repairConsolesFromBlacksmith = onCall<{
             revision: reply.repairRevision,
             actorRoleId: actionAuditActorRoleId(actor),
             phase: vesselActionPhase(session),
-            detail: { choice: fingerprint.payload, result: reply },
           },
         };
       },
@@ -9509,6 +9509,7 @@ export const repairConsolesFromPhilia = onCall<{
       audit: {
         action: 'philia-repair',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as PhiliaRepairReply).repairRevision),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
@@ -9566,7 +9567,6 @@ export const repairConsolesFromPhilia = onCall<{
             revision: reply.repairRevision,
             actorRoleId: actionAuditActorRoleId(actor),
             phase: vesselActionPhase(session),
-            detail: { choice: fingerprint.payload, result: reply },
           },
         };
       },
@@ -9713,6 +9713,7 @@ export const repairConsolesFromMacaw = onCall<{
       audit: {
         action: 'macaw-repair',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as MacawRepairCallableReply).repairRevision),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
@@ -9757,7 +9758,6 @@ export const repairConsolesFromMacaw = onCall<{
             revision: reply.repairRevision,
             actorRoleId: actionAuditActorRoleId(actor),
             phase: vesselActionPhase(session),
-            detail: { choice: fingerprint.payload, result: reply },
           },
         };
       },
@@ -10214,6 +10214,7 @@ export const repairConsolesFromChacau = onCall(async request => {
       audit: {
         action: 'chacau-repair',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as ChacauRepairReply).repairRevision),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
@@ -10258,7 +10259,6 @@ export const repairConsolesFromChacau = onCall(async request => {
             revision: reply.repairRevision,
             actorRoleId: actionAuditActorRoleId(actor),
             phase: vesselActionPhase(session),
-            detail: { choice: fingerprint.payload, result: reply },
           },
         };
       },
@@ -43389,6 +43389,7 @@ export const addShipDamage = onCall<{
         classifyReplay: (result) => shipDamageReplayAudit(
           result, uid, change.shipId, identity.requestId, identity.expectedRevision,
         ),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
         const writes = recordCommandWrites();
@@ -43403,7 +43404,6 @@ export const addShipDamage = onCall<{
             revision,
             actorRoleId: vesselActorRoleId(player),
             phase: vesselActionPhase(session),
-            detail: { choice: fingerprint.payload, result },
           },
         });
         drawEntropy ??= randomInt(0, entropyRange);
@@ -44254,6 +44254,7 @@ export const buildFighter = onCall<{
         classifyReplay: (result) => fighterConstructionReplayAudit(
           result, uid, change.sessionId, identity.requestId, change.wingId, change.expectedRevision,
         ),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       // The declared hold keeps a launched wing's strength fixed at the combat
       // table until the attack releases the fleet; the module enforces it.
@@ -44328,7 +44329,6 @@ export const buildFighter = onCall<{
             revision,
             actorRoleId: committed.actorRoleId,
             phase: committed.phase,
-            detail: { choice: fingerprint.payload, result: committed },
           },
         };
       },
@@ -44813,6 +44813,11 @@ export const runHighwallMining = onCall<{
       audit: {
         action: 'highwall-mining',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as HighwallMiningReply).revision),
+        // The host the reply's envelope names is the dock the roll was made at.
+        detail: (reply) => ({
+          choice: { resource: data.resource, hostShipId: (reply as HighwallMiningReply).hostShipId ?? null, cycle: data.expectedCycle },
+          result: reply,
+        }),
       },
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       receiptFields: {
@@ -44872,10 +44877,6 @@ export const runHighwallMining = onCall<{
               ? current.player.get('activeConsoleRoleId')
               : null,
             phase: current.session.get('phase'),
-            detail: {
-              choice: { resource: data.resource, hostShipId: current.hostShipId, cycle: data.expectedCycle },
-              result: reply,
-            },
           },
         };
       },

@@ -5829,6 +5829,49 @@ it('projects only complete facilitator automatic-procedure receipts from the ser
   expect(unsubscribeSpies[0]).toHaveBeenCalledTimes(1);
 });
 
+it('keeps automatic receipts in view however many facilitator rulings arrive (#115)', () => {
+  const { callbacks, errors, unsubscribeSpies } = captureSessionListener();
+  vi.mocked(where).mockClear();
+  const onDetails = vi.fn();
+  const stop = subscribeGmActionAuditDetails('s1', onDetails);
+  // Each audience has its own newest-first page, so counter clicks cannot crowd out automatic receipts.
+  expect(callbacks).toHaveLength(2);
+  expect(where).toHaveBeenCalledWith('resolutionSource', 'in', ['server-random', 'server-rules']);
+  expect(where).toHaveBeenCalledWith('resolutionSource', '==', 'facilitator');
+  const base = {
+    schemaVersion: 1, sessionId: 's1', actorUid: 'holder', revision: 2, audience: 'facilitator',
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: '2026-11-14T12:00:00.000Z',
+  };
+  const automatic = {
+    ...base, action: 'blacksmith-repair', requestId: 'repair-1', resolutionSource: 'server-rules',
+    choice: { hostShipId: 'icebreaker' }, result: { status: 'committed' },
+  };
+  const rulings = Array.from({ length: 40 }, (_, index) => ({
+    ...base, action: 'ship-resource-adjustment', requestId: `click-${index}`, resolutionSource: 'facilitator',
+    choice: { shipId: 'aegis', resourceId: 'fuel', delta: 1 }, result: { amount: index },
+  }));
+  const publish = (listener: number, docs: readonly Record<string, unknown>[]) => callbacks[listener]?.({
+    metadata: { fromCache: false },
+    docs: docs.map((data) => ({ id: String(data.requestId), data: () => data })),
+  });
+
+  publish(0, [automatic]);
+  publish(1, rulings);
+  const shown = onDetails.mock.lastCall?.[0] as readonly { requestId: string; resolutionSource: string }[];
+  expect(shown).toHaveLength(41);
+  expect(shown.filter((detail) => detail.resolutionSource === 'facilitator')).toHaveLength(40);
+  expect(shown.map((detail) => detail.requestId)).toContain('repair-1');
+
+  // One audience failing (for example while its index builds) leaves the other in view.
+  errors[1]?.(new Error('index building'));
+  expect((onDetails.mock.lastCall?.[0] as readonly { requestId: string }[]).map((detail) => detail.requestId))
+    .toEqual(['repair-1']);
+  stop();
+  expect(unsubscribeSpies[0]).toHaveBeenCalledTimes(1);
+  expect(unsubscribeSpies[1]).toHaveBeenCalledTimes(1);
+  expect(onDetails).toHaveBeenLastCalledWith([]);
+});
+
 it('reads which ships reached New Eden and drops a malformed closure (#580)', () => {
   const value = sessionFrom('closures', {
     ...sessionData(12),

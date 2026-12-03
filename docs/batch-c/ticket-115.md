@@ -9,18 +9,20 @@ both serving prompt P635. Branch `ticket/115-receipts`; worktree
 test committed before its code, in a separate commit, with the red observed.
 
 Evidence class: local Functions unit tests (mocked Firestore), the shared
-command-receipt cases on the in-memory fake and the Firestore emulator, and
-the rules emulator. None of this is deployed gameplay, CI or production
-evidence.
+command-receipt cases on the in-memory fake and the Firestore emulator, the
+rules emulator, native emulator runners, web unit tests and a local rendered
+fixture of the GM receipts panel. None of this is deployed gameplay, CI or
+production evidence.
 
 ## Checklist
 
 | Item | Result | Commits (test → code) |
 |---|---|---|
 | J2: the eight facilitator-ruling families (rule call, destroyed-ship store scavenge, resource, unrest and population adjustments, ordered counter batch, fighter-wing count, repair all damage) keep the facilitator's choice and the committed result for the facilitator audience | Built | `cf678da59` → `7868243a7` |
-| J2: receipts committed before their action kept a detail gain it | Built for an exact committed replay of an action that declares its detail (the seven envelope-audited ruling families above and the service-shuttle recharge). Not built: a session-wide sweep, and replay backfill for the other automatic families and the rule call (see Remainder) | `cf678da59` → `7868243a7`; `66f6dc6f5` → `8278c5bf1` |
+| J2: receipts committed before their action kept a detail gain it | Built for an exact committed replay of every envelope-audited family: the seven ruling families, the service-shuttle recharge, shuttle cargo, Blacksmith, Philia, Macaw and Chacau repairs, ship damage, fighter construction, and derivations for Highwall mining, Ally repair and the Ring procedures. Not built: the rule call (commit only) and a session-wide sweep, which P635 does not require (see Decisions) | `cf678da59` → `7868243a7`; `66f6dc6f5` → `8278c5bf1`; `34807fa68` → `23c081e32` |
 | J2: no duplicate record under optional GM concurrency | Unchanged and still covered: a detail is written only inside the committing transaction or the replay that confirms its audit, keyed by the request id | — |
-| J2.2 follow-up: vessel actions that still accept an omitted `expectedRevision` | Not built (see Remainder) | — |
+| J2.2 follow-up: vessel actions that still accept an omitted `expectedRevision` | Built: the nine rows require it and `legacy-optional` is retired; test and runner references were updated first in test-only commits | `f38648831`, `6fcc2ef05` → `06a26c8f7`; `b48f267ba` (runner missed by the first sweep) |
+| GM receipts panel: rulings must not push automatic receipts out | Built: automatic procedures and facilitator rulings each read their own newest-40 page and sit under their own heading; the composite index is declared | `6ebb7bf5c` → `4235e4982`; `2a73e5c55` → `e11b8233d`; `fb3bdac35` (rendered-check styling) |
 | J1.3 "shuttle service" | Provisional reading recorded below; the recharge's detail now also backfills on replay | `66f6dc6f5` → `8278c5bf1` |
 
 ## What changed
@@ -42,8 +44,32 @@ evidence.
   backfilled it adds a missing detail once from the bound request and stored
   reply. A stored detail is kept as committed; a stale, no-op or
   never-audited reply gets none; a preflight that would have to write leaves
-  it to the transaction. Declaring a detail and also returning one from the
-  step is refused as a programming error.
+  it to the transaction. When a step also returns a detail at commit, the
+  step's wins (the Ring procedures use this); the declaration is then used
+  only on replay.
+- **Derived details.** Highwall mining rebuilds its choice from the request,
+  the reply's host ship and the cycle. Ally repair moved its detail to the
+  declaration. The Ring procedures rebuild theirs from the committed
+  `candidateCalculationAudits/{requestId}` record, read in the replay
+  transaction; without that record the detail stays absent rather than
+  inventing a calculation.
+- **Required revisions.** `adjustShipPopulation`, `adjustShipResource`,
+  `adjustShipUnrest`, `dismissPopulationAlert`, `dismissUnrestAlert`,
+  `jumpShip`, `moveShipToLocation`, `repairAllShipDamage` and
+  `setShipConsoleLock` now refuse a new command without `expectedRevision`
+  (`invalid-argument`, `admissionDenial: 'missing-revision'`) before any
+  write. An exact replay of a receipt stored without one is answered before
+  the check and still replays. No row used `legacy-optional` after this, so
+  the rule, its envelope branch and the three shared-table rows that modelled
+  it were retired. The web client already sent a revision on every path.
+- **GM receipts panel.** `subscribeGmActionAuditDetails` opens two pages of
+  `actionAuditDetails`, each `orderBy('createdAt', 'desc')` with `limit(40)`:
+  `resolutionSource in ['server-random', 'server-rules']` and
+  `resolutionSource == 'facilitator'`. A failed page empties only its own
+  audience. The panel files them under "Automatic procedures" and
+  "Facilitator rulings". `firestore.indexes.json` gains the
+  `(resolutionSource ASC, createdAt DESC)` collection index the pages need;
+  until it builds after deploy, each page fails closed to its empty state.
 
 ## Decisions
 
@@ -58,6 +84,18 @@ evidence.
   replay over facilitator-only data would be harsher than the record is worth.
 - The rule call keeps writing its own audit outside the envelope, so its
   detail is written at commit only.
+- **Replay-time backfill meets P635; no whole-session sweep.** P635's
+  acceptance (#66) asks that automatic procedure receipts include the choice
+  or ruling, calculations, consequences and correct audience without
+  duplicates; J2 (#115) excludes "unbounded migration". Every receipt
+  committed from this release carries its detail at commit; an older receipt
+  regains it, exactly, the first time it is replayed, from its own bound
+  request and stored reply. A sweep would add a new privileged write surface
+  (an admin script or a facilitator callable) for records the acceptance does
+  not ask to rewrite, so none is built.
+- Retiring the three `legacy-optional` rows of the shared receipt table is a
+  test change with a reason, not a deletion to pass: the rule they modelled no
+  longer exists.
 
 ## Seams tested
 
@@ -73,7 +111,17 @@ evidence.
   replay and nothing on the next; a recharge receipt with its detail removed
   regains the committed detail on replay.
 - Rules: existing entitled/denied read pair for `actionAuditDetails`; no new
-  test (the boundary is path-wide and unchanged).
+  test (the boundary is path-wide and unchanged; the panel's filtered pages
+  read the same path).
+- Callable boundary for the nine vessel commands: a new command without a
+  revision is refused before any write (`jumpCallable`,
+  `shipCounterBatchCallables`, `shipPopulationCallables`, `shipDamageCallable`,
+  `maintenanceCallable` tests), and `actionAdmission.test.ts` holds the nine
+  rows at `required` with no `legacy-optional` row.
+- Consumer: `firestore.test.ts` shows 40 facilitator rulings leave the
+  automatic receipt in view and one failed page leaves the other;
+  `AutomaticProcedureReceiptsPanel.test.tsx` shows the two headings and their
+  separate empty states; `releasePipeline.test.ts` holds the index.
 
 ## J1.3 — "shuttle service" is the service-shuttle recharge (provisional)
 
@@ -88,26 +136,27 @@ evidence.
 
 ## Remainder
 
-- **Required revisions (J2.2 follow-up).** Nine admission rows still declare
-  `revision: 'legacy-optional'`: `adjustShipPopulation`, `adjustShipResource`,
-  `adjustShipUnrest`, `dismissPopulationAlert`, `dismissUnrestAlert`,
-  `jumpShip`, `moveShipToLocation`, `repairAllShipDamage`,
-  `setShipConsoleLock` (the PC10.4 record counted thirteen; these nine are
-  what the table declares today). The web client already sends a revision for
-  each, but about 80 references in runners and emulator scripts and about 40
-  Functions unit-test references call them, so making them `required` is its
-  own slice with the native reruns #657 names.
-- **Replay backfill for the other automatic families.** Shuttle cargo,
-  Blacksmith, Philia, Macaw and Chacau repairs, ship damage and fighter
-  construction still return their detail from the step; moving each to the
-  declaration (one line, plus a legacy-replay test) gives their pre-0.5.78
-  receipts the same backfill. Highwall mining, Ally repair and the Ring
-  procedures build a different detail and need their own derivation.
-- **Session-wide sweep.** Backfill happens only when a receipt is replayed. A
-  sweep of stored receipts needs either an owner-run admin script or a new
-  facilitator callable; neither is built.
-- **GM panel volume.** Counter clicks now add detail receipts, and the
-  Automatic procedure receipts panel shows the 40 newest, so frequent
-  corrections can push automatic receipts out of view. Its heading also says
-  "automatic" while rulings are labelled "facilitator" per receipt. Both are
-  UI follow-ups.
+- **Rule-call replay backfill.** `authorFacilitatorRuleCall` writes its own
+  audit outside the envelope, so its detail is written at commit only.
+- **Native runners for #657.** Edited here and rerun locally on row 5:
+  `test-pc06-jump-system`, `test-pc06-mission-transaction`,
+  `test-pc06-voyage-host-sync` (all pass), `test-pc10-1-explorer-discovery`
+  and `test-pc06-demo` (each fails the same assertions on the pre-slice
+  commit `23c081e32`: explorer tests 2 and 3; Demo's foreign-actor case gets
+  `FAILED_PRECONDITION` instead of `PERMISSION_DENIED`). Unchanged runners
+  that call the nine commands and already send a revision, for #657 to rerun:
+  `test-pc05-jump-concurrency`, `test-pc07-split-http`,
+  `test-pc07-unavailable-eo-press-http`, `test-pc08-composed-attack-http`,
+  `test-pc08-boarding-carryover-http`, `test-pc08-dradis-shuttle-airspace-http`,
+  `test-pc09-authenticated-recovery`, `test-pc10-3-private-audiences-http`,
+  `test-pc10-3-reconnect`, `test-pc10-3-mission-reconnect`,
+  `test-pc10-5-station`, `test-pc10-6-ring-v1`, `test-pc10-7-craft`,
+  `test-pc10-7-base-game`, `test-pc10-7-base-sparse`, `test-pc10-8-capybara`,
+  `wolf-attack-driver`, `pc09-p-station-producer-auth-proof`,
+  `pc09-ordinary-return-rebuild-proof`, `pc09-ordinary-return-rebuild-positive-proof`,
+  `pc10-base-gameplay-composed-post-combat`, `prompt-638-capacity-rehearsal`,
+  `prompt-639-browser-capacity`, and the client-driven
+  `pc10-member-gm-lifecycle-ui-proof`, `pc10-pending-procedure-ui-proof` and
+  `qualification/pc11-three-actor-trade-philia`.
+- **Index build.** The new composite index deploys with the Firestore target;
+  until it is built, both receipt pages show their empty states.

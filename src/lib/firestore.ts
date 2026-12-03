@@ -16,6 +16,7 @@ import {
   type CollectionReference,
   type DocumentData,
   type Query,
+  type QueryFieldFilterConstraint,
   type Unsubscribe,
   type Firestore,
 } from 'firebase/firestore';
@@ -5304,34 +5305,47 @@ function gmActionAuditDetail(value: unknown, sessionId: string): GmActionAuditDe
   };
 }
 
-/** Subscribe to facilitator-only automatic-procedure receipts; clients cannot write these records. */
+/**
+ * Subscribe to facilitator-only procedure receipts; clients cannot write these
+ * records. Automatic procedures (server rules or server randomness) and
+ * facilitator rulings each read their own newest page, so a run of counter
+ * clicks cannot push automatic receipts out of view. A failed page (for
+ * example while its index builds) empties only that audience.
+ */
 export function subscribeGmActionAuditDetails(
   sessionId: string,
   onDetails: (details: readonly GmActionAuditDetail[]) => void,
 ): Unsubscribe {
   let subscribed = true;
+  const pages: [readonly GmActionAuditDetail[], readonly GmActionAuditDetail[]] = [[], []];
+  const publish = () => {
+    if (subscribed) onDetails([...pages[0], ...pages[1]]);
+  };
   onDetails([]);
-  const unsubscribe = onSnapshot(
-    query(
-      collection(db(), `sessions/${sessionId}/actionAuditDetails`),
-      orderBy('createdAt', 'desc'),
-      limit(40),
-    ),
+  const details = collection(db(), `sessions/${sessionId}/actionAuditDetails`);
+  const listen = (audience: QueryFieldFilterConstraint, page: 0 | 1) => onSnapshot(
+    query(details, audience, orderBy('createdAt', 'desc'), limit(40)),
     { includeMetadataChanges: true },
     (snapshot) => {
       if (!subscribed || snapshot.metadata?.fromCache === true) return;
-      onDetails(snapshot.docs.flatMap((entry) => {
+      pages[page] = snapshot.docs.flatMap((entry) => {
         const parsed = gmActionAuditDetail(entry.data(), sessionId);
         return parsed && parsed.requestId === entry.id ? [parsed] : [];
-      }));
+      });
+      publish();
     },
     () => {
-      if (subscribed) onDetails([]);
+      pages[page] = [];
+      publish();
     },
   );
+  const stops = [
+    listen(where('resolutionSource', 'in', ['server-random', 'server-rules']), 0),
+    listen(where('resolutionSource', '==', 'facilitator'), 1),
+  ];
   return () => {
     subscribed = false;
-    unsubscribe();
+    for (const stop of stops) stop();
     onDetails([]);
   };
 }

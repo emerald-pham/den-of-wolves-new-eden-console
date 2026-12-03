@@ -31,7 +31,9 @@ vi.mock('firebase-admin/firestore', () => ({
   FieldValue: { serverTimestamp: () => 'server-time' }, Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
 }));
 import { adjustShipPopulation, dismissPopulationAlert } from './index';
-function request(data: Record<string, unknown>, uid = 'u1') {
+function request(raw: Record<string, unknown>, uid = 'u1') {
+  // #115: every new command carries the vessel revision its console observed (0 in this session).
+  const data = 'expectedRevision' in raw ? raw : { ...raw, expectedRevision: 0 };
   return { data: data.requestId === undefined ? { ...data, requestId: 'test-population' } : data, auth: { uid } } as CallableRequest<{ sessionId: string; shipId: string; delta: number; instanceId: string }>;
 }
 beforeEach(() => {
@@ -296,4 +298,16 @@ it('keeps a GM population ruling and its committed amount in one facilitator-onl
       result: committed,
       redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
     });
+});
+
+// #115 (P635): a new population command names the vessel revision it was written against.
+it.each([
+  ['adjustShipPopulation', () => adjustShipPopulation.run(request({ ...data, requestId: 'no-revision-population', expectedRevision: undefined }))],
+  ['dismissPopulationAlert', () => dismissPopulationAlert.run(request({ ...data, requestId: 'no-revision-dismiss', expectedRevision: undefined }))],
+] as const)('refuses a new %s that omits its expected revision, before any write', async (_name, run) => {
+  await expect(run()).rejects.toMatchObject({
+    code: 'invalid-argument', details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });
