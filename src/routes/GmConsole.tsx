@@ -232,6 +232,12 @@ const WOLF_PREPARATION_MODIFIERS: readonly { id: WolfAttackPreparationModifierId
   { id: 'wolf-commander-boarding-lead', label: 'Wolf Commander // boarding lead' },
 ];
 
+// A slash compound (Engineering/service) may break after its slash, never inside a word.
+function breakAfterSlash(label: string): ReactNode {
+  const at = label.search(/\w\/\w/);
+  return at < 0 ? label : <>{label.slice(0, at + 2)}<wbr />{label.slice(at + 2)}</>;
+}
+
 interface PlayerRoleGroup {
   readonly id: string;
   readonly label: string;
@@ -3134,7 +3140,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                           [id]: event.target.checked,
                         }))}
                       />
-                      <span>{label}</span>
+                      <span>{breakAfterSlash(label)}</span>
                     </label>
                   ))}
                 </div>

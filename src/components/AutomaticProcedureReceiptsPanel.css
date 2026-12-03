@@ -89,6 +89,15 @@
   }
 }
 
+/* On a phone at 200% text the audience headings keep whole words
+   (PROCEDURES, FACILITATOR): they stop at 4.5vw, above their default size on
+   any phone (ticket 617). */
+@media (max-width: 42rem) {
+  .automatic-receipts-panel .automatic-receipts-panel__group > h4 {
+    font-size: min(0.8125rem, 4.5vw);
+  }
+}
+
 .automatic-receipts-panel__list > li + li {
   border-top: 1px solid var(--cic-rule);
   padding-top: 0.75rem;
