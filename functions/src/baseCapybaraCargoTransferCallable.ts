@@ -18,6 +18,7 @@ import { replacementRoleAvailable, replacementRoleFor } from './replacementRoles
 import { vesselModeForConfiguration } from './gameSetup';
 import { turnPhaseState } from './turnZero';
 import { isSmallShipInMutiny, parseSmallShipState } from './smallShip';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type RecordValue = Record<string, unknown>;
 
@@ -379,11 +380,11 @@ export const transferBaseCapybaraCargo = onCall<{
           kind: 'commit',
           reply,
           writes: [{
-            kind: 'update', reference: sessionRef, fields: {
+            kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               baseCapybaraCargo: result.cargoState,
               [`shipResources.${result.hostShipId}`]: result.hostResources,
               updatedAt: FieldValue.serverTimestamp(),
-            },
+            }),
           }],
         };
       },

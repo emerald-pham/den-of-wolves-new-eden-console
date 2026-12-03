@@ -11,6 +11,7 @@ import { createTurnInterstitialHandler } from './turnInterstitialCallable';
 import { createUnionCraftStartingHostHandler } from './unionCraftSetupCallable';
 import { requireAttackAwareEmergencyTimerPauseRequest } from './wolfAttackTimerRequest';
 import { captureMaintenanceUndo, restoreMaintenanceUndo, type MaintenanceUndoField } from './maintenanceRollback';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 import { projectMaintenanceEvent } from './maintenanceEvent';
 import { canOperateRole, shipForRole } from './crewAccess';
 import {
@@ -1091,13 +1092,13 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
     if (!delivery) throw new HttpsError('failed-precondition', 'Mission rewards cannot be delivered safely.');
     const plannedDelivery = delivery;
     return () => {
-      tx.update(db.doc(`sessions/${sessionId}`), {
+      tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, {
         [`shipResources.${shipId}`]: plannedDelivery.inventory,
         [`shipSurvivors.${shipId}`]: plannedDelivery.population,
         [`shipMissionMinerals.${shipId}`]: plannedDelivery.minerals,
         ...(boaDelivery ? { 'shuttleCargo.boa': boaDelivery.boaScrapCargo } : {}),
         updatedAt: FieldValue.serverTimestamp(),
-      });
+      }));
       tx.create(receiptRef, {
         missionId, shipId, revision: nextRecord.revision, deltas: plannedDelivery.deltas,
         ...(boaDelivery ? { boaScrapAwarded: boaDelivery.boaScrapAwarded, boaScrapCargo: boaDelivery.boaScrapCargo } : {}),
@@ -8700,11 +8701,11 @@ export const transferShuttleCargoCommand = onCall<{
           writes: [{
             kind: 'update',
             reference: sessionRef,
-            fields: {
+            fields: withVesselStateRevisions(session, {
               [`shipResources.${result.hostShipId}`]: result.shipInventory,
               [`shuttleCargo.${data.shuttleId}`]: result.shuttleInventory,
               updatedAt: FieldValue.serverTimestamp(),
-            },
+            }),
           }],
           audit: {
             revision: auditBinding.revision,
@@ -9012,12 +9013,12 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`maintenanceCycles.${result.hostShipId}`]: result.maintenanceCycle,
               [`serviceShuttleRecharges.${data.shuttleId}`]: result.ledger,
               [`shipResources.${result.hostShipId}`]: result.resources,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'service-shuttle-recharge',
               envelope: buildAuthoritativeEventEnvelope({
@@ -9347,12 +9348,12 @@ export const repairConsolesFromBlacksmith = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               [`shipResources.${result.hostShipId}.materials`]: result.materials,
               blacksmithRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'blacksmith-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -9649,12 +9650,12 @@ export const repairConsolesFromPhilia = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               [`shipResources.${result.hostShipId}.materials`]: result.materials,
               philiaRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'philia-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -9842,12 +9843,12 @@ export const repairConsolesFromMacaw = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               'shipResources.capybara.scrap': result.scrap,
               macawRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'macaw-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -10076,12 +10077,12 @@ export const recycleWithBoa = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipResources.${result.hostShipId}.${result.resourceId}`]: result.resources[result.resourceId],
               'shuttleCargo.boa': result.boaCargo,
               boaRecycling: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'boa-recycling',
               envelope: buildAuthoritativeEventEnvelope({
@@ -10352,12 +10353,12 @@ export const repairConsolesFromChacau = onCall(async request => {
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               [`shipResources.${result.hostShipId}.materials`]: result.materials,
               chacauRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'chacau-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -10700,11 +10701,11 @@ export const upgradeEndeavourFieldTargets = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               ...resourceUpdates,
               ...upgradeUpdates,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: upgradeStateRef, fields: result.state },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'endeavour-field-upgrade',
@@ -20180,10 +20181,10 @@ export const sendScoutTaxiTransfer = onCall(async request => {
           [route.anchorShipId]: { ...inventories![route.anchorShipId]!, fuel: plan.sourceFuel },
           [route.target.shipId]: { ...inventories![route.target.shipId]!, fuel: plan.targetFuel },
         } : undefined;
-        writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}`), fields: {
+        writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}`), fields: withVesselStateRevisions(session, {
           fleetPartitionRevision: partitionNextRevision,
           ...(nextInventories ? { shipResources: nextInventories } : {}), updatedAt: FieldValue.serverTimestamp(),
-        } });
+        }) });
         if (plan.kind === 'players') {
           for (const passengerUid of plan.playerUids) {
             writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}/players/${passengerUid}`),
@@ -30215,7 +30216,7 @@ async function reconcileWolfAttackBoarding(
     });
   }
 
-  tx.update(db.doc(`sessions/${sessionId}`), sessionPatch);
+  tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, sessionPatch));
   if (pStationRepeat?.status === 'repeat') {
     const windowRef = db.doc(`sessions/${sessionId}/wolfAttackWindow/current`);
     const preparationRef = db.doc(`sessions/${sessionId}/wolfAttackPreparation/current`);
@@ -36431,8 +36432,9 @@ export const commitWolfBoardingDefenceChoice = onCall<{
           attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
           targetShipId, securityTeams, currentStep: 'boarding',
         };
-        writes.update(sessionRef, { [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
-          updatedAt: FieldValue.serverTimestamp() });
+        writes.update(sessionRef, withVesselStateRevisions(session, {
+          [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
+          updatedAt: FieldValue.serverTimestamp() }));
         writes.update(stateRef, {
           revision: nextRevision,
           boardingDefenceChoices: {
@@ -38475,7 +38477,7 @@ export const resolveWolfConsoleSabotage = onCall<{
       mode: consequence.mode,
       updatedAt: FieldValue.serverTimestamp(),
     };
-    writes.update(sessionRef, { [`shipDamage.${targetShipId}`]: consequence.state });
+    writes.update(sessionRef, withVesselStateRevisions(session, { [`shipDamage.${targetShipId}`]: consequence.state }));
     writes.update(loyaltyRef, { payload: { ...loyaltyPayload, suspicion: clue.newSuspicion } });
     writes.set(censusRef, {
       type: 'loyalty-census',
@@ -46803,11 +46805,11 @@ export const runSmallShipMaintenance = onCall<{
             data.requestId, 'small-ship-maintenance', result.state.hostShipId ?? undefined),
         };
         const writes = recordCommandWrites();
-        writes.update(sessionRef, {
+        writes.update(sessionRef, withVesselStateRevisions(session, {
           [`smallShipStates.${id}`]: result.state,
           [`shipResources.${state.hostShipId}`]: result.hostResources,
           updatedAt: FieldValue.serverTimestamp(),
-        });
+        }));
         if (result.state.population !== state.population) {
           writePressLogEvent(writes, data.sessionId, buildSurvivorChangePressLogEntry({
             sourceId: `small-ship-maintenance:${data.requestId}`,
@@ -47133,11 +47135,11 @@ export const runVoyage33Maintenance = onCall<{
             result.state.cycle.revision, parsed.requestId, 'voyage-33-maintenance', result.state.hostShipId ?? undefined),
         };
         const writes = recordCommandWrites();
-        writes.update(sessionRef, {
+        writes.update(sessionRef, withVesselStateRevisions(session, {
           voyage33Maintenance: result.state,
           [`shipResources.${hostShipId}`]: result.hostResources,
           updatedAt: FieldValue.serverTimestamp(),
-        });
+        }));
         if (result.state.population !== state.population) {
           writePressLogEvent(writes, parsed.sessionId, buildSurvivorChangePressLogEntry({
             sourceId: `voyage-33-maintenance:${parsed.requestId}`,
@@ -47429,12 +47431,12 @@ export const runVulcanAdditionalLabour = onCall<{
             data.requestId, 'vulcan-additional-labour', vulcan().hostShipId ?? undefined),
         };
         const writes = recordCommandWrites();
-        writes.update(sessionRef, {
+        writes.update(sessionRef, withVesselStateRevisions(session, {
           [`smallShipStates.vulcan.cycle`]: result.sourceCycle,
           [`maintenanceCycles.${data.targetShipId}`]: result.targetCycle,
           [`shipResources.${data.targetShipId}`]: result.targetResources,
           updatedAt: FieldValue.serverTimestamp(),
-        });
+        }));
         writes.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'maintenance',
           envelope: buildAuthoritativeEventEnvelope({
@@ -48076,7 +48078,10 @@ export const runMaintenance = onCall<{
           data.requestId, 'maintenance'),
       };
       writes.set(undoRef, { turn: currentTurn, entries });
-      writes.update(ref, { ...patch, ...terminalPatch, updatedAt: FieldValue.serverTimestamp() });
+      // The revision advance stays outside the captured undo patch: a rollback
+      // advances it again instead of restoring it (#623).
+      writes.update(ref, withVesselStateRevisions(snapshot,
+        { ...patch, ...terminalPatch, updatedAt: FieldValue.serverTimestamp() }));
       if (result.population !== population) {
         writePressLogEvent(writes, data.sessionId, buildSurvivorChangePressLogEntry({
           sourceId: `maintenance:${data.requestId}`,
@@ -50476,7 +50481,9 @@ export const rollbackMaintenance = onCall<{
             change.expectedRevision + 1, change.requestId, 'maintenance-rollback'),
         };
         const writes = recordCommandWrites();
-        writes.update(ref, { ...Object.fromEntries(Object.entries(patch).map(([field, value]) => [field, value === undefined ? FieldValue.delete() : value])), updatedAt: FieldValue.serverTimestamp() });
+        // A restore advances the ship's action revision again: a change and its
+        // rollback never return to a revision a dismantling consent observed (#623).
+        writes.update(ref, withVesselStateRevisions(session, { ...Object.fromEntries(Object.entries(patch).map(([field, value]) => [field, value === undefined ? FieldValue.delete() : value])), updatedAt: FieldValue.serverTimestamp() }));
         writes.set(undoRef, { turn: undo.get('turn'), entries: entries.slice(0, -1) });
         writes.set(db.doc(`sessions/${change.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'maintenance-rollback',

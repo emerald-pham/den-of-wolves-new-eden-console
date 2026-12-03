@@ -108,7 +108,7 @@ function withReaderDebrief(session: DocumentSnapshot, projected: Record<string, 
  * and the reader's audience-filtered debrief. No operational, private or join
  * state survives closure into this read.
  */
-function closedHistorySession(session: DocumentSnapshot, sessionId: string, scope: DebriefReaderScope) {
+function closedHistorySession(session: DocumentSnapshot, sessionId: string, scope: DebriefReaderScope, readAt: string) {
   const projected = memberSessionProjection({ id: sessionId, gameOutcome: session.get('gameOutcome') }, scope);
   const debriefSnapshot = readerDebrief(session, scope);
   const integer = (key: string) => Number.isSafeInteger(session.get(key)) ? { [key]: session.get(key) as number } : {};
@@ -120,7 +120,8 @@ function closedHistorySession(session: DocumentSnapshot, sessionId: string, scop
     currentTurn: Number.isSafeInteger(session.get('currentTurn')) ? session.get('currentTurn') : 0,
     ...integer('turnLimit'), ...integer('playerCount'),
     ...(session.get('createdAt') !== undefined ? { createdAt: session.get('createdAt') } : {}),
-    ...(session.get('updatedAt') !== undefined ? { updatedAt: session.get('updatedAt') } : {}),
+    ...(session.get('updatedAt') !== undefined
+      ? { updatedAt: scope.groupId === 'gm' ? session.get('updatedAt') : readAt } : {}),
     ...(projected.gameOutcome !== undefined ? { gameOutcome: projected.gameOutcome } : {}),
     ...(debriefSnapshot ? { debriefSnapshot } : {}),
   }) as Record<string, unknown>;
@@ -171,9 +172,11 @@ function fleetSplitScope(groupValues: readonly unknown[], groupId: string) {
  * session and player documents, so every concurrent member read made writers
  * such as `resumeSession` wait and, under load, fail with a lock timeout.
  */
-export function createCurrentMemberSessionReader({ db, projectSession }: {
+export function createCurrentMemberSessionReader({ db, projectSession, now = () => new Date() }: {
   readonly db: Firestore;
   readonly projectSession: (source: DocumentSnapshot, sessionId: string) => Record<string, unknown>;
+  /** The server clock, read once per member read (#623). */
+  readonly now?: () => Date;
 }) {
   return async (request: { readonly auth?: { readonly uid: string }; readonly data?: unknown }) => {
     if (!request.auth?.uid) throw new HttpsError('unauthenticated', 'Sign in before reading this session.');
@@ -185,6 +188,7 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
     const sessionId = data.sessionId;
     const actorUid = request.auth.uid;
     return db.runTransaction(async tx => {
+      const readAt = now().toISOString();
       const [session, actor, groups, departures, election, ballot] = await Promise.all([
         tx.get(db.doc(`sessions/${sessionId}`)),
         tx.get(db.doc(`sessions/${sessionId}/players/${actorUid}`)),
@@ -228,7 +232,7 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
           type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
           connectionGeneration: actor.get('connectionGeneration') ?? 1,
           assignedRoleId: null, activeConsoleRoleId: null,
-          session: closedHistorySession(session, sessionId, scope),
+          session: closedHistorySession(session, sessionId, scope, readAt),
         };
       }
       if (!Array.isArray(scope.vesselIds)) throw new HttpsError('failed-precondition', 'Session roster is unavailable.');
@@ -254,7 +258,16 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
       // reads its workspace only then; a phase change moves the projection itself.
       const partCandidates = scope.groupId === 'gm' || awaitingPlacement || session.get('phase') !== 'active' ? undefined
         : partCandidateCursorInput(await tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)), scope.groupId);
-      const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid'),
+      // #623: the root's updatedAt is the latest write anywhere in the session,
+      // the other part's included while split, so only the facilitator reads
+      // it. A member's read carries the time of this read instead: it says
+      // nothing about any write, and 0.5.91/0.5.92 tabs still order their
+      // join/resume replies by this field (a reply without it is refused once
+      // they hold one). Members follow `memberSessionCursor` for changes.
+      const source = projectSession(session, sessionId);
+      const raw = { ...source,
+        ...(scope.groupId === 'gm' || source.updatedAt === undefined ? {} : { updatedAt: readAt }),
+        pressHolderUid: session.get('pressHolderUid'),
         ...(session.get('dradisContactGroupId') !== undefined
           ? { dradisContactGroupId: session.get('dradisContactGroupId') } : {}),
         ...(pursuitEmergencyGroupIds ? { pursuitEmergencyGroupIds } : {}) };

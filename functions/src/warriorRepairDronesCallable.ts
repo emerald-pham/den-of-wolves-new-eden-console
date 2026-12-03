@@ -18,6 +18,7 @@ import { turnPhaseState } from './turnZero';
 import { isResourceShipId } from './resources';
 import { readFleetParts, requireSmallCraftCaptainAdmitted } from './fleetPartAdmission';
 import { isSmallShipInMutiny, parseSmallShipState } from './smallShip';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 const ROLE_ID = 'warrior-captain' as const;
 const SMALL_SHIP_ID = 'warrior' as const;
@@ -354,12 +355,12 @@ export const repairWarriorWithDrones = onCall<{
           reply,
           writes: [
             {
-              kind: 'update', reference: sessionRef, fields: {
+              kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
                 [`shipDamage.${result.hostShipId}`]: result.hostDamage,
                 [`shipResources.${result.hostShipId}.materials`]: result.hostResources.materials,
                 warriorRepairDrones: result.state satisfies WarriorRepairDronesState,
                 updatedAt: FieldValue.serverTimestamp(),
-              },
+              }),
             },
             {
               kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({

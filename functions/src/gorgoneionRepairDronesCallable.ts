@@ -18,6 +18,7 @@ import { turnPhaseState } from './turnZero';
 import { isResourceShipId } from './resources';
 import { readFleetParts, requireSmallCraftCaptainAdmitted } from './fleetPartAdmission';
 import { isSmallShipInMutiny, parseSmallShipState } from './smallShip';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 const ROLE_ID = 'gorgoneion-captain' as const;
 const SMALL_SHIP_ID = 'gorgoneion' as const;
@@ -327,12 +328,12 @@ export const repairGorgoneionWithDrones = onCall<{
           reply,
           writes: [
             {
-              kind: 'update', reference: sessionRef, fields: {
+              kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
                 [`shipDamage.${result.hostShipId}`]: result.hostDamage,
                 [`shipResources.${result.hostShipId}.materials`]: result.hostResources.materials,
                 gorgoneionRepairDrones: result.state satisfies GorgoneionRepairDronesState,
                 updatedAt: FieldValue.serverTimestamp(),
-              },
+              }),
             },
             {
               kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
