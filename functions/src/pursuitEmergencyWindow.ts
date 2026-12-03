@@ -116,31 +116,26 @@ export function pursuitEmergencyPausedPartShipIds(
   return Object.keys(FLEET_SHIP_NAMES).filter((id) => shipIds.includes(id));
 }
 
-function shipList(shipIds: readonly string[]): string {
-  const names = shipIds.map((id) => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[id] ?? id);
-  return names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
-}
-
 const PURSUIT_EMERGENCY_PAUSE =
-  'Gameplay is paused while the facilitator decides whether to offer an emergency jump';
+  'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+const SPLIT_FLEET_RULING_PAUSE =
+  'Gameplay is paused for the whole fleet while the facilitator makes a ruling.';
 
 /**
  * The whole fleet holds while the facilitator decides (#655): declining ends the game
- * for every part. While the fleet is split the refusal names the paused part.
+ * for every part. While the fleet is split the refusal reaches members of every part,
+ * and parts may not communicate (Facilitator's Guide, "Other adjudications"), so it
+ * names no ships and no pursuit emergency (655-A-parity). The paused part reads its
+ * own marker in its member projection.
  */
 export function requirePursuitEmergencyWindowAbsent(
   session: Pick<DocumentSnapshot, 'get'>,
 ): void {
   if (!pursuitEmergencyWindowMarker(session)) return;
-  const pausedShipIds = pursuitEmergencyPausedShipIds(session);
+  const fleetSplit = pursuitEmergencyPausedShipIds(session) !== undefined;
   throw new HttpsError(
     'failed-precondition',
-    pausedShipIds
-      ? `${PURSUIT_EMERGENCY_PAUSE} to the part of the fleet with the ${shipList(pausedShipIds)}.`
-      : `${PURSUIT_EMERGENCY_PAUSE}.`,
-    {
-      commandError: 'invalid-phase', reason: 'pursuit-emergency-window',
-      ...(pausedShipIds ? { pausedShipIds: [...pausedShipIds] } : {}),
-    },
+    fleetSplit ? SPLIT_FLEET_RULING_PAUSE : PURSUIT_EMERGENCY_PAUSE,
+    { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', ...(fleetSplit ? { fleetSplit: true } : {}) },
   );
 }

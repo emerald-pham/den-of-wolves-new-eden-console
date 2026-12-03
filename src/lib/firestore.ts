@@ -3618,6 +3618,8 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     ...(phaseClock ? { turnPhase: phaseClock } : {}),
     ...(turnState ? { turnState } : {}),
     ...(emergencyWindow ? { pursuitEmergencyWindow: emergencyWindow } : {}),
+    ...(!emergencyWindow && data.fleetPausedForRulingElsewhere === true
+      ? { fleetPausedForRulingElsewhere: true as const } : {}),
     ...(gameOutcome ? { gameOutcome } : {}),
     ...(survivorOutcome ? { survivorOutcome } : {}),
     ...(debriefSnapshot ? { debriefSnapshot } : {}),

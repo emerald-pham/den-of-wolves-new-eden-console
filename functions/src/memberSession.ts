@@ -223,6 +223,14 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
     }
     if (root.pursuitEmergencyGroupIds !== undefined && (!Array.isArray(root.pursuitEmergencyGroupIds) ||
         !root.pursuitEmergencyGroupIds.some(id => lineage.has(String(id))))) delete result.pursuitEmergencyWindow;
+    // 655-A-parity: the whole fleet holds while the facilitator rules, so a
+    // reader outside the parts at risk learns only that play is paused for a
+    // ruling elsewhere: a boolean, never the part, its ships or its score
+    // (Facilitator's Guide, "Other adjudications": parts may not communicate).
+    if (root.pursuitEmergencyWindow !== undefined && result.pursuitEmergencyWindow === undefined ||
+        root.pursuitEmergencyWindow === undefined && root.fleetPausedForRulingElsewhere === true) {
+      result.fleetPausedForRulingElsewhere = true;
+    }
   }
   result.pressClaimed = root.pressClaimed === true || typeof root.pressHolderUid === 'string';
   for (const key of MEMBER_VESSEL_MAP_FIELDS) result[key] = selectedMap(root[key], ships);
@@ -309,6 +317,10 @@ function projectAwaitingPlacement(root: Record<string, unknown>, result: Record<
   for (const key of ['fleetRedAlert', 'turnStartAnnouncement', 'presidentialElection', 'presidentialOffices',
     'currentMemberBallotSubmitted', 'currentMemberIsPresident', 'dradisContactTriggeredAt',
     'pursuitEmergencyWindow'] as const) delete result[key];
+  // 655-A-parity: a held member is paused with everyone, but belongs to no part.
+  if (root.pursuitEmergencyWindow !== undefined || root.fleetPausedForRulingElsewhere === true) {
+    result.fleetPausedForRulingElsewhere = true;
+  }
 }
 
 /**
