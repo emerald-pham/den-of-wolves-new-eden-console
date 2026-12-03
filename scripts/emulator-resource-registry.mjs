@@ -619,8 +619,10 @@ export function pruneDeadReservations(state, isAlive = processIsAlive) {
 
 /**
  * A worktree counts as gone only when `lstat` reports ENOENT. Any other error
- * (EACCES, an unmounted volume, I/O) keeps its row, with a warning, so a live
- * worktree's row is never handed to another.
+ * (EACCES, I/O) keeps its row, with a warning. A path on an ejected or
+ * unmounted volume reports ENOENT on macOS and Linux, so that row is pruned
+ * and may be handed to another checkout; after a remount both name the same
+ * ports, and the second emulator start fails on the busy port.
  */
 export function worktreeMayExist(worktree) {
   try {
