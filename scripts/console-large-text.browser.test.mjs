@@ -2758,3 +2758,118 @@ test('in WebKit, in short landscape and at 1024x600 with 200% text, the Fleet di
     const problems = await fleetDirectivesPanelProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], problems.join('\n'));
   });
+
+// #617 (typography review 4, mn-1, and #631): the fleet ticker stays pinned over the page, so a
+// control the keyboard moves to must stop below it, never under it. In short landscape, Shift+Tab
+// from the first workspace control back to Fleet directives or Settings left them under the
+// pinned ticker on Roles, the ship role list and the ship console. On a 320px phone at 200% text,
+// moving back through the facilitator console left controls under the ticker while it scrolled.
+// WebKit moves through buttons and links with Option-Tab, as Safari does.
+const tabBack = (engineName) => (engineName === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab');
+const underTicker = (page) => page.evaluate(() => {
+  const focused = document.activeElement;
+  const ticker = document.querySelector('.fleet-broadcast')?.getBoundingClientRect();
+  if (!focused || focused === document.body || !ticker || ticker.height === 0) return null;
+  const box = focused.getBoundingClientRect();
+  const name = (focused.getAttribute('aria-label') ?? focused.textContent).trim().replace(/\s+/g, ' ').slice(0, 32);
+  // A control taller than the room below the ticker cannot fit there.
+  if (box.height > innerHeight - ticker.bottom) return null;
+  const overlaps = box.top < ticker.bottom - 0.5 && box.bottom > ticker.top + 0.5 &&
+    box.left < ticker.right - 0.5 && box.right > ticker.left + 0.5;
+  return overlaps
+    ? `"${name}" spans ${Math.round(box.top)}-${Math.round(box.bottom)}px under the ticker (${Math.round(ticker.top)}-${Math.round(ticker.bottom)}px)`
+    : null;
+});
+
+// Offline, the paused Roles screen shows only its banner, so Roles is checked with its fleet
+// roster and the seeded ticker line instead; the ship role list and ship console keep the banner.
+const HEADER_FOCUS_SCENES = [
+  {...ROLES_PAGE, state: {...tickerSession('/console', 'offered'), session: {
+    ...tickerSession('/console', 'offered').session, pursuitEmergencyWindow: undefined}}},
+  ...TICKER_NOTICE_SCENES.filter(({name}) => name !== 'roles'),
+];
+
+async function headerFocusProblems(engine, engineName) {
+  const problems = [];
+  for (const scene of HEADER_FOCUS_SCENES) {
+    for (const viewport of [{width: 844, height: 390}, {width: 1024, height: 600}]) {
+      for (const rootFontSize of ['16px', '32px']) {
+        await withConsolePage({...scene, state: withDirectives(scene.state)}, viewport, async (page) => {
+          const where = `${engineName} ${scene.name} ${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          const started = await page.evaluate(() => {
+            // The first control of the route itself, after the header, ticker and top-of-route notice.
+            const first = [...document.querySelectorAll('button, a[href], select, input, summary')]
+              .find((element) => element.getBoundingClientRect().height > 0 && !element.disabled &&
+                !element.closest('.app-header, .fleet-broadcast, .app-top-flow'));
+            first?.focus();
+            return Boolean(first);
+          });
+          if (!started) { problems.push(`${where}: no workspace control to start from`); return; }
+          const reached = new Set();
+          for (let press = 0; press < 60 && reached.size < 2; press += 1) {
+            await page.keyboard.press(tabBack(engineName));
+            const target = await page.evaluate(() => {
+              const focused = document.activeElement;
+              if (focused?.matches('.fleet-directives > summary')) return 'Fleet directives';
+              if (focused?.matches('.app-header button') && /settings/i.test(focused.getAttribute('aria-label') ?? focused.textContent)) return 'Settings';
+              return null;
+            });
+            if (!target || reached.has(target)) continue;
+            reached.add(target);
+            await page.screenshot({path: `${EVIDENCE}/header-focus-${scene.name}-${target.replace(' ', '-').toLowerCase()}-${engineName}-${viewport.width}x${viewport.height}-root${rootFontSize.replace('px', '')}.png`});
+            const covered = await underTicker(page);
+            if (covered) problems.push(`${where}: ${target} ${covered}`);
+          }
+          if (reached.size < 2) problems.push(`${where}: Shift+Tab reached only ${[...reached].join(', ') || 'neither control'}`);
+        }, {rootFontSize, engine});
+      }
+    }
+  }
+  return problems;
+}
+
+test('in short landscape, keyboard focus on Fleet directives or Settings never lands under the pinned ticker (#617)', async () => {
+  const problems = await headerFocusProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+test('in WebKit, in short landscape, keyboard focus on Fleet directives or Settings never lands under the pinned ticker (#617)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await headerFocusProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+const GM_CONSOLE = {name: 'gm-console', route: '/gm', state: gmPreparedSession(), ready: '.gm-console .ship-console__name'};
+
+async function gmBackwardFocusProblems(engine, engineName) {
+  const problems = [];
+  await withConsolePage(GM_CONSOLE, NARROW_PHONE, async (page) => {
+    await page.evaluate(() => {
+      const controls = [...document.querySelectorAll('.gm-console button, .gm-console a[href], .gm-console select, .gm-console input, .gm-console summary')]
+        .filter((element) => element.getBoundingClientRect().height > 0 && !element.disabled);
+      controls.at(-1).focus();
+    });
+    let shot = false;
+    for (let press = 0; press < 160; press += 1) {
+      await page.keyboard.press(tabBack(engineName));
+      if (await page.evaluate(() => Boolean(document.activeElement?.closest('.app-header')))) break;
+      const covered = await underTicker(page);
+      if (covered) {
+        problems.push(`${engineName} 320x844: ${covered}`);
+        if (!shot) { shot = true; await page.screenshot({path: `${EVIDENCE}/gm-focus-under-ticker-${engineName}-320x844-root32.png`}); }
+      }
+    }
+  }, {rootFontSize: '32px', engine});
+  return problems;
+}
+
+test('on a 320px phone with 200% text, moving back through the facilitator console never leaves keyboard focus under the ticker (#617)', async () => {
+  const problems = await gmBackwardFocusProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+test('in WebKit on a 320px phone with 200% text, moving back through the facilitator console never leaves keyboard focus under the ticker (#617)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await gmBackwardFocusProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
