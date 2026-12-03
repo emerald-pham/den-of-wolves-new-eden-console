@@ -926,6 +926,205 @@ source snapshots. Planning neither resets the candidate nor promotes unmerged
 candidate evidence into new published completions. Z1A reconciles them at each
 actual integration boundary. All 48 PC10 closures remain unfinished here.
 
+### Retained evidence reconciliation (Z1A) — 2026-12-03
+
+Z1A (#129) maps the fixed 48 PC10 acceptances to the proof that is retained
+today and to the gaps that remain. It is an evidence map, not a status ledger:
+the prompt issues and the saved catalog keep each prompt's status, and nothing
+here changes one. Final approval of every acceptance stays with Z1 (#128) and
+Z2 (#130). No gameplay was replayed for this map.
+
+#### Basis and evidence classes
+
+- **Heads read.** Published `main` at `ddb337bb1` (0.5.92, merged PR #663);
+  batch B at `3b0e4785f` (`integration/batch-b-20261203`, 0.5.93 in
+  preparation); batch D at `8c0235c12` (`integration/batch-d-20261203`, which
+  contains batch B and 0.5.92); the paused integration `aa9dca780` on
+  `integration/pc10-implementation-20261015`. The catalog snapshot is the same
+  on `main`, B and D: **715 done, 15 partial, 21 missing** of 751.
+- **Records read.** The PC10.1, PC10.4, PC10.5 + PC10.6, PC10.7 + PC10.8,
+  [fleet split 0.5.91](FLEET_SPLIT_0_5_91_EXECUTION_RECORD.md) and
+  [batch C 0.5.92](BATCH_C_0_5_92_EXECUTION_RECORD.md) execution records, the
+  release sections of this file, the open brief and prompt issues, and the
+  coordinator's batch B and batch D lane handbacks (session working files,
+  summarised here; batch B's own execution record was not yet published).
+- **Releases on `main`, each with a successful Deploy run and the live
+  `build-version.json` checked at the time:** PC10.1 as 0.5.74 with its
+  close-out 0.5.76 (#457); PC10.2 as 0.5.75 (#456); PC10.3 as 0.5.77 (#460);
+  PC10.4 as 0.5.78 (#462); PC10.5 + PC10.6 as 0.5.89 (#619); PC10.7 + PC10.8
+  as 0.5.90 (#653); batch A as 0.5.91 (#661, `ebc952b99`, Deploy run
+  47087000747); batch C as 0.5.92 (#663, `ddb337bb1`, Deploy run 47182064326;
+  the live site reported 0.5.92 at 19:45 UTC). Batches B and D are unreleased.
+- **Evidence classes used below:** *unit* (callable, domain and component
+  tests), *rules* (rules emulator), *native* (local Auth, Functions and
+  Firestore emulators with automated actors and headless or installed Chrome),
+  *CI* (exact-commit `verify`), *deployed* (a verified Deploy run and the live
+  version file) and *candidate* (preserved `aa9dca780` evidence, not on
+  `main`). No PC10.x release has gameplay played on the live site, and no
+  native run exercised App Check.
+
+#### Published main and the paused integration
+
+Neither catalog is reset and no failed attempt is rewritten.
+
+- **Ancestry.** `aa9dca780` is not an ancestor of `main`. The two share
+  `80ae782bc` (retro PR 20); 2,190 candidate commits are not on `main`, and
+  `main` has 3,533 commits the candidate lacks. None of the retained candidate
+  commits named in [Sources and retained evidence](#sources-and-retained-evidence)
+  is on `main`.
+- **What reached `main`.** Each PC10.x release was built on `main` with its
+  own helpers and tests. PC10.1 and PC10.2 imported only their own family from
+  the candidate; later releases built ticket by ticket and took a candidate
+  commit only where it applied cleanly. Of the files the candidate added, 18 under `src/`, 17 under
+  `functions/src/` and 15 under `scripts/` exist on batch D, among them the
+  retained PT2A/PT2C consumers (`pc10-election-gm-navigation`,
+  `pc10-base-maintenance-readiness`, `pc10-base-research-readiness`,
+  `test-pc10-combat-single-server-reinspection`) and the arrest-proof
+  contracts.
+- **What did not.** 89 added `src/` files, 42 `functions/src/` files and 279
+  `scripts/` files exist only on the candidate, including
+  `pc10-capybara-full-gameplay.test.mjs`, `pc10-capybara-nebula-continuation.test.mjs`
+  and `pc10-candidate-station-ui-proof.recovery.test.mjs`; `main` proves
+  those flows with its own `test-pc10-8-capybara*.emulator.mjs` and
+  `test-pc10-5-station.emulator.mjs` runners instead. 28 candidate documents stay
+  candidate-only, among them `docs/PC10_PC11_HANDOFF.md`,
+  `docs/PC10_ACCEPTANCE_MATRIX.md`, `docs/PC10_EXECUTION_RECORD.md`,
+  `docs/PC10_F2_NATIVE_REPORT.md`, `docs/PC10_F3_UNFINISHED_CANDIDATE_REPORT.md`
+  and `docs/PC10_REMAINING_GAP_MAP.md`. Read them from `aa9dca780`.
+- **The two catalogs.** The candidate records 703 done, 27 partial and 21
+  missing; `main` records 715, 15 and 21. Twelve prompts are done on `main`
+  and missing on the candidate (P550–P559, P630, P648). Fourteen are partial
+  on the candidate and missing on `main` (P181, P544–P549, P563–P566, P634,
+  P649, P650): the candidate's partial credit came from candidate-only
+  evidence and is not imported. Two are partial on `main` and missing on the
+  candidate (P223b, P585). Both snapshots stay as they are.
+
+#### Carried-forward candidate prefixes
+
+Each prefix keeps its exact scope, source and class; none earns new
+completion on `main`, and none is stitched into continuous-game evidence.
+
+| Prefix | Exact scope and source | Class | Standing on `main` |
+|---|---|---|---|
+| Ring | Paid Ring success and displayed ending at `1cccdb6c`; passage recovery `522447d4` (on `preserved/pc10-success-20261008`); action negatives `39b5a43d`. The outer private/public observer timeout stayed failed. | candidate native; negatives are source and fake-transaction tests | Superseded for acceptance by `main`'s own Ring: R1, R2, Y1 and V1 (0.5.89, [ring2](pc10-5-6/ring2.md#v1-116-ring-end-to-debrief-native-proof), Ring V1 runner last passed on `ba07784ed`). P647 keeps its P559 prerequisite, done on `main`. |
+| Press and ending | Bounded Press Request, Begin, Retarget, natural arrival, reload and Pursuit ending through debrief, closure and entitled history: actual 4, 27 scoped claims, three Auth actors, two automated browsers (source `3c279eee`, admission repair `a06c5856`); competing ending, debrief and close at `d9664a41`, 19 claims; GM26 counters and Pursuit ending at `3813d5d9`. | candidate native | Retained history. `main` proves endings through E1, E2 and F1 (0.5.89), the Press part boundary through #644 and #654 (0.5.91), and each full game's ending. No every-role or release credit. |
+| Evacuation and mutiny (F2) | Evacuation, destruction and replacement, and sparse acting-command mutiny through Pursuit close and history at `2c2acd10`. | candidate native | Retained exactly by the PC10.6 terminal record ([terminal](pc10-5-6/terminal.md#f11-119)) and excluded from the unfinished queue. `main` adds the mutiny custody repair and craft loss on destruction (#630, 0.5.92) and the Base runner's mutiny recovery (#651, 0.5.91). P650 stays open. |
+| Natural lease | Real elapsed lease, clock pause and resume with eight active SDK players and a GM, no browsers, at `040e8ac2` / `b59cd84f`. Gate2 attempt 4's 340-command, 84-check contract stayed failed. | candidate native | Retained history. `main` proves the all-player disconnect clock through L3.2, L3.3 (0.5.77) and L3.1 (0.5.90). |
+| Unfinished candidate | One paid contribution, original reload, exact replay and an enabled next-cycle action at `b000cbe3` / root `42910152`. No refund or abandon endpoint, ending or all-F3 claim. | candidate native (two Auth accounts, two Chrome processes) | Retained exactly by the PC10.6 terminal record; `main` adds F3 and Y1–Y3 (0.5.89). P650's abandoned-candidate clause is reconciled by Z1. |
+| Paid full-game prefixes | Base `aa1ff968` plus ordering repair `c86f9f5b`: Cycle 1 research, six paid maintenance sequences and opening combat; the run failed at the source population alert. Capybara attempt 7 `75ff4b8b`: seven-ship maintenance and production, role entry and opening combat; failed at the alert binding. Station `0fd09f51` / `c8591ac7`: authenticated-read repair and paid-arrival and declaration prefixes; attempt 7 cancelled before launch. | candidate native | Superseded by complete continuous games on `main`: Base and Capybara in 0.5.90 and again in the 0.5.92 cycle, and the Station arrival-to-debrief run (V3, 0.5.89). PT2B (0.5.75) repaired the alert binding. The prefixes earn no continuous-game credit. |
+
+#### The 48 acceptances
+
+Twelve acceptances are done on `main` and carry forward. Their boundary checks
+are listed under [Changed boundaries by PC10.x release](#changed-boundaries-by-pc10x-release).
+
+| Prompts | Retained proof | Carried-forward check |
+|---|---|---|
+| P550–P554 (#39–#43) Deep Nebula | N1, N2 (0.5.89), [PC10.5 + PC10.6 record](PC10_5_6_EXECUTION_RECORD.md#native-proof-runs); unit, native, CI, deployed | Batch B #613 changed the Nebula faces, loss screen and held-member read: Nebula runner and Capybara game on the B release head. |
+| P555–P559 (#44–#48) Station | A1, A2 (0.5.89), Station runner `ea8640c6d`; unit, native, CI, deployed | Batch B #589 removed the dead Station Reactor candidate action: Station runner on the B release head. |
+| P630 (#63) server-owned randomness | U1, U2 (0.5.78), [PC10.4 record](PC10_4_EXECUTION_RECORD.md#p630-server-owned-randomness-coverage); unit, CI, deployed | #630 (0.5.92) moved refusals before the draw: `serverOwnedRandomness.test.ts` in the Functions suite on the final candidate. |
+| P648 (#70) Nebula success and loss | V2 (0.5.90), full Capybara game to the Deep Nebula ending; repeated on the 0.5.92 final head (session `9MesCiEy02YtjdZgpZfr`) | Re-qualified by Z2's final Capybara game. |
+
+The 36 open acceptances. **Owner gate** marks a gap only the owner can
+settle; the default reading named in [Owner gates](#owner-gates) applies until
+then.
+
+| Prompt | Retained proof on `main` | Remaining gap | Assigned |
+|---|---|---|---|
+| P181 (#26) Wing Commander | W1, W2 (0.5.75); full Base games (launches, scans); wing mission runner passed on `ba07784ed` | None in behaviour. The catalog description predates PC10.2. | Z1: refresh the description, reconcile, close |
+| P215b (#27) Scientist | S1, S2 (0.5.76); [PC10.1 record](PC10_1_EXECUTION_RECORD.md); the Shepherd Scientist in Chrome in the 0.5.90 full Base game | The recorded "#451 authenticated Auth-emulator path" gate. #451 folded into #625: batch B runs the three PC10.1 runners in CI when Functions change (Firestore-only); on the full Functions and Auth stack the Scientist and discovery runners pass and the reload-reconnect runner's test 3 aborts on a race with the scout auto-resolve trigger. | Z1 decides the gate on B's deployed CI evidence; the full-stack race stays with #625 |
+| P223b (#28) Explorer | X1, X2 (0.5.76); Explorer discovery runner passed on `ba07784ed` | Same #451 gate. | Z1, as P215b |
+| P233b (#29) P.D.F. Colonel | P1, P2 (0.5.75); G3.2 native relay dropout; Gorgoneion support runner passed on `ba07784ed` | None in behaviour. | Z1: reconcile, close |
+| P541 (#30) Reveal a candidate | D1 (0.5.76); held joiners refused candidate reveals (0.5.92 S10) and Deep Nebula faces (B `7a706567a`) | Same #451 gate. The catalog description still lists a scout-derived reveal as outstanding; D1.1 closed it. | Z1, as P215b; refresh the description |
+| P542 (#31) Retry-safe discovery | D1 (0.5.76) | #451 gate; prerequisite P541. | Z1, after P541 |
+| P543 (#32) Plans by Cycle 6 | D2 (0.5.76) | #451 gate; prerequisite P541. | Z1, after P541 |
+| P593 (#58) Preparation help | D2 (0.5.76); B #613 adds the Nebula preparation explanation | #451 gate; prerequisite P541. The #613 copy overlaps GUI8.2 #380 and D2.3 #216. | Z1, after P541 |
+| P544–P546 (#33–#35) Ring prerequisites, repair, single contribution | R1 (0.5.89), [ring](pc10-5-6/ring.md); Ring runner passed on `ba07784ed` | Prerequisite chain only: P541 → P544 → P545 → P546. | Z1, in dependency order |
+| P547–P548 (#36–#37) Ring fuel and passage | R2, Y1 (0.5.89) | Prerequisite chain only (P545 → P547; P546 and P547 → P548). | Z1, in dependency order |
+| P549 (#38) Blocked pursuit through the Ring | R2 (0.5.89); the Ring runner passed on `ba07784ed`, which contains #629's per-part pursuit (0.5.92) | Prerequisite P548 only. | Z1, in dependency order |
+| P563 (#49) Explain candidate results | E1 (0.5.89), [debrief](pc10-5-6/debrief.md#e11-235) | The "rolls" clause needs B #613 (settled-fleet debriefs show committed dice to the right audience; live facilitator read). Prerequisite P541. **Owner gate:** whether the closed debrief reveals how the Deep Nebula scouting bonus was made up. | Z1, after B deploys |
+| P564–P566 (#50–#52) Enter, close, read after closure | E1, E2 (0.5.89); every full game reached and closed its debrief | Prerequisite chain only: P563 → P564 → P565 → P566. | Z1, in dependency order |
+| P576 (#53) Macaw dismantling | C1 (0.5.75); C4B.1 native r6 (0.5.90) | None in behaviour. D #623 rebinds the consent to per-ship revisions and expires it each cycle: Macaw consent tests and the Capybara game on the D release head. | Z1: reconcile, close |
+| P579 (#54) Boa reclamation | C2 (0.5.75); C4B.2/C4B.4 r6; Boa reclamation runner passed on `ba07784ed` | None in behaviour. The pending #620 missions lane (`0813592bd`) carries a Boa pick across a regrouped arrival. Owner policy question Q6 (Boa recycling fuel) is separate. | Z1: reconcile, close |
+| P581 (#55) Post-damage Scrap | C3 (0.5.75); C4B.3 r6; attack Scrap runner passed on `ba07784ed` | None in behaviour. | Z1: reconcile, close |
+| P584 (#56) Capybara vertical | C4A, C4B, C4 (0.5.90): 20 core roles, a Press Officer and two facilitators; full Capybara game on the 0.5.92 final head | PT2 #135: wired into the CI preflight and browser step in batch B (`62808e8e9`), released with B. | PT2 #135 closes on B's deployment; Z1 |
+| P585 (#57) Base and expansion isolation | C5.1–C5.5 at the test boundary (0.5.90); played run r1 in batch B (`be679c888`) | Closes after B deploys (coordinator decision of 2026-12-03), after its prerequisite P584. Proof gap kept: no positive base Capybara jump was played; the base jump price is proved at the unit level. | C5 #88 closes on B's deployment; Z1 |
+| P618 (#59) Reconnect every projection | L1, L2, L3 (0.5.77, 0.5.89, 0.5.90); eight PC10.3 reconnect runners passed on `746ffc71b` | "Every occupied non-GM role": L3.1's P.D.F., cargo and union cases are route tests only. D #623 S13 changes the turn-entity revision and the client's lifecycle fence. | Z1 rules on L3.1; reconnect runners on the D release head |
+| P619 (#60) Candidate retries survive reconnect | Y1–Y3 (0.5.89) | Prerequisite P542 only. | Z1, after P542 |
+| P620 (#61) Recover from stale revisions | T2 (0.5.77–0.5.90); #502 stale replies (0.5.92) | T1 #102: 28 player-facing callables still answer a stale request with the generic `stale-revision` error and no current state. **Owner gate:** #461 decision 2; its default (classify and record only) does not meet P620's text. | T1 #102 after the owner's ruling |
+| P629 (#62) Protect private projections | Q1, Q2 (0.5.77); Q3 #109 entitled and denied evidence ([ticket-502](batch-c/ticket-502.md#109-p629-boundaries-entitled-and-denied), 0.5.92, deployed); #649 facilitator-only `events` (0.5.91) | D #660 (refusals disclose nothing to a non-member) and the #623 member `updatedAt` timing leak (`9f68a5db1`, not yet in D) are unreleased. #461 decision 1 (the secret roll is never shown) is provisional and fails closed. | Q3 #109 closes on 0.5.92; Z1 after D deploys |
+| P631 (#64) Rate-limit expensive callables | B1.2, B1.3 (0.5.78); D #623 reads the limiter clock per attempt | **Owner gate:** B1.1, a budget policy for about 90 session-sized reads and `getCurrentMemberSession`; B1.4, a capacity run on an isolated non-production Firebase project. | B1 #112 |
+| P634 (#65) Record security denials privately | B2.1, B2.3, B2.4 local (0.5.78) | **Owner gate:** B2.2, production log sink, retention and Logs Viewer audience. D #660 reorders refusals: the telemetry canary tests on the D head. | B2 #113 |
+| P635 (#66) Standard action audit records | J1.1, J1.2, J1.4, J1.5 (0.5.78); J2 complete in 0.5.92 ([ticket-115](batch-c/ticket-115.md)): eight ruling families, replay backfill, and a required revision on the nine remaining vessel commands | **Owner gate:** J1.3, whether "shuttle service" is the recharge action (provisional default). | J1 #114; J2 #115 closes on 0.5.92 |
+| P641 (#67) Complete Base game | G1–G3 (0.5.90), 13-player table; mutiny recovery (#651, 0.5.91); Base game to the debrief on `35fbf71fd` (0.5.92 cycle, session `UzagbpB2VW3M2JOMbt7P`) | PT2 #135 (released with B). One continuous Base game on the final candidate. The election-while-split confirm (batch D S4) has not run live. | PT2 #135; Z2 #130 |
+| P642 (#68) Complete Capybara game | H1–H3 (0.5.90); full Capybara game on the 0.5.92 final head | PT2 #135; prerequisite P584. One continuous Capybara game on the final candidate. | PT2 #135; Z2 #130 |
+| P647 (#69) Ring success | V1 (0.5.89), 9-player roster, two Chromium contexts | Prerequisite P548 only. | Z1, after P548 |
+| P649 (#71) Station success | V3 (0.5.89), 12 Auth accounts; Station runner passed on `746ffc71b` | PT2 #135 (released with B); no Station run yet on a head with #589. | PT2 #135; the Station runner at the B release |
+| P650 (#72) Terminal failure and recovery | F1, F3, F3A (0.5.89); F2 retained (`2c2acd10`); #630, #624, #629 and #662 (0.5.92, deployed); #651 (0.5.91) | Prerequisite P565. #596 is still open although #648 (0.5.91) fixed the split-fleet stall. #630 residuals: N4, N5, N7 (cycle advance throws on an unprinted coordinate) and the malformed crew escape record repair (pending #620 lane `c0f7d31f2`). No native runner covers a 0.5.91-swapped session or an airspace closure with a retained craft (callable tests do). | Coordinator closes #630, #624, #629, #662 on 0.5.92 and #596 on 0.5.91; Z1 |
+| P651 (#73) Final release audit | Z1A (this map) | Every row above, plus the gates in [Full-table, continuous-game and ending obligations](#full-table-continuous-game-and-ending-obligations) and [Owner gates](#owner-gates). | Z1 #128, Z2 #130 |
+
+#### Changed boundaries by PC10.x release
+
+Only the source and consumer boundaries changed after each release's own
+evidence are listed, with the focused check or minimal native claim that is
+still owed. `npm run proofs:affected` (#657, batch B) chooses the release
+reruns; every listed runner is rerun or waived in its release record.
+
+| Release | Changed boundaries since its evidence | Check still owed |
+|---|---|---|
+| PC10.1 (0.5.74, 0.5.76) | Commands scoped to the actor's part, and scouting and harvests that continue in a part not under attack (#647, #648, 0.5.91); held joiners refused candidate reveals (0.5.92) and Nebula faces (B); `requestScout` refusal order (#660, D); Station P branch removed from the candidate path (#589, B); the three runners wired into CI (#625, B). | `npm run test:pc10-1:emulator` on the B and D release heads (CI runs it when Functions change). Z1's reading of the #451 gate. |
+| PC10.2 (0.5.75) | Craft custody and loss on destruction and mutiny swap (#630, 0.5.92); boarding holds (#624, 0.5.92); split-part authority, where Philia and Macaw repair and the Fighter Ace permission are checked only through their host (#647, #645 residual); Macaw consent binding and per-ship revision writers (#623, D); weapon profiles and Escort Wing loss copy (#659, D). | Macaw consent callable tests and the Capybara game on the D release head; wing mission, Boa reclamation, attack Scrap and Gorgoneion runners as `proofs:affected` lists them. |
+| PC10.3 (0.5.77) | Facilitator data and stale replies cleared with their authority (#502, 0.5.92); held joiners (#654, 0.5.91); turn-entity revision fallback and lifecycle fence (#623 S13, D); member `updatedAt` (#623, pending); refusal disclosure (#660, D). | The eight PC10.3 reconnect runners, station loss and role reassignment, and the PC10.3 private-audience runner on the D release head; the rules suite. T1 waits on the owner. |
+| PC10.4 (0.5.78) | Refusal before the draw (#630, 0.5.92); ruling-family receipts and required revisions (#115, 0.5.92); limiter clock per attempt (#623, D); refusal reordering (#660, D). | Functions suite rows `serverOwnedRandomness`, `securityDenialTelemetry` canaries and the expensive-callable limiter on the D head. No native run is owed apart from B1.4. |
+| PC10.5 (0.5.89) | Dead Station Reactor candidate action removed (#589, B); debrief dice audiences and the live facilitator read (#613, B); destruction (#630, 0.5.92); split Wolf attacks (#648, 0.5.91). | `test-pc10-5-station.emulator.mjs` and the debrief reconnect test on the B release head; the PT2 consumers now run in the preflight and browser step. |
+| PC10.6 (0.5.89) | Pursuit per part with destroyed and closed ships excluded (#629, 0.5.92); Nebula faces and loss screen (#613, B); destruction, mutiny custody and airspace closure (#630, #662, 0.5.92). | Ring V1 runner, `npm run test:pc10-6:nebula` and the terminal suite (`test-pc10-3-projection-reconnect`) on the B release head. |
+| PC10.7 (0.5.90) | Fleet split (0.5.91), mutiny custody (0.5.92), contention and revisions (#623, D) and copy the runners match (#659, D). | The full Base game on the B release head (S9) and the D release head; Base sparse on D. |
+| PC10.8 (0.5.90) | Capybara left behind and the Nebula loss projection (#613, B); the C5 isolation runner (B); lock contention (#623, D). | Capybara, Capybara sparse and the C5 isolation runner on the B and D release heads. |
+| PC10.9 | This map. | Z1 and Z2, below. |
+
+#### Full-table, continuous-game and ending obligations
+
+Every one stays assigned. Report Auth accounts, active players, browsers,
+humans and devices separately; prepared scenes and stitched prefixes earn no
+credit.
+
+| Obligation | Latest retained proof | Assigned |
+|---|---|---|
+| P584 and P642: the 20-player Capybara full table with optional Press, continuous through the Deep Nebula ending | 0.5.90 r6 and the 0.5.92 final head | Z2 #130, on the final candidate |
+| P641: one facilitator runs a Base game from lobby to debrief in one session | `35fbf71fd` (13 players, the smallest printed table) | Z2 #130, on the final candidate |
+| P648: the same-session Nebula loss, recovery and success | Done; inside the Capybara game | Z2 #130 re-qualifies it |
+| P647 and P649: Ring and Station endings through the closed debrief | V1 and V3 (0.5.89); later runner passes on `ba07784ed` and `746ffc71b` | Z1 reconciles; runners per `proofs:affected` at each release; Station waits on PT2 #135 |
+| P650: pursuit 10, total loss, destruction, evacuation, mutiny, arrest deadline, abandoned candidate and unresolved call | F1, F3, F3A, F2 (candidate), 0.5.92 repairs | Z1, with #596 and the #630 residuals |
+| P651: the full-table twenty-player proof in the final completion gate, final reviews, exact-candidate CI and verified deployment | Not yet run for PC10.9 | Z2 #130 |
+| P651: no placeholder control, accessibility, resilience, numbered solo tour, version, changelog and docs | #620, #617, #623 and #659 in batch D (unreleased) | Z1 #128 sweep; Z2 #130 release |
+
+#### Owner gates
+
+The default reading holds until the owner rules; none stops other work.
+
+| Gate | Acceptance | Default until ruled |
+|---|---|---|
+| #539 GM passphrase (PR #543): a new digest in `serverConfig/gmAccess`, then the merge; #548 follows | P651 security | The live passphrase in public history stays a recorded security gap |
+| 0.9.x or 1.0.0 version | P651 version | PC10.9 ships as 0.5.x |
+| #461 decision 2 (stale replies) | P620 | Classify and record only; P620 stays open |
+| #461 decision 1 (secret roll) | P629 | Never shown; fails closed |
+| J1.3 "shuttle service" | P635 | The recharge action |
+| B1.1 budget policy and B1.4 non-production Firebase project | P631 | Partly met; capacity unproved |
+| B2.2 production log access | P634 | Qualified locally only |
+| Point Defence Lasers "Upgraded: +1 target" (#659) | P651 learnable copy | Targets capped at the dice count |
+| Deep Nebula scouting-bonus breakdown in the closed debrief (#613) | P563 | Stays hidden |
+
+#### Branch and runtime handoff
+
+This map was prepared on `ticket/129-z1a`, cut from
+`integration/batch-d-20261203` at `8c0235c12`. No emulator row, browser or
+gameplay runtime was allocated, and no tracker field was written. The tracker
+updates it supports are batched by the coordinator after the relevant
+deployment, in catalog prerequisite order: P541 before P542, P543, P593,
+P544 and P563; P542 before P619; P544 → P545 → P546 and P547 → P548 → P549
+and P647; P563 → P564 → P565 → P566; P584 before P585 and P642. Z1A
+prepares the inventory only; Z1 approves each acceptance.
+
 ### Release grouping
 
 Release numbers describe owner-facing playable increments, not extra campaign
@@ -1493,3 +1692,42 @@ on the owner's choice and the changelog's reload line. Follow-ups were folded
 into #617 and #620; the rest are recorded in the execution record.
 Exact-commit CI, deployment and gameplay on the live site are not yet
 verified.
+
+### Batch C release candidate — 2026-12-03
+
+Version 0.5.92 is the batch C release candidate, built as one integration
+branch (`integration/batch-c-20261203`) on the 0.5.91 release. It ships:
+
+- Craft lost with a destroyed ship when no ship in its part can take it, and
+  no die rolled before a refusal at the riot, the hazard begin step, a failed
+  jump's damage and a Nebula jump (#630).
+- A cause and a working remedy for every Wolf attack hold, a facilitator
+  re-check, and Release range for dice locked before the Battle Sheet changed
+  hands, which the current operator otherwise assigns (#624, #635).
+- Pursuit scored per part on a split, without destroyed or closed ships, with
+  the emergency decision at once when a split leaves a part at 10, and a
+  receipt on the pursuit tracker (#629).
+- Facilitator data and stale replies that never outlive their authority, and
+  a clearer station-loss notice and chooser (#502, with #109's audience
+  evidence).
+- A facilitator-only detail receipt for every ruling and automatic procedure,
+  required revisions on nine vessel commands, and separate receipt lists
+  (#115, #114 J1.3).
+- Held late joiners refused the candidate workspace (#654, S10).
+- A mutiny captain swap that carries its craft custody, so it no longer
+  blocks a riot (#630, found by the full Base game and repaired before
+  release), and an airspace deadline that no longer stops the cycle while a
+  craft is held by the crew of a lost ship (#662, a 0.5.91 defect).
+
+The catalog reads 715/751 (95.21%), unchanged since 0.5.91; no prompt status
+changed in this batch.
+
+Per-ticket acceptance, the risk reviews and their repairs, recorded
+assumptions, the deploy window, changed tests and follow-ups are in the
+[batch C 0.5.92 execution record](BATCH_C_0_5_92_EXECUTION_RECORD.md).
+
+Risk reviews 4 and 5 approved (review 5 after two fix rounds), and the
+independent typography review signed off the candidate. Not met in this
+candidate: the #654 Nebula workspace and debrief candidate groups for a held
+reader arrive with batch B (#613, risk review 4 R4-S1). Exact-commit CI,
+deployment and gameplay on the live site are not yet verified.

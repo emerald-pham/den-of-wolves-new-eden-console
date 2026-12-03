@@ -36,8 +36,12 @@
 //   4. the runner reads a mission participant's own hand document with the
 //      admin SDK to choose which of that participant's cards to play.
 // With CAPY_DEV_CLOCK=1 the Team Phase deadline is moved into the past (a
-// fixture write) instead of waited out. That mode is for development only:
-// its evidence records `devClock: true` and is never acceptance evidence.
+// fixture write, which moves the Team Phase turn entity's end with it) instead
+// of waited out. That mode is for development only: its evidence records
+// `devClock: true` and is never acceptance evidence.
+// With PC10_8_CAPYBARA_STAYS=1 the Capybara crew chooses not to make the C4.2
+// jump, so its Nebula loss runs in the group left behind; the evidence records
+// `capybaraStays: true`. Without it, combat decides whether the Capybara can jump.
 //
 // Run: `npm run emulators:configure -- auto` (never row 6), then
 // `node scripts/test-pc10-8-capybara.emulator.mjs`. Evidence JSON and
@@ -54,6 +58,9 @@ import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } 
 
 const script = 'node scripts/test-pc10-8-capybara.emulator.mjs';
 const DEV_CLOCK = process.env.CAPY_DEV_CLOCK === '1';
+// C4.2's partition depends on combat. PC10_8_CAPYBARA_STAYS=1 fixes the shape in which the Capybara stays behind
+// with the ships that cannot jump, by its crew's own choice; the evidence records it.
+const CAPYBARA_STAYS = process.env.PC10_8_CAPYBARA_STAYS === '1';
 const MISSION_SITE = '1413'; // Chart A, A - Lichen-Covered Asteroids (one short jump from 0000).
 const SECOND_JUMP = '6837'; // Chart A, D - Abandoned Explorer Outpost (one short jump from 1413).
 const FLEET = ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124', 'capybara'];
@@ -109,7 +116,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
     kind: 'normal-authenticated-local-emulator-browser-capybara-vertical',
     sourceCommit: git('rev-parse', 'HEAD'), worktreeClean: git('status', '--porcelain') === '',
     nodeVersion: process.version, project: process.env.VITE_FIREBASE_PROJECT_ID, preparedScene: false,
-    devClock: DEV_CLOCK,
+    devClock: DEV_CLOCK, capybaraStays: CAPYBARA_STAYS,
     shortcuts: ['local GM access grant', 'setup seat claim/console open over HTTP with each account\'s own token',
       'consoles opened by deep link', 'mission participant hand read with the admin SDK to choose cards',
       ...(DEV_CLOCK ? ['DEV ONLY: Team Phase deadline moved into the past'] : [])],
@@ -276,17 +283,27 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
 
     // ================= Clock helpers =================
     async function openAirspace(cycle) {
-      const phase = (await now()).turnPhase;
+      const before = await now();
+      const phase = before.turnPhase;
       if (phase.airspace?.state === 'lifted') return;
       if (DEV_CLOCK) {
-        await session.update({ turnPhase: { ...phase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-          openAirspaceEndsAt: new Date(Date.now() + 15 * 60_000).toISOString() } });
+        // The Team Phase entity ends when its clock does. Moving only the clock left the stored turnState out of
+        // context, so opening the airspace restarted its phase revision at 2, below the Team Phase's, and every
+        // browser member refused the lifted session as older for the rest of the cycle (#613 left-behind triage).
+        const teamPhaseEndsAt = new Date(Date.now() - 1000).toISOString();
+        await session.update({ turnPhase: { ...phase, teamPhaseEndsAt,
+          openAirspaceEndsAt: new Date(Date.now() + 15 * 60_000).toISOString() },
+        turnState: { ...before.turnState, endsAt: teamPhaseEndsAt } });
       } else {
         const wait = Date.parse(phase.teamPhaseEndsAt) - Date.now();
         record(`waiting for the cycle ${cycle} Team Phase to end`, { waitMs: Math.max(0, wait) });
         if (wait > 0) await delay(wait + 1_000);
       }
       await accepted(byRole('wing-commander'), 'beginOpenAirspacePhase', { expectedTurn: cycle });
+      const opened = (await now()).turnState;
+      assert.equal(opened?.phase, 'coordination', `Cycle ${cycle}: the turn entity records the Coordination Phase.`);
+      assert.equal(opened.phaseRevision, before.turnState.phaseRevision + 1,
+        `Cycle ${cycle}: opening the airspace advances the phase revision by exactly one.`);
       record(`cycle ${cycle} Coordination opened`);
     }
     async function advanceCycle(from) {
@@ -1027,9 +1044,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const capybaraCanJump = !(await shipOut('capybara')) &&
         !capybaraState.shipDamage?.capybara?.damagedSystemIds?.includes('jump-drive') &&
         capybaraState.maintenanceCycles?.capybara?.charges?.includes('jump-drive');
-      const ferry = capybaraCanJump
+      const ferry = capybaraCanJump && !CAPYBARA_STAYS
         ? await ferryFuel('capybara', Math.max(0, cost('capybara') - (await resources()).capybara.fuel))
-        : { skipped: 'the Capybara Jump Drive is damaged or uncharged this cycle' };
+        : { skipped: CAPYBARA_STAYS ? 'the Capybara crew chose to stay behind'
+          : 'the Capybara Jump Drive is damaged or uncharged this cycle' };
       const stock = await resources();
       const state = await now();
       const reason = async (shipId) => (await shipOut(shipId)) ??
@@ -1037,6 +1055,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
           : !state.maintenanceCycles?.[shipId]?.charges?.includes('jump-drive') ? 'jump-drive-uncharged'
             : stock[shipId].fuel < cost(shipId) ? 'fuel-short' : null);
       const blockers = Object.fromEntries(await Promise.all(FLEET.map(async (shipId) => [shipId, await reason(shipId)])));
+      // PC10_8_CAPYBARA_STAYS=1: the Capybara crew chooses to stay behind although it could jump (a table choice).
+      if (CAPYBARA_STAYS && blockers.capybara === null) blockers.capybara = 'crew-chose-to-stay';
       const ships = FLEET.filter((shipId) => blockers[shipId] === null);
       const stayed = FLEET.filter((shipId) => blockers[shipId] !== null)
         .map((shipId) => ({ shipId, reason: blockers[shipId], fuel: stock[shipId].fuel, cost: cost(shipId) }));
@@ -1413,6 +1433,16 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
         fuelSpent: attempt.fuelSpent, private: { die: attempt.die, scoutModifier: attempt.scoutModifier,
           priorLosses: attempt.priorLosses, total: attempt.total, threshold: attempt.threshold },
         closure: afterLoss.shipActionClosures?.[LOSS_SHIP] ?? null, survivors: afterLoss.shipSurvivors?.[LOSS_SHIP] ?? null };
+      // 613-A-parity: the crew rolled the die in the open, so its loss screen names that face and why it fell short,
+      // never the hidden preparation bonus or the total. The member read that carries the face lands within one refresh.
+      const lossScreenRoll = async (label) => {
+        const roll = page.getByText(new RegExp(`^CAPYBARA rolled ${attempt.die} on its long jump into the Deep Nebula\\. `));
+        await roll.waitFor({ state: 'visible', timeout: 30_000 });
+        const text = (await roll.innerText()).trim();
+        assert.doesNotMatch(text, /total|modifier|bonus|\d\s*\+|\+\s*\d/i, `${label}: the loss screen hides the calculation.`);
+        return text;
+      };
+      lossEntry.lossScreenRoll = await lossScreenRoll('After the loss');
       await page.screenshot({ path: join(evidenceDirectory, 'v2-capybara-loss.png'), fullPage: true });
       // The original actor reloads; its exact retry replays the same loss, with no roll, fuel or state change.
       await members.recycler.reload();
@@ -1434,6 +1464,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       assert.equal(JSON.stringify((await nebulaState()).attempts[LOSS_SHIP]), JSON.stringify(attempt), 'A fresh request never re-rolls.');
       lossEntry.reload = { replay: replay.result.status ?? null, replayOutcome: replay.result.outcome,
         freshRequest: fresh.ok ? { status: fresh.result.status, outcome: fresh.result.outcome } : { refused: fresh.message } };
+      lossEntry.reload.lossScreenRoll = await lossScreenRoll('After the reload');
       await page.screenshot({ path: join(evidenceDirectory, 'v2-capybara-after-reload.png'), fullPage: true });
       // C4.2's combat-dependent partition decides which crews share the Capybara's group, so the AEGIS crew is not
       // always there. The reader is the crew of the first other ship (fleet order) in that group, else the Captain.
