@@ -3711,6 +3711,10 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     const projected = memberSessionProjection(session, { groupId: scope.groupId, vesselIds, craftIds });
     // The server already audience-filtered the debrief for this reader.
     if (session.debriefSnapshot) projected.debriefSnapshot = session.debriefSnapshot;
+    // The server named the ships this reader's part holds (#644). This local
+    // scope carries no split marker, and the Press scope names no vessels, so
+    // the second projection cannot rebuild it.
+    if (session.broadcastAudience) projected.broadcastAudience = session.broadcastAudience;
     // The server already bound this independent craft to the current Press
     // actor. Keep its validated docking/history through the second local
     // projection without giving Press any vessel operational maps.
