@@ -29,3 +29,11 @@ test('a runner that reads a changed projection document is listed', () => {
   });
   assert.deepEqual(result, [{ runner: 'scripts/test-gamma.emulator.mjs', reasons: ['reads wolfAttackWindow'] }]);
 });
+
+test('a runner whose own source or imported harness changed is listed', () => {
+  const result = affectedRunners({
+    changedFiles: ['scripts/alpha-harness.mjs', 'src/App.tsx'],
+    sources: fixtureSources,
+  });
+  assert.deepEqual(result, [{ runner: 'scripts/test-alpha.emulator.mjs', reasons: ['changed scripts/alpha-harness.mjs'] }]);
+});
