@@ -1124,8 +1124,32 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         campaigning: 'structured', supplyUse: 'prohibited',
         campaignInstructions: 'One short statement per candidate. No fleet supplies may be used.', tieRule: 'facilitator-choice' };
       const current = (await db.doc(`sessions/${sessionId}/presidentialElections/current`).get()).data();
-      const configured = await gmAccepted('configurePresidentialElection', { requestId: randomUUID(),
-        expectedRevision: current?.revision ?? 0, policy });
+      // Batch D #620 (S4): while the fleet is split, the server asks the facilitator to confirm an electorate that
+      // names a voter outside the Dione's part, and fixes nothing until they do. The facilitator sends the policy
+      // as the console does; if the server asks, they confirm with `confirmSplitElectorate: true` ("Fix this
+      // electorate anyway"). Voters the server places in another part may not vote (#649), so they are refused.
+      const request = { requestId: randomUUID(), expectedRevision: current?.revision ?? 0, policy };
+      const plain = await call('gm', 'configurePresidentialElection', request);
+      let configured;
+      let splitElectorate = null;
+      let outsideVoters = [];
+      if (plain.status !== 200 && plain.error?.details?.resolutionRequired === 'split-electorate') {
+        assert.ok(dionePart, `The server asks for a split-electorate decision only while the fleet is split: ${plain.error.message}`);
+        const nothingFixed = (await db.doc(`sessions/${sessionId}/presidentialElections/current`).get()).data();
+        assert.equal(nothingFixed?.revision ?? 0, current?.revision ?? 0, 'The refused election policy fixes nothing.');
+        const groups = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs;
+        const dioneMembers = groups.find((doc) => (doc.get('vesselIds') ?? []).includes('dione'))?.get('memberUids') ?? [];
+        outsideVoters = VOTERS.filter((roleId) => !dioneMembers.includes(f.byRole(roleId).localId));
+        configured = await gmAccepted('configurePresidentialElection', { ...request, requestId: randomUUID(),
+          confirmSplitElectorate: true });
+        splitElectorate = { path: 'refused-then-confirmed', explanation: plain.error.details.explanation ?? null, outsideVoters };
+      } else {
+        assert.equal(plain.status, 200, `gm configurePresidentialElection: ${plain.error?.message ?? 'denied'}`);
+        assert.notEqual(plain.result?.status, 'stale', 'gm configurePresidentialElection returned stale authority');
+        configured = plain.result;
+        if (dionePart) splitElectorate = { path: 'accepted-without-confirm' };
+      }
+      if (splitElectorate) record('facilitator fixed the split-fleet electorate (#620 S4)', { cycle, ...splitElectorate });
       // Each voter's own member projection names the candidates; the voters choose.
       const ballots = {};
       const memberView = await accepted(VOTERS[0], 'resumeSession', {});
@@ -1139,12 +1163,18 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         const ballot = { requestId: randomUUID(), expectedRevision: configured.revision,
           presidentCandidateId: candidateIdFor(president),
           ...(vicePresidentEnabled ? { vicePresidentCandidateId: candidateIdFor(vicePresident) } : {}) };
+        if (outsideVoters.includes(roleId)) {
+          const refused = await call(roleId, 'castPresidentialBallot', ballot);
+          assert.notEqual(refused.status, 200, `${roleId} votes from outside the Dione's part while the fleet is split (#649).`);
+          ballots[roleId] = 'refused-other-part';
+          continue;
+        }
         const cast = await accepted(roleId, 'castPresidentialBallot', ballot);
         assert.equal(Object.hasOwn(cast, 'ballot'), false, 'A voter receives no ballot contents.');
         if (roleId === VOTERS[0]) assert.deepEqual(await accepted(roleId, 'castPresidentialBallot', ballot), cast);
         ballots[roleId] = cast.status;
       }
-      const split = dionePart ? { dionePart: dionePart.id, electorateShips, parts } : null;
+      const split = dionePart ? { dionePart: dionePart.id, electorateShips, parts, electorate: splitElectorate } : null;
       record('secret weighted ballots cast (G2.3)', { cycle, voters: VOTERS, split });
       return { cycle, voters: VOTERS, split, policyRevision: configured.revision, state: configured.state, ballots,
         memberCandidateView: candidates !== null };
