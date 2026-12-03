@@ -302,6 +302,26 @@ authority, projection or rules need a failing test first and an independent risk
   its commands; the member alarm itself still reaches only the paused part (#648).
 - **Not changed.** The pause still applies to every command it covered before; no
   command is newly admitted.
+- **Assumption 655-A-parity (supersedes the ship names in "What the player sees").**
+  Facilitator's Guide, "Other adjudications" (split fleet), restricts communication
+  between the parts of a split fleet. So the other part must not learn which ships are
+  paused, their part or their score.
+  - **Refusal.** While the fleet is split, the pause refusal names no ships and no
+    emergency: "Gameplay is paused for the whole fleet while the facilitator makes a
+    ruling." Its details carry `fleetSplit: true` and no ship ids. The client drops ship
+    names that an older server still sends. An unsplit fleet keeps the emergency-jump
+    wording.
+  - **Projection.** The part at risk keeps its marker (#648). Every other member,
+    including a member held for placement, gets only `fleetPausedForRulingElsewhere: true`
+    from `memberSessionProjection`. `pursuitEmergencyPausedShipIds` stays on the
+    facilitator-only root, and the parts at risk stay in the server-only navigation
+    authority.
+  - **What the player sees.** A banner on every member screen. The part at risk reads
+    that it reached pursuit 10, that the facilitator is deciding whether to offer an
+    emergency jump, and that the game ends if none is offered. It also reads the printed
+    cost: once per game per ship, all fuel spent, the jump drive and half the other
+    working consoles damaged, rounded up. The other part reads only that play is paused
+    for the whole fleet while the facilitator makes a ruling for another part.
 
 ## A Wolf attack on one part: the other part keeps playing (#651)
 
