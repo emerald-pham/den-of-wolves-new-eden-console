@@ -1515,6 +1515,10 @@ branch (`integration/batch-c-20261203`) on the 0.5.91 release. It ships:
   required revisions on nine vessel commands, and separate receipt lists
   (#115, #114 J1.3).
 - Held late joiners refused the candidate workspace (#654, S10).
+- A mutiny captain swap that carries its craft custody, so it no longer
+  blocks a riot (#630, found by the full Base game and repaired before
+  release), and an airspace deadline that no longer stops the cycle while a
+  craft is held by the crew of a lost ship (#662, a 0.5.91 defect).
 
 The catalog reads 715/751 (95.21%), unchanged since 0.5.91; no prompt status
 changed in this batch.
@@ -1523,7 +1527,8 @@ Per-ticket acceptance, the risk reviews and their repairs, recorded
 assumptions, the deploy window, changed tests and follow-ups are in the
 [batch C 0.5.92 execution record](BATCH_C_0_5_92_EXECUTION_RECORD.md).
 
-Not met in this candidate: risk review 4 and the independent typography
-review were still running; the #654 Nebula workspace and debrief candidate
-groups for a held reader arrive with batch B (#613). Exact-commit CI,
+Risk reviews 4 and 5 approved (review 5 after two fix rounds), and the
+independent typography review signed off the candidate. Not met in this
+candidate: the #654 Nebula workspace and debrief candidate groups for a held
+reader arrive with batch B (#613, risk review 4 R4-S1). Exact-commit CI,
 deployment and gameplay on the live site are not yet verified.
