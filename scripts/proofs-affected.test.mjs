@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { affectedRunners } from './proofs-affected.mjs';
+import { fileURLToPath } from 'node:url';
+import { affectedRunners, analyseChange } from './proofs-affected.mjs';
+
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const SPARSE_BASE = 'scripts/test-pc10-7-base-sparse.emulator.mjs';
 
 // Fixture runner sources: the runner calls a callable through a shared harness
 // it imports, the way the native proofs drive callables by name.
@@ -52,4 +58,40 @@ test('a runner that loads a changed Functions module, compiled or from source, i
     { runner: 'functions/src/reader.emulator.test.ts', reasons: ['loads functions/src/memberSessionCallable.ts'] },
     { runner: 'scripts/test-delta.emulator.mjs', reasons: ['loads functions/src/jumpDrive.ts'] },
   ]);
+});
+
+// Acceptance against the real repository: a one-line edit inside a declaration
+// in the current tree, as `git diff -U0` would report it.
+async function editInside(path, declaration) {
+  const lines = (await readFile(join(root, path), 'utf8')).split('\n');
+  const at = lines.findIndex((line) => declaration.test(line));
+  assert.ok(at >= 0, `${declaration} is declared in ${path}`);
+  const line = at + 2; // the first line of its body, 1-based
+  return [
+    `diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`,
+    `@@ -${line} +${line} @@`, `-${lines[line - 1]}`, '+  // edited', '',
+  ].join('\n');
+}
+const readCurrent = (path) => readFile(join(root, path), 'utf8').catch(() => null);
+
+test('a change to getWolfRangeActionChoice lists the sparse Base runner', async () => {
+  const diff = await editInside('functions/src/index.ts', /^export const getWolfRangeActionChoice\b/);
+  const result = await analyseChange({ root, diff, readOld: readCurrent });
+  assert.ok(result.callables.includes('getWolfRangeActionChoice'));
+  const sparse = result.runners.find(({ runner }) => runner === SPARSE_BASE);
+  assert.ok(sparse?.reasons.includes('calls getWolfRangeActionChoice'), JSON.stringify(sparse));
+});
+
+test('a change to the helper that names the Battle Sheet operator lists the sparse Base runner, as #628 should have', async () => {
+  const diff = await editInside('functions/src/index.ts', /^function aegisBattleSheetOperatorRoleId\(/);
+  const result = await analyseChange({ root, diff, readOld: readCurrent });
+  const sparse = result.runners.find(({ runner }) => runner === SPARSE_BASE);
+  assert.ok(sparse?.reasons.includes('calls getWolfRangeActionChoice'), JSON.stringify(sparse));
+});
+
+test('a change in a module the callable imports lists the callable and its runner', async () => {
+  const diff = await editInside('functions/src/requestGuards.ts', /^export function requireSessionRequest\b/);
+  const result = await analyseChange({ root, diff, readOld: readCurrent });
+  assert.ok(result.callables.includes('getWolfRangeActionChoice'));
+  assert.ok(result.runners.some(({ runner }) => runner === SPARSE_BASE));
 });
