@@ -103,6 +103,25 @@ it('tells the Recycler when a regroup cleared their choice, and why', async () =
   expect(started).toHaveTextContent(/already started this system’s away mission/);
 });
 
+// #620 risk review 7 (D7-S3, D7-N2): the line names the system rather than "here",
+// and an Unstable Star or other every-cycle site is closed for this cycle only.
+it('names where a regroup cleared the Recycler’s choice, and limits an every-cycle site to this cycle', async () => {
+  workspaceReplies.push(workspace({ clearedChoices: [
+    { missionOpportunityId: 'arrival-fleet-2-A-8378-cycle-3', siteName: 'Unstable Star', coordinate: '8378',
+      taskOpportunityId: 'J-1', reason: 'site-mission-started' },
+    { missionOpportunityId: 'arrival-fleet-3-A-5143', siteName: 'Asterion', coordinate: '5143',
+      taskOpportunityId: 'L-1', reason: 'site-mission-started' },
+  ] }));
+  renderPanel();
+  const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
+  const star = await within(panel).findByText(/J-1 choice for Unstable Star \/\/ 8378 was cleared/);
+  expect(star).toHaveTextContent(/no second one is dealt this cycle\.$/);
+  expect(star).not.toHaveTextContent(/\bhere\b/);
+  const outpost = within(panel).getByText(/L-1 choice for Asterion \/\/ 5143 was cleared/);
+  expect(outpost).toHaveTextContent(/no second one is dealt\.$/);
+  expect(outpost).not.toHaveTextContent(/\bhere\b/);
+});
+
 it('shows only the current fleet’s mission tasks and binds the pre-deal choice to server revisions', async () => {
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
