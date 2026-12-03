@@ -62,3 +62,19 @@ describe('Wolf aftermath status panel', () => {
     expect(screen.getByText(/3 damage.*250 population lost/i)).toBeVisible();
   });
 });
+
+// Table parity C3: when the facilitator releases a range nobody could assign,
+// the attacked part reads how many locked AEGIS hits went unassigned and why.
+describe('Wolf range release result', () => {
+  it('tells the attacked part that locked AEGIS hits went unassigned with no Battle Sheet operator', () => {
+    render(<WolfAttackStatusView view={{ ...view, results: [
+      { range: 'long', sourceId: 'aegis-missile-launchers', targetId: null, bearing: null,
+        contactReference: 'No Battle Sheet operator', effect: '2 locked AEGIS hits unassigned',
+        outcome: { damage: 0 }, serverTime: '2026-10-04T09:58:00.000Z' },
+    ] }} />);
+
+    expect(screen.getByText('Missile launchers: 2 locked AEGIS hits unassigned. Nobody held the AEGIS ' +
+      'Battle Sheet to choose targets, so the facilitator released the range. These hits dealt no damage.'))
+      .toBeVisible();
+  });
+});

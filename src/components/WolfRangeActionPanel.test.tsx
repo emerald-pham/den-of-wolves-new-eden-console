@@ -202,3 +202,25 @@ it('guides the EO through remaining Short Wing damage and labels a three-damage 
   expect(screen.getByRole('combobox', { name: /highwall cannon hit 1/i })).toBeInTheDocument();
   expect(screen.getByText(/highwall cannon.*3 damage per hit/i)).toBeInTheDocument();
 });
+
+// Table parity C3: the operator chooses among Wolf contacts. Name each one in
+// plain words (which fleet ship it is attacking), say what the locked hits are,
+// and say plainly that Wolf ship types and damage taken are not shown yet.
+it('explains each Wolf contact and the locked hits in plain words beside the target choice', () => {
+  const view: WolfRangeActionChoiceView = {
+    ...pendingView,
+    currentStep: 'long-range', range: 'long-range', choiceStatus: 'targets-required',
+    eligibleActions: [{ actionId: 'aegis-missile-launchers-long', sourceId: 'aegis-missile-launchers', range: 'long-range' }],
+    hitSlots: [{ actionId: 'aegis-missile-launchers-long', count: 1, damagePerHit: 2 }],
+  };
+  render(<WolfRangeActionPanelView view={view} onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
+
+  expect(screen.getByRole('option', { name: 'Wolf contact 2 — attacking DIONE' })).toHaveValue('contact-2');
+  expect(screen.queryByRole('option', { name: /^contact-/ })).not.toBeInTheDocument();
+  expect(screen.getByText('Each Wolf contact is one Wolf ship, named by the fleet ship it is attacking.'))
+    .toBeVisible();
+  expect(screen.getByText(/Your dice are rolled and locked: Missile launchers scored 1 hit of 2 damage\./))
+    .toBeVisible();
+  expect(screen.getByText('Wolf ship types and the damage each has taken are not shown on this console yet.'))
+    .toBeVisible();
+});
