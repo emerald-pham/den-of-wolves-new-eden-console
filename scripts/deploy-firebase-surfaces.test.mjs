@@ -7,18 +7,34 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { deploymentBatches, deployFirebaseSurfaces } from './deploy-firebase-surfaces.mjs';
-import { listDefaultCodebaseFunctions } from './verify-deployment.mjs';
+import * as deploymentTargets from './deployment-targets.mjs';
+import { listDefaultCodebaseFunctions, PRIVATE_FUNCTIONS, PUBLIC_FUNCTIONS, verifyDeployment } from './verify-deployment.mjs';
 
 const namedTargets = count => Array.from({ length: count }, (_, index) => 'functions:callable' + index);
 const project = 'demo-deploy-batches';
 
-test('the complete 216-name release is deployed once in bounded batches before its surfaces', () => {
+// #639: Firestore rules land before any Function, so a key the new Functions
+// start writing is already accepted by the rules members read it through, and
+// Hosting lands last, after every backend update has succeeded.
+test('the complete 216-name release lands its rules first, then bounded Function batches, then Hosting', () => {
   const functions = namedTargets(216);
   const batches = deploymentBatches(['hosting', 'firestore', ...functions].join(','));
-  assert.equal(batches.length, 23);
-  assert.ok(batches.slice(0, -1).every(batch => batch.length <= 10));
-  assert.deepEqual(batches.slice(0, -1).flat(), functions);
-  assert.deepEqual(batches.at(-1), ['hosting', 'firestore']);
+  assert.equal(batches.length, 24);
+  assert.deepEqual(batches[0], ['firestore']);
+  assert.ok(batches.slice(1, -1).every(batch => batch.length <= 10));
+  assert.deepEqual(batches.slice(1, -1).flat(), functions);
+  assert.deepEqual(batches.at(-1), ['hosting']);
+});
+
+test('a failed rules deployment publishes no Function and no Hosting', async () => {
+  const calls = [];
+  await assert.rejects(deployFirebaseSurfaces({ project,
+    deployOnly: ['hosting', 'firestore', ...namedTargets(3)].join(','), log: () => {},
+    run: async (command, args) => {
+      calls.push(args[args.indexOf('--only') + 1]);
+      throw new Error('rules compilation failed');
+    } }), /rules compilation failed/);
+  assert.deepEqual(calls, ['firestore']);
 });
 
 test('broad, duplicate, malformed and empty selectors fail before any deployment', async () => {
@@ -32,12 +48,12 @@ test('broad, duplicate, malformed and empty selectors fail before any deployment
   }
 });
 
-test('surface-only releases retain their exact selector and explicit pinned CLI controls', async () => {
+test('surface-only releases land rules before Hosting with explicit pinned CLI controls', async () => {
   const calls = [];
   await deployFirebaseSurfaces({ project, deployOnly: 'hosting,firestore',
     run: async (...args) => { calls.push(args); }, log: () => {} });
-  assert.deepEqual(calls, [['npx', ['--yes', 'firebase-tools@15.29.0', 'deploy',
-    '--project', project, '--only', 'hosting,firestore', '--non-interactive', '--force']]]);
+  assert.deepEqual(calls, ['firestore', 'hosting'].map(only => ['npx', ['--yes', 'firebase-tools@15.29.0', 'deploy',
+    '--project', project, '--only', only, '--non-interactive', '--force']]));
 });
 
 test('the next batch waits for the prior provider deployment to finish', async () => {
@@ -62,10 +78,11 @@ test('a failed Function batch stops the release before later Functions or Hostin
     deployOnly: [...namedTargets(21), 'hosting', 'firestore'].join(','), log: () => {},
     run: async (command, args) => {
       calls.push(args[args.indexOf('--only') + 1]);
-      if (calls.length === 2) throw new Error('provider 429');
+      if (calls.length === 3) throw new Error('provider 429');
     } }), /provider 429/);
-  assert.equal(calls.length, 2);
-  assert.ok(calls.every(selector => !selector.includes('hosting') && !selector.includes('firestore')));
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0], 'firestore');
+  assert.ok(calls.every(selector => !selector.includes('hosting')));
 });
 
 test('invalid project input is rejected without invoking the CLI', async () => {
@@ -320,4 +337,51 @@ test('a Hosting release refuses a dist with no build target record', async () =>
       run: async () => { calls += 1; }, log: () => {} }), /build-target\.json/);
     assert.equal(calls, 0);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+// #558, absorbed by #639: a removal deleted in a failed run and then reverted
+// is never re-created, because the revert range does not name it. Post-deploy
+// verification checks every Function source exports against the one
+// production listing it already reads.
+function productionListing(names) {
+  const commands = [];
+  const runCommand = async (command, args) => {
+    commands.push([command, ...args]);
+    if (args[0] === 'functions' && args[1] === 'list') {
+      return JSON.stringify(names.map(name => ({
+        name: 'projects/' + project + '/locations/us-central1/functions/' + name, state: 'ACTIVE',
+        serviceConfig: { service: 'projects/' + project + '/locations/us-central1/services/' + name.toLowerCase() },
+      })));
+    }
+    if (args[0] === 'run' && args[2] === 'get-iam-policy') {
+      return JSON.stringify({ bindings: [{ role: 'roles/run.invoker', members: ['allUsers'] }] });
+    }
+    throw new Error('Unexpected command: ' + args.join(' '));
+  };
+  return { runCommand, listings: () => commands.filter(call => call[2] === 'list').length };
+}
+
+test('a release whose production listing lacks an exported Function fails verification and names it', async () => {
+  const production = productionListing([...PUBLIC_FUNCTIONS, 'callable0']);
+  await assert.rejects(verifyDeployment({ targets: 'functions', projectId: project, expectedVersion: '0.0.0',
+    exportedFunctionNames: [...PUBLIC_FUNCTIONS, 'callable0', 'retiredCallable', 'lostCallable'],
+    runCommand: production.runCommand }),
+  { message: 'Exported Functions missing from production: lostCallable, retiredCallable.' });
+  assert.equal(production.listings(), 1);
+});
+
+test('a release where every exported Function exists passes with one production listing', async () => {
+  const production = productionListing([...PUBLIC_FUNCTIONS, 'callable0', 'consoleMade']);
+  assert.deepEqual(await verifyDeployment({ targets: 'functions', projectId: project, expectedVersion: '0.0.0',
+    exportedFunctionNames: [...PUBLIC_FUNCTIONS, 'callable0'], runCommand: production.runCommand }),
+  { hosting: false, firestore: false, functions: true });
+  assert.equal(production.listings(), 1);
+});
+
+test('the verifier reads the exported Functions from the source it deploys', () => {
+  const exported = deploymentTargets.exportedFunctionNamesAt('HEAD');
+  for (const name of [...PUBLIC_FUNCTIONS, ...PRIVATE_FUNCTIONS]) assert.ok(exported.includes(name), name);
+  assert.deepEqual(exported, [...exported].sort());
+  assert.match(readFileSync('scripts/verify-deployment.mjs', 'utf8'),
+    /exportedFunctionNames: targetList\(options\.targets\)\.includes\('functions'\)\s*\? exportedFunctionNamesAt\('HEAD'\)/);
 });

@@ -43,6 +43,16 @@ const connectedPlayer = (uid: string): Player => ({
   joinedAt: '2026-01-01T00:00:00.000Z',
 });
 
+/**
+ * The progress the current release entry records. The changelog-totals check ties it to the catalog, so these
+ * tests follow each release instead of pinning one release's counts.
+ */
+function currentReleaseProgress() {
+  const progress = CHANGELOG[0]?.implementationProgress;
+  if (!progress) throw new Error('Expected the current release entry to record its progress.');
+  return progress;
+}
+
 beforeEach(() => {
   useSessionStore.getState().reset();
   useSessionStore.getState().setSession({
@@ -668,8 +678,12 @@ it('opens a readable changelog in a bounded scroll region from settings', async 
   expect(toggle).toHaveAttribute('aria-expanded', 'true');
   expect(screen.getByRole('heading', { name: 'Changelog' })).toBeVisible();
   expect(screen.getByRole('region', { name: /changelog entries/i })).toBeVisible();
-  expect(await screen.findByText(/current build catalog: 714 of 751 complete \(95\.07%\)/i)).toBeVisible();
-  expect(screen.getByText(/11 partial · 26 not yet implemented/i)).toBeVisible();
+  const current = currentReleaseProgress();
+  expect(await screen.findByText(
+    `Current build catalog: ${current.completed} of ${current.total} complete (${current.percentage})`,
+    { exact: false },
+  )).toBeVisible();
+  expect(screen.getByText(`${current.partial} partial · ${current.missing} not yet implemented`, { exact: false })).toBeVisible();
   expect(await screen.findByRole('heading', { name: `Build ${APP_VERSION}` })).toBeVisible();
   expect(screen.getByText(/read what changed without leaving your session/i)).toBeVisible();
   expect(screen.queryByText(/component|refactor|typescript/i)).not.toBeInTheDocument();
@@ -788,8 +802,9 @@ it('renders current and retained repair history with progress and keyboard stop 
   expect(within(previousRechargeEntry).getByText(
     'A stale recharge does not spend resources or add a charge.',
   )).toBeVisible();
+  const current = currentReleaseProgress();
   expect(within(newestEntry).getByText(
-    '714 of 751 planned items are complete in the catalog snapshot used to build this release (95.07%).',
+    `${current.completed} of ${current.total} planned items are complete in the catalog snapshot used to build this release (${current.percentage}).`,
   )).toBeVisible();
   const completedPc08Entry = releaseHeading('Build 0.5.67').closest('article');
   if (!completedPc08Entry) throw new Error('Expected the preserved 0.5.67 PC08 release entry.');
