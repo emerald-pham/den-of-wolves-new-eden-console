@@ -481,6 +481,22 @@ describe('simplified coordination registry', () => {
     }
   });
 
+  it('refuses to begin coordination work on main or a detached HEAD, and registers nothing', async () => {
+    for (const [branch, refusal] of [['main', /refuses to register work directly on main/],
+      ['HEAD', /requires an attached branch/]] as const) {
+      const { directory, filePath } = await fixture();
+      try {
+        await inLaneCheckout(directory, async () => {
+          await expect(beginCoordinationEntry(filePath, { intent: `begin on ${branch}`, 'work-type': 'tooling' }))
+            .rejects.toThrow(refusal);
+          await expect(readFile(filePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+        }, branch);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
+  });
+
   it('runs validation outside the coordination lock and records a simple result', async () => {
     const { directory, filePath } = await fixture();
     let runnerStarted: () => void = () => undefined;
