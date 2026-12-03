@@ -19973,7 +19973,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           return { uid: player.id, groupId: player.get('fleetGroupId') as string, shipId };
         });
         let plan: ReturnType<typeof planFleetPartition>;
-        try { plan = planFleetPartition(navigation, groups, members, activeVesselIds); }
+        try { plan = planFleetPartition(navigation, groups, members, activeVesselIds, shipLeftPlayForSession(session)); }
         catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Fleet partition authority is malformed.', 'conflict'); }
         let missionMigrations: ReturnType<typeof partitionPendingMissionOpportunities>;
         try {

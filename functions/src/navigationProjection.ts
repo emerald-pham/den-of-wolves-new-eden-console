@@ -319,15 +319,16 @@ function creditedDistance(
 /**
  * Re-base each part of a confirmed split on its own distance from 0000 (#629;
  * Player's Guide, Pursuit Track; Facilitator's Guide, Split Fleet). The source
- * score was measured at the source group's furthest ship, so each part gets
- * back the distance between that ship and its own furthest ship, capped at 10.
- * The part holding the furthest ship keeps the source score. Every part must
- * already hold the forked source score (`splitPursuitGroup`).
+ * score credits the source group's recorded distance, so each part gets back the
+ * difference between that and its own furthest ship still in play, capped at 10.
+ * A part with no ship left in play holds the source score (srvfix assumption 1).
+ * Every part must already hold the forked source score (`splitPursuitGroup`).
  */
 export function rebaseSplitPursuit(
   navigation: NavigationState,
   source: PursuitFleetGroup,
   parts: readonly PursuitFleetGroup[],
+  leftPlay: ShipLeftPlay = () => false,
 ): NavigationState {
   const sourceValue = navigation.pursuitGroups[source.id];
   if (sourceValue === undefined) throw new Error(`Fleet group ${source.id} has no pursuit authority.`);
@@ -337,13 +338,20 @@ export function rebaseSplitPursuit(
       parts.some((part) => part.vesselIds.length === 0 || navigation.pursuitGroups[part.id] !== sourceValue)) {
     throw new Error('A pursuit split must re-base exactly the source group\'s ships from its forked score.');
   }
-  const sourceDistance = fleetGroupDistance(navigation.shipGalacticCoordinates, source.vesselIds) ?? 0;
+  const sourceDistance = creditedDistance(navigation, source);
   const pursuitGroups = { ...navigation.pursuitGroups };
+  const pursuitGroupDistances: Record<string, number> = { ...navigation.pursuitGroupDistances };
   for (const part of parts) {
-    const partDistance = fleetGroupDistance(navigation.shipGalacticCoordinates, part.vesselIds) ?? 0;
-    pursuitGroups[part.id] = Math.min(10, sourceValue + sourceDistance - partDistance);
+    const partDistance = inPlayDistance(navigation.shipGalacticCoordinates, part.vesselIds, leftPlay);
+    if (partDistance === undefined) {
+      pursuitGroups[part.id] = sourceValue;
+      pursuitGroupDistances[part.id] = sourceDistance;
+      continue;
+    }
+    pursuitGroups[part.id] = Math.max(0, Math.min(10, sourceValue + sourceDistance - partDistance));
+    pursuitGroupDistances[part.id] = partDistance;
   }
-  return { ...navigation, pursuitGroups };
+  return { ...navigation, pursuitGroups, pursuitGroupDistances };
 }
 
 /**
