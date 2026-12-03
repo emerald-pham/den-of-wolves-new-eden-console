@@ -677,6 +677,23 @@ it.each([
     });
   });
 
+// #629: a targeting completion records `undamaged` only when C&C was charged, undamaged and
+// operated with nothing to redirect: the attack had no targets. The current writer never reaches
+// it (a receipt needs at least one roll), so the record is a stored or earlier one; the summary
+// must still name it truthfully.
+it('#629 after targeting, the facilitator summary says C&C had no targets for an undamaged completion', async () => {
+  currentGame({ commander: false });
+  attackState({ currentStep: 'long-range', revision: 2,
+    targetingCompletion: { turn: 1, revision: 2, status: 'no-commander', commandAndControl: 'undamaged' } });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect((state.decisionSummary as Fields | undefined)?.commandAndControl).toMatchObject({
+    status: 'not-needed', reason: 'no-targets',
+  });
+});
+
 // #628 owner decision (2026-12-01): the Admiral operates the AEGIS Battle Sheet
 // whenever no Executive Officer is seated.
 function seatAdmiral(): void {
