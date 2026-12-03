@@ -790,15 +790,17 @@ const CALLABLE = /\b(?:onCall|auditedOnCall)\s*[<(]/;
  * Whether an exported declaration is a scheduler or trigger rather than a
  * callable: it names a trigger builder itself, or (when it is no `onCall`) a
  * factory it calls does, up to three factories deep, as
- * `createAutomaticScoutResolver` returns `onDocumentWritten`.
+ * `createAutomaticScoutResolver` returns `onDocumentWritten`. Every route is
+ * explored to its own depth (no shared visited set), so a factory reached
+ * deeper through a sibling branch still counts at its shallower depth; the
+ * depth limit alone ends the recursion.
  */
-function isTriggerDeclaration(module, entry, declarationsOf, depth = 0, seen = new Set()) {
+function isTriggerDeclaration(module, entry, declarationsOf, depth = 0) {
   if (depth > 0 && CALLABLE.test(entry.text)) return false;
   if (TRIGGER.test(entry.text)) return true;
-  if (CALLABLE.test(entry.text) || depth >= 3 || seen.has(entry)) return false;
-  seen.add(entry);
+  if (CALLABLE.test(entry.text) || depth >= 3) return false;
   return [...(entry.calls ?? [])].some((name) => declarationsOf(module, name)
-    .some(({ module: owner, entry: factory }) => isTriggerDeclaration(owner, factory, declarationsOf, depth + 1, seen)));
+    .some(({ module: owner, entry: factory }) => isTriggerDeclaration(owner, factory, declarationsOf, depth + 1)));
 }
 
 /** Every emulator proof file in the repository, outside dependencies and build output. */
