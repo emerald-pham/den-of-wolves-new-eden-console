@@ -3619,3 +3619,19 @@ test('in WebKit on 360 and 390 px phones with 200% text, the facilitator\'s DRAD
     const problems = await dradisEffectProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
+
+// #617 default-size proof: the enlarged-text caps leave default text alone. At the default
+// 16px root, each facilitator fleet card's PURSUIT heading keeps the console heading size
+// (1.6rem, 25.6px) on 320 and 390 px phones, as it was before the caps.
+test('at default text size on 320 and 390 px phones, each facilitator fleet card\'s pursuit heading keeps its 25.6px console heading size (#617)', async () => {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage({...GM_CONSOLE, ready: '.gm-fleet-resource-ship .pursuit-tracker__header h2'}, viewport, async (page) => {
+      const sizes = await page.locator('.gm-fleet-resource-ship .pursuit-tracker__header h2')
+        .evaluateAll((headings) => headings.map((heading) => getComputedStyle(heading).fontSize));
+      if (sizes.length === 0) problems.push(`${viewport.width}px: no fleet card pursuit heading`);
+      for (const size of new Set(sizes)) if (size !== '25.6px') problems.push(`${viewport.width}px: a pursuit heading is ${size}`);
+    });
+  }
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
