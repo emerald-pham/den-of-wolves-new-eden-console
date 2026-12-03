@@ -1338,7 +1338,8 @@ it('#635 refuses the range release while the seated operator who locked it has r
   put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true });
   put('sessions/s1/gmInstances/gm-1', { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
   const seated = testState.documents.get('sessions/s1/players/xo-1')!;
-  const { activeConsoleRoleId: _released, ...awayFromConsole } = seated;
+  const awayFromConsole: Fields = { ...seated };
+  delete awayFromConsole.activeConsoleRoleId;
   put('sessions/s1/players/xo-1', awayFromConsole);
 
   // The facilitator's summary names no hold, and the release is refused.
