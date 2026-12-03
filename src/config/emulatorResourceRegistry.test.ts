@@ -869,27 +869,27 @@ describe('automatic emulator row choice', () => {
   });
 });
 
-describe('emulator row ownership through emulators:configure', () => {
-  // Each fixture worktree is a temp directory with a base firebase.json; the
-  // registry is a temp file and the port check is a stub, never this machine.
-  async function rowFixture() {
-    const { directory, filePath } = await fixture();
-    const configure = await import('../../scripts/configure-emulator-slot.mjs');
-    const worktree = async (name: string) => {
-      const path = resolve(directory, name);
-      await mkdir(path);
-      await writeFile(resolve(path, 'firebase.json'), `${JSON.stringify({ emulators: {} })}\n`);
-      return path;
-    };
-    const configureRow = (repositoryDirectory: string, slot?: number) => configure.configureEmulatorSlot({
-      slot, repositoryDirectory, coordinationPath: filePath, portCheck: async () => true,
-    });
-    const rows = async () => parseCoordinationState(await readFile(filePath, 'utf8')).configurations
-      .map(({ slot, worktree: owner }) => ({ slot, worktree: owner }))
-      .sort((left, right) => left.slot - right.slot);
-    return { directory, filePath, configure, worktree, configureRow, rows, cleanup: () => rm(directory, { recursive: true, force: true }) };
-  }
+// Each fixture worktree is a temp directory with a base firebase.json; the
+// registry is a temp file and the port check is a stub, never this machine.
+async function rowFixture() {
+  const { directory, filePath } = await fixture();
+  const configure = await import('../../scripts/configure-emulator-slot.mjs');
+  const worktree = async (name: string) => {
+    const path = resolve(directory, name);
+    await mkdir(path);
+    await writeFile(resolve(path, 'firebase.json'), `${JSON.stringify({ emulators: {} })}\n`);
+    return path;
+  };
+  const configureRow = (repositoryDirectory: string, slot?: number) => configure.configureEmulatorSlot({
+    slot, repositoryDirectory, coordinationPath: filePath, portCheck: async () => true,
+  });
+  const rows = async () => parseCoordinationState(await readFile(filePath, 'utf8')).configurations
+    .map(({ slot, worktree: owner }) => ({ slot, worktree: owner }))
+    .sort((left, right) => left.slot - right.slot);
+  return { directory, filePath, configure, worktree, configureRow, rows, cleanup: () => rm(directory, { recursive: true, force: true }) };
+}
 
+describe('emulator row ownership through emulators:configure', () => {
   it('regenerates the configuration for a row this worktree already owns', async () => {
     const rows = await rowFixture();
     try {
@@ -925,6 +925,62 @@ describe('emulator row ownership through emulators:configure', () => {
       const automatic = await rows.configureRow(lane);
       expect(automatic.configuration.slot).toBe(4);
       expect(await rows.rows()).toEqual([{ slot: 4, worktree: lane }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+});
+
+describe('emulator rows of removed worktrees and explicit release', () => {
+  it('auto prunes rows whose worktree no longer exists and reports each one', async () => {
+    const rows = await rowFixture();
+    try {
+      const removed = await rows.worktree('removed-lane');
+      const live = await rows.worktree('live-lane');
+      const lane = await rows.worktree('new-lane');
+      await rows.configureRow(removed, 0);
+      await rows.configureRow(live, 1);
+      await rm(removed, { recursive: true, force: true });
+
+      const result = await rows.configureRow(lane);
+      expect(result.configuration.slot).toBe(0);
+      expect(result.pruned).toEqual([{ slot: 0, worktree: removed }]);
+      expect(await rows.rows()).toEqual([{ slot: 0, worktree: lane }, { slot: 1, worktree: live }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+
+  it('releases the row of a worktree that still exists, on request, and frees it for another', async () => {
+    const rows = await rowFixture();
+    try {
+      const finished = await rows.worktree('finished-lane');
+      const next = await rows.worktree('next-lane');
+      await rows.configureRow(finished, 2);
+
+      const released = await rows.configure.releaseEmulatorRow({ repositoryDirectory: finished, coordinationPath: rows.filePath });
+      expect(released).toEqual([{ slot: 2, worktree: finished }]);
+      expect(await rows.rows()).toEqual([]);
+      await expect(readFile(resolve(finished, '.env.emulators.local'), 'utf8')).rejects.toThrow('ENOENT');
+      expect((await rows.configureRow(next, 2)).configuration.slot).toBe(2);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+
+  it('refuses to release a row while emulators started from it are still running', async () => {
+    const rows = await rowFixture();
+    try {
+      const lane = await rows.worktree('running-lane');
+      await rows.configureRow(lane, 2);
+      // A process reservation held by this live test process, on fake ports.
+      await reserveEmulatorSlot({
+        filePath: rows.filePath, slot: 2, worktree: lane, kind: 'rules', command: 'fixture', ports: [59_102], portCheck: async () => true,
+      });
+
+      await expect(rows.configure.releaseEmulatorRow({ repositoryDirectory: lane, coordinationPath: rows.filePath }))
+        .rejects.toThrow(/still running/);
+      expect(await rows.rows()).toEqual([{ slot: 2, worktree: lane }]);
     } finally {
       await rows.cleanup();
     }
