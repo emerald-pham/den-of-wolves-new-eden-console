@@ -161,14 +161,15 @@ describe('normalizeCommandError', () => {
     });
   });
 
-  it('keeps a split fleet\'s refusal generic even if a window status arrives', () => {
-    expect(normalizeCommandError({
-      code: 'functions/failed-precondition',
-      message: 'private server text',
-      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', fleetSplit: true,
-        windowStatus: 'offered' },
-    }).message).toBe('Gameplay is paused for the whole fleet while the facilitator makes a ruling.');
-  });
+  // Risk review 7 N3: both split-fleet tokens ignore a stray window status.
+  it.each(['pursuit-emergency-window', 'fleet-ruling-pause'])(
+    'keeps a split fleet\'s refusal generic even if a window status arrives (%s)', (reason) => {
+      expect(normalizeCommandError({
+        code: 'functions/failed-precondition',
+        message: 'private server text',
+        details: { commandError: 'invalid-phase', reason, fleetSplit: true, windowStatus: 'offered' },
+      }).message).toBe('Gameplay is paused for the whole fleet while the facilitator makes a ruling.');
+    });
 
   it('preserves a bounded structured retry hint without exposing server text', () => {
     expect(normalizeCommandError({
