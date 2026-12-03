@@ -661,14 +661,17 @@ export async function analyseChange({ root, diff, readOld }) {
   const index = modules.get(FUNCTIONS_INDEX);
   const callableNames = new Set(index ? index.exports.keys() : []);
   const rowCallables = new Set();
+  const rowTables = new Set();
 
   // A change confined to rows of a table keyed by callable name (such as
-  // ACTION_ADMISSION) changes those callables, not every reader of the table.
-  // A row keyed by anything else changes the whole table.
+  // ACTION_ADMISSION) changes those callables, not every reader that looks a
+  // row up by name. Code that enumerates the whole table is still changed
+  // (see below). A row keyed by anything else changes the whole table.
   const seedStatement = (path, entry, ranges) => {
     const keys = ranges ? changedRows(entry, ranges) : undefined;
     if (keys && keys.size > 0 && [...keys].every((key) => callableNames.has(key))) {
       for (const key of keys) rowCallables.add(key);
+      for (const name of entry.names) rowTables.add(`${path}#${name}`);
       return;
     }
     seedNames(path, entry.names);
@@ -711,6 +714,34 @@ export async function analyseChange({ root, diff, readOld }) {
             if (entry.names.includes(local) || entry.names.includes('*')) removedCallables.add(exported);
           }
         }
+      }
+    }
+  }
+
+  // Code that enumerates a table whose rows changed (`Object.keys(TABLE)`,
+  // `Object.values`, `Object.entries`, `for (… in TABLE)`) runs every row, so
+  // it is changed, as the command-receipt cases built from every
+  // ACTION_ADMISSION row are.
+  if (rowTables.size > 0) {
+    for (const module of modules.values()) {
+      const locals = [];
+      for (const key of rowTables) {
+        const [path, name] = key.split('#');
+        if (module.path === path) locals.push(name);
+        for (const [local, imported] of module.imports) {
+          if (imported.name === '*') {
+            if (imported.from === path) locals.push(`${local}.${name}`);
+          } else if (resolveExport(modules, imported.from, imported.name).includes(key)) {
+            locals.push(local);
+          }
+        }
+      }
+      if (locals.length === 0) continue;
+      const enumerates = locals.map((local) => new RegExp(
+        `\\b(?:Object\\.(?:keys|values|entries)|Reflect\\.ownKeys)\\(\\s*${escape(local)}(?![A-Za-z0-9_$])`
+        + `|\\bin\\s+${escape(local)}(?![A-Za-z0-9_$.])`));
+      for (const entry of module.statements) {
+        if (enumerates.some((pattern) => pattern.test(entry.text))) seedNames(module.path, entry.names);
       }
     }
   }
