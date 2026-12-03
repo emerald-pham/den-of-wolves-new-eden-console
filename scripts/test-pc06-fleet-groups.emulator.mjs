@@ -38,10 +38,13 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       batch.set(db.doc(`sessions/${id}/serverState/navigation`), { revision: 4,
         shipGalacticCoordinates: { aegis: '0000', dione: '1413' }, shipNavigationLogs: { aegis: [], dione: [] },
         pursuitGroups: { 'fleet-1': 5 }, missionExploredCoordinatesByUid: { alice: ['1413'] } });
-      batch.set(db.doc(`sessions/${id}/fleetGroups/fleet-1`), { id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm', 'alice'] });
+      batch.set(db.doc(`sessions/${id}/fleetGroups/fleet-1`), { id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm', 'alice', 'bob'] });
       batch.set(db.doc(`sessions/${id}/players/gm`), { uid: 'gm', sessionId: id, role: 'gm', connected: true, fleetGroupId: 'fleet-1' });
       batch.set(db.doc(`sessions/${id}/players/alice`), { uid: 'alice', sessionId: id, role: 'player', connected: true,
         fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain', activeConsoleRoleId: 'dione-captain' });
+      // #649: group notes belong to a member with a role in their part, so the AEGIS part's reader is its Admiral.
+      batch.set(db.doc(`sessions/${id}/players/bob`), { uid: 'bob', sessionId: id, role: 'player', connected: true,
+        fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral' });
       batch.set(db.doc(`sessions/${id}/gmInstances/bridge`), { uid: 'gm', connected: true, lastSeenAt: now });
       await batch.commit();
       const confirmation = request('gm', { sessionId: id, instanceId: 'bridge', requestId: 'partition-1', expectedNavigationRevision: 4 });
@@ -62,7 +65,11 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.deepEqual(new Set(own.messages.map(message => message.id)), new Set(['note-1', 'note-2']));
       await assert.rejects(readFleetGroupMessages.run(request('gm', { sessionId: id, expectedGroupId: 'fleet-2' })), /cross fleet groups/);
       await assert.rejects(sendFleetGroupMessage.run(request('alice', { ...note.data, expectedGroupId: 'fleet-1' })), /cross fleet groups/);
-      const other = await readFleetGroupMessages.run(request('gm', { sessionId: id, expectedGroupId: 'fleet-1' }));
+      // #649 (`groupNoteAuthority`): with the fleet split, a member with no role or seat, the facilitator
+      // included, holds no part's notes.
+      await assert.rejects(readFleetGroupMessages.run(request('gm', { sessionId: id, expectedGroupId: 'fleet-1' })),
+        /Group notes open once the facilitator gives you a role in your part of the fleet/);
+      const other = await readFleetGroupMessages.run(request('bob', { sessionId: id, expectedGroupId: 'fleet-1' }));
       assert.deepEqual(other.messages, []);
       await db.doc(`sessions/${id}/players/alice`).update({ connected: false });
       await assert.rejects(readFleetGroupMessages.run(request('alice', { sessionId: id, expectedGroupId: 'fleet-2' })), /active session member/);
