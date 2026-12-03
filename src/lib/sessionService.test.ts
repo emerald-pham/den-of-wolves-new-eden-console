@@ -5784,6 +5784,17 @@ describe('Commissar authority refresh ownership', () => {
       }
     },
   );
+
+  it('keeps the unrest and survivors the refreshed Commissar view was consented at (#623)', async () => {
+    const projection = {
+      type: 'commissar-purge-authority', sessionId: 's1', role: 'commissar', revision: 4, ledger: {},
+      consents: { aegis: { turn: 1, captainRoleId: 'admiral', vesselRevision: 0, unrest: 2, survivors: 3000 } },
+    };
+    vi.mocked(httpsCallable).mockReturnValue(Object.assign(vi.fn(async () => ({ data: projection })), { stream: vi.fn() }));
+    await expect(refreshCommissarPurgeAuthority()).resolves.toMatchObject({
+      consents: { aegis: { turn: 1, captainRoleId: 'admiral', vesselRevision: 0, unrest: 2, survivors: 3000 } },
+    });
+  });
 });
 
 

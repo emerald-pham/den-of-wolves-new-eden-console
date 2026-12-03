@@ -368,3 +368,85 @@ describe('a ship that reached New Eden (#594)', () => {
     expect(mock.documents.get(`sessions/${sessionId}/commissarPurgeState/current`)).toMatchObject({ consents: {} });
   });
 });
+
+describe('a consent bound to what the purge reads (#623)', () => {
+  // Another writer (maintenance, cargo, repair) changed only Icebreaker's
+  // resources and advanced its vessel revision, as every ship-state writer does.
+  const unrelatedShipStateWrite = () => Object.assign(mock.documents.get(`sessions/${sessionId}`)!, {
+    shipResources: { icebreaker: { ore: 0, fuel: 3, food: 5, water: 4, materials: 2, securityTeams: 0 } },
+    vesselActionRevisions: { icebreaker: 1 },
+  });
+
+  it('keeps a captain consent through a write that changes only the ship’s resources', async () => {
+    await consentCommissarPurge.run(request(consentRequest, captainUid));
+    unrelatedShipStateWrite();
+
+    await expect(getCommissarPurgeAuthority.run(request({ sessionId }, captainUid)))
+      .resolves.toMatchObject({ role: 'captain', consented: true, consentTurn: 1 });
+    await expect(applyCommissarPurge.run(request({ ...purgeRequest, expectedRevision: 1 }))).resolves.toMatchObject({
+      status: 'committed', population: 37000, unrest: 1, revision: 2,
+    });
+    expect(mock.documents.get(`sessions/${sessionId}`)).toMatchObject({
+      shipSurvivors: { icebreaker: 37000 }, shipUnrest: { icebreaker: 1 },
+      vesselActionRevisions: { icebreaker: 2 },
+    });
+  });
+
+  it('records the unrest and survivors the captain consented to, for both private views', async () => {
+    await consentCommissarPurge.run(request(consentRequest, captainUid));
+    expect(mock.documents.get(`sessions/${sessionId}/commissarPurgeState/current`)).toMatchObject({
+      consents: { icebreaker: { turn: 1, vesselRevision: 0, unrest: 2, survivors: 40000 } },
+    });
+    expect(mock.documents.get(`sessions/${sessionId}/commissarPurgeAuthority/${captainUid}`)).toMatchObject({
+      consented: true, consentUnrest: 2, consentSurvivors: 40000,
+    });
+    expect(mock.documents.get(`sessions/${sessionId}/commissarPurgeAuthority/${commissarUid}`)).toMatchObject({
+      consents: { icebreaker: { turn: 1, vesselRevision: 0, unrest: 2, survivors: 40000 } },
+    });
+  });
+
+  it.each([
+    ['unrest', { shipUnrest: { icebreaker: 3 } }],
+    ['survivors', { shipSurvivors: { icebreaker: 34000 } }],
+  ] as const)('voids the consent when the ship’s %s changed, even without a revision change', async (_name, change) => {
+    await consentCommissarPurge.run(request(consentRequest, captainUid));
+    Object.assign(mock.documents.get(`sessions/${sessionId}`)!, change);
+
+    await expect(getCommissarPurgeAuthority.run(request({ sessionId }, captainUid)))
+      .resolves.toMatchObject({ role: 'captain', consented: false });
+    mock.update.mockClear();
+    await expect(applyCommissarPurge.run(request(purgeRequest)))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('still binds a consent stored before this change to its vessel revision', async () => {
+    put(`sessions/${sessionId}/commissarPurgeState/current`, {
+      type: 'commissar-purge-state', ledger: {},
+      consents: { icebreaker: { turn: 1, captainUid, captainRoleId: 'icebreaker-captain', vesselRevision: 0 } },
+    });
+    unrelatedShipStateWrite();
+    await expect(applyCommissarPurge.run(request({ ...purgeRequest, expectedRevision: 1 })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    mock.documents.get(`sessions/${sessionId}`)!.vesselActionRevisions = { icebreaker: 0 };
+    await expect(applyCommissarPurge.run(request({ ...purgeRequest, requestId: 'legacy-at-revision' })))
+      .resolves.toMatchObject({ status: 'committed', revision: 1 });
+  });
+});
+
+describe('the authority revision while the fleet is split (#623 risk review N4)', () => {
+  it('reports only the revisions of ships in the viewer’s own part', async () => {
+    Object.assign(mock.documents.get(`sessions/${sessionId}`)!, {
+      fleetPartitionRevision: 1, activeVesselIds: ['aegis', 'icebreaker'],
+      shipSurvivors: { aegis: 3000, icebreaker: 40000 }, shipUnrest: { aegis: 0, icebreaker: 2 },
+      vesselActionRevisions: { aegis: 2, icebreaker: 9 },
+    });
+    put(`sessions/${sessionId}/fleetGroups/fleet-1`, { id: 'fleet-1', vesselIds: ['aegis'], memberUids: [commissarUid] });
+    put(`sessions/${sessionId}/fleetGroups/fleet-2`, { id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: [captainUid] });
+
+    await expect(getCommissarPurgeAuthority.run(request({ sessionId })))
+      .resolves.toMatchObject({ role: 'commissar', revision: 2 });
+    await expect(getCommissarPurgeAuthority.run(request({ sessionId }, captainUid)))
+      .resolves.toMatchObject({ role: 'captain', revision: 9 });
+  });
+});

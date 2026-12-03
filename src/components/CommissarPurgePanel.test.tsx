@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import CommissarPurgePanel from './CommissarPurgePanel';
 
@@ -186,4 +186,64 @@ it('leaves the hosting console\'s closure line to the console and names another 
   expect(screen.getByRole('status')).toHaveTextContent(
     'Dione can no longer receive a purge // Dione reached New Eden through the Deep Nebula in Cycle 1');
   expect(screen.getByRole('button', { name: /purge survivors/i })).toBeDisabled();
+});
+
+describe('a consent bound to the unrest and survivors it was given at (#623)', () => {
+  // Maintenance changed Icebreaker's resources after the captain consented,
+  // so its vessel revision moved from 0 to 3 while unrest and survivors did not.
+  const movedOn = (extra: Record<string, unknown> = {}) => ({
+    ...useSessionStore.getState().session!, vesselActionRevisions: { aegis: 0, icebreaker: 3, dione: 0 }, ...extra,
+  });
+
+  it('keeps the Commissar purge available after a write that left unrest and survivors alone', async () => {
+    useSessionStore.getState().setIdentity(movedOn() as never, {
+      ...useSessionStore.getState().me!, replacementRoleId: 'commissar', activeConsoleRoleId: null,
+    });
+    const authority = {
+      sessionId: 's1', role: 'commissar', revision: 3, ledger: {},
+      consents: { icebreaker: { turn: 1, captainRoleId: 'icebreaker-captain', vesselRevision: 0, unrest: 2, survivors: 40000 } },
+    } as never;
+    refreshCommissarPurgeAuthority.mockImplementation(async () => {
+      useSessionStore.getState().setCommissarPurgeAuthority(authority);
+      return authority;
+    });
+    render(<CommissarPurgePanel shipId="icebreaker" />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /purge survivors/i })).not.toBeDisabled());
+    expect(screen.getByRole('status')).toHaveTextContent(/^Consent recorded for Icebreaker/);
+  });
+
+  it('shows the captain their consent still stands after a write that left unrest and survivors alone', async () => {
+    useSessionStore.getState().setIdentity(movedOn() as never, useSessionStore.getState().me!);
+    const authority = {
+      sessionId: 's1', role: 'captain', revision: 3, shipId: 'icebreaker', captainRoleId: 'icebreaker-captain',
+      consented: true, consentTurn: 1, consentVesselRevision: 0, consentUnrest: 2, consentSurvivors: 40000,
+      usedThisTurn: false,
+    } as never;
+    refreshCommissarPurgeAuthority.mockImplementation(async () => {
+      useSessionStore.getState().setCommissarPurgeAuthority(authority);
+      return authority;
+    });
+    render(<CommissarPurgePanel shipId="icebreaker" />);
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/^Consent recorded for Icebreaker/));
+    expect(screen.getByRole('button', { name: /consent to commissar purge/i })).toBeDisabled();
+  });
+
+  it('asks for consent again once the ship’s unrest changed', async () => {
+    useSessionStore.getState().setIdentity(movedOn({ shipUnrest: { icebreaker: 3 } }) as never, {
+      ...useSessionStore.getState().me!, replacementRoleId: 'commissar', activeConsoleRoleId: null,
+    });
+    const authority = {
+      sessionId: 's1', role: 'commissar', revision: 3, ledger: {},
+      consents: { icebreaker: { turn: 1, captainRoleId: 'icebreaker-captain', vesselRevision: 3, unrest: 2, survivors: 40000 } },
+    } as never;
+    refreshCommissarPurgeAuthority.mockImplementation(async () => {
+      useSessionStore.getState().setCommissarPurgeAuthority(authority);
+      return authority;
+    });
+    render(<CommissarPurgePanel shipId="icebreaker" />);
+    await waitFor(() => expect(refreshCommissarPurgeAuthority).toHaveBeenCalled());
+    await waitFor(() => expect(useSessionStore.getState().commissarPurgeAuthority).not.toBeNull());
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for Icebreaker captain consent.');
+    expect(screen.getByRole('button', { name: /purge survivors/i })).toBeDisabled();
+  });
 });
