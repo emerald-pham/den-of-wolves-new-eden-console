@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import type { WolfAttackMemberView } from '@/types/game';
 import './WolfAttackStatusPanel.css';
 
@@ -38,8 +39,20 @@ function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome
   return values.length ? values.join(' // ') : 'Committed effect recorded';
 }
 
+/**
+ * Table parity (A4): the AEGIS Battle Sheet goes to the battle table with the AEGIS
+ * (Player's Guide, "Wolf Attacks"; AEGIS Battle Sheet), so a part without it fights
+ * without the sheet. It names only what the reader's own part already shows.
+ */
+const AEGIS_WITH_OTHER_PART = 'AEGIS is not with your part of the fleet, so this attack has no AEGIS Battle Sheet: ' +
+  'no AEGIS weapons, Command and Control or Battle Sheet boarding re-rolls.';
+
 /** Pure renderer so the solo review scene can supply synthetic attack states without transport. */
-export function WolfAttackStatusView({ view }: Readonly<{ view: WolfAttackMemberView }>) {
+export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Readonly<{
+  view: WolfAttackMemberView;
+  /** The reader's part of a split fleet does not hold the AEGIS. */
+  aegisWithOtherPart?: boolean;
+}>) {
   return (
     <section className="wolf-attack-status cic-frame" aria-label="Wolf attack status">
       <header className="wolf-attack-status__header">
@@ -54,6 +67,7 @@ export function WolfAttackStatusView({ view }: Readonly<{ view: WolfAttackMember
         {' // '}
         <time dateTime={view.deadlineAt}>{view.deadlineAt}</time>
       </p>
+      {aegisWithOtherPart && <p className="wolf-attack-status__threats">{AEGIS_WITH_OTHER_PART}</p>}
       {view.remainingThreatCount !== undefined && view.returningThreatCount !== undefined &&
         <p className="wolf-attack-status__threats" aria-label="Remaining Wolf threat count">
           {view.remainingThreatCount} remaining hostile ship{view.remainingThreatCount === 1 ? '' : 's'}
@@ -87,6 +101,7 @@ export default function WolfAttackStatusPanel({
   subscribe?: typeof subscribeWolfAttackMemberView;
 }> = {}) {
   const storedSessionId = useSessionStore((state) => state.session?.id);
+  const session = useSessionStore((state) => state.session);
   const sessionId = suppliedSessionId ?? storedSessionId;
   const [view, setView] = useState<WolfAttackMemberView | null>(null);
   const resumeGeneration = useResumeGeneration();
@@ -102,5 +117,8 @@ export default function WolfAttackStatusPanel({
   }, [sessionId, subscribe, resumeGeneration]);
 
   if (!view) return null;
-  return <WolfAttackStatusView view={view} />;
+  const partShipIds = readerFleetPartShipIds(session);
+  const aegisWithOtherPart = !!partShipIds && (session?.activeVesselIds ?? []).includes('aegis') &&
+    !partShipIds.includes('aegis');
+  return <WolfAttackStatusView view={view} aegisWithOtherPart={aegisWithOtherPart} />;
 }

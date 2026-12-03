@@ -148,7 +148,9 @@ it('hides location contents without removing the ship coordinate knowledge', asy
   expect(map).toHaveTextContent('Current ship // 5143');
   expect(map).toHaveTextContent('6798');
   const group = await screen.findByRole('region', { name: 'Current fleet group and location' });
-  expect(group).toHaveTextContent('FLEET-1');
+  // Table parity (A3): the internal group id is not player copy; a fleet that never split is the whole fleet.
+  expect(group).not.toHaveTextContent('FLEET-1');
+  expect(group).toHaveTextContent('The whole fleet');
   expect(group).toHaveTextContent('AEGIS // DIONE');
   expect(group).toHaveTextContent('6 / 10');
   expect(group).toHaveTextContent('This fleet group only');

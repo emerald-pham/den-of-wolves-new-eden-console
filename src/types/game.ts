@@ -1829,6 +1829,12 @@ export interface GameSession {
   readonly pursuitGroups?: Readonly<Record<string, number>>;
   /** Active-GM decision gate for the printed optional pursuit emergency jump. */
   readonly pursuitEmergencyWindow?: PursuitEmergencyWindow;
+  /**
+   * 655-A-parity: the whole fleet is paused while the facilitator rules on a
+   * pursuit emergency in another part of a split fleet. A boolean only: parts may
+   * not communicate, so the reader never learns that part, its ships or its score.
+   */
+  readonly fleetPausedForRulingElsewhere?: true;
   /** Facilitator-only decision authority received from the protected organiser projection. */
   readonly pursuitEmergencyWindowAuthority?: PursuitEmergencyWindowAuthority;
   /** Facilitator-only server mapping from each plotted ship to its fleet group. */

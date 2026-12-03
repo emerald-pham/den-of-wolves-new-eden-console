@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { findVessel } from '@/data/ships';
+import { fleetPartHeading } from '@/lib/fleetPartName';
 import type { FleetGroupNavigationProjection, FleetGroupNote, FleetTaxiPayload, FleetTaxiShuttleId } from '@/lib/fleetGroupService';
 import './FleetGroupWorkspace.css';
 
@@ -14,6 +15,11 @@ interface Props {
   readonly taxiShuttles?: readonly FleetTaxiShuttleId[];
   readonly taxiPlayers?: readonly TaxiPlayer[];
   readonly canShare?: boolean;
+  /**
+   * Table parity (A3): a member's part by its ships while the fleet is split, or
+   * null for the whole fleet. Absent for the facilitator, who keeps the group id.
+   */
+  readonly partShipIds?: readonly string[] | null;
   readonly onDraft: (text: string) => void; readonly onSend: () => void; readonly onRefresh: () => void;
   readonly onConfirm?: () => void;
   readonly onShare?: (coordinate: string, recipients: 'all' | readonly string[]) => void;
@@ -29,7 +35,7 @@ function shipLabel(shipId: string): string {
 
 export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy, notice, navigation = null,
   scannedCoordinates = EMPTY_OPTIONS, taxiDestinations = EMPTY_OPTIONS, taxiShuttles = EMPTY_OPTIONS,
-  taxiPlayers = EMPTY_OPTIONS, canShare = false, onDraft, onSend, onRefresh,
+  taxiPlayers = EMPTY_OPTIONS, canShare = false, partShipIds, onDraft, onSend, onRefresh,
   onConfirm, onShare, onTaxi }: Props) {
   const [coordinate, setCoordinate] = useState('');
   const [recipientShipIds, setRecipientShipIds] = useState<readonly string[]>([]);
@@ -62,7 +68,7 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
     set(items.includes(value) ? items.filter(item => item !== value) : [...items, value]);
 
   return <section className="fleet-group-workspace" aria-label="Fleet group communication">
-    <h2>Fleet group // {groupId}</h2>
+    <h2>{partShipIds === undefined ? `Fleet group // ${groupId}` : fleetPartHeading(partShipIds ?? undefined)}</h2>
     <p>Group notes and announcements stay with this fleet. The cycle and phase clock is shared across the session.</p>
     <section aria-label="Current fleet group position">
       <h3>Local group position</h3>
@@ -92,7 +98,8 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
       </select></label>
       {ships.length > 0 ? <fieldset disabled={busy}>
         <legend>Ships that can receive this system</legend>
-        <label><input type="checkbox" checked={allRecipients} onChange={event => setAllRecipients(event.target.checked)} />All ships in {groupId}</label>
+        <label><input type="checkbox" checked={allRecipients} onChange={event => setAllRecipients(event.target.checked)} />
+          All ships in {partShipIds === undefined ? groupId : partShipIds ? 'your part of the fleet' : 'the fleet'}</label>
         {!allRecipients && ships.map(ship => <label key={ship.shipId}>
           <input type="checkbox" aria-label={shipLabel(ship.shipId)} checked={recipientShipIds.includes(ship.shipId)}
             onChange={() => toggle(recipientShipIds, ship.shipId, setRecipientShipIds)} />{shipLabel(ship.shipId)}

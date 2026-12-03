@@ -3068,6 +3068,16 @@ body {
   margin-bottom: clamp(2rem, 5vw, 4rem);
 }
 
+.fleet-roster__held {
+  max-width: 42rem;
+  margin: 1rem 0 0;
+  padding: 12px clamp(12px, 3vw, 16px);
+  border: 1px solid var(--cic-amber);
+  color: var(--cic-ink);
+  font: 0.875rem/1.5 var(--cic-mono);
+  overflow-wrap: anywhere;
+}
+
 .fleet-roster__filter {
   display: grid;
   /* The search box keeps the column width; its default 20-character size pushes a phone page sideways at 200% text. */
@@ -4343,6 +4353,13 @@ body {
 .pursuit-tracker__countdown small {
   font: 400 0.52rem/1 var(--cic-mono);
   letter-spacing: 0.08em;
+}
+
+.pursuit-tracker__basis {
+  margin: 0;
+  color: var(--cic-muted);
+  font: 0.75rem/1.45 var(--cic-mono);
+  overflow-wrap: anywhere;
 }
 
 .pursuit-tracker__metric {

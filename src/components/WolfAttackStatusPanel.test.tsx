@@ -62,3 +62,42 @@ describe('Wolf aftermath status panel', () => {
     expect(screen.getByText(/3 damage.*250 population lost/i)).toBeVisible();
   });
 });
+
+// Table parity (A4): the AEGIS Battle Sheet goes to the battle table with the
+// AEGIS (Player's Guide, "Wolf Attacks"; AEGIS Battle Sheet). A part without the
+// AEGIS fights without it, and its attack view says why. The reader's own part
+// is all this reveals.
+describe('Wolf attack on a part without the AEGIS', () => {
+  const declared: WolfAttackMemberView = { ...view, status: 'declared', currentStep: 'long-range', range: 'long',
+    results: [] };
+  const line = 'AEGIS is not with your part of the fleet, so this attack has no AEGIS Battle Sheet: ' +
+    'no AEGIS weapons, Command and Control or Battle Sheet boarding re-rolls.';
+  const seed = (partShipIds: readonly string[] | undefined) => {
+    useSessionStore.getState().reset();
+    useSessionStore.setState({
+      me: { uid: 'u1', sessionId: 's1', role: 'player', connectionGeneration: 2 } as never,
+      session: { id: 's1', activeVesselIds: ['aegis', 'dione', 'shepherd', 'quellon'],
+        ...(partShipIds ? { fleetPartitionRevision: 2, broadcastAudience: { vesselIds: partShipIds } } : {}) } as never,
+    });
+  };
+  const subscribe = (_sessionId: string, publish: (next: WolfAttackMemberView | null) => void) => {
+    publish(declared);
+    return () => undefined;
+  };
+
+  it('tells the attacked part why no AEGIS weapons fire', () => {
+    seed(['shepherd', 'quellon']);
+    render(<WolfAttackStatusPanel sessionId="s1" subscribe={subscribe} />);
+    expect(screen.getByRole('region', { name: 'Wolf attack status' })).toHaveTextContent(line);
+  });
+
+  it('says nothing about the AEGIS when it is with the reader or the fleet is not split', () => {
+    seed(['aegis', 'dione']);
+    const { unmount } = render(<WolfAttackStatusPanel sessionId="s1" subscribe={subscribe} />);
+    expect(screen.getByRole('region', { name: 'Wolf attack status' })).not.toHaveTextContent('AEGIS is not with');
+    unmount();
+    seed(undefined);
+    render(<WolfAttackStatusPanel sessionId="s1" subscribe={subscribe} />);
+    expect(screen.getByRole('region', { name: 'Wolf attack status' })).not.toHaveTextContent('AEGIS is not with');
+  });
+});

@@ -100,16 +100,29 @@ describe('normalizeCommandError', () => {
     });
   });
 
-  it('names the paused part of a split fleet during a pursuit emergency decision (#655)', () => {
+  // 655-A-parity: communication between the parts of a split fleet is restricted
+  // (Facilitator's Guide, "Other adjudications"), so the refusal names no ships,
+  // even from a server that still sends them.
+  it('names no ships while a split fleet is paused for a pursuit emergency ruling (655-A-parity)', () => {
+    const normalized = normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', fleetSplit: true,
+        pausedShipIds: ['icebreaker', 'quellon'] },
+    });
+    expect(normalized).toMatchObject({
+      kind: 'invalid-phase',
+      message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+    });
+    expect(normalized.message).not.toMatch(/Icebreaker|Quellon/);
+  });
+
+  it('names no ships even when an older server sends the paused part without the split flag (655-A-parity)', () => {
     expect(normalizeCommandError({
       code: 'functions/failed-precondition',
       message: 'private server text',
       details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', pausedShipIds: ['icebreaker', 'quellon'] },
-    })).toMatchObject({
-      kind: 'invalid-phase',
-      message: 'Gameplay is paused while the facilitator decides whether to offer an emergency jump ' +
-        'to the part of the fleet with the Icebreaker and Quellon.',
-    });
+    }).message).toBe('Gameplay is paused for the whole fleet while the facilitator makes a ruling.');
   });
 
   it('says the whole fleet is paused when the emergency decision names no known part (#655)', () => {

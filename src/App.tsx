@@ -23,6 +23,7 @@ import UnrestAlert from '@/components/UnrestAlert';
 import TurnStartAnnouncement from '@/components/TurnStartAnnouncement';
 import DebriefMode from '@/components/DebriefMode';
 import TurnPhaseCoordinator from '@/components/TurnPhaseCoordinator';
+import FleetPauseBanner from '@/components/FleetPauseBanner';
 import SessionWaiverGate from '@/components/SessionWaiverGate';
 import MotionSafetyGate from '@/components/MotionSafetyGate';
 import SiteAccessGate from '@/components/SiteAccessGate';
@@ -277,6 +278,7 @@ function AppRoutes() {
         {(screen) => (
           <>
             <PrivateLoyaltyPanel />
+            <FleetPauseBanner />
             {session && me && (
               <DeferredModuleBoundary key={`${session.id}:${me.uid}`} fallback={(
                 <aside className="crisis-report deferred-crisis-notice cic-frame" aria-label="Crisis report unavailable">

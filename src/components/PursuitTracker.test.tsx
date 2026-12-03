@@ -80,12 +80,13 @@ it('keeps the wolf pursuit countdown visible at the lower end of the cycle', () 
 
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
   expect(tracker).toHaveAttribute('data-threat-level', 'tracked');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 8 cycles');
+  // Pursuit rises 2 a cycle (Player's Guide, "Pursuit Track"), so 2 reaches 10 in 4 cycles, not 8.
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 4 cycles');
   expect(tracker).not.toHaveTextContent('COUNTDOWN TO FAILURE');
-  expect(tracker.querySelector('[aria-live="polite"]')).toHaveTextContent('8 cycles');
+  expect(tracker.querySelector('[aria-live="polite"]')).toHaveTextContent('4 cycles');
   expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute(
     'aria-valuetext',
-    '2 of 10; 8 cycles to failure',
+    '2 of 10; reaches 10 in 4 cycles without jump progress',
   );
 });
 
@@ -123,7 +124,7 @@ it('escalates the apocalyptic threat treatment through closing, critical, and te
 
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
   expect(tracker).toHaveAttribute('data-threat-level', 'closing');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 3 cycles');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 2 cycles');
 
   rerender(
     <PursuitTracker
@@ -136,7 +137,7 @@ it('escalates the apocalyptic threat treatment through closing, critical, and te
     />,
   );
   expect(tracker).toHaveAttribute('data-threat-level', 'critical');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 2 cycles');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 1 cycle');
 
   rerender(
     <PursuitTracker
@@ -227,4 +228,32 @@ it('uses explicit authoritative Red Alert state without changing pursuit severit
   );
   expect(tracker).toHaveAttribute('data-red-alert', 'false');
   expect(tracker).not.toHaveTextContent('RED ALERT ACTIVE');
+});
+
+// Table parity: the track's rule sits beside the readout (Player's Guide, "Pursuit Track").
+it('says how the track moves beside the countdown', () => {
+  render(
+    <PursuitTracker currentTurn={3} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={5} />,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 3 cycles');
+  expect(tracker).toHaveTextContent('Rises 2 each cycle and drops 1 for each system between your furthest ship ' +
+    'and the start system. Without jump progress it reaches 10 in 3 cycles.');
+});
+
+// #655: at 10 the facilitator may still offer an emergency jump, so the tracker
+// holds the decision open instead of announcing the end of the game.
+it('shows a pending facilitator decision instead of game over while the emergency decision is open', () => {
+  render(
+    <PursuitTracker currentTurn={6} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={10}
+      emergencyDecisionOpen />,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('DECISION PENDING // EMERGENCY JUMP');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // Facilitator deciding');
+  expect(tracker).not.toHaveTextContent('GAME OVER');
+  expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute(
+    'aria-valuetext', '10 of 10; the facilitator is deciding whether to offer an emergency jump');
 });

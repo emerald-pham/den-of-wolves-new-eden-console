@@ -172,22 +172,24 @@ export function isFleetPartitionHold(cause: unknown): boolean {
 }
 
 const PURSUIT_EMERGENCY_PAUSE =
-  'Gameplay is paused while the facilitator decides whether to offer an emergency jump';
+  'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+const SPLIT_FLEET_RULING_PAUSE =
+  'Gameplay is paused for the whole fleet while the facilitator makes a ruling.';
 
 /**
  * The pursuit emergency pause holds the whole fleet (#655). While the fleet is
- * split the server names the paused part's ships; only known ships are named.
+ * split the refusal names no ships and no emergency (655-A-parity): parts may not
+ * communicate (Facilitator's Guide, "Other adjudications"). An older server's
+ * list of known paused ships also means the fleet is split; its names are dropped.
  */
 function pursuitEmergencyPauseMessage(cause: unknown): string | undefined {
   const value = details(cause);
   if (rawCode(cause) !== 'failed-precondition' || value?.reason !== 'pursuit-emergency-window') return undefined;
   const ids = (value as { readonly pausedShipIds?: unknown }).pausedShipIds;
-  const names = Array.isArray(ids) && ids.length > 0
-    ? ids.map(id => typeof id === 'string' ? shipDisplayName(id) : undefined)
-    : undefined;
-  if (!names || names.some(name => name === undefined)) return `${PURSUIT_EMERGENCY_PAUSE}.`;
-  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-  return `${PURSUIT_EMERGENCY_PAUSE} to the part of the fleet with the ${list}.`;
+  const knownPausedPart = Array.isArray(ids) && ids.length > 0 &&
+    ids.every(id => typeof id === 'string' && shipDisplayName(id) !== undefined);
+  return (value as { readonly fleetSplit?: unknown }).fleetSplit === true || knownPausedPart
+    ? SPLIT_FLEET_RULING_PAUSE : PURSUIT_EMERGENCY_PAUSE;
 }
 
 export function normalizeCommandError(cause: unknown): NormalizedCommandError {
