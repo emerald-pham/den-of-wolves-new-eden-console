@@ -1173,7 +1173,7 @@ describe('setSmallShipDocking refuses a non-member before the session\'s mode or
       : base(path));
   });
 
-  it.each([
+  const cases: ReadonlyArray<readonly [string, () => void, Readonly<Record<string, unknown>>]> = [
     ['an enabled craft', () => undefined, {}],
     ['the expansion Capybara mode', () => { mock.session.expansion = 'capybara'; }, { smallShipId: 'capybara-small' }],
     ['a disabled base Capybara', () => { mock.session.capybaraEnabled = false; }, { smallShipId: 'capybara-small' }],
@@ -1181,7 +1181,8 @@ describe('setSmallShipDocking refuses a non-member before the session\'s mode or
       mock.session.smallShipStates = { gorgoneion: { ...emptySmallShipState('gorgoneion'), population: 'spoofed' } };
     }, {}],
     ['a host that is not active', () => undefined, { hostShipId: 'dione' }],
-  ] as const)('during %s', async (_label, arrange, patch) => {
+  ];
+  it.each(cases)('during %s', async (_label, arrange, patch) => {
     arrange();
     await expect(setSmallShipDocking.run(request({
       ...dockingBase, requestId: 'dock-outsider', ...patch,
