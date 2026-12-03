@@ -416,7 +416,7 @@ test('a scheduler or trigger that writes the session document is printed as not 
   assert.match(report, /Not analysed — must rerun or waive[^\n]*\n {2}functions\/src\/index\.ts expireStaleSessions: [^\n]*sessions/);
 });
 
-// Risk review 3, S11: each write shape below used to print a bare "none".
+// Risk review 3, S11: each write shape below used to print nothing for its unresolved part.
 test('a write whose path falls back to a literal (`a ?? b`) is traced through the literal and printed as partly resolved', async () => {
   const repository = await fixtureRepository({
     'functions/src/index.ts': [
