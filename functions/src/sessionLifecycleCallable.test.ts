@@ -2305,3 +2305,28 @@ describe('refreshPresence on a closed session', () => {
     expect(writes()).toEqual([]);
   });
 });
+
+// #623 (risk review 5, S13): a clock moved without its turn entity (a fixture,
+// a hand repair or a future writer) must never move the phase revision
+// backwards, or every browser's lifecycle fence refuses later snapshots for
+// the rest of the cycle.
+describe('#623 the turn-entity fallback never lowers the phase revision', () => {
+  it('continues from a stored Team entity at revision 5 whose end no longer matches the clock', async () => {
+    session({
+      phase: 'active', currentTurn: 2, turnLimit: 6, turnPhase: ACTIVE_TURN_PHASE,
+      turnState: {
+        currentTurn: 2, maxTurn: 6, phase: 'team', phaseRevision: 5,
+        startedAt: '2026-09-06T19:00:00.000Z', endsAt: '2026-09-06T19:40:00.000Z',
+      },
+    });
+    player();
+    livePlayer('u2');
+
+    await beginOpenAirspacePhase.run(legacyRequest({ sessionId: 's1', expectedTurn: 2 }, 'u2'));
+
+    expect(read('sessions/s1')).toMatchObject({
+      turnPhase: { turn: 2, airspace: { state: 'lifted' } },
+      turnState: { currentTurn: 2, phase: 'coordination', phaseRevision: 6, endsAt: ACTIVE_TURN_PHASE.openAirspaceEndsAt },
+    });
+  });
+});
