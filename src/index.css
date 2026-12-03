@@ -5795,17 +5795,17 @@ body {
 }
 
 @media (max-width: 48rem) {
+  .app-header {
+    position: absolute;
+    flex-wrap: wrap;
+  }
+
   /* Keyboard focus and in-page scrolling stop below the pinned ticker
      (FleetBroadcast measures it), never under it (ticket 617). */
   html {
     /* em, not rem: on the root element WebKit resolves rem in this property
        against the default text size, not the enlarged root font. */
     scroll-padding-top: calc(max(0.75em, env(safe-area-inset-top)) + var(--fleet-broadcast-height, 0px) + 0.5em);
-  }
-
-  .app-header {
-    position: absolute;
-    flex-wrap: wrap;
   }
 
   .fleet-broadcast__reserve {
