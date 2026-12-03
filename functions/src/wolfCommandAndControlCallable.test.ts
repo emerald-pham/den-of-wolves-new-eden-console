@@ -698,9 +698,12 @@ it('#624 releases a targeting hold when the facilitator re-checks it after its c
   } });
   await expect(recheckWolfAttackHold.run(request({ sessionId: 's1', instanceId: 'gm-1',
     expectedRevision: held.revision }, 'gm-1'))).resolves.toMatchObject({ status: 'released' });
-  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
-  expect(state.currentStep).not.toBe('targeting');
-  expect(state.resolutionBlocker).toBeUndefined();
+  const released = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(released.revision).toBeGreaterThan(held.revision as number);
+  expect((released.resolutionBlocker as Fields | undefined)?.revision).not.toBe(released.revision);
+  // That attack write fires the lifecycle trigger in production, which finishes targeting.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.currentStep).not.toBe('targeting');
 });
 
 it.each([
