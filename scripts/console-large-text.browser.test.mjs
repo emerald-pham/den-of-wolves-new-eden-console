@@ -4143,3 +4143,70 @@ webkitTest('in WebKit on 320 and 390 px phones with 200% text, the facilitator\'
     const problems = await gmStateProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
+
+// #617, 0.5.93 typography review mn1: in the real Dione ship console, the Deep Nebula panel's
+// rules line and Nebula preparation note keep each word inside its paragraph on 320, 360 and
+// 390 px phones at 200% text: no word splits, and none runs past the paragraph's content edge
+// into the panel padding (WebKit's SF Mono drew "preparation," and "Hummingbird," 5.2px past it).
+const NEBULA_WORKSPACE_LIVE = {type: 'nebula-jump-workspace', groupId: 'fleet-1', cycle: 4, edition: 'home', coordinate: '8378',
+  ships: [
+    {shipId: 'aegis', status: 'reached', canAttempt: false, result: {outcome: 'reached', face: 6, fuelSpent: 6, cycle: 4}},
+    {shipId: 'dione', status: 'awaiting', canAttempt: true, fuelCost: 3, revision: 5},
+    {shipId: 'refinery-124', status: 'lost', canAttempt: false, result: {outcome: 'lost', face: 1, fuelSpent: 3, cycle: 4}},
+    {shipId: 'shepherd', status: 'destroyed', canAttempt: false}]};
+const NEBULA_SHIP = {name: 'dione-nebula', route: '/ships/dione/roles/dione-captain',
+  state: liveSession('dione-captain'), ready: '.ship-console__name',
+  live: {session: {currentGroupCandidateReveals: {groupId: 'fleet-1', revision: 3, candidateReveals: [{code: 'O', title: 'Deep Nebula'}]}},
+    states: [{match: ['Deep Nebula long jump'], index: 0, value: NEBULA_WORKSPACE_LIVE},
+      {match: ['Deep Nebula long jump'], index: 2, value: ''}]}};
+
+// Each word whose last letter ends past the content edge of the block that holds it.
+const wordsPastParagraph = (page, within) => page.evaluate((within) => {
+  const found = [];
+  for (const block of document.querySelectorAll(`${within} p, ${within} li`)) {
+    const style = getComputedStyle(block);
+    const box = block.getBoundingClientRect();
+    const right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const match of node.data.matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        const end = Math.max(...[...range.getClientRects()].map((rect) => rect.right));
+        if (end > right + 0.5) found.push(`"${match[0]}" ends at ${end.toFixed(1)}, past its paragraph's content edge at ${right.toFixed(1)}`);
+      }
+    }
+  }
+  return found;
+}, within);
+
+async function nebulaPanelWordProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, {width: 360, height: 800}, PHONE]) {
+    await withConsolePage(NEBULA_SHIP, viewport, async (page) => {
+      await applyLiveState(page, NEBULA_SHIP.live);
+      const panel = page.locator(`${NEBULA_PANEL} [role="note"]`);
+      if (!await panel.waitFor({state: 'visible', timeout: 10_000}).then(() => true, () => false)) {
+        problems.push(`${engineName} ${viewport.width}px: the Nebula preparation note is not shown`);
+        return;
+      }
+      await page.locator(NEBULA_PANEL).screenshot({path: `${EVIDENCE}/nebula-panel-words-${engineName}-${viewport.width}-root32.png`});
+      const split = unhyphenatedSplits(await measureWordBreaks(page, 'p, li, span', NEBULA_PANEL));
+      problems.push(...[...split.map(shownSplit), ...await wordsPastParagraph(page, NEBULA_PANEL)]
+        .map((problem) => `${engineName} ${viewport.width}px: ${problem}`));
+    }, {rootFontSize: '32px', engine, sfMonoWidth});
+  }
+  return problems;
+}
+
+test('on 320, 360 and 390 px phones with 200% text and Safari\'s SF Mono width, the Deep Nebula panel\'s words stay whole and inside their paragraphs in the ship console (#617)', async () => {
+  const problems = await nebulaPanelWordProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320, 360 and 390 px phones with 200% text, the Deep Nebula panel\'s words stay whole and inside their paragraphs in the ship console (#617)',
+  async () => {
+    const problems = await nebulaPanelWordProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
