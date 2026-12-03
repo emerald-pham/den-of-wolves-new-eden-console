@@ -96,3 +96,27 @@ it('shows the split-fleet electorate refusal naming the waiting voters and fixes
   await waitFor(() => expect(onConfigurePolicy).toHaveBeenLastCalledWith(
     expect.objectContaining({ eligibleVoterUids: ['u2', 'u3'] }), { confirmSplitElectorate: true }));
 });
+
+// #620 review-2 N3: the split-electorate question names the voters of the electorate the
+// facilitator sent. Editing the electorate withdraws it, so "Fix this electorate anyway" can
+// never confirm a different electorate than the one it named.
+it('withdraws the split-electorate question once the facilitator edits the electorate (#620)', async () => {
+  const explanation = 'While the fleet is split, only the part of the fleet with the Dione can vote. Kara (Icebreaker) ' +
+    'is in another part and cannot vote until the parts rejoin. Nothing is fixed yet: confirm to fix this electorate ' +
+    'anyway, or choose voters from the Dione\'s part.';
+  const refusal = Object.assign(new Error('split electorate'), { details: { resolutionRequired: 'split-electorate', explanation } });
+  const onConfigurePolicy = vi.fn().mockRejectedValueOnce(refusal);
+  render(<PresidentialElectionWorkspaceView projection={null} live currentUserUid="gm" isFacilitator currentCycle={2}
+    ballotSubmitted={false} facilitatorVoters={[{ uid: 'u2', displayName: 'Ana' }, { uid: 'u3', displayName: 'Kara' },
+      { uid: 'u4', displayName: 'Lee' }]}
+    onConfigurePolicy={onConfigurePolicy} onCastBallot={vi.fn()} onResolveElection={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Ana' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Kara' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Fix procedure before ballots' }));
+  expect(await screen.findByText(explanation)).toBeVisible();
+
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Lee' }));
+  expect(screen.queryByText(explanation)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Fix this electorate anyway' })).not.toBeInTheDocument();
+});
