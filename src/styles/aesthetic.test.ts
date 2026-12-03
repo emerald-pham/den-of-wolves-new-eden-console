@@ -801,6 +801,13 @@ it('keeps system labels amber regardless of row order and makes reference copy r
   expect(css).toMatch(/\.aegis-system > p\s*\{[^}]*color: var\(--cic-ink\);[^}]*font-size: 0\.875rem;/);
 });
 
+// Table parity C1: the pursuit receipt is a bone-white sentence a part reads to check the
+// arithmetic, so it is operational reading text, not a label.
+it('sets the pursuit receipt at the operational reading size', () => {
+  const css = readFileSync(join(SRC, 'index.css'), 'utf8');
+  expect(css).toMatch(/\.pursuit-tracker__receipt\s*\{[^}]*color: var\(--cic-ink\);[^}]*font-size: 0\.875rem;/);
+});
+
 // The phone blocks (`@media (max-width: 42rem)`) only cap enlarged text; jsdom applies
 // no media query, so their rules are checked on their own: a system value there may
 // only stop growing at a width-relative size, keeping 0.875rem at default text.

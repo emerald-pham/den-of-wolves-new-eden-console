@@ -183,6 +183,22 @@ export interface CurrentGroupCandidateRevealProjection {
   readonly revision: number;
 }
 
+/**
+ * Table parity C1: one recalculation of the reader's own part's pursuit score, as a calculation receipt
+ * (mirrors `functions/src/navigationProjection.ts` `PursuitGroupChange`).
+ */
+export interface PursuitGroupChange {
+  readonly cause: 'cycle' | 'jump' | 'split';
+  readonly scoreBefore: number;
+  readonly scoreAfter: number;
+  readonly distanceBefore: number;
+  readonly distanceAfter: number;
+  readonly cycleRise: 0 | 2;
+  readonly hold?: 'ion-nebula' | 'no-ship-in-play';
+  readonly shipLeftPlay?: true;
+  readonly levelFivePlanet?: true;
+}
+
 /** Server-owned navigation knowledge for one entitled player/ship view. */
 export interface PlayerDiscoveryProjection {
   /** Entitled current group craft IDs only; no private mission identifiers. */
@@ -198,6 +214,8 @@ export interface PlayerDiscoveryProjection {
   readonly pursuitDistance: number;
   /** Server-owned pursuit value for this member's current fleet group only. */
   readonly pursuitValue?: number;
+  /** Table parity C1: this member's own part's last pursuit recalculation. */
+  readonly pursuitChange?: PursuitGroupChange;
   readonly navigationLogs: readonly ShipNavigationLogEntry[];
   readonly systemHistory?: SystemHistoryForShip;
   /** Arrival-derived N/O/P identities discovered by this player's current group. */

@@ -6108,3 +6108,41 @@ it('hydrates the ships a split fleet part reaches, and nothing for a whole fleet
   expect(sessionFrom('malformed', { ...sessionData(12), broadcastAudience: { vesselIds: ['aegis', 7] } })
     .broadcastAudience).toBeUndefined();
 });
+
+// Table parity C1: the member's discovery projection carries its own part's
+// pursuit receipt. Keep a well-formed one; drop a malformed one without
+// rejecting the rest of the projection.
+it('keeps the part\'s own well-formed pursuit receipt from the discovery projection and drops a malformed one', () => {
+  vi.mocked(doc).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
+  const { callbacks } = captureSessionListener();
+  const firstCall = vi.mocked(onSnapshot).mock.calls.length;
+  const onPlayerDiscovery = vi.fn();
+  subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayerDiscovery, onGmDiscovery: vi.fn(),
+    onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+    sessionSnapshotAuthority: sessionSnapshotAuthorityFor('s1', 'u1'),
+  });
+  const listenerFor = (path: string) => {
+    const index = vi.mocked(onSnapshot).mock.calls.slice(firstCall)
+      .findIndex(([reference]) => (reference as { path?: string } | undefined)?.path === path);
+    return callbacks[index];
+  };
+  listenerFor('sessions/s1')?.(sessionSnapshot(liveTurnData(2, 'lifted', { pursuitGroups: { 'fleet-1': 8 } }), false));
+  const receipt = { cause: 'cycle', scoreBefore: 1, scoreAfter: 8, distanceBefore: 6, distanceAfter: 1,
+    cycleRise: 2, shipLeftPlay: true };
+  const discovery = (pursuitChange: unknown, revision: number) => {
+    const fields: Record<string, unknown> = { groupId: 'fleet-1', shipId: 'aegis', currentCoordinate: '1413',
+      knownCoordinates: ['0000', '1413'], knownSystems: { 'system-01': '0000' },
+      pursuitDistance: 1, pursuitValue: 8, pursuitChange, navigationLogs: [], revision };
+    return { metadata: { fromCache: false }, exists: () => true, data: () => fields,
+      get: (field: string) => fields[field] };
+  };
+  const discoveryListener = listenerFor('sessions/s1/playerDiscoveries/u1');
+
+  discoveryListener?.(discovery(receipt, 3));
+  expect(onPlayerDiscovery).toHaveBeenLastCalledWith(expect.objectContaining({ pursuitValue: 8, pursuitChange: receipt }));
+  discoveryListener?.(discovery({ ...receipt, groupId: 'fleet-2' }, 4));
+  expect(onPlayerDiscovery).toHaveBeenLastCalledWith(expect.objectContaining({ pursuitValue: 8, revision: 4 }));
+  expect(onPlayerDiscovery.mock.lastCall?.[0]).not.toHaveProperty('pursuitChange');
+  vi.mocked(doc).mockReset();
+});

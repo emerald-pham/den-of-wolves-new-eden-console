@@ -822,6 +822,23 @@ it('adjusts protected pursuit from the server chart depth through facilitator mo
   }));
 });
 
+// Table parity C1: the jump's pursuit receipt is kept in the protected navigation
+// authority and reaches the jumping part's members, never the GM projection document.
+it('keeps the jump\'s pursuit receipt server-side and gives it to the part\'s own members', async () => {
+  mock.coordinate = '0000';
+  await expect(jumpShip.run(vesselRequest({
+    ...data, requestId: 'pursuit-receipt-jump', destination: '5143',
+  }))).resolves.toMatchObject({ status: 'jumped', destination: '5143' });
+  const receipt = { cause: 'jump', scoreBefore: 2, scoreAfter: 1, distanceBefore: 0, distanceAfter: 1, cycleRise: 0 };
+  expect(mock.set.mock.calls.find(([path]) => path === 'sessions/s1/serverState/navigation')?.[1])
+    .toMatchObject({ pursuitGroupChanges: { 'fleet-1': receipt } });
+  expect(mock.set.mock.calls.find(([path]) => path === 'sessions/s1/playerDiscoveries/u1')?.[1])
+    .toMatchObject({ pursuitValue: 1, pursuitChange: receipt });
+  for (const [path, fields] of mock.set.mock.calls) {
+    if (String(path).includes('gmDiscovery')) expect(JSON.stringify(fields)).not.toContain('pursuitGroupChanges');
+  }
+});
+
 it.each(['move', 'jump'] as const)('keeps immutable mission reward knowledge after %s and does not grant it to another UID', async transition => {
   mock.missionExploredCoordinatesByUid = { u1: ['6798'], parkedParticipant: ['1413'] };
   mock.fleetGroups[0]!.memberUids = ['u1', 'u2'];

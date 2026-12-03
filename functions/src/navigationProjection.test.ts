@@ -609,3 +609,72 @@ describe('pursuit distance counts only ships still in play (#629)', () => {
       .toEqual({ 'fleet-1': 10 });
   });
 });
+
+// Table parity C1: each recalculation records, for the group it moved, the
+// before/after score and distance and why, so the part's own pursuit tracker can
+// show the calculation receipt the assistant facilitator would read out.
+describe('each pursuit recalculation records its receipt for the group it changed (table parity C1)', () => {
+  const ships = ['aegis', 'quellon'];
+  const group = [{ id: 'fleet-1', vesselIds: ships }];
+  const quellonDestroyed = (shipId: string) => shipId === 'quellon';
+
+  it('records the cycle rise and a destroyed leader\'s refund at the cycle advance', () => {
+    const start = navigationState({ shipGalacticCoordinates: { aegis: '1413', quellon: '8378' },
+      pursuitGroups: { 'fleet-1': 1 } }, ships);
+    expect(advancePursuitForCycle(start, group, 'A', new Set(), quellonDestroyed).pursuitGroupChanges).toEqual({
+      'fleet-1': { cause: 'cycle', scoreBefore: 1, scoreAfter: 8, distanceBefore: 6, distanceAfter: 1,
+        cycleRise: 2, shipLeftPlay: true },
+    });
+  });
+
+  it('records a jump that carried the group one system deeper', () => {
+    const start = navigationState({ shipGalacticCoordinates: { aegis: '0000', quellon: '0000' },
+      pursuitGroups: { 'fleet-1': 4 } }, ships);
+    const moved = adjustPursuitForMovement(
+      { ...start, shipGalacticCoordinates: { ...start.shipGalacticCoordinates, aegis: '1413' } },
+      group, 'aegis', '1413', 'A', '0000');
+    expect(moved.pursuitGroupChanges).toEqual({
+      'fleet-1': { cause: 'jump', scoreBefore: 4, scoreAfter: 3, distanceBefore: 0, distanceAfter: 1, cycleRise: 0 },
+    });
+  });
+
+  it('keeps every other group\'s receipt and records a hold for a group with no ship in play', () => {
+    const groups = [{ id: 'fleet-1', vesselIds: ['aegis'] }, { id: 'fleet-2', vesselIds: ['quellon'] }];
+    const start = navigationState({ shipGalacticCoordinates: { aegis: '1413', quellon: '8378' },
+      pursuitGroups: { 'fleet-1': 3, 'fleet-2': 5 } }, ships);
+    const advanced = advancePursuitForCycle(start, groups, 'A', new Set(), quellonDestroyed);
+    expect(advanced.pursuitGroupChanges).toEqual({
+      'fleet-1': { cause: 'cycle', scoreBefore: 3, scoreAfter: 5, distanceBefore: 1, distanceAfter: 1, cycleRise: 2 },
+      'fleet-2': { cause: 'cycle', scoreBefore: 5, scoreAfter: 5, distanceBefore: 6, distanceAfter: 6, cycleRise: 0,
+        hold: 'no-ship-in-play' },
+    });
+  });
+});
+
+// Table parity C1 (security): a part reads only its own pursuit receipt. Part 1
+// never receives part 2's distance or the cause of part 2's last change.
+describe('a member\'s discovery projection carries only its own part\'s pursuit receipt (table parity C1)', () => {
+  const ships = ['aegis', 'quellon'];
+  const groups = [{ id: 'fleet-1', vesselIds: ['aegis'] }, { id: 'fleet-2', vesselIds: ['quellon'] }];
+  const start = navigationState({ shipGalacticCoordinates: { aegis: '1413', quellon: '8378' },
+    pursuitGroups: { 'fleet-1': 3, 'fleet-2': 5 } }, ships);
+  const advanced = advancePursuitForCycle(start, groups, 'A');
+
+  it('gives part 1 its own receipt and nothing of part 2', () => {
+    const projection = playerDiscoveryProjection(player({ role: 'player', fleetGroupId: 'fleet-1',
+      assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral' }), advanced, 4, ['aegis']);
+    expect(projection.pursuitChange).toEqual({ cause: 'cycle', scoreBefore: 3, scoreAfter: 5,
+      distanceBefore: 1, distanceAfter: 1, cycleRise: 2 });
+    const serialized = JSON.stringify(projection);
+    expect(serialized).not.toContain('fleet-2');
+    expect(serialized).not.toContain('"distanceAfter":6');
+    expect(serialized).not.toContain('pursuitGroupDistances');
+    expect(serialized).not.toContain('pursuitGroupChanges');
+  });
+
+  it('gives a member held for placement no part\'s receipt', () => {
+    const projection = playerDiscoveryProjection(player({ role: 'player', fleetGroupId: 'fleet-1',
+      assignedRoleId: null, replacementRoleId: null, seatId: null, activeConsoleRoleId: null }), advanced, 4, []);
+    expect(projection).not.toHaveProperty('pursuitChange');
+  });
+});

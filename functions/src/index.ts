@@ -23,7 +23,7 @@ import { environmentalMaintenanceHazard } from './environmentalMaintenanceHazard
 import { recordSystemHazard } from './systemHistory';
 import { candidateDiscoveryFromArrival, candidateDiscoveryFromScout } from './candidateDiscovery';
 import { requireCandidateCraftNotConsumed, requireCandidateVesselsAvailable } from './candidateAvailability';
-import { type LostShuttle, outOfPlayShuttleIds, parseLostShuttles } from './lostShuttles';
+import { type LostShuttle, type LostShuttles, outOfPlayShuttleIds, parseLostShuttles } from './lostShuttles';
 import { recordCandidatePlanCheckpoint } from './candidatePlanCheckpoint';
 import { createCandidateCallables } from './candidatePathsCallable';
 import {
@@ -804,7 +804,9 @@ import {
   commanderRerollsAreClosed,
   commanderRerollsCompletionDecision,
 } from './wolfCommandAndControl';
-import { isWolfAttackMemberView, projectWolfAttackMemberView } from './wolfAttackAudience';
+import {
+  isWolfAttackMemberView, projectWolfAttackMemberView, WOLF_RANGE_RELEASE_CONTACT_REFERENCE, wolfRangeReleaseEffect,
+} from './wolfAttackAudience';
 import { configuredWolfAttackTargetRing } from './wolfAttackTargetRing';
 import {
   wolfThreatPursuit,
@@ -2504,6 +2506,7 @@ function navigationProjectionFields(navigation: NavigationState): Record<string,
       ? { scoutedCoordinatesByShip: navigation.scoutedCoordinatesByShip } : {}),
     pursuitGroups: navigation.pursuitGroups,
     ...(navigation.pursuitGroupDistances ? { pursuitGroupDistances: navigation.pursuitGroupDistances } : {}),
+    ...(navigation.pursuitGroupChanges ? { pursuitGroupChanges: navigation.pursuitGroupChanges } : {}),
     ...(navigation.systemHistory ? { systemHistory: navigation.systemHistory } : {}),
     ...(navigation.candidatePlanCheckpoint
       ? { candidatePlanCheckpoint: navigation.candidatePlanCheckpoint } : {}),
@@ -2516,6 +2519,8 @@ function gmNavigationProjectionFields(navigation: NavigationState): Record<strin
   // The credited distances (#629) stay in the protected navigation authority.
   const fields = navigationProjectionFields(navigation);
   delete fields.pursuitGroupDistances;
+  // Table parity C1: each part's pursuit receipt reaches only that part's members.
+  delete fields.pursuitGroupChanges;
   return {
     ...fields,
     missionExploredCoordinatesByUid:
@@ -7323,6 +7328,7 @@ export const startGame = onCall<{
           pursuitGroups: initialPursuitGroups,
           // A credited distance belongs to the score it was recorded with (#629).
           pursuitGroupDistances: FieldValue.delete(),
+          pursuitGroupChanges: FieldValue.delete(),
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
         writes.set(gmDiscoveryProjectionRef(start.sessionId), {
@@ -20498,8 +20504,12 @@ function publicMemberSessionSource(sessionSnap: DocumentSnapshot, sessionId: str
   const voyageMaintenance = publicVoyage33Maintenance(
     sessionSnap.get('voyage33Maintenance'), voyageAdmission, activeVesselIds,
   );
+  // Table parity C2: the member filter keeps only the reader's own part's lost craft. A malformed record shows none.
+  let lostShuttles: LostShuttles = {};
+  try { lostShuttles = parseLostShuttles(sessionSnap.get('lostShuttles')); } catch { lostShuttles = {}; }
   return {
     id: sessionId,
+    ...(Object.keys(lostShuttles).length > 0 ? { lostShuttles } : {}),
     name: typeof sessionSnap.get('name') === 'string' ? sessionSnap.get('name') : '',
     joinCode: typeof sessionSnap.get('joinCode') === 'string' ? sessionSnap.get('joinCode') : '',
     phase: typeof sessionSnap.get('phase') === 'string' ? sessionSnap.get('phase') : '',
@@ -34112,6 +34122,17 @@ function resolveLockedWolfRangeStep(params: Readonly<{
       const action = selectedActions.find(({ actionId }) => actionId === assignment.actionId)!;
       if (separatelyPublishedActionIds.has(action.actionId)) continue;
       if (fixedTargetByActionId[action.actionId] && !weaponActionIds.includes(action.actionId)) continue;
+      // Table parity C3: a facilitator release drops the locked AEGIS hits unassigned. Tell the attacked
+      // part how many and why; the count is the AEGIS's own rolled hits, which the table sees anyway.
+      const releasedHits = actor.kind === 'facilitator' && weaponActionIds.includes(action.actionId)
+        ? lock.dice.find((roll) => roll.actionId === action.actionId)?.successes ?? 0 : 0;
+      if (releasedHits > 0) {
+        memberResults.push({
+          status: 'committed', range, sourceId: action.sourceId, targetId: null, bearing: null,
+          contactReference: WOLF_RANGE_RELEASE_CONTACT_REFERENCE,
+          effect: wolfRangeReleaseEffect(releasedHits), outcome: { damage: 0 }, serverTime: committedAt,
+        });
+      }
       const slots = assignment.targetInstanceIds;
       const perHit = action.fixedDamage ?? action.dice?.damagePerSuccess ?? 1;
       slots.forEach((instanceId) => {

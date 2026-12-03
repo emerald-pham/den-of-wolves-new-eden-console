@@ -1326,6 +1326,38 @@ it('#635 lets the facilitator release a range whose locked dice nobody operates 
       lockActorUid: 'xo-1' });
 });
 
+// Table parity C3: at the table everyone sees the AEGIS dice. When the facilitator
+// releases a range nobody can assign, the attacked part is told how many locked
+// AEGIS hits went unassigned, and why, instead of the hits vanishing silently.
+it('#635 tells the attacked part how many locked AEGIS hits a range release left unassigned', async () => {
+  await commitWolfRangeActionChoice.run(request({
+    sessionId: 's1', requestId: 'lock-long-c3', expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+  }));
+  const locked = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  const hits = (locked.hitSlots as Array<{ actionId: string; count: number }>)
+    .find(({ actionId }) => actionId === 'aegis-missile-launchers-long')!.count;
+  expect(hits).toBeGreaterThan(0);
+  put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true });
+  put('sessions/s1/gmInstances/gm-1', { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  testState.documents.delete('sessions/s1/players/xo-1');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const held = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  await releaseWolfRangeLock.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'release-c3', expectedTurn: 1,
+    expectedRevision: held.revision as number, range: 'long-range',
+  }, 'gm-1'));
+
+  const view = projectWolfAttackMemberView({ sessionId: 's1',
+    state: testState.documents.get('sessions/s1/wolfAttackState/current'), serverTime: new Date().toISOString() });
+  expect(view.results).toEqual([expect.objectContaining({
+    range: 'long', sourceId: 'aegis-missile-launchers', targetId: null,
+    contactReference: 'No Battle Sheet operator',
+    effect: `${hits} locked AEGIS ${hits === 1 ? 'hit' : 'hits'} unassigned`,
+    outcome: { damage: 0 },
+  })]);
+});
+
 // 635-A2 (batch C risk review 2, R2-S1): Settings → Release role clears only
 // the console, so the Executive Officer keeps the seat and still operates the
 // Battle Sheet under #628. The choice of targets stays theirs: the facilitator

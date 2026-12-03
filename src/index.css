@@ -3557,6 +3557,28 @@ body {
   text-align: left;
 }
 
+/* Table parity C2: craft lost with a destroyed ship of the reader's part. */
+.ship-console__lost-craft {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border-color: color-mix(in srgb, var(--ship-accent) 55%, var(--cic-rule));
+  background: color-mix(in srgb, var(--cic-void) 94%, transparent);
+}
+
+.ship-console__lost-craft p,
+.ship-console__lost-craft ul {
+  margin: 0;
+}
+
+.ship-console__lost-craft ul {
+  display: grid;
+  gap: 0.35rem;
+  padding-left: 1.1rem;
+  overflow-wrap: anywhere;
+}
+
 /* Commissar replacement action ---------------------------------- */
 
 .commissar-purge {
@@ -4367,6 +4389,17 @@ body {
 }
 
 .pursuit-tracker__metric--map strong { color: var(--cic-cyan-hot); }
+
+/* Table parity C1: the part's last pursuit recalculation, read as a calculation receipt. */
+.pursuit-tracker__receipt {
+  margin: 0;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--cic-rule);
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 
 .pursuit-tracker__metric--map {
   align-items: baseline;
