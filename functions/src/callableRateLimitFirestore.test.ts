@@ -1,6 +1,6 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { describe, expect, it, vi } from 'vitest';
-import { callableRateLimitDocumentId } from './callableRateLimit';
+import { CALLABLE_RATE_LIMIT_POLICIES, callableRateLimitDocumentId, evaluateCallableRateLimit } from './callableRateLimit';
 import { enforceExpensiveCallableRateLimit } from './callableRateLimitFirestore';
 
 function rateLimitFirestore(initial: ReadonlyMap<string, unknown> = new Map()) {
@@ -105,5 +105,77 @@ describe('Firestore callable rate-limit adapter', () => {
     await expect(enforceExpensiveCallableRateLimit(firestore, {
       ...identity, uid: 'gm-b',
     }, 10_021)).resolves.toBeUndefined();
+  });
+});
+
+// Risk review 5, D5-5 (#623 finding 8): the adapter read the clock once, before
+// its transaction. When two requests from one member raced at a window start,
+// the loser's retry read a window that began after its own stale clock and was
+// refused as "rate-limit-state-invalid". The clock is read on every attempt, and
+// a marker up to about a second ahead (another instance's clock) counts.
+describe('#623 D5-5 the rate limit reads the clock on every attempt', () => {
+  const identity = { callableName: 'readFleetGroupNavigation', sessionId: 'session-a', uid: 'member-a' } as const;
+  const markerPath = `sessions/session-a/serverState/callableRateLimit-${callableRateLimitDocumentId(identity)}`;
+  /** A valid stored marker for this member, as the adapter itself would write it. */
+  const marker = (windowStartedAtMs: number) => {
+    const decision = evaluateCallableRateLimit(undefined, identity,
+      CALLABLE_RATE_LIMIT_POLICIES.readFleetGroupNavigation, windowStartedAtMs);
+    if (!decision.allowed) throw new Error('a first request is allowed');
+    return decision.state;
+  };
+  /** A store that commits at once over a shared document map (the competing request). */
+  const sharedStore = (documents: Map<string, unknown>) => ({
+    doc: (path: string) => ({ path }),
+    runTransaction: async <T>(callback: (transaction: unknown) => Promise<T>) => callback({
+      get: async ({ path }: { path: string }) => ({ exists: documents.has(path), data: () => documents.get(path) }),
+      set: ({ path }: { path: string }, value: unknown) => documents.set(path, value),
+    }),
+  }) as unknown as Firestore;
+
+  it('allows and counts a request whose first attempt lost a race to a later window start', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(100_000);
+      // The member's earlier window has expired, so both requests start a new one.
+      const documents = new Map<string, unknown>([[markerPath, marker(1_000)]]);
+      let attempts = 0;
+      // Firestore runs the callback again when another transaction committed first.
+      const firestore = {
+        doc: (path: string) => ({ path }),
+        runTransaction: async <T>(callback: (transaction: unknown) => Promise<T>) => {
+          for (;;) {
+            attempts += 1;
+            const pending = new Map<string, unknown>();
+            const result = await callback({
+              get: async ({ path }: { path: string }) => ({ exists: documents.has(path), data: () => documents.get(path) }),
+              set: ({ path }: { path: string }, value: unknown) => pending.set(path, value),
+            });
+            if (attempts === 1) {
+              vi.setSystemTime(100_050);
+              await enforceExpensiveCallableRateLimit(sharedStore(documents), identity);
+              vi.setSystemTime(100_060);
+              continue;
+            }
+            for (const [path, value] of pending) documents.set(path, value);
+            return result;
+          }
+        },
+      } as unknown as Firestore;
+
+      await expect(enforceExpensiveCallableRateLimit(firestore, identity)).resolves.toBeUndefined();
+      expect(attempts).toBe(2);
+      expect(documents.get(markerPath)).toMatchObject({ windowStartedAtMs: 100_050, requestCount: 2 });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('counts a marker a few milliseconds ahead from another instance, and refuses one far ahead', async () => {
+    const near = rateLimitFirestore(new Map([[markerPath, marker(20_005)]]));
+    await expect(enforceExpensiveCallableRateLimit(near.firestore, identity, 20_000)).resolves.toBeUndefined();
+    expect(near.documents.get(markerPath)).toMatchObject({ windowStartedAtMs: 20_005, requestCount: 2 });
+
+    const far = rateLimitFirestore(new Map([[markerPath, marker(25_000)]]));
+    await expect(enforceExpensiveCallableRateLimit(far.firestore, identity, 20_000)).rejects.toMatchObject({
+      code: 'resource-exhausted', details: { commandError: 'rate-limit-state-invalid' },
+    });
   });
 });
