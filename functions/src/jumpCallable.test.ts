@@ -3921,9 +3921,70 @@ describe('a pursuit-limit failure ledger counts the ship at its population after
   });
 });
 
+// #630 (absorbing #632): the failed-jump adjudication drew its damage die
+// before it checked whether the ship could be destroyed, so a refusal revealed
+// a destroying result and the retry rolled again. A damage consequence now
+// checks every refusal first, whatever the die would be.
+describe('#630 a damage adjudication refuses before any die is drawn', () => {
+  function adjudicationFixture(): void {
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral', 'dione-captain'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] }];
+    mock.grantedShipId = 'dione';
+    mock.coordinate = '9997';
+    // Dione has its whole deck left, so this hit could not even destroy it.
+    mock.damage = { dione: { damagedSystemIds: [], destroyed: false } };
+    mock.dioneFuel = 1;
+    mock.jumpStates = { dione: { lastFailureRequestId: 'press-failure' } };
+    mock.jumpFailures = {
+      'press-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'press-failure', shipId: 'dione', origin: '0000', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+  }
+  const adjudicate = () => jumpCallables.adjudicateFailedJump.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'refused-adjudication',
+    expectedRevision: 0, failureRequestId: 'press-failure', destination: '9997', consequence: 'full-d6-damage',
+  }));
+
+  it('refuses over a broken craft custody record, naming the craft and the Coordination Phase remedy', async () => {
+    adjudicationFixture();
+    mock.shuttleFields = {
+      shuttleDockings: [{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }],
+      // A custody record naming a player with no record fails closed.
+      shuttleControl: { 'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer',
+        ownerUid: 'ghost', holderUid: 'ghost', revision: 1 } },
+    };
+
+    await expect(adjudicate()).rejects.toThrow(
+      // #624: no Press Officer is seated, so the remedy is the facilitator's reclaim, not a handoff.
+      /SNN Press Shuttle custody record does not match.*In the Coordination Phase, have the facilitator use Reclaim control/);
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('refuses when a crew member\'s escape record is malformed, naming them', async () => {
+    adjudicationFixture();
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1', 'dione-1'] }];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'dione-1', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', displayName: 'Laura',
+        assignedRoleId: 'dione-captain', escapeState: { status: 'pending' } } },
+    ];
+
+    await expect(adjudicate()).rejects.toThrow(/Laura.*escape record/);
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+});
+
 describe('#611 jump damage handles a craft nobody holds as the Wolf attack does', () => {
   // b2srvfix finding 7: a ship that has left play is no host, even at the destination.
-  it('leaves the Press shuttle at the wreck when the only ship at the destination has left play', async () => {
+  it('loses the Press shuttle with the wreck when the only ship at the destination has left play (#630)', async () => {
     mock.activeVesselIds = ['aegis', 'dione'];
     mock.activeRoleIds = ['admiral'];
     mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] }];
@@ -3954,7 +4015,10 @@ describe('#611 jump damage handles a craft nobody holds as the Wolf attack does'
 
     const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
     expect(session).toMatchObject({ 'shipDamage.dione': expect.objectContaining({ destroyed: true }) });
-    expect(session.shuttleDockings).toEqual([{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }]);
+    // #630: left docked at the wreck it would block the next Team Phase; it is lost with Dione instead.
+    expect(session.shuttleDockings).toEqual([]);
+    expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-dione',
+      expect.objectContaining({ unheldCraftAtDestroyedHosts: { parked: [], lost: ['snn-press-shuttle'] } }));
   });
 
   it('parks the SNN Press shuttle on a living ship at the destination when jump damage destroys Dione', async () => {
@@ -4003,7 +4067,7 @@ describe('#611 jump damage handles a craft nobody holds as the Wolf attack does'
       type: 'unheld-craft-at-destroyed-host', shipId: 'dione',
       unheldCraftAtDestroyedHosts: {
         parked: [expect.objectContaining({ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis' })],
-        stranded: [],
+        lost: [],
       },
     }));
   });

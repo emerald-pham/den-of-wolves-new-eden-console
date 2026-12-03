@@ -20,7 +20,7 @@ import { parseShuttleTransitAuthority } from './shuttleTransit';
 import { turnPhaseState } from './turnZero';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 import { resolveAirspaceClosureShuttleParking } from './airspaceClosureParking';
-import { parseCandidateCraftReservations } from './candidateAvailability';
+import { outOfPlayShuttleIds } from './lostShuttles';
 import { shipOutOfPlay } from './shipActionClosures';
 import {
   airspaceClosureEventId,
@@ -238,7 +238,7 @@ export async function parkAtOrdinaryAirspaceDeadline(
     return group;
   });
   // #591: a shuttle consumed by the Ring repair stays out of play; a malformed record fails closed.
-  const consumedShuttleIds = Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations')));
+  const consumedShuttleIds = outOfPlayShuttleIds(session);
   let parking;
   try {
     parking = resolveAirspaceClosureShuttleParking({

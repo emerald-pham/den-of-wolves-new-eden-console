@@ -94,6 +94,17 @@ function validateSupportVisitHistory(
   }
 }
 
+/**
+ * #624: a support craft whose custody record names someone other than its
+ * printed owner. The facilitator's Shuttle control handoff repairs it.
+ */
+export class WolfBoardingCraftCustodyError extends Error {
+  constructor(readonly craftId: string, message: string) {
+    super(message);
+    this.name = 'WolfBoardingCraftCustodyError';
+  }
+}
+
 /** Resolve the printed support craft against current docking and custody without merging their ledgers. */
 export function deriveWolfBoardingSupportCraft(
   input: WolfBoardingCraftAuthorityInput,
@@ -137,7 +148,8 @@ export function deriveWolfBoardingSupportCraft(
     const entry = rawControl[craft.id];
     if (!entry || entry.shuttleId !== craft.id || entry.ownerRoleId !== craft.ownerRoleId ||
         entry.ownerUid !== roleOwners[0]!.uid) {
-      throw new Error(`The printed owner or current holder for ${craft.id} is unavailable.`);
+      throw new WolfBoardingCraftCustodyError(craft.id,
+        `The printed owner or current holder for ${craft.id} is unavailable.`);
     }
     // A removed, replaced, kicked, or otherwise unavailable holder removes
     // only this craft's actor abilities. Disconnected current holders remain

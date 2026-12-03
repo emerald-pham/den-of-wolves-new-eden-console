@@ -3707,3 +3707,47 @@ it('offers the exact cargo retry for every outcome the command module keeps unse
   await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
   expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
 });
+
+// #624: with its printed owner's role unseated, a craft whose custody names
+// someone else has nobody to hand it back to. The facilitator's Reclaim control
+// leaves it with no holder, so it must be offered even while the holder is the
+// stored owner; with the owner seated it stays hidden as before.
+it('offers the facilitator Reclaim control for a craft whose printed owner role nobody holds', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active',
+    shuttleControl: { 'snn-press-shuttle': {
+      shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'u3', holderUid: 'u3', revision: 2,
+    } },
+  });
+  state.setMe({ ...state.me!, role: 'gm', assignedRoleId: null, activeConsoleRoleId: null });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  const captain = { ...state.me!, uid: 'u3', role: 'player' as const, displayName: 'Captain',
+    assignedRoleId: 'dione-captain', activeConsoleRoleId: 'dione-captain' };
+  let roster = [state.me!, captain];
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers(roster);
+    return vi.fn();
+  });
+  const view = render(<MemoryRouter initialEntries={['/shuttles/snn-press-shuttle']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  await user.click(within(control).getByRole('button', { name: 'Reclaim control' }));
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'transferShuttleControlCommand', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'snn-press-shuttle',
+    action: 'reclaim', expectedRevision: 2,
+  } }]));
+  view.unmount();
+
+  roster = [state.me!, captain, { ...captain, uid: 'u4', displayName: 'Reporter',
+    assignedRoleId: 'press-officer', activeConsoleRoleId: 'press-officer' }];
+  render(<MemoryRouter initialEntries={['/shuttles/snn-press-shuttle']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+  expect(within(screen.getByRole('region', { name: 'Shuttle control' }))
+    .queryByRole('button', { name: 'Reclaim control' })).not.toBeInTheDocument();
+});

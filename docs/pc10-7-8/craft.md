@@ -24,6 +24,29 @@ Built:
 - Facilitator `addShipDamage` and the maintenance riot read the destroyed ship's fleet group; jump damage parks only on a living ship in the destination system (coordinates after the jump). Each path appends `departed`/`docked` visit-log entries and lists `unheldCraftAtDestroyedHosts` on the `ship-destroyed` damage-draw record. The riot's undo entry marks `shuttleVisitLog` immutable with the other custody fields.
 - Holds: `recordWolfAttackHold` writes `resolutionBlocker { revision, turn, step, message, remedy }` once per revision (no trigger loop) when the targeting launch gates throw (for example a malformed Dione maintenance record; remedy: correct it or use Attack progress recovery) and when boarding finalization cannot preserve a destroyed ship's craft (remedy: fix custody in Shuttle control). The GM state parser carries the hold and the Wolf attack preparation panel shows it (`section aria-label="Wolf attack hold"`, existing `gm-event-alert--critical` style) while it is the current revision.
 
+**Current behaviour (updated by #630 and #624, batch C, 2026-12-03).** The
+lines above record what this lane built; these supersede them where they differ.
+
+- Where craft went is recorded only where the facilitator can read it: the
+  `unheldCraftAtDestroyedHosts { parked, lost }` record in the GM-only
+  `shuttleControlAudit` collection (no longer on the member-readable damage
+  draw), and `lostShuttles` on the GM-only session document. Players see
+  only the craft's new dock.
+- An unheld craft with no living legal host is no longer left stranded at the
+  wreck (A2 above): it is lost with the ship, removed from the dockings and
+  from custody, and recorded in `lostShuttles` (assumption 630-A1). It never
+  blocks the next Team Phase.
+- The remedy for a custody record that fails closed is the facilitator's, in
+  Shuttle control. Hand off control gives the craft to a connected player in
+  its printed owner's fleet group. If nobody holds the printed owner's role,
+  Reclaim control leaves the craft with no holder, as such a craft starts.
+  During a Wolf attack hold either action changes custody only, the craft
+  stays docked where it is, and the recipient needs no ship it could dock at.
+  The refusal and the hold name whichever action applies.
+- The boarding hold now clears on the Shuttle control fix itself, and a
+  malformed craft record or a wrong printed owner stops boarding with a
+  visible hold instead of silently (the Limits line below no longer applies).
+
 Commits: `2bfc7310d` (RED: addShipDamage x4, riot, jump), `70e5264e4`; `fa0cbc9c5` (RED: targeting hold, boarding hold, parser, GM render), `25d59e52f`; `ccccf643a` test-only fixture repair (destruction-escape fixture now answers the fleet-group collection read with a query snapshot, as production does; no assertion changed); native script `bec12c054`.
 
 RED observed: every new #611 case refused with "The authoritative shuttle custody state cannot preserve craft during destruction." or held silently; the parser dropped `resolutionBlocker`; the GM console showed no hold.

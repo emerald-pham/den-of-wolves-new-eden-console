@@ -859,7 +859,8 @@ it('#611 holds a boarding whose destroyed ship carries a craft with a forged cus
   expect(held.resolutionBlocker).toMatchObject({
     revision: held.revision, turn: 1, step: 'boarding',
     message: expect.stringMatching(/SNN Press Shuttle/),
-    remedy: expect.stringMatching(/Hand off control/),
+    // #624: no Press Officer is seated, so a handoff is refused; the facilitator's reclaim is the remedy.
+    remedy: expect.stringMatching(/Reclaim control/),
   });
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: false });
 });
@@ -1168,6 +1169,47 @@ it('lets the facilitator clear the hold by handing the held craft to its printed
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
 });
 
+// #624: with no Press Officer seated, the Press shuttle has no printed owner to
+// hand it back to, so neither a reclaim nor a handoff could fix a custody record
+// naming someone else. The facilitator's Reclaim control now leaves it unheld,
+// as a craft with an unseated owner starts, which clears the hold.
+it('lets the facilitator clear a hold on a craft whose printed owner is unseated by reclaiming it', async () => {
+  await commitSpecialFixture('commander-ruling');
+  const aegisLeft = new Set(['armoured-hull-i', 'storage']);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, {
+    activeRoleIds: ['executive-officer', 'press-officer'],
+    shipDamage: { ...damage, aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => !aegisLeft.has(systemId)), destroyed: false } },
+    shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    // No Press Officer is seated; the Press shuttle custody names the Wolf Commander.
+    shuttleControl: { ...(fields(sessionPath).shuttleControl as Fields), 'snn-press-shuttle': {
+      shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'commander-1',
+      holderUid: 'commander-1', revision: 2 } },
+  });
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
+  entropy.randomInt.mockImplementation((_min: number, upperBound?: number) => (upperBound ?? 1) - 1);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding' } });
+  const blocker = fields(attackPath).resolutionBlocker as Fields;
+  expect(`${String(blocker.message)} ${String(blocker.remedy)}`).toMatch(/Reclaim control/);
+  entropy.randomInt.mockReset().mockReturnValue(0);
+
+  await expect(transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-reclaim-press',
+    instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'reclaim', expectedRevision: 2 }, 'gm-1')))
+    .resolves.toMatchObject({ status: 'committed', action: 'reclaim' });
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
+  // Unheld, the Press shuttle parks on Dione, the living ship of AEGIS's fleet group.
+  expect(fields(sessionPath).shuttleControl as Fields).not.toHaveProperty('snn-press-shuttle');
+  expect((fields(sessionPath).shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'snn-press-shuttle'))
+    .toMatchObject({ shipId: 'dione' });
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+});
+
 // b2fix3 finding 4: Shuttle control hides Reclaim control while the holder is
 // the stored owner, and in Team phase only the facilitator may transfer, so
 // the hold names the facilitator's Hand off control and whom it may reach.
@@ -1406,4 +1448,63 @@ it('offers no boarding choice while the hold stands after a remedy gives a suppo
   expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
   expect(entropy.randomInt).not.toHaveBeenCalled();
+});
+
+// #624: a malformed shuttle manifest, custody or retained record stopped the
+// boarding read before any hold was recorded, so the attack sat declared and
+// the facilitator saw nothing. Each such stall now records a visible hold with
+// its cause and remedy.
+describe('#624 a boarding stalled on a malformed craft record shows the facilitator a hold', () => {
+  const malformed: ReadonlyArray<readonly [string, () => void]> = [
+    ['a duplicated docking row', () => patch(sessionPath, { shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' },
+      { shuttleId: 'pallas', shipId: 'dione', dockedAt: 'SESSION START' },
+    ] })],
+    ['a docking row with no docking time', () => patch(sessionPath, { shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '' },
+    ] })],
+    ['a malformed retained-craft record', () => patch(sessionPath, { retainedShuttles: { pallas: 'lost' } })],
+    ['a malformed custody record', () => patch(sessionPath, { shuttleControl: { pallas: { holderUid: 7 } } })],
+  ];
+  it.each(malformed)('records the hold for %s', async (_label, corrupt) => {
+    completeBoardingFixture();
+    corrupt();
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    const attack = fields(attackPath);
+    expect(attack).toMatchObject({ status: 'declared', currentStep: 'boarding',
+      resolutionBlocker: { step: 'boarding', revision: attack.revision,
+        message: expect.stringMatching(/\S/), remedy: expect.stringMatching(/\S/) } });
+  });
+});
+
+// #624 (absorbing #633): a boarding-support craft whose custody names the
+// wrong printed owner stalled boarding silently, and the facilitator's
+// Team-phase remedy was refused. It now records a visible custody hold, which
+// admits the facilitator's handoff; boarding then carries on. (Shuttle control
+// offers Reclaim control only while the holder differs from the stored owner,
+// which here are the same wrong player, so the remedy is Hand off control.)
+it('#624 holds on a support craft whose custody names the wrong printed owner, and the facilitator handoff clears it', async () => {
+  completeBoardingFixture();
+  patch(sessionPath, {
+    shuttleDockings: [{ shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' }],
+    shuttleControl: { pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer',
+      ownerUid: 'commander-1', holderUid: 'commander-1', revision: 3 } },
+  });
+  storeVisitLogForCurrentDockings();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding',
+    message: expect.stringMatching(/Pallas/), remedy: expect.stringMatching(/Hand off control/) } });
+
+  put(`${sessionPath}/players/gm-1`, { uid: 'gm-1', role: 'gm', connected: true });
+  put(`${sessionPath}/gmInstances/gm-instance`, { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  await expect(transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-handoff-pallas-owner',
+    instanceId: 'gm-instance', shuttleId: 'pallas', action: 'handoff', targetUid: 'xo-1', expectedRevision: 3 }, 'gm-1')))
+    .resolves.toMatchObject({ status: 'committed', holderUid: 'xo-1', ownerUid: 'xo-1' });
+  // The craft stays where it is, and boarding offers its choices again.
+  expect((fields(sessionPath).shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'pallas'))
+    .toMatchObject({ shipId: 'aegis' });
+  const attack = fields(attackPath);
+  expect(attack.status).toBe('declared');
+  expect((attack.resolutionBlocker as Fields | undefined)?.revision).not.toBe(attack.revision);
+  await skipCommanderAndRelocation();
 });
