@@ -3717,6 +3717,38 @@ describe('pursuit holds for a fleet group with no ship left in play, counting de
   });
 });
 
+// #629 (coordinator follow-up): at the cycle advance a group's score credits only its ships in play.
+it('refunds the distance of a group\'s destroyed leader at the cycle advance (#629)', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+  mock.currentTurn = 2;
+  mock.navigationRevision = 8;
+  mock.activeVesselIds = ['aegis', 'quellon', 'shepherd'];
+  mock.activeRoleIds = ['admiral', 'quellon-captain', 'shepherd-captain'];
+  // Fleet 1 reached 8378 (depth 6) with the Quellon, which was destroyed there; the AEGIS is at 1413.
+  mock.coordinate = '1413';
+  mock.coordinates = { quellon: '8378' };
+  mock.damage = { quellon: { damagedSystemIds: [], destroyed: true } };
+  mock.pursuitGroups = { 'fleet-1': 1, 'fleet-2': 2 };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis', 'quellon'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+  ];
+  mock.players = [
+    { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+    { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+  ];
+
+  await advanceTurn.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'refund-destroyed-leader', expectedTurn: 2, overridePhaseTimer: true,
+  }));
+
+  const written = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/serverState/navigation')?.[1] as
+    Record<string, unknown> | undefined;
+  // Fleet 1: 1 + 2 + (6 - 1); fleet 2: 2 + 2.
+  expect(written).toMatchObject({ pursuitGroups: { 'fleet-1': 8, 'fleet-2': 4 } });
+});
+
 describe('a failed-jump adjudication that settles the fleet keeps its frozen ending (srvfix3 finding 3)', () => {
   it('does not write a pursuit failure over the success its damage committed', async () => {
     // Fleet 2's Dione crossed the Ring. Fleet 1's AEGIS, at pursuit 10 with no emergency jump left, is the

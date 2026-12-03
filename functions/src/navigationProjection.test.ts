@@ -597,4 +597,15 @@ describe('pursuit distance counts only ships still in play (#629)', () => {
     expect(second.pursuitGroups).toEqual({ 'fleet-1': 8 });
     expect(second.pursuitGroupDistances).toEqual({ 'fleet-1': 1 });
   });
+
+  it('refunds a destroyed leader\'s distance once at the cycle advance', () => {
+    const start = navigationState({ shipGalacticCoordinates: { aegis: '1413', quellon: '8378' },
+      pursuitGroups: { 'fleet-1': 1 } }, ships);
+    const first = advancePursuitForCycle(start, group, 'A', new Set(), quellonDestroyed);
+    // +2 for the cycle, and credited 6 is now 1 in play: 1 + 2 + 5.
+    expect(first.pursuitGroups).toEqual({ 'fleet-1': 8 });
+    expect(first.pursuitGroupDistances).toEqual({ 'fleet-1': 1 });
+    expect(advancePursuitForCycle(first, group, 'A', new Set(), quellonDestroyed).pursuitGroups)
+      .toEqual({ 'fleet-1': 10 });
+  });
 });
