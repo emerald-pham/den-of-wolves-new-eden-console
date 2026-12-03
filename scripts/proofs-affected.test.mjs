@@ -143,3 +143,24 @@ test('a runner that reads a projection the changed code writes is listed, and on
   const result = await analyseChange({ root: repository, diff, readOld: async () => null });
   assert.deepEqual(result.runners, [{ runner: 'scripts/test-reads-window.emulator.mjs', reasons: ['reads wolfAttackWindow'] }]);
 });
+
+test('a write to one serverState document does not list runners that read only another', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/index.ts': [
+      'export const refreshWing = trigger(async (sessionId: string) => {',
+      '  await db.doc(`sessions/${sessionId}/serverState/pdfEscortWing`).set({ ready: true });',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-wing.emulator.mjs': "await db.doc(`sessions/${id}/serverState/pdfEscortWing`).get();\n",
+    'scripts/test-reads-navigation.emulator.mjs': "await db.doc(`sessions/${id}/serverState/navigation`).get();\n",
+  });
+  const diff = [
+    'diff --git a/functions/src/index.ts b/functions/src/index.ts',
+    '--- a/functions/src/index.ts', '+++ b/functions/src/index.ts',
+    '@@ -2 +2 @@', '-  await db.doc(`sessions/${sessionId}/serverState/pdfEscortWing`).set({});',
+    '+  await db.doc(`sessions/${sessionId}/serverState/pdfEscortWing`).set({ ready: true });', '',
+  ].join('\n');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.runners, [{ runner: 'scripts/test-reads-wing.emulator.mjs', reasons: ['reads pdfEscortWing'] }]);
+});
