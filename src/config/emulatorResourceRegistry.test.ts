@@ -990,7 +990,16 @@ describe('emulator rows of removed worktrees and explicit release', () => {
 describe('finishing a coordination entry whose removed lane landed through an integration branch', () => {
   // A throwaway repository: lane/x merges into integration/y, which merges
   // into main. The lane's worktree path is never created, as after removal.
-  async function landedLaneFixture({ mergeIntoMain = true } = {}) {
+  // The lane records a passing validation at its tip unless a test says
+  // otherwise, as a normal landed finish requires.
+  type LaneValidation = (laneSha: string) => Record<string, unknown> | undefined;
+  const passedAt: LaneValidation = (laneSha) => ({ passed: true, commitSha: laneSha, profile: { kind: 'tooling' } });
+  async function landedLaneFixture({
+    mergeIntoMain = true,
+    laneFiles = { 'lane.txt': 'lane work\n' } as Record<string, string>,
+    validation = passedAt,
+    recordStart = true,
+  }: { mergeIntoMain?: boolean; laneFiles?: Record<string, string>; validation?: LaneValidation; recordStart?: boolean } = {}) {
     const { directory, filePath } = await fixture();
     const checkout = resolve(directory, 'checkout');
     const git = (...args: string[]) => execFileAsync('git', args, { cwd: checkout });
@@ -1000,8 +1009,12 @@ describe('finishing a coordination entry whose removed lane landed through an in
     await writeFile(resolve(checkout, 'README.md'), 'baseline\n');
     await git('add', '.');
     await git('commit', '-m', 'baseline');
+    const startSha = (await git('rev-parse', 'HEAD')).stdout.trim();
     await git('switch', '-c', 'lane/x');
-    await writeFile(resolve(checkout, 'lane.txt'), 'lane work\n');
+    for (const [path, content] of Object.entries(laneFiles)) {
+      await mkdir(resolve(checkout, path, '..'), { recursive: true });
+      await writeFile(resolve(checkout, path), content);
+    }
     await git('add', '.');
     await git('commit', '-m', 'lane work');
     await git('switch', '-c', 'integration/y', 'main');
@@ -1015,9 +1028,10 @@ describe('finishing a coordination entry whose removed lane landed through an in
       worktree: resolve(directory, 'removed-lane-worktree'),
       status: 'active',
       branchName: 'lane/x',
-      startBranchSha: laneSha,
+      ...(recordStart ? { startBranchSha: startSha } : {}),
       intent: 'fixture lane',
       workType: 'tooling',
+      ...(validation(laneSha) ? { validation: validation(laneSha) } : {}),
     };
     await writeFile(filePath, `${JSON.stringify({ version: 1, entries: [entry], reservations: [], configurations: [] }, null, 2)}\n`);
     return { directory, filePath, checkout, entry, laneSha, mainSha, cleanup: () => rm(directory, { recursive: true, force: true }) };
@@ -1042,6 +1056,98 @@ describe('finishing a coordination entry whose removed lane landed through an in
         .rejects.toThrow(/main .* does not contain lane\/x/);
       const state = parseCoordinationState(await readFile(lane.filePath, 'utf8'));
       expect(state.entries[0]).toMatchObject({ status: 'active' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  const governanceLane = { 'security/threat-model.json': '{"version":1}\n' };
+  const receiptFor = (commitSha: string) => ({
+    version: 1,
+    kind: 'independent-security-review',
+    reviewerModel: 'gpt-6.1-sol',
+    reasoningEffort: 'xhigh',
+    outcome: 'approved',
+    commitSha,
+    summary: 'Fixture exact-head security review.',
+    reviewedAt: '2026-12-02T12:00:00.000Z',
+  });
+  async function expectRefusedAndStillActive(lane: Awaited<ReturnType<typeof landedLaneFixture>>, pattern: RegExp, extra: Record<string, string> = {}) {
+    await expect(finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout, ...extra })).rejects.toThrow(pattern);
+    const state = parseCoordinationState(await readFile(lane.filePath, 'utf8'));
+    expect(state.entries[0]).toMatchObject({ status: 'active' });
+  }
+
+  it('refuses a removed security-governance lane that never passed validation or got its exact-head review receipt', async () => {
+    const lane = await landedLaneFixture({
+      laneFiles: governanceLane,
+      validation: () => ({ passed: false, profile: { kind: 'full', reviewReceiptKind: 'exact-head-independent-security-review' } }),
+    });
+    try {
+      await expectRefusedAndStillActive(lane, /validation/);
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses a removed security-governance lane whose passing validation has no exact-head review receipt', async () => {
+    // The recorded profile omits the receipt kind; the lane's own diff still
+    // touches security/threat-model.json, so the derived profile requires it.
+    const lane = await landedLaneFixture({ laneFiles: governanceLane });
+    try {
+      await expectRefusedAndStillActive(lane, /independent security review receipt/i);
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses a removed security-governance lane whose receipt approves a different commit', async () => {
+    const lane = await landedLaneFixture({
+      laneFiles: governanceLane,
+      validation: (laneSha) => ({ ...passedAt(laneSha), review: receiptFor('b'.repeat(40)) }),
+    });
+    try {
+      await expectRefusedAndStillActive(lane, /independent security review receipt/i);
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('finishes a removed security-governance lane whose exact-head receipt approves its tip', async () => {
+    const lane = await landedLaneFixture({
+      laneFiles: governanceLane,
+      validation: (laneSha) => ({ ...passedAt(laneSha), review: receiptFor(laneSha) }),
+    });
+    try {
+      const closed = await finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout });
+      expect(closed).toMatchObject({ status: 'complete', outcome: 'landed', finalBranchSha: lane.laneSha });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses a removed lane with no passing validation at its landed tip', async () => {
+    const lane = await landedLaneFixture({ validation: () => undefined });
+    try {
+      await expectRefusedAndStillActive(lane, /validation/);
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses a removed lane whose validation profile cannot be derived', async () => {
+    const lane = await landedLaneFixture({ recordStart: false });
+    try {
+      await expectRefusedAndStillActive(lane, /cannot derive/i);
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses a --branch-sha that differs from a lane branch ref that still exists', async () => {
+    const lane = await landedLaneFixture();
+    try {
+      await expectRefusedAndStillActive(lane, /--branch-sha/, { 'branch-sha': lane.mainSha });
     } finally {
       await lane.cleanup();
     }
