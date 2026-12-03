@@ -2,8 +2,9 @@
 // #651 (absorbing the #648 splitwolf follow-up): one native emulator Wolf attack
 // on a split fleet, driven through declaration, ranges and boarding. Only the
 // attacked part defends the attack and reads its member view; the other part's
-// crew are refused every defence and keep playing: their cargo and a whole
-// shuttle trip go ahead during the attack, while the attacked part stays held.
+// crew are refused every defence and keep playing: their cargo, a whole shuttle
+// trip, a shuttle handoff and a Hummingbird harvest go ahead during the attack,
+// while the attacked part stays held.
 //
 // Evidence class: normal authenticated local emulator gameplay on this
 // worktree's own row (Auth, Functions and Firestore emulators), production
@@ -12,12 +13,13 @@
 // launch decisions, Command and Control, ranges, boarding). 18 players, so
 // every core ship and captain is seated.
 //
-// The split: in Cycle 2 Coordination the facilitator moves Dione and Refinery
-// 124 one system away with the ordinary `moveShipToLocation` tool (as the PC07
-// split proof does) and confirms the partition with `confirmFleetPartition`.
-// The attacked part is the AEGIS (with the docked Gorgoneion), Icebreaker,
-// Shepherd and Quellon. The other part holds the two launch hosts outside the
-// AEGIS: the Maliades (Dione) and the P.D.F. Escort Wing (Refinery 124).
+// The split: in Cycle 2 Coordination the facilitator moves Dione, Refinery 124
+// and Quellon one system away with the ordinary `moveShipToLocation` tool (as
+// the PC07 split proof does) and confirms the partition with
+// `confirmFleetPartition`. The attacked part is the AEGIS (with the docked
+// Gorgoneion), Icebreaker and Shepherd. The other part holds the two launch
+// hosts outside the AEGIS, the Maliades (Dione) and the P.D.F. Escort Wing
+// (Refinery 124), and Quellon, whose Hummingbird gives it scouting work.
 // The attack window names the attacked part's fleet group, as the facilitator
 // must when the fleet is split.
 //
@@ -37,8 +39,8 @@ import { join } from 'node:path';
 import { enterReconnectRow, repository } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/test-pc10-split-wolf-attack.emulator.mjs';
-const OTHER_PART = ['dione', 'refinery-124'];
-const ATTACKED_PART = ['aegis', 'icebreaker', 'quellon', 'shepherd'];
+const OTHER_PART = ['dione', 'refinery-124', 'quellon'];
+const ATTACKED_PART = ['aegis', 'icebreaker', 'shepherd'];
 const DENIALS = ['FAILED_PRECONDITION', 'PERMISSION_DENIED', 'INVALID_ARGUMENT'];
 
 if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
@@ -82,7 +84,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
     const { captain, commander } = await driver.prepareCycleTwo();
     await driver.open(2);
 
-    // ---- The split: Dione and Refinery 124 one system away, then the facilitator confirms the partition.
+    // ---- The split: Dione, Refinery 124 and Quellon one system away, then the facilitator confirms the partition.
     const origin = (await navigationRef.get()).get('shipGalacticCoordinates').aegis;
     const sites = organiserSitesForChart('A');
     const destination = STAR_CHART_COORDINATES.find((coordinate) => coordinate !== origin &&
@@ -137,18 +139,19 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     const views = {};
-    for (const roleId of ['icebreaker-miner', 'quellon-explorer', 'executive-officer', 'dione-president', 'dione-engineer',
-      'refinery-124-engineer', 'refinery-124-pdf-colonel']) {
+    for (const roleId of ['icebreaker-miner', 'shepherd-scientist', 'executive-officer', 'dione-president', 'dione-engineer',
+      'refinery-124-engineer', 'refinery-124-pdf-colonel', 'quellon-explorer']) {
       const read = await entitledRead(f.byRole(roleId), audiencePath);
       views[roleId] = { status: read.status, audienceGroupId: read.fields?.audienceGroupId?.stringValue ?? null };
     }
     evidence.checks.memberAttackView = { facilitator: audience.status, views };
     assert.equal(audience.status, 200, 'The facilitator reads the attack view.');
-    for (const roleId of ['icebreaker-miner', 'quellon-explorer', 'executive-officer']) {
+    for (const roleId of ['icebreaker-miner', 'shepherd-scientist', 'executive-officer']) {
       assert.equal(views[roleId].status, 200, `${roleId} in the attacked part sees the attack.`);
       assert.equal(views[roleId].audienceGroupId, attacked.id);
     }
-    for (const roleId of ['dione-president', 'dione-engineer', 'refinery-124-engineer', 'refinery-124-pdf-colonel']) {
+    for (const roleId of ['dione-president', 'dione-engineer', 'refinery-124-engineer', 'refinery-124-pdf-colonel',
+      'quellon-explorer']) {
       assert.notEqual(views[roleId].status, 200, `${roleId} in the other part does not see the attack.`);
     }
 
@@ -215,10 +218,25 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
       }
     }
     keepsPlaying.arrival = arrival ? { ...outcome(arrival), hostShipId: arrival.result?.hostShipId ?? null } : null;
-    // The attacked part is still held: Quellon's shuttle moves no cargo during the attack.
-    const heldCargo = await attempt('quellon-engineer', 'transferShuttleCargoCommand', { requestId: randomUUID(),
-      shuttleId: 'condor', resourceId: 'fuel', direction: 'load', amount: 1,
-      expectedControlRevision: await controlRevision('condor') });
+    // A transfer-phase action: Dione's Engineer hands the Philia to the President and takes it back.
+    const handoff = await attempt('dione-engineer', 'transferShuttleControlCommand', { requestId: randomUUID(),
+      shuttleId: 'philia', action: 'handoff', targetUid: f.byRole('dione-president').localId,
+      expectedRevision: await controlRevision('philia') });
+    const reclaim = handoff.status !== 200 ? undefined : await attempt('dione-engineer', 'transferShuttleControlCommand', {
+      requestId: randomUUID(), shuttleId: 'philia', action: 'reclaim', expectedRevision: await controlRevision('philia') });
+    keepsPlaying.shuttleControl = { handoff: outcome(handoff), reclaim: reclaim ? outcome(reclaim) : null };
+    // A scouting-phase action: Quellon's Explorer rolls and allocates a Hummingbird harvest.
+    const harvestRevision = async () => (await db.doc(`sessions/${sessionId}/hummingbirdHarvests/${f.byRole('quellon-explorer').localId}`)
+      .get()).get('revision') ?? 0;
+    const roll = await attempt('quellon-explorer', 'rollHummingbirdHarvest', { requestId: randomUUID(),
+      expectedRevision: await harvestRevision() });
+    const allocation = roll.status !== 200 ? undefined : await attempt('quellon-explorer', 'allocateHummingbirdHarvest', {
+      requestId: randomUUID(), expectedRevision: roll.result.harvest.revision, foodDieIndex: 0 });
+    keepsPlaying.hummingbirdHarvest = { roll: outcome(roll), allocation: allocation ? outcome(allocation) : null };
+    // The attacked part is still held: Icebreaker's shuttle moves no cargo during the attack.
+    const heldCargo = await attempt('icebreaker-engineer', 'transferShuttleCargoCommand', { requestId: randomUUID(),
+      shuttleId: 'blacksmith', resourceId: 'fuel', direction: 'load', amount: 1,
+      expectedControlRevision: await controlRevision('blacksmith') });
     keepsPlaying.attackedPartCargo = outcome(heldCargo);
     keepsPlaying.attackUnresolved = (await driver.stateRef.get()).get('status') !== 'resolved';
     evidence.checks.otherPartKeepsPlaying = keepsPlaying;
@@ -231,8 +249,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
     assert.equal(transit?.status, 200, `Dione's shuttle enters transit during the attack: ${transit?.message}`);
     assert.equal(arrival?.status, 200, `Dione's shuttle lands at Refinery 124 during the attack: ${arrival?.message}`);
     assert.equal(arrival.result.hostShipId, 'refinery-124');
+    assert.equal(handoff.status, 200, `Dione's Engineer hands the Philia off during the attack: ${handoff.message}`);
+    assert.equal(reclaim?.status, 200, `Dione's Engineer reclaims the Philia during the attack: ${reclaim?.message}`);
+    assert.equal(roll.status, 200, `Quellon's Explorer rolls a Hummingbird harvest during the attack: ${roll.message}`);
+    assert.equal(allocation?.status, 200, `Quellon's Explorer allocates the harvest during the attack: ${allocation?.message}`);
     assert.ok(refused(heldCargo) && /Coordination Phase/.test(heldCargo.message ?? ''),
-      `Quellon in the attacked part is still refused cargo: ${heldCargo.status} ${heldCargo.message}`);
+      `Icebreaker in the attacked part is still refused cargo: ${heldCargo.status} ${heldCargo.message}`);
     assert.ok(keepsPlaying.attackUnresolved, 'All of this happened while the attack was unresolved.');
 
     // ---- Ranges: the attacked part's Executive Officer fires; the other part's escort holds no range.
@@ -287,9 +309,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
     evidence.checks.otherPartCargoAfterResolution = cargoAfter;
     assert.equal(cargoAfter.load.status, 200, `Refinery 124 loads its own shuttle after the attack: ${cargoAfter.load.message}`);
     assert.equal(cargoAfter.unload?.status, 200, 'Refinery 124 unloads it again.');
-    // Dione's shuttle, now at Refinery 124, departs for home.
+    // Dione's shuttle departs again inside its part, from wherever the attack left it.
+    const philiaHost = (await sessionData()).shuttleDockings?.find(({ shuttleId }) => shuttleId === 'philia')?.shipId;
+    evidence.checks.philiaHostAfterResolution = philiaHost ?? null;
     const released = await attempt('dione-engineer', 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId: 'philia',
-      destinationShipId: 'dione', expectedControlRevision: await controlRevision('philia'), expectedCycle: 2 });
+      destinationShipId: philiaHost === 'dione' ? 'refinery-124' : 'dione',
+      expectedControlRevision: await controlRevision('philia'), expectedCycle: 2 });
     evidence.checks.otherPartMovementAfterResolution = { status: released.status, error: released.error ?? null,
       message: released.message ?? null };
     assert.equal(released.status, 200, `Dione's shuttle departs inside its part after the attack: ${released.message}`);
