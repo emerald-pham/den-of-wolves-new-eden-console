@@ -221,8 +221,12 @@ it('advances the vessel action revision of the two fuel-taxi ships only (#623)',
   expect(await calls.sendScoutTaxiTransfer.run(request(transferData, 'explorer')))
     .toMatchObject({ status: 'committed', kind: 'fuel' });
 
-  expect(mock.documents.get('sessions/s1')!.vesselActionRevisions)
-    .toEqual({ aegis: 9, quellon: 5, shepherd: 7 });
+  // This fake stores an update's dotted paths as literal keys; fold them onto the map.
+  const stored = mock.documents.get('sessions/s1')!;
+  const revisions = { ...(stored.vesselActionRevisions as Fields), ...Object.fromEntries(Object.entries(stored)
+    .filter(([key]) => key.startsWith('vesselActionRevisions.'))
+    .map(([key, value]) => [key.slice('vesselActionRevisions.'.length), value])) };
+  expect(revisions).toEqual({ aegis: 9, quellon: 5, shepherd: 7 });
 });
 
 it('taxis fuel between ships a Wolf attack spares, and holds a taxi into the attacked part (#651)', async () => {
