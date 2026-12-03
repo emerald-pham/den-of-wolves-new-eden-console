@@ -19267,7 +19267,8 @@ export const readFacilitatorFleetGroupNotes = onCall(async request => {
   return db.runTransaction(async tx => {
     const { session } = await withMissingSessionAsFacilitatorRefusal(() =>
       requireFacilitatorInstance(tx, sessionId, uid, instanceId));
-    requireActiveGameplayPhase(session);
+    // Review 8 N4: the facilitator reads the parts' notes during the ruling they make.
+    requireActiveGameplayPhase(session, true);
     const [players, groupSnapshots] = await Promise.all([
       tx.get(db.collection(`sessions/${sessionId}/players`)),
       tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
@@ -19278,7 +19279,13 @@ export const readFacilitatorFleetGroupNotes = onCall(async request => {
       const historyGroupIds = [...(group.mergedGroupIds ?? []), group.id];
       const snapshots = await Promise.all(historyGroupIds.map(groupId =>
         tx.get(db.doc(`sessions/${sessionId}/fleetGroupMessages/${groupId}`))));
-      const notes = snapshots.flatMap((snapshot, index) => storedGroupNotes(snapshot, historyGroupIds[index]!));
+      let notes: FleetGroupNote[];
+      try {
+        notes = snapshots.flatMap((snapshot, index) => storedGroupNotes(snapshot, historyGroupIds[index]!));
+      } catch {
+        // Review 8 N7: one part's damaged notes do not hide the other parts.
+        return { groupId: group.id, shipIds: [...group.vesselIds], messages: [], notesUnavailable: true as const };
+      }
       const messages = [...new Map(notes.map(note => [note.id, note])).values()]
         .sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt)).slice(-20);
       return { groupId: group.id, shipIds: [...group.vesselIds], messages };
