@@ -3078,7 +3078,8 @@ for (const craftId of ['warrior', 'capybara-small'] as const) {
   });
 }
 
-it('confirms a server-derived fleet partition and clones pursuit without exposing the private chart', async () => {
+it('confirms a server-derived fleet partition and re-bases pursuit without exposing the private chart', async () => {
+  // #629: the part left at 0000 scores its own distance (0), not the AEGIS's at 1413 (1).
   mock.coordinate = '1413';
   const result = await (jumpCallables as unknown as { confirmFleetPartition: { run: (request: unknown) => Promise<unknown> } })
     .confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', expectedNavigationRevision: 0 }));
@@ -3087,7 +3088,7 @@ it('confirms a server-derived fleet partition and clones pursuit without exposin
     vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: [],
   }));
   expect(mock.set).toHaveBeenCalledWith('sessions/s1/serverState/navigation', expect.objectContaining({
-    pursuitGroups: { 'fleet-1': 2, 'fleet-2': 2 }, revision: 1,
+    pursuitGroups: { 'fleet-1': 2, 'fleet-2': 3 }, revision: 1,
   }));
 });
 
@@ -4088,6 +4089,73 @@ describe('a facilitator move that raises a group to pursuit 10 opens the decisio
     expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
       phase: 'failure', gameOutcome: expect.objectContaining({ cause: 'pursuit-limit' }),
     }));
+  });
+});
+
+// #629: a confirmed split re-bases each part on its own distance, which can bring the
+// part left nearer 0000 to pursuit 10. Pursuit at 10 ends the game unless an emergency
+// jump is offered, so the split runs the same decision as a move or jump (b2fix4 finding 5).
+describe('a confirmed split that re-bases a part to pursuit 10 opens the decision (#629)', () => {
+  const confirm = (requestId: string) => (jumpCallables as unknown as {
+    confirmFleetPartition: { run: (request: unknown) => Promise<unknown> };
+  }).confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', requestId, expectedNavigationRevision: 0 }));
+  const navigationWrite = () => mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/serverState/navigation')?.[1] as Record<string, unknown> | undefined;
+
+  it('opens the facilitator emergency decision for the part at 10', async () => {
+    // The AEGIS stands at 1413 (depth 1); the rest of fleet 1 stayed at 0000.
+    mock.coordinate = '1413';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+
+    await confirm('split-to-ten');
+
+    expect(navigationWrite()).toMatchObject({ pursuitGroups: { 'fleet-1': 9, 'fleet-2': 10 },
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', groupIds: ['fleet-2'] } });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      pursuitEmergencyWindow: expect.objectContaining({ status: 'awaiting-gm-decision' }),
+    }));
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
+  });
+
+  it('records the pursuit-limit failure when no ship of that part can take an emergency jump', async () => {
+    mock.coordinate = '1413';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.jumpStates = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, { emergencyJumpUsed: true }]));
+
+    await confirm('split-to-ten-no-emergency');
+
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      phase: 'failure', gameOutcome: expect.objectContaining({ cause: 'pursuit-limit', cycle: 1 }),
+    }));
+  });
+
+  // #607 reading (srvfix finding 3): a part with no ship left in play has nothing to surround.
+  it('opens no decision and ends no game when the part at 10 has no ship left in play', async () => {
+    mock.coordinate = '1413';
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.damage = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
+      .map((shipId) => [shipId, { damagedSystemIds: [], destroyed: true }]));
+
+    await confirm('split-wrecks-to-ten');
+
+    expect(navigationWrite()).toMatchObject({ pursuitGroups: { 'fleet-1': 9, 'fleet-2': 10 } });
+    expect(navigationWrite()).not.toHaveProperty('pursuitEmergencyWindow');
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      pursuitEmergencyWindow: expect.anything() }));
+  });
+
+  it('opens nothing when the re-based parts stay below 10', async () => {
+    mock.coordinate = '1413';
+    mock.pursuitGroups = { 'fleet-1': 8 };
+
+    await confirm('split-below-ten');
+
+    expect(navigationWrite()).toMatchObject({ pursuitGroups: { 'fleet-1': 8, 'fleet-2': 9 } });
+    expect(navigationWrite()).not.toHaveProperty('pursuitEmergencyWindow');
+    expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      pursuitEmergencyWindow: expect.anything() }));
   });
 });
 

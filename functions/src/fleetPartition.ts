@@ -1,6 +1,6 @@
 import { fleetGroupRecord, type FleetGroupRecord } from './fleetGroups';
 import { isStarSystemCoordinate } from './navigation';
-import { splitPursuitGroup, isValidPursuitAuthority, type NavigationState } from './navigationProjection';
+import { rebaseSplitPursuit, splitPursuitGroup, isValidPursuitAuthority, type NavigationState } from './navigationProjection';
 import { planFleetGroupRejoins } from './fleetGroupOperations';
 export interface PartitionMember { readonly uid: string; readonly groupId: string; readonly shipId: string | null }
 
@@ -57,6 +57,8 @@ export function planFleetPartition(navigation: NavigationState, groups: readonly
     for (const partition of partitions.slice(1)) {
       nextNavigation = splitPursuitGroup(nextNavigation, group.id, [group.id, partition.id]);
     }
+    // Each part scores its own distance from 0000 (#629).
+    if (partitions.length > 1) nextNavigation = rebaseSplitPursuit(nextNavigation, group, partitions);
     nextGroups.push(...partitions);
   }
   const reconciled = planFleetGroupRejoins(nextNavigation, nextGroups);

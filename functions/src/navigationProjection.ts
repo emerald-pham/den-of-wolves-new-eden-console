@@ -241,6 +241,48 @@ export function splitPursuitGroup(
   return { ...navigation, pursuitGroups };
 }
 
+/** A fleet group's distance from 0000: its furthest ship's shortest-route depth (#626). */
+function fleetGroupDistance(
+  coordinates: Readonly<Record<string, string>>,
+  vesselIds: readonly string[],
+): number {
+  return Math.max(...vesselIds.map((vesselId) => {
+    const depth = jumpDistanceBetween('0000', coordinates[vesselId] ?? '');
+    if (depth === null) throw new Error('A pursuit fleet-group position is an unprinted coordinate.');
+    return depth;
+  }));
+}
+
+/**
+ * Re-base each part of a confirmed split on its own distance from 0000 (#629;
+ * Player's Guide, Pursuit Track; Facilitator's Guide, Split Fleet). The source
+ * score was measured at the source group's furthest ship, so each part gets
+ * back the distance between that ship and its own furthest ship, capped at 10.
+ * The part holding the furthest ship keeps the source score. Every part must
+ * already hold the forked source score (`splitPursuitGroup`).
+ */
+export function rebaseSplitPursuit(
+  navigation: NavigationState,
+  source: PursuitFleetGroup,
+  parts: readonly PursuitFleetGroup[],
+): NavigationState {
+  const sourceValue = navigation.pursuitGroups[source.id];
+  if (sourceValue === undefined) throw new Error(`Fleet group ${source.id} has no pursuit authority.`);
+  const partVesselIds = parts.flatMap((part) => part.vesselIds);
+  if (new Set(partVesselIds).size !== partVesselIds.length || partVesselIds.length !== source.vesselIds.length ||
+      source.vesselIds.some((vesselId) => !partVesselIds.includes(vesselId)) ||
+      parts.some((part) => part.vesselIds.length === 0 || navigation.pursuitGroups[part.id] !== sourceValue)) {
+    throw new Error('A pursuit split must re-base exactly the source group\'s ships from its forked score.');
+  }
+  const sourceDistance = fleetGroupDistance(navigation.shipGalacticCoordinates, source.vesselIds);
+  const pursuitGroups = { ...navigation.pursuitGroups };
+  for (const part of parts) {
+    const partDistance = fleetGroupDistance(navigation.shipGalacticCoordinates, part.vesselIds);
+    pursuitGroups[part.id] = Math.min(10, sourceValue + sourceDistance - partDistance);
+  }
+  return { ...navigation, pursuitGroups };
+}
+
 /**
  * Recalculate the moving ship's group after a jump (Player's Guide, Pursuit
  * Track): the score is 2 per turn minus the group's shortest-path distance from
