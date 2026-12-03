@@ -416,7 +416,8 @@ test('a scheduler or trigger that writes the session document is printed as not 
   assert.match(report, /Not analysed — must rerun or waive[^\n]*\n {2}functions\/src\/index\.ts expireStaleSessions: [^\n]*sessions/);
 });
 
-test('a write whose path falls back to a literal (`a ?? b`, `a ? b : c`) is traced through the literal', async () => {
+// Risk review 3, S11: each write shape below used to print a bare "none".
+test('a write whose path falls back to a literal (`a ?? b`) is traced through the literal and printed as partly resolved', async () => {
   const repository = await fixtureRepository({
     'functions/src/index.ts': [
       'export const recordReceipt = onCall(async (tx: Tx, input: Input, sessionId: string, id: string) => {',
@@ -431,5 +432,152 @@ test('a write whose path falls back to a literal (`a ?? b`, `a ? b : c`) is trac
     '  tx.set(db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${id}`), { done: true });');
   const result = await analyseChange({ root: repository, diff, readOld: async () => null });
   assert.ok(result.runners.some(({ runner }) => runner === 'scripts/test-reads-receipts.emulator.mjs'), JSON.stringify(result.runners));
-  assert.deepEqual(result.notAnalysedWrites, []);
+  // The caller-supplied side (`input.receiptPath`) names a document no runner
+  // can be traced to, so the write is printed as well as traced.
+  assert.deepEqual(result.notAnalysedWrites.map(({ declaration, file }) => ({ declaration, file })),
+    [{ declaration: 'recordReceipt', file: 'functions/src/index.ts' }]);
+  assert.match(result.notAnalysedWrites[0].reason, /input\.receiptPath[^\n]*partly resolved/);
+});
+
+test('a write whose path is chosen by `a ? b : c` with one unresolvable side is traced through the literal and printed as partly resolved', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/index.ts': [
+      'export const recordReceipt = onCall(async (tx: Tx, input: Input, sessionId: string, id: string) => {',
+      '  tx.set(db.doc(input.custom ? input.receiptPath : `sessions/${sessionId}/commandReceipts/${id}`), { done: true });',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-receipts.emulator.mjs': "await db.doc(`sessions/${id}/commandReceipts/${request}`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 2,
+    '  tx.set(db.doc(input.custom ? input.receiptPath : `sessions/${sessionId}/commandReceipts/${id}`), {});',
+    '  tx.set(db.doc(input.custom ? input.receiptPath : `sessions/${sessionId}/commandReceipts/${id}`), { done: true });');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.ok(result.runners.some(({ runner }) => runner === 'scripts/test-reads-receipts.emulator.mjs'), JSON.stringify(result.runners));
+  assert.deepEqual(result.notAnalysedWrites.map(({ declaration, file }) => ({ declaration, file })),
+    [{ declaration: 'recordReceipt', file: 'functions/src/index.ts' }]);
+  assert.match(result.notAnalysedWrites[0].reason, /input\.receiptPath[^\n]*partly resolved/);
+});
+
+test('a write through a snapshot\'s `.ref` or a reference parameter is printed as not analysed, never dropped', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/holders.ts': [
+      'export function releaseHolder(tx: Tx, holder: DocumentReference) {',
+      '  tx.update(holder, { held: false });',
+      '}',
+      'export function clearHolder(holder: DocumentReference) {',
+      '  return holder.delete();',
+      '}',
+      '',
+    ].join('\n'),
+    'functions/src/index.ts': [
+      "import { clearHolder, releaseHolder } from './holders';",
+      'export const releaseSeat = onCall(async (tx: Tx, sessionId: string) => {',
+      '  const seat = await tx.get(db.doc(`sessions/${sessionId}/seats/helm`));',
+      "  tx.update(seat.ref, { status: 'open' });",
+      '});',
+      'export const resetHolder = onCall(async (tx: Tx, holder: DocumentReference) => {',
+      '  releaseHolder(tx, holder);',
+      '  await clearHolder(holder);',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-other.emulator.mjs': "await db.doc(`sessions/${id}/fleetGroups/one`).get();\n",
+  });
+  const diff = [
+    editLine('functions/src/holders.ts', 2, '  tx.update(holder, {});', '  tx.update(holder, { held: false });'),
+    editLine('functions/src/holders.ts', 5, '  return holder.set({});', '  return holder.delete();').split('\n').slice(3).join('\n'),
+    editLine('functions/src/index.ts', 4, '  tx.update(seat.ref, {});', "  tx.update(seat.ref, { status: 'open' });"),
+  ].join('');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.notAnalysedWrites.map(({ declaration, file }) => ({ declaration, file })), [
+    { declaration: 'clearHolder', file: 'functions/src/holders.ts' },
+    { declaration: 'releaseHolder', file: 'functions/src/holders.ts' },
+    { declaration: 'releaseSeat', file: 'functions/src/index.ts' },
+  ]);
+  assert.match(result.notAnalysedWrites[2].reason, /seat\.ref/);
+  const report = formatReport({ base: 'base', mergeBase: '0'.repeat(40), result });
+  assert.match(report, /Not analysed — must rerun or waive \(3\)/);
+});
+
+test('a write through a bare-name reference helper is traced through its path argument, and printed when nothing resolves', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/dismantling.ts': [
+      'function doc(db: Db, path: string): DocumentReference {',
+      '  return db.doc(path) as DocumentReference;',
+      '}',
+      'function inboxPath(sessionId: string, shipId: string): string {',
+      "  return 'sessions/' + sessionId + '/dismantlingInboxes/' + shipId;",
+      '}',
+      'export function createDismantlingCallables(db: Db) {',
+      '  return {',
+      '    notifyTarget: onCall(async (tx: Tx, sessionId: string, shipId: string) => {',
+      '      tx.set(doc(db, inboxPath(sessionId, shipId)), { seen: false });',
+      '    }),',
+      '    stampRecord: onCall(async (tx: Tx, input: Input) => {',
+      '      tx.set(doc(db, input.path), { at: 1 });',
+      '    }),',
+      '  };',
+      '}',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-inbox.emulator.mjs': "await db.doc(`sessions/${id}/dismantlingInboxes/${ship}`).get();\n",
+    'scripts/test-reads-other.emulator.mjs': "await db.doc(`sessions/${id}/fleetGroups/one`).get();\n",
+  });
+  const diff = [
+    editLine('functions/src/dismantling.ts', 10, '      tx.set(doc(db, inboxPath(sessionId, shipId)), {});',
+      '      tx.set(doc(db, inboxPath(sessionId, shipId)), { seen: false });'),
+    editLine('functions/src/dismantling.ts', 13, '      tx.set(doc(db, input.path), {});', '      tx.set(doc(db, input.path), { at: 1 });')
+      .split('\n').slice(3).join('\n'),
+  ].join('');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.runners.map(({ runner }) => runner), ['scripts/test-reads-inbox.emulator.mjs']);
+  assert.deepEqual(result.notAnalysedWrites.map(({ declaration, file }) => ({ declaration, file })),
+    [{ declaration: 'createDismantlingCallables', file: 'functions/src/dismantling.ts' }]);
+  assert.match(result.notAnalysedWrites[0].reason, /doc\(db, input\.path\)/);
+});
+
+test('a collection named by a single-segment helper inside a structural path is traced', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/index.ts': [
+      'function recordsCollection(kind: string): string {',
+      "  return kind === 'alpha' ? 'alphaRecords' : 'betaRecords';",
+      '}',
+      'export const writeRecord = onCall(async (tx: Tx, sessionId: string, kind: string, id: string) => {',
+      '  tx.set(db.doc(`sessions/${sessionId}/${recordsCollection(kind)}/${id}`), { at: 1 });',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-alpha.emulator.mjs': "await db.doc(`sessions/${id}/alphaRecords/${record}`).get();\n",
+    'scripts/test-reads-other.emulator.mjs': "await db.doc(`sessions/${id}/fleetGroups/one`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 5,
+    '  tx.set(db.doc(`sessions/${sessionId}/${recordsCollection(kind)}/${id}`), {});',
+    '  tx.set(db.doc(`sessions/${sessionId}/${recordsCollection(kind)}/${id}`), { at: 1 });');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.runners.map(({ runner }) => runner), ['scripts/test-reads-alpha.emulator.mjs']);
+});
+
+test('a scheduler built through a two-level factory that writes the session document is printed as not analysed', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/index.ts': [
+      'function scheduleEvery(schedule: string, run: Handler) {',
+      '  return onSchedule(schedule, run);',
+      '}',
+      'function createSweeper(run: Handler) {',
+      "  return scheduleEvery('* * * * *', run);",
+      '}',
+      'export const sweepSessions = createSweeper(async (sessionId: string) => {',
+      '  await db.doc(`sessions/${sessionId}`).update({ swept: true });',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-session.emulator.mjs': "await db.doc(`sessions/${id}`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 8, '  await db.doc(`sessions/${sessionId}`).update({});',
+    '  await db.doc(`sessions/${sessionId}`).update({ swept: true });');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.notAnalysedWrites.map(({ declaration, file }) => ({ declaration, file })),
+    [{ declaration: 'sweepSessions', file: 'functions/src/index.ts' }]);
+  assert.match(result.notAnalysedWrites[0].reason, /scheduler or trigger/);
 });
