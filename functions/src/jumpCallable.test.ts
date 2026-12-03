@@ -3717,6 +3717,38 @@ describe('pursuit holds for a fleet group with no ship left in play, counting de
   });
 });
 
+// #629 (coordinator follow-up): at the cycle advance a group's score credits only its ships in play.
+it('refunds the distance of a group\'s destroyed leader at the cycle advance (#629)', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
+  mock.currentTurn = 2;
+  mock.navigationRevision = 8;
+  mock.activeVesselIds = ['aegis', 'quellon', 'shepherd'];
+  mock.activeRoleIds = ['admiral', 'quellon-captain', 'shepherd-captain'];
+  // Fleet 1 reached 8378 (depth 6) with the Quellon, which was destroyed there; the AEGIS is at 1413.
+  mock.coordinate = '1413';
+  mock.coordinates = { quellon: '8378' };
+  mock.damage = { quellon: { damagedSystemIds: [], destroyed: true } };
+  mock.pursuitGroups = { 'fleet-1': 1, 'fleet-2': 2 };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis', 'quellon'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+  ];
+  mock.players = [
+    { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+    { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+  ];
+
+  await advanceTurn.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'refund-destroyed-leader', expectedTurn: 2, overridePhaseTimer: true,
+  }));
+
+  const written = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/serverState/navigation')?.[1] as
+    Record<string, unknown> | undefined;
+  // Fleet 1: 1 + 2 + (6 - 1); fleet 2: 2 + 2.
+  expect(written).toMatchObject({ pursuitGroups: { 'fleet-1': 8, 'fleet-2': 4 } });
+});
+
 describe('a failed-jump adjudication that settles the fleet keeps its frozen ending (srvfix3 finding 3)', () => {
   it('does not write a pursuit failure over the success its damage committed', async () => {
     // Fleet 2's Dione crossed the Ring. Fleet 1's AEGIS, at pursuit 10 with no emergency jump left, is the
@@ -4131,15 +4163,16 @@ describe('a confirmed split that re-bases a part to pursuit 10 opens the decisio
   });
 
   // #607 reading (srvfix finding 3): a part with no ship left in play has nothing to surround.
-  it('opens no decision and ends no game when the part at 10 has no ship left in play', async () => {
+  // Coordinator follow-up: such a part holds the source score instead of being re-based.
+  it('holds the score of a part with no ship left in play, and opens no decision for it', async () => {
     mock.coordinate = '1413';
     mock.pursuitGroups = { 'fleet-1': 9 };
     mock.damage = Object.fromEntries(['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124']
       .map((shipId) => [shipId, { damagedSystemIds: [], destroyed: true }]));
 
-    await confirm('split-wrecks-to-ten');
+    await confirm('split-wrecks-hold');
 
-    expect(navigationWrite()).toMatchObject({ pursuitGroups: { 'fleet-1': 9, 'fleet-2': 10 } });
+    expect(navigationWrite()).toMatchObject({ pursuitGroups: { 'fleet-1': 9, 'fleet-2': 9 } });
     expect(navigationWrite()).not.toHaveProperty('pursuitEmergencyWindow');
     expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
     expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
@@ -4157,6 +4190,42 @@ describe('a confirmed split that re-bases a part to pursuit 10 opens the decisio
     expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
       pursuitEmergencyWindow: expect.anything() }));
   });
+});
+
+// #629 (coordinator follow-up): a destroyed ship does not count toward its group's distance.
+it('measures a facilitator move from the ships still in play, not a destroyed deeper ship (#629)', async () => {
+  // The Quellon led fleet 1 to 8378 (depth 6) and was destroyed there; the AEGIS is at 1413.
+  mock.coordinate = '1413';
+  mock.coordinates = { quellon: '8378' };
+  mock.damage = { quellon: { damagedSystemIds: [], destroyed: true } };
+  mock.pursuitGroups = { 'fleet-1': 3 };
+
+  await moveShipToLocation.run(request({ ...data, requestId: 'move-past-wreck', destination: '9997' }));
+
+  // Credited 6, now 2 in play (AEGIS at 9997): 3 + 4.
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/serverState/navigation', expect.objectContaining({
+    pursuitGroups: { 'fleet-1': 7 }, pursuitGroupDistances: { 'fleet-1': 2 },
+  }));
+});
+
+// #629 (coordinator follow-up): a rejoin never takes the score of a part with no ship in play.
+it('keeps the in-play part\'s score when it rejoins a part whose ships were all destroyed (#629)', async () => {
+  const wrecks = ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
+  mock.fleetPartitionRevision = 1;
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: wrecks, memberUids: [] },
+  ];
+  mock.damage = Object.fromEntries(wrecks.map((shipId) => [shipId, { damagedSystemIds: [], destroyed: true }]));
+  mock.pursuitGroups = { 'fleet-1': 3, 'fleet-2': 6 };
+
+  await (jumpCallables as unknown as { confirmFleetPartition: { run: (request: unknown) => Promise<unknown> } })
+    .confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', requestId: 'rejoin-wrecks',
+      expectedNavigationRevision: 0 }));
+
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/serverState/navigation', expect.objectContaining({
+    pursuitGroups: { 'fleet-1': 3 },
+  }));
 });
 
 // b2fix4 finding 6: the left-play rule reads the session with the jump's own
