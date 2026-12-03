@@ -4718,6 +4718,36 @@ function requireActionPhase(
   );
 }
 
+/**
+ * The phase an action reads for the ships it reaches (#651): while a Wolf
+ * attack holds another part of a split fleet, those ships keep their open
+ * airspace. Anything else is the stored phase (fail closed).
+ */
+function turnPhaseForShips(
+  session: DocumentSnapshot,
+  attack: DocumentSnapshot | undefined,
+  shipIds: readonly (string | null | undefined)[],
+): unknown {
+  const known = shipIds.every((shipId): shipId is string => typeof shipId === 'string' && shipId.length > 0);
+  return turnPhaseForSparedPart(session.get('turnPhase'), attack?.exists ? attack.data() : undefined,
+    known ? shipIds : [], Date.now());
+}
+
+/** Every ship in the parts these players stand in; an unplaced player gives none (fail closed). */
+function fleetPartShipIdsOf(
+  parts: readonly FleetGroupRecord[] | undefined,
+  uids: readonly string[],
+): readonly (string | undefined)[] {
+  if (!parts) return [];
+  const placed = uids.map((uid) => parts.filter((part) => part.memberUids.includes(uid)));
+  if (placed.some((found) => found.length !== 1)) return [undefined];
+  return [...new Set(placed.flatMap(([part]) => part!.vesselIds))];
+}
+
+function wolfAttackStateDoc(sessionId: string): DocumentReference {
+  return db.doc(`sessions/${sessionId}/wolfAttackState/current`);
+}
+
 /** The one ship a docked shuttle sits on, or none when that is not exactly known. */
 function shuttleDockedShipIds(rawDockings: unknown, shuttleId: string): readonly string[] {
   if (!Array.isArray(rawDockings)) return [];
@@ -7850,7 +7880,10 @@ export const transferShuttleControlCommand = onCall<{
             isRecord(docking) && docking.shuttleId === data.shuttleId &&
             typeof docking.shipId === 'string' && heldDestroyedShipIds.has(docking.shipId));
           if (remedyTransfer) requireActiveGameplayPhase(session);
-          else requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
+          else {
+            requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player',
+              turnPhaseForShips(session, wolfAttack, shuttleDockedShipIds(dockings, data.shuttleId)));
+          }
           const activeRoleIds = configuredRoleIds(session);
           const activeVesselIds = session.get('activeVesselIds');
           if (!Array.isArray(dockings) ||
@@ -7964,6 +7997,12 @@ export const transferShuttleControlCommand = onCall<{
         if (!actorIsFacilitator) {
           requireFleetPartAdmitted(fleetParts, { playerUid: uid },
             { shipIds: [docking.previousHostShipId, docking.hostShipId], playerUids: [target.id] });
+        }
+        // The new dock reads the same phase as the current one (#651): a craft
+        // never docks into the attacked part of a split fleet.
+        if (!remedyTransfer) {
+          requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player',
+            turnPhaseForShips(session, wolfAttack, [docking.previousHostShipId, docking.hostShipId]));
         }
         // A hold's remedy changes custody only (b2fix5 R1): the craft stays at
         // its current dock and no visit is written. Moving it would change the
@@ -8515,8 +8554,8 @@ export const rechargeHostConsoleFromShuttle = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/service-recharge-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -8536,9 +8575,12 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           'invalid-phase',
         );
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId)[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Coordination cycle is unavailable.', 'conflict');
@@ -8862,8 +8904,8 @@ export const repairConsolesFromBlacksmith = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/blacksmith-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -8878,9 +8920,12 @@ export const repairConsolesFromBlacksmith = onCall<{
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Blacksmith repair is available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'blacksmith')[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (typeof currentCycle !== 'number' || !Number.isSafeInteger(currentCycle) || currentCycle < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Blacksmith Coordination cycle is unavailable.', 'conflict');
@@ -9151,8 +9196,8 @@ export const repairConsolesFromPhilia = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/philia-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -9168,9 +9213,12 @@ export const repairConsolesFromPhilia = onCall<{
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Philia repair is available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'philia')[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (typeof currentCycle !== 'number' || !Number.isSafeInteger(currentCycle) || currentCycle < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Philia Coordination cycle is unavailable.', 'conflict');
@@ -9386,8 +9434,8 @@ export const repairConsolesFromMacaw = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/macaw-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -9400,9 +9448,12 @@ export const repairConsolesFromMacaw = onCall<{
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Macaw repair is available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'macaw')[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The current Coordination cycle is unavailable.', 'conflict');
@@ -9576,7 +9627,9 @@ export const recycleWithBoa = onCall<{
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/boa-recycling-${data.requestId}`);
   return db.runTransaction(async tx => {
-    const [session, actor] = await Promise.all([tx.get(sessionRef), tx.get(actorRef)]);
+    const [session, actor, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(wolfAttackStateDoc(data.sessionId)),
+    ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
@@ -9590,9 +9643,12 @@ export const recycleWithBoa = onCall<{
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Boa recycling is available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'boa')[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Coordination cycle is unavailable.', 'conflict');
@@ -9840,8 +9896,8 @@ export const repairConsolesFromChacau = onCall(async request => {
   const eventRef = db.doc(`sessions/${data.sessionId}/events/chacau-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -9853,9 +9909,12 @@ export const repairConsolesFromChacau = onCall(async request => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Chacau repair is available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'chacau')[0]]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The current Coordination state is unavailable.', 'invalid-phase');
       }
@@ -10180,8 +10239,8 @@ export const upgradeEndeavourFieldTargets = onCall<{
   const researchRef = db.doc(`sessions/${data.sessionId}/serverState/endeavourResearch`);
   const upgradeStateRef = db.doc(`sessions/${data.sessionId}/serverState/endeavourFieldUpgrades`);
   return db.runTransaction(async tx => {
-    const [session, actor, research, upgradeState] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(researchRef), tx.get(upgradeStateRef),
+    const [session, actor, research, upgradeState, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(researchRef), tx.get(upgradeStateRef), tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -10192,9 +10251,12 @@ export const upgradeEndeavourFieldTargets = onCall<{
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Endeavour upgrades are available only during active gameplay.', 'invalid-phase');
       }
-      requireActionPhase(session, 'transfer', 'player');
+      // The ships it reaches keep their open airspace while a Wolf attack holds
+      // another part of a split fleet (#651).
+      const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), 'endeavour')[0], ...data.targets.map(({ shipId }) => shipId)]);
+      requireActionPhase(session, 'transfer', 'player', shipsPhase);
       const currentCycle = session.get('currentTurn');
-      const phase = turnPhaseState(session.get('turnPhase'));
+      const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Endeavour cycle is unavailable.', 'conflict');
@@ -10472,14 +10534,20 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/shuttle-evacuation-${data.requestId}`);
   let recordedAt: string | undefined;
   return db.runTransaction(async tx => {
-    const [session, actor] = await Promise.all([tx.get(sessionRef), tx.get(actorRef)]);
+    const [session, actor, wolfAttack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(wolfAttackStateDoc(data.sessionId)),
+    ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const groupId = actor.get('fleetGroupId');
     const groupSnapshot = typeof groupId === 'string' && groupId.length > 0
       ? await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`))
       : undefined;
     const group = groupSnapshot?.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const phase = turnPhaseState(session.get('turnPhase'));
+    // The source and destination keep their open airspace while a Wolf attack
+    // holds another part of a split fleet (#651).
+    const shipsPhase = turnPhaseForShips(session, wolfAttack,
+      [shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId)[0], data.destinationShipId]);
+    const phase = turnPhaseState(shipsPhase);
     const currentCycle = session.get('currentTurn');
     const activeVesselIds = session.get('activeVesselIds');
     const rawDockings = session.get('shuttleDockings');
@@ -10505,7 +10573,7 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
         },
         preconditions: () => {
           requireCandidateCraftNotConsumed(session, [data.shuttleId]);
-          requireActionPhase(session, 'transfer', 'player');
+          requireActionPhase(session, 'transfer', 'player', shipsPhase);
           if (!phase || session.get('phase') !== 'active' ||
               !Number.isSafeInteger(currentCycle) || currentCycle !== data.expectedCycle ||
               phase.turn !== currentCycle) {
@@ -46488,10 +46556,11 @@ export const runVulcanAdditionalLabour = onCall<{
   const eventId = `vulcan-additional-labour-${data.requestId}`;
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [player, session, facilitatorInstance] = await Promise.all([
+    const [player, session, facilitatorInstance, wolfAttack] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(sessionRef),
       readPresentedGmInstance(tx, data.sessionId, data.instanceId),
+      tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
@@ -46530,7 +46599,10 @@ export const runVulcanAdditionalLabour = onCall<{
             );
           }
           requireTurnOneForGameplay(session);
-          requireActionPhase(session, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          // Vulcan's host and the target keep their open airspace while a Wolf
+          // attack holds another part of a split fleet (#651).
+          requireActionPhase(session, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player',
+            turnPhaseForShips(session, wolfAttack, [vulcan().hostShipId, data.targetShipId]));
           if (!isResourceShipId(data.targetShipId) || data.targetShipId === 'vulcan' ||
               !activeVesselIdsForSession(session).includes(data.targetShipId)) {
             throw commandError('failed-precondition', 'Choose another active fleet ship.', 'conflict');
@@ -47573,12 +47645,13 @@ export const transferVipCard = onCall<{
   );
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [player, target, snapshot, deckSnapshot, facilitatorInstance] = await Promise.all([
+    const [player, target, snapshot, deckSnapshot, facilitatorInstance, wolfAttack] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(db.doc(`sessions/${data.sessionId}/players/${data.targetUid}`)),
       tx.get(sessionRef),
       tx.get(deckRef),
       readPresentedGmInstance(tx, data.sessionId, data.instanceId),
+      tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!snapshot.exists) throw new HttpsError('not-found', 'No such session.');
     const fleetParts = await readFleetParts(tx, data.sessionId, snapshot);
@@ -47611,7 +47684,11 @@ export const transferVipCard = onCall<{
             requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { playerUids: [data.targetUid] });
           }
           requireTurnOneForGameplay(snapshot);
-          requireActionPhase(snapshot, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          // The card's part keeps its open airspace while a Wolf attack holds
+          // another part of a split fleet (#651).
+          requireActionPhase(snapshot, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player',
+            turnPhaseForShips(snapshot, wolfAttack, fleetPartShipIdsOf(fleetParts,
+              player.get('role') === 'gm' ? [data.targetUid] : [uid, data.targetUid])));
           if (snapshot.get('dioneEnabled') === false || !activeVesselIdsForSession(snapshot).includes('dione')) {
             throw commandError('failed-precondition', 'Dione is not available in this session.', 'conflict');
           }
