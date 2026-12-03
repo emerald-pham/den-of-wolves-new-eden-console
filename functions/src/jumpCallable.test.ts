@@ -1990,6 +1990,35 @@ it('accepts a pursuit-10 emergency jump without a charge or fuel and damages the
   );
 });
 
+// Review 8 N4 (#620, after #630): the emergency jump's damage could destroy the ship and
+// mark its crew for escape, so an unreadable crew escape record refuses before any card is drawn.
+it('refuses the offered emergency jump before its draw when a crew member\'s escape record is unreadable', async () => {
+  mock.charges = [];
+  mock.fuel = 0;
+  mock.pursuitGroups = { 'fleet-1': 10 };
+  mock.pursuitEmergencyWindow = {
+    type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+    navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+  };
+  mock.fleetGroups = [{ id: 'fleet-1',
+    vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u1', 'xo'] }];
+  mock.players = [
+    { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+    { id: 'xo', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', displayName: 'Kara',
+      assignedRoleId: 'executive-officer', escapeState: { status: 'pending' } } },
+  ];
+  mock.update.mockClear();
+  mock.set.mockClear();
+
+  await expect(jumpShip.run(vesselRequest({
+    ...data, requestId: 'emergency-unreadable-escape', destination: '5143', emergency: true,
+  }))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: expect.stringMatching(/Kara's escape record cannot be read.*Repair escape record.*nothing was rolled/) });
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('ignores forged emergency-jump damage cards and replays the server-drawn cards', async () => {
   mock.charges = [];
   mock.fuel = 0;

@@ -2352,6 +2352,22 @@ describe('#623 periodic heartbeats stay out of the contended reconciliation path
     expect(read('sessions/s1/players/u1')).toMatchObject({ lastSeenAt: 'server-time' });
   });
 
+  // Review 8 N3 (#620): an unreadable escape record can hold a Wolf attack; its repair wakes it.
+  it('rechecks the Wolf attack when a player\'s escape record changes', async () => {
+    const before = { uid: 'u1', role: 'player', connected: true, assignedRoleId: 'admiral', seatId: 'admiral',
+      activeConsoleRoleId: null, fleetGroupId: 'fleet-1', escapeState: { status: 'pending', revision: 'two' } };
+    const after = { ...before, escapeState: null };
+    mock.runTransaction.mockClear();
+
+    await (refreshWolfAttackDecisionSummaryOnPlayerChange as unknown as {
+      run: (event: unknown) => Promise<void> }).run({
+      params: { sessionId: 's1', playerUid: 'u1' },
+      data: { before: { data: () => before }, after: { data: () => after } },
+    });
+
+    expect(mock.runTransaction).toHaveBeenCalled();
+  });
+
   it('runs no attack transaction when a heartbeat only renews lastSeenAt', async () => {
     const before = { uid: 'u1', role: 'player', connected: true, assignedRoleId: 'admiral', seatId: 'admiral',
       activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1', lastSeenAt: 'earlier' };
