@@ -56,6 +56,28 @@ it('mounts the facilitator partition confirmation but hides notes when context g
   expect(screen.queryByRole('button', { name: 'Send group note' })).toBeNull();
 });
 
+// #620: when parts rejoin at a printed mission system, the confirmation names each
+// arrival it retired, why, and what happened to a Boa pick on it.
+it('names each retired mission arrival and why in the facilitator partition notice', async () => {
+  mocks.confirm.mockResolvedValue({ status: 'committed', navigationRevision: 2, groupIds: ['fleet-1', 'fleet-3'],
+    retiredArrivals: [
+      { retiredOpportunityId: 'arrival-fleet-2-A-6837', keptOpportunityId: 'arrival-fleet-1-A-6837',
+        fromGroupId: 'fleet-2', groupId: 'fleet-1', coordinate: '6837', siteCode: 'D',
+        siteName: 'Abandoned Explorer Outpost', sourceShipId: 'shepherd', sourceCycle: 4,
+        reason: 'group-holds-arrival', boaPick: 'carried' },
+      { retiredOpportunityId: 'arrival-fleet-4-A-8378-cycle-4', keptOpportunityId: 'arrival-fleet-3-A-8378-cycle-4',
+        fromGroupId: 'fleet-4', groupId: 'fleet-3', coordinate: '8378', siteCode: 'J', siteName: 'Unstable Star',
+        sourceShipId: 'quellon', sourceCycle: 4, reason: 'site-mission-started', boaPick: 'cleared' },
+    ] });
+  seed('gm'); render(<FleetGroupWorkspace />);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm separated fleet groups' }));
+  const notice = await screen.findByText(/Current ship positions confirmed/);
+  expect(notice).toHaveTextContent(/fleet-2 away mission arrival at 6837 \(Abandoned Explorer Outpost\), from the SHEPHERD, was retired: fleet group fleet-1 already holds an arrival there/);
+  expect(notice).toHaveTextContent(/pending Boa choice moved to the kept arrival/);
+  expect(notice).toHaveTextContent(/fleet-4 away mission arrival at 8378 \(Unstable Star\), from the QUELLON, was retired: fleet group fleet-3 already started this system’s away mission/);
+  expect(notice).toHaveTextContent(/pending Boa choice was cleared/);
+});
+
 it('shares only a known coordinate to selected ships from the fresh current-group projection', async () => {
   seed(); render(<FleetGroupWorkspace />);
   const system = await screen.findByLabelText('Scanned system to share');
