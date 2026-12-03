@@ -1030,3 +1030,56 @@ describe('#623 dismantling consent is bound to the target ship, not the whole se
     });
   });
 });
+
+// Risk review 5, D5-2 (coordinator decision): consent to dismantle is given for
+// the cycle it was asked in. Bound to the target ship's own revision, it had
+// outlived the cycle and changes by writers that do not advance that revision.
+// A new cycle now makes the proposal and its consent stale, as a whole-session
+// write did before #623.
+describe('#623 D5-2 dismantling consent does not survive a cycle change', () => {
+  function cycleStore(): FakeStore {
+    const store = seededStore();
+    const session = store.records.get(paths().session)!;
+    session.vesselActionRevisions = { dione: 3 };
+    session.currentTurn = 1;
+    return store;
+  }
+  function nextCycle(store: FakeStore): void {
+    const session = store.records.get(paths().session)!;
+    session.currentTurn = 2;
+    session.updatedAt = 'session-cycle-2';
+  }
+
+  it('refuses consent after the cycle changed since the proposal', async () => {
+    const store = cycleStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    nextCycle(store);
+
+    await expect(callables.consentToPermissionedDismantling(consentRequest()))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+  });
+
+  it('returns stale for an apply after the cycle changed since the consent, writing nothing', async () => {
+    const store = cycleStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+    nextCycle(store);
+    const before = store.committedWrites.length;
+
+    await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({
+      status: 'stale', expectedTargetRevision: 0, currentTargetRevision: 1,
+    });
+    expect(store.committedWrites).toHaveLength(before);
+  });
+
+  it('still applies within the same cycle', async () => {
+    const store = cycleStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+
+    await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({ status: 'applied' });
+  });
+});
