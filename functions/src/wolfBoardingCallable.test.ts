@@ -1407,3 +1407,62 @@ it('offers no boarding choice while the hold stands after a remedy gives a suppo
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
   expect(entropy.randomInt).not.toHaveBeenCalled();
 });
+
+// #624: a malformed shuttle manifest, custody or retained record stopped the
+// boarding read before any hold was recorded, so the attack sat declared and
+// the facilitator saw nothing. Each such stall now records a visible hold with
+// its cause and remedy.
+describe('#624 a boarding stalled on a malformed craft record shows the facilitator a hold', () => {
+  const malformed: ReadonlyArray<readonly [string, () => void]> = [
+    ['a duplicated docking row', () => patch(sessionPath, { shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' },
+      { shuttleId: 'pallas', shipId: 'dione', dockedAt: 'SESSION START' },
+    ] })],
+    ['a docking row with no docking time', () => patch(sessionPath, { shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '' },
+    ] })],
+    ['a malformed retained-craft record', () => patch(sessionPath, { retainedShuttles: { pallas: 'lost' } })],
+    ['a malformed custody record', () => patch(sessionPath, { shuttleControl: { pallas: { holderUid: 7 } } })],
+  ];
+  it.each(malformed)('records the hold for %s', async (_label, corrupt) => {
+    completeBoardingFixture();
+    corrupt();
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    const attack = fields(attackPath);
+    expect(attack).toMatchObject({ status: 'declared', currentStep: 'boarding',
+      resolutionBlocker: { step: 'boarding', revision: attack.revision,
+        message: expect.stringMatching(/\S/), remedy: expect.stringMatching(/\S/) } });
+  });
+});
+
+// #624 (absorbing #633): a boarding-support craft whose custody names the
+// wrong printed owner stalled boarding silently, and the facilitator's
+// Team-phase remedy was refused. It now records a visible custody hold, which
+// admits the facilitator's handoff; boarding then carries on. (Shuttle control
+// offers Reclaim control only while the holder differs from the stored owner,
+// which here are the same wrong player, so the remedy is Hand off control.)
+it('#624 holds on a support craft whose custody names the wrong printed owner, and the facilitator handoff clears it', async () => {
+  completeBoardingFixture();
+  patch(sessionPath, {
+    shuttleDockings: [{ shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' }],
+    shuttleControl: { pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer',
+      ownerUid: 'commander-1', holderUid: 'commander-1', revision: 3 } },
+  });
+  storeVisitLogForCurrentDockings();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding',
+    message: expect.stringMatching(/Pallas/), remedy: expect.stringMatching(/Hand off control/) } });
+
+  put(`${sessionPath}/players/gm-1`, { uid: 'gm-1', role: 'gm', connected: true });
+  put(`${sessionPath}/gmInstances/gm-instance`, { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  await expect(transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-handoff-pallas-owner',
+    instanceId: 'gm-instance', shuttleId: 'pallas', action: 'handoff', targetUid: 'xo-1', expectedRevision: 3 }, 'gm-1')))
+    .resolves.toMatchObject({ status: 'committed', holderUid: 'xo-1', ownerUid: 'xo-1' });
+  // The craft stays where it is, and boarding offers its choices again.
+  expect((fields(sessionPath).shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'pallas'))
+    .toMatchObject({ shipId: 'aegis' });
+  const attack = fields(attackPath);
+  expect(attack.status).toBe('declared');
+  expect((attack.resolutionBlocker as Fields | undefined)?.revision).not.toBe(attack.revision);
+  await skipCommanderAndRelocation();
+});
