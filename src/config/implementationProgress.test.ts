@@ -248,7 +248,8 @@ describe('catalog-backed implementation progress', () => {
       }
     });
 
-    it('takes the released version from origin/main, and has none without it', () => {
+    it('takes the released version from origin/main, and has none without it', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const repo = mkdtempSync(join(tmpdir(), 'released-version-'));
       const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
       try {
