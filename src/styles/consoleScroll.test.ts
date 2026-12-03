@@ -55,3 +55,13 @@ it('keeps the ship-role DRADIS reservation after shared short-viewport padding',
     /\.session-mode\.ship-role-select\s*\{[^}]*align-content:\s*start;[^}]*padding-top:\s*calc\(\s*var\(--console-plot-top\)\s*\+\s*1rem\s*\+\s*var\(--ship-plot-widget-size\)\s*\+\s*1rem\s*\)/s,
   );
 });
+
+it('keeps the facilitator replacement panel inside a phone at doubled text (#620)', () => {
+  // A long player record option (an unreadable escape record names itself) or a
+  // fixed 12rem select at 200% text widened the panel past a 390px phone.
+  const board = css.match(/^\.gm-casting-board--replacement\s*\{([^}]*)\}/m)?.[1] ?? '';
+  const select = css.match(/^\.gm-casting-board__assign select\s*\{([^}]*)\}/m)?.[1] ?? '';
+  expect(board).toContain('grid-template-columns: minmax(0, 1fr)');
+  expect(select).toContain('min-width: min(12rem, 100%)');
+  expect(select).toContain('max-width: 100%');
+});
