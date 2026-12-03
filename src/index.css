@@ -2008,6 +2008,11 @@ body {
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* Ticket 620, review 8: the replaced escape record is raw JSON with no spaces to break at. */
+.gm-escape-repair p {
+  overflow-wrap: anywhere;
+}
+
 .gm-casting-board--replacement .gm-casting-board__header > span,
 .gm-casting-board--replacement .gm-player-roster__hint,
 .gm-casting-board--replacement .gm-player-roster__note {
