@@ -29,6 +29,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
     changes: [
       'A craft left with nobody aboard a destroyed ship, when no ship in its part of the fleet can take it, is now lost with that ship instead of stopping the next Team Phase. Consoles in that part of the fleet say which craft were lost and why.',
       'A riot, a hazard at the start of a cycle, a failed jump\'s damage and a Nebula jump are refused before any die is rolled when a craft or crew record would stop a ship from being lost, so no roll is spent or revealed.',
+      'The cycle now advances past the airspace deadline while a craft is held by the crew of a lost ship. That craft stays with its holder, and the other craft park as before.',
       'Facilitators can clear every Wolf attack hold caused by a craft record from Shuttle control, Union craft included. Reclaim control leaves a craft with no holder when nobody holds its owner\'s role, and Re-check attack releases a held attack once its cause is fixed.',
       'AEGIS dice locked before the Battle Sheet changed hands are assigned by its current operator, with nothing rolled again. When nobody holds the Battle Sheet, the facilitator\'s Release range resolves those dice with no targets, and the facilitator console names an operator who is away or offline and how a replacement role frees their seat.',
       'With no Executive Officer seated, the Admiral\'s AEGIS Battle Sheet commands are no longer refused by the console before they reach the fleet link.',
