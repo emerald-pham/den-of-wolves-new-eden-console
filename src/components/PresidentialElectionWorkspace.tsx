@@ -250,7 +250,9 @@ export function PresidentialElectionWorkspaceView({
         The President led both office ballots. The Vice President is the next eligible distinct candidate on the independent Vice President ballot.
       </p>}
     </> : <>
-      {isFacilitator ? <form aria-label="Configure election procedure" onSubmit={event => void configure(event)}>
+      {/* #620 review-2 N3: any edit withdraws the split-electorate question, which named the voters sent. */}
+      {isFacilitator ? <form aria-label="Configure election procedure" onSubmit={event => void configure(event)}
+        onChange={() => setSplitElectorateQuestion('')}>
         <fieldset><legend>Eligible voters</legend>
           {facilitatorVoters.map(voter => <label key={voter.uid}>
             <input type="checkbox" checked={eligibleVoterUids.includes(voter.uid)} disabled={!live || pending}
