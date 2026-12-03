@@ -1183,7 +1183,10 @@ election candidates and voters, mission participants) stops at 4–4.8vw, where 
 17-letter surname such as FEATHERSTONEHAUGH still fits a line on a 320px phone,
 and a select whose chosen text cannot fit one line there (mutiny recovery,
 mission start) draws its own arrow and wraps at spaces, as the election selects
-do. Fleet-group notes, outside that panel, stop at 6vw on phones. The Deep
+do. A full-width uppercase action on a phone gives up inline padding before
+font size: the replacement panel's 1rem actions take 0.5rem padding at 720px
+and below, so ELIGIBILITY and REPLACEMENT stay whole on a 320px phone at both
+default and enlarged text. Fleet-group notes, outside that panel, stop at 6vw on phones. The Deep
 Nebula panel gives its side insets to its text when the identity panel is
 narrower than 14rem. Loss and escape readouts are amber 0.75rem labels over cyan
 values at the lede's 0.8rem, never larger than the paragraph that explains them.
