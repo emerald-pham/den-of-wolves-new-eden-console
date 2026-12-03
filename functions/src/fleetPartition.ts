@@ -61,7 +61,7 @@ export function planFleetPartition(navigation: NavigationState, groups: readonly
     if (partitions.length > 1) nextNavigation = rebaseSplitPursuit(nextNavigation, group, partitions, leftPlay);
     nextGroups.push(...partitions);
   }
-  const reconciled = planFleetGroupRejoins(nextNavigation, nextGroups);
+  const reconciled = planFleetGroupRejoins(nextNavigation, nextGroups, leftPlay);
   const finalMemberGroups = Object.create(null) as Record<string, string>;
   for (const group of reconciled.groups) for (const uid of group.memberUids) finalMemberGroups[uid] = group.id;
   return { navigation: reconciled.navigation, groups: reconciled.groups,
