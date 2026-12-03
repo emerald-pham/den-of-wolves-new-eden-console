@@ -13279,8 +13279,9 @@ export const assignReplacementRole = onCall<{
         // #646: a late joiner who has never held a role has no part yet; it is placed with its ship below.
         // A role that ended leaves its trace: a re-role still awaited after a death or mutiny, a berth in
         // a group, or a past replacement assignment, which an explicit departure does not clear.
+        // A current station (the Press Officer reads its part's records) is a part too.
         const lateJoiner = role.vesselId !== undefined && hasFleetPartition(authority.session) &&
-          typeof target.get('assignedRoleId') !== 'string' &&
+          typeof target.get('assignedRoleId') !== 'string' && typeof target.get('activeConsoleRoleId') !== 'string' &&
           target.get('replacementRoleId') == null && target.get('replacementStatus') == null &&
           !(fleetGroupSnapshots.docs ?? []).some(snapshot =>
             fleetGroupRecord(snapshot.data())?.memberShipIds?.[assignment.targetUid] !== undefined) &&
@@ -39901,13 +39902,14 @@ export const refreshPresence = onCall<{
       tx.set(membershipRef, { sessionId, connectedAt: FieldValue.serverTimestamp() });
       return false;
     }
-    const [holders, pressHolders, wolfSecret, players, secrets, census] = await Promise.all([
+    const [holders, pressHolders, wolfSecret, players, secrets, census, pressFleetGroups] = await Promise.all([
       roleHolders ? tx.get(roleHolders) : null,
       tx.get(pressHoldersRef),
       tx.get(wolfSecretRef),
       tx.get(playersRef),
       tx.get(secretsRef),
       tx.get(censusRef),
+      activeConsoleRoleId === 'press-officer' ? tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)) : null,
     ]);
     ensureFleetTickerBaseline(tx, sessionRef, session, new Date().toISOString());
     if (reclaimedSeatId !== undefined) {
@@ -39990,6 +39992,15 @@ export const refreshPresence = onCall<{
         throw commandError(
           'failed-precondition',
           'Release your core role before selecting Press.',
+          'conflict',
+        );
+      }
+      // A member held for placement mid-split (#654) waits for the facilitator;
+      // Press would end that hold and scope them into a part by itself.
+      if (isPressRequest && isUnplacedSplitJoiner(player.data(), (pressFleetGroups?.docs.length ?? 0) > 1)) {
+        throw commandError(
+          'failed-precondition',
+          'Press opens once the facilitator places you in your part of the fleet.',
           'conflict',
         );
       }
