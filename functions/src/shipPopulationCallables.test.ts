@@ -285,3 +285,15 @@ it('replays a population alert dismissal receipt as the previous release (0.5.87
   expect(mock.receipts).toEqual({ [receiptPath]: receipt });
   expect(mock.audits).toEqual({});
 });
+
+it('keeps a GM population ruling and its committed amount in one facilitator-only detail receipt (#115)', async () => {
+  const committed = await adjustShipPopulation.run(request({ ...data, requestId: 'population-detail' }));
+  expect(mock.set.mock.calls.find(([path]) => path === 'sessions/s1/actionAuditDetails/population-detail')?.[1])
+    .toEqual({
+      schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'ship-population-adjustment',
+      requestId: 'population-detail', revision: 1, resolutionSource: 'facilitator', audience: 'facilitator',
+      choice: { shipId: 'capybara', delta: -1 },
+      result: committed,
+      redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+    });
+});
