@@ -17,8 +17,10 @@ function wire(value: unknown): unknown {
 
 /**
  * The immutable debrief, audience-filtered on the server to the reader's own
- * group and vessels. Only the original GM's closed-history read is an audit;
- * a live GM reads the facilitator record directly under its own rules.
+ * group and vessels. A GM's read is the facilitator audit (every group, with
+ * the GM-only die faces): live during `debrief` for a connected GM (#613), or
+ * the original GM's closed-history read. The caller checks the GM role in the
+ * same transaction.
  */
 function readerDebrief(session: DocumentSnapshot,
   scope: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly debriefAudit?: boolean }) {
@@ -28,11 +30,12 @@ function readerDebrief(session: DocumentSnapshot,
 }
 
 /** Attach the debrief for the same vessels the projection entitled (its own group's ships and small craft). */
-function withReaderDebrief(session: DocumentSnapshot, projected: Record<string, unknown>, groupId: string) {
+function withReaderDebrief(session: DocumentSnapshot, projected: Record<string, unknown>, groupId: string,
+  debriefAudit: boolean) {
   const projectedScope = projected.memberSessionScope as { readonly vesselIds?: unknown } | undefined;
   const vesselIds = Array.isArray(projectedScope?.vesselIds)
     ? projectedScope.vesselIds.filter((id): id is string => typeof id === 'string') : [];
-  const debriefSnapshot = readerDebrief(session, { groupId, vesselIds });
+  const debriefSnapshot = readerDebrief(session, { groupId, vesselIds, debriefAudit });
   return debriefSnapshot ? { ...projected, debriefSnapshot } : projected;
 }
 
@@ -161,7 +164,7 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
           presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
           ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId),
           ...(awaitingPlacement ? { fleetGroupVesselIds: [] } : {}) })) as Record<string, unknown>,
-        scope.groupId),
+        scope.groupId, actor.get('role') === 'gm'),
       };
     }, { readOnly: true });
   };
