@@ -37,6 +37,22 @@ export interface BoaMissionReclamationLapsedChoice {
   readonly reason: BoaMissionReclamationLapseReason;
 }
 
+/** Why a fleet regroup cleared a pre-deal Boa choice on an arrival it retired (#620). */
+export type BoaMissionReclamationClearReason =
+  /** The arrival the regrouped fleet keeps for the site already had a Boa choice. */
+  | 'kept-arrival-has-choice'
+  /** The regrouped fleet already started that site's away mission. */
+  | 'site-mission-started';
+
+/** The Recycler's own choice that a fleet regroup cleared this cycle. */
+export interface BoaMissionReclamationClearedChoice {
+  readonly missionOpportunityId: string;
+  readonly siteName: string;
+  readonly coordinate: string;
+  readonly taskOpportunityId: string;
+  readonly reason: BoaMissionReclamationClearReason;
+}
+
 export interface BoaMissionReclamationWorkspaceReply {
   readonly status: 'available';
   readonly sessionId: string;
@@ -47,6 +63,8 @@ export interface BoaMissionReclamationWorkspaceReply {
   readonly cycle: number;
   readonly opportunities: readonly BoaMissionReclamationWorkspaceOpportunity[];
   readonly lapsedChoices: readonly BoaMissionReclamationLapsedChoice[];
+  /** Absent from servers before #620. */
+  readonly clearedChoices?: readonly BoaMissionReclamationClearedChoice[];
 }
 
 export interface BoaMissionReclamationChoiceReply {

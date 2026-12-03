@@ -307,9 +307,11 @@ import {
   laterCycleMissionOpportunityIds,
   legacyCycleRepeatableMissionOpportunity,
   missionOpportunityDocumentPath,
+  missionRetirements,
   parseStoredMissionOpportunity,
   partitionPendingMissionOpportunities,
   type MissionOpportunityEligibility,
+  type MissionRetirementReason,
 } from './missionEligibility';
 import { expireTurnScopedResources } from './turnTransition';
 import {
@@ -20281,12 +20283,43 @@ function partitionedBroadcastFields(
     : { fleetTicker, pressDispatch: { dispatches, revision: current.revision + 1 } };
 }
 
-interface FleetPartitionReply { readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[] }
+/**
+ * #620: one arrival the partition retired, for the facilitator's notice. The
+ * Recycler's chosen task stays out of it, as on the deal preview.
+ */
+interface FleetPartitionRetiredArrival {
+  readonly retiredOpportunityId: string;
+  readonly keptOpportunityId: string;
+  readonly fromGroupId: string;
+  readonly groupId: string;
+  readonly coordinate: string;
+  readonly siteCode: string;
+  readonly siteName: string;
+  readonly sourceShipId: string;
+  readonly sourceCycle: number;
+  readonly reason: MissionRetirementReason;
+  readonly boaPick: 'none' | 'carried' | 'cleared';
+}
+interface FleetPartitionReply {
+  readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[];
+  /** Present only when the partition retired an arrival (#620); older receipts lack it. */
+  readonly retiredArrivals?: readonly FleetPartitionRetiredArrival[];
+}
+function isFleetPartitionRetiredArrival(value: unknown): value is FleetPartitionRetiredArrival {
+  return isRecord(value) && typeof value.retiredOpportunityId === 'string' && typeof value.keptOpportunityId === 'string' &&
+    typeof value.fromGroupId === 'string' && typeof value.groupId === 'string' && typeof value.coordinate === 'string' &&
+    typeof value.siteCode === 'string' && typeof value.siteName === 'string' && typeof value.sourceShipId === 'string' &&
+    Number.isSafeInteger(value.sourceCycle) &&
+    (value.reason === 'group-holds-arrival' || value.reason === 'site-mission-started') &&
+    (value.boaPick === 'none' || value.boaPick === 'carried' || value.boaPick === 'cleared');
+}
 function isFleetPartitionReply(value: unknown): value is FleetPartitionReply {
-  return isRecord(value) && Object.keys(value).every(key => ['status', 'navigationRevision', 'groupIds'].includes(key)) &&
+  return isRecord(value) && Object.keys(value).every(key => ['status', 'navigationRevision', 'groupIds', 'retiredArrivals'].includes(key)) &&
     value.status === 'committed' && Number.isSafeInteger(value.navigationRevision) && (value.navigationRevision as number) >= 0 &&
     Array.isArray(value.groupIds) && value.groupIds.length > 0 && new Set(value.groupIds).size === value.groupIds.length &&
-    value.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id));
+    value.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id)) &&
+    (value.retiredArrivals === undefined || (Array.isArray(value.retiredArrivals) && value.retiredArrivals.length > 0 &&
+      value.retiredArrivals.every(isFleetPartitionRetiredArrival)));
 }
 
 /** Confirm physical partitions from server coordinates; the browser cannot assign groups or pursuit. */
@@ -20363,19 +20396,41 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
         try { plan = planFleetPartition(navigation, groups, members, activeVesselIds, shipLeftPlayForSession(session)); }
         catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Fleet partition authority is malformed.', 'conflict'); }
         let missionMigrations: ReturnType<typeof partitionPendingMissionOpportunities>;
+        let retirements: ReturnType<typeof missionRetirements>;
         try {
+          const opportunityRecords = opportunities.docs.map(record => ({ id: record.id, value: record.data() }));
+          const startedIds = new Set(missionStarts.docs.map(record => record.id));
           missionMigrations = partitionPendingMissionOpportunities(data.sessionId, lockedNavigationChart(session),
             session.get('currentTurn') as number,
-            opportunities.docs.map(record => ({ id: record.id, value: record.data() })),
-            new Set(missionStarts.docs.map(record => record.id)), plan.groups, plan.navigation.shipGalacticCoordinates);
+            opportunityRecords, startedIds, plan.groups, plan.navigation.shipGalacticCoordinates);
+          retirements = missionRetirements(opportunityRecords, startedIds, missionMigrations, plan.groups);
         } catch (error) {
           throw commandError('failed-precondition', error instanceof Error ? error.message : 'Pending mission authority is malformed.', 'conflict');
         }
-        // A pending Boa choice moves with its partitioned arrival.
-        const boaChoiceMigrations = await boaChoices.readMigrations(tx, data.sessionId, missionMigrations);
+        // A pending Boa choice moves with its partitioned arrival; one on a retired
+        // arrival carries over to the arrival its site keeps, or is cleared (#620).
+        const boaChoiceMigrations = await boaChoices.readMigrations(tx, data.sessionId, missionMigrations.map(migration => {
+          if ('opportunity' in migration) return migration;
+          const kept = retirements.find(retirement => retirement.fromId === migration.fromId)?.kept;
+          return kept ? { ...migration, kept: { id: kept.id, groupId: kept.groupId, sourceCycle: kept.sourceCycle } } : migration;
+        }));
         if (boaChoiceMigrations.status === 'malformed') {
           throw commandError('failed-precondition', 'A pending Boa mission choice is malformed.', 'conflict');
         }
+        const carriedPicks = boaChoiceMigrations.carried ?? [];
+        const clearedPicks = boaChoiceMigrations.cleared ?? [];
+        const boaPickFor = (fromId: string) =>
+          carriedPicks.find(pick => pick.fromId === fromId) ?? clearedPicks.find(pick => pick.fromId === fromId);
+        const retiredArrivalFor = (retirement: (typeof retirements)[number]): FleetPartitionRetiredArrival => ({
+          retiredOpportunityId: retirement.fromId, keptOpportunityId: retirement.retiredInto,
+          fromGroupId: retirement.retired.groupId, groupId: retirement.groupId,
+          coordinate: retirement.retired.coordinate, siteCode: retirement.retired.siteCode,
+          siteName: missionCardForCode(retirement.retired.siteCode)?.name ?? retirement.retired.siteCode,
+          sourceShipId: retirement.retired.sourceShipId, sourceCycle: retirement.retired.sourceCycle,
+          reason: retirement.reason,
+          boaPick: carriedPicks.some(pick => pick.fromId === retirement.fromId) ? 'carried'
+            : clearedPicks.some(pick => pick.fromId === retirement.fromId) ? 'cleared' : 'none',
+        });
         const shuttleAudienceChanges: { readonly shuttleId: string; readonly fromGroupId: string; readonly toGroupId: string }[] = [];
         for (let index = 0; index < shuttleIds.length; index += 1) {
           const shuttleId = shuttleIds[index]!;
@@ -20417,6 +20472,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
         if (changed) {
           const boaChoiceSessionFields = boaChoices.applyMigrations(writes, data.sessionId, boaChoiceMigrations, {
             timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
+            requestId: data.requestId, cycle: session.get('currentTurn') as number,
           });
           // Re-basing a part on its own distance can raise it to 10 (#629). That
           // part gets the same decision as a move or jump (b2fix4 finding 5). The
@@ -20495,6 +20551,24 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
               createdAt: FieldValue.serverTimestamp(),
             });
           }
+          if (missionMigrations.length > 0) {
+            // #620 (R8-S2): what the partition did to each pending arrival, kept server-side by request id.
+            writes.create(db.doc(`sessions/${data.sessionId}/serverState/fleetPartitions/missionRecords/${data.requestId}`), {
+              type: 'fleet-partition-mission-record', sessionId: data.sessionId, requestId: data.requestId,
+              actorUid: uid, cycle: session.get('currentTurn') as number, navigationRevision: revision,
+              moved: missionMigrations.flatMap(migration => 'opportunity' in migration
+                ? [{ fromId: migration.fromId, toId: migration.opportunity.id, groupId: migration.opportunity.groupId }] : []),
+              retired: retirements.map(retirement => {
+                const pick = boaPickFor(retirement.fromId);
+                return {
+                  ...retiredArrivalFor(retirement),
+                  sourceTransitionId: retirement.retired.sourceTransitionId,
+                  ...(pick ? { boaPickActorUid: pick.actorUid, boaPickTaskId: pick.taskOpportunityId } : {}),
+                };
+              }),
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          }
           if (shuttleAudienceChanges.length > 0) writes.create(
             db.doc(`sessions/${data.sessionId}/fleetGroupTransitPartitionAudits/${data.requestId}`), {
               type: 'fleet-group-transit-partition-audit', sessionId: data.sessionId, requestId: data.requestId,
@@ -20503,7 +20577,8 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
               createdAt: FieldValue.serverTimestamp(),
             });
         }
-        const result: FleetPartitionReply = { status: 'committed', navigationRevision: revision, groupIds: plan.groups.map(group => group.id) };
+        const result: FleetPartitionReply = { status: 'committed', navigationRevision: revision, groupIds: plan.groups.map(group => group.id),
+          ...(retirements.length > 0 ? { retiredArrivals: retirements.map(retiredArrivalFor) } : {}) };
         return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });

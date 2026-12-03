@@ -189,6 +189,70 @@ export function partitionPendingMissionOpportunities(
 }
 
 /**
+ * Why a partition retired an arrival: the part it joined already holds an
+ * unstarted arrival for that site, or a mission there already started in the
+ * group's lineage (#620).
+ */
+export type MissionRetirementReason = 'group-holds-arrival' | 'site-mission-started';
+
+export interface MissionRetirement {
+  readonly fromId: string;
+  readonly retiredInto: string;
+  readonly reason: MissionRetirementReason;
+  /** The retired arrival as it was stored before the partition. */
+  readonly retired: MissionOpportunityEligibility;
+  /** The part the retired arrival's source ship is in after the partition. */
+  readonly groupId: string;
+  /** The unstarted arrival the site keeps, as it stands after the partition; absent when its mission started. */
+  readonly kept?: MissionOpportunityEligibility;
+}
+
+function storedOpportunity(value: unknown): MissionOpportunityEligibility {
+  const record = value as MissionOpportunityEligibility;
+  return {
+    type: 'mission-opportunity', status: 'available', id: record.id, groupId: record.groupId,
+    chart: record.chart, coordinate: record.coordinate, siteCode: record.siteCode,
+    sourceShipId: record.sourceShipId, sourceTransitionId: record.sourceTransitionId,
+    sourceCycle: record.sourceCycle,
+  };
+}
+
+/**
+ * Explain each retirement of a partition plan from the records the planner
+ * validated: why it retired, what it was, and which unstarted arrival (if
+ * any) the site keeps. The confirmation names these to the facilitator,
+ * records them, and carries or clears a Boa pick on the retired arrival.
+ */
+export function missionRetirements(
+  records: readonly { readonly id: string; readonly value: unknown }[],
+  startedIds: ReadonlySet<string>,
+  migrations: readonly PendingMissionPartition[],
+  groups: readonly FleetGroupRecord[],
+): readonly MissionRetirement[] {
+  const vacatedIds = new Set(migrations.map(({ fromId }) => fromId));
+  return migrations.flatMap((migration): MissionRetirement[] => {
+    if (!('retiredInto' in migration)) return [];
+    const source = records.find(({ id }) => id === migration.fromId);
+    if (!source) throw new Error('A retired mission arrival has no stored record.');
+    const retired = storedOpportunity(source.value);
+    const started = startedIds.has(migration.retiredInto);
+    const moved = migrations.find((entry): entry is Extract<PendingMissionPartition, { opportunity: unknown }> =>
+      'opportunity' in entry && entry.opportunity.id === migration.retiredInto);
+    const stayed = records.find(({ id }) => id === migration.retiredInto && !vacatedIds.has(id));
+    const kept = started ? undefined : moved?.opportunity ?? (stayed ? storedOpportunity(stayed.value) : undefined);
+    if (!started && !kept) throw new Error('A retired mission arrival has no kept arrival for its site.');
+    return [{
+      fromId: migration.fromId,
+      retiredInto: migration.retiredInto,
+      reason: started ? 'site-mission-started' : 'group-holds-arrival',
+      retired,
+      groupId: groups.find(group => group.vesselIds.includes(retired.sourceShipId))?.id ?? retired.groupId,
+      ...(kept ? { kept } : {}),
+    }];
+  });
+}
+
+/**
  * Resolve an unsuffixed identity written before a printed repeatable mission
  * gained cycle-scoped identity. Its validated source cycle decides whether it
  * suppresses the current cycle or represents an older opportunity.
