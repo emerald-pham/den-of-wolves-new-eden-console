@@ -100,8 +100,9 @@ try {
     const projection = JSON.stringify(await command(member, 'getCurrentMemberSession'));
     omits(projection, [...PRIVATE_KINDS, 'suspicion'], 'member projection hides loyalty');
   }
-  const events = await readable(loyalist, '/events?pageSize=300', 'members read shared events');
-  omits(events, PRIVATE_KINDS, 'shared events hide loyalty kinds');
+  // Since #649 the event log is the facilitator's; even its copy names no loyalty kind.
+  await hidden(loyalist, '/events?pageSize=300', 'members are denied the event log');
+  omits(await readable(gm, '/events?pageSize=300', 'GM reads the event log'), PRIVATE_KINDS, 'events hide loyalty kinds');
   checks.loyaltyOwnCardOnlyAfterStart = true;
 
   // Q1.2: the Wolf roster stays with the current facilitator, also after reconnect.
@@ -132,7 +133,8 @@ try {
   const foreignReplay = await refused(loyalist, 'setFacilitatorCensusNote', noteRequest);
   omits(JSON.stringify(foreignReplay), [NOTE], 'refused replay hides the note');
   omits(JSON.stringify(await command(loyalist, 'getCurrentMemberSession')), [NOTE], 'member projection hides the note');
-  omits(await readable(loyalist, '/events?pageSize=300', 'events'), [NOTE], 'shared events hide the note');
+  await hidden(loyalist, '/events?pageSize=300', 'members are denied the event log');
+  omits(await readable(gm, '/events?pageSize=300', 'GM reads the event log'), [NOTE], 'events hide the note');
   checks.censusNoteGmOnlyRecoverableAndReplaySafe = true;
 
   // Q2.1: organiser chart is the facilitator's; the player chart omits it.
