@@ -28,6 +28,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
     },
     changes: [
       'When ships separate, the facilitator confirms the new parts of the fleet before the next cycle, and new or replacement crew join the part their ship is in.',
+      'A ship that rejoins part of the fleet at a mission system that part has already reached no longer stops the cycle from advancing; that part keeps its one mission there.',
       'While the fleet is split, Press dispatches, the Admiral\'s red alert, announcements and public records such as crisis reports, grievances, laws, elections, damage cards and seats reach only your own part of the fleet, and the Press desk shows which ships that is.',
       'While the fleet is split, a Wolf attack is fought and seen only by the part it attacks. The other part keeps playing during the attack: its shuttles, cargo, scouting and Hummingbird harvests go ahead.',
       'While the fleet is split, commands that name another ship, player or craft work only inside your own part of the fleet; a scout taxi is the only way across.',
