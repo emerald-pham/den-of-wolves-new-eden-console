@@ -236,3 +236,40 @@ test('an emulator proof no runner includes is reported as not analysed and must 
   const report = formatReport({ base: 'base', mergeBase: '0'.repeat(40), result });
   assert.match(report, /no runner found.*rerun each by hand[^\n]*\n {2}tests\/orphan\/lost\.emulator\.test\.ts/is);
 });
+
+test('a row edit still lists the proofs whose cases enumerate the whole keyed table', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/admission.ts': [
+      'export const ADMISSION = {',
+      '  claimSeat: {',
+      "    actor: ['member'],",
+      '  },',
+      '  joinSession: {',
+      "    actor: ['anyone'],",
+      '  },',
+      '};',
+      '',
+    ].join('\n'),
+    'functions/src/index.ts': [
+      "import { ADMISSION } from './admission';",
+      'export const claimSeat = onCall(async () => ADMISSION.claimSeat);',
+      'export const joinSession = onCall(async () => ADMISSION.joinSession);',
+      '',
+    ].join('\n'),
+    'functions/src/testing/receiptCases.ts': [
+      "import { ADMISSION } from '../admission';",
+      'export const receiptCases = () => Object.keys(ADMISSION).map((name) => ({ name }));',
+      '',
+    ].join('\n'),
+    'functions/src/receipt.emulator.test.ts': "import { receiptCases } from './testing/receiptCases';\nfor (const each of receiptCases()) run(each);\n",
+    'scripts/test-receipt.emulator.mjs': "const command = ['npx', 'vitest', 'run', '--config', 'scripts/receipt-emulator.vitest.config.mjs'];\n",
+    'scripts/receipt-emulator.vitest.config.mjs': "export default { test: { include: ['functions/src/**/*.emulator.test.ts'] } };\n",
+  });
+  const diff = editLine('functions/src/admission.ts', 3, "    actor: ['anyone'],", "    actor: ['member'],");
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.callables, ['claimSeat'], 'row precision keeps joinSession out');
+  assert.deepEqual(result.runners.map(({ runner }) => runner), [
+    'functions/src/receipt.emulator.test.ts',
+    'scripts/test-receipt.emulator.mjs',
+  ]);
+});
