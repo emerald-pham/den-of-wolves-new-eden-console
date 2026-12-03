@@ -43447,10 +43447,28 @@ export const resolveShipMutiny = onCall<{
       if (!control) {
         throw commandError('failed-precondition', 'The shuttle control state is malformed.', 'malformed-input');
       }
-      const swappedCraft = shuttleControlAfterRoleSwaps(control, [
+      const retainedCraft = parseRetainedShuttles(session.get('retainedShuttles'));
+      if (!retainedCraft) {
+        throw commandError('failed-precondition', 'The retained shuttle state is malformed.', 'malformed-input');
+      }
+      const roleSwappedCraft = shuttleControlAfterRoleSwaps(control, [
         { roleId: captainRoleId, fromUid: oldCaptain.id, toUid: newCaptain.id },
         { roleId: priorRoleId, fromUid: newCaptain.id, toUid: oldCaptain.id },
       ]);
+      // R5-N1: a craft in transit keeps its custody until it docks, so its route
+      // stays valid; a pending departure was requested at the old revision and
+      // is cleared, as a transfer clears it.
+      const departureRefs = Object.keys(roleSwappedCraft).map((shuttleId) =>
+        db.doc(`sessions/${data.sessionId}/shuttleDepartures/${shuttleId}`));
+      const chainRefs = Object.keys(roleSwappedCraft).map((shuttleId) =>
+        db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${shuttleId}`));
+      const [departures, chains] = await Promise.all([
+        Promise.all(departureRefs.map((ref) => tx.get(ref))), Promise.all(chainRefs.map((ref) => tx.get(ref))),
+      ]);
+      const inTransit = new Set(Object.keys(roleSwappedCraft).filter((_shuttleId, index) =>
+        chains[index]!.exists || (departures[index]!.exists && departures[index]!.get('status') !== 'requested')));
+      const swappedCraft = Object.fromEntries(Object.entries(roleSwappedCraft)
+        .filter(([shuttleId]) => !inTransit.has(shuttleId)));
       const alerts = { ...(session.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
       delete alerts[data.shipId];
       writes.update(oldCaptain.ref, {
@@ -43481,9 +43499,16 @@ export const resolveShipMutiny = onCall<{
         [`shipCommandCaptains.${data.shipId}`]: newCaptain.id,
         ...Object.fromEntries(Object.entries(swappedCraft).map(([shuttleId, entry]) =>
           [`shuttleControl.${shuttleId}`, entry])),
+        // R5-B1: a retained craft's record pins its holder and control revision.
+        ...Object.fromEntries(Object.entries(swappedCraft).filter(([shuttleId]) => retainedCraft[shuttleId])
+          .map(([shuttleId, entry]) => [`retainedShuttles.${shuttleId}`,
+            { ...retainedCraft[shuttleId]!, holderUid: entry.holderUid, controlRevision: entry.revision }])),
         unrestAlerts: alerts, setupRevision: setupRevisionAfter,
         ...vesselActionRevisionPatch(data.shipId, revision),
         updatedAt: FieldValue.serverTimestamp(),
+      });
+      Object.keys(roleSwappedCraft).forEach((shuttleId, index) => {
+        if (!inTransit.has(shuttleId) && departures[index]!.exists) writes.delete(departureRefs[index]!);
       });
       const reply = {
         status: 'committed' as const, shipId: data.shipId,
