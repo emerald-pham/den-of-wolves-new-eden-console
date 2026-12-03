@@ -100,6 +100,29 @@ describe('normalizeCommandError', () => {
     });
   });
 
+  it('names the paused part of a split fleet during a pursuit emergency decision (#655)', () => {
+    expect(normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', pausedShipIds: ['icebreaker', 'quellon'] },
+    })).toMatchObject({
+      kind: 'invalid-phase',
+      message: 'Gameplay is paused while the facilitator decides whether to offer an emergency jump ' +
+        'to the part of the fleet with the Icebreaker and Quellon.',
+    });
+  });
+
+  it('says the whole fleet is paused when the emergency decision names no known part (#655)', () => {
+    expect(normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', pausedShipIds: ['<script>'] },
+    })).toMatchObject({
+      kind: 'invalid-phase',
+      message: 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.',
+    });
+  });
+
   it('preserves a bounded structured retry hint without exposing server text', () => {
     expect(normalizeCommandError({
       code: 'functions/resource-exhausted',
