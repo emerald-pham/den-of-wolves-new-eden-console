@@ -239,8 +239,12 @@ it('states each weapon\'s dice, threshold, damage and target limit beside its ch
 
   expect(screen.getByRole('checkbox', { name: /missile launchers/i }).closest('label'))
     .toHaveTextContent('Roll 4 dice: 1 damage per 5+, each hit on a different target, up to 4 targets.');
+  // Batch D risk review 3, N8: two dice can hit at most two different targets, so the
+  // upgraded lasers' third target is never promised (the printed "+1 target" is an open rules question).
   expect(screen.getByRole('checkbox', { name: /point-defence lasers/i }).closest('label'))
-    .toHaveTextContent('Roll 2 dice: 1 damage per 4+, each hit on a different target, up to 3 targets.');
+    .toHaveTextContent('Roll 2 dice: 1 damage per 4+, each hit on a different target, up to 2 targets.');
+  expect(screen.getByRole('checkbox', { name: /point-defence lasers/i }).closest('label'))
+    .not.toHaveTextContent(/up to 3 targets/);
 });
 
 it('states a fixed-damage weapon\'s damage beside its choice (#659 E4)', () => {
