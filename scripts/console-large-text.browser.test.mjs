@@ -2899,3 +2899,105 @@ test('the instruments rail is a Tab stop only where it can scroll (#617)', async
   }
   assert.deepEqual(problems, [], problems.join('\n'));
 });
+
+// #617 (from #631): in WebKit with 200% text these labels split mid-word: COMMANDER in
+// "Wolf Commander // boarding lead" (facilitator, 320px), UNLOCK in "Unlock airspace // Press"
+// (AEGIS, 390px), AUTHORITY in the facilitator readout (390px), the APPLY button and PURSUIT
+// heading (facilitator, 375px) and the "Automatic procedure receipts" headings (320px). Checked
+// in real WebKit, and in Chromium at SF Mono's width so the gate also holds where WebKit is absent.
+const AEGIS_SHIP = ESCAPE_PAGES.find(({name}) => name === 'admiral-ship');
+const LISTED_LABEL_CASES = [
+  {target: GM_CONSOLE, viewport: NARROW_PHONE, label: 'Wolf Commander modifier', selector: '.gm-wolf-preparation__check',
+    within: '.gm-wolf-preparation'},
+  {target: GM_CONSOLE, viewport: NARROW_PHONE, label: 'receipt headings', selector: 'h3, h4',
+    within: '.automatic-receipts-panel'},
+  {target: GM_CONSOLE, viewport: PHONE, label: 'facilitator readout', selector: 'dt, dd', within: '.primary-status'},
+  {target: GM_CONSOLE, viewport: {width: 375, height: 812}, label: 'Apply buttons', selector: 'button',
+    within: '.gm-fleet-resources .ship-counter__controls'},
+  {target: GM_CONSOLE, viewport: {width: 375, height: 812}, label: 'pursuit headings',
+    selector: '.pursuit-tracker__header h2, .pursuit-tracker__eyebrow', within: '.gm-fleet-resources'},
+  {target: AEGIS_SHIP, viewport: PHONE, label: 'airspace unlock', selector: 'button', within: '.airspace-control',
+    open: (page) => page.locator('.aegis-systems-control > summary').click()},
+];
+
+async function listedLabelProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const {target, viewport, label, selector, within, open} of LISTED_LABEL_CASES) {
+    await withConsolePage(target, viewport, async (page) => {
+      if (open) await open(page);
+      const region = page.locator(within).first();
+      await region.scrollIntoViewIfNeeded();
+      await page.screenshot({path: `${EVIDENCE}/listed-label-${label.replaceAll(' ', '-')}-${engineName}-${viewport.width}x${viewport.height}-root32.png`});
+      // A slash compound (ENGINEERING/SERVICE) is checked on its own below.
+      const split = unhyphenatedSplits(await measureWordBreaks(page, selector, within)).filter(({word}) => !word.includes('/'));
+      if (await region.count() === 0) problems.push(`${engineName} ${label}: ${within} is not shown`);
+      problems.push(...split.map((entry) => `${engineName} ${viewport.width}px ${label}: ${shownSplit(entry)}`));
+    }, {rootFontSize: '32px', engine, sfMonoWidth});
+  }
+  return problems;
+}
+
+test('at 200% text and Safari\'s SF Mono width, the listed facilitator and AEGIS labels keep whole words (#617)', async () => {
+  const problems = await listedLabelProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+test('in WebKit at 200% text, the listed facilitator and AEGIS labels keep whole words (#617)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await listedLabelProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617 (from #631): the "Engineering/service shuttle support" Wolf modifier breaks only after
+// its slash, never inside ENGINEERING or SERVICE.
+async function slashModifierBreaks(page) {
+  return page.evaluate(() => {
+    const span = [...document.querySelectorAll('.gm-wolf-preparation__check span')]
+      .find((element) => element.textContent.startsWith('Engineering/service'));
+    if (!span) return ['the Engineering/service modifier is not shown'];
+    const characters = [];
+    const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (let index = 0; index < node.data.length; index += 1) {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        const rect = range.getClientRects()[0];
+        characters.push({character: node.data[index], top: rect && rect.width > 0 ? rect.top : null});
+      }
+    }
+    const text = characters.map(({character}) => character).join('');
+    const breaks = [];
+    let top = null;
+    characters.forEach(({top: at}, index) => {
+      if (at === null) return;
+      if (top !== null && Math.abs(at - top) > 2) breaks.push(index);
+      top = at;
+    });
+    const compound = text.indexOf('Engineering/service');
+    return breaks.filter((at) => at > compound && at < compound + 'Engineering/service'.length &&
+      text[at - 1] !== '/' && text[at - 1] !== ' ')
+      .map((at) => `"${text.slice(compound, at)} / ${text.slice(at, compound + 19)}"`);
+  });
+}
+
+async function slashModifierProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, {width: 375, height: 812}, PHONE]) {
+    await withConsolePage(GM_CONSOLE, viewport, async (page) => {
+      problems.push(...(await slashModifierBreaks(page)).map((problem) => `${engineName} ${viewport.width}px: ${problem}`));
+    }, {rootFontSize: '32px', engine, sfMonoWidth});
+  }
+  return problems;
+}
+
+test('on phones at 200% text and Safari\'s SF Mono width, the Engineering/service modifier breaks only after its slash (#617)', async () => {
+  const problems = await slashModifierProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+test('in WebKit on phones at 200% text, the Engineering/service modifier breaks only after its slash (#617)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await slashModifierProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
