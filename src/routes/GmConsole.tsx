@@ -3792,8 +3792,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                         onChange={(event) => setCrewNote(ship.id, event.target.value)}
                       />
                       <p id={`${ship.id}-crew-note-hint`}>
-                        Goes with the next counter change on this ship. Its part of the fleet reads it beside
-                        that counter this cycle. Write it as the crew should hear it: a hidden cause, such as sabotage, stays hidden.
+                        Sent with this ship&apos;s next counter change; its part reads it this cycle. Keep sabotage hidden.
                       </p>
                     </div>
                     <h4 className="gm-fleet-resource-ship__category">Resource stores</h4>
