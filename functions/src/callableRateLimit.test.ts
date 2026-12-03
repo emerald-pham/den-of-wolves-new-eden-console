@@ -109,3 +109,34 @@ describe('expensive callable rate limits', () => {
     }
   });
 });
+
+// Risk review 5, D5-5 (#623 finding 8): two function instances whose clocks
+// differ by milliseconds wrote markers slightly ahead of each other, and a
+// marker any amount ahead was refused as invalid. A caller may now name a
+// small clock-skew tolerance; within it the marker counts in its own window
+// with no time elapsed. Beyond it, or by default, it still fails closed.
+describe('#623 D5-5 clock skew between function instances', () => {
+  const identity: CallableRateLimitIdentity = { callableName: 'readFleetGroupNavigation', sessionId: 'session-a', uid: 'uid-a' };
+  const policy = { windowMs: 60_000, maxRequests: 2 };
+  const marker = (windowStartedAtMs: number) => {
+    const first = evaluateCallableRateLimit(undefined, identity, policy, windowStartedAtMs);
+    if (!first.allowed) throw new Error('first request should be allowed');
+    return first.state;
+  };
+
+  it('counts a marker a few milliseconds ahead in its own window', () => {
+    expect(evaluateCallableRateLimit(marker(10_005), identity, policy, 10_000, { futureToleranceMs: 1_000 }))
+      .toEqual({ allowed: true, state: { ...marker(10_005), requestCount: 2 } });
+  });
+
+  it('still limits within that window', () => {
+    const full = { ...marker(10_005), requestCount: 2 };
+    expect(evaluateCallableRateLimit(full, identity, policy, 10_000, { futureToleranceMs: 1_000 }))
+      .toEqual({ allowed: false, reason: 'limit-reached', retryAfterMs: 60_000 });
+  });
+
+  it('still fails closed for a marker further ahead than the tolerance', () => {
+    expect(evaluateCallableRateLimit(marker(11_001), identity, policy, 10_000, { futureToleranceMs: 1_000 }))
+      .toMatchObject({ allowed: false, reason: 'invalid-marker' });
+  });
+});

@@ -36,14 +36,34 @@ function canonical(value: unknown): unknown {
  * computed from nothing outside this reader's own projection, so it cannot
  * reveal another part's state or how often it is written.
  */
-export function memberSessionCursor(session: Record<string, unknown>): string {
+export function memberSessionCursor(session: Record<string, unknown>, partCandidates?: unknown): string {
   const { updatedAt: _ignored, memberSessionCursor: _previous, ...visible } = session;
   void _ignored; void _previous;
-  return createHash('sha256').update(JSON.stringify(canonical(visible))).digest('hex');
+  const input = partCandidates === undefined ? visible : { session: visible, partCandidates };
+  return createHash('sha256').update(JSON.stringify(canonical(input))).digest('hex');
 }
 
-function withMemberSessionCursor(session: Record<string, unknown>): Record<string, unknown> {
-  return { ...session, memberSessionCursor: memberSessionCursor(session) };
+function withMemberSessionCursor(session: Record<string, unknown>, partCandidates?: unknown): Record<string, unknown> {
+  return { ...session, memberSessionCursor: memberSessionCursor(session, partCandidates) };
+}
+
+/**
+ * Risk review 5, D5-1: the candidate work this reader's panel shows but the
+ * session does not carry. A research contribution (#602) or the edition choice
+ * (#606) writes only serverState/candidates, so the cursor digests this part's
+ * own sites and the edition. The other part's sites and the session-wide
+ * candidate revision stay out, so the cursor still says nothing about the other
+ * part. None of this is returned to the reader.
+ */
+function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string): unknown {
+  if (!candidates.exists) return { edition: 'home', sites: [] };
+  const raw = candidates.data();
+  const sites = raw && typeof raw.sites === 'object' && raw.sites !== null && !Array.isArray(raw.sites)
+    ? Object.entries(raw.sites as Record<string, unknown>) : undefined;
+  if (!sites) return { unreadable: true };
+  return { edition: raw?.edition ?? 'home', sites: sites
+    .filter(([, site]) => typeof site === 'object' && site !== null && (site as { groupId?: unknown }).groupId === groupId)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)) };
 }
 
 interface DebriefReaderScope {
@@ -227,6 +247,10 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
       const nebulaLoss = lostShipId
         ? memberNebulaLoss(await tx.get(db.doc(`sessions/${sessionId}/serverState/nebulaJumps`)), lostShipId)
         : undefined;
+      // Candidate work commits only while the game is active, and the panel
+      // reads its workspace only then; a phase change moves the projection itself.
+      const partCandidates = scope.groupId === 'gm' || awaitingPlacement || session.get('phase') !== 'active' ? undefined
+        : partCandidateCursorInput(await tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)), scope.groupId);
       const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid'),
         ...(session.get('dradisContactGroupId') !== undefined
           ? { dradisContactGroupId: session.get('dradisContactGroupId') } : {}),
@@ -241,7 +265,8 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         connectionGeneration: actor.get('connectionGeneration') ?? 1,
         assignedRoleId: actor.get('assignedRoleId') ?? null,
         activeConsoleRoleId: actor.get('activeConsoleRoleId') ?? null,
-        session: withMemberSessionCursor(nebulaLoss ? { ...projected, currentMemberNebulaLoss: nebulaLoss } : projected),
+        session: withMemberSessionCursor(nebulaLoss ? { ...projected, currentMemberNebulaLoss: nebulaLoss } : projected,
+          partCandidates),
       };
     }, { readOnly: true });
   };

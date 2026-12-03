@@ -15,15 +15,19 @@ const TAXI_SHUTTLES = {
 
 /**
  * #623: a plot read refused because the member's navigation revision had not
- * caught up (the server's failed-precondition) or because the member's budget
- * was spent (429) is sampled again on its own, within this bounded budget.
+ * caught up (the server's failed-precondition), because the service was
+ * temporarily unavailable, or because the member's budget was spent (429) is
+ * sampled again on its own, within this bounded budget.
  */
 const NAVIGATION_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 const NAVIGATION_RETRY_AFTER_CAP_MS = 30_000;
 function navigationRetryDelay(error: unknown, attempt: number): number | undefined {
   const delay = NAVIGATION_RETRY_DELAYS_MS[attempt];
   if (delay === undefined || !(error instanceof CommandFailure)) return undefined;
-  if (error.error.kind === 'conflict' || error.error.kind === 'stale-revision') return delay;
+  // A temporarily unavailable read (a transient service error, or the limiter's
+  // invalid-window refusal) is retried quietly too (#623 D5-5, D5-7).
+  if (error.error.kind === 'conflict' || error.error.kind === 'stale-revision' ||
+      error.error.kind === 'unavailable-service') return delay;
   if (error.error.kind !== 'rate-limited') return undefined;
   return Math.max(delay, Math.min(NAVIGATION_RETRY_AFTER_CAP_MS, (error.error.retryAfterSeconds ?? 0) * 1_000));
 }

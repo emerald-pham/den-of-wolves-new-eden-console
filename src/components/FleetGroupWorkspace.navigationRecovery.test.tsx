@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import FleetGroupWorkspace from './FleetGroupWorkspace';
 import { CommandFailure } from '@/lib/commandClient';
+import { normalizeCommandError } from '@/lib/commandErrors';
 import { useSessionStore } from '@/store/useSessionStore';
 
 // #623: the member fleet position panel read the plot once per audience. After
@@ -114,4 +115,21 @@ it('waits out a spent budget (429), says so, and samples again by itself', async
   expect(mocks.readNavigation).toHaveBeenCalledTimes(2);
   expect(within(shipsShown()!).getByText(/0000/)).toBeVisible();
   expect(screen.queryByText(/too many requests/)).toBeNull();
+});
+
+// Risk review 5, D5-5 and D5-7: the server's "temporarily unavailable" limiter
+// refusal (and a transient unavailable read) is classified unavailable-service.
+// The panel left it on screen until Refresh; it now samples again within the
+// same bounded budget.
+it('samples again by itself after a temporarily unavailable refusal', async () => {
+  const unavailable = new CommandFailure(normalizeCommandError(Object.assign(
+    new Error('This request is temporarily unavailable.'),
+    { code: 'functions/resource-exhausted', details: { commandError: 'rate-limit-state-invalid' } })));
+  expect(unavailable.error.kind).toBe('unavailable-service');
+  mocks.readNavigation.mockRejectedValueOnce(unavailable).mockResolvedValueOnce(plot(1, '0000'));
+  seed(1); render(<FleetGroupWorkspace />);
+  await elapse(5_000);
+  expect(mocks.readNavigation).toHaveBeenCalledTimes(2);
+  expect(within(shipsShown()!).getByText(/0000/)).toBeVisible();
+  expect(screen.queryByText(unavailable.error.message)).toBeNull();
 });

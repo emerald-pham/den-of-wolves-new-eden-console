@@ -114,13 +114,26 @@ export function callableRateLimitDocumentId(identity: CallableRateLimitIdentity)
     .digest('hex');
 }
 
+/**
+ * `futureToleranceMs` (default 0) is the clock skew a caller accepts between
+ * function instances: a marker whose window starts no more than that far ahead
+ * of `nowMs` counts in its own window with no time elapsed. Any marker further
+ * ahead still fails closed (#623 D5-5).
+ */
 export function evaluateCallableRateLimit(
   storedValue: unknown,
   identity: CallableRateLimitIdentity,
   policy: CallableRateLimitPolicy,
-  nowMs: number,
+  observedNowMs: number,
+  options: Readonly<{ futureToleranceMs?: number }> = {},
 ): CallableRateLimitDecision {
-  validateInputs(identity, policy, nowMs);
+  validateInputs(identity, policy, observedNowMs);
+  const tolerance = options.futureToleranceMs ?? 0;
+  if (!Number.isSafeInteger(tolerance) || tolerance < 0 || tolerance > 5_000) {
+    throw new TypeError('futureToleranceMs must be a small non-negative integer.');
+  }
+  const nowMs = isMarker(storedValue, identity) && storedValue.windowStartedAtMs > observedNowMs &&
+    storedValue.windowStartedAtMs - observedNowMs <= tolerance ? storedValue.windowStartedAtMs : observedNowMs;
 
   if (storedValue === undefined || storedValue === null) {
     return {
