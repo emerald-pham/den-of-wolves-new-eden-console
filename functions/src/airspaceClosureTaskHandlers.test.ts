@@ -580,7 +580,7 @@ it('parks a spared shuttle still in transit when the window closed mid-attack, o
   await (scheduleAirspaceClosureParking as { run: (event: unknown) => Promise<void> }).run(
     firestoreEvent(during, mock.documents.get(sessionPath)),
   );
-  const [payload, options] = mock.queue.enqueue.mock.calls.at(-1) as [typeof taskRequest, { id: string }];
+  const [payload, options] = mock.queue.enqueue.mock.calls.at(-1) as unknown as [typeof taskRequest, { id: string }];
   expect(payload).toMatchObject({ cycle: 2, deadlineAt: closedAt });
   await (parkShuttlesAtAirspaceClosure as TaskRun).run(callableRequest(options.id, payload));
 
