@@ -5287,6 +5287,28 @@ describe('authoritative setup and seating wrappers', () => {
     }));
     await expect(authorityService.releaseSeat('admiral', 'Retry after live refresh')).resolves.toBe('stale');
   });
+
+  it.each([
+    { change: 'another session', sessionId: 's2', uid: 'u1' },
+    { change: 'another uid', sessionId: 's1', uid: 'u2' },
+  ])('records no stale notice when a stale seat reply arrives after $change is shown (#502)', async ({ sessionId, uid }) => {
+    const stale = {
+      status: 'stale', requestId: 'claim-stale', entity: 'seat', seatId: 'admiral',
+      expectedRevision: 4, currentRevision: 5,
+    };
+    vi.mocked(httpsCallable).mockReturnValue(Object.assign(vi.fn(async () => {
+      // While the claim is in flight the player leaves and the browser shows another session or identity.
+      useSessionStore.getState().setIdentity(
+        { ...session, id: sessionId, setupRevision: 9 },
+        { ...player, sessionId, uid },
+      );
+      return { data: stale };
+    }), { stream: vi.fn() }));
+
+    await expect(authorityService.claimSeat('admiral')).resolves.toBe('stale');
+
+    expect(useSessionStore.getState().communicationError).toBeNull();
+  });
 });
 
 
