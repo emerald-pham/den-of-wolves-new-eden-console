@@ -1386,6 +1386,20 @@ it('expires server-only join-attempt limiter records without indexing their time
   });
 });
 
+it('indexes the GM receipts panel audience pages, which filter by source and order by time (#115)', () => {
+  const { indexes } = JSON.parse(readFileSync('firestore.indexes.json', 'utf8')) as {
+    indexes: ReadonlyArray<{ collectionGroup: string; queryScope: string; fields: ReadonlyArray<Record<string, string>> }>;
+  };
+  expect(indexes).toContainEqual({
+    collectionGroup: 'actionAuditDetails',
+    queryScope: 'COLLECTION',
+    fields: [
+      { fieldPath: 'resolutionSource', order: 'ASCENDING' },
+      { fieldPath: 'createdAt', order: 'DESCENDING' },
+    ],
+  });
+});
+
 it('keeps documentation and roadmap checks separate from application jobs and deployment', () => {
   expect(ci).not.toContain('paths-ignore:');
   expect(ci).toContain("'!**/*.md'");
