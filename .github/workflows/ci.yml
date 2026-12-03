@@ -359,11 +359,7 @@ jobs:
       # actor or reconnect assertion. They run one at a time on one claimed row.
       - name: PC10.1 native emulator proofs
         if: steps.change_scope.outputs.functions == 'true'
-        run: |
-          npm run emulators:configure -- auto
-          node scripts/test-pc10-scientist-fieldwork.emulator.mjs
-          node scripts/test-pc10-1-candidate-discovery.emulator.mjs
-          node scripts/test-pc10-1-fieldwork-reload-reconnect.emulator.mjs
+        run: npm run test:pc10-1:emulator
 
       - name: Upload web build artifact
         if: steps.change_scope.outputs.web_build == 'true'
