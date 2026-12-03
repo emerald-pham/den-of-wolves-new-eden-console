@@ -815,6 +815,13 @@ it('sets the facilitator\'s per-part pursuit receipt at the operational reading 
   expect(css).toMatch(/\.gm-starmap__group-receipt\s*\{[^}]*color: var\(--cic-ink\);[^}]*font-size: 0\.875rem;/);
 });
 
+// #620: the crew read the facilitator's public ruling note beside the counter as an operational
+// sentence, the same reading size as a calculation receipt.
+it('sets the facilitator\'s public ruling note at the operational reading size', () => {
+  const css = readFileSync(join(SRC, 'index.css'), 'utf8');
+  expect(css).toMatch(/\.ship-counter-ruling\s*\{[^}]*color: var\(--cic-ink\);[^}]*font-size: 0\.875rem;/);
+});
+
 // The phone blocks (`@media (max-width: 42rem)`) only cap enlarged text; jsdom applies
 // no media query, so their rules are checked on their own: a system value there may
 // only stop growing at a width-relative size, keeping 0.875rem at default text.
