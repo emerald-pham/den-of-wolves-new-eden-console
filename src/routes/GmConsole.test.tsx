@@ -2337,6 +2337,33 @@ it('shows the authoritative group pursuit beneath every grouped ship resource co
   }
 });
 
+// #655 S2: the facilitator's tracker reads the organiser chart, so a group held in
+// the Ion Nebula shows no countdown there either.
+it('shows pursuit holding on a facilitator ship tracker while its whole group is in a holding system', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 4,
+    pursuitGroups: { 'fleet-1': 6, 'fleet-2': 6 },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', icebreaker: 'fleet-2', capybara: 'fleet-2',
+      shepherd: 'fleet-2', quellon: 'fleet-2', 'refinery-124': 'fleet-2' },
+    shipGalacticCoordinates: { aegis: '1096', dione: '5143', icebreaker: '5143', capybara: '5143',
+      shepherd: '5143', quellon: '5143', 'refinery-124': '5143' },
+    organiserSites: { '1096': { code: 'I', name: 'Ion Nebula', candidate: false, summary: '' } },
+  });
+  renderConsole();
+
+  const fleet = await screen.findByRole('region', { name: /fleet resource controls/i });
+  const aegis = within(within(fleet).getByRole('group', { name: 'AEGIS resource controls' }))
+    .getByRole('region', { name: 'Pursuit tracker' });
+  const dione = within(within(fleet).getByRole('group', { name: 'Dione resource controls' }))
+    .getByRole('region', { name: 'Pursuit tracker' });
+  expect(aegis).toHaveTextContent('WOLF PURSUIT TRACK // Holding');
+  expect(dione).toHaveTextContent('WOLF PURSUIT TRACK // 2 cycles');
+});
+
 it('keeps resource stores read-only until enabled and resets after leaving', async () => {
   const user = userEvent.setup();
   useSessionStore.getState().setGmInstance(local);

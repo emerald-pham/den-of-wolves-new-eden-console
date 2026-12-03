@@ -512,6 +512,36 @@ it('shows the offered emergency jump on the pursuit tracker after the facilitato
   expect(tracker).not.toHaveTextContent('Facilitator deciding');
 });
 
+// #655 S2: the console passes the reader's own projected site rule to the tracker.
+it('shows pursuit holding on the tracker while the projection says the part is held', () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 4,
+    playerDiscovery: {
+      groupId: 'fleet-1', shipId: 'capybara', currentCoordinate: '1096',
+      knownCoordinates: ['0000', '1096'],
+      knownSystems: { 'system-01': '0000', 'system-09': '1096' },
+      pursuitDistance: 4, pursuitValue: 6, pursuitSiteRule: 'holds', navigationLogs: [], revision: 1,
+    },
+  });
+
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara']}>
+      <Routes>
+        <Route path="/roles" element={<p>Roles route</p>} />
+        <Route path="/console" element={<p>Fleet roster</p>} />
+        <Route path="/ships/:shipId" element={<ShipConsole />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // Holding');
+  expect(tracker).not.toHaveTextContent('reaches 10 in');
+});
+
 it('shows candidate discoveries only when the fresh current player group matches', () => {
   const current = useSessionStore.getState().session;
   if (!current) throw new Error('Expected the test session.');

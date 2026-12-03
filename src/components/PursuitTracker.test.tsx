@@ -285,3 +285,38 @@ it('says the emergency jump was offered, not that the facilitator is deciding, o
   expect(tracker).not.toHaveTextContent('offered');
   expect(tracker).not.toHaveTextContent('Facilitator deciding');
 });
+
+// #655 S2: the printed chart holds pursuit while every ship of the part is in the
+// Ion Nebula (code I), so there is no deadline to count down. The copy never names
+// the system: the reader is in it, and the name could spoil another chart.
+it('says pursuit is holding instead of counting down while the fleet group sits in a holding system', () => {
+  render(
+    <PursuitTracker currentTurn={4} shipId="shepherd" shipName="Shepherd" shipCoordinate="1096" pursuitValue={6}
+      pursuitSiteRule="holds" />,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // Holding');
+  expect(tracker).toHaveTextContent('Every ship in this fleet group is in this system, so pursuit does not rise ' +
+    'each cycle. Once one leaves, it rises 2 each cycle again.');
+  expect(tracker).not.toHaveTextContent(/cycles?\b.*reaches 10|reaches 10 in/);
+  expect(tracker).not.toHaveTextContent('2 cycles');
+  expect(tracker).not.toHaveTextContent('Ion Nebula');
+  expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute('aria-valuetext',
+    '6 of 10; holding while every ship in this fleet group stays in this system');
+});
+
+// #655 S2: a jump into the Level 5 Planet (code G) does not reduce pursuit.
+it('qualifies the rule line while this ship is at a system whose jump does not reduce pursuit', () => {
+  render(
+    <PursuitTracker currentTurn={4} shipId="shepherd" shipName="Shepherd" shipCoordinate="6964" pursuitValue={6}
+      pursuitSiteRule="no-reduction" />,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 2 cycles');
+  expect(tracker).toHaveTextContent('Rises 2 each cycle and drops 1 for each system between your furthest ship ' +
+    'and the start system, but a jump into this system does not reduce it. ' +
+    'Without jump progress it reaches 10 in 2 cycles.');
+  expect(tracker).not.toHaveTextContent('Level 5');
+});

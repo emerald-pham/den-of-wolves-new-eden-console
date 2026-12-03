@@ -1378,6 +1378,36 @@ it('changes only the moving ship fleet group and uses the full printed destinati
   );
 });
 
+// #655 S2: the moving part's members learn, from their own projection, when the
+// printed chart holds pursuit (Ion Nebula, chart A 1096) or withholds the jump's
+// reduction (Level 5 Planet, chart A 6964), so the tracker can say so.
+it.each([
+  ['1096', 'holds'],
+  ['6964', 'no-reduction'],
+  ['5143', undefined],
+] as const)('projects the pursuit site rule to the moving part after a move to %s', async (destination, rule) => {
+  mock.pursuitGroups = { 'fleet-1': 6, 'fleet-2': 6 };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'] },
+    { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u3'] },
+  ];
+  mock.players = [
+    { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+    { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'admiral' } },
+    { id: 'u3', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'dione-captain' } },
+  ];
+
+  await expect(moveShipToLocation.run(request({
+    ...data, requestId: `site-rule-${destination}`, destination,
+  }))).resolves.toMatchObject({ destination });
+  const own = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/playerDiscoveries/u2')?.[1];
+  const other = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/playerDiscoveries/u3')?.[1];
+  expect(own).toMatchObject({ currentCoordinate: destination });
+  if (rule === undefined) expect(own).not.toHaveProperty('pursuitSiteRule');
+  else expect(own).toMatchObject({ pursuitSiteRule: rule });
+  expect(other).not.toHaveProperty('pursuitSiteRule');
+});
+
 it('starts no Station arrival attack for a group jumping to a Station another group liberated', async () => {
   // #577: the liberation record is server-only; movement must read it whichever group liberated it.
   mock.chartId = 'B';
