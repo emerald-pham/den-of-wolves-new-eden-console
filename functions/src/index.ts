@@ -2410,9 +2410,24 @@ function playerAuthoritativeVesselIds(player: DocumentSnapshot): readonly string
   return [...new Set(vesselIds.filter((vesselId): vesselId is string => vesselId !== undefined))];
 }
 
+/**
+ * Review 8 N9 (#620): the ships whose loss is this player's escape. A re-roled
+ * player serves on the replacement role's ship (none for the Wolf Commander),
+ * so a later loss of their first ship is not theirs; the escape repair uses the
+ * same rule.
+ */
+function playerEscapeShipIds(player: DocumentSnapshot): readonly string[] {
+  const replacementRoleId = player.get('replacementRoleId');
+  return escapeRepairHeldShipIds({
+    replacementStatus: player.get('replacementStatus'),
+    replacementRoleId,
+    replacementShipId: typeof replacementRoleId === 'string' ? replacementRoleFor(replacementRoleId)?.vesselId : undefined,
+    roleShipIds: [shipForRole(player.get('assignedRoleId')), shipForRole(player.get('activeConsoleRoleId'))],
+  });
+}
+
 function playerHoldsDestroyedShip(player: DocumentSnapshot, shipId: string): boolean {
-  return player.exists && player.get('role') === 'player' &&
-    playerAuthoritativeVesselIds(player).includes(shipId);
+  return player.exists && player.get('role') === 'player' && playerEscapeShipIds(player).includes(shipId);
 }
 
 function markPlayersForShipEscape(
@@ -40759,15 +40774,8 @@ export const repairCrewEscapeRecord = onCall<{
             'This crew member\'s escape record already reads correctly. Nothing was changed.', 'conflict');
         }
         const damage = shipDamage(authority.session.get('shipDamage'));
-        const replacementRoleId = target.get('replacementRoleId');
         // Review 8 S1: a re-roled player holds only the replacement role's ship.
-        const lostShipIds = escapeRepairHeldShipIds({
-          replacementStatus: target.get('replacementStatus'),
-          replacementRoleId,
-          replacementShipId: typeof replacementRoleId === 'string'
-            ? replacementRoleFor(replacementRoleId)?.vesselId : undefined,
-          roleShipIds: [shipForRole(target.get('assignedRoleId')), shipForRole(target.get('activeConsoleRoleId'))],
-        }).filter((shipId) => damage[shipId]?.destroyed === true);
+        const lostShipIds = playerEscapeShipIds(target).filter((shipId) => damage[shipId]?.destroyed === true);
         const plan = planEscapeRecordRepair(stored, lostShipIds, `facilitator-repair-${repair.requestId}`);
         if (plan.outcome === 'unclear') {
           throw commandError(
