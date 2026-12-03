@@ -1776,6 +1776,39 @@ test('the AEGIS Battle Sheet, Wolf range choices, Wolf Commander actions and fac
   assert.deepEqual(fixed, [], `Battle Sheet text that does not double:\n${fixed.join('\n')}`);
 });
 
+// #613 follow-up: the Deep Nebula panel teaches a mechanic (each ship's open die, the hidden
+// Nebula preparation), so its labels are System reference labels: at least 0.75rem
+// (docs/AESTHETICS.md, System reference readability), and every line doubles at 200% text.
+const NEBULA_PANEL = 'section[aria-label="Deep Nebula long jump"]';
+async function nebulaPanelTextSizes(page) {
+  return page.evaluate((panel) => [...document.querySelectorAll(`${panel} *`)]
+    .filter((element) => element.getBoundingClientRect().width > 0
+      && (element.tagName === 'BUTTON' || [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())))
+    .map((element) => ({
+      text: `${element.tagName.toLowerCase()}.${String(element.className).split(' ')[0]} "${(element.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 32)}"`,
+      label: element.classList.contains('ship-resources__eyebrow'),
+      size: Number.parseFloat(getComputedStyle(element).fontSize),
+    })), NEBULA_PANEL);
+}
+
+test('the Deep Nebula panel labels read at least 0.75rem, and its text doubles with a 200% root font (#613)', async () => {
+  const sizes = {};
+  for (const rootFontSize of ['16px', '32px']) {
+    await withHarnessPanel('nebula', PHONE, `${NEBULA_PANEL} [role="note"]`, async (page) => {
+      sizes[rootFontSize] = await nebulaPanelTextSizes(page);
+    }, {rootFontSize});
+  }
+  const [atDefault, enlarged] = [sizes['16px'], sizes['32px']];
+  const labels = atDefault.filter(({label}) => label);
+  assert.equal(labels.length, 2, `the harness shows the Deep Nebula and Nebula preparation labels (${labels.length})`);
+  assert.deepEqual(enlarged.map(({text}) => text), atDefault.map(({text}) => text), 'both loads show the same text');
+  const small = labels.flatMap(({text, size}) => size < 12 ? [`${text}: ${size}px at a 16px root`] : []);
+  assert.deepEqual(small, [], `Deep Nebula labels below 0.75rem:\n${small.join('\n')}`);
+  const fixed = atDefault.flatMap(({text, size}, index) => Math.abs(enlarged[index].size - 2 * size) > 0.05
+    ? [`${text}: ${size}px at a 16px root, ${enlarged[index].size}px at 32px`] : []);
+  assert.deepEqual(fixed, [], `Deep Nebula text that does not double:\n${fixed.join('\n')}`);
+});
+
 // Typography recheck of 0.5.90, finding F4 remainder: Safari and iOS keep a checkbox at
 // its set size inside a flex label, where Chromium shrinks it to give the text room
 // (measured in WebKit 2336: 38.4 px at a 32px root on a 320 px phone; Chromium 13.6 px),
