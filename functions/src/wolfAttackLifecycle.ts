@@ -86,6 +86,63 @@ export function aegisWolfRangeActions(input: Readonly<{
   return actions;
 }
 
+/** #659 E4: why an AEGIS Battle Sheet weapon is not offered at this range. */
+export type AegisRangeWeaponUnavailableReason = 'no-action-at-range' | 'uncharged' | 'damaged' | 'destroyed';
+
+export type AegisRangeWeaponUnavailable = Readonly<{
+  sourceId: 'aegis-missile-launchers' | 'aegis-point-defence-lasers';
+  reason: AegisRangeWeaponUnavailableReason;
+}>;
+
+/**
+ * The AEGIS Battle Sheet prints the Missile Launchers at Long and Medium Range and
+ * the Point Defence Lasers at Medium and Short Range; each needs a charge and is
+ * unusable while damaged. The same inputs as `aegisWolfRangeActions`.
+ */
+export function aegisWolfRangeUnavailableWeapons(input: Readonly<{
+  range: WolfCombatRange;
+  charges: readonly string[];
+  damagedSystemIds: readonly string[];
+  destroyed: boolean;
+}>): readonly AegisRangeWeaponUnavailable[] {
+  const weapons = [
+    { sourceId: 'aegis-missile-launchers', systemId: 'missile-launchers', ranges: ['long-range', 'medium-range'] },
+    { sourceId: 'aegis-point-defence-lasers', systemId: 'point-defence-lasers', ranges: ['medium-range', 'short-range'] },
+  ] as const;
+  const unavailable: AegisRangeWeaponUnavailable[] = [];
+  for (const weapon of weapons) {
+    const reason: AegisRangeWeaponUnavailableReason | undefined =
+      !(weapon.ranges as readonly string[]).includes(input.range) ? 'no-action-at-range'
+        : input.destroyed ? 'destroyed'
+          : input.damagedSystemIds.includes(weapon.systemId) ? 'damaged'
+            : !input.charges.includes(weapon.systemId) ? 'uncharged' : undefined;
+    if (reason) unavailable.push({ sourceId: weapon.sourceId, reason });
+  }
+  return unavailable;
+}
+
+/** #659 E4: a range action as the operator chooses it, with its dice or fixed damage and target limit. */
+export type WolfRangeActionChoiceOption = Readonly<{
+  actionId: string;
+  sourceId: string;
+  range: WolfCombatRange;
+  dice?: Readonly<{ count: number; successAt: number; damagePerHit: number }>;
+  fixedDamage?: number;
+  maxTargets: number;
+}>;
+
+export function wolfRangeActionChoiceOption(action: WolfRangeAction): WolfRangeActionChoiceOption {
+  return {
+    actionId: action.actionId,
+    sourceId: action.sourceId,
+    range: action.range,
+    ...(action.dice
+      ? { dice: { count: action.dice.count, successAt: action.dice.successAt, damagePerHit: action.dice.damagePerSuccess } }
+      : { fixedDamage: action.fixedDamage! }),
+    maxTargets: action.maxTargets,
+  };
+}
+
 /** Gorgoneion's charged Missile Array fires once at each range with range-specific accuracy. */
 export function gorgoneionWolfRangeActions(input: Readonly<{
   range: WolfCombatRange;

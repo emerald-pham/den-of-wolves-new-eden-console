@@ -790,8 +790,12 @@ import {
   gorgoneionWolfRangeActions,
   highwallWolfRangeActions,
   aegisWolfRangeActions,
+  aegisWolfRangeUnavailableWeapons,
   wolfAttackNextStep,
+  wolfRangeActionChoiceOption,
+  type AegisRangeWeaponUnavailable,
   type WolfAttackLifecycleStep,
+  type WolfRangeActionChoiceOption,
 } from './wolfAttackLifecycle';
 import {
   applyWolfCommanderRerolls,
@@ -33042,7 +33046,9 @@ type WolfRangeActionChoiceView = Readonly<{
   range: WolfCombatRange;
   choiceStatus: 'pending' | 'targets-required' | 'committed';
   deadlineAt: string;
-  eligibleActions: readonly Readonly<{ actionId: string; sourceId: string; range: WolfCombatRange }>[];
+  eligibleActions: readonly WolfRangeActionChoiceOption[];
+  /** #659 E4: why each AEGIS Battle Sheet weapon is not offered now. */
+  unavailableWeapons: readonly AegisRangeWeaponUnavailable[];
   hitSlots: readonly Readonly<{ actionId: string; count: number; damagePerHit: number }>[];
   contacts: readonly Readonly<{
     contactId: string; targetShipId: string; available: boolean; requiredCoverageDamage?: number | null;
@@ -33580,6 +33586,8 @@ function requireWolfRangeState(
   receipt: WolfTargetingReceipt;
   roster: readonly WolfCombatShip[];
   actions: readonly WolfRangeAction[];
+  /** #659 E4: why each Battle Sheet weapon is not offered at this range. */
+  unavailableWeapons: readonly AegisRangeWeaponUnavailable[];
 }> {
   requireActiveGameplayPhase(session);
   if (!state.exists || state.get('type') !== 'wolf-attack-state' || state.get('status') !== 'declared' ||
@@ -33627,7 +33635,7 @@ function requireWolfRangeState(
   // #648: AEGIS in another part of a split fleet fires no weapons in this attack.
   if (!wolfAttackDefends(state, 'aegis')) {
     return { attackId, turn: turn as number, revision: revision as number, deadlineAt, receipt,
-      roster: effectiveRoster, actions: [] };
+      roster: effectiveRoster, actions: [], unavailableWeapons: [] };
   }
   const damageRoot = session.get('shipDamage');
   const rawDamage = isRecord(damageRoot) ? damageRoot.aegis : undefined;
@@ -33658,6 +33666,12 @@ function requireWolfRangeState(
     upgrades: (rawUpgrades ?? []) as string[],
     enrichedWarheads: currentAegisEnrichedWarheads(state) === 'enriched',
   });
+  const unavailableWeapons = aegisWolfRangeUnavailableWeapons({
+    range,
+    charges: rawDamage.destroyed ? [] : cycle!.charges,
+    damagedSystemIds: rawDamage.damagedSystemIds as string[],
+    destroyed: rawDamage.destroyed,
+  });
   return {
     attackId,
     turn: turn as number,
@@ -33666,6 +33680,7 @@ function requireWolfRangeState(
     receipt,
     roster: effectiveRoster,
     actions,
+    unavailableWeapons,
   };
 }
 
@@ -33749,7 +33764,8 @@ function wolfRangeChoiceView(
   return {
     type: 'wolf-range-action-choice-view', sessionId, turn: inputs.turn, revision: inputs.revision,
     currentStep: range, range, choiceStatus: status, deadlineAt: inputs.deadlineAt,
-    eligibleActions: eligibleActions.map(({ actionId, sourceId, range: actionRange }) => ({ actionId, sourceId, range: actionRange })),
+    eligibleActions: eligibleActions.map(wolfRangeActionChoiceOption),
+    unavailableWeapons: inputs.unavailableWeapons.map(({ sourceId, reason }) => ({ sourceId, reason })),
     hitSlots: slots,
     contacts: presentedContacts,
   };
@@ -33759,8 +33775,12 @@ function rangeChoiceViewIsSafe(value: unknown): value is WolfRangeActionChoiceVi
   if (!isRecord(value)) return false;
   const allowed = new Set([
     'type', 'sessionId', 'turn', 'revision', 'currentStep', 'range', 'choiceStatus', 'deadlineAt',
-    'eligibleActions', 'hitSlots', 'contacts',
+    'eligibleActions', 'unavailableWeapons', 'hitSlots', 'contacts',
   ]);
+  const safeUnavailable = Array.isArray(value.unavailableWeapons) && value.unavailableWeapons.every((raw) =>
+    isRecord(raw) && Object.keys(raw).length === 2 &&
+    (raw.sourceId === 'aegis-missile-launchers' || raw.sourceId === 'aegis-point-defence-lasers') &&
+    ['no-action-at-range', 'uncharged', 'damaged', 'destroyed'].includes(String(raw.reason)));
   const safeHitSlots = Array.isArray(value.hitSlots) && value.hitSlots.every((raw) => isRecord(raw) &&
     Object.keys(raw).length === 3 && typeof raw.actionId === 'string' && raw.actionId.length > 0 &&
     Number.isSafeInteger(raw.count) && (raw.count as number) >= 0 &&
@@ -33779,7 +33799,7 @@ function rangeChoiceViewIsSafe(value: unknown): value is WolfRangeActionChoiceVi
     typeof value.sessionId === 'string' && isWolfCombatRange(value.range) && value.currentStep === value.range &&
     (value.choiceStatus === 'pending' || value.choiceStatus === 'targets-required' || value.choiceStatus === 'committed') &&
     Number.isSafeInteger(value.turn) && Number.isSafeInteger(value.revision) &&
-    typeof value.deadlineAt === 'string' && Array.isArray(value.eligibleActions) && safeHitSlots &&
+    typeof value.deadlineAt === 'string' && Array.isArray(value.eligibleActions) && safeUnavailable && safeHitSlots &&
     safeContacts && !needsShortCoverage;
 }
 
