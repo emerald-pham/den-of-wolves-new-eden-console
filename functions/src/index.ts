@@ -29946,8 +29946,13 @@ async function reconcileWolfAttackBoarding(
       ...currentDockings.filter((docking) => !affectedIds.includes(docking.shuttleId as string)),
       ...affectedIds.flatMap((id) => nextById.has(id) ? [nextById.get(id)!] : []),
     ];
+    // R5R-B1: each target settles only its own craft. Every transition is read
+    // from the same session, so a later target's map still holds an earlier
+    // target's craft as they were before that settlement.
+    const ownControl = Object.fromEntries(Object.entries(transition.control)
+      .filter(([shuttleId]) => affectedIds.includes(shuttleId)));
     shuttleControl = Object.fromEntries(Object.entries({
-      ...(isRecord(shuttleControl) ? shuttleControl : {}), ...transition.control,
+      ...(isRecord(shuttleControl) ? shuttleControl : {}), ...ownControl,
     }).filter(([shuttleId]) => !transition.lostShuttleIds.includes(shuttleId)));
     retainedShuttles = { ...(isRecord(retainedShuttles) ? retainedShuttles : {}), ...transition.retained };
     retainedShuttleIds.push(...transition.retainedShuttleIds);
