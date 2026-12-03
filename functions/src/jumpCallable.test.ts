@@ -4916,7 +4916,7 @@ describe('regrouped fleets and mission arrivals (#620)', () => {
       { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
     ];
     mock.coordinate = '6837';
-    mock.coordinates = { dione: '1413', icebreaker: '1413', quellon: '1413', 'refinery-124': '1413' };
+    mock.coordinates = { shepherd: '6837', dione: '1413', icebreaker: '1413', quellon: '1413', 'refinery-124': '1413' };
   };
   const confirm = (requestId: string) => (jumpCallables as unknown as {
     confirmFleetPartition: { run: (request: unknown) => Promise<unknown> };
