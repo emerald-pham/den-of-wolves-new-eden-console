@@ -2502,6 +2502,7 @@ function navigationProjectionFields(navigation: NavigationState): Record<string,
     ...(navigation.scoutedCoordinatesByShip
       ? { scoutedCoordinatesByShip: navigation.scoutedCoordinatesByShip } : {}),
     pursuitGroups: navigation.pursuitGroups,
+    ...(navigation.pursuitGroupDistances ? { pursuitGroupDistances: navigation.pursuitGroupDistances } : {}),
     ...(navigation.systemHistory ? { systemHistory: navigation.systemHistory } : {}),
     ...(navigation.candidatePlanCheckpoint
       ? { candidatePlanCheckpoint: navigation.candidatePlanCheckpoint } : {}),
@@ -2511,8 +2512,11 @@ function navigationProjectionFields(navigation: NavigationState): Record<string,
 /** Exact field ownership for gmDiscovery navigation writes; absent private
  * navigation fields are deleted rather than inherited from an old projection. */
 function gmNavigationProjectionFields(navigation: NavigationState): Record<string, unknown> {
+  // The credited distances (#629) stay in the protected navigation authority.
+  const fields = navigationProjectionFields(navigation);
+  delete fields.pursuitGroupDistances;
   return {
-    ...navigationProjectionFields(navigation),
+    ...fields,
     missionExploredCoordinatesByUid:
       navigation.missionExploredCoordinatesByUid ?? FieldValue.delete(),
     scoutedCoordinatesByShip: navigation.scoutedCoordinatesByShip ?? FieldValue.delete(),
@@ -2860,7 +2864,19 @@ function requireMovementPursuitAuthority(
   }
 }
 
+/**
+ * Whether a ship has left the fleet's play for pursuit distance (#629): the same
+ * reading as `fleetGroupLeftPlay` (a well-formed closure, or no closure and
+ * destroyed; a malformed closure keeps the ship in play).
+ */
+function shipLeftPlayForSession(session: Pick<DocumentSnapshot, 'get'>): (shipId: string) => boolean {
+  const closures = session.get('shipActionClosures');
+  const damage = shipDamage(session.get('shipDamage'));
+  return (shipId) => fleetGroupLeftPlay(closures, [shipId], (id) => damage[id]?.destroyed === true);
+}
+
 function movementPursuitNavigation(
+  session: Pick<DocumentSnapshot, 'get'>,
   navigation: NavigationState,
   fleetGroups: readonly FleetGroupRecord[],
   shipId: string,
@@ -2869,7 +2885,8 @@ function movementPursuitNavigation(
   origin: string,
 ): NavigationState {
   try {
-    return adjustPursuitForMovement(navigation, fleetGroups, shipId, destination, chart, origin);
+    return adjustPursuitForMovement(navigation, fleetGroups, shipId, destination, chart, origin,
+      shipLeftPlayForSession(session));
   } catch (cause) {
     throw commandError(
       'failed-precondition',
@@ -3173,6 +3190,7 @@ function writeTurnPursuitState(
           .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds,
             (shipId) => damage[shipId]?.destroyed === true))
           .map((group) => group.id)),
+        shipLeftPlayForSession(authority.sessionSnapshot),
       );
     }
   } catch (cause) {
@@ -7247,6 +7265,8 @@ export const startGame = onCall<{
         const initialPursuitGroups = { [initialGroup.id]: 2 };
         writes.set(navigationStateRef(start.sessionId), {
           pursuitGroups: initialPursuitGroups,
+          // A credited distance belongs to the score it was recorded with (#629).
+          pursuitGroupDistances: FieldValue.delete(),
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
         writes.set(gmDiscoveryProjectionRef(start.sessionId), {
@@ -20081,7 +20101,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           return { uid: player.id, groupId: player.get('fleetGroupId') as string, shipId };
         });
         let plan: ReturnType<typeof planFleetPartition>;
-        try { plan = planFleetPartition(navigation, groups, members, activeVesselIds); }
+        try { plan = planFleetPartition(navigation, groups, members, activeVesselIds, shipLeftPlayForSession(session)); }
         catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Fleet partition authority is malformed.', 'conflict'); }
         let missionMigrations: ReturnType<typeof partitionPendingMissionOpportunities>;
         try {
@@ -20139,10 +20159,35 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           const boaChoiceSessionFields = boaChoices.applyMigrations(writes, data.sessionId, boaChoiceMigrations, {
             timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
           });
+          // Re-basing a part on its own distance can raise it to 10 (#629). That
+          // part gets the same decision as a move or jump (b2fix4 finding 5). The
+          // confirmation is refused while a window is open, so none is carried.
+          const cycle = sessionTurn(session.get('currentTurn'));
+          const occurredAt = new Date().toISOString();
+          const pursuitDecision = pursuitEmergencyDecisionAfterMovement(
+            session, plan.navigation, plan.groups, cycle, revision, occurredAt, undefined,
+          );
+          const pursuitFailure = pursuitDecision.terminal ? {
+            type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
+            cycle, navigationRevision: revision, occurredAt,
+          } : undefined;
           writes.update(db.doc(`sessions/${data.sessionId}`), {
             fleetPartitionRevision: nextPartitionRevision,
             ...boaChoiceSessionFields,
             ...tickerFields,
+            ...(pursuitDecision.window ? {
+              pursuitEmergencyWindow: publicPursuitEmergencyWindow(pursuitDecision.window),
+              ...pursuitEmergencyPausedPartPatch(pursuitDecision.window, plan.groups, session),
+            } : {}),
+            ...(pursuitFailure ? {
+              phase: 'failure', gameOutcome: pursuitFailure,
+              survivorOutcome: survivorOutcomeForSession(
+                data.sessionId, session, shipDamage(session.get('shipDamage')), cycle, occurredAt,
+              ),
+              turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
+              turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+              ...clearPursuitEmergencyPausedPart(),
+            } : {}),
             updatedAt: FieldValue.serverTimestamp(),
           });
           for (const group of plan.groups) writes.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`), {
@@ -20159,11 +20204,12 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
             writes.update(db.doc(`sessions/${data.sessionId}/players/${player.id}`), { fleetGroupId: plan.memberGroups[player.id] });
           }
           writes.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(plan.navigation), revision,
+            ...(pursuitDecision.window ? { pursuitEmergencyWindow: pursuitDecision.window } : {}),
             updatedAt: FieldValue.serverTimestamp() });
           publishDiscoveryProjections(writes, data.sessionId, projectedPlayers, plan.navigation, revision,
             lockedNavigationChart(session), plan.groups, true, {
               sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs,
-            });
+            }, undefined, pursuitDecision.window ? { window: pursuitDecision.window } : undefined);
           for (const migration of missionMigrations) {
             writeMissionOpportunity(writes, data.sessionId, migration.opportunity);
             writes.delete(db.doc(missionOpportunityDocumentPath(data.sessionId, migration.fromId)));
@@ -21774,7 +21820,7 @@ export const moveShipToLocation = onCall<{
           systemHistory: currentNavigation.systemHistory,
           pursuitGroups: currentNavigation.pursuitGroups,
         }, activeVesselIds);
-        const nextNavigation = movementPursuitNavigation(
+        const nextNavigation = movementPursuitNavigation(session,
           withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, eventIdPrefix),
           pursuitFleetGroups,
           change.shipId,
@@ -22437,7 +22483,7 @@ export const jumpShip = onCall<{
               scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
               systemHistory: currentNavigation.systemHistory, pursuitGroups: currentNavigation.pursuitGroups,
             }, activeVesselIds);
-            const nextNavigation = movementPursuitNavigation(
+            const nextNavigation = movementPursuitNavigation(session,
               withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, transitionId),
               emergencyGroups, change.shipId, move.destination, chart,
               currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000',
@@ -22764,7 +22810,7 @@ export const jumpShip = onCall<{
           systemHistory: currentNavigation.systemHistory,
           pursuitGroups: currentNavigation.pursuitGroups,
         }, activeVesselIds);
-        const nextNavigation = movementPursuitNavigation(
+        const nextNavigation = movementPursuitNavigation(session,
           withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, transitionId),
           pursuitFleetGroups,
           change.shipId,
@@ -23591,7 +23637,7 @@ export const adjudicateFailedJump = onCall<{
           scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
           systemHistory: currentNavigation.systemHistory, pursuitGroups: currentNavigation.pursuitGroups,
         }, activeVesselIds);
-        const nextNavigation = movementPursuitNavigation(
+        const nextNavigation = movementPursuitNavigation(session,
           withCandidateArrival(movedNavigation, shipId, move.destination, chart, transitionId),
           pursuitFleetGroups, shipId, move.destination, chart,
           currentNavigation.shipGalacticCoordinates[shipId] ?? '0000',
@@ -28979,13 +29025,17 @@ function wolfAttackDecisionSummary(
       : current?.reason === 'no-configured-executive-officer' ||
       current?.reason === 'no-current-executive-officer' || current?.reason === 'no-configured-admiral' ||
       current?.reason === 'no-current-admiral' ? current.reason : undefined;
-    const status = recorded === 'redirected' || recorded === 'passed' ? recorded : 'unavailable';
-    const reason = recorded === 'damaged' ? 'damaged'
-      : recorded === 'unavailable' ? recordedReason ?? 'uncharged'
-        : !executiveOfficerRoleConfigured ? noConfiguredOperator : noCurrentOperator;
+    // An `undamaged` record was charged, undamaged and operated with nothing
+    // to redirect: the attack had no targets (#629).
+    const status = recorded === 'redirected' || recorded === 'passed' ? recorded
+      : recorded === 'undamaged' ? 'not-needed' : 'unavailable';
+    const reason = recorded === 'undamaged' ? 'no-targets'
+      : recorded === 'damaged' ? 'damaged'
+        : recorded === 'unavailable' ? recordedReason ?? 'uncharged'
+          : !executiveOfficerRoleConfigured ? noConfiguredOperator : noCurrentOperator;
     commandAndControl = {
       status, actors: executiveOfficers.map(actor),
-      ...(status === 'unavailable' ? { reason } : {}),
+      ...(status === 'unavailable' || status === 'not-needed' ? { reason } : {}),
     };
   } else if (!targeting) {
     commandAndControl = { status: 'waiting-for-force-field', actors: [], reason: 'waiting-for-force-field' };

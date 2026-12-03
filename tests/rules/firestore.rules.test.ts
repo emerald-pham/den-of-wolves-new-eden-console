@@ -3401,6 +3401,38 @@ describe('Wolf Agent Detector private report', () => {
     await assertFails(getDocs(collection(as('alice'), `${SESSION}/wolfAgentDetectorReports`)));
     await assertFails(setDoc(scientist, { reportedWolf: true }));
   });
+
+  it('lets only the current Shepherd Scientist read their own test allowance, and revokes it on reassignment (#109)', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), {
+        phase: 'active',
+        activeRoleIds: ['shepherd-scientist'],
+        activeVesselIds: ['shepherd'],
+        shuttleControl: { endeavour: { ownerRoleId: 'shepherd-scientist', holderUid: 'alice' } },
+      });
+      await updateDoc(doc(db, `${SESSION}/players/alice`), {
+        assignedRoleId: 'shepherd-scientist', activeConsoleRoleId: 'shepherd-scientist',
+      });
+      await updateDoc(doc(db, `${SESSION}/players/press`), {
+        assignedRoleId: 'shepherd-engineer', activeConsoleRoleId: 'shepherd-engineer',
+      });
+      await setDoc(doc(db, `${SESSION}/wolfAgentDetectorStates/alice`), { cycle: 1, revision: 1, testsUsed: 1 });
+    });
+
+    const allowance = doc(as('alice'), `${SESSION}/wolfAgentDetectorStates/alice`);
+    await assertSucceeds(getDoc(allowance));
+    for (const uid of ['press', 'gm1', 'observer', 'stranger']) {
+      await assertFails(getDoc(doc(as(uid), `${SESSION}/wolfAgentDetectorStates/alice`)));
+    }
+    await assertFails(getDocs(collection(as('alice'), `${SESSION}/wolfAgentDetectorStates`)));
+    await assertFails(setDoc(allowance, { cycle: 1, revision: 2, testsUsed: 0 }));
+
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), `${SESSION}/players/alice`), { activeConsoleRoleId: 'shepherd-engineer' });
+    });
+    await assertFails(getDoc(allowance));
+  });
 });
 
 describe('VIP Host maintenance projection', () => {

@@ -1,12 +1,12 @@
 import { fleetGroupRecord, type FleetGroupRecord } from './fleetGroups';
 import { isStarSystemCoordinate } from './navigation';
-import { splitPursuitGroup, isValidPursuitAuthority, type NavigationState } from './navigationProjection';
+import { rebaseSplitPursuit, splitPursuitGroup, isValidPursuitAuthority, type NavigationState, type ShipLeftPlay } from './navigationProjection';
 import { planFleetGroupRejoins } from './fleetGroupOperations';
 export interface PartitionMember { readonly uid: string; readonly groupId: string; readonly shipId: string | null }
 
 /** A facilitator confirms physical partitions after movement; no client chooses its audience. */
 export function planFleetPartition(navigation: NavigationState, groups: readonly FleetGroupRecord[],
-  members: readonly PartitionMember[], activeVesselIds: readonly string[]) {
+  members: readonly PartitionMember[], activeVesselIds: readonly string[], leftPlay: ShipLeftPlay = () => false) {
   const vesselIds = groups.flatMap(group => group.vesselIds);
   const memberIds = groups.flatMap(group => group.memberUids);
   if (!groups.length || groups.some(group => !fleetGroupRecord(group) || !/^fleet-[1-9][0-9]*$/.test(group.id)) ||
@@ -57,9 +57,11 @@ export function planFleetPartition(navigation: NavigationState, groups: readonly
     for (const partition of partitions.slice(1)) {
       nextNavigation = splitPursuitGroup(nextNavigation, group.id, [group.id, partition.id]);
     }
+    // Each part scores its own distance from 0000 (#629).
+    if (partitions.length > 1) nextNavigation = rebaseSplitPursuit(nextNavigation, group, partitions, leftPlay);
     nextGroups.push(...partitions);
   }
-  const reconciled = planFleetGroupRejoins(nextNavigation, nextGroups);
+  const reconciled = planFleetGroupRejoins(nextNavigation, nextGroups, leftPlay);
   const finalMemberGroups = Object.create(null) as Record<string, string>;
   for (const group of reconciled.groups) for (const uid of group.memberUids) finalMemberGroups[uid] = group.id;
   return { navigation: reconciled.navigation, groups: reconciled.groups,
