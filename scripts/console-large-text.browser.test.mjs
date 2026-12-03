@@ -3582,9 +3582,24 @@ async function dradisEffectProblems(engine, engineName, sfMonoWidth) {
           const problems = box.left < -0.5 || box.right > innerWidth + 0.5 || box.width < 120
             ? [`the panel spans ${Math.round(box.left)}-${Math.round(box.right)}px (${Math.round(box.width)}px wide)`] : [];
           const ownText = (part) => [...part.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+          const name = (part) => part.className || part.tagName.toLowerCase();
+          // Each part stays inside the panel, and nothing else (such as the compass) covers the panel.
+          for (const part of element.querySelectorAll('*')) {
+            const inner = part.getBoundingClientRect();
+            if (inner.width > 0 && (inner.left < box.left - 1 || inner.right > box.right + 1)) {
+              problems.push(`${name(part)} spans ${Math.round(inner.left)}-${Math.round(inner.right)}px outside the panel`);
+            }
+          }
+          const covered = [...element.querySelectorAll('p, button')].filter((part) => {
+            part.scrollIntoView({block: 'nearest'});
+            const inner = part.getBoundingClientRect();
+            const top = document.elementFromPoint(inner.left + inner.width / 2, inner.top + Math.min(inner.height, 20) / 2);
+            return inner.width > 0 && !element.contains(top);
+          });
+          problems.push(...covered.map((part) => `${name(part)} "${part.textContent.trim().slice(0, 24)}" is covered`));
           return problems.concat([element, ...element.querySelectorAll('*')]
             .filter((part) => ownText(part) && part.scrollWidth > part.clientWidth + 1)
-            .map((part) => `${part.className || part.tagName.toLowerCase()} shows ${part.clientWidth}px of ${part.scrollWidth}px`));
+            .map((part) => `${name(part)} shows ${part.clientWidth}px of ${part.scrollWidth}px`));
         });
         problems.push(...[...split.map(shownSplit), ...clipped]
           .map((problem) => `${engineName} ${scene.name} ${viewport.width}px: ${problem}`));
