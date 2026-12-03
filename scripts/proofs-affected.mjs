@@ -5,7 +5,8 @@
 // This module maps a change to the runners that call a changed callable or
 // read a changed projection, so the risk review and the release checklist can
 // rerun or waive each one. It prefers listing too many runners to missing one,
-// and prints what it cannot trace instead of dropping it.
+// and prints the changed files and writes it cannot trace instead of dropping
+// them. Its remaining blind spots are listed in docs/agents/proof-tooling.md.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -295,9 +296,14 @@ function describePath(node, source, bound, anyLiteral = false, depth = 0) {
     if (ts.isTemplateExpression(inner)) {
       for (const span of inner.templateSpans) merge(describePath(span.expression, source, bound, false, depth + 1));
     }
-  } else if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+  } else if (ts.isBinaryExpression(inner) && [ts.SyntaxKind.PlusToken, ts.SyntaxKind.QuestionQuestionToken,
+    ts.SyntaxKind.BarBarToken].includes(inner.operatorToken.kind)) {
+    // A concatenation, or a fallback such as `input.receiptPath ?? \`sessions/…\``.
     merge(describePath(inner.left, source, bound, anyLiteral, depth + 1));
     merge(describePath(inner.right, source, bound, anyLiteral, depth + 1));
+  } else if (ts.isConditionalExpression(inner)) {
+    merge(describePath(inner.whenTrue, source, bound, anyLiteral, depth + 1));
+    merge(describePath(inner.whenFalse, source, bound, anyLiteral, depth + 1));
   } else if (ts.isCallExpression(inner) && ts.isIdentifier(inner.expression)) {
     found.helpers.add(inner.expression.text);
   } else if (ts.isIdentifier(inner)) {
