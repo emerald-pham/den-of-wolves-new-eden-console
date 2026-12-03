@@ -6552,6 +6552,33 @@ export async function advanceWolfAttackToLongRange(
   }
 }
 
+export interface WolfAttackHoldRecheck {
+  readonly status: 'held' | 'released';
+  readonly sessionId: string;
+  readonly revision: number | null;
+}
+
+/** #624: run the held Wolf attack's lifecycle again once its cause is fixed. */
+export async function recheckWolfAttackHold(expectedRevision: number): Promise<WolfAttackHoldRecheck> {
+  const store = useSessionStore.getState();
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before re-checking the Wolf attack.');
+  requireFreshSessionAuthority('Reconnect before re-checking the Wolf attack.');
+  const sessionId = store.session.id;
+  await ensureSignedIn();
+  const payload = { sessionId, instanceId: store.gmInstance.id, expectedRevision };
+  const call = commandCallable<typeof payload, unknown>('recheckWolfAttackHold');
+  try {
+    const data = (await call(payload)).data as Partial<WolfAttackHoldRecheck> | null;
+    if (!data || data.sessionId !== sessionId || (data.status !== 'held' && data.status !== 'released')) {
+      throw new ClientGuardError('The server returned an invalid Wolf attack re-check.');
+    }
+    return { status: data.status, sessionId, revision: typeof data.revision === 'number' ? data.revision : null };
+  } catch (cause) {
+    useSessionStore.getState().setCommunicationError(interception(cause));
+    throw cause;
+  }
+}
+
 /** Read the active Dione Engineer's server-filtered Maliades launch state. */
 export async function getDioneMaliadesLaunch(): Promise<DioneMaliadesLaunchView> {
   const store = useSessionStore.getState();
@@ -8385,6 +8412,36 @@ export async function assignWolfRangeTargets(
     }
     if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
       throw new ClientGuardError('The Executive Officer session or authority changed before targets committed.');
+    }
+    return reply;
+  } catch (cause) {
+    useSessionStore.getState().setCommunicationError(interception(cause));
+    throw cause;
+  }
+}
+
+/**
+ * #635: the facilitator's release of a range whose locked dice belong to a former
+ * Battle Sheet operator. The dice resolve with no target assignment.
+ */
+export async function releaseWolfRangeLock(
+  range: WolfAttackRange, turn: number, revision: number,
+): Promise<WolfRangeTargetAssignmentResult> {
+  const store = useSessionStore.getState();
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before releasing a Wolf range.');
+  requireFreshSessionAuthority('Reconnect before releasing a Wolf range.');
+  const sessionId = store.session.id;
+  await ensureSignedIn();
+  const requestId = commandId();
+  const payload = {
+    sessionId, instanceId: store.gmInstance.id, requestId, expectedTurn: turn, expectedRevision: revision, range,
+  };
+  const call = commandCallable<typeof payload, unknown>('releaseWolfRangeLock');
+  try {
+    const reply = wolfRangeTargetAssignmentResultReply((await call(payload)).data);
+    if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
+        reply.revision !== revision + 1 || reply.fromStep !== range) {
+      throw new ClientGuardError('The server returned an invalid Wolf range release receipt.');
     }
     return reply;
   } catch (cause) {

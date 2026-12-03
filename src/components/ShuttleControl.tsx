@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { subscribeConnectedPlayers, subscribeShuttleDeparture } from '@/lib/firestore';
+import { subscribeConnectedPlayers, subscribeSessionPlayers, subscribeShuttleDeparture } from '@/lib/firestore';
 import { transferShuttleControlAction } from '@/lib/shuttleControlService';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
@@ -261,6 +261,9 @@ export default function ShuttleControl({ control }: Props) {
   const resumeGeneration = useResumeGeneration();
   const [deadlineClock, setDeadlineClock] = useState(() => Date.now());
   const [players, setPlayers] = useState<readonly Player[]>([]);
+  // #624: the GM-only full roster, null until a server roster (which always
+  // carries the facilitator's own record) has arrived.
+  const [sessionRoster, setSessionRoster] = useState<readonly Player[] | null>(null);
   const [targetUid, setTargetUid] = useState('');
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState('');
@@ -555,6 +558,12 @@ export default function ShuttleControl({ control }: Props) {
   useEffect(() => subscribeConnectedPlayers(session.id, setPlayers), [
     me.fleetGroupId, me.role, me.sessionId, me.uid, resumeGeneration, session.id,
   ]);
+  useEffect(() => {
+    setSessionRoster(null);
+    if (me.role !== 'gm') return undefined;
+    return subscribeSessionPlayers(session.id, (roster) =>
+      setSessionRoster(roster.some((player) => player.uid === me.uid) ? roster : null));
+  }, [me.role, me.uid, resumeGeneration, session.id]);
   useEffect(() => subscribeShuttleDeparture(
     session.id,
     control.shuttleId,
@@ -657,11 +666,13 @@ export default function ShuttleControl({ control }: Props) {
   const holder = players.find((player) => player.uid === control.holderUid);
   const targets = useMemo(() => players.filter((player) =>
     player.role === 'player' && player.uid !== control.holderUid), [control.holderUid, players]);
-  // #624: with nobody seated in the printed owner's role, the facilitator's
-  // reclaim leaves the craft with no holder, as it starts. The server decides.
-  const ownerRoleUnseated = me.role === 'gm' && !players.some((player) => player.role === 'player' &&
-    (player.assignedRoleId || (player.activeConsoleRoleId === 'press-officer' ? 'press-officer' : null)) ===
-      control.ownerRoleId);
+  // #624: with nobody seated in the printed owner's role, connected or not,
+  // the facilitator's reclaim leaves the craft with no holder, as it starts.
+  // Nothing is offered until the full roster has loaded; the server decides.
+  const ownerRoleUnseated = me.role === 'gm' && sessionRoster !== null &&
+    !sessionRoster.some((player) => player.role === 'player' &&
+      (player.assignedRoleId || (player.activeConsoleRoleId === 'press-officer' ? 'press-officer' : null)) ===
+        control.ownerRoleId);
 
   async function submit(action: 'handoff' | 'reclaim'): Promise<void> {
     if (busy) return;

@@ -41,6 +41,7 @@ import { RESOURCE_DEFINITIONS, resourcesForShip, type ResourceId } from '@/data/
 import { AEGIS_FIGHTER_WING_CAPACITY, FIGHTER_WING_IDS } from '@/data/aegisConsoles';
 import { consoleSabotageTargetsForShip } from '@/data/consoleSabotageTargets';
 import { SHIPS, SMALL_SHIPS } from '@/data/ships';
+import { SHUTTLECRAFT } from '@/data/shuttles';
 import { ORIGIN_GALACTIC_COORDINATE } from '@/data/ships';
 import { activeFleetShipIds, CONSOLE_ROLES, DEFAULT_ACTIVE_ROLE_IDS } from '@/data/roles';
 import {
@@ -86,6 +87,8 @@ import {
   stageWolfAttackPreparation,
   declareWolfAttack as declareWolfAttackCommand,
   advanceWolfAttackToLongRange as advanceWolfAttackToLongRangeCommand,
+  recheckWolfAttackHold as recheckWolfAttackHoldCommand,
+  releaseWolfRangeLock as releaseWolfRangeLockCommand,
   startWolfConsoleVisit,
   resolveWolfConsoleSabotage,
   replayTurnStartAnnouncement,
@@ -129,6 +132,7 @@ import type {
   Player,
   SmallShipId,
   WolfAttackPreparationModifierId,
+  WolfAttackRange,
   WolfAttackWindowStatus,
   WolfClueDisclosure,
   ArbourVision,
@@ -519,6 +523,10 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const [wolfThreatOptionsLoading, setWolfThreatOptionsLoading] = useState(false);
   const [wolfThreatSourceId, setWolfThreatSourceId] = useState('');
   const [wolfStageAdvanceMutation, setWolfStageAdvanceMutation] = useState(false);
+  const [wolfRecheckMutation, setWolfRecheckMutation] = useState(false);
+  const [wolfRecheckMessage, setWolfRecheckMessage] = useState<string | null>(null);
+  const [wolfRangeReleaseMutation, setWolfRangeReleaseMutation] = useState(false);
+  const [wolfRangeReleaseMessage, setWolfRangeReleaseMessage] = useState<string | null>(null);
   const [wolfStageAdvanceMessage, setWolfStageAdvanceMessage] = useState<string | null>(null);
   const [wolfRecoveryReason, setWolfRecoveryReason] = useState('');
   const [wolfRecoveryConfirmed, setWolfRecoveryConfirmed] = useState(false);
@@ -2247,6 +2255,38 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     }
   }
 
+  // #624: run the held attack's lifecycle again once its cause has been fixed.
+  async function recheckWolfAttackHold(revision: number): Promise<void> {
+    if (wolfRecheckMutation) return;
+    setWolfRecheckMutation(true);
+    setWolfRecheckMessage(null);
+    try {
+      const result = await recheckWolfAttackHoldCommand(revision);
+      setWolfRecheckMessage(result.status === 'released'
+        ? 'Hold released // the attack continues.'
+        : 'Still held // fix the cause named above, then re-check.');
+    } catch {
+      setWolfRecheckMessage('Re-check failed // refresh the live GM state and retry.');
+    } finally {
+      setWolfRecheckMutation(false);
+    }
+  }
+
+  // #635: release a range whose locked dice belong to a former Battle Sheet operator.
+  async function releaseWolfRange(range: WolfAttackRange, turn: number, revision: number): Promise<void> {
+    if (wolfRangeReleaseMutation) return;
+    setWolfRangeReleaseMutation(true);
+    setWolfRangeReleaseMessage(null);
+    try {
+      await releaseWolfRangeLockCommand(range, turn, revision);
+      setWolfRangeReleaseMessage('Range released // its locked dice resolved with no targets.');
+    } catch {
+      setWolfRangeReleaseMessage('Release failed // refresh the live GM state and retry.');
+    } finally {
+      setWolfRangeReleaseMutation(false);
+    }
+  }
+
   async function saveCensusNote(targetUid: string): Promise<void> {
     if (endgameEvaluation || !loyaltyCensus || censusNoteMutationUid !== null) return;
     setCensusNoteMutationUid(targetUid);
@@ -2591,6 +2631,28 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     }
   }
 
+  // #630: craft lost with destroyed ships, read from the GM-only session record.
+  const lostCraft = Object.values(session?.lostShuttles ?? {}).map((entry) => ({
+    shuttleId: entry.shuttleId,
+    craftName: SHUTTLECRAFT.find((craft) => craft.id === entry.shuttleId)?.shortName ?? entry.shuttleId,
+    shipName: [...SHIPS, ...SMALL_SHIPS].find((ship) => ship.id === entry.destroyedHostShipId)?.name ??
+      entry.destroyedHostShipId,
+  }));
+
+  // #630 (capy2 G1): craft retained by a crew member whose console the ship's
+  // loss closed return to play only through a replacement role.
+  const strandedRetainedCraft = Object.values(session?.retainedShuttles ?? {}).flatMap((entry) => {
+    const holder = allPlayers.find((player) => player.uid === entry.holderUid);
+    if (!holder?.escapeState) return [];
+    return [{
+      shuttleId: entry.shuttleId,
+      craftName: SHUTTLECRAFT.find((craft) => craft.id === entry.shuttleId)?.shortName ?? entry.shuttleId,
+      holderName: holder.displayName,
+      shipName: [...SHIPS, ...SMALL_SHIPS].find((ship) => ship.id === holder.escapeState?.shipId)?.name ??
+        holder.escapeState.shipId,
+    }];
+  });
+
   const wolfAftermathView = wolfAttackState
     ? projectWolfAttackGmAftermathView(wolfAttackState, session?.shipDamage, {
       shuttleDockings: session?.shuttleDockings,
@@ -2772,6 +2834,27 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <p>Fleet partition unconfirmed // the cycle will hold at Advance</p>
                 <p>{FLEET_PARTITION_HOLD.reason}</p>
                 <p>{FLEET_PARTITION_HOLD.remedy}</p>
+              </section>
+            )}
+            {lostCraft.length > 0 && (
+              <section className="gm-event-alert" aria-label="Craft lost with destroyed ships">
+                <p>Craft lost // no living ship of their group could take them</p>
+                <ul>
+                  {lostCraft.map((entry) => <li key={entry.shuttleId}>
+                    {entry.craftName} // lost with {entry.shipName}
+                  </li>)}
+                </ul>
+              </section>
+            )}
+            {strandedRetainedCraft.length > 0 && (
+              <section className="gm-event-alert" aria-label="Craft held by crew of lost ships">
+                <p>Craft without a live holder // their holders' consoles closed with their ship</p>
+                <ul>
+                  {strandedRetainedCraft.map((entry) => <li key={entry.shuttleId}>
+                    {entry.craftName} // held by {entry.holderName}, whose console {entry.shipName}'s loss closed
+                  </li>)}
+                </ul>
+                <p>Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.</p>
               </section>
             )}
             {partitionHoldTurn === currentTurn && (
@@ -3014,6 +3097,34 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <p>Attack held // {wolfAttackState.resolutionBlocker.step ?? wolfAttackState.currentStep}</p>
                   <p>{wolfAttackState.resolutionBlocker.message}</p>
                   {wolfAttackState.resolutionBlocker.remedy && <p>{wolfAttackState.resolutionBlocker.remedy}</p>}
+                  <div className="gm-turn-control__actions">
+                    <button className="cic-action-button" type="button"
+                      disabled={wolfRecheckMutation || !local || connection !== 'live'}
+                      onClick={() => void recheckWolfAttackHold(wolfAttackState.revision)}>
+                      {wolfRecheckMutation ? 'Re-checking attack…' : 'Re-check attack'}
+                    </button>
+                  </div>
+                  {wolfRecheckMessage && <p role="status">{wolfRecheckMessage}</p>}
+                </section>
+              )}
+              {wolfAttackState?.status === 'declared' &&
+                wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
+                wolfAttackState.decisionSummary.range.reason === 'lock-holder-not-operator' && (
+                <section className="gm-event-alert gm-event-alert--critical" aria-label="Range release">
+                  <p>Range held // {wolfAttackState.decisionSummary.range.range.replace('-range', ' range')}</p>
+                  <p>The Battle Sheet changed hands after these dice were locked, so nobody can assign their targets.</p>
+                  <p>Release range resolves the locked dice with no targets, and the attack continues.</p>
+                  <div className="gm-turn-control__actions">
+                    <button className="cic-action-button" type="button"
+                      disabled={wolfRangeReleaseMutation || !local || connection !== 'live'}
+                      onClick={() => {
+                        const range = wolfAttackState.decisionSummary?.range?.range;
+                        if (range) void releaseWolfRange(range, wolfAttackState.turn, wolfAttackState.revision);
+                      }}>
+                      {wolfRangeReleaseMutation ? 'Releasing range…' : 'Release range'}
+                    </button>
+                  </div>
+                  {wolfRangeReleaseMessage && <p role="status">{wolfRangeReleaseMessage}</p>}
                 </section>
               )}
               {wolfAttackState?.currentStep === 'targeting' && (

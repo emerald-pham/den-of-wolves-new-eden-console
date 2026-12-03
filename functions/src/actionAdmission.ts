@@ -258,6 +258,23 @@ export const ACTION_ADMISSION = {
       'transaction and advances a step only while the attack\'s turn and revision match the live session in its ' +
       'restricted airspace phase with no timer pause, otherwise it changes nothing.',
   },
+  releaseWolfRangeLock: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: { exception: 'Requires the declared attack at the requested range step, its dice locked by ' +
+      'someone who no longer operates the AEGIS Battle Sheet (#635).' },
+    revision: 'required',
+    revisionFields: ['expectedTurn', 'expectedRevision'],
+    callSite: 'Session phase must be active. Resolves the locked dice with no target assignment (635-A1); ' +
+      'targets a launched source committed for itself stand.',
+  },
+  recheckWolfAttackHold: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: { exception: 'Requires a declared attack whose hold stands at its current revision (#624).' },
+    revision: 'required',
+    revisionFields: ['expectedRevision'],
+    callSite: 'Session phase must be active. Writes nothing itself; after its transaction it runs the Wolf ' +
+      'attack lifecycle, which advances the attack or leaves the same hold, recorded once (#624).',
+  },
   advanceWolfAttackToLongRange: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: { exception: 'Requires a declared attack in its targeting step (reasoned recovery ' +

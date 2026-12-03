@@ -95,6 +95,7 @@ import {
   passAegisCommandAndControl,
   launchPdfEscortWing as launchPdfEscortWingCommand,
   launchDioneMaliades,
+  releaseWolfRangeLock,
 } from './index';
 import { initialFighterWingCounts } from './fighterWings';
 import { beginPdfEscortWingAttack, initialPdfEscortWingState, launchPdfEscortWing } from './pdfEscortWingState';
@@ -1232,6 +1233,58 @@ it('locks one server-generated Long Range attack once and assigns it without rer
   expect(after.revision).toBe(lockedRevision + 1);
   expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/target-long-1'))
     .toMatchObject({ type: 'wolf-range-target-assignment', fromStep: 'long-range', toStep: 'medium-range' });
+});
+
+it('#635 lets the facilitator release a range whose locked dice belong to a former Battle Sheet operator', async () => {
+  await commitWolfRangeActionChoice.run(request({
+    sessionId: 's1', requestId: 'lock-long-635', expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+  }));
+  const lockedRevision = testState.documents.get('sessions/s1/wolfAttackState/current')!.revision as number;
+  put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true });
+  put('sessions/s1/gmInstances/gm-1', { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  const release = (uid: string, requestId: string, expectedRevision = lockedRevision) => releaseWolfRangeLock.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId, expectedTurn: 1, expectedRevision, range: 'long-range',
+  }, uid));
+
+  // While the locking operator still operates the Battle Sheet, the facilitator cannot take the choice away.
+  await expect(release('gm-1', 'release-too-early')).rejects.toMatchObject({ code: 'failed-precondition' });
+
+  // The Battle Sheet changes hands after the lock: the new operator is refused by the lock's owner check.
+  testState.documents.delete('sessions/s1/players/xo-1');
+  put('sessions/s1/players/xo-2', { uid: 'xo-2', role: 'player', connected: true,
+    assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer', fleetGroupId: 'fleet-1' });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: ['xo-2'], memberShipIds: { 'xo-2': 'aegis' } });
+  await expect(assignWolfRangeTargets.run(request({
+    sessionId: 's1', requestId: 'new-operator-assign', expectedTurn: 1, expectedRevision: lockedRevision,
+    range: 'long-range', assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }],
+  }, 'xo-2'))).rejects.toMatchObject({ code: 'failed-precondition' });
+
+  // The facilitator's attack summary names the hold.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const held = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(held.decisionSummary).toMatchObject({
+    range: { range: 'long-range', status: 'targets-required', reason: 'lock-holder-not-operator' },
+  });
+  const heldRevision = held.revision as number;
+
+  // Only a verified facilitator releases it.
+  await expect(release('xo-2', 'release-by-player', heldRevision)).rejects.toBeDefined();
+  const released = await release('gm-1', 'release-635', heldRevision);
+  expect(released).toMatchObject({ status: 'committed', fromStep: 'long-range', currentStep: 'medium-range',
+    committedContacts: 0 });
+  // 635-A1: the locked dice resolve with no target assignment, and no die is drawn again.
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+  const after = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(after.currentStep).toBe('medium-range');
+  expect(after.combatRoster).toEqual(held.combatRoster);
+  expect(after.rangeReceipts).toEqual([expect.objectContaining({ range: 'long-range',
+    assignments: [{ actionId: 'aegis-missile-launchers-long', targetInstanceIds: [] }],
+    destroyedInstanceIds: [] })]);
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/release-635'))
+    .toMatchObject({ type: 'wolf-range-lock-release', actorUid: 'gm-1', fromStep: 'long-range', toStep: 'medium-range',
+      lockActorUid: 'xo-1' });
 });
 
 it('reconstructs a partially selected Medium Range lock after an entitled reconnect', async () => {

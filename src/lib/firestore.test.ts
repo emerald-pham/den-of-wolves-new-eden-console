@@ -599,6 +599,23 @@ it('hydrates retained shuttle custody without resurrecting its destroyed-host do
     docking.shuttleId === 'snn-press-shuttle')).toBe(false);
 });
 
+it('hydrates the facilitator record of craft lost with destroyed ships and drops malformed entries (#630)', () => {
+  const session = sessionFrom('lost-craft', {
+    ...sessionData(20),
+    lostShuttles: {
+      'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione',
+        lostAt: '2026-09-21T09:30:00.000Z' },
+      philia: { shuttleId: 'starlight', destroyedHostShipId: 'dione', lostAt: '2026-09-21T09:30:00.000Z' },
+      forged: { shuttleId: 'forged', destroyedHostShipId: 'dione', lostAt: '2026-09-21T09:30:00.000Z' },
+    },
+  });
+  expect(session.lostShuttles).toEqual({
+    'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione',
+      lostAt: '2026-09-21T09:30:00.000Z' },
+  });
+  expect(sessionFrom('none', sessionData(8)).lostShuttles).toEqual({});
+});
+
 it('hydrates pending attack Scrap pickups and drops malformed entries', () => {
   const session = sessionFrom('pickups', {
     ...sessionData(8),
@@ -6051,6 +6068,34 @@ it('delivers a summary that places AEGIS in the other part of a split fleet (#65
   const summary = { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
     commandAndControl: { status: 'unavailable', actors: [], reason: 'aegis-in-other-part' }, forceField: { status: 'not-needed' },
     range: { range: 'long-range', status: 'pending', actors: [], actionCount: 1, reason: 'aegis-in-other-part' } };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state, decisionSummary: summary }) });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+});
+
+// #635: a range whose locked dice belong to a former Battle Sheet operator waits on the facilitator.
+it('delivers a summary naming a range held for a former Battle Sheet operator (#635)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['dione', 'icebreaker', 'quellon'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'long-range', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-split', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const summary = { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+    commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+    range: { range: 'long-range', status: 'targets-required', actors: [], actionCount: 1, selectedActionCount: 1,
+      reason: 'lock-holder-not-operator' } };
   callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state, decisionSummary: summary }) });
   expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
 });

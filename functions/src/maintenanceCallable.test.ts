@@ -702,6 +702,9 @@ const data = { sessionId: 's1', shipId: 'aegis', requestId: 'maintenance-base', 
 
 function setEnvironmentalHistoryAuthority() {
   mock.activeVesselIds = ['aegis'];
+  // An AEGIS-only fleet carries an explicit (empty) craft manifest, as a live
+  // session does; the role defaults would place craft on ships outside it.
+  mock.shuttleDockings = [];
   mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] }];
   mock.discoveryPlayers = [{
     id: 'u1',
@@ -1391,6 +1394,37 @@ it('#630 refuses a riot before any die when a crew member\'s escape record is ma
   expect(maintenance.session).toEqual(before);
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #630: the begin step's environmental hazard (an Ion Nebula, an Unstable
+// Star) draws ship damage, which can destroy the ship. At a hazard location the
+// same readiness checks as the riot run before any die is drawn.
+it('#630 refuses the begin step at a hazard over a broken craft custody record before any die is drawn', async () => {
+  const maintenance = riotReadinessFixture();
+  maintenance.session.maintenanceCycles = {};
+  mock.navigation = environmentalNavigation('1096', {
+    shipGalacticCoordinates: { aegis: '1096', dione: '1096' }, shipNavigationLogs: { aegis: [], dione: [] },
+  });
+  for (const player of mock.discoveryPlayers) player.fields = { ...player.fields, fleetGroupId: 'fleet-1' };
+  (maintenance.session.shuttleControl as Record<string, Record<string, unknown>>).starlight!.holderUid = 'ghost';
+  const before = structuredClone(maintenance.session);
+
+  await expect(runMaintenance.run(request({
+    ...data, requestId: 'begin-hazard-before-roll',
+  }))).rejects.toThrow(/Starlight custody record does not match/);
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(maintenance.session).toEqual(before);
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('#630 runs the begin step away from any hazard without a craft readiness check', async () => {
+  const maintenance = riotReadinessFixture();
+  maintenance.session.maintenanceCycles = {};
+  (maintenance.session.shuttleControl as Record<string, Record<string, unknown>>).starlight!.holderUid = 'ghost';
+
+  await expect(runMaintenance.run(request({ ...data, requestId: 'begin-no-hazard' })))
+    .resolves.toMatchObject({ cycle: { step: 1 } });
 });
 
 it('holds an exhausted Capybara riot draw without maintenance or audit writes', async () => {
