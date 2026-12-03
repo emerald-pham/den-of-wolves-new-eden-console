@@ -42,7 +42,8 @@ import { RESOURCE_DEFINITIONS, resourcesForShip, type ResourceId } from '@/data/
 import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
 import { AEGIS_FIGHTER_WING_CAPACITY, FIGHTER_WING_IDS } from '@/data/aegisConsoles';
 import { consoleSabotageTargetsForShip } from '@/data/consoleSabotageTargets';
-import { SHIPS, SMALL_SHIPS } from '@/data/ships';
+import { findVessel, SHIPS, SMALL_SHIPS } from '@/data/ships';
+import { repairCrewEscapeRecord } from '@/lib/escapeRecordRepairService';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import { ORIGIN_GALACTIC_COORDINATE } from '@/data/ships';
 import { activeFleetShipIds, CONSOLE_ROLES, DEFAULT_ACTIVE_ROLE_IDS } from '@/data/roles';
@@ -114,6 +115,7 @@ import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { FLEET_PARTITION_HOLD, isFleetPartitionHold, normalizeCommandError } from '@/lib/commandErrors';
 import { unconfirmedFleetPartitionGroupIds } from '@/lib/fleetPartitionWarning';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { caughtErrorMessage } from '@/lib/commandClient';
 import {
   resetSessionWaiver,
   SESSION_WAIVER_RESET_EVENT,
@@ -531,6 +533,10 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const [replacementRevision, setReplacementRevision] = useState(0);
   const [replacementSetupRevision, setReplacementSetupRevision] = useState(0);
   const [replacementMessage, setReplacementMessage] = useState<string | null>(null);
+  // #620: a confirmed repair of a crew member's escape record that no longer reads.
+  const [escapeRepairConfirmUid, setEscapeRepairConfirmUid] = useState<string | null>(null);
+  const [escapeRepairBusy, setEscapeRepairBusy] = useState(false);
+  const [escapeRepairMessage, setEscapeRepairMessage] = useState<string | null>(null);
   const [replacementDecisionAttribution, setReplacementDecisionAttribution] = useState<{
     readonly actorUid: string;
     readonly recordedAt: string;
@@ -951,7 +957,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     normalizeDisplayName(left.displayName).localeCompare(normalizeDisplayName(right.displayName)));
   const replacementCandidates = allPlayers
     .filter((player) => player.role === 'player' &&
-      (!player.replacementRoleId || player.escapeState !== undefined))
+      (!player.replacementRoleId || player.escapeState !== undefined || player.escapeStateMalformed === true))
     .sort((left, right) => normalizeDisplayName(left.displayName).localeCompare(normalizeDisplayName(right.displayName)));
   const replacementEligibilityByUid = new Map(
     replacementEligibility
@@ -1509,6 +1515,28 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       setReplacementMessage('ELIGIBILITY REJECTED // active GM authority required');
     } finally {
       setReplacementBusy(false);
+    }
+  }
+
+  async function repairEscapeRecord(target: { readonly uid: string; readonly displayName?: string }): Promise<void> {
+    if (escapeRepairConfirmUid !== target.uid) {
+      setEscapeRepairConfirmUid(target.uid);
+      setEscapeRepairMessage(null);
+      return;
+    }
+    setEscapeRepairConfirmUid(null);
+    setEscapeRepairBusy(true);
+    const name = normalizeDisplayName(target.displayName);
+    try {
+      const result = await repairCrewEscapeRecord(commands.transport, target.uid);
+      const ship = findVessel(result.shipId)?.name ?? result.shipId;
+      setEscapeRepairMessage(result.outcome === 'restored'
+        ? `Escape record repaired // ${name} returns to the escape choice for the ${ship}.`
+        : `Escape record repaired // ${name} holds no lost ship, so the record was cleared.`);
+    } catch (error) {
+      setEscapeRepairMessage(caughtErrorMessage(error, 'The escape record repair was refused. Refresh the roster and try again.'));
+    } finally {
+      setEscapeRepairBusy(false);
     }
   }
 
@@ -4652,6 +4680,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       setReplacementSetupRevision(session.setupRevision ?? 0);
                       setReplacementDecisionAttribution(null);
                       setReplacementMessage(null);
+                      setEscapeRepairConfirmUid(null);
+                      setEscapeRepairMessage(null);
                     }}
                   >
                     <option value="">Select a player</option>
@@ -4659,6 +4689,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       <option key={player.uid} value={player.uid}>
                         {normalizeDisplayName(player.displayName)}
                         {player.escapeState ? ` // ESCAPE ${player.escapeState.status.toUpperCase()}` : ''}
+                        {player.escapeStateMalformed ? ' // ESCAPE RECORD UNREADABLE' : ''}
                         {player.connected === false ? ' // offline' : ''}
                       </option>
                     ))}
@@ -4707,6 +4738,34 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <p className="gm-player-roster__note" role="status" aria-live="polite">
                   {replacementMessage ?? 'No eligibility decision recorded for the selected player.'}
                 </p>
+                {(() => {
+                  const target = replacementCandidates.find((player) => player.uid === replacementTargetUid);
+                  if (!target?.escapeStateMalformed && !escapeRepairMessage) return null;
+                  const name = normalizeDisplayName(target?.displayName);
+                  const confirming = !!target && escapeRepairConfirmUid === target.uid;
+                  return (
+                    <div className="gm-escape-repair">
+                      {target?.escapeStateMalformed && <>
+                        <p className="gm-player-roster__hint">
+                          {name}&apos;s escape record cannot be read, so their replacement role and escape choice are
+                          refused. Repair rebuilds it on the server: a crew member who still holds a lost ship returns
+                          to that ship&apos;s escape choice; anyone else has the record cleared.
+                        </p>
+                        <button
+                          className={`gm-casting-board__action cic-action-button${confirming ? ' cic-action-button--confirm' : ''}`}
+                          type="button"
+                          disabled={escapeRepairBusy}
+                          onBlur={() => setEscapeRepairConfirmUid(null)}
+                          onKeyDown={(event) => { if (event.key === 'Escape') setEscapeRepairConfirmUid(null); }}
+                          onClick={() => void repairEscapeRecord(target)}
+                        >
+                          {escapeRepairBusy ? 'Repairing…' : confirming ? `ARE YOU SURE? // Repair ${name}'s escape record` : 'Repair escape record'}
+                        </button>
+                      </>}
+                      {escapeRepairMessage && <p className="gm-player-roster__note" role="status">{escapeRepairMessage}</p>}
+                    </div>
+                  );
+                })()}
                 {replacementDecisionAttribution && (
                   <DecisionAttribution
                     source="Facilitator replacement decision"

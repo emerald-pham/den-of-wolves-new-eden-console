@@ -3887,7 +3887,8 @@ function playerFrom(
       : {}),
     ...(parsedFleetGroupId !== undefined ? { fleetGroupId: parsedFleetGroupId } : {}),
     ...(parsedEscapeState?.shipId && parsedEscapeState.destructionEventId
-      ? { escapeState: parsedEscapeState as PlayerEscapeState } : {}),
+      ? { escapeState: parsedEscapeState as PlayerEscapeState }
+      : data.escapeState != null ? { escapeStateMalformed: true as const } : {}),
     ...(candidateDispositionFrom(data.candidateDisposition) ?? {}),
     ...(typeof data.connected === 'boolean' ? { connected: data.connected } : {}),
     ...(includeLastSeenAt && lastSeenAtPresent

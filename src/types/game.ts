@@ -2597,6 +2597,8 @@ export interface Player {
   /** Server-owned group identity used to scope the current operational roster; group documents remain private. */
   readonly fleetGroupId?: GroupId | null;
   readonly escapeState?: PlayerEscapeState;
+  /** #620: a stored escape record is present but no longer reads; the facilitator can repair it. */
+  readonly escapeStateMalformed?: true;
   /** This player's own committed candidate result, written by the server for their ship's crew. */
   readonly candidateDisposition?: PlayerCandidateDisposition;
   readonly joinedAt: Timestamp;
