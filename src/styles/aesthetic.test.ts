@@ -808,6 +808,13 @@ it('sets the pursuit receipt at the operational reading size', () => {
   expect(css).toMatch(/\.pursuit-tracker__receipt\s*\{[^}]*color: var\(--cic-ink\);[^}]*font-size: 0\.875rem;/);
 });
 
+// #620: the facilitator reads each part's pursuit receipt on its group card as the same
+// operational sentence the part reads, not as an uppercase mono label.
+it('sets the facilitator\'s per-part pursuit receipt at the operational reading size', () => {
+  const css = readFileSync(join(SRC, 'styles', 'starmap.css'), 'utf8');
+  expect(css).toMatch(/\.gm-starmap__group-receipt\s*\{[^}]*color: var\(--cic-ink\);[^}]*font-size: 0\.875rem;/);
+});
+
 // The phone blocks (`@media (max-width: 42rem)`) only cap enlarged text; jsdom applies
 // no media query, so their rules are checked on their own: a system value there may
 // only stop growing at a width-relative size, keeping 0.875rem at default text.
