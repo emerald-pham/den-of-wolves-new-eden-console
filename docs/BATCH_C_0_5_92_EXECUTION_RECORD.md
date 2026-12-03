@@ -53,10 +53,16 @@ and live-site gameplay are not part of this record.
   facilitator rulings have separate receipt lists, each ruling with its choice
   and committed result; older receipts regain their detail on replay (#115,
   #114).
-- **Station loss is clearer.** The station chooser scrolls every station clear
-  of the notice on any screen, an action queued after the loss says it was not
-  completed, and a claim answered after leaving a session no longer warns in
-  the next one (#502).
+- **Station loss is clearer.** At the standard text size on phones and
+  desktops the station chooser scrolls every station clear of the notice, an
+  action queued after the loss says it was not completed, and a claim answered
+  after leaving a session no longer warns in the next one (#502). At 200% text
+  on phones and in short landscape the notice still covers the last station
+  (typography mn-2, below).
+- **A mutiny no longer blocks the AEGIS riot.** A captain swap now moves the
+  swapped roles' craft custody to their new holders, and a custody left stale
+  by an earlier swap no longer refuses a riot die (#630; no changelog line, see
+  [Mutiny custody repair](#mutiny-custody-repair)).
 - **Held late joiners read no part's candidate reveals** (#654, risk review 3
   of batch A, S10). Not player-visible: the console never showed them.
 
@@ -95,6 +101,7 @@ prompt status changed in this batch; ticket closeouts follow deployment.
 | 2 | `f4392f8ca` | Approved; R2-S1, R2-S2, R2-N1 | Repaired (`ticket/630-review-fixes-2`) |
 | 3 | `653fb75eb` | No blocker; R3-S1 (GM operability), R3-N1–N4 | R3-S1, N1, N2, N4 repaired (`ticket/635-release-clarity`); R3-N3 open |
 | 4 | `2dfab0bdc` | APPROVED, 0 blockers; R4-S1, R4-N1–N3. The reviewer checked that the commits after it, to `ba07784ed`, are release metadata and docs only | R4-S1 accepted as a known gap for 0.5.92 (below); R4-N1–N3 routed to batch D (#620) |
+| 5 | `1972825c8` | **Pending:** the mutiny custody repair (`8a662070a`, `c2ad64c54`, `1972825c8`) | — |
 
 R4-S1 (should-fix): a member held for placement mid-split can still read the
 holding part's Deep Nebula results and debrief candidate groups through
@@ -109,8 +116,54 @@ are not fixed in 0.5.92.
 
 ### Typography review
 
-**Pending: the independent typography review of the built candidate runs in
-parallel with release validation.**
+**SIGNED OFF on `ba07784ed`, no MJ.** The independent reviewer built the
+candidate and 0.5.91 and rendered them in the real app shell (`/gm`, the AEGIS
+Executive Officer and Admiral consoles, Shepherd, the station chooser and
+Settings) in Chromium and WebKit 2336, at 360x740, 390x844, 1440x900 and
+844x390, at 100% and 200% text, with full and reduced motion: 203 candidate
+runs and 48 comparator runs. Every changed surface paints in the console
+monospace (Menlo, SF Mono through `ui-monospace`), the lowest contrast is
+5.82:1, all 184 measured controls are at least 44px tall, every new control
+takes visible keyboard focus, and no page scrolls sideways. The typography
+release gate (14/14), font consistency (66/66), copy consistency and large
+text (61/61, WebKit included) passed on the candidate.
+
+- **mn-2** (repaired in the changelog): at 200% text on phones and at 844x390
+  the station-loss notice still covers the last station of the chooser, so the
+  changelog's "on any screen" was not true. `99e7af418` now claims the
+  clearance only at the standard text size on phones and desktops, which the
+  review confirmed. The layout gap itself goes to #617 (batch D).
+- **mn-1** (new lost-craft copy and the `lock-holder-away` reason split words
+  at 200% text on phones), **mn-3** (multi-step hold remedies in 11.52px bold
+  capitals), **nit-1** (the GM lost-craft alerts have no alert styling) and
+  **nit-2** (receipt list headings read as one) go to #617 (batch D). None is
+  worse than 0.5.91 on a surface 0.5.91 had.
+- The commits after `ba07784ed` change no client code apart from the changelog
+  wording, which copy consistency rechecks, so the sign-off holds.
+
+### Mutiny custody repair
+
+The full Base game stopped at Cycle 5 on `ba07784ed` (see
+[Release validation](#release-validation)). It was repaired on the
+integration branch before release, test first:
+
+| Commit | Kind | What |
+|---|---|---|
+| `8a662070a` | test | A mutiny swap moves the swapped roles' craft custody (`mutinyCallable`); a recorded swap does not block an AEGIS riot, and an unrelated stale owner still refuses before a die (`maintenanceCallable`). Red on its own commit: 2 failed, 147 passed |
+| `c2ad64c54` | fix | `shuttleControlAfterRoleSwaps` moves custody in `resolveShipMutiny`'s captain-swap mode; a malformed `shuttleControl` refuses the recovery. In the destruction transition, a stale owner is read as the swap only when a resolved mutiny's recorded captain swap pairs the stored owner with the role's one current holder |
+| `1972825c8` | test (runner) | The craft runner returns Shepherd to the fleet after the Ring repair, so batch A's #646 partition hold no longer stops its #606 case (a runner gap, not a product defect) |
+
+Loosening the pre-draw check to any seated member of the owner's group was
+rejected: the existing #624 and #611 wrong-owner tests pin that such a record
+must hold, and they pass unchanged. Authorization, rules, indexes and
+callables are unchanged. The mutiny lane's checks on `1972825c8`: Functions
+6,384/6,384, rules 218/218, lint 0 errors, the Functions build and
+`git diff --check`. The full Base game passed (session
+`6WCkO4JWu3U6gvpMXnC3`, about 45 minutes, unseeded dice, with AEGIS role-swap
+mutinies in Cycles 5 and 6), and the craft runner passed both cases (#611
+`ERRTNyYeuOSpNbH2FPpx`, #606 `LgEDEdhlLoXb8UIDOoL1`). No changelog line, by the
+coordinator's decision: the repair makes the entry's riot line hold after a
+captain swap.
 
 ## Recorded assumptions
 
@@ -228,6 +281,12 @@ Existing tests changed, by lane:
     (`dcc631808`); no behaviour change.
   - `facilitatorFeed.test.ts` helpers fill and check every slice so the new
     clearing assertions cannot pass vacuously.
+- **Mutiny custody repair.** Three tests were added (above); no existing unit
+  test changed. `scripts/test-pc10-7-craft.emulator.mjs` (`1972825c8`) now
+  moves Shepherd back to the fleet's system after the Ring repair, because
+  #646 holds the cycle advance while a lone ship sits elsewhere; confirming
+  the partition instead would split Shepherd out of the attacked group the
+  proof was written for.
 - **Batch A follow-ups and fixtures.** `App.test.tsx`'s Firestore mock gained
   `subscribeSessionPlayers` (`12b3063ea`); the fleet-groups runner's
   facilitator group-notes step matches main's batch A expectation after the
