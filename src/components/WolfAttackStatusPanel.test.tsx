@@ -201,6 +201,25 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     expect(lines).toContain('Short Range: Point-defence lasers rolled 1, 3: 1 hit of 1 damage.');
   });
 
+  // Batch D risk review 4, D4-1: the PDF Escort Wing's fighters follow the same
+  // Short Range rule as the AEGIS wings (a 1 or 2 destroys that fighter), and the
+  // server takes the fighter, so its faces line says so too. Medium Range costs nothing.
+  it('says a PDF Escort Wing 1 or 2 at Short Range cost a fighter (D4-1)', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', lockedDice: [
+      { range: 'medium', dice: [{ actionId: 'pdf-escort-wing-medium-0', sourceId: 'pdf-escort-wing',
+        faces: [2], hits: 0, damagePerHit: 1 }] },
+      { range: 'short', dice: [
+        { actionId: 'pdf-escort-wing-short-0', sourceId: 'pdf-escort-wing', faces: [2], hits: 0, damagePerHit: 1 },
+        { actionId: 'pdf-escort-wing-short-1', sourceId: 'pdf-escort-wing', faces: [5], hits: 1, damagePerHit: 1 },
+      ] },
+    ] }} />);
+    const lines = screen.getAllByRole('listitem').map((item) => item.textContent);
+    expect(lines).toContain('Medium Range: PDF Escort Wing rolled 2: 0 hits of 1 damage.');
+    expect(lines).toContain('Short Range: PDF Escort Wing rolled 2: 0 hits of 1 damage. ' +
+      'Each 1 or 2 at Short Range destroys a fighter: 1 fighter lost.');
+    expect(lines).toContain('Short Range: PDF Escort Wing rolled 5: 1 hit of 1 damage.');
+  });
+
   // Batch D risk review 3, N5: the cards are on the battle table before the
   // Gorgoneion chooses its Force Field, but no target is known yet.
   it('lists the Wolf cards without a target before Targeting, and says when the targets come (N5)', () => {
