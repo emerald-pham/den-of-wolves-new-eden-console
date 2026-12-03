@@ -1237,8 +1237,15 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
           assert.equal(ship.result?.[field], undefined, `${label}: ${field} leaked in a crew result.`);
         }
       }
+      // 613-A-parity: each ship rolls in the open, so the jumping group reads every committed face (1-6).
+      for (const ship of view.ships) {
+        if (ship.result?.face !== undefined) assert.ok(Number.isInteger(ship.result.face) && ship.result.face >= 1 &&
+          ship.result.face <= 6, `${label}: ${ship.shipId}'s open face is one d6 face.`);
+      }
       return { role: roleOf(actor), via: browserOf(actor) ? 'browser-sdk' : 'http', groupId, coordinate: view.coordinate,
-        keys: Object.keys(view).sort(), ships: view.ships.map(({ shipId, status, canAttempt }) => ({ shipId, status, canAttempt })) };
+        keys: Object.keys(view).sort(), ships: view.ships.map(({ shipId, status, canAttempt }) => ({ shipId, status, canAttempt })),
+        faces: Object.fromEntries(view.ships.filter((ship) => ship.result?.face !== undefined)
+          .map((ship) => [ship.shipId, ship.result.face])) };
     }
     function SHIP_CREW_OF(actor) {
       return Object.entries(SHIP_CREW).find(([, roleId]) => byRole(roleId) === actor)?.[0] ??
@@ -1371,8 +1378,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       };
       page.on('request', onRequest);
       await button.click();
-      await panel.getByText(/^CAPYBARA was lost in the Deep Nebula \/\/ \d+ fuel spent\.$/).first()
-        .waitFor({ state: 'visible', timeout: 90_000 }).catch(() => undefined);
+      // 613-A-parity: the crew panel reports the face the ship rolled in the open, never the bonus or total.
+      const status = panel.getByRole('status')
+        .filter({ hasText: /^CAPYBARA rolled [1-6] and was lost in the Deep Nebula \/\/ \d+ fuel spent\./ });
+      await status.waitFor({ state: 'visible', timeout: 90_000 });
+      lossEntry.panelStatus = (await status.innerText()).trim();
       page.off('request', onRequest);
       const original = sent[0];
       assert.ok(original?.requestId, 'The crew panel sent one attemptNebulaJump request.');
@@ -1380,6 +1390,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const attempt = lossState.attempts[LOSS_SHIP];
       assert.equal(attempt.outcome, 'lost', 'Two marks and no earlier loss cannot reach 9 on one d6.');
       assert.equal(attempt.requestId, original.requestId);
+      assert.equal(Number(lossEntry.panelStatus.match(/rolled ([1-6])/)?.[1]), attempt.die,
+        'The crew panel shows the committed die face.');
+      assert.doesNotMatch(lossEntry.panelStatus, /bonus|modifier|total|\+\s*\d/i,
+        'The crew panel never shows the hidden bonus, its count or the total.');
       const afterLoss = await now();
       assert.equal(afterLoss.shipDamage?.[LOSS_SHIP]?.destroyed, true, 'A lost ship is destroyed.');
       assert.equal(afterLoss.phase, 'active', 'One loss does not settle the fleet.');
@@ -1398,6 +1412,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const replay = await members.recycler.callable('attemptNebulaJump', original);
       assert.ok(replay.ok, `The original exact retry replays: ${replay.message}`);
       assert.equal(replay.result.outcome, 'lost');
+      assert.equal(replay.result.face, attempt.die, 'The replay returns the same open face.');
+      for (const field of ['die', 'total', 'scoutModifier', 'priorLosses', 'threshold']) {
+        assert.equal(replay.result[field], undefined, `The replay carries no ${field}.`);
+      }
       const afterReplay = await now();
       assert.equal(JSON.stringify({ attempt: (await nebulaState()).attempts[LOSS_SHIP], fuel: afterReplay.shipResources[LOSS_SHIP].fuel,
         revision: afterReplay.vesselActionRevisions?.[LOSS_SHIP] }), snapshotBefore, 'The retry changed nothing.');
@@ -1406,6 +1424,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       lossEntry.reload = { replay: replay.result.status ?? null, replayOutcome: replay.result.outcome,
         freshRequest: fresh.ok ? { status: fresh.result.status, outcome: fresh.result.outcome } : { refused: fresh.message } };
       await page.screenshot({ path: join(evidenceDirectory, 'v2-capybara-after-reload.png'), fullPage: true });
+      lossEntry.groupViewAfterLoss = await memberNebulaView(eo, 'Executive Officer after the Capybara loss');
+      assert.equal(lossEntry.groupViewAfterLoss.groupId, lossEntry.memberView.groupId, 'The AEGIS crew jumped with the Capybara.');
+      assert.equal(lossEntry.groupViewAfterLoss.faces[LOSS_SHIP], attempt.die,
+        'Another crew member of the jumping group reads the Capybara\'s open face.');
       attempts.push({ shipId: LOSS_SHIP, cycle: attempt.cycle, outcome: attempt.outcome, actor: 'capybara-recycler' });
       record('V2 Capybara lost in the Deep Nebula and replayed after reload', lossEntry);
     }
@@ -1440,6 +1462,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
           assert.equal(first[field], undefined, `${shipId}: the crew reply carries no ${field}.`);
         }
         const stored = (await nebulaState()).attempts[shipId];
+        assert.equal(first.face, stored.die, `${shipId}: the crew reply carries the open die face (613-A-parity).`);
         const after = await now();
         const last = index === remaining.length - 1;
         if (!last) assert.equal(after.phase, 'active', 'The fleet stays open while any ship has no Nebula result.');
@@ -1461,23 +1484,49 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
     assert.ok(snapshot, 'The settling attempt froze the debrief.');
     const finalNebula = await nebulaState();
     const debriefReads = {};
-    const memberRead = async (actor, label) => {
+    // 613-A-parity: each ship rolls its Deep Nebula die in the open, so the crew of the jumping fleet group reads
+    // every face of its own group's ships; another group reads none of them; the scouting bonus, the earlier-loss
+    // count and the total never reach a crew member.
+    const SECRET_FIELDS = /"(die|total|scoutModifier|priorLosses|threshold|bonus|modifier)"/;
+    const facesOf = (debrief) => Object.fromEntries((debrief?.candidate?.groups ?? []).flatMap((group) => group.rolls ?? [])
+      .filter((roll) => roll.face !== undefined && /-die$/.test(roll.id)).map((roll) => [roll.id.replace(/-die$/, ''), roll.face]));
+    // Like the server's explanation, each entry belongs to the ship's current group, else the group its attempt recorded.
+    const finalGroups = await fleetGroups();
+    const entryGroup = (shipId) => finalGroups.find((group) => group.vesselIds.includes(shipId))?.id ??
+      finalNebula.attempts[shipId]?.groupId;
+    const committedFaces = (groupId) => Object.fromEntries(Object.entries(finalNebula.attempts)
+      .filter(([shipId]) => entryGroup(shipId) === groupId).map(([shipId, committed]) => [shipId, committed.die]));
+    const memberRead = async (actor, label, shipId) => {
       const reply = await accepted(actor, 'getCurrentMemberSession', {});
       const debrief = reply.session?.debriefSnapshot ?? reply.debriefSnapshot ?? null;
       const text = JSON.stringify(debrief ?? {});
-      debriefReads[label] = { phase: reply.session?.phase ?? reply.phase ?? null, hasDebrief: Boolean(debrief),
-        mentionsDie: /"face"|"die"/.test(text), bytes: text.length };
+      const groupId = entryGroup(shipId);
+      debriefReads[label] = { phase: reply.session?.phase ?? reply.phase ?? null, hasDebrief: Boolean(debrief), groupId,
+        faces: facesOf(debrief), expectedFaces: committedFaces(groupId), secretFields: SECRET_FIELDS.test(text),
+        bytes: text.length };
       return debrief;
     };
-    await memberRead(eo, 'executive-officer');
-    await memberRead(byRole('shepherd-scientist'), 'shepherd-scientist');
+    await memberRead(eo, 'executive-officer', 'aegis');
+    await memberRead(byRole('shepherd-scientist'), 'shepherd-scientist', 'shepherd');
     const gmView = await accepted(gm, 'getCurrentMemberSession', {});
     debriefReads.gm = { phase: gmView.session?.phase ?? null, hasDebrief: Boolean(gmView.session?.debriefSnapshot),
-      mentionsDie: /"face"/.test(JSON.stringify(gmView.session?.debriefSnapshot ?? {})) };
+      faces: facesOf(gmView.session?.debriefSnapshot) };
+    const nebulaGroups = [...new Set(Object.keys(finalNebula.attempts).map(entryGroup))];
+    debriefReads.nebulaGroups = nebulaGroups;
     for (const label of ['executive-officer', 'shepherd-scientist']) {
-      assert.equal(debriefReads[label].hasDebrief, true, `${label} reads the entitled debrief.`);
-      assert.equal(debriefReads[label].mentionsDie, false, `${label}'s debrief keeps the die face for the facilitator.`);
+      const read = debriefReads[label];
+      assert.equal(read.hasDebrief, true, `${label} reads the entitled debrief.`);
+      assert.ok(Object.keys(read.expectedFaces).length > 0, `${label}'s group made the Deep Nebula jump.`);
+      assert.deepEqual(read.faces, read.expectedFaces, `${label} reads each open face of its own jumping group, and only those.`);
+      for (const other of nebulaGroups.filter((groupId) => groupId !== read.groupId)) {
+        for (const shipId of Object.keys(committedFaces(other))) {
+          assert.equal(read.faces[shipId], undefined, `${label} never reads another group's ${shipId} face.`);
+        }
+      }
+      assert.equal(read.secretFields, false, `${label}'s debrief carries no bonus, earlier-loss count or total.`);
     }
+    assert.deepEqual(debriefReads.gm.faces, Object.fromEntries(Object.entries(finalNebula.attempts)
+      .map(([shipId, committed]) => [shipId, committed.die])), 'The facilitator audit reads every committed face.');
     // The frozen explanation agrees with the committed attempts.
     evidence.debriefSnapshot = snapshot;
     await writeEvidence();
@@ -1515,16 +1564,22 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       races.push({ race: 'closeSession', phaseAfter: closed.phase, debriefUnchanged: true,
         replies: replies.map((reply, index) => ({ actor: index === 0 ? 'gm' : 'additional-gm', http: reply.status,
           phase: reply.result?.phase ?? null, committed: reply.result?.committed ?? null, error: reply.error?.message ?? null })) });
-      // The closed-history read: the facilitator's audit carries the die faces; a crew member's never does.
+      // The closed-history read: the facilitator's audit carries every die face; a crew member reads its own
+      // jumping group's open faces (613-A-parity) and never the bonus, the earlier-loss count or the total.
       const gmClosed = await accepted(gm, 'getCurrentMemberSession', {});
       const crewClosed = await accepted(eo, 'getCurrentMemberSession', {});
       debriefReads.closed = {
-        gm: { phase: gmClosed.session?.phase ?? null, faces: (JSON.stringify(gmClosed.session?.debriefSnapshot ?? {}).match(/"face"/g) ?? []).length },
+        gm: { phase: gmClosed.session?.phase ?? null, faces: facesOf(gmClosed.session?.debriefSnapshot) },
         executiveOfficer: { phase: crewClosed.session?.phase ?? null, hasDebrief: Boolean(crewClosed.session?.debriefSnapshot),
-          faces: (JSON.stringify(crewClosed.session?.debriefSnapshot ?? {}).match(/"face"/g) ?? []).length },
+          faces: facesOf(crewClosed.session?.debriefSnapshot),
+          secretFields: SECRET_FIELDS.test(JSON.stringify(crewClosed.session?.debriefSnapshot ?? {})) },
       };
-      assert.ok(debriefReads.closed.gm.faces > 0, 'The original facilitator reads the server die faces in the closed audit.');
-      assert.equal(debriefReads.closed.executiveOfficer.faces, 0, 'A crew member never reads a die face.');
+      assert.deepEqual(debriefReads.closed.gm.faces, debriefReads.gm.faces,
+        'The original facilitator reads every server die face in the closed audit.');
+      assert.deepEqual(debriefReads.closed.executiveOfficer.faces, debriefReads['executive-officer'].expectedFaces,
+        'A crew member reads its own jumping group\'s open faces in the closed history.');
+      assert.equal(debriefReads.closed.executiveOfficer.secretFields, false,
+        'A crew member never reads the bonus, the earlier-loss count or the total.');
       assert.equal(debriefReads.closed.executiveOfficer.hasDebrief, true);
       record('the debriefed session closed once; closed-history reads', { race: races.at(-1), reads: debriefReads.closed });
     }
