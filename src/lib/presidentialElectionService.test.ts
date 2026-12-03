@@ -2,7 +2,7 @@ import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { createCommandClient, type CommandClient } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
-import { castPresidentialBallot, resolvePresidentialElection } from './presidentialElectionService';
+import { castPresidentialBallot, configurePresidentialElection, resolvePresidentialElection } from './presidentialElectionService';
 
 let transport: InMemoryCommandTransport;
 let commands: CommandClient;
@@ -38,4 +38,18 @@ it('keeps the vacancy details of a refused resolution as its cause while its mes
     expectedRevision: 2 });
   expect(failure.message).toBe('The command could not be completed. Refresh the live state and try again.');
   expect(failure.cause).toBe(refusal);
+});
+
+it('sends the facilitator\'s explicit split-electorate confirmation only when given (#620)', async () => {
+  const policy = { eligibleVoterUids: ['u2', 'u3'], votingSystem: 'plurality', populationWeighting: 'equal',
+    openCycle: 2, closeCycle: 2, vicePresidentEnabled: false, campaigning: 'prohibited', supplyUse: 'prohibited',
+    campaignInstructions: 'No supplies.', tieRule: 'current-office-remains' } as const;
+  await configurePresidentialElection(policy, commands);
+  await configurePresidentialElection(policy, commands, { confirmSplitElectorate: true });
+
+  expect(transport.calls.map(({ payload }) => payload)).toEqual([
+    { sessionId: 's1', instanceId: 'bridge', requestId: expect.any(String), expectedRevision: 2, policy },
+    { sessionId: 's1', instanceId: 'bridge', requestId: expect.any(String), expectedRevision: 2, policy,
+      confirmSplitElectorate: true },
+  ]);
 });

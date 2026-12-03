@@ -603,3 +603,49 @@ it('accepts ballots only from the part of a split fleet that holds the Dione (#6
     sessionId: 's1', requestId: 'ballot-u2', expectedRevision: 1, presidentUid: 'u3',
   }, 'u2'))).resolves.toMatchObject({ status: 'committed' });
 });
+
+// #620: while the fleet is split, ballots come only from the part holding the
+// Dione (#649). Fixing an electorate with voters in another part asks the
+// facilitator first, naming those voters, the way the vacancy decision does.
+function splitFleetAcrossDione(): void {
+  Object.assign(mock.documents.get('sessions/s1')!, {
+    fleetPartitionRevision: 1, activeVesselIds: ['dione', 'icebreaker', 'shepherd'],
+  });
+  Object.assign(mock.documents.get('sessions/s1/players/u3')!, { displayName: 'Kara' });
+  Object.assign(mock.documents.get('sessions/s1/players/u4')!, { displayName: 'Lee' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['dione'], memberUids: ['u2'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker', 'shepherd'], memberUids: ['u3', 'u4'] });
+}
+
+it('refuses to fix a split-fleet electorate outside the Dione\'s part until the facilitator confirms, naming those voters (#620)', async () => {
+  splitFleetAcrossDione();
+  const refusal = await configurePresidentialElection.run(request({
+    sessionId: 's1', instanceId: 'gm-instance', requestId: 'configure-split', expectedRevision: 0,
+    policy: { ...policy, vicePresidentEnabled: false },
+  })).catch((error: unknown) => error) as { code?: string; details?: Record<string, unknown> };
+
+  expect(refusal).toMatchObject({ code: 'failed-precondition',
+    details: { resolutionRequired: 'split-electorate' } });
+  expect(refusal.details?.explanation).toBe(
+    'While the fleet is split, only the part of the fleet with the Dione can vote. Kara (Icebreaker) and Lee ' +
+    '(Shepherd) are in another part and cannot vote until the parts rejoin. Nothing is fixed yet: confirm to fix ' +
+    'this electorate anyway, or choose voters from the Dione\'s part.');
+  expect(mock.documents.has('sessions/s1/presidentialElections/current')).toBe(false);
+
+  await expect(configurePresidentialElection.run(request({
+    sessionId: 's1', instanceId: 'gm-instance', requestId: 'configure-split-confirmed', expectedRevision: 0,
+    policy: { ...policy, vicePresidentEnabled: false }, confirmSplitElectorate: true,
+  }))).resolves.toMatchObject({ status: 'committed', revision: 1,
+    policy: { eligibleVoterUids: ['u2', 'u3', 'u4'] } });
+});
+
+it('fixes a split-fleet electorate inside the Dione\'s part without asking (#620)', async () => {
+  splitFleetAcrossDione();
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['dione', 'icebreaker'], memberUids: ['u2', 'u3'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u4'] });
+
+  await expect(configurePresidentialElection.run(request({
+    sessionId: 's1', instanceId: 'gm-instance', requestId: 'configure-dione-part', expectedRevision: 0,
+    policy: { ...policy, eligibleVoterUids: ['u2', 'u3'], populationWeighting: 'equal', vicePresidentEnabled: false },
+  }))).resolves.toMatchObject({ status: 'committed', revision: 1 });
+});
