@@ -1363,6 +1363,14 @@ describe('dealPrivateInitialCards', () => {
     expect(mock.update).not.toHaveBeenCalled();
   });
 
+  it('refuses a site the parent fleet had played before this part split off (#620, D7R-N1)', async () => {
+    mock.fleetGroups[0]!.fields.inheritedMissionStartIds = ['arrival-fleet-3-A-5143'];
+    mock.missionStartSnapshots['arrival-fleet-3-A-5143'] = { type: 'away-mission-start-snapshot' };
+    await expect(dealPrivateInitialCards.run(request(command))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
   it('deals a site that only a group outside this lineage started (#620, D7-S2)', async () => {
     mock.fleetGroups[0]!.fields.mergedGroupIds = ['fleet-2'];
     mock.missionStartSnapshots['arrival-fleet-3-A-5143'] = { type: 'away-mission-start-snapshot' };

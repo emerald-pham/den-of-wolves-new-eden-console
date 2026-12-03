@@ -284,6 +284,17 @@ describe('Boa mission reclamation callables', () => {
     expect(mock.documents.has('sessions/s1/commandReceipts/boa-lineage-played')).toBe(false);
   });
 
+  it('offers no task at a site the parent fleet had played before Boa\'s part split off (#620, D7R-N1)', async () => {
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', memberUids: [ACTOR], vesselIds: ['capybara', 'aegis'],
+      inheritedMissionStartIds: ['arrival-fleet-3-A-5143'],
+    });
+    put('sessions/s1/missionStartSnapshots/arrival-fleet-3-A-5143', { type: 'away-mission-start-snapshot' });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      opportunities: [],
+    });
+  });
+
   it('shows the Recycler a lapsed choice this cycle without offering that location again', async () => {
     put(`sessions/s1/boaMissionReclamationChoices/${ARRIVAL}`, {
       type: 'boa-mission-reclamation-choice', schemaVersion: 1, status: 'lapsed', sessionId: SESSION,

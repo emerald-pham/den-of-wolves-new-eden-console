@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { planFleetPartition, reconcilePartitionMember } from './fleetPartition';
+import { partitionPendingMissionOpportunities } from './missionEligibility';
 import { navigationState } from './navigationProjection';
 const vessels = ['aegis', 'dione', 'icebreaker'];
 const groups = [{ id: 'fleet-1', vesselIds: vessels, memberUids: ['alice', 'bob', 'gm'] }];
@@ -102,4 +103,44 @@ it('holds the source score for a split part with no ship left in play (#629)', (
     pursuitGroups: { 'fleet-1': 3 } }, vessels);
   const plan = planFleetPartition(spread, groups, players, vessels, (shipId) => shipId === 'icebreaker');
   expect(plan.navigation.pursuitGroups).toEqual({ 'fleet-1': 3, 'fleet-2': 4, 'fleet-3': 3 });
+});
+
+// #620 risk review 7 (D7R-N1, coordinator ruling): a lineage gets what an unsplit
+// fleet would, so at a split each new part inherits the parent fleet's played-site
+// and Unstable Star history. P5: the AEGIS and Dione part played 6837 in Cycle 3;
+// in Cycle 4 the Dione leaves it to join the Shepherd part, whose unplayed 6837
+// arrival must then retire, whichever ship keeps the group number at the split.
+it.each([
+  ['the AEGIS keeps the number', ['aegis', 'dione']],
+  ['the Dione keeps the number', ['dione', 'aegis']],
+] as const)('retires a rejoining part\'s arrival at a site its split-off ships already played when %s (#620, D7R-N1)',
+  (_label, order) => {
+    const ships = ['aegis', 'dione', 'shepherd'];
+    const before = [{ id: 'fleet-1', vesselIds: [...order], memberUids: ['alice', 'bob'] },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['carol'] }];
+    const members = [{ uid: 'alice', groupId: 'fleet-1', shipId: 'aegis' },
+      { uid: 'bob', groupId: 'fleet-1', shipId: 'dione' }, { uid: 'carol', groupId: 'fleet-2', shipId: 'shepherd' }];
+    const state = navigationState({ shipGalacticCoordinates: { aegis: '6837', dione: '1413', shepherd: '1413' },
+      pursuitGroups: { 'fleet-1': 3, 'fleet-2': 3 } }, ships);
+    const started = new Set(['arrival-fleet-1-A-6837']);
+    const plan = planFleetPartition(state, before, members, ships, () => false, started);
+    const pending = { id: 'arrival-fleet-2-A-6837', value: { type: 'mission-opportunity', status: 'available',
+      sessionId: 's1', id: 'arrival-fleet-2-A-6837', groupId: 'fleet-2', chart: 'A', coordinate: '6837',
+      siteCode: 'D', sourceShipId: 'shepherd', sourceTransitionId: 'jump-shepherd-2', sourceCycle: 2 } };
+    expect(partitionPendingMissionOpportunities('s1', 'A', 4, [pending], started, plan.groups,
+      plan.navigation.shipGalacticCoordinates)).toEqual([
+      { fromId: 'arrival-fleet-2-A-6837', retiredInto: 'arrival-fleet-1-A-6837' },
+    ]);
+  });
+
+it('records on a split-off part the sites its parent fleet had played, as they stood at the split (#620, D7R-N1)', () => {
+  const ships = ['aegis', 'dione'];
+  const before = [{ id: 'fleet-1', vesselIds: ships, memberUids: ['alice', 'bob'] }];
+  const members = [{ uid: 'alice', groupId: 'fleet-1', shipId: 'aegis' }, { uid: 'bob', groupId: 'fleet-1', shipId: 'dione' }];
+  const state = navigationState({ shipGalacticCoordinates: { aegis: '6837', dione: '1413' },
+    pursuitGroups: { 'fleet-1': 3 } }, ships);
+  const plan = planFleetPartition(state, before, members, ships, () => false, new Set(['arrival-fleet-1-A-5143']));
+  // The split carries what the parent fleet played so far, and nothing its own later starts add.
+  expect(plan.groups.find(group => group.id === 'fleet-2')).toMatchObject({
+    inheritedMissionStartIds: ['arrival-fleet-1-A-5143'] });
 });
