@@ -193,6 +193,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const { ready } = await readiness();
       return [...preferred, ...roles].find((roleId) => shipForRole(roleId) === shipId && ready(roleId));
     }
+    // A split fleet (#647) is a set of server fleet groups. A random failed jump can leave a ship behind, so every
+    // stage that names actors reads the parts as the server stores them; one group means the fleet is whole.
+    const fleetParts = async () => (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs
+      .map((doc) => ({ id: doc.id, vesselIds: [...(doc.get('vesselIds') ?? [])].sort() }))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    const partOf = (parts, shipId) => parts.find(({ vesselIds }) => vesselIds.includes(shipId));
 
     // ---- Source interruptions the facilitator must clear before the next governance step.
     const mutinyAttempts = new Set();
@@ -514,6 +520,14 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       shepherd: 'shepherd-engineer', quellon: 'quellon-explorer', 'refinery-124': 'refinery-124-pdf-colonel' };
     // Printed short-jump fuel from each ship sheet (Jump Drive console).
     const SHORT_JUMP_FUEL = { aegis: 2, dione: 2, icebreaker: 3, shepherd: 3, quellon: 2, 'refinery-124': 2 };
+    // A ship a failed jump left behind can be two systems from the plan's next stop: a medium jump at the
+    // printed medium cost. From the fleet's own system the next stop is one system away, the short cost above.
+    const { jumpLengthBetween, jumpFuelCost } = require('../functions/lib/jumpDrive.js');
+    const jumpFuelFor = (shipId, origin, destination) => {
+      const length = jumpLengthBetween(origin, destination);
+      if (length === 'short') return SHORT_JUMP_FUEL[shipId];
+      return length ? jumpFuelCost(shipId, length, false) : 0;
+    };
     const JUMPER_SHIP = Object.fromEntries(Object.entries(JUMPER).map(([shipId, roleId]) => [roleId, shipId]));
     async function jumpFleet(cycle, destination, ships = SHIPS) {
       const jumps = [];
@@ -577,10 +591,31 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
     const { awayMissionHandId } = require('../functions/lib/awayMissionCards.js');
     const { missionCardForCode } = require('../functions/lib/missionCards.js');
     const { organiserSitesForChart } = require('../functions/lib/starChartLookup.js');
-    async function runMission(cycle, coordinate, { leader, participants }) {
+    // The arrival opportunity belongs to the fleet group that reached the system, and the server deals only to
+    // members of that group. A failed jump can leave a preferred crew member's ship behind (still in the group
+    // until the facilitator confirms the split, #646, or in another part after it), so the crew is the
+    // preferred roles whose ships reached the system, then the other arrived ships' jump crews, then their other
+    // crew; the Mission Leader is always a jump crew member, so the drop-off names a ship that arrived.
+    const missionCrew = async (coordinate, preferred) => {
+      const nav = await navigation();
+      const parts = await fleetParts();
+      const arrived = SHIPS.filter((shipId) => nav.shipGalacticCoordinates[shipId] === coordinate);
+      const session = await sessionData();
+      const arrivedParts = [...new Set(arrived.map((shipId) => partOf(parts, shipId)?.id ??
+        session.shipFleetGroupIds?.[shipId] ?? 'fleet-1'))];
+      assert.equal(arrivedParts.length, 1, `One fleet group holds the ships at ${coordinate}: ${JSON.stringify({ arrived, parts })}`);
+      const aboard = (roleId) => arrived.includes(shipForRole(roleId));
+      const crew = [...new Set([...preferred, ...SHIPS.map((shipId) => JUMPER[shipId]),
+        ...roles.filter((roleId) => !browserRoles.includes(roleId))])].filter(aboard).slice(0, preferred.length);
+      assert.ok(crew.length > 1, `Two crew reached ${coordinate}: ${JSON.stringify({ arrived, preferred, crew })}`);
+      return { groupId: arrivedParts[0], leader: crew[0], participants: crew, arrived,
+        substituted: preferred.filter((roleId) => !crew.includes(roleId)) };
+    };
+    async function runMission(cycle, coordinate, preferredCrew) {
       const siteCode = organiserSitesForChart('A')[coordinate].code;
       const card = missionCardForCode(siteCode);
-      const groupId = (await sessionData()).shipFleetGroupIds?.[JUMPER_SHIP[leader]] ?? 'fleet-1';
+      const preferred = [preferredCrew.leader, ...preferredCrew.participants.filter((roleId) => roleId !== preferredCrew.leader)];
+      const { groupId, leader, participants, arrived, substituted } = await missionCrew(coordinate, preferred);
       const opportunityId = `arrival-${groupId}-A-${coordinate}`;
       const opportunity = await entitledRead('gm', `sessions/${sessionId}/missionOpportunities/${opportunityId}`);
       assert.equal(opportunity.status, 200, `The facilitator reads the arrival opportunity ${opportunityId}.`);
@@ -646,6 +681,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       // The Mission Leader drops the rewards at a ship of the fleet.
       const dropped = await send(leader, 'dropOff', { shipId: JUMPER_SHIP[leader] });
       const outcome = { cycle, coordinate, siteCode, missionId, opportunityId, leader, participants,
+        crewChoice: { preferred, arrived, substituted },
         dealStatus: dealt.status ?? null, foreignHandDenied: foreignHand.status, handsSeen, distributed,
         outcomes: resolved.outcomes.map(({ opportunityId: id, total, difficulty, outcome: result, contributorCount }) =>
           ({ id, total, difficulty, outcome: result, contributorCount })),
@@ -680,11 +716,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
     // from the server's fleet groups, because its Executive Officer drives the AEGIS Battle Sheet below.
     // With one group the server resolves it, so nothing is named.
     const attackTargetGroup = async () => {
-      const groups = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs
-        .map((doc) => ({ id: doc.id, vesselIds: [...(doc.get('vesselIds') ?? [])].sort() }))
-        .sort((left, right) => left.id.localeCompare(right.id));
+      const groups = await fleetParts();
       if (groups.length <= 1) return undefined;
-      const group = groups.find(({ vesselIds }) => vesselIds.includes('aegis'));
+      const group = partOf(groups, 'aegis');
       assert.ok(group, `No fleet group holds the AEGIS: ${JSON.stringify(groups)}`);
       return { id: group.id, vesselIds: group.vesselIds, groups };
     };
@@ -888,6 +922,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const { s, usable, ready } = await readiness();
       const nav = await navigation();
       const here = (shipId) => nav.shipGalacticCoordinates[shipId];
+      // A shuttle flies only within its fleet group (#647): supplies move between ships of one part.
+      const parts = await fleetParts();
       const ships = SHIPS.filter(usable);
       const need = {}, stock = {};
       for (const shipId of ships) {
@@ -907,7 +943,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         for (const res of ['food', 'water']) {
           const deficit = -surplus(target, res);
           if (deficit <= 0) continue;
-          const source = ships.filter((shipId) => shipId !== target && here(shipId) === here(target) && surplus(shipId, res) > 0)
+          const source = ships.filter((shipId) => shipId !== target && here(shipId) === here(target) &&
+            partOf(parts, shipId) === partOf(parts, target) && surplus(shipId, res) > 0)
             .sort((a, b) => surplus(b, res) - surplus(a, res))[0];
           if (!source) continue;
           const amount = Math.min(deficit, surplus(source, res));
@@ -945,7 +982,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const { s: now, usable, ready } = await readiness();
       const nav = await navigation();
       const docked = (shuttleId, shipId) => (now.shuttleDockings ?? []).some((d) => d.shuttleId === shuttleId && d.shipId === shipId);
+      // A shuttle flies only within its fleet group (#647): the Refinery's fuel reaches only ships in its part.
+      const parts = await fleetParts();
       const runs = await Promise.all(Object.entries(needs).filter(([shipId, units]) => units > 0 && usable(shipId) &&
+        partOf(parts, shipId) === partOf(parts, 'refinery-124') &&
         ready(FUEL_SHUTTLE[shipId][1]) && docked(FUEL_SHUTTLE[shipId][0], shipId) &&
         nav.shipGalacticCoordinates[shipId] === nav.shipGalacticCoordinates['refinery-124']).map(async ([shipId, units]) => {
         const [shuttleId, roleId] = FUEL_SHUTTLE[shipId];
@@ -1004,13 +1044,23 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       'refinery-124-engineer'];
     async function openElection(cycle) {
       await serviceInterruptions('before election policy');
+      // #649: while the fleet is split, the election belongs to the part holding the Dione, and the server refuses
+      // a ballot from any other part. The facilitator draws the electorate from the Dione's part only.
+      const parts = await fleetParts();
+      const dionePart = parts.length > 1 ? partOf(parts, 'dione') : undefined;
+      if (parts.length > 1) assert.ok(dionePart, `No fleet group holds the Dione: ${JSON.stringify(parts)}`);
+      const electorateShips = dionePart ? SHIPS.filter((shipId) => dionePart.vesselIds.includes(shipId)) : SHIPS;
       const VOTERS = [];
-      for (const shipId of SHIPS) {
+      for (const shipId of electorateShips) {
         const voter = await crewFor(shipId, PREFERRED_VOTERS);
         if (voter) VOTERS.push(voter);
       }
+      assert.ok(VOTERS.length > 0, `The Dione's part has a voter: ${JSON.stringify({ parts, electorateShips })}`);
+      // One representative per ship under ship-population weighting: a lone Dione has no second candidate, so the
+      // facilitator elects a President alone.
+      const vicePresidentEnabled = VOTERS.length > 1;
       const policy = { eligibleVoterUids: VOTERS.map((roleId) => f.byRole(roleId).localId), votingSystem: 'plurality',
-        populationWeighting: 'ship-population', openCycle: cycle, closeCycle: cycle, vicePresidentEnabled: true,
+        populationWeighting: 'ship-population', openCycle: cycle, closeCycle: cycle, vicePresidentEnabled,
         campaigning: 'structured', supplyUse: 'prohibited',
         campaignInstructions: 'One short statement per candidate. No fleet supplies may be used.', tieRule: 'facilitator-choice' };
       const current = (await db.doc(`sessions/${sessionId}/presidentialElections/current`).get()).data();
@@ -1027,14 +1077,17 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         const president = index % 3 === 1 ? VOTERS[1] ?? VOTERS[0] : VOTERS[0];
         const vicePresident = VOTERS.find((candidate) => candidate !== president);
         const ballot = { requestId: randomUUID(), expectedRevision: configured.revision,
-          presidentCandidateId: candidateIdFor(president), vicePresidentCandidateId: candidateIdFor(vicePresident) };
+          presidentCandidateId: candidateIdFor(president),
+          ...(vicePresidentEnabled ? { vicePresidentCandidateId: candidateIdFor(vicePresident) } : {}) };
         const cast = await accepted(roleId, 'castPresidentialBallot', ballot);
         assert.equal(Object.hasOwn(cast, 'ballot'), false, 'A voter receives no ballot contents.');
         if (roleId === VOTERS[0]) assert.deepEqual(await accepted(roleId, 'castPresidentialBallot', ballot), cast);
         ballots[roleId] = cast.status;
       }
-      record('secret weighted ballots cast (G2.3)', { cycle, voters: VOTERS });
-      return { cycle, voters: VOTERS, policyRevision: configured.revision, state: configured.state, ballots, memberCandidateView: candidates !== null };
+      const split = dionePart ? { dionePart: dionePart.id, electorateShips, parts } : null;
+      record('secret weighted ballots cast (G2.3)', { cycle, voters: VOTERS, split });
+      return { cycle, voters: VOTERS, split, policyRevision: configured.revision, state: configured.state, ballots,
+        memberCandidateView: candidates !== null };
     }
     async function resolveElectionCrisis(cycle, election) {
       await serviceInterruptions('before election tally');
@@ -1173,7 +1226,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const startNav = await navigation();
       const startStore = (await sessionData()).shipResources;
       const willJump = (shipId) => destination !== null && startNav.shipGalacticCoordinates[shipId] !== destination &&
-        startStore[shipId].fuel >= SHORT_JUMP_FUEL[shipId];
+        startStore[shipId].fuel >= jumpFuelFor(shipId, startNav.shipGalacticCoordinates[shipId], destination);
       for (const shipId of SHIPS) {
         entry.maintenance.push(await maintainShip(shipId, cycle, { jump: willJump(shipId) }));
         await serviceInterruptions(`cycle ${cycle} ${shipId} maintenance`);
@@ -1213,9 +1266,15 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         // Ships still short of next cycle's jump fetch Refinery fuel with their own engineering shuttles.
         const store = (await sessionData()).shipResources;
         const nav = await navigation();
-        const refineryFuel = store['refinery-124'].fuel - SHORT_JUMP_FUEL['refinery-124'];
+        const refineryFuel = store['refinery-124'].fuel -
+          (jumpFuelFor('refinery-124', nav.shipGalacticCoordinates['refinery-124'], '6837') || SHORT_JUMP_FUEL['refinery-124']);
+        // Only ships in the Refinery's own part and system can fetch its fuel (#647), so only they share it out.
+        const parts = await fleetParts();
+        const withRefinery = (shipId) => partOf(parts, shipId) === partOf(parts, 'refinery-124') &&
+          nav.shipGalacticCoordinates[shipId] === nav.shipGalacticCoordinates['refinery-124'];
         const needs = Object.fromEntries(Object.keys(FUEL_SHUTTLE).map((shipId) => [shipId,
-          nav.shipGalacticCoordinates[shipId] === '6837' ? 0 : Math.max(0, SHORT_JUMP_FUEL[shipId] - store[shipId].fuel)]));
+          nav.shipGalacticCoordinates[shipId] === '6837' || !withRefinery(shipId) ? 0
+            : Math.max(0, jumpFuelFor(shipId, nav.shipGalacticCoordinates[shipId], '6837') - store[shipId].fuel)]));
         if (refineryFuel > 0 && Object.values(needs).some(Boolean)) {
           let left = refineryFuel;
           for (const shipId of Object.keys(needs)) { needs[shipId] = Math.min(needs[shipId], left); left -= needs[shipId]; }
@@ -1231,7 +1290,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         const charged = new Set(entry.maintenance.filter(({ charged: consoles }) => consoles?.includes('jump-drive'))
           .map(({ shipId }) => shipId));
         const movers = SHIPS.filter((shipId) => nav.shipGalacticCoordinates[shipId] !== destination && charged.has(shipId) &&
-          store[shipId].fuel >= SHORT_JUMP_FUEL[shipId]);
+          store[shipId].fuel >= jumpFuelFor(shipId, nav.shipGalacticCoordinates[shipId], destination));
         if (movers.length) {
           entry.jump = await jumpFleet(cycle, destination, movers);
           (evidence.checks.g13LaterJumps ??= []).push(entry.jump);
