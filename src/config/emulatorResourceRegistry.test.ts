@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -985,6 +985,40 @@ describe('emulator rows of removed worktrees and explicit release', () => {
       expect(await rows.rows()).toEqual([]);
       await expect(readFile(resolve(finished, '.env.emulators.local'), 'utf8')).rejects.toThrow('ENOENT');
       expect((await rows.configureRow(next, 2)).configuration.slot).toBe(2);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+
+  it('leaves a checkout\'s local configuration alone when release frees no row for it', async () => {
+    const rows = await rowFixture();
+    try {
+      const owner = await rows.worktree('owner-lane');
+      const bystander = await rows.worktree('bystander');
+      await rows.configureRow(owner, 2);
+      await writeFile(resolve(bystander, 'firebase.local.json'), '{}\n');
+
+      const released = await rows.configure.releaseEmulatorRow({ worktree: bystander, coordinationPath: rows.filePath });
+      expect(released).toEqual([]);
+      expect(await readFile(resolve(bystander, 'firebase.local.json'), 'utf8')).toBe('{}\n');
+      expect(await rows.rows()).toEqual([{ slot: 2, worktree: owner }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+
+  it('releases a row named through a symlinked path to its worktree, with that worktree\'s files', async () => {
+    const rows = await rowFixture();
+    try {
+      const owner = await rows.worktree('owner-lane');
+      await rows.configureRow(owner, 2);
+      const alias = resolve(rows.directory, 'alias-lane');
+      await symlink(owner, alias);
+
+      const released = await rows.configure.releaseEmulatorRow({ worktree: alias, coordinationPath: rows.filePath });
+      expect(released.map((row: { slot: number }) => row.slot)).toEqual([2]);
+      expect(await rows.rows()).toEqual([]);
+      await expect(readFile(resolve(owner, '.env.emulators.local'), 'utf8')).rejects.toThrow('ENOENT');
     } finally {
       await rows.cleanup();
     }
