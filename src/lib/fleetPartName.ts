@@ -8,8 +8,11 @@ export function fleetPartShipNames(shipIds: readonly string[]): string {
 
 /**
  * Table parity (A3): a member names a split part by its ships, never by the
- * internal group id. Undefined part ships mean the reader sees the whole fleet.
+ * internal group id. Undefined part ships mean the reader sees the whole fleet;
+ * no ships mean a member held for placement, who belongs to no part yet (#654).
  */
 export function fleetPartHeading(partShipIds: readonly string[] | undefined): string {
-  return partShipIds ? `Your part of the fleet: ${fleetPartShipNames(partShipIds)}` : 'The whole fleet';
+  if (!partShipIds) return 'The whole fleet';
+  return partShipIds.length === 0 ? 'Waiting for the facilitator to place you in the fleet'
+    : `Your part of the fleet: ${fleetPartShipNames(partShipIds)}`;
 }
