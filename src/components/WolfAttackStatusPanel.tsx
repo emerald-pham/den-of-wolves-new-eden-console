@@ -38,6 +38,19 @@ function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome
   return values.length ? values.join(' // ') : 'Committed effect recorded';
 }
 
+const RELEASED_SOURCE_LABELS: Readonly<Record<string, string>> = {
+  'aegis-missile-launchers': 'Missile launchers',
+  'aegis-point-defence-lasers': 'Point-defence lasers',
+};
+
+/** Table parity C3: a facilitator range release that left locked AEGIS hits unassigned. */
+function releasedHitsLine(result: WolfAttackMemberView['results'][number]): string | null {
+  const label = RELEASED_SOURCE_LABELS[result.sourceId];
+  if (!label || result.targetId !== null || result.contactReference !== 'No Battle Sheet operator') return null;
+  return `${label}: ${result.effect}. Nobody held the AEGIS Battle Sheet to choose targets, ` +
+    'so the facilitator released the range. These hits dealt no damage.';
+}
+
 /** Pure renderer so the solo review scene can supply synthetic attack states without transport. */
 export function WolfAttackStatusView({ view }: Readonly<{ view: WolfAttackMemberView }>) {
   return (
@@ -64,8 +77,10 @@ export function WolfAttackStatusView({ view }: Readonly<{ view: WolfAttackMember
           {view.results.map((result, index) => (
             <li key={`${result.range}-${result.sourceId}-${result.targetId}-${index}`}>
               <strong>{result.range === 'boarding' ? 'Boarding' : `${result.range} range`}</strong>
-              <span>{result.sourceId} → {result.contactReference}</span>
-              <span>{formatOutcome(result.outcome)}</span>
+              {releasedHitsLine(result) ? <span>{releasedHitsLine(result)}</span> : <>
+                <span>{result.sourceId} → {result.contactReference}</span>
+                <span>{formatOutcome(result.outcome)}</span>
+              </>}
               <small>Committed {result.serverTime}</small>
             </li>
           ))}

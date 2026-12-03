@@ -804,7 +804,9 @@ import {
   commanderRerollsAreClosed,
   commanderRerollsCompletionDecision,
 } from './wolfCommandAndControl';
-import { isWolfAttackMemberView, projectWolfAttackMemberView } from './wolfAttackAudience';
+import {
+  isWolfAttackMemberView, projectWolfAttackMemberView, WOLF_RANGE_RELEASE_CONTACT_REFERENCE, wolfRangeReleaseEffect,
+} from './wolfAttackAudience';
 import { configuredWolfAttackTargetRing } from './wolfAttackTargetRing';
 import {
   wolfThreatPursuit,
@@ -34112,6 +34114,17 @@ function resolveLockedWolfRangeStep(params: Readonly<{
       const action = selectedActions.find(({ actionId }) => actionId === assignment.actionId)!;
       if (separatelyPublishedActionIds.has(action.actionId)) continue;
       if (fixedTargetByActionId[action.actionId] && !weaponActionIds.includes(action.actionId)) continue;
+      // Table parity C3: a facilitator release drops the locked AEGIS hits unassigned. Tell the attacked
+      // part how many and why; the count is the AEGIS's own rolled hits, which the table sees anyway.
+      const releasedHits = actor.kind === 'facilitator' && weaponActionIds.includes(action.actionId)
+        ? lock.dice.find((roll) => roll.actionId === action.actionId)?.successes ?? 0 : 0;
+      if (releasedHits > 0) {
+        memberResults.push({
+          status: 'committed', range, sourceId: action.sourceId, targetId: null, bearing: null,
+          contactReference: WOLF_RANGE_RELEASE_CONTACT_REFERENCE,
+          effect: wolfRangeReleaseEffect(releasedHits), outcome: { damage: 0 }, serverTime: committedAt,
+        });
+      }
       const slots = assignment.targetInstanceIds;
       const perHit = action.fixedDamage ?? action.dice?.damagePerSuccess ?? 1;
       slots.forEach((instanceId) => {
