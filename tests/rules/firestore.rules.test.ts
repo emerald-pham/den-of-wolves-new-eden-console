@@ -1532,6 +1532,67 @@ describe('session header', () => {
     await assertFails(getDocFromServer(doc(as('bob'), audiencePath)));
   });
 
+  // #659 E5 / C3-L: the Wolf contact cards and the locked AEGIS faces ride in the
+  // member attack view. Only the attacked part (and facilitators) read them, only
+  // while the attack is declared, and no client can write them.
+  it('lets only the attacked part read Wolf contact cards and locked faces, while declared (#659)', async () => {
+    const audiencePath = `${SESSION}/wolfAttackAudience/current`;
+    const declaredAudience = {
+      type: 'wolf-attack-member-view', schemaVersion: 1, sessionId: 's1', attackId: 'attack-1',
+      turn: 1, revision: 3, status: 'declared', phase: 'active', currentStep: 'medium-range', range: 'medium',
+      deadlineAt: '2026-10-03T12:10:00.000Z', serverTime: '2026-10-03T12:00:00.000Z',
+      visibility: 'members', redaction: ['composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state'],
+      results: [],
+      contacts: [{ contactId: 'contact-1', wolfShipId: 'wolf-cruiser', targetShipId: 'icebreaker', damageCapacity: 3,
+        damageLeft: 2, destroyed: false, rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 1 } } }],
+      lockedDice: [{ range: 'medium', dice: [{ actionId: 'aegis-point-defence-lasers-medium',
+        sourceId: 'aegis-point-defence-lasers', faces: [3, 4], hits: 1, damagePerHit: 1 }] }],
+    };
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, `${SESSION}/players/bob`), {
+        uid: 'bob', role: 'player', displayName: 'Bob', fleetGroupId: 'fleet-2', connected: true,
+      });
+      await setDoc(doc(db, `${SESSION}/fleetGroups/fleet-1`), {
+        id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['alice', 'press'], memberShipIds: { alice: 'aegis' },
+      });
+      await setDoc(doc(db, `${SESSION}/fleetGroups/fleet-2`), {
+        id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: ['bob'], memberShipIds: { bob: 'icebreaker' },
+      });
+      await setDoc(doc(db, audiencePath), { ...declaredAudience, audienceGroupId: 'fleet-2' });
+    });
+    await assertSucceeds(getDocFromServer(doc(as('bob'), audiencePath)));
+    await assertSucceeds(getDocFromServer(doc(as('gm1'), audiencePath)));
+    await assertFails(getDocFromServer(doc(as('alice'), audiencePath)));
+    await assertFails(getDocFromServer(doc(as('press'), audiencePath)));
+    await assertFails(getDocFromServer(doc(as('stranger'), audiencePath)));
+
+    // An unsplit attack: every member reads the cards; outsiders still cannot.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), audiencePath), declaredAudience);
+    });
+    await assertSucceeds(getDocFromServer(doc(as('alice'), audiencePath)));
+    await assertFails(getDocFromServer(doc(as('stranger'), audiencePath)));
+
+    // No client, member or facilitator, writes the cards or the faces.
+    for (const uid of ['alice', 'bob', 'gm1']) {
+      await assertFails(setDoc(doc(as(uid), audiencePath), declaredAudience));
+      await assertFails(updateDoc(doc(as(uid), audiencePath), { lockedDice: [] }));
+    }
+
+    // Cards or faces on a resolved view, or in a malformed shape, are readable by no member.
+    for (const malformed of [
+      { status: 'resolved', currentStep: 'resolved', range: null },
+      { contacts: { 'contact-1': 'wolf-cruiser' } },
+      { lockedDice: 'faces' },
+    ]) {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), audiencePath), { ...declaredAudience, ...malformed });
+      });
+      await assertFails(getDocFromServer(doc(as('alice'), audiencePath)));
+    }
+  });
+
   it('shares drawn damage cards with members but denies strangers and every client write', async () => {
     const playerDraw = doc(as('alice'), `${SESSION}/damageDraws/draw1`);
     const gmDraw = doc(as('gm1'), `${SESSION}/damageDraws/draw1`);
