@@ -7785,7 +7785,7 @@ body {
   text-shadow: none;
 }
 
-/* #655 B1: notices at the top of every route (the pursuit pause banner, the crisis
+/* Ticket 655 B1: notices at the top of every route (the pursuit pause banner, the crisis
    report, the fleet-group workspace) start below the fixed header, as
    .private-loyalty-flow does, and paint above the ambient DRADIS field. On a ship
    route they keep clear of the aboard DRADIS plot: beside it while it is fixed at the
@@ -7820,7 +7820,7 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   }
 }
 
-/* #655 m1: on a desktop the status rail sits in the space under the fixed DRADIS plot.
+/* Ticket 655 m1: on a desktop the status rail sits in the space under the fixed DRADIS plot.
    With enlarged text it can be taller than that space; it then scrolls on its own
    instead of the ship console cutting it off. The 4px ring keeps focus outlines
    inside the scrolling box without moving its content. */
@@ -7834,7 +7834,7 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   }
 }
 
-/* #655: the tracker's word states (holding, facilitator deciding, emergency jump offered)
+/* Ticket 655: the tracker's word states (holding, facilitator deciding, emergency jump offered)
    wrap inside the tracker on a phone with enlarged text: the column never grows past the
    tracker, and the header and countdown drop their second item to a new line when needed. */
 .pursuit-tracker { grid-template-columns: minmax(0, 1fr); }
