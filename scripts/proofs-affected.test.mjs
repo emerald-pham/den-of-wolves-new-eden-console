@@ -37,3 +37,19 @@ test('a runner whose own source or imported harness changed is listed', () => {
   });
   assert.deepEqual(result, [{ runner: 'scripts/test-alpha.emulator.mjs', reasons: ['changed scripts/alpha-harness.mjs'] }]);
 });
+
+test('a runner that loads a changed Functions module, compiled or from source, is listed', () => {
+  const sources = {
+    'scripts/test-delta.emulator.mjs': "const { jumpFuelCost } = require('../functions/lib/jumpDrive.js');",
+    'functions/src/reader.emulator.test.ts': "import { createReader } from './memberSessionCallable';",
+    'scripts/test-epsilon.emulator.mjs': "const { recommendedRoleIds } = require('../functions/lib/roleConfiguration.js');",
+  };
+  const result = affectedRunners({
+    modules: ['functions/src/jumpDrive.ts', 'functions/src/memberSessionCallable.ts'],
+    sources,
+  });
+  assert.deepEqual(result, [
+    { runner: 'functions/src/reader.emulator.test.ts', reasons: ['loads functions/src/memberSessionCallable.ts'] },
+    { runner: 'scripts/test-delta.emulator.mjs', reasons: ['loads functions/src/jumpDrive.ts'] },
+  ]);
+});
