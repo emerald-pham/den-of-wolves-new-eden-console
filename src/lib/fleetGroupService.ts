@@ -38,6 +38,28 @@ export interface FleetGroupNavigationProjection {
     readonly currentPosition: Readonly<{ x: number; y: number; z: number }>;
     readonly sampledAt: string; readonly destinationShipId: string; readonly arrivesAt: string }[];
 }
+/** #620: one pending mission arrival a confirmed partition retired, as the facilitator's notice names it. */
+export interface FleetPartitionRetiredArrival {
+  readonly retiredOpportunityId: string; readonly keptOpportunityId: string;
+  readonly fromGroupId: string; readonly groupId: string;
+  readonly coordinate: string; readonly siteCode: string; readonly siteName: string;
+  readonly sourceShipId: string; readonly sourceCycle: number;
+  readonly reason: 'group-holds-arrival' | 'site-mission-started';
+  readonly boaPick: 'none' | 'carried' | 'cleared';
+}
+export interface FleetPartitionReply {
+  readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[];
+  readonly retiredArrivals?: readonly FleetPartitionRetiredArrival[];
+}
+function isRetiredArrival(value: unknown): value is FleetPartitionRetiredArrival {
+  return record(value) && typeof value.retiredOpportunityId === 'string' && typeof value.keptOpportunityId === 'string' &&
+    typeof value.fromGroupId === 'string' && typeof value.groupId === 'string' && /^\d{4}$/.test(String(value.coordinate)) &&
+    typeof value.siteCode === 'string' && typeof value.siteName === 'string' && typeof value.sourceShipId === 'string' &&
+    Number.isSafeInteger(value.sourceCycle) &&
+    (value.reason === 'group-holds-arrival' || value.reason === 'site-mission-started') &&
+    (value.boaPick === 'none' || value.boaPick === 'carried' || value.boaPick === 'cleared');
+}
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 type Transport = (name: string, payload: Record<string, unknown>) => Promise<unknown>;
 export type FleetTaxiPayload = Readonly<{ kind: 'players'; playerUids: readonly string[] }> | Readonly<{ kind: 'fuel'; units: 1 | 2 }>;
 export type FleetTaxiShuttleId = 'starlight' | 'hummingbird';
@@ -45,7 +67,6 @@ type Action = 'sendFleetGroupMessage' | 'relayPdfColonelNews' | 'confirmFleetPar
 export interface PdfNewsRelayReply {
   readonly status: 'committed'; readonly groupId: string; readonly messageId: string; readonly handedToPress: boolean;
 }
-const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const rejected = new Set(['aborted', 'already-exists', 'failed-precondition', 'invalid-argument', 'not-found',
   'out-of-range', 'permission-denied', 'resource-exhausted', 'unauthenticated', 'unimplemented']);
 
@@ -208,7 +229,9 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
                 : Array.isArray(reply.playerUids) && isDeepEqualStrings(reply.playerUids, (attempt.payload.payload as Record<string, unknown>)?.playerUids))
           : Number.isSafeInteger(reply.navigationRevision) && (reply.navigationRevision as number) >= 0 && Array.isArray(reply.groupIds) &&
             reply.groupIds.length > 0 && new Set(reply.groupIds).size === reply.groupIds.length &&
-            reply.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id)));
+            reply.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id)) &&
+            (reply.retiredArrivals === undefined ||
+              (Array.isArray(reply.retiredArrivals) && reply.retiredArrivals.every(isRetiredArrival))));
       if (!valid) throw new ClientGuardError('The group action result is uncertain. Retry the exact action.');
       attempts.delete(action); guard(context); return reply;
     })();
@@ -226,7 +249,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       const data = { text: text.trim(), handToPress };
       return await invoke('relayPdfColonelNews', JSON.stringify(data), data) as PdfNewsRelayReply;
     },
-    confirmPartition: async () => invoke('confirmFleetPartition'),
+    confirmPartition: async () => await invoke('confirmFleetPartition') as FleetPartitionReply,
     share: async (coordinate: string, recipientShipIds: 'all' | readonly string[]) => {
       if (!/^\d{4}$/.test(coordinate) || (recipientShipIds !== 'all' &&
           (!recipientShipIds.length || new Set(recipientShipIds).size !== recipientShipIds.length ||

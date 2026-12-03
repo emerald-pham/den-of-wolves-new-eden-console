@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { subscribeConnectedPlayers } from '@/lib/firestore';
-import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, type FleetGroupNote, type FleetTaxiShuttleId } from '@/lib/fleetGroupService';
+import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, type FleetGroupNote, type FleetPartitionRetiredArrival,
+  type FleetTaxiShuttleId } from '@/lib/fleetGroupService';
 import type { Player } from '@/types/game';
 import FleetGroupPanel from './FleetGroupPanel';
 import { useCommandClient } from '@/lib/commandClientContext';
@@ -30,6 +31,21 @@ function navigationRetryDelay(error: unknown, attempt: number): number | undefin
       error.error.kind === 'unavailable-service') return delay;
   if (error.error.kind !== 'rate-limited') return undefined;
   return Math.max(delay, Math.min(NAVIGATION_RETRY_AFTER_CAP_MS, (error.error.retryAfterSeconds ?? 0) * 1_000));
+}
+
+/**
+ * #620: a confirmed partition names each pending mission arrival it retired,
+ * why, and what happened to a Boa choice on it. Facilitator copy: it names
+ * fleet groups. The Recycler's chosen task is not shown here.
+ */
+function retiredArrivalNotice(arrival: FleetPartitionRetiredArrival): string {
+  const reason = arrival.reason === 'group-holds-arrival'
+    ? `fleet group ${arrival.groupId} already holds an arrival there, so the regrouped fleet keeps one away mission at this system.`
+    : `fleet group ${arrival.groupId} already started this system’s away mission, so no second one is dealt.`;
+  const pick = arrival.boaPick === 'carried' ? ' The Boa Recycler’s pending Boa choice moved to the kept arrival.'
+    : arrival.boaPick === 'cleared' ? ' The Boa Recycler’s pending Boa choice was cleared, and the Recycler is told why.' : '';
+  return `Fleet group ${arrival.fromGroupId} away mission arrival at ${arrival.coordinate} (${arrival.siteName}), ` +
+    `from the ${arrival.sourceShipId.toUpperCase()}, was retired: ${reason}${pick}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -113,8 +129,9 @@ export default function FleetGroupWorkspace() {
     try {
       if (kind === 'send') { await actions.send(draft); if (activeKey.current !== key) return; setDraft(''); setNotice('Group note sent.'); }
       if (kind === 'partition') {
-        await actions.confirmPartition(); if (activeKey.current !== key) return;
-        setNotice('Current ship positions confirmed. Colocated groups merge automatically and keep the highest prior pursuit score.');
+        const reply = await actions.confirmPartition(); if (activeKey.current !== key) return;
+        setNotice(['Current ship positions confirmed. Colocated groups merge automatically and keep the highest prior pursuit score.',
+          ...(reply?.retiredArrivals ?? []).map(retiredArrivalNotice)].join(' '));
       }
       if (kind === 'share') {
         const input = value as { coordinate: string; recipientShipIds: 'all' | readonly string[] };
