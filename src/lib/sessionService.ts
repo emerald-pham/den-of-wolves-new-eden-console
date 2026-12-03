@@ -44,6 +44,8 @@ import type {
   WolfAttackWindow,
   WolfAttackWindowStatus,
   WolfAttackRange,
+  WolfRangeActionOption,
+  WolfRangeWeaponUnavailable,
   WolfAttackTargetId,
   WolfRangeActionChoiceReadResult,
   WolfRangeActionChoiceResult,
@@ -7474,7 +7476,7 @@ function wolfRangeActionChoiceReadReply(value: unknown): WolfRangeActionChoiceRe
   const ranges: readonly WolfAttackRange[] = ['long-range', 'medium-range', 'short-range'];
   const allowed = new Set([
     'type', 'sessionId', 'turn', 'revision', 'currentStep', 'range', 'choiceStatus', 'deadlineAt',
-    'eligibleActions', 'hitSlots', 'contacts',
+    'eligibleActions', 'unavailableWeapons', 'hitSlots', 'contacts',
   ]);
   if (Object.keys(reply).some((key) => !allowed.has(key)) ||
       reply.type !== 'wolf-range-action-choice-view' || typeof reply.sessionId !== 'string' ||
@@ -7484,16 +7486,37 @@ function wolfRangeActionChoiceReadReply(value: unknown): WolfRangeActionChoiceRe
       (reply.choiceStatus !== 'pending' && reply.choiceStatus !== 'targets-required' && reply.choiceStatus !== 'committed') ||
       typeof reply.deadlineAt !== 'string' || !Number.isFinite(Date.parse(reply.deadlineAt)) ||
       !Array.isArray(reply.eligibleActions) || !Array.isArray(reply.hitSlots) || !Array.isArray(reply.contacts)) return null;
-  const eligibleActions = reply.eligibleActions.flatMap((raw): Array<{
-    actionId: string; sourceId: string; range: WolfAttackRange;
-  }> => {
+  const eligibleActions = reply.eligibleActions.flatMap((raw): WolfRangeActionOption[] => {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [];
     const action = raw as Record<string, unknown>;
-    return typeof action.actionId === 'string' && typeof action.sourceId === 'string' &&
-      action.range === reply.range && Object.keys(action).length === 3
-      ? [{ actionId: action.actionId, sourceId: action.sourceId, range: action.range as WolfAttackRange }]
-      : [];
+    if (typeof action.actionId !== 'string' || typeof action.sourceId !== 'string' || action.range !== reply.range) return [];
+    const base = { actionId: action.actionId, sourceId: action.sourceId, range: action.range as WolfAttackRange };
+    // An older server sends only the three identity fields.
+    if (Object.keys(action).length === 3) return [base];
+    // #659 E4: dice or fixed damage, and the target limit; nothing else.
+    const dice = action.dice;
+    const validDice = typeof dice === 'object' && dice !== null && !Array.isArray(dice) &&
+      Object.keys(dice).length === 3 && [(dice as Record<string, unknown>).count,
+        (dice as Record<string, unknown>).successAt, (dice as Record<string, unknown>).damagePerHit]
+        .every((value) => Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 100);
+    const validFixed = Number.isSafeInteger(action.fixedDamage) && (action.fixedDamage as number) >= 1;
+    if (Object.keys(action).length !== 5 || !Number.isSafeInteger(action.maxTargets) ||
+        (action.maxTargets as number) < 1 || validDice === validFixed ||
+        (validDice ? Object.hasOwn(action, 'fixedDamage') : Object.hasOwn(action, 'dice'))) return [];
+    const profile = dice as Readonly<{ count: number; successAt: number; damagePerHit: number }>;
+    return [{ ...base, maxTargets: action.maxTargets as number,
+      ...(validDice ? { dice: { count: profile.count, successAt: profile.successAt, damagePerHit: profile.damagePerHit } }
+        : { fixedDamage: action.fixedDamage as number }) }];
   });
+  const reasons = ['no-action-at-range', 'uncharged', 'damaged', 'destroyed'];
+  const rawUnavailable = reply.unavailableWeapons === undefined ? [] : reply.unavailableWeapons;
+  const unavailableWeapons = Array.isArray(rawUnavailable) ? rawUnavailable.flatMap((raw): WolfRangeWeaponUnavailable[] => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [];
+    const weapon = raw as Record<string, unknown>;
+    return Object.keys(weapon).length === 2 && reasons.includes(String(weapon.reason)) &&
+      (weapon.sourceId === 'aegis-missile-launchers' || weapon.sourceId === 'aegis-point-defence-lasers')
+      ? [{ sourceId: weapon.sourceId, reason: weapon.reason as WolfRangeWeaponUnavailable['reason'] }] : [];
+  }) : null;
   const hitSlots = reply.hitSlots.flatMap((raw) => {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [];
     const slot = raw as Record<string, unknown>;
@@ -7519,7 +7542,8 @@ function wolfRangeActionChoiceReadReply(value: unknown): WolfRangeActionChoiceRe
   const shortCoverageMissing = reply.range === 'short-range' && reply.choiceStatus === 'targets-required' &&
     reply.contacts.some((raw) => typeof raw !== 'object' || raw === null || Array.isArray(raw) ||
       !Object.hasOwn(raw, 'requiredCoverageDamage'));
-  if (eligibleActions.length !== reply.eligibleActions.length || hitSlots.length !== reply.hitSlots.length ||
+  if (!unavailableWeapons || !Array.isArray(rawUnavailable) || unavailableWeapons.length !== rawUnavailable.length ||
+      eligibleActions.length !== reply.eligibleActions.length || hitSlots.length !== reply.hitSlots.length ||
       contacts.length !== reply.contacts.length || new Set(eligibleActions.map(({ actionId }) => actionId)).size !== eligibleActions.length ||
       new Set(hitSlots.map(({ actionId }) => actionId)).size !== hitSlots.length ||
       new Set(contacts.map(({ contactId }) => contactId)).size !== contacts.length ||
@@ -7531,7 +7555,7 @@ function wolfRangeActionChoiceReadReply(value: unknown): WolfRangeActionChoiceRe
     type: 'wolf-range-action-choice-view', sessionId: reply.sessionId, turn: reply.turn as number,
     revision: reply.revision as number, currentStep: reply.range as WolfAttackRange,
     range: reply.range as WolfAttackRange, choiceStatus: reply.choiceStatus, deadlineAt: reply.deadlineAt,
-    eligibleActions, hitSlots, contacts,
+    eligibleActions, ...(reply.unavailableWeapons === undefined ? {} : { unavailableWeapons }), hitSlots, contacts,
   };
 }
 

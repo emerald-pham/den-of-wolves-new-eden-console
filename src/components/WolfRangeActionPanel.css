@@ -98,6 +98,20 @@
 
 .wolf-range-action__choice input { width: 20px; height: 20px; accent-color: var(--cic-cyan); }
 
+/* #659 E4: each weapon's dice, threshold and damage beside its choice. */
+.wolf-range-action__choice-text { display: grid; gap: 0.15rem; min-width: 0; overflow-wrap: anywhere; }
+.wolf-range-action__profile { color: var(--cic-cyan); }
+
+.wolf-range-action__unavailable {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--cic-muted);
+  font: 0.875rem/1.5 var(--cic-mono);
+  overflow-wrap: anywhere;
+}
+
 .wolf-range-action__target-list { display: grid; gap: 0.7rem; }
 
 .wolf-range-action__target-choice {

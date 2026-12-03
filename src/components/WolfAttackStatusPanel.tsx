@@ -4,6 +4,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import type { WolfAttackMemberView } from '@/types/game';
+import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
@@ -81,6 +82,15 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
         <time dateTime={view.deadlineAt}>{view.deadlineAt}</time>
       </p>
       {aegisWithOtherPart && <p className="wolf-attack-status__threats">{AEGIS_WITH_OTHER_PART}</p>}
+      {view.contacts && view.contacts.length > 0 && <>
+        <h3 className="wolf-attack-status__subhead">Wolf ships on the battle table</h3>
+        <WolfContactList contacts={view.contacts}
+          range={view.currentStep.endsWith('-range') ? view.currentStep : null} />
+      </>}
+      {view.lockedDice && view.lockedDice.length > 0 && <>
+        <h3 className="wolf-attack-status__subhead">AEGIS dice, locked</h3>
+        <WolfLockedDiceList lockedDice={view.lockedDice} />
+      </>}
       {view.remainingThreatCount !== undefined && view.returningThreatCount !== undefined &&
         <p className="wolf-attack-status__threats" aria-label="Remaining Wolf threat count">
           {view.remainingThreatCount} remaining hostile ship{view.remainingThreatCount === 1 ? '' : 's'}

@@ -807,9 +807,57 @@ export interface WolfAttackMemberView {
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
   readonly results: readonly WolfAttackMemberResult[];
+  /** #659 E5: the Wolf ship cards, published to the attacked part while declared, once targets exist. */
+  readonly contacts?: readonly WolfAttackMemberContact[];
+  /** #659 C3-L: the faces of each range locked so far, while declared; never before a lock. */
+  readonly lockedDice?: readonly WolfAttackMemberLockedRange[];
+}
+
+export type WolfAttackContactDestructionEffect =
+  | Readonly<{ kind: 'no-effect' }>
+  | Readonly<{ kind: 'target-damage'; amount: number }>
+  | Readonly<{ kind: 'cannot-take-damage' }>;
+
+export interface WolfAttackMemberContact {
+  readonly contactId: string;
+  readonly wolfShipId: string;
+  readonly targetShipId: string;
+  readonly damageCapacity: number;
+  readonly damageLeft: number;
+  readonly destroyed: boolean;
+  readonly rangeEffect?: Readonly<{ canBeDamaged: boolean; ifDestroyed: WolfAttackContactDestructionEffect }>;
+}
+
+export interface WolfAttackMemberLockedRoll {
+  readonly actionId: string;
+  readonly sourceId: string;
+  readonly faces: readonly number[];
+  readonly hits: number;
+  readonly damagePerHit: number;
+}
+
+export interface WolfAttackMemberLockedRange {
+  readonly range: 'long' | 'medium' | 'short';
+  readonly dice: readonly WolfAttackMemberLockedRoll[];
 }
 
 export type WolfAttackRange = 'long-range' | 'medium-range' | 'short-range';
+
+/** #659 E4: a range action as the operator chooses it, with its dice or fixed damage. */
+export type WolfRangeActionOption = Readonly<{
+  actionId: string;
+  sourceId: string;
+  range: WolfAttackRange;
+  dice?: Readonly<{ count: number; successAt: number; damagePerHit: number }>;
+  fixedDamage?: number;
+  maxTargets?: number;
+}>;
+
+/** #659 E4: why an AEGIS Battle Sheet weapon is not offered now. */
+export type WolfRangeWeaponUnavailable = Readonly<{
+  sourceId: 'aegis-missile-launchers' | 'aegis-point-defence-lasers';
+  reason: 'no-action-at-range' | 'uncharged' | 'damaged' | 'destroyed';
+}>;
 
 /** Executive Officer-only safe range view; it contains no dice faces or force composition. */
 export interface WolfRangeActionChoiceView {
@@ -821,7 +869,9 @@ export interface WolfRangeActionChoiceView {
   readonly range: WolfAttackRange;
   readonly choiceStatus: 'pending' | 'targets-required' | 'committed';
   readonly deadlineAt: string;
-  readonly eligibleActions: readonly Readonly<{ actionId: string; sourceId: string; range: WolfAttackRange }>[];
+  readonly eligibleActions: readonly WolfRangeActionOption[];
+  /** #659 E4: absent from an older server. */
+  readonly unavailableWeapons?: readonly WolfRangeWeaponUnavailable[];
   readonly hitSlots: readonly Readonly<{ actionId: string; count: number; damagePerHit?: number }>[];
   readonly contacts: readonly Readonly<{
     contactId: string; targetShipId: string; available: boolean; requiredCoverageDamage?: number | null;

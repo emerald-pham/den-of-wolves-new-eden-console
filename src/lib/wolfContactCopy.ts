@@ -1,0 +1,106 @@
+import { wolfShipForId } from '../../functions/src/wolfShipCatalog';
+import type {
+  WolfAttackMemberContact,
+  WolfAttackMemberLockedRoll,
+  WolfRangeActionOption,
+  WolfRangeWeaponUnavailable,
+} from '@/types/game';
+
+/**
+ * #659 E4/E5: the plain words beside the AEGIS range choices and the Wolf ship
+ * cards. The numbers come from the server projection; this module only words them.
+ */
+
+export function rangeWeaponLabel(sourceId: string): string {
+  if (sourceId === 'aegis-missile-launchers') return 'Missile launchers';
+  if (sourceId === 'aegis-point-defence-lasers') return 'Point-defence lasers';
+  if (sourceId === 'aegis-alpha-wing') return 'Alpha Fighter Wing';
+  if (sourceId === 'aegis-bravo-wing') return 'Bravo Fighter Wing';
+  if (sourceId === 'highwall') return 'Highwall Cannon';
+  if (sourceId === 'gorgoneion-missile-array') return 'Gorgoneion Missile Array';
+  if (sourceId === 'boa') return 'Boa Scrap Strike';
+  if (sourceId === 'pdf-escort-wing') return 'PDF Escort Wing';
+  if (sourceId === 'maliades') return 'Maliades';
+  return sourceId.replaceAll('-', ' ');
+}
+
+export function fleetShipLabel(shipId: string): string {
+  return shipId.replaceAll('-', ' ').toUpperCase();
+}
+
+/** "long-range", "long" → "Long Range". */
+export function rangeTitle(range: string): string {
+  const name = range.replace('-range', '');
+  return `${name.charAt(0).toUpperCase()}${name.slice(1)} Range`;
+}
+
+/** Table parity C3: "contact-2" reads as "Wolf contact 2", the name the attack results use. */
+export function contactLabel(contactId: string): string {
+  const number = /^contact-([1-9]\d*)$/.exec(contactId)?.[1];
+  return number ? `Wolf contact ${number}` : contactId;
+}
+
+export function wolfShipLabel(wolfShipId: string): string {
+  return wolfShipForId(wolfShipId)?.label ?? wolfShipId.replaceAll('-', ' ');
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** E4: dice, threshold, damage and target limit, as the AEGIS Battle Sheet prints them. */
+export function weaponProfileText(action: WolfRangeActionOption): string | null {
+  if (action.dice) {
+    const { count, successAt, damagePerHit } = action.dice;
+    const spread = (action.maxTargets ?? 1) > 1
+      ? `, each hit on a different target, up to ${plural(action.maxTargets ?? 1, 'target', 'targets')}`
+      : ', on 1 target';
+    return `Roll ${plural(count, 'die', 'dice')}: ${damagePerHit} damage per ${successAt}+${spread}.`;
+  }
+  if (typeof action.fixedDamage === 'number' && typeof action.maxTargets === 'number') {
+    return `No dice: ${action.fixedDamage} damage to ${plural(action.maxTargets, 'target', 'targets')}.`;
+  }
+  return null;
+}
+
+/** E4: why a Battle Sheet weapon is not offered at this range. */
+export function weaponUnavailableText(weapon: WolfRangeWeaponUnavailable, range: string): string {
+  const label = rangeWeaponLabel(weapon.sourceId);
+  switch (weapon.reason) {
+    case 'no-action-at-range': return `${label}: no ${rangeTitle(range)} action on the AEGIS Battle Sheet.`;
+    case 'uncharged': return `${label}: not charged. Weapons are charged during maintenance.`;
+    case 'damaged': return `${label}: damaged, so it cannot fire until it is repaired.`;
+    case 'destroyed': return `${label}: the AEGIS is destroyed.`;
+  }
+}
+
+/** E5: the card's damage left, or that it is destroyed. */
+export function contactDamageText(contact: WolfAttackMemberContact): string {
+  return contact.destroyed ? 'destroyed' : `${contact.damageLeft} of ${contact.damageCapacity} damage left`;
+}
+
+/** E5: one line naming the card, its target and its damage left. */
+export function contactSummaryText(contact: WolfAttackMemberContact): string {
+  return `${contactLabel(contact.contactId)} — ${wolfShipLabel(contact.wolfShipId)} — attacking ` +
+    `${fleetShipLabel(contact.targetShipId)} — ${contactDamageText(contact)}`;
+}
+
+/** E5: what destroying this card does at the current range. */
+export function contactEffectText(contact: WolfAttackMemberContact, range: string): string | null {
+  const effect = contact.rangeEffect;
+  if (!effect) return null;
+  if (!effect.canBeDamaged || effect.ifDestroyed.kind === 'cannot-take-damage') {
+    return `Cannot take damage at ${rangeTitle(range)}.`;
+  }
+  return effect.ifDestroyed.kind === 'target-damage'
+    ? `If destroyed at ${rangeTitle(range)}: ${effect.ifDestroyed.amount} damage to ${fleetShipLabel(contact.targetShipId)}.`
+    : `If destroyed at ${rangeTitle(range)}: no effect.`;
+}
+
+/** C3-L: the faces of one locked action, after the lock only. */
+export function lockedRollText(roll: WolfAttackMemberLockedRoll): string {
+  const hits = `${plural(roll.hits, 'hit', 'hits')} of ${roll.damagePerHit} damage`;
+  return roll.faces.length > 0
+    ? `${rangeWeaponLabel(roll.sourceId)} rolled ${roll.faces.join(', ')}: ${hits}.`
+    : `${rangeWeaponLabel(roll.sourceId)}: no dice, ${hits}.`;
+}

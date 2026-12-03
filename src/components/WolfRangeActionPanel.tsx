@@ -6,10 +6,23 @@ import {
   getWolfRangeActionChoice,
 } from '@/lib/sessionService';
 import type {
+  WolfAttackMemberContact,
+  WolfAttackMemberLockedRange,
   WolfAttackMemberView,
   WolfRangeActionChoiceReadResult,
   WolfRangeActionChoiceView,
 } from '@/types/game';
+import {
+  contactDamageText,
+  contactLabel,
+  fleetShipLabel,
+  rangeTitle,
+  rangeWeaponLabel as actionLabel,
+  weaponProfileText,
+  weaponUnavailableText,
+  wolfShipLabel,
+} from '@/lib/wolfContactCopy';
+import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import type { AegisBattleSheetOperator } from '@/lib/aegisBattleSheet';
 import './WolfRangeActionPanel.css';
@@ -21,19 +34,6 @@ type WolfWingCommanderTargetAction = WolfRangeActionOption & Readonly<{
   sourceId: 'aegis-alpha-wing' | 'aegis-bravo-wing';
 }>;
 
-function actionLabel(sourceId: string): string {
-  if (sourceId === 'aegis-missile-launchers') return 'Missile launchers';
-  if (sourceId === 'aegis-point-defence-lasers') return 'Point-defence lasers';
-  if (sourceId === 'aegis-alpha-wing') return 'Alpha Fighter Wing';
-  if (sourceId === 'aegis-bravo-wing') return 'Bravo Fighter Wing';
-  if (sourceId === 'highwall') return 'Highwall Cannon';
-  if (sourceId === 'gorgoneion-missile-array') return 'Gorgoneion Missile Array';
-  if (sourceId === 'boa') return 'Boa Scrap Strike';
-  if (sourceId === 'pdf-escort-wing') return 'PDF Escort Wing';
-  if (sourceId === 'maliades') return 'Maliades';
-  return sourceId.replaceAll('-', ' ');
-}
-
 function hasWingCommanderTarget(
   action: WolfRangeActionOption | undefined,
 ): action is WolfWingCommanderTargetAction {
@@ -41,14 +41,11 @@ function hasWingCommanderTarget(
     (action.sourceId === 'aegis-alpha-wing' || action.sourceId === 'aegis-bravo-wing');
 }
 
-function shipLabel(shipId: string): string {
-  return shipId.replaceAll('-', ' ').toUpperCase();
-}
-
-/** Table parity C3: "contact-2" reads as "Wolf contact 2", the name the attack results use. */
-function contactLabel(contactId: string): string {
-  const number = /^contact-([1-9]\d*)$/.exec(contactId)?.[1];
-  return number ? `Wolf contact ${number}` : contactId;
+/** #659 E5: a target option names the Wolf card once the attacked part has it. */
+function targetOptionText(contactId: string, targetShipId: string, card: WolfAttackMemberContact | undefined): string {
+  return card
+    ? `${contactLabel(contactId)} — ${wolfShipLabel(card.wolfShipId)}, ${contactDamageText(card)} — attacking ${fleetShipLabel(targetShipId)}`
+    : `${contactLabel(contactId)} — attacking ${fleetShipLabel(targetShipId)}`;
 }
 
 
@@ -59,8 +56,14 @@ export function WolfRangeActionPanelView({
   onAssignTargets,
   busy = false,
   message,
+  memberContacts,
+  lockedDice,
 }: Readonly<{
   view: WolfRangeActionChoiceView;
+  /** #659 E5: the attacked part's Wolf cards from the member attack view. */
+  memberContacts?: readonly WolfAttackMemberContact[] | undefined;
+  /** #659 C3-L: the attacked part's locked faces; shown for this range only after its lock. */
+  lockedDice?: readonly WolfAttackMemberLockedRange[] | undefined;
   onUseActions: (actionIds: readonly string[]) => void;
   onPass: () => void;
   onAssignTargets: (assignments: readonly RangeAssignment[]) => void;
@@ -88,6 +91,12 @@ export function WolfRangeActionPanelView({
     .filter(hasWingCommanderTarget).map(({ actionId }) => actionId)), [view.eligibleActions]);
   const locked = view.choiceStatus !== 'pending';
   const needsTargets = view.choiceStatus === 'targets-required';
+  const cardById = new Map((memberContacts ?? []).map((card) => [card.contactId, card]));
+  const rangeFaces = locked
+    ? (lockedDice ?? []).filter(({ range }) => `${range}-range` === view.range) : [];
+  const unavailableWeapons = view.unavailableWeapons ?? [];
+  const contactBoard = memberContacts && memberContacts.length > 0
+    ? <WolfContactList contacts={memberContacts} range={view.range} /> : null;
   const assignmentState = useMemo(() => {
     const assignableSlots = view.hitSlots.filter(({ actionId }) => !wingCommanderTargetIds.has(actionId));
     const assignments: RangeAssignment[] = assignableSlots.map(({ actionId, count }) => {
@@ -156,13 +165,28 @@ export function WolfRangeActionPanelView({
                       ? [...previous, action.actionId]
                       : previous.filter((id) => id !== action.actionId))}
                   />
-                  <span>{actionLabel(action.sourceId)}</span>
+                  <span className="wolf-range-action__choice-text">
+                    <span>{actionLabel(action.sourceId)}</span>
+                    {weaponProfileText(action) && (
+                      <span className="wolf-range-action__profile">{weaponProfileText(action)}</span>
+                    )}
+                  </span>
                 </label>
               ))}
             </fieldset>
           ) : (
-            <p className="wolf-range-action__notice">No selectable AEGIS weapons are available. You can still pass this range.</p>
+            <p className="wolf-range-action__notice">
+              No selectable AEGIS weapons at {rangeTitle(view.range)}. You can still pass this range.
+            </p>
           )}
+          {unavailableWeapons.length > 0 && (
+            <ul className="wolf-range-action__unavailable" aria-label="AEGIS weapons not offered at this range">
+              {unavailableWeapons.map((weapon) => (
+                <li key={weapon.sourceId}>{weaponUnavailableText(weapon, view.range)}</li>
+              ))}
+            </ul>
+          )}
+          {contactBoard}
           <p className="wolf-range-action__notice">No automatic pass is applied at the deadline. Reconnect to make the current choice.</p>
           <div className="wolf-range-action__buttons">
             <button type="button" className="cic-action-button" disabled={busy || selectedActions.length === 0}
@@ -177,8 +201,11 @@ export function WolfRangeActionPanelView({
       ) : (
         <>
           <p className="wolf-range-action__notice">Dice are already locked by the server. Targets never cause another roll.</p>
+          {rangeFaces.length > 0 && <WolfLockedDiceList lockedDice={rangeFaces} showRange={false} />}
           <p className="wolf-range-action__notice">Each Wolf contact is one Wolf ship, named by the fleet ship it is attacking.</p>
-          <p className="wolf-range-action__notice">Wolf ship types and the damage each has taken are not shown on this console yet.</p>
+          {contactBoard ?? (
+            <p className="wolf-range-action__notice">Wolf ship types and the damage each has taken are not shown on this console yet.</p>
+          )}
           {view.range === 'short-range' && view.contacts.some(({ requiredCoverageDamage }) => requiredCoverageDamage !== undefined) && (
             <div className="wolf-range-action__coverage" role="status" aria-label="Short Range fighter coverage">
               {view.contacts.filter(({ available, requiredCoverageDamage }) => available &&
@@ -232,7 +259,7 @@ export function WolfRangeActionPanelView({
                         <option value="">Choose a live contact</option>
                         {availableContacts.map((contact) => (
                           <option key={contact.contactId} value={contact.contactId}>
-                            {contactLabel(contact.contactId)} — attacking {shipLabel(contact.targetShipId)}
+                            {targetOptionText(contact.contactId, contact.targetShipId, cardById.get(contact.contactId))}
                           </option>
                         ))}
                       </select>
@@ -319,6 +346,8 @@ export default function WolfRangeActionPanel({
   return <WolfRangeActionPanelView
     view={view}
     busy={busy}
+    memberContacts={memberView.contacts}
+    lockedDice={memberView.lockedDice}
     {...(displayMessage ? { message: displayMessage } : {})}
     onUseActions={(actionIds) => runMutation(
       () => commitWolfRangeActionChoice(view.turn, view.revision, view.range, actionIds),
