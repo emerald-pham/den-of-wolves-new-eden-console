@@ -828,7 +828,8 @@ function coordinationReservations(state) {
 function reservationBlocksSlot(reservation, request) {
   if (reservation.slot !== request.slot) return false;
   if (reservation.worktree !== request.worktree) return true;
-  if (reservation.kind === 'configuration' && request.kind === 'configuration') return true;
+  // A worktree's own configured row never blocks it: configuring replaces
+  // that row, and its own launches run inside it.
   if (reservation.kind === 'configuration') return false;
   if (reservation.kind === 'vite' || request.kind === 'vite') return reservation.kind === request.kind;
   return true;
@@ -885,7 +886,11 @@ function occupiedPortsReason(ports) {
 export async function reserveAvailableConfiguredEmulatorSlot({ filePath = coordinationFilePath(), preferredSlot, worktree = process.cwd(), availableSlots = Array.from({ length: EMULATOR_SLOT_COUNT }, (_, slot) => slot), portsForSlot = (slot) => [...Object.values(emulatorPortsForSlot(slot)), vitePortForSlot(slot)], portCheck = isPortFree, unusableSlots = {}, onSkip = () => {} }) {
   return withCoordinationLock(filePath, async () => {
     const state = pruneDeadReservations(await readStateUnlocked(filePath));
-    for (const slot of [preferredSlot, ...availableSlots].filter((candidate, index, all) => Number.isInteger(candidate) && all.indexOf(candidate) === index)) {
+    // Without a preferred row, a worktree keeps the row it already owns.
+    const ownedSlot = preferredSlot === undefined
+      ? (state.configurations ?? []).find((candidate) => candidate.worktree === worktree && availableSlots.includes(candidate.slot))?.slot
+      : undefined;
+    for (const slot of [preferredSlot, ownedSlot, ...availableSlots].filter((candidate, index, all) => Number.isInteger(candidate) && all.indexOf(candidate) === index)) {
       if (coordinationReservations(state).some((reservation) => reservationBlocksSlot(reservation, { slot, worktree, kind: 'configuration' }))) continue;
       if (Object.hasOwn(unusableSlots, slot)) {
         onSkip({ slot, reason: unusableSlots[slot] });
