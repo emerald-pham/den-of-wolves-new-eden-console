@@ -986,3 +986,75 @@ describe('emulator rows of removed worktrees and explicit release', () => {
     }
   });
 });
+
+describe('finishing a coordination entry whose removed lane landed through an integration branch', () => {
+  // A throwaway repository: lane/x merges into integration/y, which merges
+  // into main. The lane's worktree path is never created, as after removal.
+  async function landedLaneFixture({ mergeIntoMain = true } = {}) {
+    const { directory, filePath } = await fixture();
+    const checkout = resolve(directory, 'checkout');
+    const git = (...args: string[]) => execFileAsync('git', args, { cwd: checkout });
+    await execFileAsync('git', ['init', '-b', 'main', checkout]);
+    await git('config', 'user.email', 'runtime@example.test');
+    await git('config', 'user.name', 'Runtime Test');
+    await writeFile(resolve(checkout, 'README.md'), 'baseline\n');
+    await git('add', '.');
+    await git('commit', '-m', 'baseline');
+    await git('switch', '-c', 'lane/x');
+    await writeFile(resolve(checkout, 'lane.txt'), 'lane work\n');
+    await git('add', '.');
+    await git('commit', '-m', 'lane work');
+    await git('switch', '-c', 'integration/y', 'main');
+    await git('merge', '--no-ff', '-m', 'merge lane', 'lane/x');
+    await git('switch', 'main');
+    if (mergeIntoMain) await git('merge', '--no-ff', '-m', 'merge integration', 'integration/y');
+    const laneSha = (await git('rev-parse', 'lane/x')).stdout.trim();
+    const mainSha = (await git('rev-parse', 'main')).stdout.trim();
+    const entry = {
+      id: 'lane-x-entry',
+      worktree: resolve(directory, 'removed-lane-worktree'),
+      status: 'active',
+      branchName: 'lane/x',
+      startBranchSha: laneSha,
+      intent: 'fixture lane',
+      workType: 'tooling',
+    };
+    await writeFile(filePath, `${JSON.stringify({ version: 1, entries: [entry], reservations: [], configurations: [] }, null, 2)}\n`);
+    return { directory, filePath, checkout, entry, laneSha, mainSha, cleanup: () => rm(directory, { recursive: true, force: true }) };
+  }
+
+  it('finishes the entry as landed from another checkout once main contains its branch', async () => {
+    const lane = await landedLaneFixture();
+    try {
+      const closed = await finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout });
+      expect(closed).toMatchObject({ status: 'complete', outcome: 'landed', finalBranchName: 'lane/x', finalBranchSha: lane.laneSha, mainSha: lane.mainSha });
+      const state = parseCoordinationState(await readFile(lane.filePath, 'utf8'));
+      expect(state.entries[0]).toMatchObject({ status: 'complete', outcome: 'landed' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses while main does not yet contain the lane branch', async () => {
+    const lane = await landedLaneFixture({ mergeIntoMain: false });
+    try {
+      await expect(finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout }))
+        .rejects.toThrow(/main .* does not contain lane\/x/);
+      const state = parseCoordinationState(await readFile(lane.filePath, 'utf8'));
+      expect(state.entries[0]).toMatchObject({ status: 'active' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses while the lane worktree still exists, which finishes from its own checkout', async () => {
+    const lane = await landedLaneFixture();
+    try {
+      await mkdir(lane.entry.worktree);
+      await expect(finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout }))
+        .rejects.toThrow(/still exists/);
+    } finally {
+      await lane.cleanup();
+    }
+  });
+});
