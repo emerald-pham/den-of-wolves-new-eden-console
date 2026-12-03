@@ -960,7 +960,7 @@ describe('Only the facilitator read loads the private calculation audits (server
 });
 
 describe('A mixed-route Ring ending explains every route and names the first arrival (#609)', () => {
-  it('explains the other group\'s earlier Nebula arrival with its server die for the facilitator only, and names the Nebula', async () => {
+  it('explains the other group\'s earlier Nebula arrival with its open die to that group alone, and names the Nebula', async () => {
     const { sessionDebriefProjection } = await import('./sessionDebrief');
     const wired = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
       requireShipAuthority, commitTerminal: realCommitTerminal, serverTimestamp: () => 'server-time' });
@@ -981,16 +981,20 @@ describe('A mixed-route Ring ending explains every route and names the first arr
     expect(session).toMatchObject({ phase: 'debrief', gameOutcome: { result: 'success', candidateCode: 'O', cycle: 6 } });
     expect(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['gemini'] }))
       .toMatchObject({ candidate: { code: 'O', groups: [{ requirements: [{ id: 'O-requirements', status: 'met' }],
-        rolls: [{ id: 'gemini', result: 'success' }],
+        rolls: [{ id: 'gemini', result: 'success' }, { id: 'gemini-die', face: 5, result: 'success' }],
         path: [{ action: 'nebula-jump', result: 'reached', shipId: 'gemini', fuelSpent: 3 }] }] } });
     expect(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'shepherd'] }))
       .toMatchObject({ candidate: { groups: [{ requirements: [{ id: 'N-requirements', status: 'met' }],
         losses: [{ shipId: 'shepherd', reason: 'left-behind' }] }] } });
-    expect(JSON.stringify(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['gemini'] })))
+    // 613-A-parity: the Gemini's group rolled its die in the open; the Ring group (fleet 1) reads no face.
+    expect(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['gemini'] }))
+      .toMatchObject({ candidate: { groups: [{
+        rolls: expect.arrayContaining([{ id: 'gemini-die', face: 5, result: 'success' }]) }] } });
+    expect(JSON.stringify(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'shepherd'] })))
       .not.toMatch(/face/);
     expect(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true })).toMatchObject({
       candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-2',
-        rolls: expect.arrayContaining([{ id: 'gemini-die', face: 5, result: 'success', audience: 'gm' }]) })]) } });
+        rolls: expect.arrayContaining([{ id: 'gemini-die', face: 5, result: 'success', audience: 'members' }]) })]) } });
   });
 });
 

@@ -125,6 +125,10 @@ projection. No emulator or played mixed-route ending.
 - Dice in the settled-fleet debrief: behaviour change 1. The rolls that lead to
   a settled ending are the Nebula dice. Ring passages and Reactors have no
   dice. Crews read each ship's result; only the GM reads the face.
+  Superseded on 2026-12-03 by
+  [613-A-parity](../PRODUCT_MILESTONE_ASSUMPTIONS.md#613-a-parity--each-ships-deep-nebula-die-is-rolled-in-the-open-only-the-scouting-bonus-stays-hidden):
+  each ship rolls in the open, so its fleet group reads the face too; only
+  the scouting bonus stays hidden.
 - Current population: already done by srvfix3 finding 4 (retained, not re-run
   separately; covered by the full Functions run).
 - Dead P code: behaviour change 6. srvfix3 deleted the resolver branch.

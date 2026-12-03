@@ -714,18 +714,20 @@ describe('A Nebula ending freezes the explained debrief (E1 consumer)', () => {
     const member = sessionDebriefProjection(committed.debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'dione'] });
     expect(member).toMatchObject({ candidate: { code: 'O', groups: [{
       requirements: [{ id: 'O-requirements', status: 'met' }],
-      rolls: [{ id: 'aegis', result: 'failure' }, { id: 'dione', result: 'success' }],
+      rolls: [{ id: 'aegis', result: 'failure' }, { id: 'dione', result: 'success' },
+        { id: 'aegis-die', face: 2, result: 'failure' }, { id: 'dione-die', face: 6, result: 'success' }],
       losses: [{ shipId: 'aegis', reason: 'lost-in-nebula' }],
       path: [
         { action: 'nebula-jump', result: 'lost', shipId: 'aegis', fuelSpent: 6 },
         { action: 'nebula-jump', result: 'reached', shipId: 'dione', fuelSpent: 8 },
       ],
     }] } });
-    expect(JSON.stringify(member)).not.toMatch(/face|scout|modifier|threshold|total/i);
+    // 613-A-parity: each die was rolled in the open, so its face is the group's to read; the bonus is not.
+    expect(JSON.stringify(member)).not.toMatch(/scout|modifier|threshold|total/i);
     const gm = sessionDebriefProjection(committed.debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true });
     expect(gm).toMatchObject({ candidate: { groups: [{ groupId: 'fleet-1', rolls: expect.arrayContaining([
-      { id: 'aegis-die', face: 2, result: 'failure', audience: 'gm' },
-      { id: 'dione-die', face: 6, result: 'success', audience: 'gm' },
+      { id: 'aegis-die', face: 2, result: 'failure', audience: 'members' },
+      { id: 'dione-die', face: 6, result: 'success', audience: 'members' },
     ]) }] } });
     expect(sessionDebriefProjection(committed.debriefSnapshot, { groupId: 'fleet-2', vesselIds: [] })?.candidate)
       .toEqual({ code: 'O', groups: [] });
@@ -991,14 +993,90 @@ describe('A mixed-route ending explains every route and names the first arrival 
     const fleet1 = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'dione'] });
     expect(fleet1).toMatchObject({ candidate: { groups: [{
       requirements: [{ id: 'O-requirements', status: 'met' }],
-      rolls: [{ id: 'aegis', result: 'success' }, { id: 'dione', result: 'success' }],
+      rolls: [{ id: 'aegis', result: 'success' }, { id: 'dione', result: 'success' },
+        { id: 'aegis-die', face: 6, result: 'success' }, { id: 'dione-die', face: 6, result: 'success' }],
       path: [{ action: 'nebula-jump', result: 'reached', shipId: 'aegis', fuelSpent: 6 },
         { action: 'nebula-jump', result: 'reached', shipId: 'dione', fuelSpent: 8 }] }] } });
-    expect(JSON.stringify(fleet1)).not.toMatch(/face|icebreaker/);
-    // Only the facilitator reads the server dice.
+    expect(JSON.stringify(fleet1)).not.toMatch(/icebreaker/);
+    // 613-A-parity: fleet 1 rolled its dice in the open; the Ring group read none of them.
+    expect(fleet1).toMatchObject({ candidate: { groups: [{ rolls: expect.arrayContaining([
+      { id: 'aegis-die', face: 6, result: 'success' }, { id: 'dione-die', face: 6, result: 'success' }]) }] } });
     const gm = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true });
     expect(gm).toMatchObject({ candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-1',
-      rolls: expect.arrayContaining([{ id: 'aegis-die', face: 6, result: 'success', audience: 'gm' },
-        { id: 'dione-die', face: 6, result: 'success', audience: 'gm' }]) })]) } });
+      rolls: expect.arrayContaining([{ id: 'aegis-die', face: 6, result: 'success', audience: 'members' },
+        { id: 'dione-die', face: 6, result: 'success', audience: 'members' }]) })]) } });
+  });
+});
+
+// 613-A-parity: at the table each ship rolls its Deep Nebula die in the open,
+// in front of its fleet; only the scouting bonus the facilitator accrued stays
+// secret until the jump (Away Mission booklet, O — Deep Nebula, facilitator
+// note). The crew and the rest of its fleet group read each committed face;
+// the hidden bonus, the earlier-loss count and the total never reach them, and
+// a reader outside the fleet group reads nothing.
+describe('Each ship rolls its Deep Nebula die in the open (613-A-parity)', () => {
+  const HIDDEN = /scout|modifier|threshold|total|priorLoss/i;
+
+  it('tells the jumping crew its own die face with the outcome, never the hidden bonus', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 4);
+
+    const reply = await attempt('admiral-1');
+
+    expect(reply).toMatchObject({ status: 'committed', shipId: 'aegis', outcome: 'reached', face: 4 });
+    expect(JSON.stringify(reply)).not.toMatch(HIDDEN);
+    // A later retry by the same crew hears the same committed face again.
+    const recovered = await attempt('admiral-1', { requestId: 'nebula-aegis-2', expectedRevision: 3 });
+    expect(recovered).toMatchObject({ status: 'recovered', outcome: 'reached', face: 4 });
+    expect(JSON.stringify(recovered)).not.toMatch(HIDDEN);
+  });
+
+  it('shows every ship of the fleet group each committed face, as the room sees it, without the hidden bonus', async () => {
+    scoutMarker('scan-1');
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+
+    const otherShip = await getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'dione-1'));
+    expect(otherShip).toMatchObject({ ships: [
+      { shipId: 'aegis', status: 'lost', result: { outcome: 'lost', face: 2, fuelSpent: 6, cycle: 4 } },
+      { shipId: 'dione', status: 'awaiting' },
+    ] });
+    expect(otherShip).not.toHaveProperty('private');
+    expect(JSON.stringify(otherShip)).not.toMatch(HIDDEN);
+  });
+
+  it('gives a player outside the fleet group, or outside the session, nothing', async () => {
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: [], memberUids: ['outsider-1'] });
+    put('sessions/s1/players/outsider-1', {
+      uid: 'outsider-1', role: 'player', connected: true, fleetGroupId: 'fleet-2',
+      assignedRoleId: 'quellon-captain', seatId: 'quellon-captain', activeConsoleRoleId: 'quellon-captain',
+    });
+
+    await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'outsider-1')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1', groupId: 'fleet-1' }, 'outsider-1')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'stranger-1')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+  });
+
+  it('keeps each open face in its fleet group\'s debrief, and only there', async () => {
+    scoutMarker('scan-1');
+    scoutMarker('scan-2');
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+    mock.randomInt.mockImplementation(() => 6);
+    await attemptDione();
+
+    const debrief = session().debriefSnapshot;
+    const member = sessionDebriefProjection(debrief, { groupId: 'fleet-1', vesselIds: ['aegis', 'dione'] });
+    expect(member).toMatchObject({ candidate: { groups: [{ rolls: expect.arrayContaining([
+      { id: 'aegis-die', face: 2, result: 'failure' }, { id: 'dione-die', face: 6, result: 'success' },
+    ]) }] } });
+    expect(JSON.stringify(member)).not.toMatch(HIDDEN);
+    expect(sessionDebriefProjection(debrief, { groupId: 'fleet-2', vesselIds: ['quellon'] })?.candidate)
+      .toEqual({ code: 'O', groups: [] });
   });
 });

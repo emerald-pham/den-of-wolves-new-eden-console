@@ -62,7 +62,7 @@ it('walks from the pending request through the GM reveal to the private note and
   const report = screen.getByRole('region', { name: 'Endeavour scout report' });
   expect(report).toHaveTextContent('Deep Nebula');
   expect(report).toHaveTextContent('Discovery note saved for this station.');
-  expect(report).toHaveTextContent('The facilitator keeps the jump benefit private.');
+  expect(report).toHaveTextContent('Deep Nebula scouting recorded. It adds 1 to the fleet\u2019s Nebula preparation: every ship\u2019s long-jump roll into this nebula. The facilitator keeps the bonus hidden until you jump.');
 
   await user.click(screen.getByRole('button', { name: 'My ship map' }));
   const scientistMap = screen.getByRole('region', { name: 'Ship navigation map' });

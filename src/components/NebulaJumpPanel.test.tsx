@@ -88,7 +88,7 @@ describe('Deep Nebula long-jump panel', () => {
 
     expect(attempts()).toEqual([{ sessionId: session.id, shipId: 'aegis', expectedRevision: 2, requestId: expect.any(String) }]);
     expect(await within(panel).findByRole('status')).toHaveTextContent('AEGIS was lost in the Deep Nebula // 6 fuel spent.');
-    expect(panel).not.toHaveTextContent(/scout|modifier|threshold|roll|total/i);
+    expect(panel).not.toHaveTextContent(/modifier|threshold|total/i);
   });
 
   it('retries an attempt whose result was lost in transit with the same request', async () => {
@@ -140,14 +140,61 @@ describe('Deep Nebula long-jump panel', () => {
   });
 
   it.each([
-    ['home', 'Home rules // one die plus the fleet\u2019s Nebula preparation reaches New Eden on 9 or more. Each ship already lost here adds 1.'],
-    ['deluxe', 'Deluxe rules // one die plus the fleet\u2019s Nebula preparation reaches New Eden on 8 or more. Earlier losses add nothing.'],
+    ['home', 'Home rules // each ship rolls one die in the open. The die plus the fleet\u2019s Nebula preparation, plus 1 for each ship already lost here, must make 9 or more to reach New Eden. Otherwise the ship and its people are lost.'],
+    ['deluxe', 'Deluxe rules // each ship rolls one die in the open. The die plus the fleet\u2019s Nebula preparation must make 8 or more to reach New Eden; earlier losses add nothing. Otherwise the ship and its people are lost.'],
   ])('names the %s edition\'s reach-New-Eden mark to the crew (#586)', async (edition, line) => {
     workspace = { ...awaitingWorkspace(), edition };
     render(<NebulaJumpPanel />);
     const panel = await screen.findByRole('region', { name: 'Deep Nebula long jump' });
 
     expect(await within(panel).findByText(line)).toBeInTheDocument();
-    expect(panel).not.toHaveTextContent(/scout|modifier|threshold|roll|total/i);
+    expect(panel).not.toHaveTextContent(/modifier|threshold|total/i);
+  });
+
+  // 613-A-parity: at the table each ship rolls its die in the open; only the
+  // scouting bonus is the facilitator's secret.
+  it('tells the crew its own die face and what the roll did, never the hidden bonus', async () => {
+    attemptReply = (payload) => ({ ...lostReply(payload), face: 2 });
+    render(<NebulaJumpPanel />);
+    const panel = await screen.findByRole('region', { name: 'Deep Nebula long jump' });
+    await userEvent.click(within(panel).getByRole('button', { name: 'Attempt AEGIS long jump // 6 fuel' }));
+
+    expect(await within(panel).findByRole('status')).toHaveTextContent(
+      'AEGIS rolled 2 and was lost in the Deep Nebula // 6 fuel spent. ' +
+      'The die plus the hidden Nebula preparation and earlier losses fell short of 9.');
+    expect(panel).not.toHaveTextContent(/modifier|threshold|total/i);
+  });
+
+  it('shows every ship of the fleet the faces rolled in the open, with what each roll did', async () => {
+    workspace = {
+      ...awaitingWorkspace(), edition: 'deluxe',
+      ships: [
+        { shipId: 'aegis', status: 'reached', canAttempt: false, blocker: 'Original result retained.',
+          result: { outcome: 'reached', face: 5, fuelSpent: 6, cycle: 4 } },
+        { shipId: 'dione', status: 'lost', canAttempt: false, blocker: 'Original result retained.',
+          result: { outcome: 'lost', face: 1, fuelSpent: 8, cycle: 4 } },
+      ],
+    };
+    render(<NebulaJumpPanel />);
+    const panel = await screen.findByRole('region', { name: 'Deep Nebula long jump' });
+    const results = await within(panel).findByRole('list');
+
+    expect(within(results).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'AEGIS rolled 5 and reached New Eden in Cycle 4 // 6 fuel spent. ' +
+        'The die plus the hidden Nebula preparation made 8 or more.',
+      'DIONE rolled 1 and was lost in the Deep Nebula in Cycle 4 // 8 fuel spent. ' +
+        'The die plus the hidden Nebula preparation fell short of 8.',
+    ]);
+  });
+
+  it('explains Nebula preparation where the crew meets it: what it is, what it costs and why it matters', async () => {
+    render(<NebulaJumpPanel />);
+    const panel = await screen.findByRole('region', { name: 'Deep Nebula long jump' });
+    const help = await within(panel).findByRole('note', { name: 'Nebula preparation' });
+
+    expect(help).toHaveTextContent('Each scouting mission flown into this nebula adds 1 to every ship\u2019s roll here.');
+    expect(help).toHaveTextContent('A mission costs a scout\u2019s scan for that cycle: the Starlight, Hummingbird, Endeavour or Comms Officer.');
+    expect(help).toHaveTextContent('The facilitator keeps the fleet\u2019s bonus hidden until you jump, because a Wolf agent could lie about scanning.');
+    expect(help).toHaveTextContent('Scout enough and every ship gets through.');
   });
 });

@@ -201,7 +201,8 @@ export function fleetDebriefExplanation(input: FleetDebriefExplanationInput) {
     const result = attempt.outcome === 'reached' ? 'success' as const : 'failure' as const;
     target.requirements.set('O-requirements', 'met');
     target.rolls.push({ id: attempt.shipId, result, audience: 'members' });
-    target.dice.push({ id: `${attempt.shipId}-die`, face: attempt.die, result, audience: 'gm' });
+    // 613-A-parity: each ship rolls its die in the open, so its group reads the face.
+    target.dice.push({ id: `${attempt.shipId}-die`, face: attempt.die, result, audience: 'members' });
     target.path.push({ action: 'nebula-jump', result: attempt.outcome, shipId: attempt.shipId,
       fuelSpent: attempt.fuelSpent, audience: 'members' });
     if (attempt.outcome === 'lost') loss(attempt.shipId, 'lost-in-nebula', attempt.groupId);
