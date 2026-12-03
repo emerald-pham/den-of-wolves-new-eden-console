@@ -26,7 +26,7 @@ export function WolfContactList({ contacts, range }: Readonly<{
   );
 }
 
-/** C3-L: the AEGIS faces of each locked range. Callers pass only locked ranges. */
+/** C3-L: the faces of each locked range, from every source that rolled at it (N6). Callers pass only locked ranges. */
 export function WolfLockedDiceList({ lockedDice, showRange = true }: Readonly<{
   lockedDice: readonly WolfAttackMemberLockedRange[];
   showRange?: boolean;
@@ -37,7 +37,7 @@ export function WolfLockedDiceList({ lockedDice, showRange = true }: Readonly<{
   })));
   if (lines.length === 0) return null;
   return (
-    <ul className="wolf-contact-board wolf-contact-board--dice" aria-label="Locked AEGIS dice">
+    <ul className="wolf-contact-board wolf-contact-board--dice" aria-label="Locked dice">
       {lines.map(({ key, text }) => <li key={key}>{text}</li>)}
     </ul>
   );
