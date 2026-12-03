@@ -33,7 +33,7 @@ function systems(count: number): string {
  * Table parity C1 (Player's Guide, Pursuit Track): +2 at each cycle start, and the change in the part's
  * distance from 0000, as the assistant facilitator would read the track's arithmetic out.
  */
-export function pursuitChangeReceipt(change: PursuitGroupChange): string {
+function pursuitChangeReceipt(change: PursuitGroupChange): string {
   const parts = [`Last change // ${CHANGE_CAUSES[change.cause]}: ${change.scoreBefore} → ${change.scoreAfter}.`];
   if (change.hold === 'ion-nebula') parts.push('No rise: your whole part of the fleet is in the Ion Nebula.');
   if (change.hold === 'no-ship-in-play') parts.push('No change: no ship of your part of the fleet is still in play.');
