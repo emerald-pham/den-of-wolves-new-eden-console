@@ -30,11 +30,14 @@ function canonical(value: unknown): unknown {
 
 /**
  * #623: this member's change signal. A digest of exactly the session this
- * reader receives, without the root's write time, so it moves only when
- * something the reader can see changes. Writes to another part of a split
- * fleet, or to fields this reader never sees, leave it unchanged; it is
- * computed from nothing outside this reader's own projection, so it cannot
- * reveal another part's state or how often it is written.
+ * reader receives, without the root's write time, plus (risk review 5, D5-1)
+ * this reader's own part's candidate sites and the candidate edition, which
+ * its candidate panel shows but the session does not carry. It moves only
+ * when something the reader can see changes. Writes to another part of a
+ * split fleet, or to fields this reader never sees, leave it unchanged; it is
+ * computed from nothing outside this reader's own projection and its own
+ * part's candidate work, so it cannot reveal another part's state or how
+ * often it is written.
  */
 export function memberSessionCursor(session: Record<string, unknown>, partCandidates?: unknown): string {
   const { updatedAt: _ignored, memberSessionCursor: _previous, ...visible } = session;
