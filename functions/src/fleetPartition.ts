@@ -1,4 +1,4 @@
-import { fleetGroupRecord, type FleetGroupRecord } from './fleetGroups';
+import { fleetGroupRecord, INHERITED_START_ID, type FleetGroupRecord } from './fleetGroups';
 import { isStarSystemCoordinate } from './navigation';
 import { rebaseSplitPursuit, splitPursuitGroup, isValidPursuitAuthority, type NavigationState, type ShipLeftPlay } from './navigationProjection';
 import { planFleetGroupRejoins } from './fleetGroupOperations';
@@ -47,7 +47,9 @@ export function planFleetPartition(navigation: NavigationState, groups: readonly
     // inherited), fixed at the split: the parent's later starts are not the new part's history.
     const parentLineage = new Set([group.id, ...(group.mergedGroupIds ?? [])]);
     const parentHistory = [...new Set([...(group.inheritedMissionStartIds ?? []),
-      ...[...startedMissionIds].filter(startId => parentLineage.has(/^arrival-(fleet-[1-9][0-9]*)-/.exec(startId)?.[1] ?? ''))])]
+      // Only canonical start ids, as the group parser accepts: one stray id must not fail every group read.
+      ...[...startedMissionIds].filter(startId => INHERITED_START_ID.test(startId) &&
+        parentLineage.has(/^arrival-(fleet-[1-9][0-9]*)-/.exec(startId)?.[1] ?? ''))])]
       .sort();
     const partitions = [...byCoordinate.values()].map((ids, index) => {
       const id = index === 0 ? group.id : allocate();
