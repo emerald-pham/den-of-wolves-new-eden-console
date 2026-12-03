@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // #620 (from batch C #630/#624): a crew member's escape record that no longer
 // parses refuses every action that reads it, and before this callable nothing
@@ -77,10 +77,14 @@ it.each([
   expect(mock.documents.get(target)).toEqual(before);
 });
 
+const BROKEN = JSON.stringify({ status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 'two' });
+
 it('returns a crew member of a lost ship to the escape choice, in one transaction, and replays the exact retry (#620)', async () => {
+  // Review 8 N2: the receipt keeps the record it replaced.
   await expect(repairCrewEscapeRecord.run(request(repair()))).resolves.toEqual({
     status: 'committed', sessionId: 's1', requestId: 'repair-1', targetUid: 'reporter', outcome: 'restored',
     escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 },
+    replaced: BROKEN,
   });
   expect(mock.documents.get(target)?.escapeState)
     .toEqual({ status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 });
@@ -107,4 +111,105 @@ it.each([
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.writes).not.toHaveBeenCalled();
   expect(mock.documents.get(target)).toEqual(before);
+});
+
+// Review 8 N2: the facilitator reads what was replaced and by whom on the
+// player record, which is also where the affected player reads the outcome.
+it('records the repair on the crew member\'s record: outcome, ship, replaced record, facilitator and cycle (#620)', async () => {
+  await repairCrewEscapeRecord.run(request(repair()));
+  expect(mock.documents.get(target)?.escapeRepair).toEqual({
+    requestId: 'repair-1', outcome: 'restored', shipId: 'dione', replaced: BROKEN,
+    actorUid: 'gm', cycle: 3, recordedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+  });
+});
+
+it('keeps at most 300 characters of a long replaced record (#620)', async () => {
+  put(target, { ...mock.documents.get(target), escapeState: { status: 'pending', note: 'x'.repeat(2000) } });
+  const reply = await repairCrewEscapeRecord.run(request(repair())) as { replaced: string };
+  expect(reply.replaced.length).toBeLessThanOrEqual(300);
+  expect((mock.documents.get(target)?.escapeRepair as { replaced: string }).replaced).toBe(reply.replaced);
+});
+
+// Review 8 S1: a re-roled player holds only the replacement role's ship. The
+// re-role already settled the escape from their first ship.
+describe('a re-roled crew member (#620 review 8 S1)', () => {
+  const reRoled = (replacementRoleId: string, escapeState: unknown) => put(target, {
+    ...mock.documents.get(target), assignedRoleId: 'dione-captain', replacementRoleId, replacementStatus: null,
+    activeConsoleRoleId: null, escapeState });
+
+  it('is cleared when the replacement role\'s ship is still in play', async () => {
+    reRoled('doctor', { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 'two' });
+    await expect(repairCrewEscapeRecord.run(request(repair()))).resolves.toMatchObject({ outcome: 'cleared' });
+    expect(mock.documents.get(target)?.escapeState).toBeNull();
+  });
+
+  it('is cleared as the Wolf Commander, whose role holds no ship', async () => {
+    reRoled('wolf-commander', { status: 'fled', shipId: 'dione', destructionEventId: 'riot-9', revision: 'two' });
+    await expect(repairCrewEscapeRecord.run(request(repair()))).resolves.toMatchObject({ outcome: 'cleared' });
+    expect(mock.documents.get(target)?.escapeState).toBeNull();
+  });
+
+  it('returns to the escape choice for the replacement role\'s ship when that ship was lost too', async () => {
+    Object.assign(mock.documents.get('sessions/s1')!, { shipDamage: {
+      dione: { damagedSystemIds: [], destroyed: true }, quellon: { damagedSystemIds: [], destroyed: true } } });
+    reRoled('doctor', { status: 'pending', shipId: 7, destructionEventId: 'riot-9', revision: 1 });
+    await expect(repairCrewEscapeRecord.run(request(repair()))).resolves.toMatchObject({
+      outcome: 'restored',
+      // The stored event belonged to another ship's loss, so it is not reused.
+      escapeState: { status: 'pending', shipId: 'quellon', destructionEventId: 'facilitator-repair-repair-1', revision: 1 },
+    });
+  });
+});
+
+// Review 8 N1: one definition of a readable record, and a fled record stays fled.
+it('keeps a fled record fled, dropping only the unusable flee request (#620 review 8 N1)', async () => {
+  put(target, { ...mock.documents.get(target),
+    escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'riot-9', revision: 2, fleeRequestId: null } });
+  await expect(repairCrewEscapeRecord.run(request(repair()))).resolves.toMatchObject({
+    outcome: 'restored', escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'riot-9', revision: 2 } });
+  expect(mock.documents.get(target)?.escapeState)
+    .toEqual({ status: 'fled', shipId: 'dione', destructionEventId: 'riot-9', revision: 2 });
+});
+
+it('treats an event id that is a path as unreadable and replaces only that part (#620 review 8 N1)', async () => {
+  put(target, { ...mock.documents.get(target),
+    escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot/9', revision: 4 } });
+  await expect(repairCrewEscapeRecord.run(request(repair()))).resolves.toMatchObject({
+    outcome: 'restored',
+    escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'facilitator-repair-repair-1', revision: 4 } });
+});
+
+it('refuses, writing nothing, when the crew member holds two lost ships and the record names neither (#620)', async () => {
+  Object.assign(mock.documents.get('sessions/s1')!, { shipDamage: {
+    dione: { damagedSystemIds: [], destroyed: true }, aegis: { damagedSystemIds: [], destroyed: true } } });
+  put(target, { ...mock.documents.get(target), activeConsoleRoleId: 'admiral',
+    escapeState: { status: 'pending', shipId: '', destructionEventId: 'riot-9', revision: 1 } });
+  await expect(repairCrewEscapeRecord.run(request(repair())))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/more than one lost ship/) });
+  expect(mock.writes).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['a missing player', () => mock.documents.delete(target)],
+  ['a facilitator', () => put(target, { role: 'gm', connected: true, escapeState: { status: 'pending' } })],
+])('refuses %s as the target, writing nothing (#620)', async (_label, arrange) => {
+  arrange();
+  await expect(repairCrewEscapeRecord.run(request(repair())))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: 'That crew member is not in this session.' });
+  expect(mock.writes).not.toHaveBeenCalled();
+});
+
+// Review 8 N4: the repair is a facilitator recovery tool, so a ruling pause does not hold it.
+it('repairs during a pursuit emergency ruling pause, but not once the game has ended (#620 review 8 N4)', async () => {
+  Object.assign(mock.documents.get('sessions/s1')!, { pursuitEmergencyWindow: {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3,
+    openedAt: '2026-09-06T12:10:07.000Z' } });
+  await expect(repairCrewEscapeRecord.run(request(repair()))).resolves.toMatchObject({ outcome: 'restored' });
+
+  put(target, { ...mock.documents.get(target), escapeState: { status: 'pending' } });
+  Object.assign(mock.documents.get('sessions/s1')!, { phase: 'failure' });
+  mock.writes.mockClear();
+  await expect(repairCrewEscapeRecord.run(request(repair({ requestId: 'repair-2' }))))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.writes).not.toHaveBeenCalled();
 });
