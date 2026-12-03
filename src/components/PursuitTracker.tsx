@@ -17,6 +17,8 @@ interface PursuitTrackerProps {
   /** Table parity C1: the reader's own part's last recalculation. */
   readonly pursuitChange?: PursuitGroupChange;
   readonly redAlertActive?: boolean;
+  /** Table parity E3: at 10 the facilitator's emergency decision, not game over, is pending. */
+  readonly pursuitEmergencyWindowStatus?: 'awaiting-gm-decision' | 'offered' | undefined;
 }
 
 const CHANGE_CAUSES: Record<PursuitGroupChange['cause'], string> = {
@@ -78,6 +80,7 @@ export default function PursuitTracker({
   pursuitValue,
   pursuitChange,
   redAlertActive = false,
+  pursuitEmergencyWindowStatus,
 }: PursuitTrackerProps) {
   const coordinate = shipCoordinate || '0000';
   const entitledDistance = pursuitDistanceForCoordinate(coordinate, pursuitDistance);
@@ -86,13 +89,19 @@ export default function PursuitTracker({
   const pursuitScore = authoritativeValue ?? 0;
   const status = pursuitStatusForScore(pursuitScore);
   const threatLevel = hasAuthoritativeValue ? pursuitThreatLevelForScore(pursuitScore) : 'tracked';
-  const failureCountdown = MAX_PURSUIT - pursuitScore;
-  const failureCountdownLabel = `${failureCountdown} cycle${failureCountdown === 1 ? '' : 's'}`;
+  const pointsToFailure = Math.max(0, MAX_PURSUIT - pursuitScore);
+  const pointsToFailureLabel = `${pointsToFailure} ${pointsToFailure === 1 ? 'point' : 'points'} from ${MAX_PURSUIT}`;
+  // The track rises 2 at each cycle start, so with no further progress 10 arrives in ⌈points / 2⌉ cycles.
+  const cyclesWithoutProgress = Math.ceil(pointsToFailure / 2);
   const mapDepth = entitledDistance === 0 ? 'Start system' : `-${entitledDistance} pursuit distance`;
   const statusLabel = !hasAuthoritativeValue
     ? currentTurn < 1 ? 'STANDBY // CYCLE 0' : 'AWAITING CIC HANDSHAKE'
     : status === 'surrounded'
-    ? 'SURROUNDED // GAME OVER'
+    ? pursuitEmergencyWindowStatus === 'awaiting-gm-decision'
+      ? 'SURROUNDED // FACILITATOR DECIDING ON AN EMERGENCY JUMP'
+      : pursuitEmergencyWindowStatus === 'offered'
+        ? 'SURROUNDED // EMERGENCY JUMP OFFERED'
+        : `SURROUNDED // TRACK REACHED ${MAX_PURSUIT} // GAME OVER`
     : status === 'critical'
       ? 'CRITICAL // WOLF FORCES CLOSING'
       : currentTurn < 1
@@ -119,7 +128,7 @@ export default function PursuitTracker({
         <span>WOLF PURSUIT TRACK // </span>
         <strong data-pending={!hasAuthoritativeValue} data-awaiting-cic={currentTurn > 0 && !hasAuthoritativeValue}>
           {hasAuthoritativeValue
-            ? <>{failureCountdown} <small>{failureCountdown === 1 ? 'cycle' : 'cycles'}</small></>
+            ? <>{pointsToFailure} <small>{pointsToFailure === 1 ? 'point' : 'points'} from {MAX_PURSUIT}</small></>
             : 'Awaiting CIC handshake'}
         </strong>
       </p>
@@ -132,6 +141,15 @@ export default function PursuitTracker({
         <p className="pursuit-tracker__metric pursuit-tracker__metric--map">
           <span>Distance from Home Systems // </span>
           <strong>{mapDepth}</strong>
+        </p>
+        <p className="pursuit-tracker__receipt" role="note" aria-label="How the pursuit track moves">
+          The track rises 2 at the start of each cycle, except while your whole part of the fleet is in the Ion
+          {' '}Nebula, and falls 1 for each system your part of the fleet sits from 0000 by the shortest route. The
+          {' '}higher it is, the more Wolf ships join each attack. At {MAX_PURSUIT} the Wolves surround this part of
+          {' '}the fleet and the game ends in failure unless the facilitator offers an emergency jump.
+          {hasAuthoritativeValue && pointsToFailure > 0
+            ? ` With no further progress, ${MAX_PURSUIT} arrives in ${cyclesWithoutProgress} ${cyclesWithoutProgress === 1 ? 'cycle' : 'cycles'}.`
+            : ''}
         </p>
         {hasAuthoritativeValue && pursuitChange && pursuitChange.scoreAfter === pursuitScore && (
           <p className="pursuit-tracker__receipt" role="note" aria-label="Last pursuit change">
@@ -147,7 +165,7 @@ export default function PursuitTracker({
         aria-valuemax={MAX_PURSUIT}
         aria-valuenow={pursuitScore}
         aria-valuetext={hasAuthoritativeValue
-          ? `${pursuitScore} of ${MAX_PURSUIT}; ${failureCountdownLabel} to failure`
+          ? `${pursuitScore} of ${MAX_PURSUIT}; ${pointsToFailureLabel}`
           : 'Awaiting CIC handshake'}
         role="progressbar"
       >
