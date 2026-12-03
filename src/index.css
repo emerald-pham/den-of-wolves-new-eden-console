@@ -3046,7 +3046,7 @@ body {
   margin: 0 auto;
   padding: clamp(6rem, 12vh, 8rem) clamp(1rem, 4vw, 3rem) 3rem;
   /* The station-loss notice stays up while the player chooses: every station
-     can scroll clear of it (#461 story 49). */
+     can scroll clear of it (candidate 461, story 49). */
   padding-bottom: calc(3rem + var(--cic-notice-clearance, 0px));
 }
 
