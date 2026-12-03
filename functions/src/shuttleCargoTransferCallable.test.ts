@@ -199,6 +199,46 @@ it('rejects cargo movement outside the live Coordination phase without mutation'
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+// #651: a Wolf attack on one part of a split fleet restricts the one session
+// airspace, but the other part keeps its open airspace until the window closes.
+const splitAttackPhase = (openForMs = 600_000) => ({
+  turn: 1, teamPhaseEndsAt: new Date(Date.now() - 60_000).toISOString(),
+  openAirspaceEndsAt: new Date(Date.now() + openForMs).toISOString(),
+  airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+});
+const declaredAttack = (fields: Fields = {}) => ({
+  type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 1,
+  airspaceLocked: true, targetGroupId: 'fleet-2', targetGroupVesselIds: ['aegis'], ...fields,
+});
+
+it('keeps cargo moving in the part of a split fleet a Wolf attack spares', async () => {
+  mock.documents.get('sessions/s1')!.turnPhase = splitAttackPhase();
+  put('sessions/s1/wolfAttackState/current', declaredAttack());
+
+  await expect(transferShuttleCargoCommand.run(request({
+    ...command, requestId: 'spared-part',
+  }))).resolves.toMatchObject({ status: 'committed', hostShipId: 'quellon', shipAmount: 8, shuttleAmount: 3 });
+});
+
+it.each([
+  ['the attacked part', { attack: { targetGroupVesselIds: ['quellon', 'aegis'] } }],
+  ['an attack with no stored part', { attack: { targetGroupVesselIds: undefined } }],
+  ['a malformed part', { attack: { targetGroupVesselIds: 'aegis' } }],
+  ['an attack from an earlier cycle', { attack: { turn: 0 } }],
+  ['a closed airspace window', { openForMs: -1_000 }],
+] as const)('still refuses cargo during a Wolf attack for %s without mutation', async (_case, variant) => {
+  mock.documents.get('sessions/s1')!.turnPhase = splitAttackPhase('openForMs' in variant ? variant.openForMs : undefined);
+  const attack: Fields = declaredAttack('attack' in variant ? variant.attack : {});
+  for (const [key, value] of Object.entries(attack)) if (value === undefined) delete attack[key];
+  put('sessions/s1/wolfAttackState/current', attack);
+
+  await expect(transferShuttleCargoCommand.run(request({
+    ...command, requestId: 'held-part',
+  }))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('rejects cargo movement when the authoritative phase clock is absent without mutation', async () => {
   delete mock.documents.get('sessions/s1')!.turnPhase;
 

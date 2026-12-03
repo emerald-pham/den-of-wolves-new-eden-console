@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -38,6 +38,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: (event: unknown) => unknown) => ({ run: h }) }));
 
 import { rechargeHostConsoleFromShuttle } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 
 const command = {
   sessionId: 's1', requestId: 'recharge-1', shuttleId: 'condor', consoleId: 'hydroponics',
@@ -442,4 +443,34 @@ it('backfills a recharge receipt committed without its facilitator detail once f
   mock.set.mockClear();
   await expect(rechargeHostConsoleFromShuttle.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #651: a Wolf attack on one part of a split fleet holds only that part. The
+// recharge reads the phase of the craft's dock, Quellon in fleet-1; AEGIS is
+// in fleet-2.
+describe('a console recharge while a Wolf attack holds one part of a split fleet (#651)', () => {
+  const quellonPart = { id: 'fleet-1', vesselIds: ['quellon'] };
+  const aegisPart = { id: 'fleet-2', vesselIds: ['aegis'] };
+  function declareSplitAttack(target: typeof quellonPart): void {
+    const session = mock.documents.get('sessions/s1')!;
+    session.activeVesselIds = ['quellon', 'aegis'];
+    session.turnPhase = attackRestrictedTurnPhase(3);
+    put('sessions/s1/fleetGroups/fleet-2', { ...aegisPart, memberUids: [] });
+    put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
+  }
+
+  it.each([
+    ['commits when the attack holds the other part', aegisPart, undefined],
+    ['refuses when the attack holds the dock\'s part', quellonPart,
+      'transfer is only available during Coordination Phase.'],
+  ] as const)('%s', async (_name, target, refusal) => {
+    declareSplitAttack(target);
+    const run = rechargeHostConsoleFromShuttle.run(request(command));
+    if (refusal === undefined) {
+      await expect(run).resolves.toMatchObject({ status: 'committed', hostShipId: 'quellon' });
+    } else {
+      await expect(run).rejects.toMatchObject({ code: 'failed-precondition', message: refusal });
+      expect(mock.update).not.toHaveBeenCalled();
+    }
+  });
 });

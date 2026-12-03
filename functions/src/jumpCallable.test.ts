@@ -594,6 +594,29 @@ it('denies Demo jumps before replay or stale handling and leaves all state uncha
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+it('refuses a non-member as unauthorized before the Demo refusal can reveal the session mode', async () => {
+  mock.singlePlayerDemo = { status: 'active', finalCycle: 1 };
+  const base = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (ref: unknown) => {
+    const path = typeof ref === 'string' ? ref : String((ref as { path?: unknown }).path ?? '');
+    if (path === 'sessions/s1/players/outsider') {
+      return { exists: false, id: 'outsider', ref: { path }, get: () => undefined, data: () => undefined };
+    }
+    return base(ref);
+  });
+
+  for (const [name, callable] of [['jumpShip', jumpShip], ['moveShipToLocation', moveShipToLocation]] as const) {
+    await expect(callable.run(request({
+      ...data, requestId: `outsider-${name}`, destination: '5143',
+    }, 'outsider')), name).rejects.toMatchObject({
+      code: 'permission-denied',
+      message: 'Join the session first.',
+    });
+  }
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('denies direct map relocation in Demo without changing location or navigation records', async () => {
   mock.singlePlayerDemo = { status: 'active', finalCycle: 1 };
 
@@ -604,6 +627,45 @@ it('denies direct map relocation in Demo without changing location or navigation
   }))).rejects.toMatchObject({
     code: 'failed-precondition',
     message: expect.stringMatching(/jumps are unavailable in demo mode/i),
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #481 (batch A risk review 4, N1): coverage for existing code. The Demo
+// refusal runs in authorize, before the receipt, so even an exact retry of a
+// stored map move is refused rather than replayed.
+it('denies a Demo replay of a stored map move without writing anything', async () => {
+  const replayRequest = { ...data, requestId: 'demo-map-move-replay', destination: '1413' };
+  await expect(moveShipToLocation.run(vesselRequest(replayRequest))).resolves.toMatchObject({ destination: '1413' });
+  const receipt = mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/commandReceipts/demo-map-move-replay')?.[1];
+  expect(receipt).toBeDefined();
+
+  mock.singlePlayerDemo = { status: 'active', finalCycle: 1 };
+  mock.commandReceiptRecord = receipt as Record<string, unknown>;
+  mock.update.mockClear();
+  mock.set.mockClear();
+  await expect(moveShipToLocation.run(vesselRequest(replayRequest))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: expect.stringMatching(/jumps are unavailable in demo mode/i),
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #481 (batch A risk review 4, N2): coverage for existing code. In jumpShip's
+// authorize, crew authority comes before the Demo refusal, so a facilitator
+// without this ship's write grant hears the grant refusal, not the Demo mode.
+it('refuses a facilitator without this ship\'s write grant before the Demo refusal', async () => {
+  mock.singlePlayerDemo = { status: 'active', finalCycle: 1 };
+  mock.grantedShipId = 'dione';
+
+  await expect(jumpShip.run(vesselRequest({
+    ...data, requestId: 'demo-jump-no-grant', destination: '5143',
+  }))).rejects.toMatchObject({
+    code: 'permission-denied',
+    message: 'Select this ship for GM write access first.',
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();

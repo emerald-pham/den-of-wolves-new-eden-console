@@ -28,6 +28,7 @@ vi.mock('firebase-admin/firestore', () => ({
 }));
 
 import { jumpSmallShip, runSmallShipMaintenance, runVulcanAdditionalLabour, setSmallShipDocking } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
   return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
@@ -1097,6 +1098,44 @@ describe('small-craft Captain consoles in a split fleet (#647)', () => {
 
     await expect(runVulcanAdditionalLabour.run(request({ ...labour, targetShipId: 'dione', targetConsoleId: 'hydroponics' })))
       .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  // #651: a Wolf attack on one part holds only that part. The labour reads the
+  // phase of Vulcan's host, AEGIS in fleet-1, and of its target.
+  const declareSplitAttack = (target: { id: string; vesselIds: readonly string[] }) => {
+    mock.session.turnPhase = attackRestrictedTurnPhase(1);
+    const attack = declaredSplitAttack(1, target);
+    const base = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (path: string) =>
+      path === wolfAttackStatePath('s1') ? snapshot(attack) : base(path));
+  };
+  const phaseRefusal = 'transfer is only available during Coordination Phase.';
+
+  it('runs Vulcan Additional Labour in the part a Wolf attack spares, and not in the attacked part (#651)', async () => {
+    vulcanSession();
+    splitWithCaptainAt('aegis');
+    declareSplitAttack({ id: 'fleet-2', vesselIds: ['dione'] });
+    await expect(runVulcanAdditionalLabour.run(request(labour))).resolves.toMatchObject({ status: 'committed' });
+
+    mock.update.mockClear(); mock.set.mockClear();
+    vulcanSession();
+    declareSplitAttack({ id: 'fleet-1', vesselIds: ['aegis'] });
+    await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'held-labour' })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: phaseRefusal });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('refuses the facilitator\'s Vulcan Additional Labour aimed into the attacked part from a spared host (#651)', async () => {
+    vulcanSession();
+    mock.role = 'gm';
+    splitWithCaptainAt('aegis');
+    declareSplitAttack({ id: 'fleet-2', vesselIds: ['dione'] });
+    await expect(runVulcanAdditionalLabour.run(request({
+      ...labour, instanceId: 'gm1', targetShipId: 'dione', targetConsoleId: 'hydroponics',
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: phaseRefusal });
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
   });

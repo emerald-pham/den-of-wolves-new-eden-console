@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -38,6 +38,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: (event: unknown) => unknown) => ({ run: h }) }));
 
 import { evacuateShuttleSurvivorsCommand } from './index';
+import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 
 const command = {
   sessionId: 's1', requestId: 'evac-1', shuttleId: 'hummingbird',
@@ -178,3 +179,45 @@ it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   },
 );
+
+// #651: a Wolf attack on one part of a split fleet holds only that part. The
+// evacuation reads the phase of its source, the craft's dock Quellon, and of
+// its destination. Quellon and Capybara are in fleet-1; AEGIS is in fleet-2.
+describe('an evacuation while a Wolf attack holds one part of a split fleet (#651)', () => {
+  const dockPart = { id: 'fleet-1', vesselIds: ['quellon', 'capybara'] };
+  const otherPart = { id: 'fleet-2', vesselIds: ['aegis'] };
+  function declareSplitAttack(target: { id: string; vesselIds: readonly string[] }, parts = [dockPart, otherPart]): void {
+    const session = mock.documents.get('sessions/s1')!;
+    session.activeVesselIds = ['quellon', 'capybara', 'aegis'];
+    session.turnPhase = attackRestrictedTurnPhase(3);
+    for (const part of parts) {
+      put(`sessions/s1/fleetGroups/${part.id}`, {
+        ...part, memberUids: part.vesselIds.includes('quellon') ? ['holder', 'owner'] : [],
+      });
+    }
+    put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
+  }
+  const phaseRefusal = 'transfer is only available during Coordination Phase.';
+
+  it('commits when the attack holds the other part', async () => {
+    declareSplitAttack(otherPart);
+    await expect(evacuateShuttleSurvivorsCommand.run(request(command)))
+      .resolves.toMatchObject({ status: 'committed', sourceShipId: 'quellon', destinationShipId: 'capybara' });
+  });
+
+  it('refuses when the attack holds the source and destination\'s part', async () => {
+    declareSplitAttack(dockPart);
+    await expect(evacuateShuttleSurvivorsCommand.run(request(command)))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: phaseRefusal });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a destination in the attacked part although the source is spared', async () => {
+    const sourcePart = { id: 'fleet-1', vesselIds: ['quellon'] };
+    const destinationPart = { id: 'fleet-2', vesselIds: ['capybara', 'aegis'] };
+    declareSplitAttack(destinationPart, [sourcePart, destinationPart]);
+    await expect(evacuateShuttleSurvivorsCommand.run(request(command)))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: phaseRefusal });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+});

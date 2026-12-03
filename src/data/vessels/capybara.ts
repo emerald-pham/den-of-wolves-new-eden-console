@@ -1,9 +1,10 @@
 import san from '@/assets/flags/san.png';
+import { SHIP_NAMES } from '../shipNames';
 import { defineShip } from './templates';
 
 export default defineShip({
   id: 'capybara',
-  name: 'Capybara',
+  name: SHIP_NAMES.capybara,
   vesselType: 'Supply ship',
   nation: 'South American Nations',
   nationShort: 'S.A.N.',

@@ -378,6 +378,48 @@ it('rejects early arrival, stale holder control, Wolf lock, and extra client aut
   expect(mock.remove).not.toHaveBeenCalled();
 });
 
+// #651: a Wolf attack on one part of a split fleet restricts the one session
+// airspace, but the other part keeps its open airspace until the window closes.
+function restrictForSplitAttack(openForMs = 600_000): void {
+  const phase = mock.documents.get('sessions/s1')!.turnPhase as Fields;
+  phase.airspace = { state: 'restricted', tickerActive: true, pressAccess: false };
+  phase.openAirspaceEndsAt = new Date(Date.now() + openForMs).toISOString();
+}
+const declaredAttack = (fields: Fields = {}) => {
+  const attack: Fields = {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 2,
+    airspaceLocked: true, targetGroupId: 'fleet-2', targetGroupVesselIds: ['dione'], ...fields,
+  };
+  for (const [key, value] of Object.entries(attack)) if (value === undefined) delete attack[key];
+  return attack;
+};
+
+it('lands a shuttle in the part of a split fleet a Wolf attack spares', async () => {
+  restrictForSplitAttack();
+  put('sessions/s1/wolfAttackState/current', declaredAttack());
+
+  await expect(completeShuttleArrival.run(request()))
+    .resolves.toMatchObject({ status: 'arrived', shuttleId: 'starlight', hostShipId: 'icebreaker' });
+});
+
+it.each([
+  ['the attacked part', { attack: { targetGroupVesselIds: ['aegis', 'icebreaker'] } }],
+  ['a destination in the attacked part', { attack: { targetGroupVesselIds: ['icebreaker'] } }],
+  ['an attack with no stored part', { attack: { targetGroupVesselIds: undefined } }],
+  ['a malformed part', { attack: { targetGroupVesselIds: [7] } }],
+  ['an attack from an earlier cycle', { attack: { turn: 1 } }],
+] as const)('still holds an arrival during a Wolf attack for %s without writes', async (_case, variant) => {
+  restrictForSplitAttack();
+  put('sessions/s1/wolfAttackState/current', declaredAttack(variant.attack));
+
+  await expect(completeShuttleArrival.run(request()))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.create).not.toHaveBeenCalled();
+  expect(mock.remove).not.toHaveBeenCalled();
+});
+
 it('rejects malformed public history without partial writes', async () => {
   mock.documents.get('sessions/s1')!.shuttleVisitLog = [{ id: 'secret', shuttleId: 'starlight' }];
   await expect(completeShuttleArrival.run(request()))

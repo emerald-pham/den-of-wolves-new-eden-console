@@ -552,6 +552,45 @@ it('does not park a Wolf-attack-restricted phase and requeues a new lifted cycle
   }), expect.objectContaining({ scheduleTime: new Date(newCycleDeadline) }));
 });
 
+it('parks a spared shuttle still in transit when the window closed mid-attack, once the attack reopens airspace (#651)', async () => {
+  // A Wolf attack holds only Dione's part of a split fleet; Starlight flew AEGIS to
+  // Icebreaker in the spared part and is still in transit when the window closes.
+  const restricted = phase({ airspace: { state: 'restricted', tickerActive: true, pressAccess: false } });
+  seedSession(restricted);
+  seedTransit();
+  put(`${sessionPath}/wolfAttackState/current`, {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 2, airspaceLocked: true,
+    targetGroupId: 'fleet-2', targetGroupVesselIds: ['dione'],
+  });
+  vi.setSystemTime(new Date(closedAtMs + 10_000));
+  const task = closureTaskPlan();
+
+  // While the attack owns the airspace the deadline task parks nothing and leaves no event.
+  await (parkShuttlesAtAirspaceClosure as TaskRun).run(callableRequest(task.taskId));
+  expect(mock.documents.get(transitPath)?.status).toBe('in-transit');
+  expect([...mock.documents.keys()].some(path => path.startsWith(`${sessionPath}/events/`))).toBe(false);
+
+  // Resolution reopens the airspace after the deadline: the write schedules a due task that parks it.
+  const during = mock.documents.get(sessionPath)!;
+  put(`${sessionPath}/wolfAttackState/current`, {
+    type: 'wolf-attack-state', status: 'resolved', attackId: 'attack-1', turn: 2, airspaceLocked: false,
+    parkingReleaseCondition: 'normal-movement-reopened', targetGroupVesselIds: ['dione'],
+  });
+  mock.documents.set(sessionPath, { ...during, turnPhase: phase() });
+  await (scheduleAirspaceClosureParking as { run: (event: unknown) => Promise<void> }).run(
+    firestoreEvent(during, mock.documents.get(sessionPath)),
+  );
+  const [payload, options] = mock.queue.enqueue.mock.calls.at(-1) as unknown as [typeof taskRequest, { id: string }];
+  expect(payload).toMatchObject({ cycle: 2, deadlineAt: closedAt });
+  await (parkShuttlesAtAirspaceClosure as TaskRun).run(callableRequest(options.id, payload));
+
+  expect(mock.documents.has(transitPath)).toBe(false);
+  expect(mock.documents.has(chainPath)).toBe(false);
+  expect(mock.documents.get(sessionPath)!.shuttleDockings).toEqual(expect.arrayContaining([
+    expect.objectContaining({ shuttleId: 'starlight', dockedAt: closedAt }),
+  ]));
+});
+
 it('retries on incomplete transit authority without partially changing the member projection', async () => {
   vi.setSystemTime(new Date(closedAtMs + 1));
   seedSession();

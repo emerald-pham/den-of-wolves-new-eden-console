@@ -3112,8 +3112,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 wolfAttackState.decisionSummary.range.reason === 'lock-holder-not-operator' && (
                 <section className="gm-event-alert gm-event-alert--critical" aria-label="Range release">
                   <p>Range held // {wolfAttackState.decisionSummary.range.range.replace('-range', ' range')}</p>
-                  <p>The Battle Sheet changed hands after these dice were locked, so nobody can assign their targets.</p>
-                  <p>Release range resolves the locked dice with no targets, and the attack continues.</p>
+                  <p>Nobody holds the AEGIS Battle Sheet in this attack now, so nobody can assign these locked dice yet.</p>
+                  <p>If an Executive Officer, or with none seated the Admiral, takes it aboard AEGIS, they can still
+                    assign them. Release range resolves the locked dice with no targets, and the attack continues.</p>
                   <div className="gm-turn-control__actions">
                     <button className="cic-action-button" type="button"
                       disabled={wolfRangeReleaseMutation || !local || connection !== 'live'}

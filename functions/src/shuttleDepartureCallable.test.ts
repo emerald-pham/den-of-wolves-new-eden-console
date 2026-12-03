@@ -308,6 +308,49 @@ it('rejects closed airspace, a cross-group destination, and unresolved Wolf move
   expect(session.shuttleDepartures).toBeUndefined();
 });
 
+// #651: a Wolf attack on one part of a split fleet restricts the one session
+// airspace, but the other part keeps its open airspace until the window closes.
+function restrictForSplitAttack(openForMs = 600_000): void {
+  const phase = mock.documents.get('sessions/s1')!.turnPhase as Fields;
+  phase.airspace = { state: 'restricted', tickerActive: true, pressAccess: false };
+  phase.openAirspaceEndsAt = new Date(Date.now() + openForMs).toISOString();
+}
+const declaredAttack = (fields: Fields = {}) => {
+  const attack: Fields = {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 2,
+    airspaceLocked: true, targetGroupId: 'fleet-2', targetGroupVesselIds: ['dione'], ...fields,
+  };
+  for (const [key, value] of Object.entries(attack)) if (value === undefined) delete attack[key];
+  return attack;
+};
+
+it('lets the part of a split fleet a Wolf attack spares request a departure', async () => {
+  restrictForSplitAttack();
+  put('sessions/s1/wolfAttackState/current', declaredAttack());
+
+  await expect(requestShuttleDeparture.run(request({ ...command, requestId: 'spared-part' })))
+    .resolves.toMatchObject({
+      status: 'requested', shuttleId: 'starlight', originShipId: 'aegis', destinationShipId: 'icebreaker',
+    });
+});
+
+it.each([
+  ['the attacked part', { attack: { targetGroupVesselIds: ['aegis', 'icebreaker'] } }],
+  ['a destination in the attacked part', { attack: { targetGroupVesselIds: ['icebreaker'] } }],
+  ['an attack with no stored part', { attack: { targetGroupVesselIds: undefined } }],
+  ['a malformed part', { attack: { targetGroupVesselIds: 'dione' } }],
+  ['an attack from an earlier cycle', { attack: { turn: 1 } }],
+  ['a closed airspace window', { openForMs: -1_000 }],
+] as const)('still refuses a departure during a Wolf attack for %s without writes', async (_case, variant) => {
+  restrictForSplitAttack('openForMs' in variant ? variant.openForMs : undefined);
+  put('sessions/s1/wolfAttackState/current', declaredAttack('attack' in variant ? variant.attack : {}));
+
+  await expect(requestShuttleDeparture.run(request({ ...command, requestId: 'held-part' })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.documents.has('sessions/s1/shuttleDepartures/starlight')).toBe(false);
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('rejects malformed stored departure state before mutation', async () => {
   put('sessions/s1/shuttleDepartures/starlight', { status: 'requested' });
   await expect(requestShuttleDeparture.run(request({ ...command, requestId: 'malformed' })))

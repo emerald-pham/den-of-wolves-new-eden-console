@@ -56,13 +56,15 @@ export function memberSessionScope(playerValue: unknown, groupValues: readonly u
 }
 
 /**
- * #649: a member who joined mid-split with no role, seat or console waits in
+ * #649: a player who joined mid-split with no role, seat or console waits in
  * the initial group only as a holding place (#646), so no part's ships are
- * theirs until a role places them.
+ * theirs until a role places them. The facilitator is never held: their record
+ * has no role because GMs act through `gmInstances`, as the rules, discovery
+ * and member-session predicates already read it.
  */
 export function isUnplacedSplitJoiner(playerValue: unknown, fleetSplit: boolean): boolean {
   const player = record(playerValue);
-  return fleetSplit && typeof player.assignedRoleId !== 'string' && player.replacementRoleId == null &&
+  return fleetSplit && player.role === 'player' && typeof player.assignedRoleId !== 'string' && player.replacementRoleId == null &&
     typeof player.seatId !== 'string' && typeof player.activeConsoleRoleId !== 'string';
 }
 
