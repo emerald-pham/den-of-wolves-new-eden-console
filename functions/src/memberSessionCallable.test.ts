@@ -212,7 +212,7 @@ it('gives the live facilitator the GM-only die faces during debrief while a memb
   expect(facilitator.session.debriefSnapshot).toEqual(settledFleetDebrief);
 
   const member = await read(request());
-  expect(member.session.debriefSnapshot.candidate).toEqual({ code: 'O', groups: [{
+  expect((member.session.debriefSnapshot as { readonly candidate?: unknown }).candidate).toEqual({ code: 'O', groups: [{
     requirements: [{ id: 'O-requirements', status: 'met' }],
     rolls: [{ id: 'shepherd', result: 'failure' }],
     losses: [{ shipId: 'shepherd', reason: 'lost-in-nebula' }], humanCalls: [],
