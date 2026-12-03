@@ -206,6 +206,12 @@ export function FleetRoster({
         <p className="eyebrow">{sessionName}</p>
         <h1 className="role-select__title">Stations and consoles</h1>
         <p className="role-select__lede">Choose, enter, or view a station.</p>
+        {pressHeldForPlacement && (
+          // Table parity (A2): the held member's ticker and roster are empty by design (#654).
+          <p className="fleet-roster__held cic-frame" role="status" aria-label="Awaiting placement">
+            {HELD_FOR_PLACEMENT_STATUS}
+          </p>
+        )}
         <label className="fleet-roster__filter">
           Filter consoles
           <input
@@ -216,13 +222,6 @@ export function FleetRoster({
           />
         </label>
       </header>
-
-      {pressHeldForPlacement && (
-        // Table parity (A2): the held member's ticker and roster are empty by design (#654).
-        <p className="fleet-roster__held cic-frame" role="status" aria-label="Awaiting placement">
-          {HELD_FOR_PLACEMENT_STATUS}
-        </p>
-      )}
 
       {escapeNotice && (
         <section className="role-brief-link cic-frame" aria-label="Your ship">

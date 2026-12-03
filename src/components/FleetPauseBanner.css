@@ -1,8 +1,9 @@
 .fleet-pause-banner {
   display: grid;
   gap: 0.5rem;
-  margin: 0.75rem clamp(0.75rem, 3vw, 1.5rem);
-  padding: 0.85rem 1rem;
+  /* Pixel insets: enlarged text keeps the reading width on a phone. */
+  margin: 12px clamp(8px, 3vw, 24px);
+  padding: 12px clamp(12px, 3vw, 16px);
   border: 1px solid var(--cic-amber);
   background: var(--cic-panel);
 }
