@@ -657,12 +657,14 @@ it('lets only the facilitator reclaim a craft whose printed owner is unseated, l
     'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'crew',
       holderUid: 'crew', revision: 2 },
   };
+  // Neither a player's reclaim nor a facilitator's handoff has a printed owner to act for.
   for (const [requestId, uid, extra] of [
     ['crew-reclaim', 'crew', {}],
     ['gm-handoff-unseated', 'gm', { instanceId: 'bridge', action: 'handoff', targetUid: 'wing' }],
   ] as const) {
     await expect(transferShuttleControlCommand.run(request({ ...command, requestId, shuttleId: 'snn-press-shuttle',
-      action: 'reclaim', targetUid: undefined, expectedRevision: 2, ...extra }, uid))).rejects.toBeDefined();
+      action: 'reclaim', targetUid: undefined, expectedRevision: 2, ...extra }, uid))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'The shuttle printed owner is unavailable or ambiguous.' });
   }
   expect(mock.update).not.toHaveBeenCalled();
 
