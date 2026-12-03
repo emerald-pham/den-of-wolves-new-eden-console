@@ -307,16 +307,23 @@ function describeReference(node, source, bound, depth = 0) {
 
 /**
  * The Firestore references a statement may write: references given to
- * `set`/`update`/`create`/`delete`/`add`, or passed to any call that does not
- * only read them (such as a helper that writes an audit). Variables are
- * followed to the reference they hold. Reads (`tx.get(ref)`) are left out, so
- * code that only reads a projection does not mark it changed.
+ * `set`/`update`/`create`/`delete`/`add`, passed to any call that does not
+ * only read them (such as a helper that writes an audit), or named by the
+ * `reference` of a write plan. Variables are followed to the reference they
+ * hold. Reads (`tx.get(ref)`) are left out, so code that only reads a
+ * projection does not mark it changed.
  */
 function writtenReferences(statement, source) {
   const bound = new Map();
   const written = [];
   const visit = (node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) bound.set(node.name.text, node.initializer);
+    // A write plan (`{ kind: 'update', reference: seatRef, fields }`) names
+    // the document a later executor writes.
+    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === 'reference') {
+      written.push(node.initializer);
+    }
+    if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'reference') written.push(node.name);
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
       bound.set(node.left.text, node.right);
     }
@@ -335,6 +342,17 @@ function writtenReferences(statement, source) {
     for (const helper of found.helpers) writes.helpers.add(helper);
   }
   return writes;
+}
+
+/** The names a statement calls directly (`recordAudit(tx, id)`), for helper writes. */
+function calledNames(statement) {
+  const names = new Set();
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) names.add(node.expression.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(statement);
+  return names;
 }
 
 /** The literal path segments of references a function returns, for reference helpers. */
@@ -417,6 +435,7 @@ export function analyseModule(path, text, resolveSpecifier) {
     }
     entry.refs = identifiers(statement);
     entry.writes = writtenReferences(statement, source);
+    entry.calls = calledNames(statement);
     entry.returnsRef = returnedReferences(statement, source);
     const exported = hasModifier(statement, ts.SyntaxKind.ExportKeyword);
     const isDefault = hasModifier(statement, ts.SyntaxKind.DefaultKeyword);
@@ -782,10 +801,30 @@ export async function analyseChange({ root, diff, readOld }) {
     }
     return segments;
   };
+  // The declarations a name in `module` resolves to, in it or through imports.
+  const declarationsOf = (module, name) => {
+    const imported = module.imports.get(name);
+    const keys = imported && imported.name !== '*' ? resolveExport(modules, imported.from, imported.name)
+      : module.names.has(name) ? [`${module.path}#${name}`] : [];
+    return keys.flatMap((key) => {
+      const [path, local] = key.split('#');
+      const owner = modules.get(path);
+      const declaration = owner?.statements.find((other) => other.names.includes(local));
+      return declaration ? [{ module: owner, entry: declaration }] : [];
+    });
+  };
+  // A changed declaration also writes what the helpers it calls write, in its
+  // module or another, transitively.
+  const visitedWriters = new Set();
   const addWrites = (module, entry) => {
-    if (!entry.writes) return;
+    if (!entry.writes || visitedWriters.has(entry)) return;
+    visitedWriters.add(entry);
     for (const segment of entry.writes.segments) projections.add(segment);
-    if (module) for (const helper of entry.writes.helpers) for (const segment of helperSegments(module, helper)) projections.add(segment);
+    if (!module) return;
+    for (const helper of entry.writes.helpers) for (const segment of helperSegments(module, helper)) projections.add(segment);
+    for (const name of entry.calls ?? []) {
+      for (const callee of declarationsOf(module, name)) addWrites(callee.module, callee.entry);
+    }
   };
   for (const module of modules.values()) {
     for (const entry of module.statements) {
