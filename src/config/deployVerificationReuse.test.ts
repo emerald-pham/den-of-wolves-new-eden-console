@@ -70,6 +70,8 @@ const PR_VERIFY_STEPS: Array<[string, string]> = [
   ['Upload ticker smoke failure screenshots', 'skipped'],
   ['Check web bundle size', 'success'],
   ['Build functions', 'skipped'],
+  // #625 added this Functions gate after #499's run; a run of the current workflow reports it.
+  ['PC10.1 native emulator proofs', 'skipped'],
   ['Upload web build artifact', 'success'],
   ['Verify Functions runtime artifact', 'skipped'],
   ['Upload Functions build artifact', 'skipped'],
@@ -270,6 +272,7 @@ describe('Deploy reuse of a passed pull request verification', () => {
       ['Lint', HOSTING_GATES],
       ['Render-performance baselines', { ...HOSTING_GATES, render: true }],
       ['Functions tests', { ...HOSTING_GATES, targets: 'hosting,functions' }],
+      ['PC10.1 native emulator proofs', { ...HOSTING_GATES, targets: 'hosting,functions' }],
       ['Firestore security-rule tests', { ...HOSTING_GATES, targets: 'hosting,firestore' }],
     ] as Array<[string, ReuseGates]>) {
       const decision = decide((scenario) => {
@@ -336,9 +339,9 @@ describe('Deploy reuse of a passed pull request verification', () => {
 
     const functions = decide((scenario) => {
       scenario.jobs[CI_RUN] = [verifyJob([...PR_VERIFY_STEPS.filter(([name]) => !['Functions tests', 'Build functions',
-        'Verify Functions runtime artifact', 'Upload Functions build artifact'].includes(name)),
-      ['Functions tests', 'success'], ['Build functions', 'success'], ['Verify Functions runtime artifact', 'success'],
-      ['Upload Functions build artifact', 'success']])];
+        'PC10.1 native emulator proofs', 'Verify Functions runtime artifact', 'Upload Functions build artifact'].includes(name)),
+      ['Functions tests', 'success'], ['Build functions', 'success'], ['PC10.1 native emulator proofs', 'success'],
+      ['Verify Functions runtime artifact', 'success'], ['Upload Functions build artifact', 'success']])];
     }, { gates: { ...HOSTING_GATES, targets: 'hosting,functions' } });
     expect(functions.reuse).toBe(false);
     expect(functions.reason).toContain('functions-lib');
