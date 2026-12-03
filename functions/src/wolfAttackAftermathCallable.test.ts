@@ -736,3 +736,24 @@ it('replays a Doctor aftermath receipt with its own fingerprint shape and role a
   expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
 });
+
+it('advances the vessel action revision of the salvage host only (#623)', async () => {
+  const session = mock.documents.get('sessions/s-1')!;
+  session.vesselActionRevisions = { aegis: 4, dione: 9 };
+  session.activeVesselIds = ['aegis'];
+  session.smallShipStates = { warrior: { id: 'warrior', hostShipId: 'aegis', dockingRevision: 1,
+    population: 2_000, unrest: 0, cycle: { step: 5, revision: 1, results: {}, charges: ['salvage-drones'], turn: 7,
+      rationBonus: 0, chargingSkipped: false } } };
+  const state = mock.documents.get('sessions/s-1/wolfAttackState/current')!;
+  (state.calculationReceipt as Fields).ranges = [{ damageByInstance: { 'wolf-1': 1 } }];
+  state.memberResults = [{ status: 'committed', range: 'long', sourceId: 'pdf-fighter-ace', targetId: '0:wolf',
+    bearing: null, contactReference: 'Wolf ship', effect: 'Fighter Ace attack hit',
+    outcome: { damage: 1 }, serverTime: '2026-10-04T09:58:00.000Z' }];
+  put('sessions/s-1/players/warrior-uid', { role: 'player', connected: true,
+    replacementRoleId: 'warrior-captain', replacementStatus: null, activeConsoleRoleId: null, seatId: null });
+  await expect(resolveWolfAttackAftermath.run(request({ sessionId: 's-1', attackId: 'attack-7',
+    requestId: 'salvage-revision', action: 'warrior-salvage' }, 'warrior-uid'))).resolves.toMatchObject({
+    status: 'committed', materialsGained: 3,
+  });
+  expect(mock.documents.get('sessions/s-1')?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});

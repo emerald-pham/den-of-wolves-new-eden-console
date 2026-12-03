@@ -384,3 +384,9 @@ it('refuses Repair Drones from a Captain in another part of a split fleet than t
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+it('advances the vessel action revision of the Gorgoneion host only (#623)', async () => {
+  (mock.documents.get('sessions/s1') as Fields).vesselActionRevisions = { aegis: 4, dione: 9 };
+  await expect(repairGorgoneionWithDrones.run(request(command))).resolves.toMatchObject({ status: 'committed' });
+  expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});

@@ -1,4 +1,5 @@
 import { ClientGuardError } from './clientGuardError';
+import { captainConsentBasis, commissarConsentBasis } from './commissarPurgeAuthority';
 import { memberConsoleRepairLedger, memberRedactedCraftUse, memberSessionProjection } from '../../functions/src/memberSession';
 import { parseShipCounterRulingNotes } from '../../functions/src/counterRulingNotes';
 import { parseAwayMissionLifecyclePublicState } from './awayMissionLifecycleService';
@@ -519,7 +520,8 @@ function commissarPurgeAuthority(
           (!ledger && !captainRoleId)) return [];
       return [[parsedId, ledger
         ? { turn: entryTurn, revision: entryRevision }
-        : { turn: entryTurn, captainRoleId, vesselRevision: entryRevision }]];
+        : { turn: entryTurn, captainRoleId, vesselRevision: entryRevision,
+          ...commissarConsentBasis(item?.unrest, item?.survivors) }]];
     });
     return entries.length === Object.keys(stored).length ? Object.fromEntries(entries) : undefined;
   };
@@ -539,6 +541,7 @@ function commissarPurgeAuthority(
     ...(typeof raw.consented === 'boolean' ? { consented: raw.consented } : {}),
     ...(turn !== undefined ? { consentTurn: turn } : {}),
     ...(vesselRevision !== undefined ? { consentVesselRevision: vesselRevision } : {}),
+    ...(raw.role === 'captain' ? captainConsentBasis(raw.consentUnrest, raw.consentSurvivors) : {}),
     ...(usedThisTurn !== undefined ? { usedThisTurn } : {}),
     ...(consents ? { consents } : {}),
     ...(ledger ? { ledger } : {}),

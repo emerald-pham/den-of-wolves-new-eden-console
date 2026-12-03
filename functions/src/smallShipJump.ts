@@ -17,6 +17,7 @@ import { requireSignedInUid } from './actor';
 import { readOnce } from './commandReceiptAdapters';
 import type { FleetGroupRecord } from './fleetGroups';
 import { requireSmallCraftCaptainAdmitted } from './fleetPartAdmission';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type Data = Record<string, unknown>;
 type MovementDatabase = Pick<Firestore, 'doc' | 'runTransaction'>;
@@ -692,11 +693,11 @@ export function createJumpSmallShipCallable(dependencies: SmallShipJumpCallableD
               },
               writes: [
                 {
-                  kind: 'update', reference: sessionRef, fields: {
+                  kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
                     [`shipResources.${hostShipId}.fuel`]: result.remainingFuel,
                     [`smallShipStates.${parsed.smallShipId}`]: nextState,
                     updatedAt: dependencies.serverTimestamp(),
-                  },
+                  }),
                 },
                 { kind: 'set', reference: movementRef, fields: { ...nextMovement } },
               ],

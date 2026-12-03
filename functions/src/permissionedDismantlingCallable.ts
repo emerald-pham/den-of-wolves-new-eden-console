@@ -32,6 +32,7 @@ import {
   resolvePermissionedDismantling,
   type PermissionedDismantlingProposal,
 } from './permissionedDismantling';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type Data = Record<string, unknown>;
 
@@ -229,13 +230,11 @@ type StoredTargetState = {
  * survives unrelated session writes (#623). A legacy session without that
  * revision falls back to the whole session's updatedAt, as before.
  *
- * Not every writer of the target's damage or resources advances that revision
- * (runMaintenance and its undo, console sabotage and the module writers: ally,
- * Gorgoneion and Warrior drone repairs, Maliades, cargo transfers, wolf
- * aftermath, candidate paths and this apply). A net change by any of them still
- * moves the fingerprint; a change they revert within one cycle does not. The
- * fingerprint also carries the cycle, so no consent outlives its cycle
- * (risk review 5, D5-2).
+ * Every writer of a ship's damage or resources advances that revision in the
+ * same write (`withVesselStateRevisions`), so a change that a later write
+ * reverts still stales the consent: the revision never returns to an observed
+ * value. The fingerprint also carries the cycle, so no consent outlives its
+ * cycle (risk review 5, D5-2).
  */
 type ObservedTargetVersion =
   | { readonly kind: 'vessel'; readonly revision: number }
@@ -1617,7 +1616,10 @@ export function createPermissionedDismantlingCallables(
       };
       const rewardAfter = macaw ? result.capybaraScrapAfter : result.targetResources.materials;
 
-      tx.update(sessionRef, {
+      // Like every writer of a ship's damage or resources, the apply advances
+      // the action revision of each ship it changes: the target, and the
+      // Capybara when its Scrap ledger is a different ship (#623).
+      const sessionPatch = withVesselStateRevisions(session, {
         ['shipDamage.' + proposal.targetShipId]: result.targetDamage,
         // A host-target result already carries the Scrap gain in its own inventory.
         ['shipResources.' + proposal.targetShipId]: result.targetResources,
@@ -1627,16 +1629,20 @@ export function createPermissionedDismantlingCallables(
         ...(macaw ? { macawRepairs } : {}),
         updatedAt: appliedAt,
       });
-      // The apply writes the target itself: a legacy session observes this
-      // write's own updatedAt; a current one keeps the unchanged ship revision.
+      tx.update(sessionRef, sessionPatch);
+      // The target state observes the revision this write leaves the target
+      // at; a legacy session without one observes this write's own updatedAt.
+      const appliedRevision = sessionPatch[`vesselActionRevisions.${proposal.targetShipId}`];
+      const appliedObserved: ObservedTargetVersion = typeof appliedRevision === 'number'
+        ? { kind: 'vessel', revision: appliedRevision }
+        : target.observed.kind === 'vessel' ? target.observed : { kind: 'session', updatedAt: appliedAt };
       const appliedState: StoredTargetState = {
         type: 'permissioned-dismantling-target-state',
         sessionId: command.sessionId,
         targetShipId: proposal.targetShipId,
         revision: target.revision + 1,
         fingerprint: nextFingerprint,
-        ...observedVersionFields(target.observed.kind === 'vessel'
-          ? target.observed : { kind: 'session', updatedAt: appliedAt }),
+        ...observedVersionFields(appliedObserved),
         updatedAt: appliedAt,
       };
       tx.set(targetStateRef, appliedState);

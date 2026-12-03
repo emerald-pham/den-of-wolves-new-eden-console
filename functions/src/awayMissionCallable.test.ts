@@ -1627,6 +1627,18 @@ describe('production mission exploration application', () => {
         expect.objectContaining({ 'shipResources.aegis': expect.any(Object) }));
     });
 
+    it('leaves the drop-off ship\'s action revision unchanged when the rewards change none of its resources (#623)', async () => {
+      // This fixture's rewards are exploration only: the delivery rewrites the
+      // ship's inventory with its current values, which must not stale a consent.
+      const dropOff = await resolvedMissionAwaitingDropOff();
+      mock.documents['sessions/s1'] = { ...sessionFields, vesselActionRevisions: { aegis: 4, icebreaker: 9 } };
+      await expect(commitAwayMissionLifecycleCommand.run(dropOff)).resolves.toMatchObject({ status: 'committed' });
+      const delivery = (mock.update.mock.calls as [{ path: string }, Record<string, unknown>][])
+        .find(([ref, patch]) => ref.path === 'sessions/s1' && 'shipResources.aegis' in patch)?.[1];
+      expect(delivery).toBeDefined();
+      expect(Object.keys(delivery!).filter(key => key.startsWith('vesselActionRevisions'))).toEqual([]);
+    });
+
     it.each(['ring', 'nebula'] as const)(
       'refuses a pending delivery to a ship that reached New Eden by the %s, naming why, with no writes', async (via) => {
         const dropOff = await resolvedMissionAwaitingDropOff();

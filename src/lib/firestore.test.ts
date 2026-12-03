@@ -4157,6 +4157,35 @@ it.each(['captain', 'commissar'] as const)(
   },
 );
 
+it('keeps the unrest and survivors each private Commissar view was consented at (#623)', () => {
+  const { callbacks } = captureSessionListener();
+  const onAuthority = vi.fn();
+  subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+    onCommissarPurgeAuthority: onAuthority,
+  });
+  const authorityPath = callbacks[3];
+  authorityPath?.({
+    exists: () => true, metadata: { fromCache: false },
+    data: () => ({
+      type: 'commissar-purge-authority', sessionId: 's1', role: 'captain',
+      captainRoleId: 'icebreaker-captain', shipId: 'icebreaker', revision: 4, consented: true,
+      consentTurn: 1, consentVesselRevision: 0, consentUnrest: 2, consentSurvivors: 40000, usedThisTurn: false,
+    }),
+  });
+  authorityPath?.({
+    exists: () => true, metadata: { fromCache: false },
+    data: () => ({
+      type: 'commissar-purge-authority', sessionId: 's1', role: 'commissar', revision: 4, ledger: {},
+      consents: { icebreaker: { turn: 1, captainRoleId: 'icebreaker-captain', vesselRevision: 0, unrest: 2, survivors: 40000 } },
+    }),
+  });
+  expect(onAuthority).toHaveBeenNthCalledWith(1, expect.objectContaining({ consentUnrest: 2, consentSurvivors: 40000 }));
+  expect(onAuthority).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    consents: { icebreaker: { turn: 1, captainRoleId: 'icebreaker-captain', vesselRevision: 0, unrest: 2, survivors: 40000 } },
+  }));
+});
+
 it('rejects a delayed older server snapshot in the same lifecycle window', () => {
   const { callbacks } = captureSessionListener();
   const onSession = vi.fn();

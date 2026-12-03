@@ -315,3 +315,17 @@ it('refuses a Maliades repair from a Dione Engineer console a scout taxi carried
     .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
   expectNoRepairWrites('cross-part');
 });
+
+it('advances the vessel action revision of the Maliades host only (#623)', async () => {
+  Object.assign(mock.documents.get('sessions/s1')!, {
+    vesselActionRevisions: { dione: 4, aegis: 9 },
+    maliadesState: {
+      revision: 2, attackId: 'attack-2', attackCycle: 2, launched: true, damage: 1, destroyed: false,
+      medium: null, short: null,
+    },
+  });
+  await expect(repairMaliades.run(request(repairRequest({
+    requestId: 'repair-revision', expectedRevision: 2,
+  })))).resolves.toMatchObject({ status: 'committed', materialsRemaining: 3 });
+  expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ dione: 5, aegis: 9 });
+});

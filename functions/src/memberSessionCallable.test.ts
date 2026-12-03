@@ -337,6 +337,29 @@ it('#623 returns a change cursor that moves with the member’s own part and not
   expect(own).not.toBe(first);
 });
 
+// #623: the session root's updatedAt is the time of the latest write anywhere
+// in the session, the other part's included while the fleet is split. A member
+// keeps the per-part cursor as its change signal. Its read carries the time of
+// the read instead, which tells it nothing about any write: tabs of 0.5.91 and
+// 0.5.92 still order their join/resume replies by this field, and refuse a
+// reply without it once they hold one. Only the facilitator, who sees every
+// part, still reads the root's write time.
+it('#623 gives a member the time of its read instead of the session root write time; the facilitator keeps the write time', async () => {
+  const readAt = createCurrentMemberSessionReader({ db, projectSession, now: () => new Date('2026-10-03T02:00:00.000Z') });
+  Object.assign(records['sessions/s1']!, { updatedAt: '2026-10-03T01:00:07.000Z' });
+  records['sessions/s1/players/gm1'] = { connected: true, role: 'gm' };
+
+  const member = await readAt(request());
+  expect(member.session.updatedAt).toBe('2026-10-03T02:00:00.000Z');
+  expect(member.session.memberSessionCursor).toMatch(/^[0-9a-f]{64}$/);
+  expect((await readAt(request(undefined, 'gm1'))).session.updatedAt).toBe('2026-10-03T01:00:07.000Z');
+
+  closeFixture();
+  expect((await readAt(request())).session.updatedAt).toBe('2026-10-03T02:00:00.000Z');
+  records['sessions/s1/players/gm1'] = { connected: false, role: 'gm' };
+  expect((await readAt(request(undefined, 'gm1'))).session.updatedAt).toBe('2026-10-03T01:00:07.000Z');
+});
+
 // Risk review 5, D5-1: a research contribution (#602) or the facilitator's N/O
 // edition choice (#606) writes only serverState/candidates and the root's
 // updatedAt, so the cursor of the projection alone did not move and an open
