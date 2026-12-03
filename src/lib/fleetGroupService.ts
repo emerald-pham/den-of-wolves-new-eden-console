@@ -14,6 +14,10 @@ export interface FleetGroupContext {
 }
 export interface FleetGroupNote { readonly id: string; readonly actorUid: string; readonly text: string; readonly sentAt: string }
 export interface FleetGroupNotes { readonly groupId: string; readonly messages: readonly FleetGroupNote[] }
+/** #620: one part of a split fleet as the facilitator reads it: its ships and its group notes. */
+export interface FacilitatorPartNotes {
+  readonly groupId: string; readonly shipIds: readonly string[]; readonly messages: readonly FleetGroupNote[];
+}
 export interface FleetKnownSystemShareReply {
   readonly status: 'committed'; readonly requestId: string; readonly groupId: string;
   readonly coordinate: string; readonly recipientShipIds: readonly string[]; readonly navigationRevision: number;
@@ -137,6 +141,16 @@ function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigat
     dockedFighterWings };
 }
 
+function strictGroupNotes(value: unknown): readonly FleetGroupNote[] {
+  if (!Array.isArray(value) || value.length > 20 ||
+      value.some(note => !record(note) || typeof note.id !== 'string' || typeof note.actorUid !== 'string' ||
+        typeof note.text !== 'string' || !note.text.trim() || note.text.length > 240 || typeof note.sentAt !== 'string' ||
+        !Number.isFinite(Date.parse(note.sentAt)))) throw new ClientGuardError('Current group notes are unavailable.');
+  return value.map(note => {
+    const entry = note as FleetGroupNote; return { id: entry.id, actorUid: entry.actorUid, text: entry.text, sentAt: entry.sentAt };
+  });
+}
+
 /** A refused read reaches the player as normalised copy, never as the server text. */
 async function safeRead(pending: Promise<unknown>): Promise<unknown> {
   try { return await pending; } catch (error) { throw new CommandFailure(normalizeCommandError(error)); }
@@ -257,13 +271,32 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       const context = current();
       const reply = await safeRead(transport('readFleetGroupMessages', { sessionId: context.sessionId, expectedGroupId: context.groupId }));
       guard(context);
-      if (!record(reply) || reply.groupId !== context.groupId || !Array.isArray(reply.messages) || reply.messages.length > 20 ||
-          reply.messages.some(note => !record(note) || typeof note.id !== 'string' || typeof note.actorUid !== 'string' ||
-            typeof note.text !== 'string' || !note.text.trim() || note.text.length > 240 || typeof note.sentAt !== 'string' ||
-            !Number.isFinite(Date.parse(note.sentAt)))) throw new ClientGuardError('Current group notes are unavailable.');
-      return { groupId: context.groupId, messages: reply.messages.map(note => {
-        const value = note as FleetGroupNote; return { id: value.id, actorUid: value.actorUid, text: value.text, sentAt: value.sentAt };
-      }) };
+      if (!record(reply) || reply.groupId !== context.groupId) throw new ClientGuardError('Current group notes are unavailable.');
+      return { groupId: context.groupId, messages: strictGroupNotes(reply.messages) };
+    },
+    /** #620: a verified facilitator reads every current part's group notes, read-only. */
+    readFacilitatorNotes: async (): Promise<readonly FacilitatorPartNotes[]> => {
+      const context = current();
+      if (context.role !== 'gm' || !context.gmInstanceId) {
+        throw new ClientGuardError('Only the current facilitator reads every part\'s group notes.');
+      }
+      const reply = await safeRead(transport('readFacilitatorFleetGroupNotes',
+        { sessionId: context.sessionId, instanceId: context.gmInstanceId }));
+      guard(context);
+      if (!record(reply) || !Array.isArray(reply.parts) || reply.parts.length > 16) {
+        throw new ClientGuardError('Current group notes are unavailable.');
+      }
+      const parts = reply.parts.map(part => {
+        if (!record(part) || typeof part.groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(part.groupId) ||
+            !Array.isArray(part.shipIds) || part.shipIds.some(id => typeof id !== 'string')) {
+          throw new ClientGuardError('Current group notes are unavailable.');
+        }
+        return { groupId: part.groupId, shipIds: [...part.shipIds as string[]], messages: strictGroupNotes(part.messages) };
+      });
+      if (new Set(parts.map(part => part.groupId)).size !== parts.length) {
+        throw new ClientGuardError('Current group notes are unavailable.');
+      }
+      return parts;
     },
     readNavigation: async (viewerShipId?: string): Promise<FleetGroupNavigationProjection> => {
       const context = current();

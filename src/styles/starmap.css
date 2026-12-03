@@ -587,6 +587,49 @@
   overflow-wrap: anywhere;
 }
 
+/* Ticket 620: each part's group notes on the facilitator's part card, read only. */
+.gm-starmap__notes-controls {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+}
+
+.gm-starmap__notes-hint,
+.gm-starmap__group-notes p {
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.gm-starmap__group-notes {
+  display: grid;
+  gap: 0.4rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--cic-rule);
+}
+
+.gm-starmap__group-notes h5 {
+  margin: 0;
+  color: var(--cic-amber);
+  font: 0.75rem/1.4 var(--cic-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.gm-starmap__group-notes ul {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gm-starmap__group-notes small {
+  color: var(--cic-muted);
+  font: 0.75rem/1.4 var(--cic-mono);
+}
+
 .ship-navigation-workspace {
   display: grid;
   gap: 1rem;
