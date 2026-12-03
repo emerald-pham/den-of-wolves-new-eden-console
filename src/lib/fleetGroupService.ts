@@ -17,6 +17,8 @@ export interface FleetGroupNotes { readonly groupId: string; readonly messages: 
 /** #620: one part of a split fleet as the facilitator reads it: its ships and its group notes. */
 export interface FacilitatorPartNotes {
   readonly groupId: string; readonly shipIds: readonly string[]; readonly messages: readonly FleetGroupNote[];
+  /** Review 8 N7 (#620): this part's stored notes could not be read; the other parts still show. */
+  readonly notesUnavailable?: true;
 }
 export interface FleetKnownSystemShareReply {
   readonly status: 'committed'; readonly requestId: string; readonly groupId: string;
@@ -290,6 +292,12 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
         if (!record(part) || typeof part.groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(part.groupId) ||
             !Array.isArray(part.shipIds) || part.shipIds.some(id => typeof id !== 'string')) {
           throw new ClientGuardError('Current group notes are unavailable.');
+        }
+        if (part.notesUnavailable === true) {
+          if (!Array.isArray(part.messages) || part.messages.length !== 0) {
+            throw new ClientGuardError('Current group notes are unavailable.');
+          }
+          return { groupId: part.groupId, shipIds: [...part.shipIds as string[]], messages: [], notesUnavailable: true as const };
         }
         return { groupId: part.groupId, shipIds: [...part.shipIds as string[]], messages: strictGroupNotes(part.messages) };
       });

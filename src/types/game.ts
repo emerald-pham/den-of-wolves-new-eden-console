@@ -2561,6 +2561,18 @@ export interface ShipActionClosure {
 
 export type PlayerEscapeStatus = 'pending' | 'fled';
 
+/** #620 review 8 N2: what a facilitator's escape record repair did, on the player record. */
+export interface EscapeRecordRepairNote {
+  readonly requestId: string;
+  readonly outcome: 'restored' | 'cleared';
+  readonly shipId?: VesselId;
+  /** The unreadable record it replaced, bounded by the server. */
+  readonly replaced: string;
+  readonly actorUid: string;
+  readonly cycle: number;
+  readonly recordedAt: string;
+}
+
 /** Server-owned transition after the player's authoritative ship is destroyed. */
 export interface PlayerEscapeState {
   readonly status: PlayerEscapeStatus;
@@ -2599,6 +2611,10 @@ export interface Player {
   readonly escapeState?: PlayerEscapeState;
   /** #620: a stored escape record is present but no longer reads; the facilitator can repair it. */
   readonly escapeStateMalformed?: true;
+  /** #620 review 8: the ship an unreadable record still names, for the repair's preview. */
+  readonly escapeStateMalformedShipId?: VesselId;
+  /** #620 review 8 N2: the facilitator's last repair of this player's escape record. */
+  readonly escapeRepair?: EscapeRecordRepairNote;
   /** This player's own committed candidate result, written by the server for their ship's crew. */
   readonly candidateDisposition?: PlayerCandidateDisposition;
   readonly joinedAt: Timestamp;

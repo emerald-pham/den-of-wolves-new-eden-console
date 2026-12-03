@@ -185,12 +185,15 @@ export default function GmStarmapModule({ session }: Props) {
               </dl>
               {receipt && <p className="gm-starmap__group-receipt">{pursuitChangeReceipt(receipt, 'this')}</p>}
               {readsPartNotes && (() => {
-                const notes = currentPartNotes?.find((part) => part.groupId === groupId)?.messages;
+                const part = currentPartNotes?.find((entry) => entry.groupId === groupId);
+                const notes = part?.messages;
                 return <div className="gm-starmap__group-notes">
                   <h5>Group notes // read only</h5>
                   {notes === undefined
                     ? <p>{partNotesStatus ? 'Group notes unavailable.' : 'Loading group notes…'}</p>
-                    : notes.length === 0
+                    : part?.notesUnavailable
+                      ? <p>This part&apos;s stored group notes cannot be read.</p>
+                      : notes.length === 0
                       ? <p>No group notes in this part yet.</p>
                       : <ul aria-label={`${groupId.toUpperCase()} group notes`}>{notes.map((note) => <li key={note.id}>
                         <p>{note.text}</p>

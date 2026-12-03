@@ -43,7 +43,7 @@ import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
 import { AEGIS_FIGHTER_WING_CAPACITY, FIGHTER_WING_IDS } from '@/data/aegisConsoles';
 import { consoleSabotageTargetsForShip } from '@/data/consoleSabotageTargets';
 import { findVessel, SHIPS, SMALL_SHIPS } from '@/data/ships';
-import { repairCrewEscapeRecord } from '@/lib/escapeRecordRepairService';
+import { previewEscapeRecordRepair, repairCrewEscapeRecord } from '@/lib/escapeRecordRepairService';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import { ORIGIN_GALACTIC_COORDINATE } from '@/data/ships';
 import { activeFleetShipIds, CONSOLE_ROLES, DEFAULT_ACTIVE_ROLE_IDS } from '@/data/roles';
@@ -1530,9 +1530,11 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     try {
       const result = await repairCrewEscapeRecord(commands.transport, target.uid);
       const ship = findVessel(result.shipId)?.name ?? result.shipId;
-      setEscapeRepairMessage(result.outcome === 'restored'
+      // Review 8 N3: a Wolf attack held on this record rechecks on the repair; name the control if it does not move.
+      setEscapeRepairMessage(`${result.outcome === 'restored'
         ? `Escape record repaired // ${name} returns to the escape choice for the ${ship}.`
-        : `Escape record repaired // ${name} holds no lost ship, so the record was cleared.`);
+        : `Escape record repaired // ${name} holds no lost ship, so the record was cleared.`} ` +
+        'If a Wolf attack was held on this record, it rechecks now; if it stays held, use Re-check attack.');
     } catch (error) {
       setEscapeRepairMessage(caughtErrorMessage(error, 'The escape record repair was refused. Refresh the roster and try again.'));
     } finally {
@@ -4740,9 +4742,16 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 </p>
                 {(() => {
                   const target = replacementCandidates.find((player) => player.uid === replacementTargetUid);
-                  if (!target?.escapeStateMalformed && !escapeRepairMessage) return null;
+                  if (!target?.escapeStateMalformed && !target?.escapeRepair && !escapeRepairMessage) return null;
                   const name = normalizeDisplayName(target?.displayName);
                   const confirming = !!target && escapeRepairConfirmUid === target.uid;
+                  // Review 8 N2: the confirming press says which result the server's repair will have.
+                  const plan = target?.escapeStateMalformed ? previewEscapeRecordRepair(target, session.shipDamage) : undefined;
+                  const shipName = (shipId: string) => findVessel(shipId)?.name ?? shipId;
+                  const preview = plan?.outcome === 'restored'
+                    ? `Return ${name} to the escape choice for the ${shipName(plan.escapeState.shipId)}`
+                    : `Clear ${name}'s escape record: no lost ship is still theirs`;
+                  const lastRepair = target?.escapeRepair;
                   return (
                     <div className="gm-escape-repair">
                       {target?.escapeStateMalformed && <>
@@ -4751,16 +4760,34 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                           refused. Repair rebuilds it on the server: a crew member who still holds a lost ship returns
                           to that ship&apos;s escape choice; anyone else has the record cleared.
                         </p>
+                        {plan?.outcome === 'unclear' && (
+                          <p className="gm-player-roster__note">
+                            {name} holds more than one lost ship and the record names neither, so the repair cannot
+                            tell which escape to restore.
+                          </p>
+                        )}
                         <button
                           className={`gm-casting-board__action cic-action-button${confirming ? ' cic-action-button--confirm' : ''}`}
                           type="button"
-                          disabled={escapeRepairBusy}
+                          disabled={escapeRepairBusy || plan?.outcome === 'unclear'}
                           onBlur={() => setEscapeRepairConfirmUid(null)}
                           onKeyDown={(event) => { if (event.key === 'Escape') setEscapeRepairConfirmUid(null); }}
                           onClick={() => void repairEscapeRecord(target)}
                         >
-                          {escapeRepairBusy ? 'Repairing…' : confirming ? `ARE YOU SURE? // Repair ${name}'s escape record` : 'Repair escape record'}
+                          {escapeRepairBusy ? 'Repairing…' : confirming ? `ARE YOU SURE? // ${preview}` : 'Repair escape record'}
                         </button>
+                      </>}
+                      {lastRepair && !target?.escapeStateMalformed && <>
+                        <p className="gm-player-roster__note">
+                          Escape record repaired in Cycle {lastRepair.cycle} // {lastRepair.outcome === 'restored' && lastRepair.shipId
+                            ? `returned to the escape choice for the ${shipName(lastRepair.shipId)}.`
+                            : 'cleared: no lost ship was still theirs.'} Replaced record: {lastRepair.replaced}
+                        </p>
+                        <DecisionAttribution
+                          source="Facilitator escape record repair"
+                          actorUid={lastRepair.actorUid}
+                          recordedAt={lastRepair.recordedAt}
+                        />
                       </>}
                       {escapeRepairMessage && <p className="gm-player-roster__note" role="status">{escapeRepairMessage}</p>}
                     </div>

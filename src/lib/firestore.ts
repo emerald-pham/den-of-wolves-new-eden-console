@@ -1,6 +1,7 @@
 import { ClientGuardError } from './clientGuardError';
 import { memberConsoleRepairLedger, memberRedactedCraftUse, memberSessionProjection } from '../../functions/src/memberSession';
 import { parseShipCounterRulingNotes } from '../../functions/src/counterRulingNotes';
+import { isEscapeRecordId, parsePlayerEscapeState } from '../../functions/src/escapeState';
 import { parseAwayMissionLifecyclePublicState } from './awayMissionLifecycleService';
 import {
   collection,
@@ -71,6 +72,7 @@ import type {
   PlayerDiscoveryProjection,
   PlayerCandidateDisposition,
   PlayerEscapeState,
+  EscapeRecordRepairNote,
   SystemHistory,
   SystemHistoryEntry,
   SystemHistoryForShip,
@@ -3823,6 +3825,24 @@ function candidateDispositionFrom(value: unknown): { candidateDisposition: Playe
     outcome: raw.outcome as PlayerCandidateDisposition['outcome'], cycle: raw.cycle as number } };
 }
 
+/** Review 8 N2 (#620): the facilitator's last escape record repair, or nothing when it does not read. */
+function escapeRecordRepairNoteFrom(value: unknown): EscapeRecordRepairNote | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const note = value as Record<string, unknown>;
+  const shipId = note.shipId === undefined ? undefined : parseEntityId('vessel', note.shipId);
+  if (typeof note.requestId !== 'string' || (note.outcome !== 'restored' && note.outcome !== 'cleared') ||
+      (note.outcome === 'restored') !== (shipId !== undefined) ||
+      typeof note.replaced !== 'string' || note.replaced.length > 300 ||
+      typeof note.actorUid !== 'string' || !Number.isSafeInteger(note.cycle) || (note.cycle as number) < 1 ||
+      typeof note.recordedAt !== 'string' || !Number.isFinite(Date.parse(note.recordedAt))) {
+    return undefined;
+  }
+  return {
+    requestId: note.requestId, outcome: note.outcome, ...(shipId ? { shipId } : {}),
+    replaced: note.replaced, actorUid: note.actorUid, cycle: note.cycle as number, recordedAt: note.recordedAt,
+  };
+}
+
 function playerFrom(
   sessionId: string,
   uid: string,
@@ -3859,20 +3879,14 @@ function playerFrom(
     ? optionalIso(data.lastSeenAt)
     : undefined;
   const parsedLastSeenAtValid = lastSeenAtPresent && parsedLastSeenAt !== undefined;
-  const parsedEscapeState = data.escapeState && typeof data.escapeState === 'object' &&
-    !Array.isArray(data.escapeState) &&
-    (data.escapeState.status === 'pending' || data.escapeState.status === 'fled') &&
-    typeof data.escapeState.shipId === 'string' &&
-    typeof data.escapeState.destructionEventId === 'string' &&
-    Number.isSafeInteger(data.escapeState.revision) && data.escapeState.revision >= 1
-    ? {
-      status: data.escapeState.status,
-      shipId: parseEntityId('vessel', data.escapeState.shipId),
-      destructionEventId: parseEntityId('event', data.escapeState.destructionEventId),
-      revision: data.escapeState.revision,
-      ...(typeof data.escapeState.fleeRequestId === 'string'
-        ? { fleeRequestId: data.escapeState.fleeRequestId } : {}),
-    } : undefined;
+  // Review 8 N1 (#620): the server's own parser, so the roster flags exactly the
+  // records the server refuses and the facilitator can repair.
+  const parsedEscapeState = parsePlayerEscapeState(data.escapeState);
+  const escapeStateMalformed = data.escapeState != null && parsedEscapeState === undefined;
+  const malformedShipId = escapeStateMalformed && typeof data.escapeState === 'object' &&
+    !Array.isArray(data.escapeState) && isEscapeRecordId(data.escapeState.shipId)
+    ? parseEntityId('vessel', data.escapeState.shipId) : undefined;
+  const escapeRepair = escapeRecordRepairNoteFrom(data.escapeRepair);
   return {
     uid: entityId('player', uid),
     sessionId: entityId('session', sessionId),
@@ -3889,9 +3903,12 @@ function playerFrom(
       ? { activeConsoleRoleId: parsedReplacementStatus === null ? parsedConsoleId : null }
       : {}),
     ...(parsedFleetGroupId !== undefined ? { fleetGroupId: parsedFleetGroupId } : {}),
-    ...(parsedEscapeState?.shipId && parsedEscapeState.destructionEventId
+    ...(parsedEscapeState
       ? { escapeState: parsedEscapeState as PlayerEscapeState }
-      : data.escapeState != null ? { escapeStateMalformed: true as const } : {}),
+      : escapeStateMalformed
+        ? { escapeStateMalformed: true as const, ...(malformedShipId ? { escapeStateMalformedShipId: malformedShipId } : {}) }
+        : {}),
+    ...(escapeRepair ? { escapeRepair } : {}),
     ...(candidateDispositionFrom(data.candidateDisposition) ?? {}),
     ...(typeof data.connected === 'boolean' ? { connected: data.connected } : {}),
     ...(includeLastSeenAt && lastSeenAtPresent

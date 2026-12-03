@@ -1,4 +1,10 @@
 import { useSessionStore } from '@/store/useSessionStore';
+import { replacementRoleFor } from '@/data/replacementRoles';
+import type { Player, ShipDamage } from '@/types/game';
+import { shipForRole } from '../../functions/src/crewAccess';
+import {
+  escapeRepairHeldShipIds, planEscapeRecordRepair, type EscapeRecordRepairPlan,
+} from '../../functions/src/escapeState';
 import { CommandFailure, ClientGuardError, type CommandTransport } from './commandClient';
 import { normalizeCommandError } from './commandErrors';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
@@ -9,6 +15,8 @@ export interface EscapeRecordRepairReply {
   readonly targetUid: string;
   readonly outcome: 'restored' | 'cleared';
   readonly shipId?: string;
+  /** Review 8 N2: the unreadable record the repair replaced, bounded by the server. */
+  readonly replaced: string;
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -37,11 +45,33 @@ export async function repairCrewEscapeRecord(
   }
   if (!record(reply) || reply.status !== 'committed' || reply.requestId !== requestId || reply.targetUid !== targetUid ||
       (reply.outcome !== 'restored' && reply.outcome !== 'cleared') ||
+      typeof reply.replaced !== 'string' || reply.replaced.length > 300 ||
       (reply.outcome === 'restored' && (!record(reply.escapeState) || typeof reply.escapeState.shipId !== 'string'))) {
     throw new ClientGuardError('The escape record repair could not be confirmed. Refresh the roster before trying again.');
   }
   return {
-    status: 'committed', targetUid, outcome: reply.outcome,
+    status: 'committed', targetUid, outcome: reply.outcome, replaced: reply.replaced,
     ...(reply.outcome === 'restored' ? { shipId: (reply.escapeState as Record<string, unknown>).shipId as string } : {}),
   };
+}
+
+/**
+ * Review 8 N2 (#620): what the server's repair will do, for the confirming press.
+ * It runs the server's own rule on the roster's copy of the crew member's record.
+ */
+export function previewEscapeRecordRepair(
+  player: Pick<Player, 'replacementStatus' | 'replacementRoleId' | 'assignedRoleId' | 'activeConsoleRoleId' |
+    'escapeStateMalformedShipId'>,
+  shipDamage: ShipDamage | undefined,
+): EscapeRecordRepairPlan {
+  const replacementRoleId = player.replacementRoleId;
+  const lostShipIds = escapeRepairHeldShipIds({
+    replacementStatus: player.replacementStatus,
+    replacementRoleId,
+    replacementShipId: typeof replacementRoleId === 'string' ? replacementRoleFor(replacementRoleId)?.vesselId : undefined,
+    roleShipIds: [shipForRole(player.assignedRoleId), shipForRole(player.activeConsoleRoleId)],
+  }).filter((shipId) => shipDamage?.[shipId]?.destroyed === true);
+  return planEscapeRecordRepair(
+    player.escapeStateMalformedShipId ? { shipId: player.escapeStateMalformedShipId } : undefined,
+    lostShipIds, 'preview');
 }
