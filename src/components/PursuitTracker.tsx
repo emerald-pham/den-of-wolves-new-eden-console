@@ -99,7 +99,8 @@ export default function PursuitTracker({
         <h2>Pursuit</h2>
       </header>
 
-      <p className="pursuit-tracker__countdown" aria-live="polite">
+      {/* #655 m4: while the emergency window is open the pause banner announces it. */}
+      <p className="pursuit-tracker__countdown" aria-live={emergencyWindow === undefined ? 'polite' : 'off'}>
         <span>WOLF PURSUIT TRACK // </span>
         <strong data-pending={!hasAuthoritativeValue || emergencyWindow !== undefined}
           data-awaiting-cic={currentTurn > 0 && !hasAuthoritativeValue}>
@@ -121,7 +122,7 @@ export default function PursuitTracker({
       )}
       {holding && (
         <p className="pursuit-tracker__basis">
-          Every ship in this fleet group is in this system, so pursuit does not rise each cycle.
+          Every ship on this track is in this system, so pursuit does not rise each cycle.
           {' '}Once one leaves, it rises 2 each cycle again.
         </p>
       )}
@@ -158,7 +159,7 @@ export default function PursuitTracker({
               ? `${pursuitScore} of ${MAX_PURSUIT}; the facilitator offered an emergency jump; ` +
                 'take it from a Jump Drive console'
               : holding
-                ? `${pursuitScore} of ${MAX_PURSUIT}; holding while every ship in this fleet group stays in this system`
+                ? `${pursuitScore} of ${MAX_PURSUIT}; holding while every ship on this track stays in this system`
                 : `${pursuitScore} of ${MAX_PURSUIT}; reaches ${MAX_PURSUIT} in ${failureCountdownLabel} without jump progress`}
         role="progressbar"
       >
@@ -173,6 +174,7 @@ export default function PursuitTracker({
         changeKey={`${shipId}:${statusLabel}:${coordinate}:${entitledDistance}:${hasAuthoritativeValue ? pursuitScore : 'pending'}:${threatLevel}`}
         message={statusLabel}
         role={null}
+        silent={emergencyWindow !== undefined}
       />
     </section>
   );
