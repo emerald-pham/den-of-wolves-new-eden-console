@@ -23,7 +23,7 @@ import { environmentalMaintenanceHazard } from './environmentalMaintenanceHazard
 import { recordSystemHazard } from './systemHistory';
 import { candidateDiscoveryFromArrival, candidateDiscoveryFromScout } from './candidateDiscovery';
 import { requireCandidateCraftNotConsumed, requireCandidateVesselsAvailable } from './candidateAvailability';
-import { type LostShuttle, outOfPlayShuttleIds, parseLostShuttles } from './lostShuttles';
+import { type LostShuttle, type LostShuttles, outOfPlayShuttleIds, parseLostShuttles } from './lostShuttles';
 import { recordCandidatePlanCheckpoint } from './candidatePlanCheckpoint';
 import { createCandidateCallables } from './candidatePathsCallable';
 import {
@@ -20500,8 +20500,12 @@ function publicMemberSessionSource(sessionSnap: DocumentSnapshot, sessionId: str
   const voyageMaintenance = publicVoyage33Maintenance(
     sessionSnap.get('voyage33Maintenance'), voyageAdmission, activeVesselIds,
   );
+  // Table parity C2: the member filter keeps only the reader's own part's lost craft. A malformed record shows none.
+  let lostShuttles: LostShuttles = {};
+  try { lostShuttles = parseLostShuttles(sessionSnap.get('lostShuttles')); } catch { lostShuttles = {}; }
   return {
     id: sessionId,
+    ...(Object.keys(lostShuttles).length > 0 ? { lostShuttles } : {}),
     name: typeof sessionSnap.get('name') === 'string' ? sessionSnap.get('name') : '',
     joinCode: typeof sessionSnap.get('joinCode') === 'string' ? sessionSnap.get('joinCode') : '',
     phase: typeof sessionSnap.get('phase') === 'string' ? sessionSnap.get('phase') : '',

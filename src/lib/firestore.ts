@@ -3735,6 +3735,10 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     // scope carries no split marker, and the Press scope names no vessels, so
     // the second projection cannot rebuild it.
     if (session.broadcastAudience) projected.broadcastAudience = session.broadcastAudience;
+    // Table parity C2: the server kept only the craft lost with this reader's own part's ships.
+    if (session.lostShuttles && Object.keys(session.lostShuttles).length > 0) {
+      projected.lostShuttles = session.lostShuttles;
+    }
     // The server already bound this independent craft to the current Press
     // actor. Keep its validated docking/history through the second local
     // projection without giving Press any vessel operational maps.
