@@ -139,6 +139,15 @@ function fillEverySlice(fake: ReturnType<typeof fakeListeners>, kind: CrisisKind
   });
   channels.connectedPlayers.emit([pilot]);
   channels.sessionPlayers.emit([pilot]);
+  channels.events.emit([{
+    id: 'alert-1', sessionId: 's1', type: 'fullscreen-alert', sourceRoleName: 'Admiral',
+    message: 'Brace.', createdAt: '2026-01-01T00:20:00.000Z',
+  }]);
+  channels.damageDraws.emit([{
+    id: 'draw-1', sessionId: 's1', shipId: 'aegis', createdAt: '2026-01-01T00:25:00.000Z',
+    type: 'ship-damage', card: 'D4', systemId: 'sensors', systemName: 'Sensors', recycled: false,
+  }]);
+  channels.wolfAttackWindow.emit({ status: 'due', turn: 3, revision: 2, targetGroupId: 'fleet' });
   channels.replacementEligibility.emit([{ sessionId: 's1', targetUid: 'p1', eligible: true, reason: 'dead', revision: 1 }]);
   channels.wolfAssignment.emit({ roleIds: ['dione-engineer'] });
   channels.wolfAttackPreparation.emit({
@@ -188,10 +197,11 @@ function expectEverySliceFilled(
   expect(state.status).toBe('live');
   for (const slice of [
     'instances', 'connectedPlayers', 'allPlayers', 'replacementEligibility', 'wolfSuspicionHistory',
+    'events', 'damageDraws',
   ] as const) expect(state[slice], slice).not.toHaveLength(0);
   for (const slice of [
     'approachingVesselResponse', 'arrestPosseCalculation', 'wolfAssignment', 'wolfAttackPreparation',
-    'wolfAttackState', 'wolfActionReceipt', 'wolfClueDisclosure',
+    'wolfAttackState', 'wolfActionReceipt', 'wolfClueDisclosure', 'wolfAttackWindow',
   ] as const) expect(state[slice], slice).not.toBeNull();
   const store = useSessionStore.getState();
   for (const slice of [
@@ -323,6 +333,128 @@ describe('facilitator feed', () => {
       });
     },
   );
+
+  /** Every facilitator slice holds nothing, whichever authority filled it (#502). */
+  const everySliceEmpty = {
+    instances: [], connectedPlayers: [], allPlayers: [], replacementEligibility: [], events: [], damageDraws: [],
+    wolfAttackWindow: null, wolfAttackPreparation: null, wolfAttackState: null, wolfAssignment: null,
+    wolfActionReceipt: null, wolfSuspicionHistory: [], wolfClueDisclosure: null, approachingVesselResponse: null,
+    arrestPosseCalculation: null, arrestCase: null,
+  };
+  const everyStoreSliceEmpty = {
+    gmCrisisState: null, gmZealotryResponse: null, gmCivilUnrestResolution: null,
+    gmWolfCultIntelligence: null, gmArbourVision: null, gmFacilitatorRuleCall: null,
+  };
+
+  it.each(debatedCrisisKinds)(
+    'stops every listener and clears every facilitator slice when authority is revoked during a debated $kind crisis (#502)',
+    async ({ kind, response }) => {
+      const fake = fakeListeners();
+      const feed = createFacilitatorFeed(async () => fake.listeners);
+      feed.connect(authorityNow());
+      await listenersLoaded();
+      fillEverySlice(fake, kind);
+      expectEverySliceFilled(feed, response);
+
+      // Another device took over: the live manifest no longer lists this instance.
+      fake.channels.instances.emit([]);
+
+      expect(fake.activeCount()).toBe(0);
+      expect(feed.getState()).toMatchObject({ status: 'revoked', ...everySliceEmpty });
+      expect(useSessionStore.getState()).toMatchObject(everyStoreSliceEmpty);
+    },
+  );
+
+  it.each(debatedCrisisKinds)(
+    'clears every facilitator slice on disconnect during a debated $kind crisis (#502)',
+    async ({ kind, response }) => {
+      const fake = fakeListeners();
+      const feed = createFacilitatorFeed(async () => fake.listeners);
+      const disconnect = feed.connect(authorityNow());
+      await listenersLoaded();
+      fillEverySlice(fake, kind);
+      expectEverySliceFilled(feed, response);
+
+      disconnect();
+
+      expect(feed.getState()).toMatchObject({ status: 'idle', ...everySliceEmpty });
+      expect(useSessionStore.getState()).toMatchObject(everyStoreSliceEmpty);
+    },
+  );
+
+  it('shows nothing from the previous instance while a newly claimed instance is verifying (#502)', async () => {
+    const fake = fakeListeners();
+    const feed = createFacilitatorFeed(async () => fake.listeners);
+    const disconnect = feed.connect(authorityNow());
+    await listenersLoaded();
+    fillEverySlice(fake, 'civil-unrest');
+
+    // The console stays mounted while this device claims a different instance.
+    disconnect();
+    useSessionStore.getState().setGmInstance({ ...local, id: 'local-2' });
+    feed.connect(authorityNow());
+    await listenersLoaded();
+
+    expect(feed.getState()).toMatchObject({ status: 'verifying', ...everySliceEmpty });
+  });
+
+  it.each([
+    { reply: 'wolf attack window', key: 'wolfAttackWindow', value: { status: 'resolved', turn: 3, revision: 3 } },
+    {
+      reply: 'wolf preparation', key: 'wolfAttackPreparation',
+      value: { turn: 3, revision: 2, shipIds: ['aegis'], targetMode: 'pre-rolled', targetAssignments: [], modifiers: [], notes: '' },
+    },
+    {
+      reply: 'arrest', key: 'arrestCase',
+      value: {
+        type: 'arrest-case', sessionId: 's1', targetUid: 'p1', status: 'pending-resolution', outcome: 'arrested',
+        turn: 3, revision: 1, requiredPlayers: 3, presentPlayers: 3, requestId: 'arrest-1',
+      },
+    },
+  ] as const)('drops a late $reply reply that arrives after revoke (#502)', async ({ key, value }) => {
+    const fake = fakeListeners();
+    const feed = createFacilitatorFeed(async () => fake.listeners);
+    feed.connect(authorityNow());
+    await listenersLoaded();
+    fake.channels.instances.emit([local]);
+    const requestKey = feed.mutationAuthorityKey();
+
+    fake.channels.instances.emit([]);
+    feed.update(key, () => value as never, requestKey);
+
+    expect(feed.getState()[key]).toBeNull();
+  });
+
+  it('drops a reply sent under the previous instance once a new instance connects (#502)', async () => {
+    const fake = fakeListeners();
+    const feed = createFacilitatorFeed(async () => fake.listeners);
+    const disconnect = feed.connect(authorityNow());
+    await listenersLoaded();
+    fake.channels.instances.emit([local]);
+    const requestKey = feed.mutationAuthorityKey();
+
+    disconnect();
+    useSessionStore.getState().setGmInstance({ ...local, id: 'local-2' });
+    feed.connect(authorityNow());
+    await listenersLoaded();
+    fake.channels.instances.emit([{ ...local, id: 'local-2' }]);
+    feed.update('wolfAttackWindow', () => ({ status: 'resolved', turn: 3, revision: 3 }), requestKey);
+
+    expect(feed.getState().wolfAttackWindow).toBeNull();
+  });
+
+  it('applies a reply sent under the current verified authority (#502)', async () => {
+    const fake = fakeListeners();
+    const feed = createFacilitatorFeed(async () => fake.listeners);
+    feed.connect(authorityNow());
+    await listenersLoaded();
+    fake.channels.instances.emit([local]);
+    const requestKey = feed.mutationAuthorityKey();
+
+    feed.update('wolfAttackWindow', () => ({ status: 'resolved', turn: 3, revision: 3 }), requestKey);
+
+    expect(feed.getState().wolfAttackWindow).toEqual({ status: 'resolved', turn: 3, revision: 3 });
+  });
 
   it('resubscribes when authority is verified again', async () => {
     const fake = fakeListeners();
