@@ -5,7 +5,8 @@
 // role brief's facilitator call (#617), and the AEGIS Battle Sheet panels the
 // Admiral or Executive Officer reads, the Wolf Commander's targeting panel and
 // the facilitator's attack decision summary, from prepared views (typography
-// review 0.5.90). The check's Vite server replaces the
+// review 0.5.90), and the crew's Deep Nebula long jump with its Nebula
+// preparation note (#613). The check's Vite server replaces the
 // candidate service with a fixed workspace; GM reads go to an in-memory
 // command transport, so no fleet link is needed.
 import React from 'react';
@@ -18,6 +19,7 @@ import CandidateRevealPanel from '../src/components/CandidateRevealPanel';
 import FocusDialog from '../src/components/FocusDialog';
 import GmAwayMissionLifecycleWorkspace from '../src/components/GmAwayMissionLifecycleWorkspace';
 import GmWolfDecisionSummary from '../src/components/GmWolfDecisionSummary';
+import NebulaJumpPanel from '../src/components/NebulaJumpPanel';
 import { WolfCommanderTargetingPanelView } from '../src/components/WolfCommanderTargetingPanel';
 import { WolfRangeActionPanelView } from '../src/components/WolfRangeActionPanel';
 import { createCommandClient } from '../src/lib/commandClient';
@@ -52,6 +54,34 @@ function candidateScene(): React.ReactElement {
         <h1 className="ship-console__name" id="ship-name"
           style={{ '--ship-name-longest-word': 5 } as React.CSSProperties}>AEGIS</h1>
         <CandidateRevealPanel session={session as never} player={player as never} sessionSnapshotFreshness="server" />
+      </section>
+    </main>
+  );
+}
+
+// The crew's Deep Nebula long jump inside a ship's identity panel, as ShipConsole
+// places it: one ship already lost with its open face (613-A-parity), and the
+// reader's own ship still to jump. Its workspace read comes from the in-memory transport.
+const NEBULA_WORKSPACE = {
+  type: 'nebula-jump-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 5, coordinate: '0408', edition: 'home',
+  ships: [
+    { shipId: 'refinery-124', status: 'lost', canAttempt: false, result: { outcome: 'lost', face: 2, fuelSpent: 6, cycle: 4 } },
+    { shipId: 'aegis', status: 'awaiting', canAttempt: true, fuelCost: 6, revision: 2 },
+  ],
+};
+function nebulaScene(): React.ReactElement {
+  const session = { ...baseSession, currentGroupCandidateReveals: { groupId: 'fleet-1', revision: 3, candidateReveals: [
+    { code: 'O', title: 'Deep Nebula' }] } };
+  const store = useSessionStore.getState();
+  store.setIdentity(session as never, player as never);
+  store.setConnection('live');
+  store.setSessionSnapshotFreshness('server');
+  return (
+    <main className="ship-console ship-console--aegis ship-console--gameplay">
+      <section className="ship-console__identity" aria-labelledby="ship-name">
+        <h1 className="ship-console__name" id="ship-name"
+          style={{ '--ship-name-longest-word': 5 } as React.CSSProperties}>AEGIS</h1>
+        <NebulaJumpPanel />
       </section>
     </main>
   );
@@ -162,11 +192,13 @@ function battleSheetScene(): React.ReactElement {
 }
 
 export function mountLargeTextPanel(host: HTMLElement,
-  scene: 'candidate' | 'gm-secret-roll' | 'focus-dialog' | 'battle-sheet'): void {
-  const transport = createInMemoryCommandTransport(() => {
+  scene: 'candidate' | 'gm-secret-roll' | 'focus-dialog' | 'battle-sheet' | 'nebula'): void {
+  const transport = createInMemoryCommandTransport((callable) => {
+    if (scene === 'nebula' && callable === 'getNebulaJumpWorkspace') return NEBULA_WORKSPACE;
     throw Object.assign(new Error('No reply in this harness.'), { code: 'functions/unavailable' });
   });
   const ui = scene === 'candidate' ? candidateScene()
+    : scene === 'nebula' ? nebulaScene()
     : scene === 'focus-dialog' ? focusDialogScene()
       : scene === 'battle-sheet' ? battleSheetScene() : gmSecretRollScene();
   createRoot(host).render(
