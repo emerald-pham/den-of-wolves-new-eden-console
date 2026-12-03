@@ -1180,8 +1180,9 @@ it('tells only the destroyed ship’s own part which craft were lost with it', a
         fleetGroupId: groupId, assignedRoleId: roleId, activeConsoleRoleId: roleId });
       if (path === 'sessions/s1/fleetGroups') return { docs: [
         snapshot({ id: 'fleet-1', vesselIds: vessels.filter(id => id !== 'aegis'),
-          memberUids: groupId === 'fleet-1' ? ['u1'] : ['foreign'] }),
-        snapshot({ id: 'fleet-2', vesselIds: ['aegis'], memberUids: groupId === 'fleet-2' ? ['u1'] : ['foreign'] }),
+          memberUids: groupId === 'fleet-1' ? ['u1'] : ['foreign'] }, true, 'fleet-1'),
+        snapshot({ id: 'fleet-2', vesselIds: ['aegis'], memberUids: groupId === 'fleet-2' ? ['u1'] : ['foreign'] },
+          true, 'fleet-2'),
       ] };
       if (path === 'sessions/s1/shuttleDepartures') return { docs: [] };
       throw new Error(`Unexpected read: ${path}`);
