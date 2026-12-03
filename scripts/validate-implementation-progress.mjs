@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -234,6 +235,7 @@ function validateReleaseProgressMetadata({
   statusCounts,
   errors,
   notices = [],
+  releasedVersion = null,
 }) {
   const entry = entries.find((candidate) => candidate.version === applicationVersion);
   if (!entry) {
@@ -287,8 +289,11 @@ function validateReleaseProgressMetadata({
     active: statusCounts['in-progress'],
     missing: statusCounts.missing,
   };
+  // Only a closeout made after this entry shipped can leave it behind the catalog. A new entry, not yet on
+  // main, must record the catalog counts exactly.
+  const released = typeof releasedVersion === 'string' && releasedVersion === applicationVersion;
   let state = 'current';
-  if (mismatches.length > 0 && isCloseoutSinceRelease(progress, current)) {
+  if (mismatches.length > 0 && released && isCloseoutSinceRelease(progress, current)) {
     state = 'closeout-awaiting-release-entry';
     notices.push(
       `changelog ${applicationVersion} records ${formatCounts(progress)}; the catalog now has ${formatCounts(current)}. ` +
@@ -299,8 +304,12 @@ function validateReleaseProgressMetadata({
     state = 'mismatch';
     errors.push(
       ...mismatches,
-      `changelog ${applicationVersion} implementation progress is a real mismatch: ` +
-      'no closeout since that release explains the difference from the catalog',
+      released
+        ? `changelog ${applicationVersion} implementation progress is a real mismatch: ` +
+          'no closeout since that release explains the difference from the catalog'
+        : `changelog ${applicationVersion} implementation progress is a real mismatch: ` +
+          `${applicationVersion} is not released yet (main is at ${releasedVersion ?? 'an unknown version'}), ` +
+          'so its entry must record the catalog counts',
     );
   }
   return { version: applicationVersion, ...progress, state };
@@ -651,6 +660,7 @@ function validateCatalogBackedProgress({
   catalogSource,
   changelogSource,
   applicationVersion,
+  releasedVersion = null,
   requiredPrompt = null,
   validatedFragment = null,
   releaseFragment = null,
@@ -668,6 +678,7 @@ function validateCatalogBackedProgress({
     statusCounts: summary.counts,
     errors,
     notices,
+    releasedVersion,
   });
   if (requiredPrompt !== null && requiredPrompt !== undefined) {
     const prompt = normalizePromptId(requiredPrompt);
@@ -714,6 +725,7 @@ export function validateImplementationProgress({
   catalogSource,
   changelogSource,
   applicationVersion,
+  releasedVersion = null,
   requiredPrompt = null,
   validatedFragment = null,
   releaseFragment = null,
@@ -723,6 +735,7 @@ export function validateImplementationProgress({
       catalogSource,
       changelogSource,
       applicationVersion,
+      releasedVersion,
       requiredPrompt,
       validatedFragment,
       releaseFragment,
@@ -762,6 +775,7 @@ export function validateImplementationProgress({
     statusCounts,
     errors,
     notices,
+    releasedVersion,
   });
 
   const fragmentCandidate = validatedFragment ?? releaseFragment;
@@ -914,6 +928,22 @@ export function formatImplementationProgress(summary) {
   return `Implementation progress: ${parts.join('; ')}; resume at ${resume}.`;
 }
 
+/**
+ * The version main has released, from `origin/main:package.json` (CI checks out with full history). Null when
+ * the ref or file is unavailable, which keeps the changelog-totals check strict.
+ */
+export function readReleasedVersion({ cwd = process.cwd() } = {}) {
+  try {
+    const source = execFileSync('git', ['show', 'origin/main:package.json'], {
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const version = JSON.parse(source).version;
+    return typeof version === 'string' && APPLICATION_VERSION_PATTERN.test(version) ? version : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readImplementationProgress({ cwd = process.cwd() } = {}) {
   const packageSource = readFileSync(resolve(cwd, 'package.json'), 'utf8');
   return {
@@ -922,6 +952,7 @@ export function readImplementationProgress({ cwd = process.cwd() } = {}) {
     planSource: readFileSync(resolve(cwd, 'docs/IMPLEMENTATION_PLAN.md'), 'utf8'),
     changelogSource: readFileSync(resolve(cwd, 'src/changelog.ts'), 'utf8'),
     applicationVersion: JSON.parse(packageSource).version,
+    releasedVersion: readReleasedVersion({ cwd }),
   };
 }
 

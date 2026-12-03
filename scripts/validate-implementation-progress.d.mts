@@ -31,6 +31,8 @@ export interface ImplementationProgressInputs {
   readonly planSource: string;
   readonly changelogSource: string;
   readonly applicationVersion: string;
+  /** The version on origin/main, or null when it cannot be read. */
+  readonly releasedVersion: string | null;
 }
 
 export function normalizePromptId(value: number | string): string | null;
@@ -51,6 +53,7 @@ export function validateImplementationProgress(options: {
   readonly planSource?: string;
   readonly changelogSource?: string;
   readonly applicationVersion?: string;
+  readonly releasedVersion?: string | null;
   readonly requiredPrompt?: number | string | null;
   readonly validatedFragment?: Readonly<Record<string, unknown>> | null;
   readonly releaseFragment?: Readonly<Record<string, unknown>> | null;
@@ -59,5 +62,7 @@ export function validateImplementationProgress(options: {
 export function formatImplementationProgress(
   summary: ImplementationProgressSummary | null | undefined,
 ): string;
+
+export function readReleasedVersion(options?: { readonly cwd?: string }): string | null;
 
 export function readImplementationProgress(options?: { readonly cwd?: string }): ImplementationProgressInputs;
