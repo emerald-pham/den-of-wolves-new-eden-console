@@ -19,10 +19,10 @@ function wire(value: unknown): unknown {
 
 /**
  * The immutable debrief, audience-filtered on the server to the reader's own
- * group and vessels. A GM's read is the facilitator audit (every group, with
- * the GM-only die faces): live, in any phase whose session holds a
- * `debriefSnapshot`, for a connected GM (#613), or the original GM's
- * closed-history read. The caller checks the GM role in the same transaction.
+ * group and vessels, with its own group's open die faces (613-A-parity). A
+ * GM's read is the facilitator audit (every group's faces): live, in any phase
+ * whose session holds a `debriefSnapshot`, for a connected GM (#613), or the
+ * original GM's closed-history read. The caller checks the GM role in the same transaction.
  */
 function readerDebrief(session: DocumentSnapshot,
   scope: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly debriefAudit?: boolean }) {
