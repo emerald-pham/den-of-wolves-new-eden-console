@@ -205,6 +205,7 @@ if (await enterReconnectRow({ script, kind: 'ticker-live-short-landscape' })) {
         for (const root of ROOTS) {
           const size = `${viewport.width}x${viewport.height}-root${root.replace('px', '')}`;
           await open(facilitator, '/gm', viewport, root, { flow: false });
+          await facilitator.page.locator('.gm-console__grid').waitFor({ state: 'visible', timeout: 60_000 });
           const found = await measure(facilitator.page);
           results.push({ engine: 'chromium', route: 'gm', size, gated: false, problems: found });
           await shoot(facilitator.page, `chromium-gm-${size}-top.png`, { end: false });
