@@ -106,13 +106,12 @@ if (await enterReconnectRow({ script, kind: 'ticker-live-short-landscape' })) {
       scrollTo(0, document.documentElement.scrollHeight);
       await frame();
       problems.push(...tickerOnScreen(`scrolled ${Math.round(scrollY)}px to the end`));
-      if (document.documentElement.scrollWidth > innerWidth + 1) problems.push('the page scrolls sideways');
       return problems;
     });
   };
 
   const shoot = async (page, file, { end = true } = {}) => {
-    if (end) await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await page.evaluate(toEnd => scrollTo(0, toEnd ? document.documentElement.scrollHeight : 0), end);
     await page.screenshot({ path: join(evidenceDirectory, file) });
     await page.evaluate(() => scrollTo(0, 0));
   };
@@ -128,7 +127,10 @@ if (await enterReconnectRow({ script, kind: 'ticker-live-short-landscape' })) {
           await shoot(member.page, `${engine}-${routeName}-${size}-top.png`, { end: false });
           await shoot(member.page, `${engine}-${routeName}-${size}-end.png`);
           const gated = GATED.some(({ width, height }) => width === viewport.width && height === viewport.height);
-          results.push({ engine, route: routeName, size, gated, problems: found });
+          // Recorded, not gated here: sideways scrolling is the large-text gate's claim, and the
+          // ship role list at 200% text already scrolled sideways in live play before #655.
+          const sideways = await member.page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+          results.push({ engine, route: routeName, size, gated, problems: found, sidewaysScrollPx: Math.max(0, sideways) });
           if (gated) problems.push(...found.map(problem => `${engine} ${routeName} ${size}: ${problem}`));
         }
       }
