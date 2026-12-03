@@ -28773,7 +28773,9 @@ function wolfAttackDecisionSummary(
   const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
   const noConfiguredOperator = battleSheetOperator === 'admiral' ? 'no-configured-admiral' : 'no-configured-executive-officer';
   // #655: an AEGIS in the other part of a split fleet is named as such, not as a missing operator.
-  const aegisInOtherPart = !wolfAttackDefends(state, 'aegis');
+  // A malformed part list is no part: it still refuses defenders, but names no other part.
+  const attackPart = state.get('targetGroupVesselIds');
+  const aegisInOtherPart = Array.isArray(attackPart) && !attackPart.includes('aegis');
   const noCurrentOperator = aegisInOtherPart ? 'aegis-in-other-part'
     : battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
   const actorForUid = (uid: unknown): WolfAttackDecisionActorProjection | undefined =>
