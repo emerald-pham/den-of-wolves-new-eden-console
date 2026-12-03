@@ -48,12 +48,18 @@ function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** E4: dice, threshold, damage and target limit, as the AEGIS Battle Sheet prints them. */
+/**
+ * E4: dice, threshold, damage and target limit, as the AEGIS Battle Sheet prints them.
+ * Batch D risk review 3, N8: each hit lands on a different target, so the dice
+ * count caps the targets. The upgraded lasers' printed "+1 target" cannot add a
+ * third target to two dice; that is an open rules question, so it is not promised.
+ */
 export function weaponProfileText(action: WolfRangeActionOption): string | null {
   if (action.dice) {
     const { count, successAt, damagePerHit } = action.dice;
-    const spread = (action.maxTargets ?? 1) > 1
-      ? `, each hit on a different target, up to ${plural(action.maxTargets ?? 1, 'target', 'targets')}`
+    const reachable = Math.min(count, action.maxTargets ?? 1);
+    const spread = reachable > 1
+      ? `, each hit on a different target, up to ${plural(reachable, 'target', 'targets')}`
       : ', on 1 target';
     return `Roll ${plural(count, 'die', 'dice')}: ${damagePerHit} damage per ${successAt}+${spread}.`;
   }
