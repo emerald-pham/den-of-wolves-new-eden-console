@@ -35,6 +35,7 @@
     "test:proof-preflight": "node scripts/proof-test-invocation.mjs -- node --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs",
     "proofs:affected": "node scripts/proofs-affected.mjs",
     "test:proof-redalert-browser": "node --test scripts/proof-tooling-redalert.browser.test.mjs",
+    "test:pc10-1:emulator": "npm run emulators:configure -- auto && node scripts/test-pc10-scientist-fieldwork.emulator.mjs && node scripts/test-pc10-1-candidate-discovery.emulator.mjs && node scripts/test-pc10-1-fieldwork-reload-reconnect.emulator.mjs",
     "test:pc10-base-proofs": "node --test scripts/test-pc10-election-role-entry-contract.mjs scripts/test-pc10-base-post-combat-runner-contract.mjs scripts/test-pc10-source-alert-original-gm-receipt-contract.mjs",
     "test:pc10-base-proofs:browser": "node --test --test-concurrency=1 scripts/pc10-election-gm-navigation.browser.test.mjs scripts/pc10-base-maintenance-readiness.browser.test.mjs scripts/pc10-base-research-readiness.browser.test.mjs",
     "test:proof-endgame-continue": "node --test scripts/pc10-endgame-continue-consumer.browser.test.mjs",

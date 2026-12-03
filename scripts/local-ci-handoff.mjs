@@ -76,7 +76,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 
 // Updated only alongside a reviewed workflow/scope/command contract change,
 // with `npm run ci:fingerprint -- --write`.
-const SUPPORTED_CI_FINGERPRINT = 'e43e1f77130bcdbf70f3ab44431acf9cc7357b42e97f06fa8773e4717fe35d7b';
+const SUPPORTED_CI_FINGERPRINT = '11090a57349bf77d46a42dd0e139c2ea3143ebceff2224a7815ec7dc64336223';
 
 function fail(message) {
   throw new Error(message);
@@ -413,6 +413,7 @@ function buildCohort(profile, platform = process.platform) {
   if (profile.bundle) steps.push(step('Check web bundle size', process.execPath, ['scripts/check-bundle-size.mjs']));
   if (profile.functions) {
     steps.push(step('Build functions', 'npm', ['run', 'build', '--prefix', 'functions']));
+    steps.push(step('PC10.1 native emulator proofs', 'npm', ['run', 'test:pc10-1:emulator']));
     steps.push(step('Verify Functions runtime artifact', process.execPath, ['scripts/verify-functions-artifact.mjs', 'functions']));
   }
   return steps;

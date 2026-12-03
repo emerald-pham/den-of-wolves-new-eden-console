@@ -100,7 +100,13 @@ polling loop. Optional goals belong in chat or the normal session record; no
 immutable goal artifact, digest comparison, one-shot provenance chain, or
 exact-SHA ancestry ritual is required. Close an entry with
 `coordination:finish` when one was opened, recording landed, preserved, or
-discarded truthfully.
+discarded truthfully. When a lane's worktree has already been removed and its
+branch landed through an integration branch, run
+`npm run coordination:finish -- --id <entry-id>` from any checkout of this
+repository: it records the entry as landed once `main` contains the lane's
+branch (its local or `origin/` ref, or `--branch-sha <sha>` when both are
+gone), without re-running the lane's check plan, and refuses while the lane
+worktree still exists or `main` lacks the branch.
 
 The runtime threat-model manifest and its validator are a narrow security-
 governance exception. A registered change to `security/threat-model.json` or
@@ -136,8 +142,19 @@ that blocked it, for example `Skipped emulator slot 1: port 5174 is already
 listening.` Row 6 is never chosen automatically: Node `fetch` refuses its
 Functions port 5061 and Hosting port 5060. Do not scan first and select later, mix rows, or release a
 reservation owned by another worktree. A configured row stays unavailable while
-its owner is active even if no process is listening: unrelated coordination
-updates retire a configured row only after its worktree directory is gone. A
+its worktree exists, even if no process is listening. Every configure run,
+`auto` or an explicit slot, first prunes each row whose worktree directory is
+gone and prints `Pruned emulator slot N: its worktree … no longer exists.`
+Rerunning configure in a worktree that already holds a row regenerates that
+row's files: an explicit slot keeps the row, and `auto` keeps it too while its
+ports are free. To give back the row of a worktree that still exists, such as
+a finished lane kept on disk, run
+`npm run emulators:configure -- release`, or
+`npm run emulators:configure -- release --worktree <path>` for another
+finished checkout. Release refuses while emulators started from that worktree
+are still running, and removes that worktree's generated
+`firebase.local.json` and `.env.emulators.local`. Never release the row of a
+worktree whose owner is still working. A
 failed configure step returns only the row it created, restores the worktree's
 displaced row when that slot is still free, and restores only the local files
 it replaced. For a specific free row,
@@ -174,6 +191,26 @@ Before a manually selected row, verify every port with
 A `firebase.local.json` written before the Eventarc and Cloud Tasks columns
 existed has neither port; rerun `npm run emulators:configure -- <your slot>`
 in that worktree before its next emulator start.
+
+### Emulators in cloud sessions
+
+The full local stack (`npm run emulators`: Auth, Functions, Firestore,
+Hosting and the UI) starts on a developer Mac, and CI runs the PC10.1 native
+proofs on GitHub's Ubuntu runner whenever Functions change. It is not proven
+in a Claude Code cloud session: there `npm run emulators` has failed with
+`Unable to parse JSON ... 'upstream r...'`, most likely a network-proxy reply
+where firebase-tools expected a download or API response, so agents could
+start only the Firestore emulator. Until a cloud
+environment proves the stack, the supported path is:
+
+1. In a cloud session, run the Firestore-only native proofs, such as
+   `scripts/test-pc10-*.emulator.mjs`; they start their own Firestore emulator
+   and call the compiled callables in process.
+2. For anything that needs the Functions or Auth emulator, run it locally on
+   a configured row, or push and let CI's native-proof step run it.
+3. To try the full stack in a cloud environment, cache the emulator binaries
+   in its setup script and allow the hosts the failing request names, then
+   record the result here.
 
 ## Validate and land
 

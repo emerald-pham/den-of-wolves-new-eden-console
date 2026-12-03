@@ -81,6 +81,7 @@ const GATED = [
   ['render', 'Render-performance baselines'],
   ['bundle', 'Check web bundle size'],
   ['functions', 'Build functions'],
+  ['functions', 'PC10.1 native emulator proofs'],
   ['webBuild', 'Upload web build artifact'],
   ['functions', 'Verify Functions runtime artifact'],
   ['functions', 'Upload Functions build artifact'],

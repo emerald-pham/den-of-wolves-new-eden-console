@@ -3,13 +3,12 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { chromium } from 'playwright';
 import { installTypographyNetworkBoundary, waitForTypographyTargets } from './typography-browser-readiness.mjs';
+import { startTypographyViteServer } from './typography-vite-server.mjs';
 
 const ROOT = process.cwd();
 const EVIDENCE_DIR = resolve(process.env.TYPOGRAPHY_EVIDENCE_DIR ?? '/tmp/pc04-typography');
@@ -422,49 +421,8 @@ async function preparePc01Reference() {
   }
 }
 
-async function startServer(root) {
-  const requireFromRoot = createRequire(resolve(ROOT, 'package.json'));
-  const viteEntry = requireFromRoot.resolve('vite');
-  const { createServer } = await import(pathToFileURL(viteEntry).href);
-  const cacheDir = await mkdtemp(join(await realpath(tmpdir()), 'pc04-typography-vite-'));
-  let server;
-  try {
-    server = await createServer({
-      root,
-      configFile: resolve(root, 'vite.config.ts'),
-      cacheDir,
-      plugins: root === ROOT ? [preparedDradisPlugin()] : [],
-      server: { host: '127.0.0.1', port: 0, strictPort: false },
-      logLevel: 'silent',
-    });
-    const resolvedRoot = await realpath(root);
-    const expectedConfigFile = resolve(resolvedRoot, 'vite.config.ts');
-    const actualConfigRoot = await realpath(server.config.root);
-    const actualConfigFile = await realpath(server.config.configFile);
-    assert.equal(
-      actualConfigRoot,
-      resolvedRoot,
-      `Vite resolved ${server.config.root} instead of the requested reference root ${resolvedRoot}`,
-    );
-    assert.equal(
-      actualConfigFile,
-      expectedConfigFile,
-      `Vite resolved ${server.config.configFile} instead of the root-owned config ${expectedConfigFile}`,
-    );
-    await server.listen();
-    const address = server.httpServer?.address();
-    assert.ok(address && typeof address !== 'string', `Vite did not open for ${root}`);
-    return {
-      server,
-      url: `http://127.0.0.1:${address.port}`,
-      cacheDir,
-      resolvedConfig: { root: actualConfigRoot, configFile: actualConfigFile },
-    };
-  } catch (error) {
-    await server?.close();
-    await rm(cacheDir, { recursive: true, force: true });
-    throw error;
-  }
+function startServer(root) {
+  return startTypographyViteServer({ root, repositoryRoot: ROOT, plugins: root === ROOT ? [preparedDradisPlugin()] : [] });
 }
 
 async function collectSurface(browser, appUrl, surface, viewport, motion, kind) {

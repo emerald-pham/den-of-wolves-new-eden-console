@@ -221,7 +221,7 @@ jobs:
         run: npm run security:threat-model
 
       - uses: actions/setup-java@v5
-        if: steps.change_scope.outputs.firestore == 'true'
+        if: steps.change_scope.outputs.firestore == 'true' || steps.change_scope.outputs.functions == 'true'
         with:
           distribution: temurin
           java-version: 21
@@ -353,6 +353,13 @@ jobs:
       - name: Build functions
         if: steps.change_scope.outputs.functions == 'true'
         run: npm run build --prefix functions
+
+      # PC10.1 native proofs: compiled Scientist and discovery callables
+      # against the Firestore emulator. Each fails on a broken replay, charge,
+      # actor or reconnect assertion. They run one at a time on one claimed row.
+      - name: PC10.1 native emulator proofs
+        if: steps.change_scope.outputs.functions == 'true'
+        run: npm run test:pc10-1:emulator
 
       - name: Upload web build artifact
         if: steps.change_scope.outputs.web_build == 'true'

@@ -868,3 +868,193 @@ describe('automatic emulator row choice', () => {
     await expect(withBlindLsof(() => isPortFree(port))).resolves.toBe(true);
   });
 });
+
+// Each fixture worktree is a temp directory with a base firebase.json; the
+// registry is a temp file and the port check is a stub, never this machine.
+async function rowFixture() {
+  const { directory, filePath } = await fixture();
+  const configure = await import('../../scripts/configure-emulator-slot.mjs');
+  const worktree = async (name: string) => {
+    const path = resolve(directory, name);
+    await mkdir(path);
+    await writeFile(resolve(path, 'firebase.json'), `${JSON.stringify({ emulators: {} })}\n`);
+    return path;
+  };
+  const configureRow = (repositoryDirectory: string, slot?: number) => configure.configureEmulatorSlot({
+    slot, repositoryDirectory, coordinationPath: filePath, portCheck: async () => true,
+  });
+  const rows = async () => parseCoordinationState(await readFile(filePath, 'utf8')).configurations
+    .map(({ slot, worktree: owner }) => ({ slot, worktree: owner }))
+    .sort((left, right) => left.slot - right.slot);
+  return { directory, filePath, configure, worktree, configureRow, rows, cleanup: () => rm(directory, { recursive: true, force: true }) };
+}
+
+describe('emulator row ownership through emulators:configure', () => {
+  it('regenerates the configuration for a row this worktree already owns', async () => {
+    const rows = await rowFixture();
+    try {
+      const lane = await rows.worktree('lane');
+      await rows.configureRow(lane, 3);
+      const again = await rows.configureRow(lane, 3);
+      expect(again.configuration.slot).toBe(3);
+      expect(await readFile(resolve(lane, '.env.emulators.local'), 'utf8')).toContain('VITE_DEV_SERVER_PORT=5176');
+      expect(await rows.rows()).toEqual([{ slot: 3, worktree: lane }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+
+  it('still refuses a row another live worktree owns', async () => {
+    const rows = await rowFixture();
+    try {
+      const owner = await rows.worktree('owner');
+      const other = await rows.worktree('other');
+      await rows.configureRow(owner, 3);
+      await expect(rows.configureRow(other, 3)).rejects.toThrow('No free emulator slot');
+      expect(await rows.rows()).toEqual([{ slot: 3, worktree: owner }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+
+  it('keeps a worktree on the row it already owns when it regenerates with auto', async () => {
+    const rows = await rowFixture();
+    try {
+      const lane = await rows.worktree('lane');
+      await rows.configureRow(lane, 4);
+      const automatic = await rows.configureRow(lane);
+      expect(automatic.configuration.slot).toBe(4);
+      expect(await rows.rows()).toEqual([{ slot: 4, worktree: lane }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+});
+
+describe('emulator rows of removed worktrees and explicit release', () => {
+  it('auto prunes rows whose worktree no longer exists and reports each one', async () => {
+    const rows = await rowFixture();
+    try {
+      const removed = await rows.worktree('removed-lane');
+      const live = await rows.worktree('live-lane');
+      const lane = await rows.worktree('new-lane');
+      await rows.configureRow(removed, 0);
+      await rows.configureRow(live, 1);
+      await rm(removed, { recursive: true, force: true });
+
+      const result = await rows.configureRow(lane);
+      expect(result.configuration.slot).toBe(0);
+      expect(result.pruned).toEqual([{ slot: 0, worktree: removed }]);
+      expect(await rows.rows()).toEqual([{ slot: 0, worktree: lane }, { slot: 1, worktree: live }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+
+  it('releases the row of a worktree that still exists, on request, and frees it for another', async () => {
+    const rows = await rowFixture();
+    try {
+      const finished = await rows.worktree('finished-lane');
+      const next = await rows.worktree('next-lane');
+      await rows.configureRow(finished, 2);
+
+      const released = await rows.configure.releaseEmulatorRow({ repositoryDirectory: finished, coordinationPath: rows.filePath });
+      expect(released).toEqual([{ slot: 2, worktree: finished }]);
+      expect(await rows.rows()).toEqual([]);
+      await expect(readFile(resolve(finished, '.env.emulators.local'), 'utf8')).rejects.toThrow('ENOENT');
+      expect((await rows.configureRow(next, 2)).configuration.slot).toBe(2);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+
+  it('refuses to release a row while emulators started from it are still running', async () => {
+    const rows = await rowFixture();
+    try {
+      const lane = await rows.worktree('running-lane');
+      await rows.configureRow(lane, 2);
+      // A process reservation held by this live test process, on fake ports.
+      await reserveEmulatorSlot({
+        filePath: rows.filePath, slot: 2, worktree: lane, kind: 'rules', command: 'fixture', ports: [59_102], portCheck: async () => true,
+      });
+
+      await expect(rows.configure.releaseEmulatorRow({ repositoryDirectory: lane, coordinationPath: rows.filePath }))
+        .rejects.toThrow(/still running/);
+      expect(await rows.rows()).toEqual([{ slot: 2, worktree: lane }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+});
+
+describe('finishing a coordination entry whose removed lane landed through an integration branch', () => {
+  // A throwaway repository: lane/x merges into integration/y, which merges
+  // into main. The lane's worktree path is never created, as after removal.
+  async function landedLaneFixture({ mergeIntoMain = true } = {}) {
+    const { directory, filePath } = await fixture();
+    const checkout = resolve(directory, 'checkout');
+    const git = (...args: string[]) => execFileAsync('git', args, { cwd: checkout });
+    await execFileAsync('git', ['init', '-b', 'main', checkout]);
+    await git('config', 'user.email', 'runtime@example.test');
+    await git('config', 'user.name', 'Runtime Test');
+    await writeFile(resolve(checkout, 'README.md'), 'baseline\n');
+    await git('add', '.');
+    await git('commit', '-m', 'baseline');
+    await git('switch', '-c', 'lane/x');
+    await writeFile(resolve(checkout, 'lane.txt'), 'lane work\n');
+    await git('add', '.');
+    await git('commit', '-m', 'lane work');
+    await git('switch', '-c', 'integration/y', 'main');
+    await git('merge', '--no-ff', '-m', 'merge lane', 'lane/x');
+    await git('switch', 'main');
+    if (mergeIntoMain) await git('merge', '--no-ff', '-m', 'merge integration', 'integration/y');
+    const laneSha = (await git('rev-parse', 'lane/x')).stdout.trim();
+    const mainSha = (await git('rev-parse', 'main')).stdout.trim();
+    const entry = {
+      id: 'lane-x-entry',
+      worktree: resolve(directory, 'removed-lane-worktree'),
+      status: 'active',
+      branchName: 'lane/x',
+      startBranchSha: laneSha,
+      intent: 'fixture lane',
+      workType: 'tooling',
+    };
+    await writeFile(filePath, `${JSON.stringify({ version: 1, entries: [entry], reservations: [], configurations: [] }, null, 2)}\n`);
+    return { directory, filePath, checkout, entry, laneSha, mainSha, cleanup: () => rm(directory, { recursive: true, force: true }) };
+  }
+
+  it('finishes the entry as landed from another checkout once main contains its branch', async () => {
+    const lane = await landedLaneFixture();
+    try {
+      const closed = await finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout });
+      expect(closed).toMatchObject({ status: 'complete', outcome: 'landed', finalBranchName: 'lane/x', finalBranchSha: lane.laneSha, mainSha: lane.mainSha });
+      const state = parseCoordinationState(await readFile(lane.filePath, 'utf8'));
+      expect(state.entries[0]).toMatchObject({ status: 'complete', outcome: 'landed' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses while main does not yet contain the lane branch', async () => {
+    const lane = await landedLaneFixture({ mergeIntoMain: false });
+    try {
+      await expect(finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout }))
+        .rejects.toThrow(/main .* does not contain lane\/x/);
+      const state = parseCoordinationState(await readFile(lane.filePath, 'utf8'));
+      expect(state.entries[0]).toMatchObject({ status: 'active' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses while the lane worktree still exists, which finishes from its own checkout', async () => {
+    const lane = await landedLaneFixture();
+    try {
+      await mkdir(lane.entry.worktree);
+      await expect(finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout }))
+        .rejects.toThrow(/still exists/);
+    } finally {
+      await lane.cleanup();
+    }
+  });
+});
