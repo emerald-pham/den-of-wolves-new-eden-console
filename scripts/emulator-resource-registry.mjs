@@ -1465,10 +1465,61 @@ async function laneBranchSha(entry, options, cwd) {
 }
 
 /**
+ * Derive the removed lane's validation profile from its own diff
+ * (`startBranchSha...branchSha`), as `readReleaseState` does for a live
+ * checkout. Refuse when the diff cannot be read: without it this checkout
+ * cannot tell whether the lane needed an exact-head security review.
+ */
+async function removedLaneValidationProfile(entry, branchSha, cwd) {
+  const start = text(entry.startBranchSha);
+  const cannotDerive = (reason) => new Error(
+    `Cannot finish coordination entry ${entry.id} as landed: cannot derive its validation profile (${reason}), ` +
+    'so this checkout cannot confirm the checks and review receipt it needs.',
+  );
+  if (!start) throw cannotDerive('it records no startBranchSha');
+  let output;
+  try {
+    output = await runGit(['diff', '--name-only', `${start}...${branchSha}`], cwd);
+  } catch {
+    throw cannotDerive(`the diff ${start}...${branchSha} cannot be read here`);
+  }
+  const changedFiles = output.split('\n').map(normalizePath).filter(Boolean);
+  return deriveValidationProfile({ changedFiles, repositoryDirectory: cwd });
+}
+
+/**
+ * Hold a removed lane to what a normal landed finish requires: a passing
+ * validation at the landed commit and, when its derived or recorded profile
+ * needs one, the exact-head independent security review receipt.
+ */
+async function requireRemovedLaneValidation(entry, branchSha, cwd) {
+  const profile = await removedLaneValidationProfile(entry, branchSha, cwd);
+  if (entry.validation?.passed !== true || entry.validation.commitSha !== branchSha) {
+    throw new Error(
+      `Cannot finish coordination entry ${entry.id} as landed: it has no passing validation (coordination:validate) recorded at ${branchSha}, ` +
+      'and its worktree is gone. Validate that commit from a checkout of the lane branch, then finish.',
+    );
+  }
+  const requiresExactSecurityReview =
+    profile.reviewReceiptKind === 'exact-head-independent-security-review' ||
+    entry.validation.profile?.reviewReceiptKind === 'exact-head-independent-security-review';
+  if (!requiresExactSecurityReview) return;
+  try {
+    parseIndependentSecurityReviewReceipt(entry.validation.review, branchSha);
+  } catch (error) {
+    throw new Error(
+      `Cannot finish coordination entry ${entry.id} as landed: its changes need the exact-head independent security review receipt for ${branchSha}, ` +
+      `and none valid is recorded. ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/**
  * Record a lane whose worktree has been removed as landed, from any checkout
  * of the same repository, once main contains its branch (for example through
- * an integration branch). Its checks ran where it was merged, so this does
- * not re-run the lane's validation plan.
+ * an integration branch). It does not re-run the lane's validation plan, but
+ * it requires the same recorded validation and review receipt a normal
+ * landed finish does.
  */
 async function finishRemovedLaneAsLanded(entry, options, cwd) {
   const outcome = text(options.outcome, 'landed');
@@ -1482,6 +1533,7 @@ async function finishRemovedLaneAsLanded(entry, options, cwd) {
   if (!(await gitIsAncestor(branchSha, main.sha, cwd))) {
     throw new Error(`Cannot finish coordination entry ${entry.id} as landed: ${main.ref} (${main.sha}) does not contain ${entry.branchName} (${branchSha}).`);
   }
+  await requireRemovedLaneValidation(entry, branchSha, cwd);
   entry.status = 'complete'; entry.outcome = 'landed'; entry.completedAt = isoNow();
   if (text(options.result)) entry.result = text(options.result);
   entry.finalBranchName = entry.branchName; entry.finalBranchSha = branchSha; entry.mainSha = main.sha;
