@@ -662,3 +662,35 @@ it('describes hidden server selection instead of coordinate confirmation in blin
   expect(launch).toHaveAccessibleDescription(/arm blind jump.*server chooses.*hidden until/i);
   expect(launch).not.toHaveAccessibleDescription(/confirm the destination|lock the destination/i);
 });
+
+// #659 (risk review 6 N3): once the facilitator offers the emergency jump, the server
+// refuses every ordinary or blind jump on the paused part until pursuit drops below
+// 10. The ordinary launch says so beside it instead of staying enabled.
+it('refuses the ordinary jump while the emergency jump offer stands, and says why', async () => {
+  const user = userEvent.setup();
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered' });
+
+  await user.click(screen.getByRole('button', { name: 'Increase coordinate digit 1' }));
+  await user.click(screen.getByRole('button', { name: /lock destination coordinates/i }));
+  fireEvent.change(screen.getByRole('slider', { name: /jump drive power/i }), { target: { value: '100' } });
+
+  const launch = screen.getByRole('button', { name: 'Jump to 1000' });
+  expect(launch).toBeDisabled();
+  expect(launch).toHaveAccessibleDescription(
+    /ordinary and blind jumps are refused until pursuit drops below 10; only the offered emergency jump can launch/i,
+  );
+  expect(screen.getByRole('button', { name: /emergency jump to 1000/i })).toBeEnabled();
+});
+
+it('keeps the ordinary jump refused during the offer even after this ship used its emergency jump', async () => {
+  const user = userEvent.setup();
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered', emergencyJumpUsed: true });
+
+  await user.click(screen.getByRole('button', { name: 'Increase coordinate digit 1' }));
+  await user.click(screen.getByRole('button', { name: /lock destination coordinates/i }));
+  fireEvent.change(screen.getByRole('slider', { name: /jump drive power/i }), { target: { value: '100' } });
+
+  expect(screen.getByRole('button', { name: 'Jump to 1000' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Jump to 1000' }))
+    .toHaveAccessibleDescription(/ordinary and blind jumps are refused until pursuit drops below 10/i);
+});
