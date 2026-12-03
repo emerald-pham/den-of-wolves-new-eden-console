@@ -864,6 +864,7 @@ import {
   FLEET_TICKER_PRIORITIES,
   fleetTickerAudienceHasSource,
   fleetTickerHasLiveSource,
+  mapFleetTickerStreams,
   publishFleetTicker,
   publishFleetTickerToStreams,
   recoverActivePressMessages,
@@ -1570,20 +1571,27 @@ function fleetTickerForMutation(
     : phase?.turn === turn ? `airspace:${turn}:${tickerAirspaceState(phase, now)}` : undefined;
   const currentState = currentSourceId
     ? reconcileFleetTicker(retireAirspaceFleetTicker(recovered, now, currentSourceId), now) : recovered;
+  // Every stream, each part of a split fleet included, takes the current copy (#645).
   let changed = false;
-  const updateCopy = (entry: FleetTickerMessage): FleetTickerMessage => {
-    if (entry.source !== 'automatic') return entry;
-    const text = entry.sourceId === TURN_ZERO_ATC_SOURCE_ID ? FLEET_TICKER_COPY.turnZero
-      : /^airspace:[1-9]\d*:restricted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceClosed
-      : /^airspace:[1-9]\d*:lifted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceOpen
-      : entry.text;
-    if (text === entry.text) return entry;
+  const updated = mapFleetTickerStreams(currentState, (stream) => {
+    let streamChanged = false;
+    const updateCopy = (entry: FleetTickerMessage): FleetTickerMessage => {
+      if (entry.source !== 'automatic') return entry;
+      const text = entry.sourceId === TURN_ZERO_ATC_SOURCE_ID ? FLEET_TICKER_COPY.turnZero
+        : /^airspace:[1-9]\d*:restricted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceClosed
+        : /^airspace:[1-9]\d*:lifted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceOpen
+        : entry.text;
+      if (text === entry.text) return entry;
+      streamChanged = true;
+      return { ...entry, text };
+    };
+    const current = stream.current ? updateCopy(stream.current) : null;
+    const queued = stream.queued.map(updateCopy);
+    if (!streamChanged) return stream;
     changed = true;
-    return { ...entry, text };
-  };
-  const current = currentState.current ? updateCopy(currentState.current) : null;
-  const queued = currentState.queued.map(updateCopy);
-  return changed ? { ...currentState, current, queued, revision: currentState.revision + 1 } : currentState;
+    return { ...stream, current, queued, revision: stream.revision + 1 };
+  });
+  return changed ? updated : currentState;
 }
 
 /**
@@ -13269,7 +13277,15 @@ export const assignReplacementRole = onCall<{
     if (eligibility.get('eligible') !== true) throw noLiveEligibility();
         // #647: a replacement role's ship (a small craft's host) is in the player's own part of a split fleet.
         // #646: a late joiner who has never held a role has no part yet; it is placed with its ship below.
-        const lateJoiner = typeof target.get('assignedRoleId') !== 'string' && target.get('replacementRoleId') == null;
+        // A role that ended leaves its trace: a re-role still awaited after a death or mutiny, a berth in
+        // a group, or a past replacement assignment, which an explicit departure does not clear.
+        const lateJoiner = role.vesselId !== undefined && hasFleetPartition(authority.session) &&
+          typeof target.get('assignedRoleId') !== 'string' &&
+          target.get('replacementRoleId') == null && target.get('replacementStatus') == null &&
+          !(fleetGroupSnapshots.docs ?? []).some(snapshot =>
+            fleetGroupRecord(snapshot.data())?.memberShipIds?.[assignment.targetUid] !== undefined) &&
+          (await tx.get(db.collection(`sessions/${assignment.sessionId}/replacementAssignments`)
+            .where('targetUid', '==', assignment.targetUid).limit(1))).empty;
         if (role.vesselId !== undefined && !lateJoiner) {
           const craft = smallShipId(role.vesselId);
           const roleShip = craft ? storedSmallShipState(authority.session, craft)?.hostShipId ?? role.vesselId : role.vesselId;
@@ -46682,6 +46698,9 @@ async function requireMaintenanceRoleAuthority(
         allowMutinyResolution,
       );
     }
+  } else {
+    // #647: these roles skip the ship-crew console check above, so the part check is their own.
+    await requireConsoleShipInFleetPart(tx, sessionId, snapshot, uid, shipId);
   }
   if (consoleRoleId && player.get('role') !== 'gm') {
     if (replacementVipHost) {

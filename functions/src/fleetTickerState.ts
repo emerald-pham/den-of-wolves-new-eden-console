@@ -530,6 +530,14 @@ function mapStreams(
   return { ...root, split: { ...state.split, parts } };
 }
 
+/** Apply one stream reducer to the combined stream and, while the fleet is split, to every part. */
+export function mapFleetTickerStreams(
+  state: FleetTickerState,
+  reduce: (stream: FleetTickerStream) => FleetTickerStream,
+): FleetTickerState {
+  return mapStreams(state, (stream) => reduce(stream));
+}
+
 function inAudience(groupId: string | null, audienceGroupId: string | undefined): boolean {
   return groupId === null || audienceGroupId === undefined || groupId === audienceGroupId;
 }

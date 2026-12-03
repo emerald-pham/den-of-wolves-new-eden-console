@@ -27,6 +27,8 @@ export interface MemberSessionScope {
   readonly fleetSplit?: boolean;
   /** Every vessel in the reader's fleet group, including for Press, whose vessel scope is empty. */
   readonly fleetGroupVesselIds?: readonly string[];
+  /** The parts the reader's group absorbed when parts rejoined; their alarms concern it too. */
+  readonly fleetGroupLineageIds?: readonly string[];
   /** #654: a mid-split joiner held for placement, who belongs to no part yet. */
   readonly awaitingPlacement?: boolean;
 }
@@ -211,12 +213,14 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   const currentMemberIsPresident = result.currentMemberIsPresident === true;
   // #648: on a split fleet the DRADIS contact and the pursuit emergency marker
   // reach only their parts. With no part recorded every member sees them.
+  // A part absorbed by a rejoin is now the reader's own (#645).
   if (scope.groupId !== 'gm') {
-    if (root.dradisContactGroupId !== undefined && root.dradisContactGroupId !== scope.groupId) {
+    const lineage = new Set([scope.groupId, ...(scope.fleetGroupLineageIds ?? [])]);
+    if (root.dradisContactGroupId !== undefined && !lineage.has(String(root.dradisContactGroupId))) {
       delete result.dradisContactTriggeredAt;
     }
     if (root.pursuitEmergencyGroupIds !== undefined && (!Array.isArray(root.pursuitEmergencyGroupIds) ||
-        !root.pursuitEmergencyGroupIds.includes(scope.groupId))) delete result.pursuitEmergencyWindow;
+        !root.pursuitEmergencyGroupIds.some(id => lineage.has(String(id))))) delete result.pursuitEmergencyWindow;
   }
   result.pressClaimed = root.pressClaimed === true || typeof root.pressHolderUid === 'string';
   for (const key of MEMBER_VESSEL_MAP_FIELDS) result[key] = selectedMap(root[key], ships);
@@ -280,7 +284,9 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   else {
     if (scope.groupId !== 'gm') projectBroadcastAudience(root, scope, result);
     if (scope.groupId !== 'gm' && scope.fleetSplit === true) projectSplitFleetRecords(root, scope, result);
-    else if (root.fleetTicker !== undefined && fleetTickerState(root.fleetTicker).split !== undefined) {
+    else if (scope.groupId === 'gm' && root.fleetTicker !== undefined &&
+        fleetTickerState(root.fleetTicker).split !== undefined) {
+      // Only a facilitator hears every part; a member keeps its own part's stream above.
       result.fleetTicker = combinedFleetTicker(root.fleetTicker);
     }
   }

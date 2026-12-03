@@ -146,7 +146,11 @@ No live multi-browser split session was played.
    scoped by ship, so pre-split news from the other part's ships is hidden.
 5. Small-craft Press entries name the craft, which is in no part, so they are hidden during
    a split.
-6. Joint-union seats are hidden from list reads during a split, except the reader's own.
+6. Joint-union seats are hidden from list reads during a split, except the reader's own. A union
+   seat names no part vessel, so the member seat listener also reads the reader's own seat by its
+   holder when that seat's faction is outside the part (risk review S3). The Press reader keeps
+   its part through the client's second projection, which re-attaches `broadcastAudience`
+   (risk review B1).
 7. A late joiner is a member with no role, replacement role, seat or console.
 
 ### Unresolved acceptance

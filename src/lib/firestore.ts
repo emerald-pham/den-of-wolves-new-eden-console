@@ -13,7 +13,9 @@ import {
   query,
   Timestamp as FirestoreTimestamp,
   where,
+  type CollectionReference,
   type DocumentData,
+  type Query,
   type Unsubscribe,
   type Firestore,
 } from 'firebase/firestore';
@@ -3711,6 +3713,10 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     const projected = memberSessionProjection(session, { groupId: scope.groupId, vesselIds, craftIds });
     // The server already audience-filtered the debrief for this reader.
     if (session.debriefSnapshot) projected.debriefSnapshot = session.debriefSnapshot;
+    // The server named the ships this reader's part holds (#644). This local
+    // scope carries no split marker, and the Press scope names no vessels, so
+    // the second projection cannot rebuild it.
+    if (session.broadcastAudience) projected.broadcastAudience = session.broadcastAudience;
     // The server already bound this independent craft to the current Press
     // actor. Keep its validated docking/history through the second local
     // projection without giving Press any vessel operational maps.
@@ -4087,8 +4093,15 @@ export function subscribeSessionState(
   // ships in their own part, so the query names those ships.
   let stopSeats: Unsubscribe = () => undefined;
   let seatAudienceKey: string | undefined;
-  const startSeats = (partShipIds: readonly string[] | undefined): Unsubscribe => {
-    const key = partShipIds ? JSON.stringify(partShipIds) : '*';
+  // A seat that names no ship of the reader's part (a Joint Engineering Union
+  // seat) never answers the part query, so the reader's own seat is read by
+  // its holder as well, which the rules allow (#645).
+  const startSeats = (partShipIds: readonly string[] | undefined, ownSeatRoleId?: string | null): Unsubscribe => {
+    const ownSeatRole = typeof ownSeatRoleId === 'string' ? parseEntityId('role', ownSeatRoleId) : undefined;
+    const ownSeatFaction = ownSeatRole ? ROLE_SEAT_METADATA[ownSeatRole]?.factionId : undefined;
+    const readOwnSeat = partShipIds !== undefined && partShipIds.length > 0 && ownSeatFaction != null &&
+      !partShipIds.includes(ownSeatFaction);
+    const key = partShipIds ? JSON.stringify([partShipIds, readOwnSeat]) : '*';
     if (key !== seatAudienceKey) {
       seatAudienceKey = key;
       stopSeats();
@@ -4096,14 +4109,20 @@ export function subscribeSessionState(
       if (partShipIds && partShipIds.length === 0) handlers.onSeats([]);
       else {
         const seats = collection(database, `sessions/${sessionId}/seats`);
-        stopSeats = onSnapshot(partShipIds ? query(seats, where('factionId', 'in', [...partShipIds])) : seats,
+        const delivered: (Seat[] | undefined)[] = readOwnSeat ? [undefined, undefined] : [undefined];
+        const listen = (source: Query | CollectionReference, index: number) => onSnapshot(source,
           { includeMetadataChanges: true }, (snapshot) => {
             if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
             if (snapshot.metadata?.fromCache === true && sessionSnapshotAuthority.hasServerSessionAuthority) return;
-            handlers.onSeats(snapshot.docs
+            delivered[index] = snapshot.docs
               .map((seat) => seatFrom(sessionId, seat.id, seat.data()))
-              .filter((seat) => seat.roleId !== 'press-officer'));
+              .filter((seat) => seat.roleId !== 'press-officer');
+            if (delivered.some(entry => entry === undefined)) return;
+            handlers.onSeats([...new Map(delivered.flatMap(entry => entry ?? []).map(seat => [seat.id, seat])).values()]);
           }, onError);
+        const stops = [listen(partShipIds ? query(seats, where('factionId', 'in', [...partShipIds])) : seats, 0)];
+        if (readOwnSeat) stops.push(listen(query(seats, where('holderUid', '==', uid)), 1));
+        stopSeats = () => stops.forEach(stop => stop());
       }
     }
     return () => stopSeats();
@@ -4154,7 +4173,8 @@ export function subscribeSessionState(
             // writer did not advance its timestamp. A changed callable cursor fences it.
             if (acceptServerSessionAuthority(sessionSnapshotAuthority, session, undefined, false, true)) {
               handlers.onSession(session);
-              startSeats(readerFleetPartShipIds(session));
+              startSeats(readerFleetPartShipIds(session),
+                typeof response.assignedRoleId === 'string' ? response.assignedRoleId : null);
               memberSessionConfirmed = true;
               handlers.onSessionFreshness?.(true);
               publishPendingMemberDiscovery();

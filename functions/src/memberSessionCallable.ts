@@ -60,10 +60,11 @@ function closedHistorySession(session: DocumentSnapshot, sessionId: string,
   }) as Record<string, unknown>;
 }
 
-/** Whether the fleet is split, and the reader's whole group, read with the same snapshot. */
+/** Whether the fleet is split, and the reader's whole group and its lineage, read with the same snapshot. */
 function fleetSplitScope(groupValues: readonly unknown[], groupId: string) {
   const own = groupValues.map(fleetGroupRecord).find(group => group?.id === groupId);
-  return { fleetSplit: groupValues.length > 1, fleetGroupVesselIds: own ? [...own.vesselIds] : [] };
+  return { fleetSplit: groupValues.length > 1, fleetGroupVesselIds: own ? [...own.vesselIds] : [],
+    fleetGroupLineageIds: [...(own?.mergedGroupIds ?? [])] };
 }
 
 /**
