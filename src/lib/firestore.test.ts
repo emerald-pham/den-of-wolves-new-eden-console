@@ -405,6 +405,20 @@ it('hydrates only the privacy-safe pursuit-emergency marker from the member-read
   })).not.toHaveProperty('pursuitEmergencyWindow');
 });
 
+// 655-A-parity: the other part of a split fleet reads only that play is paused
+// for a ruling elsewhere; nothing about the paused part survives hydration.
+it('hydrates the fleet-wide pause for a ruling in another part as a boolean only', () => {
+  const scoped = { ...sessionData(12), phase: 'active', currentTurn: 4, activeVesselIds: ['aegis', 'shepherd'],
+    memberSessionScope: { groupId: 'fleet-2', vesselIds: ['shepherd'], craftIds: [] } };
+  const paused = sessionFrom('paused-elsewhere', { ...scoped, fleetPausedForRulingElsewhere: true,
+    pursuitEmergencyPausedShipIds: ['aegis'] });
+  expect(paused.fleetPausedForRulingElsewhere).toBe(true);
+  expect(paused).not.toHaveProperty('pursuitEmergencyPausedShipIds');
+  expect(paused).not.toHaveProperty('pursuitEmergencyWindow');
+  expect(sessionFrom('not-paused', { ...scoped, fleetPausedForRulingElsewhere: 'yes' }))
+    .not.toHaveProperty('fleetPausedForRulingElsewhere');
+});
+
 it('hydrates only a safe Boa recycling cycle ledger', () => {
   expect(sessionFrom('boa-recycling', {
     ...sessionData(20), boaRecycling: { cycle: 3, revision: 4, exchangesThisCycle: 2 },
@@ -4806,6 +4820,31 @@ it('redacts cached candidate names, accepts only the exact code/title schema, an
   expect(onPlayerDiscovery).toHaveBeenLastCalledWith(null);
   errors[2]?.({ code: 'permission-denied' });
   expect(onPlayerDiscovery).toHaveBeenLastCalledWith(null);
+});
+
+// #655 S2: the reader's own projected pursuit site rule reaches the tracker; an
+// unknown value is dropped rather than shown.
+it('hydrates only a known pursuit site rule from the private member discovery projection', () => {
+  const { callbacks } = captureSessionListener();
+  const onPlayerDiscovery = vi.fn();
+  const stop = subscribeSessionState('site-rule', 'site-reader', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onPlayerDiscovery,
+    onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+  });
+  const projection = { groupId: 'fleet-1', shipId: 'aegis', revision: 3, currentCoordinate: '1096',
+    fleetGroupVesselIds: ['aegis'], knownCoordinates: ['0000', '1096'], knownSystems: {}, navigationLogs: [],
+    pursuitValue: 6 };
+  const publish = (data: unknown) => callbacks[2]?.({ metadata: { fromCache: false }, exists: () => true, data: () => data });
+  for (const pursuitSiteRule of ['holds', 'no-reduction'] as const) {
+    publish({ ...projection, pursuitSiteRule });
+    expect(onPlayerDiscovery).toHaveBeenLastCalledWith(expect.objectContaining({ pursuitSiteRule }));
+  }
+  for (const pursuitSiteRule of ['frozen', 1, null]) {
+    publish({ ...projection, pursuitSiteRule });
+    expect(onPlayerDiscovery).toHaveBeenLastCalledWith(expect.objectContaining({ pursuitValue: 6 }));
+    expect(onPlayerDiscovery.mock.lastCall?.[0]).not.toHaveProperty('pursuitSiteRule');
+  }
+  stop();
 });
 
 it('hydrates only a valid local mission craft allowlist from the private member discovery projection', () => {

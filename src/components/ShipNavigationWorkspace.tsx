@@ -2,6 +2,7 @@ import ShipNavigationLog from './ShipNavigationLog';
 import ShipNavigationMap from './ShipNavigationMap';
 import { lazy, Suspense } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import type { ShipNavigationLogEntry } from '@/types/game';
 
 const FleetGroupContext = lazy(() => import('./FleetGroupContext'));
@@ -27,6 +28,8 @@ export default function ShipNavigationWorkspace({
 }: Props) {
   const fleetGroupId = useSessionStore((state) => state.me?.fleetGroupId);
   const discovery = useSessionStore((state) => state.session?.playerDiscovery);
+  const session = useSessionStore((state) => state.session);
+  const partShipIds = readerFleetPartShipIds(session);
   const groupContext = fleetGroupId && discovery?.groupId === fleetGroupId &&
     discovery.fleetGroupVesselIds?.includes(shipId)
     ? discovery
@@ -40,6 +43,7 @@ export default function ShipNavigationWorkspace({
             groupId={groupContext.groupId}
             currentCoordinate={currentCoordinate}
             vesselIds={groupContext.fleetGroupVesselIds}
+            {...(partShipIds ? { partShipIds } : {})}
             {...(groupContext.pursuitValue === undefined
               ? {}
               : { pursuitValue: groupContext.pursuitValue })}

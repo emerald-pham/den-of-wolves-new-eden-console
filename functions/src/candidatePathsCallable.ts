@@ -18,6 +18,7 @@ import { jumpFuelCost } from './jumpDrive';
 import { serviceRechargeResourceState, serviceRechargeUpgradeState } from './serviceShuttleRecharge';
 import { turnPhaseState } from './turnZero';
 import { admitActor, requireSignedInUid } from './actor';
+import { isUnplacedSplitJoiner } from './memberSession';
 import { organiserSitesForChart } from './starChartLookup';
 import { parseNebulaJumpState } from './nebulaJump';
 import { parseShipActionClosure, shipActionClosureRefusal } from './shipActionClosures';
@@ -160,6 +161,10 @@ export function createCandidateCallables(d: Dependencies) {
         parsedGroups.some(group => group!.vesselIds.some(ship => !activeIds.includes(ship)))) return precondition('Current fleet group authority is unavailable.');
     const group = parsedGroups.find(g => g?.id === data.expectedGroupId);
     if (!group || (!gm && !group.memberUids.includes(uid))) throw new HttpsError('permission-denied', 'Current fleet group membership is required.');
+    // #654: a member held for placement mid-split belongs to no part, so reads no part's candidate reveals.
+    if (!gm && isUnplacedSplitJoiner(actor.data(), parsedGroups.length > 1)) {
+      throw new HttpsError('permission-denied', 'Candidate operations open once the facilitator gives you a role in your part of the fleet.');
+    }
     const cycle = session.get('currentTurn');
     const chart = session.get('chartId');
     if (!Number.isSafeInteger(cycle) || cycle < 1 || !['A', 'B', 'C'].includes(chart) ||

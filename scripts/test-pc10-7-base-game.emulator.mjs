@@ -183,16 +183,28 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const s = await sessionData();
       const players = (await db.collection(`sessions/${sessionId}/players`).get()).docs;
       const escaped = new Set(players.filter((p) => p.get('escapeState')).map((p) => p.id));
+      // A member who died (a fighter ace, a boarding death) or lost a captaincy waits for the facilitator to re-role
+      // them, and a re-roled member acts in the new role, not the printed one; the server refuses either in the
+      // printed role. This runner's facilitator re-roles no one, so such a member simply stops acting.
+      const unseated = new Set(players.filter((p) => p.get('replacementStatus') != null ||
+        typeof p.get('replacementRoleId') === 'string').map((p) => p.id));
       const mutiny = (shipId) => s.shipMutinies?.[shipId]?.status === 'active' ||
         ((s.shipUnrest?.[shipId] ?? 0) >= 8 && s.shipMutinies?.[shipId]?.status !== 'resolved');
       const usable = (shipId) => s.shipDamage?.[shipId]?.destroyed !== true && !mutiny(shipId);
-      const ready = (roleId) => usable(shipForRole(roleId)) && !escaped.has(f.byRole(roleId).localId);
-      return { s, usable, ready, mutiny, escaped };
+      const seated = (roleId) => !escaped.has(f.byRole(roleId).localId) && !unseated.has(f.byRole(roleId).localId);
+      const ready = (roleId) => usable(shipForRole(roleId)) && seated(roleId);
+      return { s, usable, ready, seated, mutiny, escaped, unseated, players };
     }
     async function crewFor(shipId, preferred = []) {
       const { ready } = await readiness();
       return [...preferred, ...roles].find((roleId) => shipForRole(roleId) === shipId && ready(roleId));
     }
+    // A split fleet (#647) is a set of server fleet groups. A random failed jump can leave a ship behind, so every
+    // stage that names actors reads the parts as the server stores them; one group means the fleet is whole.
+    const fleetParts = async () => (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs
+      .map((doc) => ({ id: doc.id, vesselIds: [...(doc.get('vesselIds') ?? [])].sort() }))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    const partOf = (parts, shipId) => parts.find(({ vesselIds }) => vesselIds.includes(shipId));
 
     // ---- Source interruptions the facilitator must clear before the next governance step.
     const mutinyAttempts = new Set();
@@ -208,7 +220,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         }
       }
       // A mutinous ship gets an acting captain from its own seated officers; "if in doubt, reduce by 2".
-      const { s: now, mutiny, escaped } = await readiness();
+      const { s: now, mutiny, escaped, unseated } = await readiness();
       for (const shipId of SHIPS) {
         if (now.shipDamage?.[shipId]?.destroyed || !mutiny(shipId)) continue;
         const attempt = `${shipId}:${now.currentTurn}:${now.shipMutinies?.[shipId]?.revision ?? 0}`;
@@ -218,7 +230,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         // The new captain is an officer other than the printed captain, whom the server never accepts (#651).
         const captainRoleId = captainRoleForShip(shipId);
         const officer = chooseReplacementCaptain({ shipId, roles, shipForRole, captainRoleId,
-          uidOf: (roleId) => f.byRole(roleId).localId, escapedUids: escaped, priorCaptainUid: prior });
+          uidOf: (roleId) => f.byRole(roleId).localId, escapedUids: new Set([...escaped, ...unseated]), priorCaptainUid: prior });
         if (!officer) { handled.push({ field: 'mutiny', shipId, status: 'no-officer' }); continue; }
         await grant(shipId);
         const newCaptainUid = f.byRole(officer).localId;
@@ -440,6 +452,23 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const emergencyWindow = projection.data?.pursuitEmergencyWindow;
       assert.equal(emergencyWindow?.status, 'awaiting-gm-decision', 'The facilitator sees the pursuit emergency decision.');
       const navBefore = await navigation();
+      // The window's membership as the server opened it: its groups, their ships and each group's pursuit, read at
+      // the window's own navigation revision. Every group in the window must be at Pursuit 10 (the track's limit).
+      const partsAtOpen = await fleetParts();
+      const membership = emergencyWindow.groupIds.map((groupId) => ({ groupId,
+        vesselIds: partsAtOpen.find(({ id }) => id === groupId)?.vesselIds ?? null,
+        pursuit: navBefore.pursuitGroups?.[groupId] ?? null }));
+      const opened = { cycle, windowCycle: emergencyWindow.cycle, windowNavigationRevision: emergencyWindow.navigationRevision,
+        navigationRevision: navBefore.revision ?? null, groups: membership, pursuitGroups: navBefore.pursuitGroups ?? null,
+        fleetGroups: partsAtOpen };
+      (evidence.checks.pursuitEmergencyWindows ??= []).push(opened);
+      record('pursuit emergency window opened', opened);
+      assert.equal(navBefore.revision, emergencyWindow.navigationRevision,
+        'The pursuit scores are read at the navigation revision the window opened on.');
+      for (const { groupId, vesselIds, pursuit } of membership) {
+        assert.ok(vesselIds, `The window's group ${groupId} is a stored fleet group: ${JSON.stringify(opened)}`);
+        assert.equal(pursuit, 10, `The window's group ${groupId} is at Pursuit 10 when the window opens: ${JSON.stringify(opened)}`);
+      }
       const offer = { requestId: randomUUID(), expectedTurn: emergencyWindow.cycle, overridePhaseTimer: true,
         pursuitEmergencyDecision: 'offer', expectedPursuitNavigationRevision: emergencyWindow.navigationRevision };
       const offered = await gmAccepted('advanceTurn', offer);
@@ -451,14 +480,20 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const depth = (coordinate) => jumpDistanceBetween('0000', coordinate);
       const jumps = [];
       for (const group of groups) {
-        const ships = group.get('vesselIds').filter((shipId) => SHIPS.includes(shipId) && usable(shipId));
-        const furthest = Math.max(...group.get('vesselIds').map((shipId) => depth(navBefore.shipGalacticCoordinates[shipId])));
-        const shipId = ships.find((id) => depth(navBefore.shipGalacticCoordinates[id]) === furthest);
+        // Only a ship in play with a crew member still aboard can jump: a destroyed ship or a ship whose crew fled,
+        // died or was re-roled has no one to take it deeper.
+        const crewed = [];
+        for (const id of group.get('vesselIds').filter((vesselId) => SHIPS.includes(vesselId) && usable(vesselId))) {
+          const crew = await crewFor(id, [JUMPER[id]]);
+          if (crew) crewed.push({ shipId: id, crew });
+        }
+        assert.ok(crewed.length > 0, `A crewed ship in ${group.id} can make the emergency jump: ${JSON.stringify(group.get('vesselIds'))}`);
+        const furthest = Math.max(...crewed.map(({ shipId: id }) => depth(navBefore.shipGalacticCoordinates[id])));
+        const { shipId, crew: jumper } = crewed.find(({ shipId: id }) => depth(navBefore.shipGalacticCoordinates[id]) === furthest);
         const origin = navBefore.shipGalacticCoordinates[shipId];
         const destination = STAR_CHART_COORDINATES
           .filter((c) => depth(c) > furthest && !['L', 'M', 'G', 'I'].includes(organiserSitesForChart('A')[c]?.code))
           .sort((a, b) => jumpDistanceBetween(origin, a) - jumpDistanceBetween(origin, b))[0];
-        const jumper = await crewFor(shipId, [JUMPER[shipId]]);
         const request = { shipId, destination, emergency: true, requestId: randomUUID(), expectedRevision: await vesselRevision(shipId) };
         const jumped = await accepted(jumper, 'jumpShip', request);
         const replay = await accepted(jumper, 'jumpShip', request);
@@ -467,8 +502,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         jumps.push({ groupId: group.id, shipId, actor: jumper, origin, destination, status: jumped.status,
           emergency: jumped.emergency ?? null, damage: after.shipDamage?.[shipId] ?? null,
           fuelAfter: after.shipResources?.[shipId]?.fuel ?? null });
-        await serviceInterruptions(`cycle ${cycle} ${shipId} emergency jump`);
       }
+      // The window pauses the whole fleet until every group in it has jumped (#655), and the pause refuses even the
+      // facilitator's alert dismissals. So the facilitator clears what the jumps raised once, after the last jump.
+      assert.equal((await sessionData()).pursuitEmergencyWindow, undefined,
+        'Once every group in the window has made its emergency jump, the window closes.');
+      await serviceInterruptions(`cycle ${cycle} emergency jumps`);
       const s = await sessionData();
       const outcome = { cycle, window: { status: emergencyWindow.status, groupIds: emergencyWindow.groupIds,
         navigationRevision: emergencyWindow.navigationRevision }, pursuitBefore: navBefore.pursuitGroups,
@@ -514,6 +553,14 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       shepherd: 'shepherd-engineer', quellon: 'quellon-explorer', 'refinery-124': 'refinery-124-pdf-colonel' };
     // Printed short-jump fuel from each ship sheet (Jump Drive console).
     const SHORT_JUMP_FUEL = { aegis: 2, dione: 2, icebreaker: 3, shepherd: 3, quellon: 2, 'refinery-124': 2 };
+    // A ship a failed jump left behind can be two systems from the plan's next stop: a medium jump at the
+    // printed medium cost. From the fleet's own system the next stop is one system away, the short cost above.
+    const { jumpLengthBetween, jumpFuelCost } = require('../functions/lib/jumpDrive.js');
+    const jumpFuelFor = (shipId, origin, destination) => {
+      const length = jumpLengthBetween(origin, destination);
+      if (length === 'short') return SHORT_JUMP_FUEL[shipId];
+      return length ? jumpFuelCost(shipId, length, false) : 0;
+    };
     const JUMPER_SHIP = Object.fromEntries(Object.entries(JUMPER).map(([shipId, roleId]) => [roleId, shipId]));
     async function jumpFleet(cycle, destination, ships = SHIPS) {
       const jumps = [];
@@ -577,10 +624,32 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
     const { awayMissionHandId } = require('../functions/lib/awayMissionCards.js');
     const { missionCardForCode } = require('../functions/lib/missionCards.js');
     const { organiserSitesForChart } = require('../functions/lib/starChartLookup.js');
-    async function runMission(cycle, coordinate, { leader, participants }) {
+    // The arrival opportunity belongs to the fleet group that reached the system, and the server deals only to
+    // members of that group. A failed jump can leave a preferred crew member's ship behind (still in the group
+    // until the facilitator confirms the split, #646, or in another part after it), so the crew is the
+    // preferred roles whose ships reached the system, then the other arrived ships' jump crews, then their other
+    // crew; the Mission Leader is always a jump crew member, so the drop-off names a ship that arrived.
+    const missionCrew = async (coordinate, preferred) => {
+      const nav = await navigation();
+      const parts = await fleetParts();
+      const arrived = SHIPS.filter((shipId) => nav.shipGalacticCoordinates[shipId] === coordinate);
+      const session = await sessionData();
+      const arrivedParts = [...new Set(arrived.map((shipId) => partOf(parts, shipId)?.id ??
+        session.shipFleetGroupIds?.[shipId] ?? 'fleet-1'))];
+      assert.equal(arrivedParts.length, 1, `One fleet group holds the ships at ${coordinate}: ${JSON.stringify({ arrived, parts })}`);
+      const { seated } = await readiness();
+      const aboard = (roleId) => arrived.includes(shipForRole(roleId)) && seated(roleId);
+      const crew = [...new Set([...preferred, ...SHIPS.map((shipId) => JUMPER[shipId]),
+        ...roles.filter((roleId) => !browserRoles.includes(roleId))])].filter(aboard).slice(0, preferred.length);
+      assert.ok(crew.length > 1, `Two crew reached ${coordinate}: ${JSON.stringify({ arrived, preferred, crew })}`);
+      return { groupId: arrivedParts[0], leader: crew[0], participants: crew, arrived,
+        substituted: preferred.filter((roleId) => !crew.includes(roleId)) };
+    };
+    async function runMission(cycle, coordinate, preferredCrew) {
       const siteCode = organiserSitesForChart('A')[coordinate].code;
       const card = missionCardForCode(siteCode);
-      const groupId = (await sessionData()).shipFleetGroupIds?.[JUMPER_SHIP[leader]] ?? 'fleet-1';
+      const preferred = [preferredCrew.leader, ...preferredCrew.participants.filter((roleId) => roleId !== preferredCrew.leader)];
+      const { groupId, leader, participants, arrived, substituted } = await missionCrew(coordinate, preferred);
       const opportunityId = `arrival-${groupId}-A-${coordinate}`;
       const opportunity = await entitledRead('gm', `sessions/${sessionId}/missionOpportunities/${opportunityId}`);
       assert.equal(opportunity.status, 200, `The facilitator reads the arrival opportunity ${opportunityId}.`);
@@ -646,6 +715,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       // The Mission Leader drops the rewards at a ship of the fleet.
       const dropped = await send(leader, 'dropOff', { shipId: JUMPER_SHIP[leader] });
       const outcome = { cycle, coordinate, siteCode, missionId, opportunityId, leader, participants,
+        crewChoice: { preferred, arrived, substituted },
         dealStatus: dealt.status ?? null, foreignHandDenied: foreignHand.status, handsSeen, distributed,
         outcomes: resolved.outcomes.map(({ opportunityId: id, total, difficulty, outcome: result, contributorCount }) =>
           ({ id, total, difficulty, outcome: result, contributorCount })),
@@ -670,10 +740,25 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         revision: last.revision, launches: last.fighterLaunchChoices, summary: last.decisionSummary } : last;
       throw new Error(`Timed out waiting for ${label}: ${JSON.stringify(brief)?.slice(0, 2000)}`);
     }
-    async function setAttackWindow(status) {
+    async function setAttackWindow(status, targetGroupId) {
       const window = (await db.doc(`sessions/${sessionId}/wolfAttackWindow/current`).get()).data();
-      return gmAccepted('setWolfAttackWindow', { requestId: randomUUID(), expectedRevision: window?.revision ?? 0, status });
+      return gmAccepted('setWolfAttackWindow', { requestId: randomUUID(), expectedRevision: window?.revision ?? 0, status,
+        ...(targetGroupId ? { targetGroupId } : {}) });
     }
+    // A split fleet (a drive failure can leave ships behind, #646) needs the facilitator to name the
+    // fleet group whose pursuit governs the attack. The runner attacks the part holding the AEGIS, read
+    // from the server's fleet groups, because its Executive Officer drives the AEGIS Battle Sheet below.
+    // With one group the server resolves it, so nothing is named.
+    // A destroyed AEGIS leaves no Battle Sheet to drive, so the part with the first ship still in play is attacked.
+    const attackTargetGroup = async () => {
+      const groups = await fleetParts();
+      if (groups.length <= 1) return undefined;
+      const { s, usable } = await readiness();
+      const aegisInPlay = s.shipDamage?.aegis?.destroyed !== true;
+      const group = aegisInPlay ? partOf(groups, 'aegis') : groups.find(({ vesselIds }) => vesselIds.some(usable));
+      assert.ok(group, `No fleet group holds ${aegisInPlay ? 'the AEGIS' : 'a ship in play'}: ${JSON.stringify(groups)}`);
+      return { id: group.id, vesselIds: group.vesselIds, groups, reason: aegisInPlay ? 'aegis' : 'aegis-destroyed' };
+    };
     async function firstOffered(roleIds, readName, readData, accept) {
       for (const roleId of roleIds) {
         const reply = await call(roleId, readName, readData);
@@ -684,7 +769,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
     async function runAttack(cycle, shipIds, label) {
       const attack = { cycle, label, shipIds, ranges: [], boarding: [], launches: [] };
       await serviceInterruptions(`before ${label}`);
-      await setAttackWindow('due');
+      const targetGroup = await attackTargetGroup();
+      if (targetGroup) attack.targetGroup = targetGroup;
+      await setAttackWindow('due', targetGroup?.id);
       const preparation = (await db.doc(`sessions/${sessionId}/wolfAttackPreparation/current`).get()).data();
       const staged = await gmAccepted('stageWolfAttackPreparation', { requestId: randomUUID(),
         expectedRevision: preparation?.revision ?? 0, turn: cycle, shipIds, targetMode: 'pre-rolled',
@@ -872,6 +959,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const { s, usable, ready } = await readiness();
       const nav = await navigation();
       const here = (shipId) => nav.shipGalacticCoordinates[shipId];
+      // A shuttle flies only within its fleet group (#647): supplies move between ships of one part.
+      const parts = await fleetParts();
       const ships = SHIPS.filter(usable);
       const need = {}, stock = {};
       for (const shipId of ships) {
@@ -891,7 +980,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         for (const res of ['food', 'water']) {
           const deficit = -surplus(target, res);
           if (deficit <= 0) continue;
-          const source = ships.filter((shipId) => shipId !== target && here(shipId) === here(target) && surplus(shipId, res) > 0)
+          const source = ships.filter((shipId) => shipId !== target && here(shipId) === here(target) &&
+            partOf(parts, shipId) === partOf(parts, target) && surplus(shipId, res) > 0)
             .sort((a, b) => surplus(b, res) - surplus(a, res))[0];
           if (!source) continue;
           const amount = Math.min(deficit, surplus(source, res));
@@ -929,7 +1019,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const { s: now, usable, ready } = await readiness();
       const nav = await navigation();
       const docked = (shuttleId, shipId) => (now.shuttleDockings ?? []).some((d) => d.shuttleId === shuttleId && d.shipId === shipId);
+      // A shuttle flies only within its fleet group (#647): the Refinery's fuel reaches only ships in its part.
+      const parts = await fleetParts();
       const runs = await Promise.all(Object.entries(needs).filter(([shipId, units]) => units > 0 && usable(shipId) &&
+        partOf(parts, shipId) === partOf(parts, 'refinery-124') &&
         ready(FUEL_SHUTTLE[shipId][1]) && docked(FUEL_SHUTTLE[shipId][0], shipId) &&
         nav.shipGalacticCoordinates[shipId] === nav.shipGalacticCoordinates['refinery-124']).map(async ([shipId, units]) => {
         const [shuttleId, roleId] = FUEL_SHUTTLE[shipId];
@@ -964,21 +1057,44 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       assert.notEqual(foreignCard.status, 200, 'Another member cannot read the Wolf agent\'s card.');
       const request = { requestId: randomUUID(), expectedCycle: cycle,
         message: 'The fleet holds at the Lichen-Covered Asteroids and plans a deeper jump next.' };
-      const submitted = await accepted(wolf, 'submitWolfIntelligence', request);
-      assert.deepEqual(await accepted(wolf, 'submitWolfIntelligence', request), submitted, 'An exact Wolf action retry replays.');
+      // The Wolf acts only while live in its cover role. A Wolf who fled a destroyed ship, died or was re-roled is
+      // refused by the server's Wolf authority, so no clue is rolled; the runner records that the Wolf could not act.
+      const wolfPlayer = (await db.doc(`sessions/${sessionId}/players/${f.byRole(wolf).localId}`).get()).data() ?? {};
+      const wolfStranded = wolfPlayer.escapeState != null || wolfPlayer.replacementStatus != null ||
+        wolfPlayer.replacementRoleId != null;
+      const wolfState = { shipId: shipForRole(wolf), shipDestroyed: (await sessionData()).shipDamage?.[shipForRole(wolf)]?.destroyed === true,
+        escapeState: wolfPlayer.escapeState?.status ?? null, replacementStatus: wolfPlayer.replacementStatus ?? null,
+        replacementRoleId: wolfPlayer.replacementRoleId ?? null, stranded: wolfStranded };
+      let submitted;
+      if (wolfStranded) {
+        const refused = await call(wolf, 'submitWolfIntelligence', request);
+        assert.notEqual(refused.status, 200, `A stranded Wolf cannot act: ${JSON.stringify(wolfState)}`);
+        assert.equal(refused.error?.message, 'Only a live active Wolf in its assigned cover role may use this action.',
+          'The server refuses a stranded Wolf with the Wolf authority refusal.');
+        submitted = { status: 'refused', action: null, reason: refused.error.message };
+        record('the Wolf agent could not act (G2.2)', { wolf, ...wolfState });
+      } else {
+        submitted = await accepted(wolf, 'submitWolfIntelligence', request);
+        assert.deepEqual(await accepted(wolf, 'submitWolfIntelligence', request), submitted, 'An exact Wolf action retry replays.');
+      }
       const clue = await entitledRead('gm', `sessions/${sessionId}/wolfClueDisclosure/current`);
-      assert.equal(clue.status, 200, 'The facilitator reads the private clue disclosure.');
+      if (wolfStranded) {
+        assert.equal((await db.doc(`sessions/${sessionId}/wolfClueDisclosure/current`).get()).exists, false,
+          'No clue is disclosed when the Wolf could not act.');
+        assert.notEqual(clue.status, 200, 'The facilitator reads no clue when none was disclosed.');
+      }
+      else assert.equal(clue.status, 200, 'The facilitator reads the private clue disclosure.');
       const memberClue = await entitledRead(bystander, `sessions/${sessionId}/wolfClueDisclosure/current`);
       assert.notEqual(memberClue.status, 200, 'A crew member cannot read the facilitator\'s clue.');
       const wolfClue = await entitledRead(wolf, `sessions/${sessionId}/wolfClueDisclosure/current`);
       assert.notEqual(wolfClue.status, 200, 'The Wolf agent cannot read the facilitator\'s clue.');
-      const outcome = { cycle, wolfRole: wolf, loyaltyKinds: Object.values(cards).reduce((all, kind) =>
+      const outcome = { cycle, wolfRole: wolf, wolfState, loyaltyKinds: Object.values(cards).reduce((all, kind) =>
         ({ ...all, [kind]: (all[kind] ?? 0) + 1 }), {}), submitted: { status: submitted.status ?? null, action: submitted.action ?? null },
-      foreignCardDenied: foreignCard.status, clue: { clueTier: clue.data.clueTier ?? null, increment: clue.data.increment ??
+      foreignCardDenied: foreignCard.status, clue: clue.data ? { clueTier: clue.data.clueTier ?? null, increment: clue.data.increment ??
         clue.data.suspicionIncrement ?? null, roll: clue.data.roll ?? null, total: clue.data.total ?? null,
-      instruction: clue.data.facilitatorInstruction ?? clue.data.disclosure ?? null }, memberClueDenied: memberClue.status,
+      instruction: clue.data.facilitatorInstruction ?? clue.data.disclosure ?? null } : { status: clue.status }, memberClueDenied: memberClue.status,
       wolfClueDenied: wolfClue.status };
-      record('Wolf agent acted; private clue reached only the facilitator (G2.2)', { clueTier: outcome.clue.clueTier,
+      if (!wolfStranded) record('Wolf agent acted; private clue reached only the facilitator (G2.2)', { clueTier: outcome.clue.clueTier,
         total: outcome.clue.total });
       return outcome;
     }
@@ -988,13 +1104,23 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       'refinery-124-engineer'];
     async function openElection(cycle) {
       await serviceInterruptions('before election policy');
+      // #649: while the fleet is split, the election belongs to the part holding the Dione, and the server refuses
+      // a ballot from any other part. The facilitator draws the electorate from the Dione's part only.
+      const parts = await fleetParts();
+      const dionePart = parts.length > 1 ? partOf(parts, 'dione') : undefined;
+      if (parts.length > 1) assert.ok(dionePart, `No fleet group holds the Dione: ${JSON.stringify(parts)}`);
+      const electorateShips = dionePart ? SHIPS.filter((shipId) => dionePart.vesselIds.includes(shipId)) : SHIPS;
       const VOTERS = [];
-      for (const shipId of SHIPS) {
+      for (const shipId of electorateShips) {
         const voter = await crewFor(shipId, PREFERRED_VOTERS);
         if (voter) VOTERS.push(voter);
       }
+      assert.ok(VOTERS.length > 0, `The Dione's part has a voter: ${JSON.stringify({ parts, electorateShips })}`);
+      // One representative per ship under ship-population weighting: a lone Dione has no second candidate, so the
+      // facilitator elects a President alone.
+      const vicePresidentEnabled = VOTERS.length > 1;
       const policy = { eligibleVoterUids: VOTERS.map((roleId) => f.byRole(roleId).localId), votingSystem: 'plurality',
-        populationWeighting: 'ship-population', openCycle: cycle, closeCycle: cycle, vicePresidentEnabled: true,
+        populationWeighting: 'ship-population', openCycle: cycle, closeCycle: cycle, vicePresidentEnabled,
         campaigning: 'structured', supplyUse: 'prohibited',
         campaignInstructions: 'One short statement per candidate. No fleet supplies may be used.', tieRule: 'facilitator-choice' };
       const current = (await db.doc(`sessions/${sessionId}/presidentialElections/current`).get()).data();
@@ -1011,21 +1137,28 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         const president = index % 3 === 1 ? VOTERS[1] ?? VOTERS[0] : VOTERS[0];
         const vicePresident = VOTERS.find((candidate) => candidate !== president);
         const ballot = { requestId: randomUUID(), expectedRevision: configured.revision,
-          presidentCandidateId: candidateIdFor(president), vicePresidentCandidateId: candidateIdFor(vicePresident) };
+          presidentCandidateId: candidateIdFor(president),
+          ...(vicePresidentEnabled ? { vicePresidentCandidateId: candidateIdFor(vicePresident) } : {}) };
         const cast = await accepted(roleId, 'castPresidentialBallot', ballot);
         assert.equal(Object.hasOwn(cast, 'ballot'), false, 'A voter receives no ballot contents.');
         if (roleId === VOTERS[0]) assert.deepEqual(await accepted(roleId, 'castPresidentialBallot', ballot), cast);
         ballots[roleId] = cast.status;
       }
-      record('secret weighted ballots cast (G2.3)', { cycle, voters: VOTERS });
-      return { cycle, voters: VOTERS, policyRevision: configured.revision, state: configured.state, ballots, memberCandidateView: candidates !== null };
+      const split = dionePart ? { dionePart: dionePart.id, electorateShips, parts } : null;
+      record('secret weighted ballots cast (G2.3)', { cycle, voters: VOTERS, split });
+      return { cycle, voters: VOTERS, split, policyRevision: configured.revision, state: configured.state, ballots,
+        memberCandidateView: candidates !== null };
     }
     async function resolveElectionCrisis(cycle, election) {
       await serviceInterruptions('before election tally');
       const resolved = await gmAccepted('resolvePresidentialElection', { requestId: randomUUID(),
         expectedRevision: election.policyRevision });
       assert.equal(resolved.state, 'resolved');
-      const member = await accepted('quellon-explorer', 'resumeSession', {});
+      // A member still aboard a ship in play reads the projection (the Quellon Explorer unless it has left play).
+      const { ready } = await readiness();
+      const projectionReader = ['quellon-explorer', ...roles].find((roleId) => !browserRoles.includes(roleId) && ready(roleId));
+      assert.ok(projectionReader, 'A member aboard a ship in play reads the election projection.');
+      const member = await accepted(projectionReader, 'resumeSession', {});
       const projection = member.session?.presidentialElection ?? null;
       assert.doesNotMatch(JSON.stringify(projection ?? {}), /winnerUid|candidateIdsByUid|voterShipIds|ballot\s*:/,
         'The member projection shows no ballots or identity-mapped votes.');
@@ -1077,7 +1210,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         await member.page.screenshot({ path: join(evidenceDirectory, `debrief-${roleId}.png`), fullPage: true });
       }
       // A member whose ship survived continues from the ending back to the ship's Roles view by keyboard.
-      const readerRole = browserRoles.find((roleId) => !s.shipDamage?.[shipForRole(roleId)]?.destroyed) ?? browserRoles[0];
+      const { seated } = await readiness();
+      const readerRole = browserRoles.find((roleId) => !s.shipDamage?.[shipForRole(roleId)]?.destroyed && seated(roleId)) ??
+        browserRoles.find((roleId) => !s.shipDamage?.[shipForRole(roleId)]?.destroyed) ?? browserRoles[0];
       const reader = members[readerRole];
       const dialog = reader.page.getByRole('dialog', { name: 'Endgame evaluation' });
       await dialog.getByRole('button', { name: 'Continue', exact: true }).focus();
@@ -1157,7 +1292,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const startNav = await navigation();
       const startStore = (await sessionData()).shipResources;
       const willJump = (shipId) => destination !== null && startNav.shipGalacticCoordinates[shipId] !== destination &&
-        startStore[shipId].fuel >= SHORT_JUMP_FUEL[shipId];
+        startStore[shipId].fuel >= jumpFuelFor(shipId, startNav.shipGalacticCoordinates[shipId], destination);
       for (const shipId of SHIPS) {
         entry.maintenance.push(await maintainShip(shipId, cycle, { jump: willJump(shipId) }));
         await serviceInterruptions(`cycle ${cycle} ${shipId} maintenance`);
@@ -1197,14 +1332,25 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         // Ships still short of next cycle's jump fetch Refinery fuel with their own engineering shuttles.
         const store = (await sessionData()).shipResources;
         const nav = await navigation();
-        const refineryFuel = store['refinery-124'].fuel - SHORT_JUMP_FUEL['refinery-124'];
+        const refineryFuel = store['refinery-124'].fuel -
+          (jumpFuelFor('refinery-124', nav.shipGalacticCoordinates['refinery-124'], '6837') || SHORT_JUMP_FUEL['refinery-124']);
+        // Only ships in the Refinery's own part and system can fetch its fuel (#647), so only they share it out.
+        // A destroyed Refinery fuels no one: its shuttles' destination is out of the fleet's play.
+        const parts = await fleetParts();
+        const refineryDestroyed = (await sessionData()).shipDamage?.['refinery-124']?.destroyed === true;
+        const withRefinery = (shipId) => !refineryDestroyed &&
+          partOf(parts, shipId) === partOf(parts, 'refinery-124') &&
+          nav.shipGalacticCoordinates[shipId] === nav.shipGalacticCoordinates['refinery-124'];
         const needs = Object.fromEntries(Object.keys(FUEL_SHUTTLE).map((shipId) => [shipId,
-          nav.shipGalacticCoordinates[shipId] === '6837' ? 0 : Math.max(0, SHORT_JUMP_FUEL[shipId] - store[shipId].fuel)]));
+          nav.shipGalacticCoordinates[shipId] === '6837' || !withRefinery(shipId) ? 0
+            : Math.max(0, jumpFuelFor(shipId, nav.shipGalacticCoordinates[shipId], '6837') - store[shipId].fuel)]));
         if (refineryFuel > 0 && Object.values(needs).some(Boolean)) {
           let left = refineryFuel;
           for (const shipId of Object.keys(needs)) { needs[shipId] = Math.min(needs[shipId], left); left -= needs[shipId]; }
           await ensureAirspace(cycle);
           (entry.fuel ??= []).push(await fuelRuns(cycle, needs));
+        } else if (refineryDestroyed) {
+          (entry.fuel ??= []).push({ cycle, runs: [], skipped: 'refinery-destroyed' });
         }
         stage(`fuel-${cycle}`);
       }
@@ -1215,7 +1361,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         const charged = new Set(entry.maintenance.filter(({ charged: consoles }) => consoles?.includes('jump-drive'))
           .map(({ shipId }) => shipId));
         const movers = SHIPS.filter((shipId) => nav.shipGalacticCoordinates[shipId] !== destination && charged.has(shipId) &&
-          store[shipId].fuel >= SHORT_JUMP_FUEL[shipId]);
+          store[shipId].fuel >= jumpFuelFor(shipId, nav.shipGalacticCoordinates[shipId], destination));
         if (movers.length) {
           entry.jump = await jumpFleet(cycle, destination, movers);
           (evidence.checks.g13LaterJumps ??= []).push(entry.jump);

@@ -8,6 +8,8 @@ interface LiveChangeRegionProps {
   readonly politeness?: 'polite' | 'assertive';
   readonly atomic?: boolean;
   readonly announceInitial?: boolean;
+  /** Keeps the text current without announcing it, while another region speaks for it. */
+  readonly silent?: boolean;
   readonly className?: string;
 }
 
@@ -23,6 +25,7 @@ export default function LiveChangeRegion({
   politeness = 'polite',
   atomic = true,
   announceInitial = false,
+  silent = false,
   className,
 }: LiveChangeRegionProps) {
   const previousKey = useRef<string | null>(null);
@@ -58,7 +61,7 @@ export default function LiveChangeRegion({
       {...(announcedMessage
         ? {
             ...(role ? { role } : {}),
-            'aria-live': live ? politeness : 'off',
+            'aria-live': live && !silent ? politeness : 'off',
             'aria-atomic': atomic,
           }
         : {

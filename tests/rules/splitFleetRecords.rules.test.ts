@@ -215,3 +215,37 @@ describe('ship confetti dispensers', () => {
     await assertSucceeds(getDoc(doc(as('alpha'), `${rejoined}/shipConfetti/shepherd`)));
   });
 });
+
+// 655-A-parity: while the facilitator rules on a pursuit emergency in one part,
+// the whole fleet is paused, and communication between parts is restricted
+// (Facilitator's Guide, "Other adjudications"). The paused part's ships live on
+// the facilitator-only session root and the parts at risk in the server-only
+// navigation authority; members of either part read only their projection.
+describe('pursuit emergency pause', () => {
+  const pausedPath = 'sessions/split-paused';
+  const marker = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3,
+    openedAt: '2026-12-03T10:00:00.000Z' };
+
+  beforeAll(async () => {
+    await seedSession(pausedPath, {
+      'fleet-1': { vesselIds: ['aegis', 'dione', 'icebreaker'], memberUids: ['alpha', 'press', 'gm'] },
+      'fleet-2': { vesselIds: ['shepherd', 'quellon'], memberUids: ['bravo', 'union'] },
+    });
+    await env.withSecurityRulesDisabled(async context => {
+      const db = context.firestore();
+      await setDoc(doc(db, pausedPath), { pursuitEmergencyWindow: marker,
+        pursuitEmergencyPausedShipIds: ['shepherd', 'quellon'] }, { merge: true });
+      await setDoc(doc(db, `${pausedPath}/serverState/navigation`), {
+        pursuitEmergencyWindow: { ...marker, navigationRevision: 4, groupIds: ['fleet-2'] },
+      });
+    });
+  });
+
+  it('keeps the paused ships and parts away from members of either part', async () => {
+    for (const uid of ['alpha', 'press', 'bravo', 'union']) {
+      await assertFails(getDoc(doc(as(uid), pausedPath)));
+      await assertFails(getDoc(doc(as(uid), `${pausedPath}/serverState/navigation`)));
+    }
+    await assertSucceeds(getDoc(doc(as('gm'), pausedPath)));
+  });
+});
