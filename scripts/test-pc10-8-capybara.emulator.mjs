@@ -55,6 +55,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
+import { planFuelFerry } from './pc10-runner-table-choices.mjs';
 
 const script = 'node scripts/test-pc10-8-capybara.emulator.mjs';
 const DEV_CLOCK = process.env.CAPY_DEV_CLOCK === '1';
@@ -109,6 +110,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
   const { EXPANDED_WOLF_TARGET_RING } = require('../functions/lib/wolfCombatMath.js');
   const { awayMissionHandId } = require('../functions/lib/awayMissionCards.js');
   const { jumpFuelCost } = require('../functions/lib/jumpDrive.js');
+  // The app's own ship-state helpers, for the runner's table choices (#530).
+  const tableApp = Object.assign({}, require('../functions/lib/mutiny.js'), require('../functions/lib/shipActionClosures.js'));
   const evidenceDirectory = process.env.PC10_8_CAPY_EVIDENCE_DIR ?? join(tmpdir(), 'dow-pc10-8-capybara');
   await mkdir(evidenceDirectory, { recursive: true });
   const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
@@ -676,8 +679,17 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
         expectedControlRevision: (await now()).shuttleControl[shuttleId].revision });
     }
     async function ferryFuel(toShipId, amount) {
-      if (amount <= 0) return { amount: 0 };
+      // The Refinery 124 Engineer loads and unloads. A table skips the ferry when the Refinery, its engineer or the
+      // receiving ship can no longer act (#530): combat can destroy the Refinery, and its crew then flees it.
       const engineer = byRole('refinery-124-engineer');
+      const plan = planFuelFerry({ session: await now(), amount,
+        source: { shipId: 'refinery-124', crew: (await db.doc(`sessions/${sessionId}/players/${engineer.localId}`).get()).data() },
+        target: { shipId: toShipId } }, tableApp);
+      if ('skipped' in plan) {
+        record('C4.2 fuel ferry skipped', { to: toShipId, amount, skipped: plan.skipped });
+        return { shuttleId: 'chacau', to: toShipId, amount, skipped: plan.skipped };
+      }
+      if (plan.amount <= 0) return { amount: 0 };
       const before = await resources();
       await cargo(engineer, 'chacau', 'fuel', 'load', amount);
       await flyShuttle(engineer, 'chacau', toShipId);
