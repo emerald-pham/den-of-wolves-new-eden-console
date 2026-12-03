@@ -1223,6 +1223,22 @@ describe('finishing a coordination entry whose removed lane landed through an in
     }
   });
 
+  // Risk review 3, N15: a stale local ref left behind by a removed worktree
+  // must not stand in for the commit that landed when origin's ref moved on.
+  it('refuses a lane whose local and origin refs both exist and differ, with or without --branch-sha', async () => {
+    const lane = await landedLaneFixture();
+    try {
+      const git = (...args: string[]) => execFileAsync('git', args, { cwd: lane.checkout });
+      const tree = (await git('rev-parse', `${lane.laneSha}^{tree}`)).stdout.trim();
+      const later = (await git('commit-tree', tree, '-p', lane.laneSha, '-m', 'later lane work')).stdout.trim();
+      await git('update-ref', 'refs/remotes/origin/lane/x', later);
+      await expectRefusedAndStillActive(lane, /origin\/lane\/x/);
+      await expectRefusedAndStillActive(lane, /origin\/lane\/x/, { 'branch-sha': lane.laneSha });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
   it('refuses while it cannot tell whether the lane worktree is gone', async () => {
     const lane = await landedLaneFixture();
     const parent = resolve(lane.entry.worktree, '..', 'locked-parent');
