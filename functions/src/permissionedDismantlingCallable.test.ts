@@ -882,3 +882,34 @@ describe('permissioned dismantling refuses a non-member the same way whatever th
       expect(store.committedWrites).toHaveLength(before);
     });
 });
+
+// #660 risk review 1, N2: with no proposal, consent or inbox stored, a caller
+// with no player record still hears only its own refusal, so it cannot probe
+// whether a proposal exists.
+describe('permissioned dismantling refuses a non-member the same way with no proposal stored (#660)', () => {
+  type Callables = ReturnType<typeof createPermissionedDismantlingCallables>;
+  const ids = { sessionId: SESSION_ID, proposalId: PROPOSAL_ID, consentId: CONSENT_ID };
+  const calls: ReadonlyArray<readonly [string, (callables: Callables) => Promise<unknown>, string]> = [
+    ['propose', (c) => c.proposePermissionedDismantling({ ...proposeRequest(), auth: { uid: 'outsider' } }),
+      'A connected active player is required to operate this engineering craft.'],
+    ['consent', (c) => c.consentToPermissionedDismantling(consentRequest('outsider')),
+      'Only a different active player currently assigned to the target ship may consent.'],
+    ['decline', (c) => c.declinePermissionedDismantling(request('outsider', {
+      sessionId: SESSION_ID, proposalId: PROPOSAL_ID,
+    })), 'Only a different active player currently assigned to the target ship may decline.'],
+    ['revoke', (c) => c.revokePermissionedDismantlingConsent(request('outsider', ids)),
+      'Only the player who granted this consent may revoke it.'],
+    ['apply', (c) => c.applyPermissionedDismantling({ ...applyRequest(), auth: { uid: 'outsider' } }),
+      'Only the original engineering-craft proposer may apply this dismantling.'],
+  ];
+
+  it.each(['active', 'lobby', 'debrief', 'closed'].flatMap((phase) =>
+    calls.map(([name, call, message]) => [name, phase, call, message] as const)))(
+    '%s in a %s session', async (_name, phase, call, message) => {
+      const store = seededStore();
+      store.records.get(paths().session)!.phase = phase;
+      const callables = createPermissionedDismantlingCallables(dependencies(store));
+      await expect(call(callables)).rejects.toMatchObject({ code: 'permission-denied', message });
+      expect(store.committedWrites).toHaveLength(0);
+    });
+});
