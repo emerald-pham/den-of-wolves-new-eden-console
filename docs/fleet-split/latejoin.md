@@ -33,6 +33,8 @@ replacement role, seat or console, they belong to no part:
 | Shuttle routes, group events, attack view with a part | `isCurrentFleetGroupHistoryReader` | Denied |
 | Private discovery projection (`playerDiscoveries/{uid}`) | `playerDiscoveryProjection` (every writer) | Own knowledge only: the start coordinate and their own mission coordinates; no part's ships, pursuit score, candidate reveals or mission craft |
 | Fleet plot | `readFleetGroupNavigation` | Refused, like group notes |
+| Deep Nebula workspace and die faces | `getNebulaJumpWorkspace` | Refused, like the fleet plot |
+| Debrief candidate results (rolls with die faces, losses, path), live and after closure | `getCurrentMemberSession` (`readerDebrief`) | No group: the candidate's code only, with no part's results |
 
 The discovery writer reads "split" as more than one pursuit score (one per part). The rules
 predicate is `readerAwaitsPlacement`. It matches the server's
