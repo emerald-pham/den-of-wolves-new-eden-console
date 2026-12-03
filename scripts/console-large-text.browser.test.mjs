@@ -4210,3 +4210,52 @@ webkitTest('in WebKit on 320, 360 and 390 px phones with 200% text, the Deep Neb
     const problems = await nebulaPanelWordProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
+
+// #617, 0.5.93 typography review mn2: the loss and escape screens' readouts are CIC readouts:
+// amber labels and cyan values, with no browser-default indent, and values no larger than the
+// explanatory paragraph above them, at default and 200% text.
+const readoutStyleProblems = (page) => page.evaluate(() => {
+  const token = (name) => {
+    const probe = document.createElement('span');
+    probe.style.color = `var(${name})`;
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  };
+  const [amber, cyan] = [token('--cic-amber'), token('--cic-cyan')];
+  const lede = parseFloat(getComputedStyle(document.querySelector('.escape-state .role-select__lede')).fontSize);
+  const problems = [];
+  const list = document.querySelector('dl.session-mode__readouts');
+  if (!list) return ['no readouts are shown'];
+  for (const term of list.querySelectorAll('dt')) {
+    const style = getComputedStyle(term);
+    if (style.color !== amber) problems.push(`label "${term.textContent}" is ${style.color}, not amber ${amber}`);
+  }
+  for (const value of list.querySelectorAll('dd')) {
+    const style = getComputedStyle(value);
+    if (style.color !== cyan) problems.push(`value "${value.textContent}" is ${style.color}, not cyan ${cyan}`);
+    if (parseFloat(style.marginLeft) > 0) problems.push(`value "${value.textContent}" is indented ${style.marginLeft}`);
+    if (parseFloat(style.fontSize) > lede + 0.05) {
+      problems.push(`value "${value.textContent}" is ${style.fontSize}, larger than the ${lede}px paragraph above it`);
+    }
+  }
+  return problems;
+});
+
+test('on the Deep Nebula loss screen and the escape screen, readouts have amber labels and cyan values no larger than the paragraph above them (#617)', async () => {
+  const problems = [];
+  const escape = ESCAPE_PAGES.find(({name}) => name === 'nebula-lost-escape');
+  for (const scene of [NEBULA_LOSS, escape]) {
+    for (const viewport of [NARROW_PHONE, PHONE, DESKTOP]) {
+      for (const rootFontSize of ['16px', '32px']) {
+        await withConsolePage(scene, viewport, async (page) => {
+          await page.locator('dl.session-mode__readouts').screenshot({path: `${EVIDENCE}/loss-readouts-${scene.name}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          problems.push(...(await readoutStyleProblems(page))
+            .map((problem) => `${scene.name} ${viewport.width}px ${rootFontSize}: ${problem}`));
+        }, {rootFontSize});
+      }
+    }
+  }
+  assert.deepEqual([...new Set(problems)], [], [...new Set(problems)].join('\n'));
+});
