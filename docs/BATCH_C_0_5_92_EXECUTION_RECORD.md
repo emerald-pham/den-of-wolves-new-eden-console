@@ -477,3 +477,18 @@ preparer's validation notes give every run, head and session.
   - a multi-ship Wolf destruction carrying a stale owner;
   - an airspace closure with a retained craft (#662).
 - R4-S1 stays open in 0.5.92 (above).
+
+## Deployment verified
+
+Recorded by Z1A (#129) on 2026-12-03; the proof gaps above are the
+pre-release record and stay as written.
+
+- PR #663 merged at head `65e9e4dff` as `ddb337bb1` on 2026-12-03 at 19:10
+  UTC, after `verify`, `closing-keywords` and `deploy-targets` passed on that
+  head.
+- Deploy run 47182064326 on `ddb337bb1` succeeded, and the live
+  `build-version.json` reported `0.5.92` at 19:45 UTC. Gameplay on the live
+  site was not played.
+- The tickets in [Acceptance](#acceptance) that are still open close through
+  the coordinator's closeout. No prompt status changed; the catalog reads
+  715/751.
