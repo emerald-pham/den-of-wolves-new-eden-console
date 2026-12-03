@@ -25,6 +25,7 @@ import { parseShuttleControl } from './shuttleControl';
 import { parseShuttleArrivalVisitLog, completeShuttleArrival as applyShuttleArrival } from './shuttleArrival';
 import { parseShuttleTransitAuthority } from './shuttleTransit';
 import { turnPhaseState } from './turnZero';
+import { sparedPartTurnPhase } from './wolfAttackSparedPart';
 import { ordinaryAirspaceClosureWindow } from './airspaceClosureTasks';
 import { shipActionClosureRefusal } from './shipActionClosures';
 
@@ -180,6 +181,14 @@ export function createCompleteShuttleArrivalCallable() {
     const { outcome, reply } = await runCommandReceipt<ShuttleArrivalReply>(tx, db, {
       admission: {
         action: 'completeShuttleArrival',
+        // A trip between two ships outside the attacked part of a split fleet
+        // lands during a Wolf attack while their open airspace lasts (#651).
+        wolfAttackHoldSpares: (state) => {
+          const transit = authorityOf()?.transit;
+          return transit !== undefined && sparedPartTurnPhase(
+            session.get('turnPhase'), state, [transit.originShipId, transit.destinationShipId], now,
+          ) !== undefined;
+        },
         actor: { uid, player: actor, now: new Date(now) },
         denialWording: ARRIVAL_DENIALS,
         // As before, an escaping holder hears the connected-holder refusal.

@@ -738,6 +738,7 @@ import {
   wolfAttackDeclarationRevision,
   pStationRepeatPlanForFinalization,
 } from './wolfAttackDeclaration';
+import { sparedPartTurnPhase, turnPhaseForSparedPart } from './wolfAttackSparedPart';
 import {
   WOLF_ATTACK_STEPS,
   lockWolfRangeActions,
@@ -4696,12 +4697,14 @@ function requireActionPhase(
   session: DocumentSnapshot,
   action: ActionId,
   actorScope: ActorScope,
+  // The phase the action's ships read, such as a spared part's (#651).
+  turnPhase: unknown = session.get('turnPhase'),
 ): void {
   requireActiveGameplayPhase(session);
   const decision = decideActionAuthorization({
     action,
     actorScope,
-    turnPhase: session.get('turnPhase'),
+    turnPhase,
   });
   if (decision.allowed) return;
   if (decision.reason === 'unknown-phase') {
@@ -4713,6 +4716,14 @@ function requireActionPhase(
     `${action} is only available during ${label} Phase.`,
     'invalid-phase',
   );
+}
+
+/** The one ship a docked shuttle sits on, or none when that is not exactly known. */
+function shuttleDockedShipIds(rawDockings: unknown, shuttleId: string): readonly string[] {
+  if (!Array.isArray(rawDockings)) return [];
+  const docked = rawDockings.filter((docking) => isRecord(docking) && docking.shuttleId === shuttleId);
+  const shipId = docked.length === 1 ? (docked[0] as Record<string, unknown>).shipId : undefined;
+  return typeof shipId === 'string' && shipId.length > 0 ? [shipId] : [];
 }
 
 type PursuitEmergencyWindow = PursuitEmergencyWindowAuthority;
@@ -8247,9 +8258,10 @@ export const transferShuttleCargoCommand = onCall<{
     sessionId: data.sessionId, actorUid: uid, action: 'shuttle-cargo-transfer',
     requestId: data.requestId, revision: data.expectedControlRevision,
   };
+  const attackRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   return db.runTransaction(async tx => {
-    const [session, actor, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const group = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -8297,7 +8309,12 @@ export const transferShuttleCargoCommand = onCall<{
             );
           }
         },
-        preconditions: () => requireActionPhase(session, 'transfer', 'player'),
+        // Cargo moves on the shuttle's host, which keeps its open airspace
+        // while a Wolf attack holds another part of a split fleet (#651).
+        preconditions: () => requireActionPhase(session, 'transfer', 'player', turnPhaseForSparedPart(
+          session.get('turnPhase'), attack.exists ? attack.data() : undefined,
+          shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId), Date.now(),
+        )),
         revision: {
           get current() { return cargoState().currentControl.revision; },
           stale: () => {
@@ -10739,10 +10756,11 @@ export const requestShuttleDeparture = onCall<{
     `sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`,
   );
   const transitChainRef = db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${data.shuttleId}`);
+  const attackRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   const requestedAt = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [session, actor, departure, transitChainSnapshot] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(departureRef), tx.get(transitChainRef),
+    const [session, actor, departure, transitChainSnapshot, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(departureRef), tx.get(transitChainRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const groupId = actor.get('fleetGroupId');
@@ -10758,11 +10776,20 @@ export const requestShuttleDeparture = onCall<{
       departure.exists ? { [data.shuttleId]: departure.data() } : undefined,
     );
     const storedMovement = departure.exists ? departure.data() : undefined;
-    const phase = turnPhaseState(session.get('turnPhase'));
+    // A departure between two ships outside the attacked part of a split
+    // fleet keeps their open airspace during a Wolf attack (#651).
+    const origin = shuttleDockedShipIds(rawDockings, data.shuttleId);
+    const departureVessels = origin.length === 1 ? [...origin, data.destinationShipId] : [];
+    const now = Date.now();
+    const sparedPhase = (state: unknown) =>
+      sparedPartTurnPhase(session.get('turnPhase'), state, departureVessels, now);
+    const phase = sparedPhase(attack.exists ? attack.data() : undefined) ??
+      turnPhaseState(session.get('turnPhase'));
     const currentCycle = session.get('currentTurn');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'requestShuttleDeparture',
+        wolfAttackHoldSpares: (state) => sparedPhase(state) !== undefined,
         actor: shuttleHolderActor(uid, actor, control, data.shuttleId),
         authorize: () => requireShuttleHolderSettled(actor, session, data.shuttleId),
         denialWording: {
@@ -10852,7 +10879,7 @@ export const requestShuttleDeparture = onCall<{
             phase: phase!,
             existing: departures![data.shuttleId],
             requestedAt,
-            now: Date.now(),
+            now,
           });
         } catch (cause) {
           throw commandError(
@@ -10936,9 +10963,10 @@ export const beginShuttleTransit = onCall<{
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
   const transitRef = db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`);
   const transitChainRef = db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${data.shuttleId}`);
+  const attackRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   return db.runTransaction(async tx => {
-    const [session, actor, transitSnapshot, transitChainSnapshot] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(transitRef), tx.get(transitChainRef),
+    const [session, actor, transitSnapshot, transitChainSnapshot, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(transitRef), tx.get(transitChainRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const groupId = actor.get('fleetGroupId');
@@ -10955,11 +10983,20 @@ export const beginShuttleTransit = onCall<{
     );
     const storedMovement = transitSnapshot.exists ? transitSnapshot.data() : undefined;
     const actorFleetGroupId = actor.get('fleetGroupId');
-    const phase = turnPhaseState(session.get('turnPhase'));
+    // A trip between two ships outside the attacked part of a split fleet
+    // keeps their open airspace during a Wolf attack (#651).
+    const requested = departures?.[data.shuttleId];
+    const tripVessels = requested ? [requested.originShipId, requested.destinationShipId] : [];
+    const now = Date.now();
+    const sparedPhase = (state: unknown) =>
+      sparedPartTurnPhase(session.get('turnPhase'), state, tripVessels, now);
+    const phase = sparedPhase(attack.exists ? attack.data() : undefined) ??
+      turnPhaseState(session.get('turnPhase'));
     const currentCycle = session.get('currentTurn');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'beginShuttleTransit',
+        wolfAttackHoldSpares: (state) => sparedPhase(state) !== undefined,
         actor: shuttleHolderActor(uid, actor, control, data.shuttleId),
         authorize: () => requireShuttleHolderSettled(actor, session, data.shuttleId),
         denialWording: {
@@ -11072,7 +11109,7 @@ export const beginShuttleTransit = onCall<{
             dockings: rawDockings,
             group: group!,
             phase: phase!,
-            now: Date.now(),
+            now,
           });
         } catch (cause) {
           throw commandError(
