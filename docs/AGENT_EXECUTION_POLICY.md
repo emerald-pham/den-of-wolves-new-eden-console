@@ -539,7 +539,9 @@ time range while its assumptions are failing.
 
 ### Native proofs a change affects
 
-CI does not run the native emulator proofs. For a change to Functions, Firestore
+CI runs only the three Firestore-only PC10.1 native proofs
+(`npm run test:pc10-1:emulator`), and only when Functions change; every other
+native emulator proof is local. For a change to Functions, Firestore
 rules or configuration, or a proof runner, run
 `npm run proofs:affected -- <base>`, with `<base>` the branch the change lands
 on (normally `origin/main`). The [proof-tooling guide](agents/proof-tooling.md#native-proofs-a-change-affects)
@@ -549,7 +551,10 @@ they read.
 - **Independent risk review.** The brief for a review that `CLAUDE.md` requires
   includes the command's output for the reviewed candidate. The reviewer checks
   that each listed runner was rerun on the candidate or waived with a reason,
-  and reports an unlisted runner the change can reach as a finding.
+  and reports an unlisted runner the change can reach as a finding. An
+  unlisted runner is not waived by its absence, and every entry the command
+  prints under "Emulator proofs with no runner found", "Not analysed" or
+  "Client files not analysed" needs the same rerun or waiver.
 - **Release.** Before starting candidate CI, the owner runs it against
   `origin/main` on the reconciled candidate and records, in the release record,
   each listed runner with its rerun result (session or run id) or its waiver

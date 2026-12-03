@@ -201,19 +201,35 @@ in that worktree before its next emulator start.
 ### Emulators in cloud sessions
 
 The full local stack (`npm run emulators`: Auth, Functions, Firestore,
-Hosting and the UI) starts on a developer Mac, and CI runs the PC10.1 native
-proofs on GitHub's Ubuntu runner whenever Functions change. It is not proven
+Hosting and the UI) starts on a developer Mac. CI runs only the three
+Firestore-only PC10.1 native proofs (`npm run test:pc10-1:emulator`) on
+GitHub's Ubuntu runner, and only when Functions change. The stack is not proven
 in a Claude Code cloud session: there `npm run emulators` has failed with
 `Unable to parse JSON ... 'upstream r...'`, most likely a network-proxy reply
 where firebase-tools expected a download or API response, so agents could
 start only the Firestore emulator. Until a cloud
 environment proves the stack, the supported path is:
 
-1. In a cloud session, run the Firestore-only native proofs, such as
-   `scripts/test-pc10-*.emulator.mjs`; they start their own Firestore emulator
-   and call the compiled callables in process.
-2. For anything that needs the Functions or Auth emulator, run it locally on
-   a configured row, or push and let CI's native-proof step run it.
+1. In a cloud session, run only the Firestore-only native proofs: the runners
+   that pass `--only firestore` to `emulators:exec`, start their own Firestore
+   emulator and call the compiled callables in process. They are
+   `scripts/test-command-receipt`, `test-pc06-fleet-groups`,
+   `test-pc06-gorgoneion-support`, `test-pc06-jump-system`,
+   `test-pc06-maintenance-refuel`, `test-pc06-mission-transaction`,
+   `test-pc06-scout-taxi`, `test-pc06-starlight-refuel`,
+   `test-pc06-voyage-host-sync`, `test-pc06-voyage-maintenance`,
+   `test-pc10-1-candidate-discovery`, `test-pc10-1-explorer-discovery`,
+   `test-pc10-1-fieldwork-reload-reconnect`, `test-pc10-1-scientist-proof`,
+   `test-pc10-2-attack-scrap`, `test-pc10-2-boa-reclamation`,
+   `test-pc10-2-wing-mission`, `test-pc10-3-mission-privacy`,
+   `test-pc10-6-nebula` and `test-pc10-scientist-fieldwork` (each
+   `.emulator.mjs`). Other `scripts/test-pc10-*` runners are not
+   Firestore-only: `test-pc10-3-projection-reconnect` and
+   `test-pc10-3-stale-actions` start Auth and Functions, and the runners built
+   on `pc10-3-reconnect-harness.mjs` start the app's full local stack.
+2. Run anything that needs the Functions or Auth emulator locally on a
+   configured row. CI does not cover it: its native-proof step runs only
+   `npm run test:pc10-1:emulator`, so pushing proves nothing about the others.
 3. To try the full stack in a cloud environment, cache the emulator binaries
    in its setup script and allow the hosts the failing request names, then
    record the result here.

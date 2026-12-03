@@ -1,10 +1,11 @@
 // Lists the native proof runners a change can affect (#657).
 //
-// Native emulator proofs are not run by CI, so a server change can break one
-// silently (#628 stalled the sparse Base proof's attack). This module maps a
-// change to the runners that call a changed callable or read a changed
-// projection, so the risk review and the release checklist can rerun or waive
-// each one. It prefers listing too many runners to missing one.
+// CI runs only the three PC10.1 native emulator proofs, so a server change can
+// break any other one silently (#628 stalled the sparse Base proof's attack).
+// This module maps a change to the runners that call a changed callable or
+// read a changed projection, so the risk review and the release checklist can
+// rerun or waive each one. It prefers listing too many runners to missing one,
+// and prints what it cannot trace instead of dropping it.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
