@@ -141,6 +141,32 @@ function FleetBroadcastSurface(tickerProps: FleetTickerProps) {
     return () => observer.disconnect();
   }, [narrow]);
 
+  // The page's scroll padding reads the pinned ticker's height, so keyboard
+  // focus and in-page scrolling stop below the ticker, never under it.
+  useEffect(() => {
+    if (surfaceHeight === null) return undefined;
+    const root = document.documentElement;
+    root.style.setProperty('--fleet-broadcast-height', `${surfaceHeight}px`);
+    return () => { root.style.removeProperty('--fleet-broadcast-height'); };
+  }, [surfaceHeight]);
+
+  // WebKit does not scroll a partly visible text field into view when the
+  // keyboard focuses it, so one could stay under the pinned ticker. Reveal
+  // any control the ticker covers with the same scroll padding.
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface || !narrow) return undefined;
+    const reveal = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || target.closest('.app-header, .fleet-broadcast')) return;
+      const ticker = surface.getBoundingClientRect();
+      const box = target.getBoundingClientRect();
+      if (box.top < ticker.bottom && box.bottom > ticker.top) target.scrollIntoView({ block: 'nearest' });
+    };
+    document.addEventListener('focusin', reveal);
+    return () => document.removeEventListener('focusin', reveal);
+  }, [narrow]);
+
   const reserveStyle = narrow && surfaceHeight !== null
     ? { height: `${surfaceHeight}px` }
     : undefined;

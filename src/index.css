@@ -5734,6 +5734,14 @@ body {
 }
 
 @media (max-width: 48rem) {
+  /* Keyboard focus and in-page scrolling stop below the pinned ticker
+     (FleetBroadcast measures it), never under it (ticket 617). */
+  html {
+    /* em, not rem: on the root element WebKit resolves rem in this property
+       against the default text size, not the enlarged root font. */
+    scroll-padding-top: calc(max(0.75em, env(safe-area-inset-top)) + var(--fleet-broadcast-height, 0px) + 0.5em);
+  }
+
   .app-header {
     position: absolute;
     flex-wrap: wrap;
@@ -6532,6 +6540,14 @@ body {
    in full below the header (ticket 655 B1). Either way the shared fleet ticker stays pinned at the
    top: it is release-critical and stays on every joined screen (docs/TICKER_BEHAVIOR.md). */
 @media (max-height: 42rem) and (min-width: 48.01rem) {
+  /* Keyboard focus on any control, header controls included, stops below the
+     pinned ticker (at most 3rem tall here), never under it (ticket 617). */
+  html:has(.app-top-flow:not(:empty)),
+  html:has(.ship-console--gameplay) {
+    /* em, not rem, as on phones (WebKit resolves rem here at the default size). */
+    scroll-padding-top: calc(max(0.75em, env(safe-area-inset-top)) + 3em + 0.5em);
+  }
+
   /* Let the composed ship status and maintenance document scroll while the
      shared live-news instrument remains present throughout that scroll. */
   html:has(.app-top-flow:not(:empty)) .app-header,
