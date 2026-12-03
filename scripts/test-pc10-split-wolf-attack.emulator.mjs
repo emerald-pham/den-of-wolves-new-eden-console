@@ -82,6 +82,17 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
     // ---- Cycle 1 and the ordinary Cycle 2 setup (driver): maintenance, Gorgoneion docked at the AEGIS,
     // the Gorgoneion Captain and Wolf Commander replacements, a deferred Cycle 1 attack.
     const { captain, commander } = await driver.prepareCycleTwo();
+    // Quellon's Captain runs cycle 2 maintenance and refuels the docked Hummingbird in its shuttle bay, so
+    // the Explorer has a fuelled harvest to fly in the other part during the attack.
+    let quellonRevision = (await sessionData()).maintenanceCycles?.quellon?.revision ?? 0;
+    for (const action of ['begin', 'storage', 'rations', 'unrest', 'riot', 'reactor', 'bays', 'end']) {
+      const result = await driver.command(f.byRole('quellon-captain'), 'runMaintenance', { shipId: 'quellon', action,
+        expectedRevision: quellonRevision, requestId: randomUUID(),
+        ...(action === 'rations' ? { foodLevel: 1, waterLevel: 1 } : {}), ...(action === 'reactor' ? { consoles: [] } : {}),
+        ...(action === 'bays' ? { refuels: { 'shuttle-bay': 'hummingbird' } } : {}) });
+      quellonRevision = result.cycle.revision;
+    }
+    assert.equal((await sessionData()).shuttleFuelled?.hummingbird, true, 'Quellon maintenance fuels the Hummingbird.');
     await driver.open(2);
 
     // ---- The split: Dione, Refinery 124 and Quellon one system away, then the facilitator confirms the partition.
