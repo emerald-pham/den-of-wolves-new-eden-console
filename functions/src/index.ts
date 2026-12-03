@@ -44693,15 +44693,32 @@ export const requestScout = onCall<{
   const navigationRef = navigationStateRef(sessionId);
 
   return db.runTransaction(async tx => {
-    const [session, actor, priorRequest, navigation] = await Promise.all([
+    const [session, actor, priorRequest, navigation, wolfAttack] = await Promise.all([
       tx.get(sessionRef), tx.get(actorRef), tx.get(requestRef), tx.get(navigationRef),
+      tx.get(wolfAttackStateDoc(sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     // Session gates refused a retry too, so they stay before the receipt.
     if (session.get('phase') !== 'active') {
       throw commandError('failed-precondition', 'Scouting requests require active gameplay.', 'invalid-phase');
     }
-    requireActionPhase(session, 'scouting', 'player');
+    // The entitlement's anchor and receiving ships keep their open airspace while
+    // a Wolf attack holds another part of a split fleet (#651); none is known
+    // without an attack or a valid entitlement, so the stored phase decides.
+    const scoutShipIds = (): readonly (string | undefined)[] => {
+      if (!wolfAttack.exists) return [];
+      try {
+        const found = requireScoutEntitlement({
+          requestedEntitlementId: entitlementId, ...scoutActorFields(actor), ...strictScoutRosters(session),
+        });
+        return found.source === 'craft'
+          ? [found.anchorShipId, shuttleDockedShipIds(session.get('shuttleDockings'), found.id)[0]]
+          : [found.anchorShipId];
+      } catch {
+        return [];
+      }
+    };
+    requireActionPhase(session, 'scouting', 'player', turnPhaseForShips(session, wolfAttack, scoutShipIds()));
     const cycle = session.get('currentTurn');
     const turnPhase = session.get('turnPhase');
     if (!Number.isSafeInteger(cycle) || (cycle as number) < 1 || !isRecord(turnPhase) ||
