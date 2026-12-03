@@ -2620,6 +2620,20 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       entry.destroyedHostShipId,
   }));
 
+  // #630 (capy2 G1): craft retained by a crew member whose console the ship's
+  // loss closed return to play only through a replacement role.
+  const strandedRetainedCraft = Object.values(session?.retainedShuttles ?? {}).flatMap((entry) => {
+    const holder = allPlayers.find((player) => player.uid === entry.holderUid);
+    if (!holder?.escapeState) return [];
+    return [{
+      shuttleId: entry.shuttleId,
+      craftName: SHUTTLECRAFT.find((craft) => craft.id === entry.shuttleId)?.shortName ?? entry.shuttleId,
+      holderName: holder.displayName,
+      shipName: [...SHIPS, ...SMALL_SHIPS].find((ship) => ship.id === holder.escapeState?.shipId)?.name ??
+        holder.escapeState.shipId,
+    }];
+  });
+
   const wolfAftermathView = wolfAttackState
     ? projectWolfAttackGmAftermathView(wolfAttackState, session?.shipDamage, {
       shuttleDockings: session?.shuttleDockings,
@@ -2811,6 +2825,17 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     {entry.craftName} // lost with {entry.shipName}
                   </li>)}
                 </ul>
+              </section>
+            )}
+            {strandedRetainedCraft.length > 0 && (
+              <section className="gm-event-alert" aria-label="Craft held by crew of lost ships">
+                <p>Craft without a live holder // their holders' consoles closed with their ship</p>
+                <ul>
+                  {strandedRetainedCraft.map((entry) => <li key={entry.shuttleId}>
+                    {entry.craftName} // held by {entry.holderName}, whose console {entry.shipName}'s loss closed
+                  </li>)}
+                </ul>
+                <p>Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.</p>
               </section>
             )}
             {partitionHoldTurn === currentTurn && (
