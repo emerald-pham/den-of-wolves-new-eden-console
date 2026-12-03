@@ -1524,7 +1524,13 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       return debrief;
     };
     await memberRead(eo, 'executive-officer', 'aegis');
-    await memberRead(byRole('shepherd-scientist'), 'shepherd-scientist', 'shepherd');
+    // C4.2's combat-dependent partition decides which ships share the AEGIS's group, so the second reader is the
+    // crew of the first ship (fleet order) that reached New Eden from another group, not a fixed role.
+    const otherShip = FLEET.find((shipId) => finalNebula.attempts[shipId]?.outcome === 'reached' &&
+      entryGroup(shipId) !== entryGroup('aegis'));
+    const otherLabel = otherShip ? SHIP_CREW[otherShip] : 'no-other-group-reader';
+    debriefReads.otherGroupReader = { shipId: otherShip ?? null, role: otherShip ? otherLabel : null };
+    if (otherShip) await memberRead(byRole(otherLabel), otherLabel, otherShip);
     const gmView = await accepted(gm, 'getCurrentMemberSession', {});
     debriefReads.gm = { phase: gmView.session?.phase ?? null, hasDebrief: Boolean(gmView.session?.debriefSnapshot),
       faces: facesOf(gmView.session?.debriefSnapshot) };
@@ -1532,9 +1538,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
     debriefReads.nebulaGroups = nebulaGroups;
     // The other-group check below is only exercised while the fleet arrives at the Nebula split, so a run that
     // reached it as one group must fail here rather than pass without crossing a boundary (risk review 2, N10).
-    assert.notEqual(debriefReads['executive-officer'].groupId, debriefReads['shepherd-scientist'].groupId,
-      'The Executive Officer and the Shepherd Scientist read the debrief from different fleet groups.');
-    for (const label of ['executive-officer', 'shepherd-scientist']) {
+    assert.ok(otherShip, `A crew from another fleet group than the AEGIS's reads the debrief: ${JSON.stringify(nebulaGroups)}`);
+    assert.notEqual(debriefReads['executive-officer'].groupId, debriefReads[otherLabel].groupId,
+      `The Executive Officer and the ${otherLabel} read the debrief from different fleet groups.`);
+    for (const label of ['executive-officer', otherLabel]) {
       const read = debriefReads[label];
       assert.equal(read.hasDebrief, true, `${label} reads the entitled debrief.`);
       assert.ok(Object.keys(read.expectedFaces).length > 0, `${label}'s group made the Deep Nebula jump.`);
