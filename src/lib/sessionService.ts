@@ -1,7 +1,7 @@
 import { ClientGuardError } from './clientGuardError';
 import { ensureSignedIn } from './anonymousSignIn';
 import type { AegisEnrichedWarheadView, AegisEnrichedWarheadResult } from '@/types/game';
-import { commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
+import { captainConsentBasis, commissarConsentBasis, commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
 import { auth } from './firebase';
 import { causeOutcomeUnknown, CommandFailure } from './commandClient';
 import { callableCommandTransport, type CommandTransport } from './callableCommandTransport';
@@ -2425,7 +2425,8 @@ function commissarPurgeAuthorityReply(
       if (!Number.isSafeInteger(revision) || (revision as number) < 0 || (!ledger && !captainRoleId)) return [];
       return [[vesselId, ledger
         ? { turn: entry.turn as number, revision: revision as number }
-        : { turn: entry.turn as number, captainRoleId, vesselRevision: revision as number }]];
+        : { turn: entry.turn as number, captainRoleId, vesselRevision: revision as number,
+          ...commissarConsentBasis(entry.unrest, entry.survivors) }]];
     });
     return entries.length === Object.keys(source).length ? Object.fromEntries(entries) : undefined;
   };
@@ -2446,6 +2447,7 @@ function commissarPurgeAuthorityReply(
     ...(typeof raw.consented === 'boolean' ? { consented: raw.consented } : {}),
     ...(typeof raw.consentTurn === 'number' ? { consentTurn: raw.consentTurn } : {}),
     ...(typeof raw.consentVesselRevision === 'number' ? { consentVesselRevision: raw.consentVesselRevision } : {}),
+    ...(raw.role === 'captain' ? captainConsentBasis(raw.consentUnrest, raw.consentSurvivors) : {}),
     ...(typeof raw.usedThisTurn === 'boolean' ? { usedThisTurn: raw.usedThisTurn } : {}),
     ...(consents ? { consents } : {}),
     ...(ledger ? { ledger } : {}),

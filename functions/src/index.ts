@@ -3652,6 +3652,14 @@ type StoredCommissarPurgeConsent = Readonly<{
   captainUid: string;
   captainRoleId: string;
   vesselRevision: number;
+  /**
+   * #623: the ship's unrest and survivors when the captain consented. A
+   * consent stored with them holds while both are unchanged, so a resource or
+   * damage write to the ship does not end it; one stored without them (before
+   * this change) stays bound to its vessel revision.
+   */
+  unrest?: number;
+  survivors?: number;
 }>;
 
 type StoredCommissarPurgeLedger = Readonly<{
@@ -3672,13 +3680,49 @@ function commissarPurgeConsents(value: unknown): Record<string, StoredCommissarP
         typeof consent.captainUid !== 'string' || consent.captainUid.length === 0 ||
         typeof consent.captainRoleId !== 'string' || consent.captainRoleId.length === 0 ||
         !Number.isSafeInteger(consent.vesselRevision) || (consent.vesselRevision as number) < 0) return [];
+    const basis = commissarConsentBasis(consent.unrest, consent.survivors);
     return [[shipId, {
       turn: consent.turn as number,
       captainUid: consent.captainUid,
       captainRoleId: consent.captainRoleId,
       vesselRevision: consent.vesselRevision as number,
+      ...basis,
     }]];
   }));
+}
+
+/** Both purge inputs as non-negative safe integers, or neither. */
+function commissarConsentBasis(unrest: unknown, survivors: unknown): { unrest: number; survivors: number } | Record<string, never> {
+  return Number.isSafeInteger(unrest) && (unrest as number) >= 0 &&
+    Number.isSafeInteger(survivors) && (survivors as number) >= 0
+    ? { unrest: unrest as number, survivors: survivors as number } : {};
+}
+
+/** The ship's current purge inputs, in the form a consent stores them (#623). */
+function currentCommissarConsentBasis(session: DocumentSnapshot, shipId: string) {
+  return commissarConsentBasis(
+    shipUnrest(session.get('shipUnrest'))[shipId],
+    populationForShip(shipId, session.get('shipSurvivors')),
+  );
+}
+
+/**
+ * #623: a consent still covers the ship when the unrest and survivors the purge
+ * reads are those the captain consented at. A consent stored before this
+ * change carries neither and stays bound to its vessel revision. Turn and
+ * captain are checked by each caller.
+ */
+function commissarConsentStillHolds(
+  consent: StoredCommissarPurgeConsent,
+  session: DocumentSnapshot,
+  shipId: string,
+  currentRevision: number,
+): boolean {
+  if (consent.unrest === undefined || consent.survivors === undefined) {
+    return consent.vesselRevision === currentRevision;
+  }
+  const current = currentCommissarConsentBasis(session, shipId);
+  return current.unrest === consent.unrest && current.survivors === consent.survivors;
 }
 
 function commissarPurgeLedger(value: unknown): Record<string, StoredCommissarPurgeLedger> {
@@ -41822,9 +41866,12 @@ async function activeCaptainForShip(
 
 function commissarPurgeProjectionRevision(
   session: DocumentSnapshot,
+  inViewerPart: (shipId: string) => boolean,
   revisions?: Readonly<Record<string, number>>,
 ): number {
-  return Math.max(0, ...activeVesselIdsForSession(session).map((shipId) =>
+  // #623 risk review N4: only the viewer's own part of a split fleet, so another
+  // part's ship writes never show through this member-readable number.
+  return Math.max(0, ...activeVesselIdsForSession(session).filter(inViewerPart).map((shipId) =>
     revisions?.[shipId] ?? vesselActionRevision(session, shipId)));
 }
 
@@ -41837,10 +41884,10 @@ function commissarPurgeAuthorityProjection(
 ): Record<string, unknown> | null {
   if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], player, new Date()) ||
       player.get('replacementStatus') != null) return null;
-  const revision = commissarPurgeProjectionRevision(session, revisions);
   // #649: while the fleet is split, a purge view shows only ships in the viewer's own part.
   const inViewerPart = (shipId: string) =>
     admitFleetPart(fleetParts, { playerUid: player.id }, { shipIds: [shipId] }).admitted;
+  const revision = commissarPurgeProjectionRevision(session, inViewerPart, revisions);
   if (player.get('replacementRoleId') === 'commissar' && player.get('activeConsoleRoleId') === null) {
     return {
       type: 'commissar-purge-authority',
@@ -41852,6 +41899,7 @@ function commissarPurgeAuthorityProjection(
           turn: consent.turn,
           captainRoleId: consent.captainRoleId,
           vesselRevision: consent.vesselRevision,
+          ...commissarConsentBasis(consent.unrest, consent.survivors),
         }])),
       ledger: Object.fromEntries(Object.entries(state.ledger).filter(([shipId]) => inViewerPart(shipId))),
     };
@@ -41869,7 +41917,7 @@ function commissarPurgeAuthorityProjection(
   const currentRevision = revisions?.[shipId] ?? vesselActionRevision(session, shipId);
   const currentConsent = consent?.captainUid === player.id &&
     consent.captainRoleId === roleId && consent.turn === currentTurn &&
-    consent.vesselRevision === currentRevision ? consent : undefined;
+    commissarConsentStillHolds(consent, session, shipId, currentRevision) ? consent : undefined;
   return {
     type: 'commissar-purge-authority',
     sessionId: session.id,
@@ -41881,6 +41929,8 @@ function commissarPurgeAuthorityProjection(
       consented: true,
       consentTurn: currentConsent.turn,
       consentVesselRevision: currentConsent.vesselRevision,
+      ...(currentConsent.unrest !== undefined && currentConsent.survivors !== undefined
+        ? { consentUnrest: currentConsent.unrest, consentSurvivors: currentConsent.survivors } : {}),
     } : { consented: false }),
     usedThisTurn: state.ledger[shipId]?.turn === currentTurn,
   };
@@ -42696,13 +42746,15 @@ export const consentCommissarPurge = onCall<{
         const existing = consents[consent.shipId];
         const alreadyConsented = existing?.turn === sessionTurn(session.get('currentTurn')) &&
           existing.captainUid === uid &&
-          existing.captainRoleId === captainRoleId && existing.vesselRevision === currentRevision;
+          existing.captainRoleId === captainRoleId &&
+          existing.unrest !== undefined && commissarConsentStillHolds(existing, session, consent.shipId, currentRevision);
         if (!alreadyConsented) {
           consents[consent.shipId] = {
             turn: sessionTurn(session.get('currentTurn')),
             captainUid: uid,
             captainRoleId,
             vesselRevision: currentRevision,
+            ...currentCommissarConsentBasis(session, consent.shipId),
           };
           writes.set(commissarPurgeStateRef(consent.sessionId), {
             type: 'commissar-purge-state',
@@ -42799,8 +42851,9 @@ export const applyCommissarPurge = onCall<{
         if (!storedConsent || storedConsent.turn !== currentTurn ||
             storedConsent.captainUid !== captain.uid ||
             storedConsent.captainRoleId !== captain.roleId ||
-            storedConsent.vesselRevision !== currentRevision) {
-          throw commandError('failed-precondition', 'The current captain must consent at this vessel revision.', 'conflict');
+            !commissarConsentStillHolds(storedConsent, session, purge.shipId, currentRevision)) {
+          throw commandError('failed-precondition',
+            'The current captain must consent at this ship\'s current unrest and survivors.', 'conflict');
         }
 
         const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
