@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import {
   link,
   mkdir,
@@ -618,11 +618,27 @@ export function pruneDeadReservations(state, isAlive = processIsAlive) {
 }
 
 /**
+ * A worktree counts as gone only when `lstat` reports ENOENT. Any other error
+ * (EACCES, an unmounted volume, I/O) keeps its row, with a warning, so a live
+ * worktree's row is never handed to another.
+ */
+export function worktreeMayExist(worktree) {
+  try {
+    lstatSync(worktree);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    console.warn(`Keeping the emulator row of ${worktree}: cannot tell whether it exists (${error?.code ?? error}).`);
+    return true;
+  }
+}
+
+/**
  * A configured row is owned by its worktree, not by a coordination entry or a
  * live process: a starter may hold it before either exists. Unrelated registry
  * writes retire a row only once its worktree is gone and nothing reserves it.
  */
-export function pruneOrphanedConfigurations(state, worktreeExists = existsSync) {
+export function pruneOrphanedConfigurations(state, worktreeExists = worktreeMayExist) {
   const reserved = new Set((state.reservations ?? []).map((reservation) => reservation.worktree));
   return { ...state, configurations: (state.configurations ?? []).filter((configuration) => reserved.has(configuration.worktree) || worktreeExists(configuration.worktree)) };
 }
@@ -631,7 +647,7 @@ export function pruneOrphanedConfigurations(state, worktreeExists = existsSync) 
  * Drop, in place, every configured row whose worktree directory is gone and
  * that no live process reserves; `onPrune` receives `{ slot, worktree }` for each.
  */
-function pruneRemovedWorktreeRows(state, onPrune = () => {}, worktreeExists = existsSync) {
+function pruneRemovedWorktreeRows(state, onPrune = () => {}, worktreeExists = worktreeMayExist) {
   const kept = pruneOrphanedConfigurations(state, worktreeExists).configurations;
   for (const configuration of state.configurations ?? []) {
     if (!kept.includes(configuration)) onPrune({ slot: configuration.slot, worktree: configuration.worktree });

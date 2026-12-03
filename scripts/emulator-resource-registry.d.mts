@@ -424,6 +424,7 @@ export function finishCoordinationEntry(filePath: string, options: {
 }): Promise<CoordinationEntry>;
 
 export function pruneDeadReservations(state: CoordinationState, isAlive?: (pid: number) => boolean): CoordinationState;
+export function worktreeMayExist(worktree: string): boolean;
 export function pruneOrphanedConfigurations(state: CoordinationState, worktreeExists?: (worktree: string) => boolean): CoordinationState;
 export function chooseAvailableEmulatorSlot(options: {
   readonly preferredSlot?: number;
