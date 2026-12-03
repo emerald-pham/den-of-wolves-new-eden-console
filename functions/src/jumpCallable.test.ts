@@ -4689,3 +4689,54 @@ it.each([
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+// #660: the active-vessel roster follows the session's mode (Capybara and the
+// player count), so a caller with no player record must get the same refusal
+// for a ship the session runs and for one it does not.
+describe('ship counter callables refuse a non-member before the active-vessel check (#660)', () => {
+  beforeEach(() => {
+    const base = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (ref: unknown) => {
+      const path = typeof ref === 'string' ? ref : String((ref as { path?: unknown }).path ?? '');
+      if (path === 'sessions/s1/players/outsider') {
+        return { exists: false, id: 'outsider', ref: { path }, get: () => undefined, data: () => undefined };
+      }
+      return base(ref);
+    });
+  });
+
+  const base = { sessionId: 's1', instanceId: 'gm1', expectedRevision: 0 };
+  const calls = [
+    ['moveShipToLocation', { destination: '5143' }],
+    ['jumpShip', { destination: '5143' }],
+    ['attemptNebulaJump', {}],
+    ['setShipConsoleLock', { locked: true }],
+    ['adjustShipResource', { resourceId: 'food', delta: 1 }],
+    ['adjustShipUnrest', { delta: 1 }],
+    ['dismissUnrestAlert', {}],
+    ['addShipDamage', {}],
+    ['adjustShipPopulation', { delta: 1 }],
+    ['applyShipCounterSteps', { counter: 'resource', resourceId: 'fuel', steps: [1] }],
+    ['dismissPopulationAlert', {}],
+    ['repairAllShipDamage', {}],
+    ['rollbackMaintenance', {}],
+  ] as const;
+
+  it.each(calls)('%s', async (name, fields) => {
+    const callable = (jumpCallables as unknown as Record<string, { run(request: unknown): Promise<unknown> }>)[name]!;
+    const refusal = async (shipId: string) => {
+      try {
+        await callable.run(request({ ...base, ...fields, shipId, requestId: `outsider-${name}-${shipId}` }, 'outsider'));
+      } catch (error) {
+        const { code, message } = error as { code?: unknown; message?: unknown };
+        return { code, message };
+      }
+      throw new Error(`${name} admitted a non-member.`);
+    };
+    const active = await refusal('dione');
+    expect(active.code).toBe('permission-denied');
+    await expect(refusal('capybara')).resolves.toEqual(active);
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+});

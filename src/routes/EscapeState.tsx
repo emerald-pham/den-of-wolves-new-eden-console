@@ -75,6 +75,12 @@ export default function EscapeState() {
               : 'Your printed identity remains retained. Ship consoles and station claims are suspended while you leave the destroyed ship.'}
         </p>
         {nebulaRoll && <p className="role-select__lede">{nebulaLossRoll(shipName, nebulaRoll)}</p>}
+        {nebulaRoll && (
+          <p className="role-select__lede" role="note" aria-label="Nebula preparation">
+            Nebula preparation // each scouting mission flown into the Deep Nebula adds 1 to every ship{'\u2019'}s roll there.
+            {' '}The facilitator keeps the fleet{'\u2019'}s count hidden, because a Wolf agent could lie about scanning.
+          </p>
+        )}
         <dl className="session-mode__readouts">
           <div><dt>{nebulaLoss ? 'Lost ship' : 'Destroyed ship'}</dt><dd>{shipName}</dd></div>
           {nebulaRoll && <div><dt>Die rolled</dt><dd>{nebulaRoll.face}</dd></div>}

@@ -157,6 +157,17 @@ it('shows the lost crew the face it rolled, the Home mark it missed and why the 
   expect(document.body).not.toHaveTextContent(/modifier|threshold|total|\+\d/i);
 });
 
+// Table parity E6 (#659): the lost crew's roll names Nebula preparation, so the
+// screen says what it is and why its value stays hidden.
+it('explains Nebula preparation beside the lost crew\'s roll without its value (#659)', () => {
+  lostInNebula({ shipId: 'aegis', face: 2, edition: 'home' });
+  renderRoute();
+
+  const note = screen.getByRole('note', { name: 'Nebula preparation' });
+  expect(note).toHaveTextContent(/each scouting mission flown into the Deep Nebula adds 1 to every ship.s roll there/i);
+  expect(note).toHaveTextContent(/the facilitator keeps the fleet.s count hidden.*Wolf agent could lie about scanning/i);
+});
+
 it('names the Deluxe mark of 8, where earlier losses add nothing (#613)', () => {
   lostInNebula({ shipId: 'aegis', face: 3, edition: 'deluxe' });
   renderRoute();

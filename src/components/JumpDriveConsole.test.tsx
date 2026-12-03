@@ -397,8 +397,48 @@ it('waits for the facilitator offer before enabling pursuit-10 emergency jump', 
   renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'awaiting-gm-decision' });
 
   expect(screen.getByRole('status', { name: 'Pursuit emergency decision' }))
-    .toHaveTextContent(/waiting for the facilitator to offer/i);
+    .toHaveTextContent(/the facilitator decides whether to offer an emergency jump/i);
   expect(screen.queryByRole('button', { name: /emergency jump to/i })).not.toBeInTheDocument();
+});
+
+// Table parity E7 (#659): the facilitator may decline, which ends the game, so
+// the waiting line must not promise an offer.
+it('says the pursuit emergency offer is the facilitator\'s choice and what a decline does', () => {
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'awaiting-gm-decision' });
+
+  const decision = screen.getByRole('status', { name: 'Pursuit emergency decision' });
+  expect(decision).toHaveTextContent(/pursuit track reached 10/i);
+  expect(decision).toHaveTextContent(/if the facilitator declines, the game ends in failure/i);
+  expect(decision).not.toHaveTextContent(/waiting for the facilitator to offer/i);
+});
+
+// Table parity E2 (#659): the emergency jump states its printed cost and limit
+// beside the button, and why it is open now.
+it('describes the emergency jump cost, its once-per-game limit and the pursuit offer that opened it', () => {
+  renderConsole({ fuel: 4, pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered' });
+
+  const button = screen.getByRole('button', { name: /emergency jump to/i });
+  expect(button).toHaveAccessibleDescription(/once per game for this ship/i);
+  expect(button).toHaveAccessibleDescription(/no drive charge/i);
+  expect(button).toHaveAccessibleDescription(/spends all 4 fuel aboard/i);
+  expect(button).toHaveAccessibleDescription(/damages the jump drive/i);
+  expect(button).toHaveAccessibleDescription(/half of the ship.s other undamaged consoles, rounded up/i);
+  expect(button).toHaveAccessibleDescription(/facilitator offered it because the pursuit track reached 10/i);
+});
+
+it('says a failed jump opened the emergency jump', () => {
+  renderConsole({ lastFailureRequestId: 'jump-failure' });
+
+  expect(screen.getByRole('button', { name: /emergency jump to/i }))
+    .toHaveAccessibleDescription(/open because this ship.s last jump failed/i);
+});
+
+it('says why the emergency jump is refused once this ship has used it', () => {
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered', emergencyJumpUsed: true });
+
+  expect(screen.queryByRole('button', { name: /emergency jump to/i })).not.toBeInTheDocument();
+  expect(screen.getByRole('note', { name: 'Emergency jump' }))
+    .toHaveTextContent(/this ship has already used its one emergency jump this game/i);
 });
 
 it('does not show a pursuit-10 emergency action before a facilitator offer exists', () => {
@@ -591,7 +631,7 @@ it('keeps players waiting until the facilitator offers the pursuit emergency jum
   } as Partial<ComponentProps<typeof JumpDriveConsole>>);
 
   expect(screen.getByRole('status', { name: /pursuit emergency/i }))
-    .toHaveTextContent(/waiting for the facilitator to offer an emergency jump/i);
+    .toHaveTextContent(/the facilitator decides whether to offer an emergency jump/i);
   expect(screen.queryByRole('button', { name: /emergency jump to/i })).not.toBeInTheDocument();
 });
 

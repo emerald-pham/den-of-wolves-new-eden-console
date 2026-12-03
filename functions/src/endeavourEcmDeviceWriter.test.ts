@@ -363,3 +363,12 @@ describe('ECM Device Scientist refusals', () => {
     expect(mock.documents.has('sessions/s1/commandReceipts/ecm-use-1')).toBe(false);
   });
 });
+
+// #660: a caller with no player record learns nothing about the session's phase.
+it.each(['active', 'lobby', 'debrief', 'closed'])(
+  'refuses a non-member\'s ECM Device read the same way in a %s session (#660)', async (phase) => {
+    mock.documents.get('sessions/s1')!.phase = phase;
+    await expect(readEndeavourEcmDeviceWorkspace.run(request({ sessionId: 's1' }, 'intruder'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the current connected Shepherd Scientist may use the ECM Device.',
+    });
+  });

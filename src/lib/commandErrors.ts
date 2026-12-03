@@ -194,6 +194,21 @@ function pursuitEmergencyPauseMessage(cause: unknown): string | undefined {
   return `${PURSUIT_EMERGENCY_PAUSE} to the part of the fleet with the ${list}.`;
 }
 
+/**
+ * Errors this module produced. A stored notice is already normalised and has
+ * lost the server's details, so normalising it again would drop its
+ * reason-specific copy (typography review 4, mn-3). Identity, not shape, marks
+ * it: a hand-built notice still passes through the normaliser.
+ */
+const NORMALIZED_ERRORS = new WeakSet<object>();
+
+/** Normalise a cause for display, leaving one this module already normalised as it is. */
+export function commandErrorForDisplay(cause: unknown): NormalizedCommandError {
+  return typeof cause === 'object' && cause !== null && NORMALIZED_ERRORS.has(cause)
+    ? cause as NormalizedCommandError
+    : normalizeCommandError(cause);
+}
+
 export function normalizeCommandError(cause: unknown): NormalizedCommandError {
   const code = rawCode(cause);
   const explicit = detailKind(cause);
@@ -214,7 +229,11 @@ export function normalizeCommandError(cause: unknown): NormalizedCommandError {
     ? cause.message.slice(0, 240)
     : GUIDANCE[kind];
   const wait = retryAfterSeconds(cause);
-  return wait === undefined ? { kind, code, message } : { kind, code, message, retryAfterSeconds: wait };
+  const normalized: NormalizedCommandError = wait === undefined
+    ? { kind, code, message }
+    : { kind, code, message, retryAfterSeconds: wait };
+  NORMALIZED_ERRORS.add(normalized);
+  return normalized;
 }
 
 export function commandErrorGuidance(kind: CommandErrorKind): string {

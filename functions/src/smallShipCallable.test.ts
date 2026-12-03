@@ -1162,3 +1162,32 @@ it('tags a small craft\'s Press entry with the ship it is docked at (#654)', asy
   expect(pressWrites).toHaveLength(1);
   expect(pressWrites[0]?.[1]).toMatchObject({ vesselId: 'gorgoneion', audienceShipId: 'aegis' });
 });
+
+// #660: a caller with no player record learns nothing about the session's
+// small-ship mode, stored craft state or active hosts; the membership refusal comes first.
+describe('setSmallShipDocking refuses a non-member before the session\'s mode or craft state (#660)', () => {
+  beforeEach(() => {
+    const base = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (path: string) => path === 'sessions/s1/players/outsider'
+      ? snapshot({}, false)
+      : base(path));
+  });
+
+  const cases: ReadonlyArray<readonly [string, () => void, Readonly<Record<string, unknown>>]> = [
+    ['an enabled craft', () => undefined, {}],
+    ['the expansion Capybara mode', () => { mock.session.expansion = 'capybara'; }, { smallShipId: 'capybara-small' }],
+    ['a disabled base Capybara', () => { mock.session.capybaraEnabled = false; }, { smallShipId: 'capybara-small' }],
+    ['malformed stored craft state', () => {
+      mock.session.smallShipStates = { gorgoneion: { ...emptySmallShipState('gorgoneion'), population: 'spoofed' } };
+    }, {}],
+    ['a host that is not active', () => undefined, { hostShipId: 'dione' }],
+  ];
+  it.each(cases)('during %s', async (_label, arrange, patch) => {
+    arrange();
+    await expect(setSmallShipDocking.run(request({
+      ...dockingBase, requestId: 'dock-outsider', ...patch,
+    }, 'outsider'))).rejects.toMatchObject({ code: 'permission-denied', message: 'Join the session first.' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+});

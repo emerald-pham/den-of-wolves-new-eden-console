@@ -324,10 +324,11 @@ export const readEndeavourResearchWorkspace = onCall<{ sessionId?: unknown }>(
         tx.get(constructionRef), tx.get(ecmRef),
       ]);
       if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      // #660: the Scientist is authorized before the phase is read, so a non-member learns nothing about it.
+      const authority = await requireCurrentScientist(tx, session, actor, sessionId, uid);
       if (session.get('phase') !== 'active') {
         throw new HttpsError('failed-precondition', 'Endeavour research is available only during active gameplay.');
       }
-      const authority = await requireCurrentScientist(tx, session, actor, sessionId, uid);
       return readPrivateState(sessionId, session, research, cadence, fieldUpgrades, construction, ecm,
         authority.shepherdOre, authority.shepherdMaterials);
     });

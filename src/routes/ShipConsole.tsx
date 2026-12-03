@@ -224,6 +224,9 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
     ? Object.values(session.shipCounterRulingNotes?.[ship.id] ?? {}).filter((note) =>
       note.cycle === session.currentTurn)
     : [];
+  // Mirrors the server's mutiny admission (functions/src/mutiny.ts isShipInMutiny).
+  const mutiny = ship ? session?.shipMutinies?.[ship.id] : undefined;
+  const inMutiny = mutiny?.status === 'active' || (unrest >= 8 && mutiny?.status !== 'resolved');
   const hasConsoleWorkspace = Boolean(ship && consoleRole && ship.roles.some(role => role.id === consoleRole.id));
   const canClaimConsoleRole = Boolean(
     session && me && mode === 'console' && ship && consoleRole && validRole && roleEnabled &&
@@ -692,10 +695,15 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
                   <ResourceIcon id="unrest" label="Civil Unrest" />
                   <OverflowTicker text="Civil Unrest" />
                 </span>
-                {unrest > 7 ? (
+                {inMutiny ? (
+                  <div className="ship-unrest__failure" role="status" aria-label={`${ship.name} mutiny`}>
+                    <strong>Mutiny // unrest {unrest}</strong>
+                    <span>At unrest 8 the crew mutinies: this ship can't act until the facilitator installs a new captain. The facilitator then lowers unrest by 1 to 3.</span>
+                  </div>
+                ) : unrest > 7 ? (
                   <div className="ship-unrest__failure">
-                    <strong>Unrest telemetry failure</strong>
-                    <span>Reading exceeds rated maximum // console functions nominal</span>
+                    <strong>Unrest {unrest} // new captain in command</strong>
+                    <span>The ship can act again, but any further rise in unrest starts a new mutiny.</span>
                   </div>
                 ) : <strong>{unrest} / 7</strong>}
               </div>
@@ -727,6 +735,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           shipName={ship.name}
           shipCoordinate={shipCoordinate}
           redAlertActive={session.fleetRedAlert?.active === true}
+          pursuitEmergencyWindowStatus={session.pursuitEmergencyWindow?.status}
           {...(fleetGroupId && session.playerDiscovery?.groupId === fleetGroupId &&
             session.playerDiscovery.pursuitValue !== undefined
             ? { pursuitValue: session.playerDiscovery.pursuitValue }
