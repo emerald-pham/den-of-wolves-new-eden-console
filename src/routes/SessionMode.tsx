@@ -20,6 +20,9 @@ import { awaitsFleetPlacement } from '@/lib/fleetPart';
 
 /** The server's own refusal while a member waits to be placed (#654). */
 const PRESS_HELD_REASON = 'Press opens once the facilitator places you in your part of the fleet.';
+/** Why a member held for placement during a split fleet sees no part's broadcasts (#654). */
+const HELD_FOR_PLACEMENT_STATUS = 'The fleet is split. The facilitator will place you with a ship and give you a role. ' +
+  'Until then you hear no part\u2019s broadcasts.';
 
 const MODE_LABELS: Record<ConsoleMode, string> = {
   gm: 'GM',
@@ -213,6 +216,13 @@ export function FleetRoster({
           />
         </label>
       </header>
+
+      {pressHeldForPlacement && (
+        // Table parity (A2): the held member's ticker and roster are empty by design (#654).
+        <p className="fleet-roster__held cic-frame" role="status" aria-label="Awaiting placement">
+          {HELD_FOR_PLACEMENT_STATUS}
+        </p>
+      )}
 
       {escapeNotice && (
         <section className="role-brief-link cic-frame" aria-label="Your ship">

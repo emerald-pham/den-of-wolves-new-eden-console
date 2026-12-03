@@ -11,6 +11,8 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { PDF_ROLE_CONSOLE } from '@/data/pdfConsoles';
 import './PdfNewsRelayPanel.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
+import { fleetPartShipNames } from '@/lib/fleetPartName';
 
 const PDF_COLONEL_ROLE_ID = PDF_ROLE_CONSOLE.roleId;
 const MAX_RELAY_LENGTH = 240;
@@ -44,6 +46,8 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
     (me.assignedRoleId === PDF_COLONEL_ROLE_ID || me.seatId === PDF_COLONEL_ROLE_ID) &&
     (!me.assignedRoleId || !me.seatId || me.assignedRoleId === me.seatId);
   const groupId = me?.fleetGroupId ?? '';
+  // Table parity (A3): the relay names the reader's part by its ships, never the group id.
+  const partShipIds = readerFleetPartShipIds(session);
   const authorized = enabled && isPdfColonel && !!session && session.phase === 'active' &&
     me?.sessionId === session.id && /^fleet-[1-9][0-9]*$/.test(groupId);
   const ready = authorized && connection === 'live' && freshness === 'server';
@@ -94,8 +98,8 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
       updateDraft('');
       setHandToPress(false);
       setNotice(reply.handedToPress
-        ? `Relayed to ${reply.groupId}. Handed to the Press; the Press decides whether to publish it.`
-        : `Relayed to ${reply.groupId}. Not handed to the Press.`);
+        ? 'Relayed to your part of the fleet. Handed to the Press; the Press decides whether to publish it.'
+        : 'Relayed to your part of the fleet. Not handed to the Press.');
     } catch (cause) {
       if (activeKey.current !== key) return;
       setError(caughtErrorMessage(cause, 'The P.D.F. news relay failed. Your draft is kept.'));
@@ -106,7 +110,8 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
 
   return <section className="console-workspace__section pdf-news-relay" aria-labelledby="pdf-news-relay-title">
     <h3 id="pdf-news-relay-title">P.D.F. Colonel news relay</h3>
-    <p>Relay news to your current fleet group ({groupId}) outside Wolf attacks. Group replies appear in the fleet group panel.</p>
+    <p>Relay news to {partShipIds ? `your part of the fleet (${fleetPartShipNames(partShipIds)})` : 'the whole fleet'} outside
+      Wolf attacks. Group replies appear in the fleet group panel.</p>
     {!ready && <p role="status">Reconnect and refresh current P.D.F. Colonel authority to relay news.</p>}
     <label className="pdf-news-relay__field" htmlFor="pdf-news-relay-text">News for your current fleet group</label>
     <textarea id="pdf-news-relay-text" maxLength={MAX_RELAY_LENGTH} value={draft} disabled={busy}
