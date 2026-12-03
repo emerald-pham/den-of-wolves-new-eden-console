@@ -4,9 +4,8 @@ import {
   pursuitDistanceForCoordinate,
   pursuitStatusForScore,
 } from '@/data/pursuit';
-import type { PursuitSiteRule } from '@/types/game';
+import type { PursuitGroupChange, PursuitSiteRule } from '@/types/game';
 import LiveChangeRegion from './LiveChangeRegion';
-import type { PursuitGroupChange } from '@/types/game';
 import { pursuitChangeReceipt } from '@/lib/pursuitReceipt';
 
 interface PursuitTrackerProps {
