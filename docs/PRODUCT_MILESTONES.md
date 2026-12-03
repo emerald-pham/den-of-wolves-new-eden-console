@@ -1532,3 +1532,37 @@ independent typography review signed off the candidate. Not met in this
 candidate: the #654 Nebula workspace and debrief candidate groups for a held
 reader arrive with batch B (#613, risk review 4 R4-S1). Exact-commit CI,
 deployment and gameplay on the live site are not yet verified.
+
+### Batch B release candidate — 2026-12-03
+
+Version 0.5.93 is the batch B release candidate, built as one integration
+branch (`integration/batch-b-20261203`) on the live 0.5.92 release. It ships:
+
+- Each ship's Deep Nebula die rolled in the open: the part of the fleet that
+  jumps reads every face on the Deep Nebula panel and in the debrief, live and
+  closed, while the scouting bonus, the earlier-loss count and the total stay
+  server-only (#613, 613-A-parity, table parity B1).
+- Nebula preparation explained on the panel, the scout report and the debrief,
+  larger panel labels, and the lost crew's face, mark and reason on its loss
+  screen, after a reload too (#613).
+- The facilitator's live debrief audit with every face, and no Deep Nebula
+  results for a member held for placement mid-split (#613; batch C R4-S1).
+- The candidate path without its dead Station Reactor action (#589).
+- Tooling: `proofs:affected` (#657), safe emulator rows and the PC10.1 native
+  proofs in CI (#625, a workflow change the owner authorized), the PT2B and
+  PT2C consumer contracts (#135), and a native Base and Capybara isolation run
+  (#88, C5).
+
+The catalog reads 715/751 (95.21%), unchanged since 0.5.92; no prompt status
+changed in this batch.
+
+Per-ticket acceptance, the risk reviews and their repairs, recorded
+assumptions, the deploy window, changed tests, the native rerun-or-waiver
+record (S9) and follow-ups are in the
+[batch B 0.5.93 execution record](BATCH_B_0_5_93_EXECUTION_RECORD.md).
+
+Risk reviews 1 to 5 closed with approval (review 1 after a fix round), and
+the release risk review 6 approved the merged head `3b0e4785f`; its S14
+Capybara reruns are in the record. The independent typography review is
+pending on this candidate. Exact-commit CI, deployment and gameplay on the live site are
+not yet verified.
