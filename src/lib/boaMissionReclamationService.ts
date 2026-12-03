@@ -4,6 +4,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { currentBoaReclamationStation } from './boaReclamationStation';
 import type {
   BoaMissionReclamationChoiceReply,
+  BoaMissionReclamationClearReason,
   BoaMissionReclamationLapseReason,
   BoaMissionReclamationWorkspaceReply,
 } from '../../functions/src/boaMissionReclamationContract';
@@ -21,6 +22,7 @@ const ID = /^[\w-]{1,128}$/;
 const LAPSE_REASONS: readonly BoaMissionReclamationLapseReason[] = [
   'boa-control-changed', 'recycler-unavailable', 'recycler-not-on-mission', 'location-changed',
 ];
+const CLEAR_REASONS: readonly BoaMissionReclamationClearReason[] = ['kept-arrival-has-choice', 'site-mission-started'];
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
@@ -105,9 +107,25 @@ function parseWorkspace(value: unknown, expected: Readonly<{
       reason: raw.reason as BoaMissionReclamationLapseReason,
     };
   });
+  // #620: absent from servers before the regroup clearance line.
+  if (value.clearedChoices !== undefined && !Array.isArray(value.clearedChoices)) {
+    throw new Error('The Boa mission workspace changed. Refresh before making a choice.');
+  }
+  const clearedChoices = (value.clearedChoices ?? []).map((raw: unknown) => {
+    if (!isRecord(raw) || !ID.test(String(raw.missionOpportunityId)) || typeof raw.siteName !== 'string' ||
+        raw.siteName.length === 0 || !/^\d{4}$/.test(String(raw.coordinate)) ||
+        !/^[A-M]-\d+$/.test(String(raw.taskOpportunityId)) || !CLEAR_REASONS.includes(raw.reason as never)) {
+      throw new Error('A cleared Boa mission choice is malformed. Refresh the Boa workspace.');
+    }
+    return {
+      missionOpportunityId: raw.missionOpportunityId as string, siteName: raw.siteName,
+      coordinate: raw.coordinate as string, taskOpportunityId: raw.taskOpportunityId as string,
+      reason: raw.reason as BoaMissionReclamationClearReason,
+    };
+  });
   return { status: 'available', sessionId: expected.sessionId, actorUid: expected.actorUid,
     groupId: expected.groupId, hostShipId: expected.hostShipId, controlRevision: expected.controlRevision,
-    cycle: expected.cycle, opportunities, lapsedChoices };
+    cycle: expected.cycle, opportunities, lapsedChoices, clearedChoices };
 }
 
 /** The workspace binds to the Boa station that read it; a station that moved while loading is refused. */

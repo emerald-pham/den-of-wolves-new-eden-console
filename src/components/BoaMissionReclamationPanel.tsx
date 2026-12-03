@@ -17,6 +17,7 @@ import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   halvedBoaReclamationDifficulty,
+  type BoaMissionReclamationClearReason,
   type BoaMissionReclamationLapseReason,
   type BoaMissionReclamationWorkspaceOpportunity,
   type BoaMissionReclamationWorkspaceReply,
@@ -27,6 +28,11 @@ const LAPSE_EXPLANATIONS: Readonly<Record<BoaMissionReclamationLapseReason, stri
   'boa-control-changed': 'Boa control changed after the choice',
   'recycler-unavailable': 'the Boa Recycler was not active at the deal',
   'location-changed': 'the fleet location changed before the deal',
+};
+/** #620: why a fleet regroup cleared a pre-deal choice, and what the fleet keeps at that system. */
+const CLEAR_EXPLANATIONS: Readonly<Record<BoaMissionReclamationClearReason, string>> = {
+  'kept-arrival-has-choice': 'the fleet regrouped here and keeps one away mission at this system, which already has a Boa choice',
+  'site-mission-started': 'the fleet regrouped here and has already started this system’s away mission, so no second one is dealt',
 };
 import type { ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 
@@ -198,6 +204,10 @@ export default function BoaMissionReclamationPanel({ control, docking }: Props) 
     {authorityReady && !loading && !error && workspace?.lapsedChoices.map((lapsed) =>
       <p role="status" key={`lapsed-${lapsed.missionOpportunityId}`}>
         Boa’s {lapsed.taskOpportunityId} choice for {lapsed.siteName} // {lapsed.coordinate} lapsed because {LAPSE_EXPLANATIONS[lapsed.reason]}. The mission was dealt without the Boa adjustment or Scrap replacement.
+      </p>)}
+    {authorityReady && !loading && !error && workspace?.clearedChoices?.map((cleared) =>
+      <p role="status" key={`cleared-${cleared.missionOpportunityId}`}>
+        Boa’s {cleared.taskOpportunityId} choice for {cleared.siteName} // {cleared.coordinate} was cleared because {CLEAR_EXPLANATIONS[cleared.reason]}.
       </p>)}
     {authorityReady && !loading && !error && workspace?.opportunities.length === 0 &&
       <p role="status">No unstarted mission-card opportunity is waiting at Boa’s current fleet location. Return after the group reaches a new system.</p>}
