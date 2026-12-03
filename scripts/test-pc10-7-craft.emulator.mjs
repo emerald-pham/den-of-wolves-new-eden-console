@@ -25,6 +25,10 @@
 //      per cycle;
 //   3. #606: the GM's ordinary facilitator movement takes Shepherd to the Ring
 //      and the GM's ordinary one-step ship counter brings its materials to ten.
+//      After the repair the same facilitator movement returns Shepherd to the
+//      fleet's system: since #646 a cycle advance is held while a fleet group
+//      has ships in more than one system, and this proof needs Shepherd in the
+//      attacked group, as it was when the proof was written.
 // Dice are not seeded.
 //
 // Run: `npm run emulators:configure -- auto` (never row 6 on this machine),
@@ -138,6 +142,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-craft' })) {
             await f.db.doc(`sessions/${f.sessionId}/serverState/endeavourResearch`)
               .set(Object.fromEntries(TRACKS.map(track => [track, 4])));
             await grant(f, driver, 'shepherd');
+            const fleetSystem = (await f.db.doc(`sessions/${f.sessionId}/serverState/navigation`).get())
+              .get('shipGalacticCoordinates').shepherd;
             await driver.command(f.gm, 'moveShipToLocation', { instanceId: f.instanceId, shipId: 'shepherd',
               destination: RING, requestId: randomUUID(), expectedRevision: await vesselRevision(f, 'shepherd') });
             const start = (await f.session.get()).get('shipResources').shepherd;
@@ -149,6 +155,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-craft' })) {
             await ringAction(scientist, 'contribute-research', { trackIds: TRACKS });
             const repaired = await ringAction(engineer, 'commit-engineering-shuttle', { shuttleId: 'black-sheep' });
             record.ringRepair = { status: repaired.status, summary: repaired.summary };
+            // #646 holds the cycle advance while Shepherd sits alone at the Ring.
+            await driver.command(f.gm, 'moveShipToLocation', { instanceId: f.instanceId, shipId: 'shepherd',
+              destination: fleetSystem, requestId: randomUUID(), expectedRevision: await vesselRevision(f, 'shepherd') });
             await grant(f, driver, 'aegis');
           },
         });
