@@ -22,7 +22,7 @@ const authority = (code: 'N' | 'O' | 'P' = 'N'): CandidateAuthority => ({
 const empty = (): CandidateState => ({ revision: 0, sites: {} });
 const command = (action: CandidateAction['action'], extra: Record<string, unknown> = {}) =>
   parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
-    expectedGroupId: 'fleet-1', code: action === 'nebula-jump' ? 'O' : action === 'contribute-reactor' ? 'P' : 'N',
+    expectedGroupId: 'fleet-1', code: action === 'nebula-jump' ? 'O' : 'N',
     coordinate: '6798', action, ...extra });
 
 describe('candidate source calculations and explicit choices', () => {
@@ -276,17 +276,18 @@ describe('candidate source calculations and explicit choices', () => {
     expect(candidateWorkspace(gm, state).paths[0]?.nextActor).toMatch(/sabotage/i);
     expect(candidateWorkspace(gm, state).paths[0]?.nextActor).not.toMatch(/Wolf|stop/i);
   });
-  // srvfix3 finding 5: the candidate path's own Station Reactor branch was unreachable (the callable skips P
-  // sites) and would have ended an activation as a fleet loss. It is deleted. Its two resolver tests retire
-  // against ancientStationReactorCallable.test.ts, which owns the live Reactor path: "commits a liberated
-  // Station Reactor contribution once and replays it after a lost acknowledgement", "refuses every ineligible
-  // or unentitled Reactor contribution without a write", "counts a damaged Reactor at its reduced printed
-  // capacity" and "activates New Eden Station once when committed Reactor charge reaches the printed 18";
-  // and against candidatePathsCallable.test.ts "offers no candidate-path Station view or Reactor contribution,
-  // even with a stored liberation marker".
-  it('refuses a Reactor contribution, which the Station takes on its own Reactor path (srvfix3 finding 5)', () => {
-    expect(() => resolveCandidateAction(authority('P'), empty(), command('contribute-reactor', { shipId: 'aegis' })))
-      .toThrow(/own Reactor path/i);
+  // #589: the candidate path carries no Station (P) Reactor action at all. srvfix3 finding 5 deleted the
+  // resolver's unreachable Reactor branch but left a refusal stub behind a parseable `contribute-reactor`
+  // action; both go. The retired resolver test "refuses a Reactor contribution, which the Station takes on its
+  // own Reactor path (srvfix3 finding 5)" keeps its intent here and in candidatePathsCallable.test.ts "offers
+  // no candidate-path Station view or Reactor contribution, even with a stored liberation marker"; the live
+  // Reactor path stays owned by ancientStationReactorCallable.test.ts ("commits a liberated Station Reactor
+  // contribution once and replays it after a lost acknowledgement", "refuses every ineligible or unentitled
+  // Reactor contribution without a write").
+  it('accepts no candidate-path Reactor contribution: the Station takes Reactors on its own path (#589)', () => {
+    expect(() => parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', code: 'P', coordinate: '6798', action: 'contribute-reactor', shipId: 'aegis' }))
+      .toThrow(/known candidate action/i);
   });
   it('never authorizes an undiscovered candidate, a foreign group, or terminal new action', () => {
     const a = authority();
