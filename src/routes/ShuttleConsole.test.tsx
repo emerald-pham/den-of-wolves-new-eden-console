@@ -171,6 +171,7 @@ vi.mock('@/lib/pressDispatchService', () => ({
 vi.mock('@/lib/firestore', async (importOriginal) => ({
   ...(await importOriginal<typeof FirestoreModule>()),
   subscribeConnectedPlayers: vi.fn(() => vi.fn()),
+  subscribeSessionPlayers: vi.fn(() => vi.fn()),
   subscribeShuttleDeparture: vi.fn((_sessionId, _shuttleId, onDeparture) => {
     onDeparture(null);
     return vi.fn();
@@ -178,7 +179,7 @@ vi.mock('@/lib/firestore', async (importOriginal) => ({
 }));
 const { dismissPressDispatch, publishPressDispatch } = await import('@/lib/pressDispatchService');
 const { releaseConsoleRole, selectConsoleRole } = await import('@/lib/sessionService');
-const { subscribeConnectedPlayers } = await import('@/lib/firestore');
+const { subscribeConnectedPlayers, subscribeSessionPlayers } = await import('@/lib/firestore');
 const { subscribeShuttleDeparture } = await import('@/lib/firestore');
 const { requestScout } = await import('@/lib/scoutRequestService');
 
@@ -311,6 +312,8 @@ beforeEach(() => {
   vi.mocked(dismissPressDispatch).mockResolvedValue(undefined);
   vi.mocked(subscribeConnectedPlayers).mockReset();
   vi.mocked(subscribeConnectedPlayers).mockReturnValue(vi.fn());
+  vi.mocked(subscribeSessionPlayers).mockReset();
+  vi.mocked(subscribeSessionPlayers).mockReturnValue(vi.fn());
   vi.mocked(subscribeShuttleDeparture).mockReset();
   vi.mocked(subscribeShuttleDeparture).mockImplementation((_sessionId, _shuttleId, onDeparture) => {
     onDeparture(null);
@@ -3710,9 +3713,10 @@ it('offers the exact cargo retry for every outcome the command module keeps unse
 
 // #624: with its printed owner's role unseated, a craft whose custody names
 // someone else has nobody to hand it back to. The facilitator's Reclaim control
-// leaves it with no holder, so it must be offered even while the holder is the
-// stored owner; with the owner seated it stays hidden as before.
-it('offers the facilitator Reclaim control for a craft whose printed owner role nobody holds', async () => {
+// leaves it with no holder, so it is offered even while the holder is the
+// stored owner. The full GM roster decides (a disconnected owner still holds
+// the role), and nothing is offered before that roster has loaded.
+it('offers the facilitator Reclaim control only once the GM roster shows nobody holds the printed owner role', async () => {
   const user = userEvent.setup();
   const state = useSessionStore.getState();
   state.setSession({
@@ -3726,28 +3730,43 @@ it('offers the facilitator Reclaim control for a craft whose printed owner role 
   state.setSessionSnapshotFreshness('server');
   const captain = { ...state.me!, uid: 'u3', role: 'player' as const, displayName: 'Captain',
     assignedRoleId: 'dione-captain', activeConsoleRoleId: 'dione-captain' };
-  let roster = [state.me!, captain];
   vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
-    onPlayers(roster);
+    onPlayers([state.me!, captain]);
     return vi.fn();
   });
-  const view = render(<MemoryRouter initialEntries={['/shuttles/snn-press-shuttle']}><Routes>
+  const renderConsole = () => render(<MemoryRouter initialEntries={['/shuttles/snn-press-shuttle']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
+  const reclaim = () => within(screen.getByRole('region', { name: 'Shuttle control' }))
+    .queryByRole('button', { name: 'Reclaim control' });
 
-  const control = screen.getByRole('region', { name: 'Shuttle control' });
-  await user.click(within(control).getByRole('button', { name: 'Reclaim control' }));
+  // The roster listener has started but no server roster has arrived.
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([]);
+    return vi.fn();
+  });
+  let view = renderConsole();
+  expect(reclaim()).not.toBeInTheDocument();
+  view.unmount();
+
+  // A disconnected Press Officer still holds the role.
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([state.me!, captain, { ...captain, uid: 'u4', displayName: 'Reporter', connected: false,
+      assignedRoleId: 'press-officer', activeConsoleRoleId: 'press-officer' }]);
+    return vi.fn();
+  });
+  view = renderConsole();
+  expect(reclaim()).not.toBeInTheDocument();
+  view.unmount();
+
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([state.me!, captain]);
+    return vi.fn();
+  });
+  renderConsole();
+  await user.click(reclaim()!);
   await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'transferShuttleControlCommand', payload: {
     sessionId: 's1', requestId: expect.any(String), shuttleId: 'snn-press-shuttle',
     action: 'reclaim', expectedRevision: 2,
   } }]));
-  view.unmount();
-
-  roster = [state.me!, captain, { ...captain, uid: 'u4', displayName: 'Reporter',
-    assignedRoleId: 'press-officer', activeConsoleRoleId: 'press-officer' }];
-  render(<MemoryRouter initialEntries={['/shuttles/snn-press-shuttle']}><Routes>
-    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
-  </Routes></MemoryRouter>);
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' }))
-    .queryByRole('button', { name: 'Reclaim control' })).not.toBeInTheDocument();
 });

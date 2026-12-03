@@ -1680,7 +1680,8 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
     const rangeActors = range ? actors(range.actors) : null;
     const rangeStatuses = ['pending', 'targets-required', 'committed', 'passed', 'unavailable', 'auto-passed'];
     const rangeReasons = ['automatic-progress-pending', 'no-configured-executive-officer', 'no-configured-admiral',
-      'no-current-executive-officer', 'no-current-admiral', 'malformed-current-range', 'aegis-in-other-part'];
+      'no-current-executive-officer', 'no-current-admiral', 'malformed-current-range', 'aegis-in-other-part',
+      'lock-holder-not-operator'];
     if (!range || !rangeActors || !ranges.includes(String(range.range)) || !rangeStatuses.includes(String(range.status)) ||
         (range.actionCount !== undefined && (!Number.isSafeInteger(range.actionCount) || (range.actionCount as number) < 0)) ||
         (range.selectedActionCount !== undefined && (!Number.isSafeInteger(range.selectedActionCount) ||
@@ -2907,6 +2908,21 @@ function shuttleControl(value: unknown): NonNullable<GameSession['shuttleControl
   }));
 }
 
+/** #630: the facilitator's record of craft lost with destroyed ships; malformed entries are dropped. */
+function lostShuttles(value: unknown): NonNullable<GameSession['lostShuttles']> {
+  const stored = recordValue(value);
+  if (!stored) return {};
+  const knownShuttleIds = new Set(SHUTTLECRAFT.map((shuttle) => shuttle.id));
+  return Object.fromEntries(Object.entries(stored).flatMap(([shuttleId, entry]) => {
+    const raw = recordValue(entry);
+    const parsedShuttleId = parseEntityId('shuttle', shuttleId);
+    const destroyedHostShipId = raw ? parseEntityId('vessel', raw.destroyedHostShipId) : undefined;
+    if (!raw || !knownShuttleIds.has(shuttleId) || parsedShuttleId !== shuttleId || raw.shuttleId !== shuttleId ||
+        !destroyedHostShipId || typeof raw.lostAt !== 'string' || !raw.lostAt) return [];
+    return [[shuttleId, { shuttleId: parsedShuttleId, destroyedHostShipId, lostAt: raw.lostAt }]];
+  }));
+}
+
 function retainedShuttles(value: unknown): NonNullable<GameSession['retainedShuttles']> {
   const stored = recordValue(value);
   if (!stored) return {};
@@ -3672,6 +3688,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     warriorRepairDrones: warriorRepairDrones(data.warriorRepairDrones),
     ...(currentHighwallMining ? { highwallMining: currentHighwallMining } : {}),
     retainedShuttles: retained,
+    lostShuttles: lostShuttles(data.lostShuttles),
     attackScrapPickups: attackScrapPickups(data.attackScrapPickups),
     ...boaReclamationPendingField(data.boaReclamationPending),
     ...(quarantine ? { quarantineDocking: quarantine } : {}),

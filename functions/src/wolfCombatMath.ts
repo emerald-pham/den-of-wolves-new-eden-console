@@ -631,6 +631,8 @@ export function resolveWolfRange(
   roster: readonly WolfCombatShip[],
   random: WolfRandomInt = secureRandomInt,
   targetShiftPlan?: WolfRangeTargetShiftPlan,
+  /** #635: actions a facilitator released; each may resolve with no target, its hits unused. */
+  releasedActionIds: readonly string[] = [],
 ): { readonly roster: readonly WolfCombatShip[]; readonly receipt: WolfRangeReceipt } {
   if (range !== 'long-range' && range !== 'medium-range' && range !== 'short-range') {
     throw new Error('Unknown Wolf combat range.');
@@ -693,7 +695,8 @@ export function resolveWolfRange(
     }
     const successfulHits = hasDice ? roll.successes : 1;
     const requiredTargets = Math.min(successfulHits, action.maxTargets, legalTargetIds.size);
-    if (targetInstanceIds.length !== requiredTargets) {
+    const releasedUnassigned = targetInstanceIds.length === 0 && releasedActionIds.includes(action.actionId);
+    if (targetInstanceIds.length !== requiredTargets && !releasedUnassigned) {
       throw new Error('A Wolf action must assign one target per generated hit, up to distinct live legal contacts.');
     }
     if (new Set(targetInstanceIds).size !== targetInstanceIds.length) {
@@ -782,6 +785,8 @@ export function resolveLockedWolfRange(input: Readonly<{
   assignments: readonly WolfRangeAssignment[];
   roster: readonly WolfCombatShip[];
   targetShiftPlan?: WolfRangeTargetShiftPlan;
+  /** #635: actions whose locked dice a facilitator released with no target assignment (635-A1). */
+  releasedActionIds?: readonly string[];
 }>): { readonly roster: readonly WolfCombatShip[]; readonly receipt: WolfRangeReceipt } {
   const actions = input.actions.filter(action => action.range === input.range);
   if (input.locked.range !== input.range || input.locked.dice.length !== actions.length ||
@@ -819,6 +824,7 @@ export function resolveLockedWolfRange(input: Readonly<{
       return sample;
     },
     input.targetShiftPlan,
+    input.releasedActionIds,
   );
   const lockedReceipt = input.locked.dice.map(({ actionId, sourceId, range, rolls, successes, damage }) => ({
     actionId, sourceId, range, rolls, successes, damage,
