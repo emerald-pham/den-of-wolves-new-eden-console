@@ -605,7 +605,9 @@ import {
 import {
   initialShuttleControl,
   parseShuttleControl,
+  shuttleControlAfterRoleSwaps,
   transferShuttleControl,
+  type ShuttleControlState,
 } from './shuttleControl';
 import {
   parseRetainedShuttles,
@@ -7523,6 +7525,41 @@ function craftLabelForRefusal(shuttleId: string): string {
 }
 
 /**
+ * #630 mutiny custody: before 0.5.92 a captain swap moved the roles but left
+ * their craft custody naming the former role holder. A custody whose stored
+ * owner no longer holds the craft's role is read as that swap only when the
+ * stored owner and the role's one current holder are the two players of a
+ * recorded, resolved captain swap: one is the ship's installed command captain
+ * holding its captain role, and both now hold roles of that ship. The craft then
+ * goes with the role as `shuttleControlAfterRoleSwaps` moves it. Any other
+ * mismatch is left for the destruction check to refuse.
+ */
+function shuttleControlAfterRecordedMutinySwaps(
+  session: DocumentSnapshot,
+  roster: readonly DocumentSnapshot[],
+  control: ShuttleControlState,
+): ShuttleControlState {
+  const mutinies = isRecord(session.get('shipMutinies')) ? session.get('shipMutinies') as Record<string, unknown> : {};
+  const captains = isRecord(session.get('shipCommandCaptains'))
+    ? session.get('shipCommandCaptains') as Record<string, unknown> : {};
+  const roleOf = new Map(roster.map((player) => [player.id, shuttleOwnerRoleForPlayer(player)]));
+  const recordedSwap = (staleOwnerUid: string, currentOwnerUid: string): boolean =>
+    Object.entries(captains).some(([shipId, captainUid]) =>
+      (captainUid === staleOwnerUid || captainUid === currentOwnerUid) &&
+      parseShipMutiny(mutinies[shipId])?.status === 'resolved' &&
+      roleOf.get(captainUid) === captainRoleForShip(shipId) &&
+      shipForRole(roleOf.get(staleOwnerUid)) === shipId && shipForRole(roleOf.get(currentOwnerUid)) === shipId);
+  const swaps = Object.values(control).flatMap((entry) => {
+    if (!roleOf.has(entry.ownerUid) || roleOf.get(entry.ownerUid) === entry.ownerRoleId) return [];
+    const holders = roster.filter((player) => roleOf.get(player.id) === entry.ownerRoleId);
+    if (holders.length !== 1 || !recordedSwap(entry.ownerUid, holders[0]!.id)) return [];
+    return [{ shuttleId: entry.shuttleId, roleId: entry.ownerRoleId, fromUid: entry.ownerUid, toUid: holders[0]!.id }];
+  });
+  return Object.assign({}, ...swaps.map(({ shuttleId, ...swap }) =>
+    shuttleControlAfterRoleSwaps({ [shuttleId]: control[shuttleId]! }, [swap])));
+}
+
+/**
  * #611: every ship destruction path (Wolf attack finalization, facilitator
  * damage, a maintenance riot and jump damage) handles the craft aboard the same
  * way (assumptions PC10.5-596-A1 and PC10.7-611-A1):
@@ -7568,7 +7605,7 @@ function retainedShuttleTransitionForDestruction(
     return roleId ? [{ uid: player.id, roleId }] : [];
   });
   const enabledDockedIds = new Set(rawDockings.map((docking) => docking.shuttleId));
-  const control = storedControl === undefined
+  const parsedControl = storedControl === undefined
     ? initialShuttleControl(
       roleOwnedCraftForRoles(activeRoleIds).filter((craft) =>
         craft.kind === 'shuttle' && enabledDockedIds.has(craft.id)),
@@ -7576,7 +7613,7 @@ function retainedShuttleTransitionForDestruction(
     )
     : parseShuttleControl(storedControl);
   const retained = parseRetainedShuttles(session.get('retainedShuttles'));
-  if (!control || !retained) {
+  if (!parsedControl || !retained) {
     throw commandError(
       'failed-precondition',
       'The authoritative shuttle custody state cannot preserve craft during destruction.',
@@ -7585,6 +7622,7 @@ function retainedShuttleTransitionForDestruction(
   }
   const roster = players.filter((player) =>
     player.exists && player.get('role') === 'player' && !isKickedRecord(player));
+  const control = { ...parsedControl, ...shuttleControlAfterRecordedMutinySwaps(session, roster, parsedControl) };
   const enabledCraft = new Map(roleOwnedCraftForRoles(activeRoleIds)
     .filter((craft) => craft.kind === 'shuttle')
     .map((craft) => [craft.id, craft]));
@@ -43403,6 +43441,16 @@ export const resolveShipMutiny = onCall<{
       const result = resolveShipMutinyState(
         mutiny, unrest, data.reduction, oldCaptain.id, newCaptain.id, data.requestId, serverTime,
       );
+      // #630 mutiny custody: the swap moves each role with the craft printed to it.
+      const storedControl = session.get('shuttleControl');
+      const control = storedControl === undefined ? {} : parseShuttleControl(storedControl);
+      if (!control) {
+        throw commandError('failed-precondition', 'The shuttle control state is malformed.', 'malformed-input');
+      }
+      const swappedCraft = shuttleControlAfterRoleSwaps(control, [
+        { roleId: captainRoleId, fromUid: oldCaptain.id, toUid: newCaptain.id },
+        { roleId: priorRoleId, fromUid: newCaptain.id, toUid: oldCaptain.id },
+      ]);
       const alerts = { ...(session.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
       delete alerts[data.shipId];
       writes.update(oldCaptain.ref, {
@@ -43431,6 +43479,8 @@ export const resolveShipMutiny = onCall<{
         [`shipUnrest.${data.shipId}`]: result.unrest,
         [`shipMutinies.${data.shipId}`]: result.mutiny,
         [`shipCommandCaptains.${data.shipId}`]: newCaptain.id,
+        ...Object.fromEntries(Object.entries(swappedCraft).map(([shuttleId, entry]) =>
+          [`shuttleControl.${shuttleId}`, entry])),
         unrestAlerts: alerts, setupRevision: setupRevisionAfter,
         ...vesselActionRevisionPatch(data.shipId, revision),
         updatedAt: FieldValue.serverTimestamp(),
