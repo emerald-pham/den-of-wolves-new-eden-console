@@ -18,6 +18,7 @@ import {
 import type { FleetGroupRecord } from './fleetGroups';
 import type {
   BoaMissionReclamationChoiceReply,
+  BoaMissionReclamationClearedChoice,
   BoaMissionReclamationLapsedChoice,
   BoaMissionReclamationLapseReason,
   BoaMissionReclamationTaskOpportunity,
@@ -26,6 +27,8 @@ import type {
 
 export type {
   BoaMissionReclamationChoiceReply,
+  BoaMissionReclamationClearedChoice,
+  BoaMissionReclamationClearReason,
   BoaMissionReclamationLapsedChoice,
   BoaMissionReclamationLapseReason,
   BoaMissionReclamationTaskOpportunity,
@@ -309,10 +312,11 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
           }
           return read as unknown as QuerySnapshot;
         }, sessionId, session), { playerUid: actorUid }, { shipIds: ['capybara'] }, FLEET_PART_CONSOLE_REFUSAL);
-        const [navigation, opportunitiesRead, choicesRead] = await Promise.all([
+        const [navigation, opportunitiesRead, choicesRead, clearancesRead] = await Promise.all([
           transaction.get(dependencies.db.doc(`sessions/${sessionId}/serverState/navigation`)),
           transaction.get(dependencies.db.collection(`sessions/${sessionId}/missionOpportunities`)),
           boaChoices.readChoices(rawTransaction as BoaChoiceTransaction, sessionId),
+          boaChoices.readClearances(rawTransaction as BoaChoiceTransaction, sessionId),
         ]);
         const navigationSnapshot = requireDocument(navigation, 'Current navigation');
         if (!navigationSnapshot.exists || !isRecord(navigationSnapshot.get('shipGalacticCoordinates'))) {
@@ -320,7 +324,15 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
         }
         const coordinates = navigationSnapshot.get('shipGalacticCoordinates') as Data;
         const opportunityDocs = requireQuery(opportunitiesRead).docs;
-        if (!choicesRead) fail('failed-precondition', 'The mission opportunity workspace is unavailable.');
+        if (!choicesRead || !clearancesRead) fail('failed-precondition', 'The mission opportunity workspace is unavailable.');
+        // #620: the Recycler's own picks a fleet regroup cleared this cycle, with the reason.
+        const clearedChoices: BoaMissionReclamationClearedChoice[] = clearancesRead.flatMap((clearance) => {
+          const definition = missionCardForCode(clearance.siteCode);
+          return clearance.actorUid === actorUid && clearance.clearedCycle === context.cycle && definition ? [{
+            missionOpportunityId: clearance.opportunityId, siteName: definition.name, coordinate: clearance.coordinate,
+            taskOpportunityId: clearance.taskOpportunityId, reason: clearance.reason,
+          }] : [];
+        });
         const choicesById = choicesRead;
         const recordedIds = new Set(opportunityDocs.filter(({ exists }) => exists).map(({ id }) => id));
         const lapsedChoices: BoaMissionReclamationLapsedChoice[] = [];
@@ -376,7 +388,7 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
         return {
           status: 'available', sessionId, actorUid, groupId: context.groupId,
           hostShipId: context.hostShipId, controlRevision: context.controlRevision,
-          cycle: context.cycle, opportunities, lapsedChoices,
+          cycle: context.cycle, opportunities, lapsedChoices, clearedChoices,
         };
       });
     },
