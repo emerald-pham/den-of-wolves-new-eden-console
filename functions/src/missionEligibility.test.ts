@@ -163,6 +163,56 @@ describe('a regrouped fleet keeps one opportunity per printed mission system (#6
     ]);
   });
 
+  // #620, coordinator ruling (R8-S3): a merged fleet holds one opportunity per
+  // site, whichever group number survives the rejoin. The Shepherd alone
+  // (fleet-2) played 6837 in Cycle 3; the AEGIS part (fleet-1) reached it in
+  // Cycle 4 and survives the rejoin carrying fleet-2 in its lineage.
+  const mergedAt6837: readonly FleetGroupRecord[] = [
+    { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: [], mergedGroupIds: ['fleet-2'] },
+    { id: 'fleet-3', vesselIds: ['dione', 'icebreaker', 'quellon', 'refinery-124'], memberUids: [] }];
+
+  it('retires the surviving group\'s own arrival at a site an absorbed part already played (#620)', () => {
+    const played = arrival('fleet-2', '6837', 'shepherd', 3);
+    const fresh = arrival('fleet-1', '6837', 'aegis', 4);
+    expect(partition([played, fresh], { started: [played.id], groups: mergedAt6837 })).toEqual([
+      { fromId: fresh.id, retiredInto: played.id },
+    ]);
+  });
+
+  it('gives the same one opportunity when the part that played the site survives the rejoin (#620)', () => {
+    const played = arrival('fleet-1', '6837', 'shepherd', 3);
+    const fresh = arrival('fleet-2', '6837', 'aegis', 4);
+    expect(partition([played, fresh], { started: [played.id], groups: mergedAt6837 })).toEqual([
+      { fromId: fresh.id, retiredInto: played.id },
+    ]);
+  });
+
+  it('retires a part moving into a group whose absorbed part already played the site (#620)', () => {
+    const played = arrival('fleet-2', '6837', 'shepherd', 3);
+    const moving = arrival('fleet-3', '6837', 'quellon', 4);
+    const groups: readonly FleetGroupRecord[] = [
+      { id: 'fleet-1', vesselIds: ['aegis', 'shepherd', 'quellon'], memberUids: [], mergedGroupIds: ['fleet-2', 'fleet-3'] },
+      { id: 'fleet-4', vesselIds: ['dione', 'icebreaker', 'refinery-124'], memberUids: [] }];
+    expect(partition([played, moving], { started: [played.id], groups, coordinates: { ...atRegroup, quellon: '6837' } }))
+      .toEqual([{ fromId: moving.id, retiredInto: played.id }]);
+  });
+
+  it('keeps a cycle-scoped Unstable Star arrival when the absorbed part played the site in another cycle (#620)', () => {
+    const coordinates = { ...atRegroup, aegis: '8378', shepherd: '8378' };
+    const played = arrival('fleet-2', '8378', 'shepherd', 3, true);
+    const fresh = arrival('fleet-1', '8378', 'aegis', 4, true);
+    expect(partition([played, fresh], { started: [played.id], groups: mergedAt6837, coordinates })).toEqual([]);
+  });
+
+  it('retires a cycle-scoped Unstable Star arrival when the absorbed part played the site this cycle (#620)', () => {
+    const coordinates = { ...atRegroup, aegis: '8378', shepherd: '8378' };
+    const played = arrival('fleet-2', '8378', 'shepherd', 4, true);
+    const fresh = arrival('fleet-1', '8378', 'aegis', 4, true);
+    expect(partition([played, fresh], { started: [played.id], groups: mergedAt6837, coordinates })).toEqual([
+      { fromId: fresh.id, retiredInto: played.id },
+    ]);
+  });
+
   it('retires a cycle-scoped Unstable Star arrival into the same cycle of the group it joins', () => {
     const coordinates = { ...atRegroup, aegis: '8378', shepherd: '8378' };
     const aegis = arrival('fleet-1', '8378', 'aegis', 4, true);
