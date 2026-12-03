@@ -273,12 +273,48 @@ const calledName = (call) => (ts.isPropertyAccessExpression(call.expression) ? c
   : ts.isIdentifier(call.expression) ? call.expression.text : null);
 
 /**
+ * A Firestore path string: its literal segments, and the names it is built
+ * from (path helpers such as `choicePath(id)`, or a constant), which the
+ * caller resolves to their declarations. A literal counts as a path only when
+ * it holds a `/`, unless `anyLiteral` (the argument of `.doc()` itself).
+ */
+function describePath(node, source, bound, anyLiteral = false, depth = 0) {
+  const found = { segments: new Set(), helpers: new Set() };
+  const merge = (other) => {
+    for (const segment of other.segments) found.segments.add(segment);
+    for (const helper of other.helpers) found.helpers.add(helper);
+  };
+  const inner = unwrap(node);
+  if (!inner || depth > 4) return found;
+  if (ts.isStringLiteralLike(inner) || ts.isTemplateExpression(inner)) {
+    const text = inner.getText(source);
+    if (anyLiteral || text.replace(/\$\{[^}]*\}/g, '').includes('/')) {
+      for (const segment of pathSegments(ts.isTemplateExpression(inner)
+        ? inner.getText(source).replace(/\$\{[^}]*\}/g, '${}') : text)) found.segments.add(segment);
+    }
+    if (ts.isTemplateExpression(inner)) {
+      for (const span of inner.templateSpans) merge(describePath(span.expression, source, bound, false, depth + 1));
+    }
+  } else if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    merge(describePath(inner.left, source, bound, anyLiteral, depth + 1));
+    merge(describePath(inner.right, source, bound, anyLiteral, depth + 1));
+  } else if (ts.isCallExpression(inner) && ts.isIdentifier(inner.expression)) {
+    found.helpers.add(inner.expression.text);
+  } else if (ts.isIdentifier(inner)) {
+    if (bound.has(inner.text)) merge(describePath(bound.get(inner.text), source, bound, anyLiteral, depth + 1));
+    else found.helpers.add(inner.text);
+  }
+  return found;
+}
+
+/**
  * A Firestore reference expression: a `.doc()`/`.collection()` chain, or a
  * call to a helper (such as `navigationStateRef(id)`) that may return one.
- * Returns its literal path segments and the helpers it calls.
+ * Returns its literal path segments, the helpers it calls or is built from,
+ * whether it is a `.doc()`/`.collection()` chain (`builder`), and its text.
  */
 function describeReference(node, source, bound, depth = 0) {
-  const found = { segments: new Set(), helpers: new Set() };
+  const found = { segments: new Set(), helpers: new Set(), builder: false, text: '' };
   if (!node || depth > 4) return found;
   const inner = unwrap(ts.isAwaitExpression(node) ? node.expression : node);
   if (inner && ts.isIdentifier(inner)) {
@@ -291,11 +327,19 @@ function describeReference(node, source, bound, depth = 0) {
     return found;
   }
   if (!REFERENCE_BUILDERS.has(name)) return found;
+  found.builder = true;
+  found.text = inner.getText(source).replace(/\s+/g, ' ');
   for (const segment of firestoreSegments(inner.getText(source))) found.segments.add(segment);
-  // Follow the chain's root, as in `navigationStateRef(id).collection('audit')`.
-  let root = inner.expression;
+  // Follow the chain's root, as in `navigationStateRef(id).collection('audit')`,
+  // and each path argument, as in `db.doc(groupEventPath(id))`.
+  let root = inner;
   while (root && (ts.isPropertyAccessExpression(root) || ts.isCallExpression(root))) {
     if (ts.isCallExpression(root) && ts.isIdentifier(root.expression)) found.helpers.add(root.expression.text);
+    if (ts.isCallExpression(root) && REFERENCE_BUILDERS.has(calledName(root)) && root.arguments.length > 0) {
+      const path = describePath(root.arguments[0], source, bound, true);
+      for (const segment of path.segments) found.segments.add(segment);
+      for (const helper of path.helpers) found.helpers.add(helper);
+    }
     root = root.expression;
   }
   if (root && ts.isIdentifier(root) && bound.has(root.text)) {
@@ -336,13 +380,8 @@ function writtenReferences(statement, source) {
     ts.forEachChild(node, visit);
   };
   visit(statement);
-  const writes = { segments: new Set(), helpers: new Set() };
-  for (const node of written) {
-    const found = describeReference(node, source, bound);
-    for (const segment of found.segments) writes.segments.add(segment);
-    for (const helper of found.helpers) writes.helpers.add(helper);
-  }
-  return writes;
+  return written.map((node) => describeReference(node, source, bound))
+    .filter((found) => found.builder || found.segments.size > 0 || found.helpers.size > 0);
 }
 
 /** The names a statement calls directly (`recordAudit(tx, id)`), for helper writes. */
@@ -356,19 +395,42 @@ function calledNames(statement) {
   return names;
 }
 
-/** The literal path segments of references a function returns, for reference helpers. */
+/**
+ * What a declaration returns or holds, for reference and path helpers: the
+ * literal segments of the references or path strings it returns (or of the
+ * string constant it declares), and the helpers they are built from.
+ */
 function returnedReferences(statement, source) {
-  const segments = new Set();
-  const add = (node) => {
-    for (const segment of firestoreSegments(node.getText(source))) segments.add(segment);
+  const found = { segments: new Set(), helpers: new Set() };
+  const bound = new Map();
+  const merge = (other) => {
+    for (const segment of other.segments) found.segments.add(segment);
+    for (const helper of other.helpers) found.helpers.add(helper);
   };
+  const add = (node) => {
+    for (const segment of firestoreSegments(node.getText(source))) found.segments.add(segment);
+    merge(describePath(node, source, bound));
+    const reference = describeReference(node, source, bound);
+    if (reference.builder) merge(reference);
+  };
+  const bind = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) bound.set(node.name.text, node.initializer);
+    ts.forEachChild(node, bind);
+  };
+  bind(statement);
   const visit = (node) => {
     if (ts.isReturnStatement(node) && node.expression) add(node.expression);
     if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) add(node.body);
     ts.forEachChild(node, visit);
   };
   visit(statement);
-  return segments;
+  if (ts.isVariableStatement(statement)) {
+    for (const declaration of statement.declarationList.declarations) {
+      const value = unwrap(declaration.initializer);
+      if (value && ts.isStringLiteralLike(value)) merge(describePath(value, source, bound, true));
+    }
+  }
+  return found;
 }
 
 const hasModifier = (node, kind) => (ts.canHaveModifiers(node) ? ts.getModifiers(node) ?? [] : [])
@@ -437,7 +499,7 @@ export function analyseModule(path, text, resolveSpecifier) {
     entry.refs = identifiers(statement);
     entry.writes = writtenReferences(statement, source);
     entry.calls = calledNames(statement);
-    entry.returnsRef = returnedReferences(statement, source);
+    entry.returns = returnedReferences(statement, source);
     const exported = hasModifier(statement, ts.SyntaxKind.ExportKeyword);
     const isDefault = hasModifier(statement, ts.SyntaxKind.DefaultKeyword);
     if (ts.isVariableStatement(statement)) {
@@ -575,6 +637,24 @@ function firestoreSegments(text) {
     for (const segment of path.split('/')) if (SEGMENT.test(segment)) segments.add(segment);
   }
   return segments;
+}
+
+const shorten = (text) => (text.length > 90 ? `${text.slice(0, 87)}...` : text);
+
+const TRIGGER = /\bon(?:Schedule|Document\w*|TaskDispatched|MessagePublished|Request|Object\w+)\s*[<(]/;
+const CALLABLE = /\b(?:onCall|auditedOnCall)\s*[<(]/;
+
+/**
+ * Whether an exported declaration is a scheduler or trigger rather than a
+ * callable: it names a trigger builder itself, or (when it is no `onCall`) a
+ * factory it calls does, as `createAutomaticScoutResolver` returns
+ * `onDocumentWritten`.
+ */
+function isTriggerDeclaration(module, entry, declarationsOf) {
+  if (TRIGGER.test(entry.text)) return true;
+  if (CALLABLE.test(entry.text)) return false;
+  return [...(entry.calls ?? [])].some((name) => declarationsOf(module, name)
+    .some(({ entry: factory }) => TRIGGER.test(factory.text) && !CALLABLE.test(factory.text)));
 }
 
 /** Every emulator proof file in the repository, outside dependencies and build output. */
@@ -786,22 +866,6 @@ export async function analyseChange({ root, diff, readOld }) {
     .filter((path) => path !== FUNCTIONS_INDEX && affected.has(`${path}#*`))
     .sort();
 
-  // Projections: Firestore paths an affected declaration may write, directly
-  // or through a reference helper it calls (in its module or imported).
-  const projections = new Set();
-  const helperSegments = (module, helper) => {
-    const imported = module.imports.get(helper);
-    const keys = imported && imported.name !== '*' ? resolveExport(modules, imported.from, imported.name)
-      : module.names.has(helper) ? [`${module.path}#${helper}`] : [];
-    const segments = [];
-    for (const key of keys) {
-      const [path, name] = key.split('#');
-      const owner = modules.get(path);
-      const declaration = owner?.statements.find((other) => other.names.includes(name));
-      if (declaration?.returnsRef) segments.push(...declaration.returnsRef);
-    }
-    return segments;
-  };
   // The declarations a name in `module` resolves to, in it or through imports.
   const declarationsOf = (module, name) => {
     const imported = module.imports.get(name);
@@ -814,26 +878,82 @@ export async function analyseChange({ root, diff, readOld }) {
       return declaration ? [{ module: owner, entry: declaration }] : [];
     });
   };
-  // A changed declaration also writes what the helpers it calls write, in its
-  // module or another, transitively.
-  const visitedWriters = new Set();
-  const addWrites = (module, entry) => {
-    if (!entry.writes || visitedWriters.has(entry)) return;
-    visitedWriters.add(entry);
-    for (const segment of entry.writes.segments) projections.add(segment);
+  // The literal segments a reference or path helper returns, following the
+  // helpers it is built from (`choicePath` -> `choicesPath`), in any module.
+  const helperSegments = (module, helper, seen = new Set()) => {
+    const segments = [];
+    for (const { module: owner, entry } of declarationsOf(module, helper)) {
+      if (seen.has(entry) || !entry.returns) continue;
+      seen.add(entry);
+      segments.push(...entry.returns.segments);
+      for (const next of entry.returns.helpers) segments.push(...helperSegments(owner, next, seen));
+    }
+    return segments;
+  };
+  // Every reference a declaration writes, and the ones its helpers write, in
+  // its module or another, transitively, each with its resolved segments.
+  const eachWrite = (module, entry, path, visit, visited = new Set()) => {
+    if (!entry.writes || visited.has(entry)) return;
+    visited.add(entry);
+    for (const reference of entry.writes) {
+      const segments = new Set(reference.segments);
+      if (module) for (const helper of reference.helpers) for (const segment of helperSegments(module, helper)) segments.add(segment);
+      visit({ reference, segments, entry, path });
+    }
     if (!module) return;
-    for (const helper of entry.writes.helpers) for (const segment of helperSegments(module, helper)) projections.add(segment);
     for (const name of entry.calls ?? []) {
-      for (const callee of declarationsOf(module, name)) addWrites(callee.module, callee.entry);
+      for (const callee of declarationsOf(module, name)) eachWrite(callee.module, callee.entry, callee.module.path, visit, visited);
+    }
+  };
+
+  // Projections: Firestore paths an affected declaration may write, directly
+  // or through a reference or path helper it calls (in its module or
+  // imported). A `.doc()`/`.collection()` write whose path the tool cannot
+  // resolve is reported as not analysed, never dropped.
+  const projections = new Set();
+  const notAnalysed = new Map();
+  const notAnalysedWrite = (file, declaration, reason) => {
+    const key = `${file}\0${declaration}\0${reason}`;
+    if (!notAnalysed.has(key)) notAnalysed.set(key, { file, declaration, reason });
+  };
+  const visitedWriters = new Set();
+  const recordWrite = ({ reference, segments, entry, path }) => {
+    for (const segment of segments) projections.add(segment);
+    if (reference.builder && segments.size === 0) {
+      notAnalysedWrite(path, entry.names.join(', '), `writes ${shorten(reference.text)}, whose path the tool cannot resolve`);
     }
   };
   for (const module of modules.values()) {
     for (const entry of module.statements) {
-      if (entry.names.some((name) => affected.has(`${module.path}#${name}`))) addWrites(module, entry);
+      if (entry.names.some((name) => affected.has(`${module.path}#${name}`))) eachWrite(module, entry, module.path, recordWrite, visitedWriters);
     }
   }
-  for (const { path, entry } of oldStatements) addWrites(modules.get(path), entry);
+  for (const { path, entry } of oldStatements) eachWrite(modules.get(path), entry, path, recordWrite, visitedWriters);
   for (const segment of STRUCTURAL_SEGMENTS) projections.delete(segment);
+
+  // A changed scheduler or trigger that writes a structural document (the
+  // session root, a member's own record) reaches no runner: runners call
+  // callables by name, and the structural segments name no projection.
+  if (index) {
+    for (const exported of [...callables].sort()) {
+      for (const key of resolveExport(modules, FUNCTIONS_INDEX, exported)) {
+        const [path, name] = key.split('#');
+        const owner = modules.get(path);
+        const entry = owner?.statements.find((other) => other.names.includes(name));
+        if (!entry || !isTriggerDeclaration(owner, entry, declarationsOf)) continue;
+        const structural = new Set();
+        eachWrite(owner, entry, path, ({ segments }) => {
+          if (segments.size > 0 && [...segments].every((segment) => STRUCTURAL_SEGMENTS.has(segment))) {
+            for (const segment of segments) structural.add(segment);
+          }
+        });
+        if (structural.size > 0) {
+          notAnalysedWrite(path, exported, `a scheduler or trigger that writes ${[...structural].sort().join('/')} documents;`
+            + ' no runner calls it by name');
+        }
+      }
+    }
+  }
 
   const { sources, bodies, uncreditedProofs } = await loadRunnerSources(root);
   const changedFiles = [...new Set(files.flatMap(({ oldPath, newPath }) => [oldPath, newPath]).filter(Boolean))].sort();
@@ -867,6 +987,8 @@ export async function analyseChange({ root, diff, readOld }) {
     runners,
     unanalysed,
     uncreditedProofs,
+    notAnalysedWrites: [...notAnalysed.values()].sort((a, b) => a.file.localeCompare(b.file)
+      || a.declaration.localeCompare(b.declaration) || a.reason.localeCompare(b.reason)),
   };
 }
 
@@ -883,7 +1005,10 @@ export function formatReport({ base, mergeBase, result }) {
     `Native proofs affected since ${base} (merge base ${mergeBase.slice(0, 12)}, working tree included):`,
     '',
   ];
-  if (result.runners.length === 0) lines.push('  none');
+  const notAnalysedWrites = result.notAnalysedWrites ?? [];
+  if (result.runners.length === 0) {
+    lines.push(notAnalysedWrites.length > 0 ? '  none traced; see "Not analysed — must rerun or waive" below' : '  none');
+  }
   for (const { runner, reasons } of result.runners) {
     const shown = reasons.slice(0, 6).join('; ');
     lines.push(`  ${runner}`, `      ${shown}${reasons.length > 6 ? `; and ${reasons.length - 6} more` : ''}`);
@@ -891,6 +1016,11 @@ export function formatReport({ base, mergeBase, result }) {
   lines.push('', `Changed callables (${result.callables.length}): ${result.callables.join(', ') || 'none'}`);
   lines.push(`Changed projection path segments (${result.projections.length}): ${result.projections.join(', ') || 'none'}`);
   lines.push(`Affected Functions modules (${result.modules.length}): ${result.modules.join(', ') || 'none'}`);
+  if (notAnalysedWrites.length > 0) {
+    lines.push('', `Not analysed — must rerun or waive (${notAnalysedWrites.length}): writes the tool cannot trace to runners.`
+      + ' Rerun every runner that can reach each, or waive it with a reason:');
+    for (const { file, declaration, reason } of notAnalysedWrites) lines.push(`  ${file} ${declaration}: ${reason}`);
+  }
   if (result.uncreditedProofs?.length > 0) {
     lines.push('', `Emulator proofs with no runner found (${result.uncreditedProofs.length}); not analysed, so rerun each by hand:`);
     for (const path of result.uncreditedProofs) lines.push(`  ${path}`);
