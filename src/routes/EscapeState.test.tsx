@@ -208,3 +208,13 @@ it('says nothing of a repair from an earlier cycle', () => {
   renderRoute();
   expect(screen.queryByRole('status', { name: 'Escape record repair' })).toBeNull();
 });
+
+// Re-review N12 (#620): the line names the vessel as the console does, not its raw id.
+it('names the vessel in the facilitator\'s repair line, not its stored id', () => {
+  useSessionStore.getState().setSession({ ...session, currentTurn: 2 } as never);
+  useSessionStore.getState().setMe({ ...player, escapeRepair: { requestId: 'repair-1', outcome: 'restored',
+    shipId: 'refinery-124', replaced: '{}', actorUid: 'gm1', cycle: 2, recordedAt: '2026-12-03T14:00:00.000Z' } } as never);
+  renderRoute();
+  expect(screen.getByRole('status', { name: 'Escape record repair' })).toHaveTextContent(
+    'The facilitator repaired your escape record in Cycle 2. It is back to your escape from the Refinery 124.');
+});
