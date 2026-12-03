@@ -4159,6 +4159,22 @@ describe('a confirmed split that re-bases a part to pursuit 10 opens the decisio
   });
 });
 
+// #629 (coordinator follow-up): a destroyed ship does not count toward its group's distance.
+it('measures a facilitator move from the ships still in play, not a destroyed deeper ship (#629)', async () => {
+  // The Quellon led fleet 1 to 8378 (depth 6) and was destroyed there; the AEGIS is at 1413.
+  mock.coordinate = '1413';
+  mock.coordinates = { quellon: '8378' };
+  mock.damage = { quellon: { damagedSystemIds: [], destroyed: true } };
+  mock.pursuitGroups = { 'fleet-1': 3 };
+
+  await moveShipToLocation.run(request({ ...data, requestId: 'move-past-wreck', destination: '9997' }));
+
+  // Credited 6, now 2 in play (AEGIS at 9997): 3 + 4.
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/serverState/navigation', expect.objectContaining({
+    pursuitGroups: { 'fleet-1': 7 }, pursuitGroupDistances: { 'fleet-1': 2 },
+  }));
+});
+
 // b2fix4 finding 6: the left-play rule reads the session with the jump's own
 // damage applied, so an adjudicated jump that raises its group to 10 and
 // destroys the group's last ship in play records no pursuit-limit failure.

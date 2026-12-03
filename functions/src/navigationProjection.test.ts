@@ -570,3 +570,31 @@ describe('the discovery projection of a member held for placement (#654)', () =>
       .toMatchObject({ groupId: 'fleet-2', fleetGroupVesselIds: ['shepherd'], pursuitValue: 7, candidateReveals: reveals });
   });
 });
+
+// #629 (coordinator follow-up): a destroyed ship, or one whose fleet actions are closed, is no
+// longer part of the fleet, so it does not count toward its group's distance from 0000. The score
+// credits the distance at its last recalculation, so a group whose deepest ship left play gets
+// that distance back at its next recalculation, once. Depths: 1413 is 1, 9997 is 2, 8378 is 6.
+describe('pursuit distance counts only ships still in play (#629)', () => {
+  const ships = ['aegis', 'quellon'];
+  const group = [{ id: 'fleet-1', vesselIds: ships }];
+  const quellonDestroyed = (shipId: string) => shipId === 'quellon';
+
+  it('measures a jump from the ships in play, once refunding a destroyed leader\'s distance', () => {
+    // The Quellon led the group to 8378 (credited 6) and was destroyed there.
+    const start = navigationState({ shipGalacticCoordinates: { aegis: '1413', quellon: '8378' },
+      pursuitGroups: { 'fleet-1': 3 } }, ships);
+    const first = adjustPursuitForMovement(
+      { ...start, shipGalacticCoordinates: { ...start.shipGalacticCoordinates, aegis: '9997' } },
+      group, 'aegis', '9997', 'A', '1413', quellonDestroyed);
+    // Credited 6, now 2 in play: 3 + 4.
+    expect(first.pursuitGroups).toEqual({ 'fleet-1': 7 });
+    expect(first.pursuitGroupDistances).toEqual({ 'fleet-1': 2 });
+    const second = adjustPursuitForMovement(
+      { ...first, shipGalacticCoordinates: { ...first.shipGalacticCoordinates, aegis: '1413' } },
+      group, 'aegis', '1413', 'A', '9997', quellonDestroyed);
+    // Credited 2, now 1: the refund is not repeated.
+    expect(second.pursuitGroups).toEqual({ 'fleet-1': 8 });
+    expect(second.pursuitGroupDistances).toEqual({ 'fleet-1': 1 });
+  });
+});
