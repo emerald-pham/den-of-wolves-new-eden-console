@@ -182,8 +182,10 @@ it('moves a retained craft\'s retained record with its swapped custody', async (
 
 // R5-N1: a pending departure carries the control revision it was requested at,
 // so the swap clears it, as a transfer does. A craft already in transit keeps
-// its custody until it docks, so its route stays valid.
-it('clears a swapped craft\'s pending departure and leaves a craft in transit untouched', async () => {
+// its holder and revision until it docks, so its route stays valid.
+// R5R-N3: its stored owner still moves to the role's new holder, so no check
+// that reads the owner follows the former role holder.
+it('clears a swapped craft\'s pending departure and moves only the owner of a craft in transit', async () => {
   const session = mock.documents.get('sessions/s1')!;
   const maliades = { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'new', holderUid: 'new', revision: 4 };
   mock.documents.set('sessions/s1', { ...session, shuttleControl: {
@@ -201,7 +203,8 @@ it('clears a swapped craft\'s pending departure and leaves a craft in transit un
   await expect(resolveShipMutiny.run(request())).resolves.toMatchObject({ status: 'committed' });
 
   expect(mock.documents.has('sessions/s1/shuttleDepartures/philia')).toBe(false);
-  expect((mock.documents.get('sessions/s1')?.shuttleControl as Record<string, unknown>).maliades).toEqual(maliades);
+  expect((mock.documents.get('sessions/s1')?.shuttleControl as Record<string, unknown>).maliades)
+    .toEqual({ ...maliades, ownerUid: 'old' });
   expect(mock.documents.get('sessions/s1/shuttleDepartures/maliades')).toEqual(inTransit);
   expect(mock.documents.get('sessions/s1/shuttleTransitChains/maliades')).toEqual(chain);
 });
