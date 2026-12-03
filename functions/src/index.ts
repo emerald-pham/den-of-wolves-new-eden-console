@@ -43467,9 +43467,9 @@ export const resolveShipMutiny = onCall<{
         { roleId: captainRoleId, fromUid: oldCaptain.id, toUid: newCaptain.id },
         { roleId: priorRoleId, fromUid: newCaptain.id, toUid: oldCaptain.id },
       ]);
-      // R5-N1: a craft in transit keeps its custody until it docks, so its route
-      // stays valid; a pending departure was requested at the old revision and
-      // is cleared, as a transfer clears it.
+      // R5-N1: a craft in transit keeps its holder and revision until it docks,
+      // so its route stays valid; a pending departure was requested at the old
+      // revision and is cleared, as a transfer clears it.
       const departureRefs = Object.keys(roleSwappedCraft).map((shuttleId) =>
         db.doc(`sessions/${data.sessionId}/shuttleDepartures/${shuttleId}`));
       const chainRefs = Object.keys(roleSwappedCraft).map((shuttleId) =>
@@ -43479,8 +43479,11 @@ export const resolveShipMutiny = onCall<{
       ]);
       const inTransit = new Set(Object.keys(roleSwappedCraft).filter((_shuttleId, index) =>
         chains[index]!.exists || (departures[index]!.exists && departures[index]!.get('status') !== 'requested')));
-      const swappedCraft = Object.fromEntries(Object.entries(roleSwappedCraft)
-        .filter(([shuttleId]) => !inTransit.has(shuttleId)));
+      // R5R-N3: a craft in transit still takes the role's new holder as its
+      // stored owner. Arrival and retarget check its holder and revision, which
+      // stay as they are, so the route stays valid.
+      const swappedCraft = Object.fromEntries(Object.entries(roleSwappedCraft).map(([shuttleId, entry]) =>
+        [shuttleId, inTransit.has(shuttleId) ? { ...control[shuttleId]!, ownerUid: entry.ownerUid } : entry]));
       const alerts = { ...(session.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
       delete alerts[data.shipId];
       writes.update(oldCaptain.ref, {
