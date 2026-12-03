@@ -168,7 +168,7 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     render(<WolfAttackStatusView view={{ ...declared, currentStep: 'targeting', range: null, contacts: [
       { contactId: 'contact-1', wolfShipId: 'wolf-cruiser', damageCapacity: 3, damageLeft: 3, destroyed: false },
       { contactId: 'contact-2', wolfShipId: 'wolf-fighter-wing', damageCapacity: 1, damageLeft: 1, destroyed: false },
-    ] as unknown as WolfAttackMemberView['contacts'] }} />);
+    ] as unknown as NonNullable<WolfAttackMemberView['contacts']> }} />);
     const board = screen.getByRole('list', { name: 'Wolf contacts' });
     expect(board).toHaveTextContent('Wolf contact 1 — Wolf Cruiser — target set at Targeting — 3 of 3 damage left');
     expect(board).toHaveTextContent('Wolf contact 2 — Wolf Fighter Wing — target set at Targeting — 1 of 1 damage left');
