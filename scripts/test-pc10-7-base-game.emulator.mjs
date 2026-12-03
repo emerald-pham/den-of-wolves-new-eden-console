@@ -399,7 +399,21 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
 
     async function advanceCycle(cycle) {
       await serviceInterruptions(`before advancing cycle ${cycle}`);
-      const result = await gmAccepted('advanceTurn', { requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
+      // #646: the advance waits while a fleet group has ships in more than one system (here, after a lone
+      // emergency jump). The facilitator confirms the separated fleet groups, then advances.
+      const firstAdvance = await call('gm', 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
+      if (firstAdvance.status !== 200 && /a fleet group has ships in more than one system/.test(firstAdvance.error?.message ?? '')) {
+        const partitionRequest = { requestId: randomUUID(), expectedNavigationRevision: (await navigation()).revision };
+        const partition = await gmAccepted('confirmFleetPartition', partitionRequest);
+        assert.deepEqual(await gmAccepted('confirmFleetPartition', partitionRequest), partition, 'An exact partition retry replays.');
+        const groups = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs.map((doc) =>
+          ({ id: doc.id, vesselIds: doc.get('vesselIds') }));
+        (evidence.checks.fleetPartitions ??= []).push({ cycle, hold: firstAdvance.error.message, partition, groups });
+        record('facilitator confirmed the separated fleet groups (#646)', { cycle, groups });
+      }
+      if (firstAdvance.status === 200) assert.notEqual(firstAdvance.result?.status, 'stale', 'gm advanceTurn returned stale authority');
+      const result = firstAdvance.status === 200 ? firstAdvance.result
+        : await gmAccepted('advanceTurn', { requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
       let s = await sessionData();
       record('facilitator advanced the cycle', { from: cycle, to: s.currentTurn, phase: s.phase, result: result?.phase ?? null });
       if (s.phase === 'active' && s.pursuitEmergencyWindow) {
