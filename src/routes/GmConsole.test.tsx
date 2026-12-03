@@ -4881,6 +4881,32 @@ describe('#620 review 8: the escape record repair preview and record', () => {
     expect(within(panel).getByRole('button', { name: 'Repair escape record' })).toBeDisabled();
   });
 
+  // Re-review N11: a record the old rule wrote for a re-roled player's first ship reads
+  // correctly but is not theirs, so the facilitator can clear it.
+  it('offers to clear a readable record for a re-roled player\'s first ship (N11)', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain', replacementRoleId: 'wolf-commander', replacementStatus: null,
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-12', revision: 1 } },
+    { dione: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    expect(panel).toHaveTextContent(
+      "Reporter's escape record is for the Dione, which is not theirs since their replacement role.");
+    await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
+    expect(within(panel).getByRole('button', {
+      name: "ARE YOU SURE? // Clear Reporter's escape record: no lost ship is still theirs" })).toBeVisible();
+  });
+
+  it('offers no repair for a re-roled player\'s record for their replacement role\'s lost ship (N11)', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain', replacementRoleId: 'doctor', replacementStatus: null,
+      escapeState: { status: 'pending', shipId: 'quellon', destructionEventId: 'riot-12', revision: 1 } },
+    { dione: destroyed, quellon: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    expect(within(panel).queryByRole('button', { name: 'Repair escape record' })).toBeNull();
+  });
+
   it('shows the facilitator the last repair: when, what it did and the record it replaced (N2)', async () => {
     const user = userEvent.setup();
     showPlayer({ assignedRoleId: 'dione-captain',

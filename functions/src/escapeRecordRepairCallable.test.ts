@@ -161,6 +161,35 @@ describe('a re-roled crew member (#620 review 8 S1)', () => {
   });
 });
 
+// Review 8 re-review N11: before the N9 rule, a re-roled player could be marked for a
+// later loss of their first ship. That record reads correctly but is not theirs (a
+// re-role clears any earlier record), so the facilitator's repair clears it.
+describe('a readable record a re-roled crew member does not hold (#620 review 8 N11)', () => {
+  const stuck = { status: 'pending', shipId: 'dione', destructionEventId: 'riot-12', revision: 1 };
+  const reRoled = (replacementRoleId: string, escapeState: unknown) => put(target, {
+    ...mock.documents.get(target), assignedRoleId: 'dione-captain', replacementRoleId, replacementStatus: null,
+    activeConsoleRoleId: null, escapeState });
+
+  it.each(['doctor', 'wolf-commander'])('is cleared for a re-roled %s, with the replaced record kept', async (roleId) => {
+    reRoled(roleId, stuck);
+    await expect(repairCrewEscapeRecord.run(request(repair()))).resolves.toMatchObject({
+      status: 'committed', outcome: 'cleared', replaced: JSON.stringify(stuck) });
+    expect(mock.documents.get(target)?.escapeState).toBeNull();
+    expect(mock.documents.get(target)?.escapeRepair).toMatchObject({ outcome: 'cleared', replaced: JSON.stringify(stuck) });
+  });
+
+  it('leaves a re-roled player\'s record for their replacement role\'s lost ship alone', async () => {
+    Object.assign(mock.documents.get('sessions/s1')!, { shipDamage: {
+      dione: { damagedSystemIds: [], destroyed: true }, quellon: { damagedSystemIds: [], destroyed: true } } });
+    reRoled('doctor', { ...stuck, shipId: 'quellon' });
+    const before = structuredClone(mock.documents.get(target));
+    await expect(repairCrewEscapeRecord.run(request(repair())))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/already reads correctly/) });
+    expect(mock.writes).not.toHaveBeenCalled();
+    expect(mock.documents.get(target)).toEqual(before);
+  });
+});
+
 // Review 8 N1: one definition of a readable record, and a fled record stays fled.
 it('keeps a fled record fled, dropping only the unusable flee request (#620 review 8 N1)', async () => {
   put(target, { ...mock.documents.get(target),
