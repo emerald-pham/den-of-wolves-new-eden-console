@@ -569,6 +569,8 @@ it('lets the facilitator read and send their own group\'s notes while split, and
 function seedFacilitatorPartNotes() {
   seedSplitNavigation();
   put('sessions/s1/players/gm', { role: 'gm', connected: true, fleetGroupId: 'fleet-1' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm', 'wing'],
+    memberShipIds: { wing: 'aegis' } });
   put('sessions/s1/gmInstances/gm-1', { uid: 'gm', connected: true, lastSeenAt: new Date() });
   put('sessions/s1/fleetGroupMessages/fleet-1', { groupId: 'fleet-1', messages: [
     { id: 'note-aegis', actorUid: 'wing', text: 'AEGIS holds at the jump point.', sentAt: '2026-01-01T00:01:00.000Z' }] });
