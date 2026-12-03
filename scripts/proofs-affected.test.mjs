@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -163,4 +164,10 @@ test('a write to one serverState document does not list runners that read only a
   ].join('\n');
   const result = await analyseChange({ root: repository, diff, readOld: async () => null });
   assert.deepEqual(result.runners, [{ runner: 'scripts/test-reads-wing.emulator.mjs', reasons: ['reads pdfEscortWing'] }]);
+});
+
+test('npm run proofs:affected -- <base> prints the report for the change since that base', () => {
+  const output = execFileSync('npm', ['run', '--silent', 'proofs:affected', '--', 'HEAD'], { cwd: root, encoding: 'utf8' });
+  assert.match(output, /^Native proofs affected since HEAD \(merge base [0-9a-f]{12}, working tree included\):/);
+  assert.match(output, /Rerun each listed runner, or waive it with a reason/);
 });
