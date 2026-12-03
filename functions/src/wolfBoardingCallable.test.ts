@@ -877,8 +877,8 @@ it('#630 keeps a healed craft\'s control and retained records together when the 
   expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
   const session = fields(sessionPath);
   expect(session.shipDamage as Record<string, Fields>).toMatchObject({ aegis: { destroyed: true }, dione: { destroyed: true } });
-  const control = (session.shuttleControl as Record<string, Fields>).starlight;
-  const retained = (session.retainedShuttles as Record<string, Fields>).starlight;
+  const control = (session.shuttleControl as Record<string, Fields>).starlight!;
+  const retained = (session.retainedShuttles as Record<string, Fields>).starlight!;
   expect(control).toEqual({ shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'former-admiral',
     holderUid: 'former-admiral', revision: 1 });
   expect(retained).toMatchObject({ status: 'retained', shuttleId: 'starlight', ownerRoleId: 'wing-commander',
