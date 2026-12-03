@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -102,4 +103,43 @@ test('a change to one row of a table keyed by callable name changes that callabl
   assert.ok(result.callables.includes('getWolfRangeActionChoice'));
   assert.ok(!result.callables.includes('claimSeat'), 'claimSeat reads the table but not this row');
   assert.ok(result.runners.some(({ runner }) => runner === SPARSE_BASE));
+});
+
+// A fixture repository: a projection a changed callable writes is changed; one
+// it only reads is not.
+async function fixtureRepository(files) {
+  const directory = await mkdtemp(join(tmpdir(), 'proofs-affected-'));
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(join(directory, path, '..'), { recursive: true });
+    await writeFile(join(directory, path), text);
+  }
+  return directory;
+}
+
+test('a runner that reads a projection the changed code writes is listed, and one that reads only what it reads is not', async () => {
+  const index = [
+    "import { db } from './db';",
+    'function attackWindowRef(sessionId: string) {',
+    '  return db.doc(`sessions/${sessionId}/wolfAttackWindow/current`);',
+    '}',
+    'export const onAttackChange = trigger(async (sessionId: string) => {',
+    '  const group = await db.doc(`sessions/${sessionId}/fleetGroups/fleet-1`).get();',
+    '  const windowRef = attackWindowRef(sessionId);',
+    '  await windowRef.set({ open: group.exists });',
+    '});',
+    '',
+  ].join('\n');
+  const repository = await fixtureRepository({
+    'functions/src/db.ts': 'export const db = {} as any;\n',
+    'functions/src/index.ts': index,
+    'scripts/test-reads-window.emulator.mjs': "await db.doc(`sessions/${id}/wolfAttackWindow/current`).get();\n",
+    'scripts/test-reads-group.emulator.mjs': "await db.doc(`sessions/${id}/fleetGroups/fleet-1`).get();\n",
+  });
+  const diff = [
+    'diff --git a/functions/src/index.ts b/functions/src/index.ts',
+    '--- a/functions/src/index.ts', '+++ b/functions/src/index.ts',
+    '@@ -8 +8 @@', '-  await windowRef.set({ open: true });', '+  await windowRef.set({ open: group.exists });', '',
+  ].join('\n');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.runners, [{ runner: 'scripts/test-reads-window.emulator.mjs', reasons: ['reads wolfAttackWindow'] }]);
 });
