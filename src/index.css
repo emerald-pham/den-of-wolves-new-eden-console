@@ -4345,6 +4345,13 @@ body {
   letter-spacing: 0.08em;
 }
 
+.pursuit-tracker__basis {
+  margin: 0;
+  color: var(--cic-muted);
+  font: 0.75rem/1.45 var(--cic-mono);
+  overflow-wrap: anywhere;
+}
+
 .pursuit-tracker__metric {
   display: flex;
   justify-content: space-between;
