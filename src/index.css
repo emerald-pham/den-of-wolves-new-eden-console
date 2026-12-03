@@ -1982,7 +1982,8 @@ body {
 
 
 .gm-casting-board__assign select {
-  min-width: 12rem;
+  min-width: min(12rem, 100%);
+  max-width: 100%;
   padding: 0.45rem 0.55rem;
 }
 
@@ -2001,6 +2002,10 @@ body {
 .gm-casting-board__assign select:focus-visible {
   border-color: var(--cic-amber);
   color: var(--cic-scream);
+}
+
+.gm-casting-board--replacement {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .gm-casting-board--replacement .gm-casting-board__header > span,
