@@ -1615,6 +1615,23 @@ body {
   opacity: 0.35;
 }
 
+/* A station held closed stays readable: its reason is the player's next step. */
+.role-card--held:disabled {
+  opacity: 1;
+  border-style: dashed;
+}
+
+.role-card--held .role-card__name {
+  color: var(--muted);
+}
+
+.role-card__reason {
+  color: var(--fg);
+  font-family: var(--cic-mono);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
 .role-card:focus-visible {
   outline: 2px solid var(--cic-amber);
   outline-offset: 2px;

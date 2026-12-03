@@ -359,7 +359,10 @@
         {
           "file": "firestore.rules",
           "contains": [
-            "allow get, list: if isMember(sessionId);",
+            "function isMember(sessionId) {",
+            ").data.connected == true;",
+            "function readerPartHasShip(sessionId, shipId) {",
+            "function readerAwaitsPlacement(sessionId) {",
             "allow list: if false;",
             "allow create, update, delete: if false;"
           ]
@@ -369,7 +372,14 @@
         {
           "file": "tests/rules/firestore.rules.test.ts",
           "contains": [
-            "denies every client write to authority-only collections"
+            "denies every client write to authority-only collections",
+            "shares drawn damage cards with members but denies strangers and every client write"
+          ]
+        },
+        {
+          "file": "tests/rules/splitFleetLateJoiner.rules.test.ts",
+          "contains": [
+            "reads their own part and nothing of fleet-1"
           ]
         }
       ]

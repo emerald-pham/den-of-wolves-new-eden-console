@@ -1,9 +1,10 @@
 import cpa from '@/assets/flags/cpa.png';
+import { SHIP_NAMES } from '../shipNames';
 import { defineShip } from './templates';
 
 export default defineShip({
   id: 'icebreaker',
-  name: 'Icebreaker',
+  name: SHIP_NAMES.icebreaker,
   vesselType: 'Mining vessel',
   nation: 'Confederated People of Asia',
   nationShort: 'C.P.A.',

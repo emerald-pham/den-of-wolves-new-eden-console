@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { deploymentBatches, deployFirebaseSurfaces } from './deploy-firebase-surfaces.mjs';
 import * as deploymentTargets from './deployment-targets.mjs';
-import { listDefaultCodebaseFunctions, PRIVATE_FUNCTIONS, PUBLIC_FUNCTIONS, verifyDeployment } from './verify-deployment.mjs';
+import {
+  deploymentInputProblems, listDefaultCodebaseFunctions, PRIVATE_FUNCTIONS, PUBLIC_FUNCTIONS, verificationOptions,
+  verifyDeployment,
+} from './verify-deployment.mjs';
 
 const namedTargets = count => Array.from({ length: count }, (_, index) => 'functions:callable' + index);
 const project = 'demo-deploy-batches';
@@ -382,6 +386,45 @@ test('the verifier reads the exported Functions from the source it deploys', () 
   const exported = deploymentTargets.exportedFunctionNamesAt('HEAD');
   for (const name of [...PUBLIC_FUNCTIONS, ...PRIVATE_FUNCTIONS]) assert.ok(exported.includes(name), name);
   assert.deepEqual(exported, [...exported].sort());
-  assert.match(readFileSync('scripts/verify-deployment.mjs', 'utf8'),
-    /exportedFunctionNames: targetList\(options\.targets\)\.includes\('functions'\)\s*\? exportedFunctionNamesAt\('HEAD'\)/);
+  // The command-line options the Deploy workflow passes become these verifier options.
+  const cli = { targets: 'hosting, functions', project, version: '0.0.0', 'function-names': 'callable0' };
+  assert.deepEqual(verificationOptions(cli).exportedFunctionNames, exported);
+  assert.equal(verificationOptions({ ...cli, targets: 'hosting,firestore' }).exportedFunctionNames, undefined);
+});
+
+// A verifier run that names nothing to verify must not report a green deployment.
+test('the verifier refuses to pass with no inputs and names what is missing', () => {
+  const run = spawnSync(process.execPath, ['scripts/verify-deployment.mjs'], { encoding: 'utf8' });
+  assert.notEqual(run.status, 0);
+  assert.doesNotMatch(run.stdout, /passed/i);
+  assert.match(run.stderr, /Missing required deployment inputs: --targets, --project, --version\./);
+});
+
+test('the verifier refuses incomplete inputs before reading production', () => {
+  const run = args => spawnSync(process.execPath, ['scripts/verify-deployment.mjs', ...args], { encoding: 'utf8' });
+  const cases = [
+    [['--targets', 'hosting', '--project', '', '--version', '1.0.0'], /Missing required deployment inputs: --project\./],
+    [['--targets', 'hosting,storage', '--project', project, '--version', '1.0.0'], /Unknown deployment targets: storage\./],
+    [['--targets', 'functions', '--project', project, '--version', '1.0.0', '--function-names', 'callable0'],
+      /Missing required deployment inputs: --function-revisions-file\./],
+    [['--capture-functions', 'callable0', '--project', project], /Missing required deployment inputs: --output\./],
+  ];
+  for (const [args, message] of cases) {
+    const result = run(args);
+    assert.notEqual(result.status, 0, args.join(' '));
+    assert.doesNotMatch(result.stdout, /passed|captured/i, args.join(' '));
+    assert.match(result.stderr, message, args.join(' '));
+  }
+});
+
+test('every real caller of the verifier supplies the inputs its mode requires', () => {
+  // .github/workflows/ci.yml and scripts/local-ci-handoff.mjs
+  assert.deepEqual(deploymentInputProblems({ 'built-dist': 'dist' }), []);
+  // deploy.yml "Capture selected Function revisions" and the README manual deployment
+  assert.deepEqual(deploymentInputProblems({ 'capture-functions': 'a,b', project, output: '/tmp/revisions.json' }), []);
+  // deploy.yml "Verify deployed surfaces", without and with named Functions
+  const verify = { targets: 'hosting,firestore', project, version: '1.0.0' };
+  assert.deepEqual(deploymentInputProblems(verify), []);
+  assert.deepEqual(deploymentInputProblems({ ...verify, targets: 'hosting,firestore,functions',
+    'function-names': 'a,b', 'function-revisions-file': '/tmp/revisions.json' }), []);
 });

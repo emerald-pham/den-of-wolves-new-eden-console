@@ -350,3 +350,19 @@ it('tells the facilitator that AEGIS is in the other part, not that it has no op
   expect(summary.commandAndControl).toMatchObject({ status: 'unavailable', reason: 'aegis-in-other-part' });
   expect(JSON.stringify(summary)).not.toContain('no-current-executive-officer');
 });
+
+// Risk review 2 N4: a malformed part list is not a part. It still refuses defenders
+// (fail closed), but the facilitator is not told AEGIS is in another part.
+it('does not name AEGIS as in another part when the attack\'s part list is malformed', async () => {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer'],
+    maintenanceCycles: { aegis: { ...(session.maintenanceCycles as Fields).aegis as Fields,
+      charges: ['missile-launchers', 'point-defence-lasers', 'command-and-control'] } } });
+  put(ATTACK, { ...read(ATTACK), currentStep: 'targeting', targetGroupVesselIds: null });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  const summary = read(ATTACK).decisionSummary as Record<string, Fields>;
+  expect(summary.commandAndControl).toMatchObject({ status: 'unavailable', reason: 'no-current-executive-officer' });
+});

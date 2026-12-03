@@ -193,6 +193,12 @@ export type CommandAdmission<R> = Readonly<{
    */
   wolfAttackException?: (attack: unknown) => void;
   /**
+   * For a row that holds during a Wolf attack: true admits this command
+   * anyway, as for ships outside the attacked part of a split fleet (#651).
+   * It receives the attack state the hold read and must fail closed.
+   */
+  wolfAttackHoldSpares?: (attack: unknown) => boolean;
+  /**
    * Call-site checks the row does not declare, such as the action's phase
    * window. They refuse a new command before the declared hold and revision;
    * a replay skips them, so authorization never belongs here.
@@ -480,7 +486,8 @@ function enforceDeclaredHold<R>(
   if (row.wolfAttack === 'allowed') return;
   const state = attack?.exists === true ? attack.data() : undefined;
   if (row.wolfAttack === 'holds') {
-    if (attack?.exists === true && wolfAttackBlocksNormalMovement(state)) {
+    if (attack?.exists === true && wolfAttackBlocksNormalMovement(state) &&
+        admission.wolfAttackHoldSpares?.(state) !== true) {
       throw admissionDenied('wolf-attack-hold', label, admission.denialWording);
     }
     return;

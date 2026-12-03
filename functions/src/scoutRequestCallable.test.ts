@@ -187,6 +187,33 @@ it('requires the live Scientist station for a new Endeavour request and still re
   expect(mock.create).toHaveBeenCalledTimes(writes);
 });
 
+// #651: the scout request's phase gate runs before its receipt; during a Wolf
+// attack on one part of a split fleet it reads the spared part's open airspace.
+function declareSplitAttack(targetGroupVesselIds: unknown): void {
+  const now = Date.now();
+  mock.documents.get('sessions/s1')!.turnPhase = {
+    turn: 2, teamPhaseEndsAt: new Date(now - 60_000).toISOString(),
+    openAirspaceEndsAt: new Date(now + 600_000).toISOString(),
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  };
+  put('sessions/s1/wolfAttackState/current', {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 2, airspaceLocked: true,
+    targetGroupId: 'fleet-9', targetGroupVesselIds,
+  });
+}
+
+it('requests a scout from the part of a split fleet a Wolf attack spares, and not from the attacked part (#651)', async () => {
+  const command = { sessionId: 's1', requestId: 'spared-scout', entitlementId: 'endeavour', targetCoordinate: '5143' };
+  declareSplitAttack(['aegis', 'quellon']);
+  await expect(requestScout.run(request(command, 'scientist')))
+    .resolves.toMatchObject({ status: 'requested', anchorShipId: 'shepherd', receivingShipId: 'shepherd' });
+
+  declareSplitAttack(['shepherd']);
+  await expect(requestScout.run(request({ ...command, requestId: 'held-scout' }, 'scientist')))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/Coordination Phase/) });
+  expect(mock.documents.has('sessions/s1/scoutRequests/held-scout')).toBe(false);
+});
+
 it('binds a shuttle scan to its current docked receiving ship through later docking changes', async () => {
   const session = mock.documents.get('sessions/s1')!;
   const dockings = session.shuttleDockings as { shuttleId: string; shipId: string; dockedAt: string }[];

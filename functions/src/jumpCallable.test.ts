@@ -594,6 +594,29 @@ it('denies Demo jumps before replay or stale handling and leaves all state uncha
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+it('refuses a non-member as unauthorized before the Demo refusal can reveal the session mode', async () => {
+  mock.singlePlayerDemo = { status: 'active', finalCycle: 1 };
+  const base = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (ref: unknown) => {
+    const path = typeof ref === 'string' ? ref : String((ref as { path?: unknown }).path ?? '');
+    if (path === 'sessions/s1/players/outsider') {
+      return { exists: false, id: 'outsider', ref: { path }, get: () => undefined, data: () => undefined };
+    }
+    return base(ref);
+  });
+
+  for (const [name, callable] of [['jumpShip', jumpShip], ['moveShipToLocation', moveShipToLocation]] as const) {
+    await expect(callable.run(request({
+      ...data, requestId: `outsider-${name}`, destination: '5143',
+    }, 'outsider')), name).rejects.toMatchObject({
+      code: 'permission-denied',
+      message: 'Join the session first.',
+    });
+  }
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('denies direct map relocation in Demo without changing location or navigation records', async () => {
   mock.singlePlayerDemo = { status: 'active', finalCycle: 1 };
 

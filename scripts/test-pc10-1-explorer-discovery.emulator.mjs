@@ -193,7 +193,13 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
     } finally { await db.recursiveDelete(session); }
   });
 
-  /** Two fleet groups; fleet-1 holds Aegis and Dione one jump from candidate 4888. */
+  /**
+   * Two fleet groups; fleet-1 holds Aegis and Dione at 1964, one jump from
+   * candidate 4888. 1964 is six jumps from 0000 and 4888 is seven, so the first
+   * fleet-1 arrival gains the group one jump of distance and pursuit falls by
+   * one (#626). Seed pursuit below 10 so an arrival does not open the pursuit
+   * emergency decision, which pauses every other move.
+   */
   const seedArrivalSession = async (id, players, pursuit) => {
     const now = Date.now();
     const session = db.doc(`sessions/${id}`);
@@ -215,7 +221,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       maintenanceCycles: Object.fromEntries(['aegis', 'dione', 'quellon'].map(ship =>
         [ship, { turn: 1, step: 0, revision: 0, charges: ['jump-drive'], refuelled: [], results: {} }])) });
     seed.set(db.doc(`sessions/${id}/serverState/navigation`), { revision: 20,
-      shipGalacticCoordinates: { aegis: '0408', dione: '0408', quellon: '0000' },
+      shipGalacticCoordinates: { aegis: '1964', dione: '1964', quellon: '0000' },
       shipNavigationLogs: { aegis: [], dione: [], quellon: [] }, pursuitGroups: pursuit });
     seed.set(db.doc(`sessions/${id}/fleetGroups/fleet-1`), { id: 'fleet-1', vesselIds: ['aegis', 'dione'],
       memberUids: [players.gm, players.admiral, players.dione] });
@@ -255,11 +261,13 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
   test('an ordinary jump arrival reveals a candidate once, to its own group only, and a retry changes nothing', async () => {
     const id = `pc10-1-arrival-${process.pid}`;
     const players = arrivalPlayers(id);
-    const session = await seedArrivalSession(id, players, { 'fleet-1': 10, 'fleet-2': 6 });
+    const session = await seedArrivalSession(id, players, { 'fleet-1': 8, 'fleet-2': 6 });
     const navigation = db.doc(`sessions/${id}/serverState/navigation`);
     const jump = (uid, shipId, requestId) => jumpShip.run(call(uid,
       { sessionId: id, shipId, destination: '4888', requestId, expectedRevision: 0, emergency: false }));
     try {
+      assert.equal(jumpDistanceBetween('0000', '1964'), 6);
+      assert.equal(jumpDistanceBetween('0000', '4888'), 7);
       // Wrong actors cannot move Aegis into the candidate system.
       for (const actor of [players.explorer, players.dione]) {
         await assert.rejects(jump(actor, 'aegis', 'arrive-wrong'), denied('permission-denied'), actor);
@@ -281,7 +289,8 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         id: 'jump-arrive-aegis-0', occurredAt: nav.systemHistory.aegis['4888'].candidateDiscovery.occurredAt,
         code: 'P', title: 'Ancient Space Station', source: 'arrival' });
       assert.equal(nav.systemHistory.dione, undefined);
-      assert.deepEqual(nav.pursuitGroups, { 'fleet-1': 10 - jumpDistanceBetween('0000', '4888'), 'fleet-2': 6 });
+      // Pursuit falls by the one jump of distance fleet-1 gained (#626).
+      assert.deepEqual(nav.pursuitGroups, { 'fleet-1': 7, 'fleet-2': 6 });
       assert.equal(await count(session, 'events'), 1);
       assert.equal(await count(session, 'commandReceipts'), 1);
       assert.equal(await count(session, 'missionOpportunities'), 0);
@@ -306,7 +315,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
   test('competing arrival producers at one candidate keep one group reveal and add no duplicate effects', async () => {
     const id = `pc10-1-arrival-race-${process.pid}`;
     const players = arrivalPlayers(id);
-    const session = await seedArrivalSession(id, players, { 'fleet-1': 10, 'fleet-2': 6 });
+    const session = await seedArrivalSession(id, players, { 'fleet-1': 8, 'fleet-2': 6 });
     const navigation = db.doc(`sessions/${id}/serverState/navigation`);
     // A member's jump and the facilitator's chart move are the two arrival producers.
     const aegis = () => jumpShip.run(call(players.admiral,
@@ -342,9 +351,10 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
           [{ code: 'P', title: 'Ancient Space Station' }], uid);
       }
       assert.deepEqual((await reveals(id, players.explorer)).candidateReveals ?? [], []);
-      // Pursuit reduces per committed arrival (clamped at 0), the jump writes its one event, and no mission opens.
-      const depth = jumpDistanceBetween('0000', '4888');
-      assert.deepEqual(nav.pursuitGroups, { 'fleet-1': Math.max(0, 10 - 2 * depth), 'fleet-2': 6 });
+      // Pursuit falls once, by the one jump of distance the group gained: the
+      // first arrival moves it and the follower changes nothing (#626). The
+      // jump writes its one event, and no mission opens.
+      assert.deepEqual(nav.pursuitGroups, { 'fleet-1': 7, 'fleet-2': 6 });
       assert.deepEqual((await session.collection('events').get()).docs.map(doc => doc.id), ['ship-jump-race-aegis']);
       assert.equal(await count(session, 'missionOpportunities'), 0);
       assert.equal(await count(session, 'commandReceipts'), 2);
