@@ -823,7 +823,9 @@ it('adjusts protected pursuit from the server chart depth through facilitator mo
 });
 
 // Table parity C1: the jump's pursuit receipt is kept in the protected navigation
-// authority and reaches the jumping part's members, never the GM projection document.
+// authority and reaches the jumping part's members. The member field never lands on the
+// GM projection document, which carries the facilitator's own copy as
+// `pursuitPartReceipts` (#620).
 it('keeps the jump\'s pursuit receipt server-side and gives it to the part\'s own members', async () => {
   mock.coordinate = '0000';
   await expect(jumpShip.run(vesselRequest({
