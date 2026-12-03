@@ -392,6 +392,20 @@ it('hydrates only the privacy-safe pursuit-emergency marker from the member-read
   })).not.toHaveProperty('pursuitEmergencyWindow');
 });
 
+// 655-A-parity: the other part of a split fleet reads only that play is paused
+// for a ruling elsewhere; nothing about the paused part survives hydration.
+it('hydrates the fleet-wide pause for a ruling in another part as a boolean only', () => {
+  const scoped = { ...sessionData(12), phase: 'active', currentTurn: 4, activeVesselIds: ['aegis', 'shepherd'],
+    memberSessionScope: { groupId: 'fleet-2', vesselIds: ['shepherd'], craftIds: [] } };
+  const paused = sessionFrom('paused-elsewhere', { ...scoped, fleetPausedForRulingElsewhere: true,
+    pursuitEmergencyPausedShipIds: ['aegis'] });
+  expect(paused.fleetPausedForRulingElsewhere).toBe(true);
+  expect(paused).not.toHaveProperty('pursuitEmergencyPausedShipIds');
+  expect(paused).not.toHaveProperty('pursuitEmergencyWindow');
+  expect(sessionFrom('not-paused', { ...scoped, fleetPausedForRulingElsewhere: 'yes' }))
+    .not.toHaveProperty('fleetPausedForRulingElsewhere');
+});
+
 it('hydrates only a safe Boa recycling cycle ledger', () => {
   expect(sessionFrom('boa-recycling', {
     ...sessionData(20), boaRecycling: { cycle: 3, revision: 4, exchangesThisCycle: 2 },
