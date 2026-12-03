@@ -173,6 +173,12 @@ describe('seats', () => {
     await assertSucceeds(getDocs(collection(as('gm'), `${split}/seats`)));
   });
 
+  it('give a member its own seats by a holder query, the union seat included, and no one else\'s', async () => {
+    // The client reads a union seat this way: it names no ship of any part (#645 S3).
+    await assertSucceeds(getDocs(query(collection(as('bravo'), `${split}/seats`), where('holderUid', '==', 'bravo'))));
+    await assertFails(getDocs(query(collection(as('alpha'), `${split}/seats`), where('holderUid', '==', 'bravo'))));
+  });
+
   it('give every member every seat once the parts have rejoined', async () => {
     await assertSucceeds(getDocs(collection(as('alpha'), `${rejoined}/seats`)));
   });

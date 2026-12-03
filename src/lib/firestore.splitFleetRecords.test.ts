@@ -135,3 +135,42 @@ it('keeps the Press reader part through the client projection, so its seats quer
   expect(onError).not.toHaveBeenCalled();
   stop();
 });
+
+it('reads a split-fleet member own Joint Engineering Union seat beside the seats of its part', async () => {
+  // Union seats name no part vessel, so the part query never returns them; the
+  // rules still give a member its own seat, which the union console needs to enter.
+  listeners.length = 0;
+  const call = vi.fn().mockResolvedValue({ data: {
+    type: 'current-member-session', sessionId: 'split-union', actorUid: 'u1', groupId: 'fleet-1',
+    connectionGeneration: 1, assignedRoleId: 'joint-engineering-quellon-refinery', activeConsoleRoleId: null,
+    session: { name: 'Table', joinCode: '4008', phase: 'active', currentTurn: 2, playerCount: 14,
+      activeRoleIds: recommendedRoleIds(14), ownerUid: 'gm', createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z', fleetPartitionRevision: 1,
+      activeVesselIds: ['aegis', 'quellon', 'refinery-124'], broadcastAudience: { vesselIds: ['quellon'] },
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: ['quellon'], craftIds: [] },
+      shuttleDockings: [], shuttleVisitLog: [] },
+  } });
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  const onSession = vi.fn();
+  const onSeats = vi.fn();
+  const onError = vi.fn();
+  const stop = subscribeSessionState('split-union', 'u1', { sessionReadAudience: 'member',
+    onSession, onPlayer: vi.fn(), onKicked: vi.fn(), onSeats, onError });
+  await vi.waitFor(() => expect(onSession).toHaveBeenCalled());
+
+  const seats = listeners.filter(listener => listener.reference.path === 'sessions/split-union/seats');
+  const own = seats.find(listener => JSON.stringify(listener.reference.constraints)
+    === JSON.stringify([{ where: 'holderUid', op: '==', value: 'u1' }]));
+  const part = seats.find(listener => JSON.stringify(listener.reference.constraints)
+    === JSON.stringify([{ where: 'factionId', op: 'in', value: ['quellon'] }]));
+  expect(own).toBeDefined();
+  expect(part).toBeDefined();
+  part!.next({ metadata: { fromCache: false }, docs: [{ id: 'quellon-captain', data: () => ({
+    roleId: 'quellon-captain', factionId: 'quellon', status: 'open', holderUid: null }) }] });
+  own!.next({ metadata: { fromCache: false }, docs: [{ id: 'joint-engineering-quellon-refinery', data: () => ({
+    roleId: 'joint-engineering-quellon-refinery', factionId: 'joint-engineering-union', status: 'claimed', holderUid: 'u1' }) }] });
+  expect(onSeats.mock.lastCall![0].map((seat: { roleId: string }) => seat.roleId).sort())
+    .toEqual(['joint-engineering-quellon-refinery', 'quellon-captain']);
+  expect(onError).not.toHaveBeenCalled();
+  stop();
+});
