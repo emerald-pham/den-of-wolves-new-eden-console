@@ -118,6 +118,9 @@ export function pursuitEmergencyPausedPartShipIds(
 
 const PURSUIT_EMERGENCY_PAUSE =
   'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+/** #655 N4: once offered, the crew decides whether to take it (Facilitator's Guide, "Emergency jump"). */
+const PURSUIT_EMERGENCY_OFFERED_PAUSE = 'Gameplay is paused until pursuit drops below 10. ' +
+  'The facilitator offered an emergency jump; take it from a Jump Drive console.';
 const SPLIT_FLEET_RULING_PAUSE =
   'Gameplay is paused for the whole fleet while the facilitator makes a ruling.';
 
@@ -131,11 +134,16 @@ const SPLIT_FLEET_RULING_PAUSE =
 export function requirePursuitEmergencyWindowAbsent(
   session: Pick<DocumentSnapshot, 'get'>,
 ): void {
-  if (!pursuitEmergencyWindowMarker(session)) return;
+  const marker = pursuitEmergencyWindowMarker(session);
+  if (!marker) return;
   const fleetSplit = pursuitEmergencyPausedShipIds(session) !== undefined;
+  // The whole fleet is the part at risk only while it is unsplit, so only then
+  // does the refusal follow the window's status.
+  const offered = !fleetSplit && marker.status === 'offered';
   throw new HttpsError(
     'failed-precondition',
-    fleetSplit ? SPLIT_FLEET_RULING_PAUSE : PURSUIT_EMERGENCY_PAUSE,
-    { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', ...(fleetSplit ? { fleetSplit: true } : {}) },
+    fleetSplit ? SPLIT_FLEET_RULING_PAUSE : offered ? PURSUIT_EMERGENCY_OFFERED_PAUSE : PURSUIT_EMERGENCY_PAUSE,
+    { commandError: 'invalid-phase', reason: 'pursuit-emergency-window',
+      ...(fleetSplit ? { fleetSplit: true } : {}), ...(offered ? { windowStatus: 'offered' } : {}) },
   );
 }

@@ -173,6 +173,8 @@ export function isFleetPartitionHold(cause: unknown): boolean {
 
 const PURSUIT_EMERGENCY_PAUSE =
   'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+const PURSUIT_EMERGENCY_OFFERED_PAUSE = 'Gameplay is paused until pursuit drops below 10. ' +
+  'The facilitator offered an emergency jump; take it from a Jump Drive console.';
 const SPLIT_FLEET_RULING_PAUSE =
   'Gameplay is paused for the whole fleet while the facilitator makes a ruling.';
 
@@ -188,8 +190,10 @@ function pursuitEmergencyPauseMessage(cause: unknown): string | undefined {
   const ids = (value as { readonly pausedShipIds?: unknown }).pausedShipIds;
   const knownPausedPart = Array.isArray(ids) && ids.length > 0 &&
     ids.every(id => typeof id === 'string' && shipDisplayName(id) !== undefined);
-  return (value as { readonly fleetSplit?: unknown }).fleetSplit === true || knownPausedPart
-    ? SPLIT_FLEET_RULING_PAUSE : PURSUIT_EMERGENCY_PAUSE;
+  if ((value as { readonly fleetSplit?: unknown }).fleetSplit === true || knownPausedPart) return SPLIT_FLEET_RULING_PAUSE;
+  // #655 N4: an unsplit fleet's window, once offered, waits for the crew to take the jump.
+  return (value as { readonly windowStatus?: unknown }).windowStatus === 'offered'
+    ? PURSUIT_EMERGENCY_OFFERED_PAUSE : PURSUIT_EMERGENCY_PAUSE;
 }
 
 export function normalizeCommandError(cause: unknown): NormalizedCommandError {
