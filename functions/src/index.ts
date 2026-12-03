@@ -20476,8 +20476,10 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
         // arrival carries over to the arrival its site keeps, or is cleared (#620).
         const boaChoiceMigrations = await boaChoices.readMigrations(tx, data.sessionId, missionMigrations.map(migration => {
           if ('opportunity' in migration) return migration;
-          const kept = retirements.find(retirement => retirement.fromId === migration.fromId)?.kept;
-          return kept ? { ...migration, kept: { id: kept.id, groupId: kept.groupId, sourceCycle: kept.sourceCycle } } : migration;
+          const retirement = retirements.find(entry => entry.fromId === migration.fromId);
+          const kept = retirement?.kept;
+          return { ...migration, ...(retirement ? { groupId: retirement.groupId } : {}),
+            ...(kept ? { kept: { id: kept.id, groupId: kept.groupId, sourceCycle: kept.sourceCycle } } : {}) };
         }));
         if (boaChoiceMigrations.status === 'malformed') {
           throw commandError('failed-precondition', 'A pending Boa mission choice is malformed.', 'conflict');

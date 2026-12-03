@@ -104,7 +104,9 @@ export interface SettleBoaChoiceAtDealInput {
 export type BoaChoiceArrivalMigration =
   | Readonly<{ fromId: string; opportunity: Readonly<{ id: string; groupId: string }> }>
   | Readonly<{ fromId: string; retiredInto: string;
-    kept?: Readonly<{ id: string; groupId: string; sourceCycle: number }> }>;
+    kept?: Readonly<{ id: string; groupId: string; sourceCycle: number }>;
+    /** The part that holds the site after the partition: only a Recycler with Boa there is told of a clearance. */
+    groupId?: string }>;
 
 /** A pick on a retired arrival, moved to the kept arrival or cleared; the Recycler's own task stays server-side. */
 export interface BoaChoiceRetiredPick {
@@ -116,6 +118,7 @@ export interface BoaChoiceRetiredPick {
 
 export interface BoaChoiceClearedPick extends BoaChoiceRetiredPick {
   readonly reason: BoaMissionReclamationClearReason;
+  readonly groupId?: string;
   readonly chart: string;
   readonly coordinate: string;
   readonly siteCode: string;
@@ -144,6 +147,8 @@ export interface BoaChoiceClearance {
   readonly taskOpportunityId: string;
   readonly coordinate: string;
   readonly siteCode: string;
+  /** The part that held the site after the partition (D7-S3). */
+  readonly groupId: string;
   readonly reason: BoaMissionReclamationClearReason;
   readonly clearedCycle: number;
 }
@@ -345,7 +350,8 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
         }
         retiredIds.push(migration.fromId);
         cleared.push({ ...pick, reason: kept ? 'kept-arrival-has-choice' : 'site-mission-started',
-          chart: choice.chart, coordinate: choice.coordinate, siteCode: choice.siteCode });
+          chart: choice.chart, coordinate: choice.coordinate, siteCode: choice.siteCode,
+          ...(migration.groupId ? { groupId: migration.groupId } : {}) });
       }
       return {
         status: 'ready', moves,
@@ -377,7 +383,8 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
         transaction.set(db.doc(clearancePath(sessionId, pick.fromId)), {
           type: 'boa-mission-reclamation-cleared-choice', sessionId, opportunityId: pick.fromId,
           keptOpportunityId: pick.keptId, actorUid: pick.actorUid, opportunityTaskId: pick.taskOpportunityId,
-          chart: pick.chart, coordinate: pick.coordinate, siteCode: pick.siteCode, reason: pick.reason,
+          chart: pick.chart, coordinate: pick.coordinate, siteCode: pick.siteCode, groupId: pick.groupId ?? null,
+          reason: pick.reason,
           clearedCycle: write.cycle ?? null, clearedByRequestId: write.requestId ?? null, clearedAt: write.timestamp,
         });
       }
@@ -397,12 +404,13 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
             value.opportunityId !== snapshot.id || typeof value.keptOpportunityId !== 'string' ||
             typeof value.actorUid !== 'string' || typeof value.opportunityTaskId !== 'string' ||
             typeof value.coordinate !== 'string' || typeof value.siteCode !== 'string' ||
+            typeof value.groupId !== 'string' ||
             !CLEAR_REASONS.includes(value.reason as BoaMissionReclamationClearReason) ||
             !Number.isSafeInteger(value.clearedCycle)) return [];
         return [{
           opportunityId: snapshot.id, keptOpportunityId: value.keptOpportunityId, actorUid: value.actorUid,
           taskOpportunityId: value.opportunityTaskId, coordinate: value.coordinate, siteCode: value.siteCode,
-          reason: value.reason as BoaMissionReclamationClearReason, clearedCycle: value.clearedCycle as number,
+          groupId: value.groupId, reason: value.reason as BoaMissionReclamationClearReason, clearedCycle: value.clearedCycle as number,
         }];
       });
     },
