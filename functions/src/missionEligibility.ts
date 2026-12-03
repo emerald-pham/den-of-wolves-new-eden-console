@@ -361,7 +361,9 @@ export function lineageMissionStartIds(
   group: Pick<FleetGroupRecord, 'mergedGroupIds' | 'inheritedMissionStartIds'>,
   currentCycle: number,
 ): readonly string[] {
-  const parts = (group.mergedGroupIds ?? []).filter(groupId => groupId !== opportunity.groupId);
+  // A group never lists itself, so this adds nothing for its own arrivals; an absorbed part's own
+  // later start holds the site for its older arrival there too (D7R-N2).
+  const parts = group.mergedGroupIds ?? [];
   const repeatable = isCycleRepeatableMission(opportunity.siteCode);
   const cycles = Array.from({ length: Math.max(0, currentCycle - opportunity.sourceCycle + 1) },
     (_, index) => opportunity.sourceCycle + index);
