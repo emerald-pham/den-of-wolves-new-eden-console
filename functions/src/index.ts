@@ -8268,6 +8268,69 @@ async function recheckHeldWolfAttack(sessionId: string): Promise<void> {
   }
 }
 
+/**
+ * #624: the facilitator's Re-check of a held Wolf attack. The lifecycle runs
+ * only on attack and player writes, so a hold whose cause was fixed on the
+ * session record (a corrected maintenance ledger) stayed held. A verified
+ * facilitator, while the hold stands at the revision they saw, runs the
+ * lifecycle now. It writes nothing itself: the lifecycle either advances
+ * the attack or leaves the same hold, which it never records twice.
+ */
+export const recheckWolfAttackHold = onCall<{
+  sessionId?: unknown;
+  instanceId?: unknown;
+  expectedRevision?: unknown;
+}>(async request => {
+  const uid = commandCallerUid(request.auth);
+  const raw = request.data;
+  if (!isRecord(raw) || Object.keys(raw).some((key) => !['sessionId', 'instanceId', 'expectedRevision'].includes(key))) {
+    throw new HttpsError('invalid-argument', 'A Wolf attack re-check accepts only its current request.');
+  }
+  const { sessionId } = requireSessionRequest(raw);
+  if (!isCanonicalRequestId(raw.instanceId)) throw new HttpsError('invalid-argument', 'instanceId is invalid.');
+  if (!Number.isSafeInteger(raw.expectedRevision) || (raw.expectedRevision as number) < 1) {
+    throw new HttpsError('invalid-argument', 'expectedRevision must be a positive integer.');
+  }
+  const expectedRevision = raw.expectedRevision as number;
+  const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
+  await db.runTransaction(async (tx: Transaction) => {
+    const [session, player, instance, state] = await Promise.all([
+      tx.get(db.doc(`sessions/${sessionId}`)), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+      tx.get(db.doc(`sessions/${sessionId}/gmInstances/${raw.instanceId as string}`)), tx.get(stateRef),
+    ]);
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const stale = (): never => {
+      throw commandError('failed-precondition',
+        'The Wolf attack has moved on. Refresh the current facilitator view before re-checking.', 'stale-revision');
+    };
+    await runCommandWithoutReceipt(tx, db, {
+      admission: {
+        action: 'recheckWolfAttackHold',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireActiveGameplayPhase(session),
+        wolfAttackException: () => {
+          const blocker = state.exists ? state.get('resolutionBlocker') : undefined;
+          if (!state.exists || state.get('status') !== 'declared' || !isRecord(blocker) ||
+              blocker.revision !== state.get('revision')) {
+            throw commandError('failed-precondition', 'No Wolf attack hold is waiting to be re-checked.', 'conflict');
+          }
+        },
+        revision: { current: state.get('revision') as number, stale },
+      },
+      command: { sessionId, actorUid: uid, expectedRevision },
+      label: 'Wolf attack re-check',
+      step: () => ({ kind: 'no-op', reply: undefined }),
+    });
+  });
+  await reconcileWolfAttackProgress(sessionId);
+  const after = await stateRef.get();
+  const blocker = after.exists ? after.get('resolutionBlocker') : undefined;
+  const held = after.exists && after.get('status') === 'declared' && isRecord(blocker) &&
+    blocker.revision === after.get('revision');
+  return { status: held ? 'held' : 'released', sessionId, revision: after.get('revision') ?? null };
+});
+
 /** A stored reply's binding: it committed the revision right after the one its command expected. */
 function committedAfterExpectedRevision(revision: unknown, fingerprint: CommandFingerprint): boolean {
   const expected = fingerprint.expectedRevision;

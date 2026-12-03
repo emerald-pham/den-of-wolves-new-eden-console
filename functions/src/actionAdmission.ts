@@ -257,6 +257,14 @@ export const ACTION_ADMISSION = {
       'transaction and advances a step only while the attack\'s turn and revision match the live session in its ' +
       'restricted airspace phase with no timer pause, otherwise it changes nothing.',
   },
+  recheckWolfAttackHold: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: { exception: 'Requires a declared attack whose hold stands at its current revision (#624).' },
+    revision: 'required',
+    revisionFields: ['expectedRevision'],
+    callSite: 'Session phase must be active. Writes nothing itself; after its transaction it runs the Wolf ' +
+      'attack lifecycle, which advances the attack or leaves the same hold, recorded once (#624).',
+  },
   advanceWolfAttackToLongRange: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: { exception: 'Requires a declared attack in its targeting step (reasoned recovery ' +
