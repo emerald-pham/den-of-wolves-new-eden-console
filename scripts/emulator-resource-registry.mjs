@@ -1452,13 +1452,29 @@ export async function validateCoordinationEntry(filePath, options = {}) {
 }
 
 async function laneBranchSha(entry, options, cwd) {
-  const supplied = text(options['branch-sha']);
-  const candidates = supplied ? [supplied] : [`refs/heads/${entry.branchName}`, `refs/remotes/origin/${entry.branchName}`];
-  for (const candidate of candidates) {
+  const resolveCommit = async (candidate) => {
     try {
       return await runGit(['rev-parse', '--verify', `${candidate}^{commit}`], cwd);
-    } catch { /* Try the next ref. */ }
+    } catch {
+      return null;
+    }
+  };
+  let refSha = null;
+  for (const candidate of [`refs/heads/${entry.branchName}`, `refs/remotes/origin/${entry.branchName}`]) {
+    refSha = await resolveCommit(candidate);
+    if (refSha) break;
   }
+  const supplied = text(options['branch-sha']);
+  if (supplied) {
+    // --branch-sha stands in for the lane's refs only once both are gone.
+    const suppliedSha = await resolveCommit(supplied);
+    if (!suppliedSha) throw new Error(`Cannot finish coordination entry ${entry.id} as landed: --branch-sha ${supplied} is not a commit here.`);
+    if (refSha && suppliedSha !== refSha) {
+      throw new Error(`Cannot finish coordination entry ${entry.id} as landed: --branch-sha ${suppliedSha} differs from ${entry.branchName} (${refSha}), which still exists; omit --branch-sha.`);
+    }
+    return suppliedSha;
+  }
+  if (refSha) return refSha;
   const validated = text(entry.validation?.commitSha);
   if (validated) return validated;
   throw new Error(`Cannot finish coordination entry ${entry.id} as landed: branch ${entry.branchName} is gone; pass --branch-sha <sha>.`);
