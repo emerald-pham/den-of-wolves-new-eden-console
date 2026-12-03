@@ -15,7 +15,7 @@ const mock = vi.hoisted(() => {
     const current = { ...(documents.get(target.path) ?? {}) };
     for (const [key, value] of Object.entries(fields)) {
       const [root, child] = key.split('.');
-      if (child && (root === 'shipResources' || root === 'shuttleCargo')) {
+      if (child && (root === 'shipResources' || root === 'shuttleCargo' || root === 'vesselActionRevisions')) {
         current[root] = { ...((current[root] as Fields | undefined) ?? {}), [child]: value };
       } else current[key] = value;
     }
@@ -83,6 +83,12 @@ it('moves cargo across both ledgers once and replays without another write', asy
   mock.documents.get('sessions/s1')!.phase = 'debrief';
   await expect(transferShuttleCargoCommand.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+});
+
+it('advances the vessel action revision of the Quellon host only (#623)', async () => {
+  mock.documents.get('sessions/s1')!.vesselActionRevisions = { quellon: 4, aegis: 9 };
+  await expect(transferShuttleCargoCommand.run(request(command))).resolves.toMatchObject({ status: 'committed' });
+  expect(mock.documents.get('sessions/s1')!.vesselActionRevisions).toEqual({ quellon: 5, aegis: 9 });
 });
 
 it('moves Macaw Scrap between the current host and Macaw atomically', async () => {

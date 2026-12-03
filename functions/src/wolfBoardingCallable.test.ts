@@ -669,6 +669,30 @@ it.each([{ frontLineDice: 0, rerollToSurvive: false }, { frontLineDice: 1, rerol
   },
 );
 
+it('advances the vessel action revision of the defending target ship only when its crew commits Security Teams (#623)', async () => {
+  completeBoardingFixture();
+  await skipCommanderAndRelocation();
+  patch(sessionPath, { vesselActionRevisions: { aegis: 4, dione: 9 } });
+
+  await crewDefence(1);
+
+  expect(fields(sessionPath).shipResources).toEqual({ aegis: { securityTeams: 3 } });
+  expect(fields(sessionPath).vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});
+
+it('advances the vessel action revision of a boarded ship whose Security Teams finalization returns, and no other (#623)', async () => {
+  await commitSpecialFixture('commander-ruling');
+  patch(sessionPath, { vesselActionRevisions: { aegis: 4, dione: 9 } });
+  await commitWolfBoardingSpecialChoice.run(request({ sessionId: 's1', requestId: 'review-commander', expectedTurn: 1,
+    expectedRevision: 10, choice: { kind: 'commander', targetShipId: 'aegis' } }));
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect(fields(sessionPath).shipResources).toEqual({ aegis: { securityTeams: 22 } });
+  expect(fields(sessionPath).vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});
+
 it('R1 preserves current Commander and private GM exact receipts after actual automatic finalization', async () => {
   const ruling = await commitSpecialFixture('commander-ruling');
   const commanderPayload = { sessionId: 's1', requestId: 'review-commander', expectedTurn: 1, expectedRevision: 10,

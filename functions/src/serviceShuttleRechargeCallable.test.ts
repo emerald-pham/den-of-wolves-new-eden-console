@@ -15,7 +15,7 @@ const mock = vi.hoisted(() => {
     const current = { ...(documents.get(target.path) ?? {}) };
     for (const [key, value] of Object.entries(fields)) {
       const [root, child] = key.split('.');
-      if (child && ['maintenanceCycles', 'serviceShuttleRecharges', 'shipResources'].includes(root!)) {
+      if (child && ['maintenanceCycles', 'serviceShuttleRecharges', 'shipResources', 'vesselActionRevisions'].includes(root!)) {
         current[root!] = { ...((current[root!] as Fields | undefined) ?? {}), [child]: value };
       } else current[key] = value;
     }
@@ -117,6 +117,12 @@ it('atomically appends one host charge, records the cycle use, and replays witho
   await expect(rechargeHostConsoleFromShuttle.run(request({ ...command, productionScrap: true })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+});
+
+it('advances the vessel action revision of the Quellon host only (#623)', async () => {
+  mock.documents.get('sessions/s1')!.vesselActionRevisions = { quellon: 4, aegis: 9 };
+  await expect(rechargeHostConsoleFromShuttle.run(request(command))).resolves.toMatchObject({ status: 'committed' });
+  expect(mock.documents.get('sessions/s1')!.vesselActionRevisions).toEqual({ quellon: 5, aegis: 9 });
 });
 
 it('does not replay a committed receipt after holder, group, or host authority changes', async () => {

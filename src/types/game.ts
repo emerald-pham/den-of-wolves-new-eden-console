@@ -2126,11 +2126,16 @@ export interface CommissarPurgeAuthority {
   readonly consented?: boolean;
   readonly consentTurn?: number;
   readonly consentVesselRevision?: number;
+  /** #623: the ship's unrest and survivors at consent; absent on a consent stored before 0.5.93. */
+  readonly consentUnrest?: number;
+  readonly consentSurvivors?: number;
   readonly usedThisTurn?: boolean;
   readonly consents?: Readonly<Record<string, {
     readonly turn: number;
     readonly captainRoleId: string;
     readonly vesselRevision: number;
+    readonly unrest?: number;
+    readonly survivors?: number;
   }>>;
   readonly ledger?: Readonly<Record<string, {
     readonly turn: number;

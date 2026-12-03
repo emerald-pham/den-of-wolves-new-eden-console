@@ -361,3 +361,12 @@ it('replays a science device build receipt and its audit as the previous release
   noWrites();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
 });
+
+it('advances the vessel action revision of the Shepherd only when a device build spends its materials (#623)', async () => {
+  put('sessions/s1/serverState/endeavourResearch', { 'ecm-device': 1 });
+  session().vesselActionRevisions = { shepherd: 4, aegis: 9 };
+  await expect(buildEndeavourScienceDevice.run(request(command))).resolves.toMatchObject({
+    status: 'committed', shepherdMaterials: 17,
+  });
+  expect(session().vesselActionRevisions).toEqual({ shepherd: 5, aegis: 9 });
+});

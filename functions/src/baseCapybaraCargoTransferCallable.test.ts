@@ -443,3 +443,9 @@ it('refuses Cargo Transfer from a Captain in another part of a split fleet than 
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+it('advances the vessel action revision of the cargo host only (#623)', async () => {
+  (mock.documents.get('sessions/s1') as Fields).vesselActionRevisions = { aegis: 4, dione: 9 };
+  await expect(transferBaseCapybaraCargo.run(request(command))).resolves.toMatchObject({ status: 'committed' });
+  expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});

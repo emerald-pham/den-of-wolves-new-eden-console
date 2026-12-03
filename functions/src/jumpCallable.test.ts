@@ -3053,6 +3053,24 @@ it.each([
   }));
 });
 
+it('advances the vessel action revision of the jumping Icebreaker only, once, when its Ram Scoop adds ore (#623)', async () => {
+  mock.icebreakerCharges = ['jump-drive', 'ram-scoop'];
+  mock.grantedShipId = 'icebreaker';
+
+  await expect(jumpShip.run(vesselRequest({
+    sessionId: 's1', instanceId: 'bridge', shipId: 'icebreaker',
+    requestId: 'ram-scoop-revision', destination: '5143',
+  }))).resolves.toMatchObject({ status: 'jumped', ramScoopOreGain: 10 });
+
+  const sessionPatch = mock.update.mock.calls
+    .filter(([path]) => path === 'sessions/s1')
+    .find(([, fields]) => (fields as Record<string, unknown>)['shipResources.icebreaker.ore'] === 10)?.[1] as
+      Record<string, unknown>;
+  expect(Object.fromEntries(Object.entries(sessionPatch)
+    .filter(([key]) => key.startsWith('vesselActionRevisions'))))
+    .toEqual({ 'vesselActionRevisions.icebreaker': 1 });
+});
+
 it('adds the server-owned Ram Scoop upgrade bonus to the successful jump award', async () => {
   mock.icebreakerCharges = ['jump-drive', 'ram-scoop'];
   mock.upgrades = { icebreaker: ['ram-scoop'] };

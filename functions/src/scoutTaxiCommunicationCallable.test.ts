@@ -208,6 +208,30 @@ it('atomically taxis fuel only between current groups and reconciles an exact re
   expect(committedWrites).toBeGreaterThan(0);
 });
 
+it('advances the vessel action revision of the two fuel-taxi ships only (#623)', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  Object.assign(session, { fleetPartitionRevision: 1, maintenanceCycles: {
+    quellon: { turn: 3, step: 7, revision: 1, results: {}, charges: [], refuelled: ['hummingbird'] },
+  }, shuttleFuelled: { hummingbird: true }, shipResources: {
+    aegis: { ore: 0, fuel: 4, food: 10, water: 8, materials: 12, securityTeams: 9 },
+    quellon: { ore: 0, fuel: 4, food: 10, water: 8, materials: 12, securityTeams: 2 },
+    shepherd: { ore: 0, fuel: 1, food: 10, water: 8, materials: 12, securityTeams: 2 },
+  }, vesselActionRevisions: { aegis: 9, quellon: 4, shepherd: 6 } });
+  Object.assign(mock.documents.get('sessions/s1/serverState/navigation')!, { shipGalacticCoordinates: {
+    aegis: '0000', quellon: '0000', shepherd: '5143',
+  } });
+
+  expect(await calls.sendScoutTaxiTransfer.run(request(transferData, 'explorer')))
+    .toMatchObject({ status: 'committed', kind: 'fuel' });
+
+  // This fake stores an update's dotted paths as literal keys; fold them onto the map.
+  const stored = mock.documents.get('sessions/s1')!;
+  const revisions = { ...(stored.vesselActionRevisions as Fields), ...Object.fromEntries(Object.entries(stored)
+    .filter(([key]) => key.startsWith('vesselActionRevisions.'))
+    .map(([key, value]) => [key.slice('vesselActionRevisions.'.length), value])) };
+  expect(revisions).toEqual({ aegis: 9, quellon: 5, shepherd: 7 });
+});
+
 it('taxis fuel between ships a Wolf attack spares, and holds a taxi into the attacked part (#651)', async () => {
   Object.assign(mock.documents.get('sessions/s1')!, { fleetPartitionRevision: 1, maintenanceCycles: {
     quellon: { turn: 3, step: 7, revision: 1, results: {}, charges: [], refuelled: ['hummingbird'] },

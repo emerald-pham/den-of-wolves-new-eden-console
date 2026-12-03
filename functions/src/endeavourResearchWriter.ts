@@ -29,6 +29,7 @@ import { parseEndeavourFieldUpgradeState } from './endeavourFieldUpgrades';
 import { parseEndeavourEcmDeviceState } from './endeavourEcmDevice';
 import { endeavourScienceDeviceBuildCost, parseEndeavourScienceDevicesState } from './endeavourScienceDevices';
 import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type RecordValue = Record<string, unknown>;
 
@@ -510,7 +511,7 @@ export const advanceEndeavourResearchTrack = onCall<{
             kind: 'commit',
             reply,
             writes: [
-              { kind: 'update', reference: sessionRef, fields: updates },
+              { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, updates) },
               { kind: 'set', reference: researchRef, fields: result.progress },
               { kind: 'set', reference: cadenceRef, fields: { ...result.state } },
             ],

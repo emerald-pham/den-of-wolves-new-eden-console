@@ -709,3 +709,11 @@ it.each(['active', 'lobby', 'debrief', 'closed'])(
       code: 'permission-denied', message: 'Only the current connected Shepherd Scientist may resolve Endeavour research.',
     });
   });
+
+it('advances the vessel action revision of the Shepherd only when research spends its ore (#623)', async () => {
+  (mock.documents.get('sessions/s1') as Fields).vesselActionRevisions = { shepherd: 4, aegis: 9 };
+  await expect(advanceEndeavourResearchTrack.run(request({
+    ...command, requestId: 'research-ore-revision', funding: 'shepherd-ore',
+  }))).resolves.toMatchObject({ status: 'committed', oreCost: 5 });
+  expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ shepherd: 5, aegis: 9 });
+});

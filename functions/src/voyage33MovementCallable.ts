@@ -23,6 +23,7 @@ import {
   parseVoyage33MaintenanceState,
   type Voyage33MaintenanceState,
 } from './voyage33Maintenance';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type Data = Record<string, unknown>;
 type MovementDatabase = Pick<Firestore, 'doc' | 'runTransaction'>;
@@ -851,7 +852,7 @@ export function createVoyage33MovementCallables(dependencies: Voyage33MovementCa
         updatedAt,
       };
       if (jumped) patch[`shipResources.${hostShipId}`] = result.hostResources;
-      tx.update(sessionRef, patch);
+      tx.update(sessionRef, withVesselStateRevisions(session, patch));
       writeReceipt(tx, receiptRef, expected, reply, hostShipId, dependencies.serverTimestamp);
       writeSharedReceipt(tx, sharedReceiptRef, sharedExpected, reply, dependencies.serverTimestamp);
       return reply;

@@ -479,3 +479,9 @@ it('replays a small-craft jump receipt as the previous release (0.5.87) stored i
   expect(db.writes).toEqual([]);
   expect([...db.documents]).toEqual(before);
 });
+
+it('advances the vessel action revision of the jumping craft\'s host only (#623)', async () => {
+  const { db, callables } = seed({ vesselActionRevisions: { aegis: 4, dione: 9 } });
+  await expect(callables.jumpSmallShip(request(jump))).resolves.toMatchObject({ status: 'committed', remainingHostFuel: 4 });
+  expect(db.documents.get(sessionPath)?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});
