@@ -3984,6 +3984,9 @@ body {
 
 .ship-resources > .ship-resources__eyebrow { color: var(--cic-ink); }
 
+/* The Deep Nebula panel teaches a mechanic: its labels are System reference labels (0.75rem). */
+.nebula-jump-panel .ship-resources__eyebrow { font-size: 0.75rem; }
+
 .ship-resources ul {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

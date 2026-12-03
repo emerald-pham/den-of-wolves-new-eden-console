@@ -114,7 +114,7 @@ export default function NebulaJumpPanel() {
   const coordinate = workspace?.coordinate;
 
   return (
-    <section className="candidate-reveal-panel cic-frame" aria-label="Deep Nebula long jump">
+    <section className="candidate-reveal-panel nebula-jump-panel cic-frame" aria-label="Deep Nebula long jump">
       <p className="ship-resources__eyebrow">O // Deep Nebula{coordinate ? ` // ${coordinate}` : ''}</p>
       <p>Each ship makes one long jump into the Deep Nebula. Its committed result is final.</p>
       {workspace && <p>{workspace.edition === 'deluxe'
