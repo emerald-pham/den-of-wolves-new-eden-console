@@ -479,6 +479,39 @@ it('places the pursuit tracker beneath shipboard DRADIS and uses this ship posit
   expect(tracker).toHaveTextContent('RED ALERT ACTIVE');
 });
 
+// #655 S1: the console passes the window's status, so the tracker matches the banner once the jump is offered.
+it('shows the offered emergency jump on the pursuit tracker after the facilitator offers it', () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 6,
+    playerDiscovery: {
+      groupId: 'fleet-1', shipId: 'capybara', currentCoordinate: '8378',
+      knownCoordinates: ['0000', '8378'],
+      knownSystems: { 'system-01': '0000', 'system-17': '8378' },
+      pursuitDistance: 6, pursuitValue: 10, navigationLogs: [], revision: 1,
+    },
+    pursuitEmergencyWindow: {
+      type: 'pursuit-emergency-window', status: 'offered', cycle: 6, openedAt: '2026-12-03T10:00:00.000Z',
+    },
+  });
+
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara']}>
+      <Routes>
+        <Route path="/roles" element={<p>Roles route</p>} />
+        <Route path="/console" element={<p>Fleet roster</p>} />
+        <Route path="/ships/:shipId" element={<ShipConsole />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('Emergency jump offered');
+  expect(tracker).not.toHaveTextContent('Facilitator deciding');
+});
+
 it('shows candidate discoveries only when the fresh current player group matches', () => {
   const current = useSessionStore.getState().session;
   if (!current) throw new Error('Expected the test session.');

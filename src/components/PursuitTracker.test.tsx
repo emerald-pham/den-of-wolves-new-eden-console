@@ -247,7 +247,7 @@ it('says how the track moves beside the countdown', () => {
 it('shows a pending facilitator decision instead of game over while the emergency decision is open', () => {
   render(
     <PursuitTracker currentTurn={6} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={10}
-      emergencyDecisionOpen />,
+      emergencyWindowStatus="awaiting-gm-decision" />,
   );
 
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
@@ -256,4 +256,32 @@ it('shows a pending facilitator decision instead of game over while the emergenc
   expect(tracker).not.toHaveTextContent('GAME OVER');
   expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute(
     'aria-valuetext', '10 of 10; the facilitator is deciding whether to offer an emergency jump');
+});
+
+// #655 S1: once the facilitator offers the jump, the crew decides, so the tracker
+// must agree with the pause banner (Facilitator's Guide, "Jump failures — Emergency jump").
+it('says the emergency jump was offered, not that the facilitator is deciding, once it is offered', () => {
+  const { rerender } = render(
+    <PursuitTracker currentTurn={6} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={10}
+      emergencyWindowStatus="offered" />,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('EMERGENCY JUMP OFFERED');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // Emergency jump offered');
+  expect(tracker).toHaveTextContent('Take it from a Jump Drive console. ' +
+    'If pursuit is still 10 when no ship can make one, the game ends.');
+  expect(tracker).not.toHaveTextContent('Facilitator deciding');
+  expect(tracker).not.toHaveTextContent('DECISION PENDING');
+  expect(tracker).not.toHaveTextContent('GAME OVER');
+  expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute('aria-valuetext',
+    '10 of 10; the facilitator offered an emergency jump; take it from a Jump Drive console');
+
+  // Resolved: the jump lowered pursuit and the window closed.
+  rerender(
+    <PursuitTracker currentTurn={6} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={8} />,
+  );
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 1 cycle');
+  expect(tracker).not.toHaveTextContent('offered');
+  expect(tracker).not.toHaveTextContent('Facilitator deciding');
 });
