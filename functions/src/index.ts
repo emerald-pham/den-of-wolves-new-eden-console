@@ -7585,6 +7585,42 @@ function retainedShuttleTransitionForDestruction(
 type DestroyedHostShuttleTransition = NonNullable<ReturnType<typeof retainedShuttleTransitionForDestruction>>;
 
 /**
+ * #630 (absorbing #632): everything that could refuse destroying `shipId`,
+ * checked before any die is drawn, whatever the die would be. A refusal then
+ * never reveals whether the result would have destroyed the ship, and the
+ * retry after its remedy discards no draw. Checks every craft custody record
+ * aboard (the shared refusal names the craft and the remedy) and the escape
+ * record of every crew member the loss would mark for escape.
+ */
+function requireShipDestructionReady(
+  session: DocumentSnapshot,
+  players: readonly DocumentSnapshot[],
+  shipId: string,
+): void {
+  if (shipDamage(session.get('shipDamage'))[shipId]?.destroyed === true) return;
+  retainedShuttleTransitionForDestruction(session, players, shipId, new Date(0).toISOString(), []);
+  requireCrewEscapeRecordsReadable(players, shipId);
+}
+
+/** #630: a malformed escape record would refuse a loss; name its player before any roll. */
+function requireCrewEscapeRecordsReadable(players: readonly DocumentSnapshot[], shipId: string): void {
+  const shipName = (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId;
+  for (const player of players) {
+    if (!playerHoldsDestroyedShip(player, shipId)) continue;
+    const raw = player.get('escapeState');
+    if (raw === undefined || raw === null || parsePlayerEscapeState(raw)) continue;
+    const name = cleanName(player.get('displayName'), 'A crew member', 40);
+    throw commandError(
+      'failed-precondition',
+      `${name}'s escape record is malformed, so ${shipName} cannot be lost with them aboard. ` +
+        'It must be repaired before this can be tried again; nothing was rolled.',
+      'conflict',
+    );
+  }
+}
+
+
+/**
  * #611: the living ships of a destroyed ship's fleet group, after `damage`,
  * that are still in play. Facilitator damage and a riot leave the ship where
  * it is, so its group is where its unheld craft can park, as in the Wolf
@@ -23018,6 +23054,8 @@ export const attemptNebulaJump = onCall<{
         const lostCraftRoute = retainedShuttleTransitionForDestruction(session, players.docs, shipId, now.toISOString(),
           livingFleetGroupHostIds(groups.docs, shipId, shipDamage(session.get('shipDamage')),
             session.get('shipActionClosures')));
+        // A loss marks the crew for escape; a malformed record refuses before the roll too (#630).
+        requireCrewEscapeRecordsReadable(players.docs, shipId);
         die ??= randomInt(1, 7);
         const scoutModifier = nebulaScoutModifier(markers.docs.map((marker) => ({ id: marker.id, data: marker.data() })),
           { sessionId, coordinate, cycle });
@@ -23412,6 +23450,10 @@ export const adjudicateFailedJump = onCall<{
           throw commandError('failed-precondition', 'A normal wrong-location jump requires enough fuel for the selected printed route.', 'conflict');
         }
         const remainingFuel = inventory.fuel - fuelSpent;
+        // #630: a damage consequence could destroy the ship; every refusal comes before its die.
+        if (isDamageConsequence) {
+          requireShipDestructionReady(session, Array.isArray(players?.docs) ? players.docs : [player], shipId);
+        }
         if (isDamageConsequence) stableDamageRoll ??= randomInt(1, 7);
         const appliedDamageCount = stableDamageRoll === undefined ? 0
           : change.consequence === 'half-d6-damage' || change.consequence === 'wrong-location-half-d6-damage'
@@ -46921,10 +46963,17 @@ export const runMaintenance = onCall<{
   // has since moved on.
   const preflight = await db.runTransaction(async tx => {
     const command = await readMaintenanceCommand(tx, data.sessionId, uid, data.instanceId);
-    return replayCommandReceipt(tx, db, {
+    const replay = await replayCommandReceipt(tx, db, {
       ...maintenanceReceipt(data, uid, fingerprint, () => ({})),
       admission: maintenanceAdmission(tx, 'runMaintenance', command, data, uid, false),
     });
+    // #630: a riot could destroy the ship. Everything that would refuse that is
+    // checked here, before its dice are drawn below, whatever they would be.
+    if (!replay && data.action === 'riot') {
+      const players = await tx.get(db.collection(`sessions/${data.sessionId}/players`));
+      requireShipDestructionReady(command.snapshot, players.docs ?? [], data.shipId);
+    }
+    return replay;
   });
   if (preflight) return preflight.reply;
   await enforceExpensiveCallableRateLimit(db, {
