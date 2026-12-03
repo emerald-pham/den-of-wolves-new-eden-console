@@ -213,3 +213,13 @@ it('repairs during a pursuit emergency ruling pause, but not once the game has e
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.writes).not.toHaveBeenCalled();
 });
+
+// Review 8 N8 (#660): a missing session is refused exactly as a caller who is not
+// a facilitator, so the refusal never tells anyone whether a session exists.
+it('refuses a missing session exactly as it refuses a crew member (#660)', async () => {
+  const crew = await repairCrewEscapeRecord.run(request(repair(), 'crew')).catch((error: unknown) => error);
+  const missing = await repairCrewEscapeRecord.run(request(repair({ sessionId: 'nowhere' }), 'stranger'))
+    .catch((error: unknown) => error);
+  expect(missing).toMatchObject({ code: 'permission-denied' });
+  expect((missing as Error).message).toBe((crew as Error).message);
+});

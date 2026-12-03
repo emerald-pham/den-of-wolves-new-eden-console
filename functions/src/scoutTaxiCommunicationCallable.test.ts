@@ -603,6 +603,18 @@ it.each([
     .toEqual([]);
 });
 
+// Review 8 N8 (#660): a missing session is refused exactly as a crew member is,
+// so the refusal never tells anyone whether a session exists.
+it('refuses a missing session exactly as it refuses a crew member every part\'s notes (#660)', async () => {
+  seedFacilitatorPartNotes();
+  const crew = await calls.readFacilitatorFleetGroupNotes.run(request({ sessionId: 's1', instanceId: 'gm-1' }, 'wing'))
+    .catch((error: unknown) => error);
+  const missing = await calls.readFacilitatorFleetGroupNotes.run(
+    request({ sessionId: 'nowhere', instanceId: 'gm-1' }, 'stranger')).catch((error: unknown) => error);
+  expect(missing).toMatchObject({ code: 'permission-denied' });
+  expect((missing as Error).message).toBe((crew as Error).message);
+});
+
 // #623 (capy F2/F3): every member browser samples this plot every five seconds.
 // The read commits nothing, so it must take no locks on the session root and
 // every player record, which made concurrent writers wait at a full table.
