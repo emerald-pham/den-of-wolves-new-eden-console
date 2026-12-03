@@ -319,17 +319,15 @@ describe('Wolf attack contacts and locked dice for the attacked part (#659)', ()
   it('accepts targetless cards only at the Targeting step, and only when every card lacks a target (N5)', () => {
     const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime, state: declaredAtTargeting });
     const [first, second] = view.contacts!;
-    const untargeted = (contact: typeof first) => {
-      const { targetShipId: _target, ...rest } = contact!;
+    const untargeted = (contact: typeof first): Record<string, unknown> => {
+      const rest: Record<string, unknown> = { ...contact };
+      delete rest.targetShipId;
       return rest;
     };
     expect(isWolfAttackMemberView({ ...view, contacts: [untargeted(first), untargeted(second)] })).toBe(true);
     expect(isWolfAttackMemberView({ ...view, contacts: [untargeted(first), second] })).toBe(false);
     const medium = projectWolfAttackMemberView({ sessionId: 'session-1', state: atMedium, serverTime });
-    expect(isWolfAttackMemberView({ ...medium, contacts: medium.contacts!.map((contact) => {
-      const { targetShipId: _target, ...rest } = contact;
-      return rest;
-    }) })).toBe(false);
+    expect(isWolfAttackMemberView({ ...medium, contacts: medium.contacts!.map(untargeted) })).toBe(false);
   });
 
   it('shows the current damage left and what destroying each contact does at this range', () => {
