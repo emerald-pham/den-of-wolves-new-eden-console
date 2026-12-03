@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { affectedRunners, analyseChange } from './proofs-affected.mjs';
+import { affectedRunners, analyseChange, formatReport } from './proofs-affected.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const SPARSE_BASE = 'scripts/test-pc10-7-base-sparse.emulator.mjs';
@@ -170,4 +170,69 @@ test('npm run proofs:affected -- <base> prints the report for the change since t
   const output = execFileSync('npm', ['run', '--silent', 'proofs:affected', '--', 'HEAD'], { cwd: root, encoding: 'utf8' });
   assert.match(output, /^Native proofs affected since HEAD \(merge base [0-9a-f]{12}, working tree included\):/);
   assert.match(output, /Rerun each listed runner, or waive it with a reason/);
+});
+
+// Emulator proofs that run through a wrapper: the wrapper starts Vitest with a
+// config whose `include` names the proof bodies, which reach callables
+// through `.ts` harnesses and the client modules under `src/`.
+const editLine = (path, line, before, after) => [
+  `diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`,
+  `@@ -${line} +${line} @@`, `-${before}`, `+${after}`, '',
+].join('\n');
+
+async function wrappedProofRepository(extra = {}) {
+  return fixtureRepository({
+    'functions/src/index.ts': [
+      'export const joinSession = onCall(async () => {',
+      '  return 1;',
+      '});',
+      'export const resumeSession = onCall(async () => {',
+      '  return 2;',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-wrapped.emulator.mjs': "const command = ['npx', 'vitest', 'run', '--config', 'scripts/wrapped.vitest.config.mjs'];\n",
+    'scripts/wrapped.vitest.config.mjs': "export default { test: { include: ['tests/reconnect/**/*.emulator.test.ts'] } };\n",
+    'tests/reconnect/seat.emulator.test.ts': "import { join } from './harness';\nawait join();\n",
+    'tests/reconnect/harness.ts': "export const join = () => call('joinSession', {});\n",
+    'tests/reconnect/resume.emulator.test.ts': "import { resume } from '@/lib/resume';\nawait resume();\n",
+    'src/lib/resume.ts': "export const resume = () => httpsCallable(functions, 'resumeSession')({});\n",
+    'scripts/test-unrelated.emulator.mjs': "await call('someOtherCallable', {});\n",
+    ...extra,
+  });
+}
+
+test('a wrapper runner is listed when a proof body its Vitest config includes calls a changed callable through a .ts harness', async () => {
+  const repository = await wrappedProofRepository();
+  const diff = editLine('functions/src/index.ts', 2, '  return 0;', '  return 1;');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.runners, [{ runner: 'scripts/test-wrapped.emulator.mjs', reasons: ['calls joinSession'] }]);
+});
+
+test('a wrapper runner is listed when a proof body reaches a changed callable through a client module it imports', async () => {
+  const repository = await wrappedProofRepository();
+  const diff = editLine('functions/src/index.ts', 5, '  return 0;', '  return 2;');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.runners, [{ runner: 'scripts/test-wrapped.emulator.mjs', reasons: ['calls resumeSession'] }]);
+});
+
+test('a companion emulator proof is a runner, listed when the rules change', async () => {
+  const repository = await wrappedProofRepository({
+    'firestore.rules': "rules_version = '2';\n",
+    'companion/boundary.emulator.mjs': "await getDocs(collection(db, 'castingWorkspaces'));\n",
+  });
+  const diff = editLine('firestore.rules', 1, "rules_version = '1';", "rules_version = '2';");
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.ok(result.runners.some(({ runner }) => runner === 'companion/boundary.emulator.mjs'), JSON.stringify(result.runners));
+});
+
+test('an emulator proof no runner includes is reported as not analysed and must be rerun, never silently dropped', async () => {
+  const repository = await wrappedProofRepository({
+    'tests/orphan/lost.emulator.test.ts': "await call('joinSession', {});\n",
+  });
+  const diff = editLine('functions/src/index.ts', 2, '  return 0;', '  return 1;');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.uncreditedProofs, ['tests/orphan/lost.emulator.test.ts']);
+  const report = formatReport({ base: 'base', mergeBase: '0'.repeat(40), result });
+  assert.match(report, /no runner found.*rerun each by hand[^\n]*\n {2}tests\/orphan\/lost\.emulator\.test\.ts/is);
 });
