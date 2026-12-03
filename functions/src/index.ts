@@ -306,6 +306,7 @@ import {
   firstArrivalMissionOpportunity,
   laterCycleMissionOpportunityIds,
   legacyCycleRepeatableMissionOpportunity,
+  lineageMissionStartIds,
   missionOpportunityDocumentPath,
   missionRetirements,
   parseStoredMissionOpportunity,
@@ -12118,6 +12119,18 @@ export const dealPrivateInitialCards = onCall<{
           throw commandError(
             'failed-precondition',
             'The recorded opportunity group is no longer at its source coordinate.',
+            'conflict',
+          );
+        }
+        // #620 (risk review 7): a merged fleet gets exactly what an unsplit fleet would, so a start
+        // by any part in this group's lineage holds the site (J and K: from this arrival's cycle on).
+        const lineageStarts = await Promise.all(
+          lineageMissionStartIds(opportunity, opportunityGroup.mergedGroupIds ?? [], dealCycle).map((id) =>
+            tx.get(db.doc(`sessions/${command.sessionId}/missionStartSnapshots/${id}`))));
+        if (lineageStarts.some((start) => start.exists)) {
+          throw commandError(
+            'failed-precondition',
+            'This fleet already started this system’s away mission in a part that has since rejoined it.',
             'conflict',
           );
         }
