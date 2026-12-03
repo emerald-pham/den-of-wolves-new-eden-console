@@ -657,6 +657,11 @@ export default function ShuttleControl({ control }: Props) {
   const holder = players.find((player) => player.uid === control.holderUid);
   const targets = useMemo(() => players.filter((player) =>
     player.role === 'player' && player.uid !== control.holderUid), [control.holderUid, players]);
+  // #624: with nobody seated in the printed owner's role, the facilitator's
+  // reclaim leaves the craft with no holder, as it starts. The server decides.
+  const ownerRoleUnseated = me.role === 'gm' && !players.some((player) => player.role === 'player' &&
+    (player.assignedRoleId || (player.activeConsoleRoleId === 'press-officer' ? 'press-officer' : null)) ===
+      control.ownerRoleId);
 
   async function submit(action: 'handoff' | 'reclaim'): Promise<void> {
     if (busy) return;
@@ -1094,7 +1099,7 @@ export default function ShuttleControl({ control }: Props) {
       <div className="console-workspace__actions">
         <button className="cic-action-button shuttle-control__touch-target" type="button" disabled={busy || !targetUid}
           onClick={() => void submit('handoff')}>Hand off control</button>
-        {control.holderUid !== control.ownerUid && <button className="cic-action-button shuttle-control__touch-target" type="button" disabled={busy}
+        {(control.holderUid !== control.ownerUid || ownerRoleUnseated) && <button className="cic-action-button shuttle-control__touch-target" type="button" disabled={busy}
           onClick={() => void submit('reclaim')}>Reclaim control</button>}
       </div>
     </>}
