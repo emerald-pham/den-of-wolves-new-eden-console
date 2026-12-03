@@ -117,8 +117,24 @@ can exist. #656 does not weaken the changelog-totals check at release time.
 
 ### Risk review 3
 
-_Placeholder: risk review 3 was still running when this record was written.
-Its scope, findings and any repairs are to be recorded here._
+_Pending. Risk review 3 reported blocker F1 (`terminalFreezePolicy.test.ts`
+could no longer see `rollHummingbirdHarvest`'s terminal-phase guard), repaired
+in `197ef0489` with the other release fixes merged at `906e7794e` and
+`14842d363`. Its full findings and the bounded re-check (risk review 4) are to
+be recorded here._
+
+### Release validation on `14842d363`
+
+A local run of the CI `verify` steps affected by the repairs, on a clean tree:
+`test:proof-preflight`, `test:pc10-base-proofs` (22/22) and its browser checks
+(6/6), lint (0 errors), `test:unit` (4,480 passed), `test:functions` (6,263
+passed), both builds, the Functions artifact and built-site checks, bundle
+size, the typography gate, the large-text check (49/49), the ticker browser
+gate with both lifecycle proofs, `coordination:docs`, the threat model, the CI
+fingerprint check, copy consistency and `git diff --check` all passed. The
+first full run on `5685e97e8` had found the proof-preflight pin, the flag-image
+bundling through `commandErrors` and F1; all three were repaired by
+`bbfc616d4`, `b1e2d5d12` and `197ef0489`.
 
 ## Native proof runs
 
@@ -134,10 +150,21 @@ scratchpad, outside the repository.
 | Rules suite, `npm run test:rules` | lanes | 216 passed after the round-1 and round-2 repairs |
 
 `base3` predates the later Functions changes (the `c32646e3c` merge and
-#651's own spared-part admission), so all three runners are to be run again
-on the final candidate. On `5685e97e8` the split-fleet Wolf attack runner and
-the fleet-groups script passed; the full Base game waits for the final head,
-which the risk review 3 repair will change.
+#651's own spared-part admission), so all three runners were run again on the
+release candidate after the risk review 3 repairs (`14842d363`, clean tree,
+emulator row 7):
+
+| Proof | Result on `14842d363` |
+|---|---|
+| Split-fleet Wolf attack | Passed (session `cIA22hlSfjsQu0A9rlD5`, 220 s), every check including the other part's play during and after the attack |
+| Fleet groups | Passed, 1/1 |
+| Full Base game | **Failed at Cycle 4, a runner gap.** Two Cycle 3 drive failures left the Dione and the Shepherd behind; the facilitator confirmed two groups; the runner then declared the later Wolf attack without naming a fleet group, and the server correctly refused: "Select the fleet group whose independent pursuit will govern this Wolf attack." That refusal is unchanged since 0.5.90; no earlier run had split before an attack. Session `5Ply9DBbPS6APzLqTqsZ`, 35 minutes, real clock |
+
+The test-only runner fix is on `ticket/651-base-runner-split` (`3b51a46c4`): when
+more than one fleet group exists, the runner sets the attack window for the
+group holding the AEGIS, read from the server's fleet groups; with one group
+the request is unchanged. The full Base game is to be run once more, with that
+fix, on the final head after the table-parity lane (#655) merges.
 
 ## Recorded assumptions
 
@@ -238,7 +265,10 @@ Recorded here and not filed:
 
 ## Proof gaps
 
-- Risk review 3 had not finished when this record was written.
+- Risk review 3's full findings and risk review 4 are not yet recorded here.
+- The full Base game has not passed on the final head: its last run stopped on
+  a runner gap (see [Native proof runs](#native-proof-runs)), and the run with
+  the runner fix waits for the final head.
 - `security/threat-model.json` and its validator changed, so
   `scripts/validation-profile.mjs` asks for an exact-head independent security
   review receipt naming the final head.
