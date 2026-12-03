@@ -1114,6 +1114,11 @@ const DIALOGS = [
   {name: 'stale-seat-intervention', route: '/roles', dialog: '.role-seat-intervention',
     state: gmPreparedSession({}, [{id: 'admiral', roleId: 'admiral', label: 'Admiral', status: 'claimed', holderUid: 'another-player'}]),
     open: (page) => page.getByRole('button', {name: /CLEAR STALE HOLDER/}).first().click()},
+  // #617 gaps: the facilitator's own read/write control opens the confirmation on the observer
+  // route. It captures the claimed GM instance from the store; the callable runs only on confirm.
+  {name: 'observer-write-confirmation', route: '/ships/aegis/observer', dialog: '.gm-write-confirm',
+    state: {...gmPreparedSession(), mode: 'console', lastRoute: '/ships/aegis/observer'},
+    open: (page) => page.getByRole('button', {name: 'GM ship console read write access'}).click()},
 ];
 
 // Text inside the open dialog that reaches past it, past the viewport or past a box that clips it,
@@ -3652,3 +3657,126 @@ test('at default text size on 320 and 390 px phones, each facilitator fleet card
   }
   assert.deepEqual(problems, [], problems.join('\n'));
 });
+
+// #617 gaps (from the #617 large-text lane): the facilitator replays the current cycle
+// transmission with the console's own "Replay last transmission // GM only" control, which runs
+// in the browser alone, and on phones at 200% text the transmission's header and readouts keep
+// whole words and show their text in full inside the phone.
+const GM_REPLAY = {name: 'gm-replay', route: '/gm', ready: '.gm-console .ship-console__name',
+  state: gmPreparedSession({turnStartAnnouncement: {turn: 3, survivorPopulation: 41250, revision: 1}})};
+const TRANSMISSION = '.turn-start-announcement__console';
+
+async function transmissionProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
+    await withConsolePage(GM_REPLAY, viewport, async (page) => {
+      await page.getByRole('button', {name: 'Replay last transmission // GM only'}).click();
+      await page.locator(TRANSMISSION).waitFor({state: 'visible', timeout: 10_000});
+      await page.screenshot({path: `${EVIDENCE}/gm-replay-${engineName}-${viewport.width}-root32.png`});
+      const split = unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, TRANSMISSION));
+      const clipped = await page.locator(TRANSMISSION).evaluate((console_) => {
+        const found = [];
+        const ownText = (part) => [...part.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+        const frame = console_.getBoundingClientRect();
+        for (const part of console_.querySelectorAll('*')) {
+          if (!ownText(part)) continue;
+          const box = part.getBoundingClientRect();
+          if (box.width <= 2) continue;
+          const text = `"${part.textContent.trim().slice(0, 32)}"`;
+          if (part.scrollWidth > part.clientWidth + 1) found.push(`${text} shows ${part.clientWidth}px of ${part.scrollWidth}px`);
+          else if (box.left < Math.max(0, frame.left) - 1 || box.right > Math.min(innerWidth, frame.right) + 1) {
+            found.push(`${text} spans ${Math.round(box.left)}-${Math.round(box.right)}px outside the transmission ${Math.round(frame.left)}-${Math.round(frame.right)}px`);
+          }
+        }
+        return found;
+      });
+      problems.push(...[...split.map(shownSplit), ...clipped].map((problem) => `${engineName} ${viewport.width}px: ${problem}`));
+    }, {rootFontSize: '32px', engine, sfMonoWidth});
+  }
+  return problems;
+}
+
+test('on 320, 360 and 390 px phones with 200% text and Safari\'s SF Mono width, the replayed cycle transmission keeps whole words and shows its text in full (#617)', async () => {
+  const problems = await transmissionProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320, 360 and 390 px phones with 200% text, the replayed cycle transmission keeps whole words and shows its text in full (#617)',
+  async () => {
+    const problems = await transmissionProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617 gaps: a sweep of the facilitator console at 320 and 390 px with 200% text, at rest and
+// with a Wolf attack's current choices on screen. Headings, labels, legends, terms and buttons
+// keep whole words; a break straight after a slash is allowed.
+const GM_LABELS = [TITLES_AND_HEADINGS, 'label', 'legend', 'dt', 'th', 'button', 'summary'].join(',');
+const GM_SWEEP_SCENES = [GM_CONSOLE, GM_HOLD];
+
+async function gmSweepProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const scene of GM_SWEEP_SCENES) {
+    for (const viewport of [NARROW_PHONE, PHONE]) {
+      await withConsolePage(scene, viewport, async (page) => {
+        if (scene.live) await applyLiveState(page, scene.live);
+        if (scene === GM_HOLD) await page.locator('.gm-wolf-decisions').first().waitFor({state: 'visible', timeout: 10_000});
+        await page.screenshot({path: `${EVIDENCE}/gm-sweep-${scene.name}-${engineName}-${viewport.width}-root32.png`, fullPage: true});
+        const split = unhyphenatedSplits(await measureWordBreaks(page, GM_LABELS, '.gm-console'))
+          .filter(({word, breaks}) => breaks.some((at) => word[at - 1] !== '/'));
+        problems.push(...split.map((entry) => `${engineName} ${scene.name} ${viewport.width}px: ${shownSplit(entry)}`));
+      }, {rootFontSize: '32px', engine, sfMonoWidth});
+    }
+  }
+  return [...new Set(problems)];
+}
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, the facilitator console\'s headings and labels keep whole words (#617)', async () => {
+  const problems = await gmSweepProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320 and 390 px phones with 200% text, the facilitator console\'s headings and labels keep whole words (#617)',
+  async () => {
+    const problems = await gmSweepProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617 gaps: on the expanded observer DRADIS at 200% text on phones, the decorative
+// "DRADIS // ORIENTATION LOCKED" label never runs under or over the Close DRADIS control.
+async function dradisLabelProblems(engine, engineName) {
+  const problems = [];
+  const scene = DRADIS_EFFECT_SCENES.find(({name}) => name === 'observer-dradis');
+  for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
+    await withConsolePage(scene, viewport, async (page) => {
+      await page.getByRole('button', {name: 'Zoom into DRADIS panel'}).first().click();
+      await page.getByRole('button', {name: 'Close DRADIS'}).waitFor({state: 'visible', timeout: 5_000});
+      await page.screenshot({path: `${EVIDENCE}/observer-dradis-label-${engineName}-${viewport.width}-root32.png`});
+      const found = await page.evaluate(() => {
+        const label = document.querySelector('.ship-plot .dradis-label');
+        const close = document.querySelector('.ship-plot .ship-plot__close');
+        if (!label || !close) return ['the DRADIS label or Close DRADIS is not shown'];
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const lines = [...range.getClientRects()].filter((rect) => rect.width > 1);
+        const button = close.getBoundingClientRect();
+        const overlaps = lines.some((line) => line.left < button.right && line.right > button.left
+          && line.top < button.bottom && line.bottom > button.top);
+        const text = label.textContent.trim();
+        return overlaps ? [`"${text}" overlaps Close DRADIS (${lines.map((line) => `${Math.round(line.left)}-${Math.round(line.right)}x${Math.round(line.top)}-${Math.round(line.bottom)}`).join(', ')} against ${Math.round(button.left)}-${Math.round(button.right)}x${Math.round(button.top)}-${Math.round(button.bottom)})`] : [];
+      });
+      problems.push(...found.map((problem) => `${engineName} ${viewport.width}px: ${problem}`));
+    }, {rootFontSize: '32px', engine});
+  }
+  return problems;
+}
+
+test('on 320, 360 and 390 px phones with 200% text, the expanded observer DRADIS label stays clear of Close DRADIS (#617)', async () => {
+  const problems = await dradisLabelProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320, 360 and 390 px phones with 200% text, the expanded observer DRADIS label stays clear of Close DRADIS (#617)',
+  async () => {
+    const problems = await dradisLabelProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
