@@ -8809,6 +8809,8 @@ export const rechargeHostConsoleFromShuttle = onCall<{
         classifyReplay: (replay) => receiptBoundReplayAudit(
           actionAudit, (replay as ServiceShuttleRechargeReply).rechargeRevision,
         ),
+        // Declared, so a recharge committed before its detail was kept gains it on replay (#115).
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<ServiceShuttleRechargeReply | ServiceShuttleRechargeStaleReply> => {
@@ -8860,7 +8862,6 @@ export const rechargeHostConsoleFromShuttle = onCall<{
             revision: result.ledger.revision,
             actorRoleId: actionAuditActorRoleId(actor),
             phase: vesselActionPhase(session),
-            detail: { choice: fingerprint.payload, result: reply },
           },
         };
       },
