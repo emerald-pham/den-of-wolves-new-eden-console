@@ -337,3 +337,26 @@ it('tags a Voyage 33-0 Press entry with the ship it is docked at (#654)', async 
   expect(pressWrites).toHaveLength(1);
   expect(pressWrites[0]?.[1]).toMatchObject({ vesselId: 'voyage-33-0', audienceShipId: 'aegis' });
 });
+
+it('advances the vessel action revision of the Voyage 33-0 host ship only (#623)', async () => {
+  const state = emptyVoyage33MaintenanceState('aegis');
+  mock.session.activeVesselIds = ['aegis', 'dione'];
+  mock.session.shipResources = {
+    aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 },
+    dione: { ore: 0, fuel: 3, food: 2, water: 4, materials: 0, securityTeams: 2 },
+  };
+  mock.session.voyage33Maintenance = { ...state, cycle: { ...state.cycle, step: 1, revision: 1, turn: 1 } };
+  mock.session.vesselActionRevisions = { aegis: 4, dione: 9 };
+  await expect(runVoyage33Maintenance.run(request({
+    ...base, action: 'rations', expectedRevision: 1, requestId: 'voyage-vessel-revision', foodLevel: 1, waterLevel: 1,
+  }))).resolves.toMatchObject({ status: 'committed', hostShipId: 'aegis' });
+  const stored = { aegis: 4, dione: 9 } as Record<string, number>;
+  for (const [path, patch] of mock.update.mock.calls as Array<[string, Record<string, unknown>]>) {
+    if (path !== 'sessions/s1') continue;
+    expect(patch['shipResources.aegis']).not.toEqual({ ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 });
+    for (const [key, value] of Object.entries(patch)) {
+      if (key.startsWith('vesselActionRevisions.')) stored[key.slice('vesselActionRevisions.'.length)] = value as number;
+    }
+  }
+  expect(stored).toEqual({ aegis: 5, dione: 9 });
+});

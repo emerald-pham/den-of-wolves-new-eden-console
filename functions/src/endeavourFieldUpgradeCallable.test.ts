@@ -199,6 +199,16 @@ it('charges each target ship at shared research cost and installs the upgrades f
     .not.toHaveProperty('materialsSpentByShip');
 });
 
+it('advances the vessel action revision of each charged target ship only (#623)', async () => {
+  mock.documents.get('sessions/s1')!.vesselActionRevisions = { shepherd: 4, aegis: 6, quellon: 9 };
+
+  await expect(upgradeEndeavourFieldTargets.run(request(command)))
+    .resolves.toMatchObject({ status: 'committed' });
+
+  expect(mock.documents.get('sessions/s1')?.vesselActionRevisions)
+    .toEqual({ shepherd: 5, aegis: 7, quellon: 9 });
+});
+
 it('returns only a bound stale CAS envelope when current server state still allows the selected targets', async () => {
   const commandForStale = {
     ...command,

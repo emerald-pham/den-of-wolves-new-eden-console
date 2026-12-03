@@ -241,6 +241,27 @@ it('requires a fuelled second ship and rejects malformed server state', async ()
     .rejects.toMatchObject({ code: 'failed-precondition' });
 });
 
+it('advances the vessel action revisions of the repaired Aegis host and the Capybara Scrap ledger only (#623)', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  const group = mock.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  session.activeVesselIds = ['capybara', 'aegis', 'dione']; group.vesselIds = ['capybara', 'aegis', 'dione'];
+  session.shuttleDockings = [{ shuttleId: 'macaw', shipId: 'aegis', dockedAt: 'now' }];
+  session.shipDamage = {
+    capybara: { damagedSystemIds: [], destroyed: false },
+    aegis: { damagedSystemIds: ['reactor'], destroyed: false },
+    dione: { damagedSystemIds: [], destroyed: false },
+  };
+  session.shipResources = {
+    capybara: { ore: 0, fuel: 3, food: 9, water: 4, materials: 0, securityTeams: 2, scrap: 3 },
+    aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 },
+    dione: { ore: 0, fuel: 3, food: 13, water: 14, materials: 0, securityTeams: 2 },
+  };
+  session.vesselActionRevisions = { capybara: 4, aegis: 6, dione: 9 };
+  await expect(repairConsolesFromMacaw.run(request({ ...command, expectedHostShipId: 'aegis', systemIds: ['reactor'] })))
+    .resolves.toMatchObject({ status: 'committed', hostShipId: 'aegis' });
+  expect(mock.documents.get('sessions/s1')!.vesselActionRevisions).toEqual({ capybara: 5, aegis: 7, dione: 9 });
+});
+
 const macawAuditPath = 'sessions/s1/actionAudits/macaw-repair-1';
 const macawAuditPaths = () => [...mock.documents.keys()].filter((path) => path.includes('/actionAudits/'));
 

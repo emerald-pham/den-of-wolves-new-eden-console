@@ -161,6 +161,12 @@ it('atomically spends materials, repairs selected consoles, records the cycle, a
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });
 
+it('advances the vessel action revision of the Icebreaker host only (#623)', async () => {
+  mock.documents.get('sessions/s1')!.vesselActionRevisions = { icebreaker: 4, aegis: 9 };
+  await expect(repairConsolesFromBlacksmith.run(request(command))).resolves.toMatchObject({ status: 'committed' });
+  expect(mock.documents.get('sessions/s1')!.vesselActionRevisions).toEqual({ icebreaker: 5, aegis: 9 });
+});
+
 it('canonicalizes a reverse-order selection so an exact retry replays without writes', async () => {
   const reverse = { ...command, requestId: 'repair-reverse', systemIds: ['storage', 'reactor'] };
   await expect(repairConsolesFromBlacksmith.run(request(reverse))).resolves.toMatchObject({
