@@ -19201,6 +19201,44 @@ export const readFleetGroupMessages = onCall(async request => {
     return { groupId: group.id, messages };
   });
 });
+/**
+ * #620: while the fleet is split, players may not communicate between its parts
+ * (Facilitator's Guide, split fleet). Facilitators are not players and stand at
+ * every table, so a verified facilitator reads each current part's group notes,
+ * read-only. Authority is checked before any part or note is read.
+ */
+export const readFacilitatorFleetGroupNotes = onCall(async request => {
+  const uid = requireSignedInUid(request.auth);
+  const raw = request.data;
+  if (!isRecord(raw) || Object.keys(raw).some(key => !['sessionId', 'instanceId'].includes(key)) ||
+      typeof raw.sessionId !== 'string' || !/^[\w-]{1,128}$/.test(raw.sessionId) ||
+      !isCanonicalRequestId(raw.instanceId)) {
+    throw new HttpsError('invalid-argument', 'Invalid facilitator group notes request.');
+  }
+  const sessionId = raw.sessionId;
+  const instanceId = raw.instanceId as string;
+  return db.runTransaction(async tx => {
+    const { session } = await requireFacilitatorInstance(tx, sessionId, uid, instanceId);
+    requireActiveGameplayPhase(session);
+    const [players, groupSnapshots] = await Promise.all([
+      tx.get(db.collection(`sessions/${sessionId}/players`)),
+      tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
+    ]);
+    const groups = [...movementPursuitFleetGroups(activeVesselIdsForSession(session), groupSnapshots, players)]
+      .sort((a, b) => Number(a.id.slice('fleet-'.length)) - Number(b.id.slice('fleet-'.length)));
+    const parts = await Promise.all(groups.map(async group => {
+      const historyGroupIds = [...(group.mergedGroupIds ?? []), group.id];
+      const snapshots = await Promise.all(historyGroupIds.map(groupId =>
+        tx.get(db.doc(`sessions/${sessionId}/fleetGroupMessages/${groupId}`))));
+      const notes = snapshots.flatMap((snapshot, index) => storedGroupNotes(snapshot, historyGroupIds[index]!));
+      const messages = [...new Map(notes.map(note => [note.id, note])).values()]
+        .sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt)).slice(-20);
+      return { groupId: group.id, shipIds: [...group.vesselIds], messages };
+    }));
+    return { parts };
+  }, { readOnly: true });
+});
+
 /** Every way a caller fails the active-member path keeps the refusal group notes already give. */
 const GROUP_NOTE_MEMBER_WORDING = politicsActorWording(
   'An active session member is required.',

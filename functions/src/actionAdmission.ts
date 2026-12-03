@@ -1850,6 +1850,14 @@ export const ACTION_ADMISSION = {
     callSite: 'Read-only private research workspace for the core-seated Shepherd Scientist ' +
       'holding Endeavour in the Shepherd fleet group; session must be active; no GM path.',
   },
+  readFacilitatorFleetGroupNotes: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read only; a current GM of the session with a live facilitator instance reads every current ' +
+      "part's group notes (#620); no player path. Authority is checked before any part or note is read.",
+  },
   readFleetGroupMessages: {
     actor: [['active-player']],
     wolfAttack: 'allowed',
