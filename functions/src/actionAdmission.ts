@@ -261,7 +261,8 @@ export const ACTION_ADMISSION = {
   releaseWolfRangeLock: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: { exception: 'Requires the declared attack at the requested range step, its dice locked by ' +
-      'a former operator while nobody operates the AEGIS Battle Sheet (#635, 635-A2).' },
+      'a former operator while nobody operates the AEGIS Battle Sheet or is entitled to: a seated operator away ' +
+      'from the console still blocks it (#635, 635-A2, R2-S1).' },
     revision: 'required',
     revisionFields: ['expectedTurn', 'expectedRevision'],
     callSite: 'Session phase must be active. Resolves the locked dice with no target assignment (635-A2); ' +

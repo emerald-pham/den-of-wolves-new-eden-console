@@ -29310,10 +29310,12 @@ function wolfAttackDecisionSummary(
     let actionCount: number | undefined;
     try { actionCount = requireWolfRangeState(session, state, currentStep).actions.length; } catch { /* malformed or held state stays pending */ }
     // #635 (635-A2): dice locked by a former operator wait on the facilitator's
-    // release only while nobody operates the Battle Sheet; otherwise its current
-    // operator assigns them.
+    // release only while nobody is entitled to operate the Battle Sheet; a
+    // seated operator away from the console (Release role) can still return
+    // and assign them (R2-S1), and otherwise its current operator does.
     const lockHolderGone = isRecord(rawDecision) && rawDecision.status === 'locked' &&
-      typeof rawDecision.actorUid === 'string' && executiveOfficers.length === 0;
+      typeof rawDecision.actorUid === 'string' && executiveOfficers.length === 0 &&
+      currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state).length === 0;
     range = {
       range: currentStep, status, actors: executiveOfficers.map(actor),
       ...(actionCount === undefined ? {} : { actionCount }),
@@ -34302,13 +34304,15 @@ export const releaseWolfRangeLock = onCall<{
           }
           requireActiveGameplayPhase(session);
         },
-        // The declared attack at this range, its dice locked while nobody operates the Battle Sheet.
+        // The declared attack at this range, its dice locked while nobody operates the Battle Sheet
+        // or is entitled to: a seated operator away from the console keeps the choice (R2-S1).
         wolfAttackException: () => {
           rangeInputs();
           const decision = wolfRangeDecisionValue(state, range);
           const operators = currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, operatorRoleId, state);
+          const entitled = currentWolfRoleOwners(players.docs, fleetGroups.docs, operatorRoleId, 'aegis', state);
           if (!isRecord(decision) || decision.status !== 'locked' || typeof decision.actorUid !== 'string' ||
-              operators.length > 0) {
+              operators.length > 0 || entitled.length > 0) {
             throw commandError('failed-precondition',
               'No locked range is waiting without a Battle Sheet operator.', 'conflict');
           }
