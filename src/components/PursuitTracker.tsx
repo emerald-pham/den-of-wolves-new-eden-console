@@ -90,7 +90,7 @@ export default function PursuitTracker({
   const status = pursuitStatusForScore(pursuitScore);
   const threatLevel = hasAuthoritativeValue ? pursuitThreatLevelForScore(pursuitScore) : 'tracked';
   const pointsToFailure = Math.max(0, MAX_PURSUIT - pursuitScore);
-  const pointsToFailureLabel = `${pointsToFailure} ${pointsToFailure === 1 ? 'point' : 'points'} from ${MAX_PURSUIT}`;
+  const pointsToFailureLabel = `${pointsToFailure} ${pointsToFailure === 1 ? 'point' : 'points'} until ${MAX_PURSUIT}`;
   // The track rises 2 at each cycle start, so with no further progress 10 arrives in ⌈points / 2⌉ cycles.
   const cyclesWithoutProgress = Math.ceil(pointsToFailure / 2);
   const mapDepth = entitledDistance === 0 ? 'Start system' : `-${entitledDistance} pursuit distance`;
@@ -125,10 +125,10 @@ export default function PursuitTracker({
       </header>
 
       <p className="pursuit-tracker__countdown" aria-live="polite">
-        <span>WOLF PURSUIT TRACK // </span>
+        <span>WOLF PURSUIT TRACK // {hasAuthoritativeValue ? `UNTIL ${MAX_PURSUIT} // ` : ''}</span>
         <strong data-pending={!hasAuthoritativeValue} data-awaiting-cic={currentTurn > 0 && !hasAuthoritativeValue}>
           {hasAuthoritativeValue
-            ? <>{pointsToFailure} <small>{pointsToFailure === 1 ? 'point' : 'points'} from {MAX_PURSUIT}</small></>
+            ? <>{pointsToFailure} <small>{pointsToFailure === 1 ? 'point' : 'points'}</small></>
             : 'Awaiting CIC handshake'}
         </strong>
       </p>
