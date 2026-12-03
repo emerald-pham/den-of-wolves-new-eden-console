@@ -670,10 +670,24 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         revision: last.revision, launches: last.fighterLaunchChoices, summary: last.decisionSummary } : last;
       throw new Error(`Timed out waiting for ${label}: ${JSON.stringify(brief)?.slice(0, 2000)}`);
     }
-    async function setAttackWindow(status) {
+    async function setAttackWindow(status, targetGroupId) {
       const window = (await db.doc(`sessions/${sessionId}/wolfAttackWindow/current`).get()).data();
-      return gmAccepted('setWolfAttackWindow', { requestId: randomUUID(), expectedRevision: window?.revision ?? 0, status });
+      return gmAccepted('setWolfAttackWindow', { requestId: randomUUID(), expectedRevision: window?.revision ?? 0, status,
+        ...(targetGroupId ? { targetGroupId } : {}) });
     }
+    // A split fleet (a drive failure can leave ships behind, #646) needs the facilitator to name the
+    // fleet group whose pursuit governs the attack. The runner attacks the part holding the AEGIS, read
+    // from the server's fleet groups, because its Executive Officer drives the AEGIS Battle Sheet below.
+    // With one group the server resolves it, so nothing is named.
+    const attackTargetGroup = async () => {
+      const groups = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs
+        .map((doc) => ({ id: doc.id, vesselIds: [...(doc.get('vesselIds') ?? [])].sort() }))
+        .sort((left, right) => left.id.localeCompare(right.id));
+      if (groups.length <= 1) return undefined;
+      const group = groups.find(({ vesselIds }) => vesselIds.includes('aegis'));
+      assert.ok(group, `No fleet group holds the AEGIS: ${JSON.stringify(groups)}`);
+      return { id: group.id, vesselIds: group.vesselIds, groups };
+    };
     async function firstOffered(roleIds, readName, readData, accept) {
       for (const roleId of roleIds) {
         const reply = await call(roleId, readName, readData);
@@ -684,7 +698,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
     async function runAttack(cycle, shipIds, label) {
       const attack = { cycle, label, shipIds, ranges: [], boarding: [], launches: [] };
       await serviceInterruptions(`before ${label}`);
-      await setAttackWindow('due');
+      const targetGroup = await attackTargetGroup();
+      if (targetGroup) attack.targetGroup = targetGroup;
+      await setAttackWindow('due', targetGroup?.id);
       const preparation = (await db.doc(`sessions/${sessionId}/wolfAttackPreparation/current`).get()).data();
       const staged = await gmAccepted('stageWolfAttackPreparation', { requestId: randomUUID(),
         expectedRevision: preparation?.revision ?? 0, turn: cycle, shipIds, targetMode: 'pre-rolled',
