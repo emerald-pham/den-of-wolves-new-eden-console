@@ -313,12 +313,6 @@ function projectAwaitingPlacement(root: Record<string, unknown>, result: Record<
 }
 
 /**
- * While the fleet is split, players may not communicate between its parts.
- * Each reader receives only its own part's ticker stream, the dispatches on
- * it and, when the part holds AEGIS, the Admiral's warning. An unsplit fleet
- * keeps the combined stream unchanged.
- */
-/**
  * Table parity C2 (#630): the craft lost with a destroyed ship reach only that ship's own part, since the parts
  * of a split fleet cannot communicate. Each entry carries the craft, the ship and the time, never a holder.
  */
@@ -337,6 +331,12 @@ function projectLostCraft(
   if (Object.keys(lost).length > 0) result.lostShuttles = lost;
 }
 
+/**
+ * While the fleet is split, players may not communicate between its parts.
+ * Each reader receives only its own part's ticker stream, the dispatches on
+ * it and, when the part holds AEGIS, the Admiral's warning. An unsplit fleet
+ * keeps the combined stream unchanged.
+ */
 function projectBroadcastAudience(
   root: Record<string, unknown>,
   scope: MemberSessionScope,
