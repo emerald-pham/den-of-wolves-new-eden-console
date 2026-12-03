@@ -8,8 +8,8 @@ const mock = vi.hoisted(() => {
     data: () => documents.get(path), get: (field: string) => documents.get(path)?.[field] });
   const writes = vi.fn();
   const transactions = vi.fn();
-  const runTransaction = async (callback: (tx: unknown) => Promise<unknown>) => {
-    transactions();
+  const runTransaction = async (callback: (tx: unknown) => Promise<unknown>, options?: unknown) => {
+    transactions(options);
     const queued: Array<[string, Fields]> = [];
     const result = await callback({ get: async (target: { path: string; collection?: boolean }) => {
       if (queued.length) throw new Error('Native Firestore forbids reads after writes');
@@ -558,4 +558,15 @@ it('lets the facilitator read and send their own group\'s notes while split, and
       message: 'Group notes open once the facilitator gives you a role in your part of the fleet.' });
   await expect(calls.sendFleetGroupMessage.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1',
     requestId: 'held-note-1', text: 'Hello?' }, 'newcomer'))).rejects.toMatchObject({ code: 'permission-denied' });
+});
+
+// #623 (capy F2/F3): every member browser samples this plot every five seconds.
+// The read commits nothing, so it must take no locks on the session root and
+// every player record, which made concurrent writers wait at a full table.
+it('samples the fleet plot in a read-only transaction', async () => {
+  seedSplitNavigation();
+  mock.transactions.mockClear();
+  await calls.readFleetGroupNavigation.run(request({ sessionId: 's1', requestId: 'nav-read-only',
+    expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-2' }));
+  expect(mock.transactions.mock.calls.at(-1)).toEqual([{ readOnly: true }]);
 });

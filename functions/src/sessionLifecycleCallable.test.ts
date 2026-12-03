@@ -254,6 +254,7 @@ import {
   expireStalePlayers,
   getSessionPresence,
   refreshPresence,
+  refreshWolfAttackDecisionSummaryOnPlayerChange,
   rollDice,
   resumeSession,
 } from './index';
@@ -2328,5 +2329,41 @@ describe('#623 the turn-entity fallback never lowers the phase revision', () => 
       turnPhase: { turn: 2, airspace: { state: 'lifted' } },
       turnState: { currentTurn: 2, phase: 'coordination', phaseRevision: 6, endsAt: ACTIVE_TURN_PHASE.openAirspaceEndsAt },
     });
+  });
+});
+
+// #623 (capy F3, sessfix): at a 23-account table every periodic heartbeat (the
+// app sends one every 10 s) ran the full roster and census reconciliation,
+// which reads every player, secret and the census in a read-write transaction.
+// Those read locks made resumeSession and long game transactions wait until
+// the emulator aborted them with a lock timeout.
+describe('#623 periodic heartbeats stay out of the contended reconciliation path', () => {
+  it('renews a periodic heartbeat ten seconds after the last full reconciliation cheaply', async () => {
+    session();
+    player();
+    const marker = mock.Timestamp.fromMillis(NOW.getTime() - 10_000);
+    put('sessions/s1/presenceReconciliations/u1', { lastFullReconciliationAt: marker });
+
+    await expect(refreshPresence.run(request({ sessionId: 's1' }))).resolves.toEqual({ sessionId: 's1' });
+
+    expect(readPaths()).not.toContain('sessions/s1/players');
+    expect(readPaths()).not.toContain('sessions/s1/secrets');
+    expect(read('sessions/s1/presenceReconciliations/u1')?.lastFullReconciliationAt).toBe(marker);
+    expect(read('sessions/s1/players/u1')).toMatchObject({ lastSeenAt: 'server-time' });
+  });
+
+  it('runs no attack transaction when a heartbeat only renews lastSeenAt', async () => {
+    const before = { uid: 'u1', role: 'player', connected: true, assignedRoleId: 'admiral', seatId: 'admiral',
+      activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1', lastSeenAt: 'earlier' };
+    const after = { ...before, lastSeenAt: 'server-time' };
+    mock.runTransaction.mockClear();
+
+    await (refreshWolfAttackDecisionSummaryOnPlayerChange as unknown as {
+      run: (event: unknown) => Promise<void> }).run({
+      params: { sessionId: 's1', playerUid: 'u1' },
+      data: { before: { data: () => before }, after: { data: () => after } },
+    });
+
+    expect(mock.runTransaction).not.toHaveBeenCalled();
   });
 });
