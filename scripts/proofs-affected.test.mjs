@@ -321,3 +321,19 @@ test('a projection a helper in another module writes is changed when its caller 
   assert.ok(result.runners.some(({ runner, reasons }) => runner === 'scripts/test-reads-audit.emulator.mjs' && reasons.includes('reads auditTrail')),
     JSON.stringify(result.runners));
 });
+
+const reportFor = (result) => formatReport({ base: 'base', mergeBase: '0'.repeat(40), result: {
+  callables: [], projections: [], modules: [], runners: [], unanalysed: [], uncreditedProofs: [], ...result,
+} });
+
+test('the report asks for a browser-member judgement only for client files and server changes, not for harness files', () => {
+  const harnessOnly = reportFor({ unanalysed: ['scripts/emulator-resource-registry.mjs'] });
+  assert.match(harnessOnly, /Not analysed \(1\)[^\n]*\n {2}scripts\/emulator-resource-registry\.mjs/);
+  assert.doesNotMatch(harnessOnly, /browser-member/i);
+
+  const serverOnly = reportFor({ callables: ['joinSession'] });
+  assert.match(serverOnly, /browser-member/i);
+
+  const client = reportFor({ unanalysed: ['src/App.tsx'] });
+  assert.match(client, /browser-member[^\n]*\n {2}src\/App\.tsx/i);
+});
