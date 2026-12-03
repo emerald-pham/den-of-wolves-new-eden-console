@@ -114,12 +114,15 @@ export type PendingMissionPartition =
  * When several moving arrivals reach one free identity, the earliest source
  * cycle, then the lowest id, moves and the rest retire.
  *
- * A merged fleet holds one opportunity per site whichever group number
- * survives the rejoin (#620, coordinator ruling on R8-S3: the rules give one
- * away mission per new destination and do not cover parts rejoining). So a
- * mission that a part in the group's lineage already started holds the site
- * too: any unstarted arrival of the group for that site, moving in or already
- * there, retires into that started mission.
+ * A merged fleet gets exactly what an unsplit fleet would, whichever group
+ * number survives and wherever the parts rejoined (#620, coordinator ruling on
+ * R8-S3 and risk review 7: the rules give one away mission per new destination
+ * and do not cover parts rejoining). So a mission that a part in the group's
+ * lineage started holds the site (for J and K, from the arrival's cycle on, as
+ * `lineageMissionStartIds` reads it): any unstarted arrival the group holds or
+ * takes there retires into that start, wherever its ships now are. An
+ * arrival whose own group was absorbed joins the group that absorbed it, even
+ * away from the site, as it would have stayed with an unsplit fleet.
  */
 export function partitionPendingMissionOpportunities(
   sessionId: string,
@@ -132,10 +135,9 @@ export function partitionPendingMissionOpportunities(
 ): readonly PendingMissionPartition[] {
   const moving: { fromId: string; opportunity: MissionOpportunityEligibility }[] = [];
   const playedByLineage: { fromId: string; retiredInto: string }[] = [];
-  /** A started mission of an absorbed part of this group, for the same site (and cycle, for J and K). */
-  const lineageStart = (groupId: string, coordinate: string, suffix: string) =>
-    (groups.find(group => group.id === groupId)?.mergedGroupIds ?? [])
-      .map(lineageId => `arrival-${lineageId}-${chart}-${coordinate}${suffix}`)
+  /** A started mission of an absorbed part of this group that holds the arrival's site. */
+  const lineageStart = (group: FleetGroupRecord, opportunity: MissionOpportunityEligibility) =>
+    lineageMissionStartIds(opportunity, group.mergedGroupIds ?? [], currentCycle)
       .find(startedId => startedIds.has(startedId));
   for (const { id, value } of records) {
     // A committed start owns its original identity, roster and private audience.
@@ -159,11 +161,18 @@ export function partitionPendingMissionOpportunities(
       sourceCycle: value.sourceCycle as number,
     });
     if (opportunity.id !== id) throw new Error('Pending mission document identity is mismatched.');
-    if (coordinates[opportunity.sourceShipId] !== opportunity.coordinate) continue;
+    const atSite = coordinates[opportunity.sourceShipId] === opportunity.coordinate;
     const sourceGroups = groups.filter(group => group.vesselIds.includes(opportunity.sourceShipId));
-    if (sourceGroups.length !== 1) throw new Error('Pending mission source vessel has no unique fleet group.');
-    const groupId = sourceGroups[0]!.id;
-    const played = lineageStart(groupId, opportunity.coordinate, suffix);
+    if (atSite && sourceGroups.length !== 1) throw new Error('Pending mission source vessel has no unique fleet group.');
+    const ownGroup = groups.find(group => group.id === opportunity.groupId);
+    const sourceGroup = sourceGroups.length === 1 ? sourceGroups[0] : undefined;
+    // An arrival follows its source vessel while that vessel is at the site; once
+    // its own group was absorbed, it stays with the group that absorbed it.
+    const target = atSite ? sourceGroup
+      : ownGroup ?? (sourceGroup?.mergedGroupIds?.includes(opportunity.groupId) ? sourceGroup : undefined);
+    if (!target) continue;
+    const groupId = target.id;
+    const played = lineageStart(target, opportunity);
     if (played) {
       playedByLineage.push({ fromId: id, retiredInto: played });
       continue;
@@ -334,6 +343,32 @@ export function laterCycleMissionOpportunityIds(
   if (!isCycleRepeatableMission(opportunity.siteCode) || opportunity.sourceCycle >= currentCycle) return [];
   return Array.from({ length: currentCycle - opportunity.sourceCycle }, (_, index) =>
     `arrival-${opportunity.groupId}-${opportunity.chart}-${opportunity.coordinate}-cycle-${opportunity.sourceCycle + index + 1}`);
+}
+
+/**
+ * The mission starts of the other parts in a fleet group's lineage that would
+ * hold this opportunity's site for the group (#620, coordinator ruling on risk
+ * review 7): a merged fleet gets exactly what an unsplit fleet would. At an
+ * ordinary system any lineage start holds it, as the fleet's own start would.
+ * J and K allow one attempt per site per cycle across the lineage: a lineage
+ * start from the opportunity's source cycle through the current cycle holds
+ * it (a later one supersedes it, as the fleet's own later arrival would); an
+ * earlier one does not. The writer, the partition, the deal and the Boa
+ * pre-deal choice all read this list, so they agree.
+ */
+export function lineageMissionStartIds(
+  opportunity: Pick<MissionOpportunityEligibility, 'groupId' | 'chart' | 'coordinate' | 'siteCode' | 'sourceCycle'>,
+  lineageGroupIds: readonly string[],
+  currentCycle: number,
+): readonly string[] {
+  const parts = lineageGroupIds.filter(groupId => groupId !== opportunity.groupId);
+  if (!isCycleRepeatableMission(opportunity.siteCode)) {
+    return parts.map(groupId => `arrival-${groupId}-${opportunity.chart}-${opportunity.coordinate}`);
+  }
+  const cycles = Array.from({ length: Math.max(0, currentCycle - opportunity.sourceCycle + 1) },
+    (_, index) => opportunity.sourceCycle + index);
+  return parts.flatMap(groupId => cycles.map(cycle =>
+    `arrival-${groupId}-${opportunity.chart}-${opportunity.coordinate}-cycle-${cycle}`));
 }
 
 /** The documents a dealable opportunity must lack: its start receipt and its lifecycle instance. */
