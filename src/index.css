@@ -7784,6 +7784,9 @@ body {
 /* The election workspace's checkboxes keep their own size, beside their labels
    (ticket 650). */
 .gm-crisis .presidential-election-workspace input[type='checkbox'] { width: auto; }
+/* The election workspace's buttons use the console type and grow with the
+   reader's text size (ticket 617); the election screen keeps its own look. */
+.gm-console .presidential-election-workspace button { font: 0.8rem/1.4 var(--cic-mono); }
 .gm-crisis .gm-console__hint { font-size: 0.75rem; line-height: 1.5; }
 .gm-zealotry-response {
   display: grid;
@@ -7991,4 +7994,18 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   /* Engineering/service breaks only after its slash: ENGINEERING/ fits a
      320px phone at 4.2vw. */
   .gm-wolf-preparation__check { font-size: min(0.66rem, 4.2vw); }
+  /* Each election state on a 320px phone at 200% text (ticket 617), where the
+     workspace column is about 155px: the procedure's terms and values, its
+     headings, candidates, tallies and buttons stop where their longest word
+     (Facilitator, Population, Candidates, Calculate) still fits, each above its
+     default-text size on a 320px phone; the term inset and list indent stop at
+     their default-text size. */
+  .gm-console .presidential-election-workspace dl > div { padding: min(0.65rem, 10.4px); }
+  .gm-console .presidential-election-workspace dt { font-size: min(0.62rem, 5vw); }
+  .gm-console .presidential-election-workspace dd,
+  .gm-console .presidential-election-workspace li { font-size: min(1rem, 5vw); }
+  .gm-console .presidential-election-workspace ul { padding-inline-start: min(1.3rem, 20.8px); }
+  .gm-console .presidential-election-workspace > section > h4,
+  .gm-console .presidential-election-workspace h5 { font-size: min(0.8rem, 4.5vw); }
+  .gm-console .presidential-election-workspace button { font-size: min(0.8rem, 7vw); }
 }
