@@ -4744,6 +4744,10 @@ function fleetPartShipIdsOf(
   return [...new Set(placed.flatMap(([part]) => part!.vesselIds))];
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
 function wolfAttackStateDoc(sessionId: string): DocumentReference {
   return db.doc(`sessions/${sessionId}/wolfAttackState/current`);
 }
@@ -19469,12 +19473,22 @@ export const sendScoutTaxiCourier = onCall(async request => {
     };
     const savedIndexIn = (cadence: ReturnType<typeof currentCadence>) =>
       cadence.scans.findIndex(entry => entry.requestId === data.requestId);
+    // A courier between two ships outside the attacked part of a split fleet
+    // keeps their open airspace and is not held by the Wolf attack (#651).
+    const courierShipIds = [shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId)[0], data.targetShipId];
+    const courierPhase = turnPhaseForShips(session, attack, courierShipIds);
+    const requireCourierAttackReleased = (state: unknown) => {
+      if (!sparedPartTurnPhase(session.get('turnPhase'), state, courierShipIds.filter(isNonEmptyString), Date.now()) ||
+          courierShipIds.some((shipId) => !isNonEmptyString(shipId))) {
+        requireScoutTaxiCourierAttackReleased(state);
+      }
+    };
     // A courier plans against the current state, for a new delivery and to confirm a replay alike.
     const planCourier = (cadence: unknown) => {
       try {
         return planScoutTaxiCommunication({ request: Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'reconcileOnly')), sessionId: data.sessionId, actorUid: uid,
           actor: { uid, active: true, ...scoutActorFields(actor), fleetGroupId: actor.get('fleetGroupId') },
-          currentCycle: session.get('currentTurn'), sessionPhase: session.get('phase'), turnPhase: session.get('turnPhase'), now: Date.now(),
+          currentCycle: session.get('currentTurn'), sessionPhase: session.get('phase'), turnPhase: courierPhase, now: Date.now(),
           chartId: session.get('chartId'), shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
           pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
           activeRoleIds: rosters!.activeRoleIds, activeVesselIds: rosters!.activeVesselIds, fleetGroups: parsedGroups!,
@@ -19487,7 +19501,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
     };
     const requireLiveScoutingWindow = () => {
       requireActiveGameplayPhase(session);
-      requireActionPhase(session, 'scouting', 'player');
+      requireActionPhase(session, 'scouting', 'player', courierPhase);
       requireMissionMovementAvailable(session, [data.shuttleId]);
     };
     const controls = session.get('shuttleControl');
@@ -19525,7 +19539,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
           // Reconciling delivers nothing, so it skips the live window and the attack hold.
           if (!reconcileOnly) requireLiveScoutingWindow();
         },
-        wolfAttackException: (state) => { if (!reconcileOnly) requireScoutTaxiCourierAttackReleased(state); },
+        wolfAttackException: (state) => { if (!reconcileOnly) requireCourierAttackReleased(state); },
         // A changed control revision never delivers: reconciling reports an
         // obsolete request as not delivered, and a delivery fails its plan.
         revision: {
@@ -19572,7 +19586,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
             return;
           }
           requireLiveScoutingWindow();
-          requireScoutTaxiCourierAttackReleased(attack.exists ? attack.data() : undefined);
+          requireCourierAttackReleased(attack.exists ? attack.data() : undefined);
           const plan = planCourier(savedIndex === 0 ? undefined : { ...cadence, scans: cadence.scans.slice(0, savedIndex) });
           requireNavigableShipsOf(plan, session);
           const { nextCadence, ...boundVisit } = plan;
