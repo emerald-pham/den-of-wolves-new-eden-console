@@ -19740,13 +19740,18 @@ export const sendScoutTaxiTransfer = onCall(async request => {
   const cadenceRef = scoutCadenceRef(data.sessionId, data.expectedCycle, data.shuttleId);
   return db.runTransaction(async tx => {
     const [session, actor, storedNavigation, players, groupSnapshots, audit, cadenceSnapshot, departure,
-      groupMessageSnapshots] = await Promise.all([
+      groupMessageSnapshots, attack] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(navigationStateRef(data.sessionId)), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
       tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(auditRef),
       tx.get(cadenceRef), tx.get(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`)),
       tx.get(db.collection(`sessions/${data.sessionId}/fleetGroupMessages`)),
+      tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
+    // A taxi between two ships outside the attacked part of a split fleet keeps
+    // their open airspace and is not held by the Wolf attack (#651).
+    const taxiShipIds = [shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId)[0], data.targetShipId];
+    const taxiPhase = turnPhaseForShips(session, attack, taxiShipIds);
     const ownerRequired = 'A connected shuttle owner is required for taxi transfer.';
     if (!session.exists) throw new HttpsError('permission-denied', ownerRequired);
     const isReply = (value: unknown): value is FleetTaxiTransferReply => isFleetTaxiTransferReply(value) &&
@@ -19758,6 +19763,8 @@ export const sendScoutTaxiTransfer = onCall(async request => {
     const outcome = await runCommandReceipt<FleetTaxiTransferReply>(tx, db, {
       admission: {
         action: 'sendScoutTaxiTransfer',
+        wolfAttackHoldSpares: (state) => taxiShipIds.every(isNonEmptyString) &&
+          sparedPartTurnPhase(session.get('turnPhase'), state, taxiShipIds, Date.now()) !== undefined,
         actor: { uid, player: actor, now: new Date() },
         denialWording: {
           ...playerDenials(ownerRequired),
@@ -19774,7 +19781,7 @@ export const sendScoutTaxiTransfer = onCall(async request => {
         preconditions: () => {
           if (audit.exists) throw new HttpsError('failed-precondition', 'The taxi audit has no matching receipt.');
           requireActiveGameplayPhase(session);
-          requireActionPhase(session, 'scouting', 'player');
+          requireActionPhase(session, 'scouting', 'player', taxiPhase);
           requireMissionMovementAvailable(session, [data.shuttleId]);
         },
         // A changed navigation, like a changed partition or group, is refused, never stored.
@@ -19829,7 +19836,7 @@ export const sendScoutTaxiTransfer = onCall(async request => {
               expectedControlRevision: data.expectedControlRevision, expectedNavigationRevision: data.expectedNavigationRevision },
             sessionId: data.sessionId, actorUid: uid,
             actor: { uid, active: true, ...scoutActorFields(actor), fleetGroupId: actor.get('fleetGroupId') },
-            sessionPhase: session.get('phase'), currentCycle: session.get('currentTurn'), turnPhase: session.get('turnPhase'),
+            sessionPhase: session.get('phase'), currentCycle: session.get('currentTurn'), turnPhase: taxiPhase,
             now: Date.now(), chartId: session.get('chartId'), activeRoleIds, activeVesselIds,
             shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
             pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
