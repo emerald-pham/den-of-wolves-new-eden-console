@@ -151,6 +151,10 @@
   .wolf-range-action__status { justify-self: start; }
   .wolf-range-action__target-choice { grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
   .wolf-range-action__buttons { display: grid; grid-template-columns: minmax(0, 1fr); }
+  /* And the choice gutters, so MISSILE LAUNCHERS keeps whole words there (ticket 617). */
+  .wolf-range-action__choices,
+  .wolf-range-action__target-group { padding: min(0.75rem, 12px); }
+  .wolf-range-action__choice { gap: min(0.65rem, 10.4px); }
 }
 
 @media (max-height: 560px) and (orientation: landscape) {
