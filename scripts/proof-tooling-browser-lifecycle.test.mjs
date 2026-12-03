@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { withProofBrowserCleanup } from './proof-tooling-browser-lifecycle.mjs';
+import { optionalProofEngine, withProofBrowserCleanup } from './proof-tooling-browser-lifecycle.mjs';
 
 function ownedServerProcess(calls) {
   const child = new EventEmitter();
@@ -63,4 +63,73 @@ test('a never-settling close is bounded so remaining handles and build cleanup s
   assert.ok(outcome.error instanceof AggregateError);
   assert.deepEqual(outcome.error.cleanupErrors.map(entry => entry.operation), ['context.close']);
   assert.deepEqual(calls, ['context.close', 'browser.close', 'browserServer.close', 'stopBuild']);
+});
+
+// An optional engine (WebKit in the Chromium-only CI) for the browser harnesses.
+function fakeTest() {
+  const record = { skips: [], diagnostics: [] };
+  return { record, t: { skip: reason => record.skips.push(reason), diagnostic: message => record.diagnostics.push(message) } };
+}
+
+const WEBKIT = {
+  label: 'WebKit', requireVariable: 'CONSOLE_TEXT_REQUIRE_WEBKIT', executableVariable: 'CONSOLE_TEXT_WEBKIT_EXECUTABLE',
+};
+
+test('a missing optional engine skips its tests loudly and the summary counts the skips', async () => {
+  const reports = [];
+  const engine = optionalProofEngine({ ...WEBKIT, env: {}, report: line => reports.push(line),
+    launch: async () => { throw new Error('Executable doesn\'t exist at /nowhere/pw_run.sh'); } });
+  const ran = [];
+  for (const name of ['first', 'second']) {
+    const { t, record } = fakeTest();
+    await engine.withBrowser(t, async () => { ran.push(name); });
+    assert.equal(record.skips.length, 1, `${name} is skipped`);
+    assert.match(record.skips[0], /WebKit did not launch/);
+  }
+  assert.deepEqual(ran, []);
+  engine.report();
+  assert.equal(reports.length, 1);
+  assert.match(reports[0], /^WebKit: 0 ran, 2 skipped/);
+  assert.match(reports[0], /Executable doesn't exist/);
+  assert.match(reports[0], /CONSOLE_TEXT_WEBKIT_EXECUTABLE/);
+  assert.match(reports[0], /CONSOLE_TEXT_REQUIRE_WEBKIT=1/);
+});
+
+test('with the require flag set, a missing optional engine fails its tests instead of skipping them', async () => {
+  const engine = optionalProofEngine({ ...WEBKIT, env: { CONSOLE_TEXT_REQUIRE_WEBKIT: '1' }, report: () => {},
+    launch: async () => { throw new Error('Executable doesn\'t exist'); } });
+  const { t, record } = fakeTest();
+  await assert.rejects(engine.withBrowser(t, async () => {}), /CONSOLE_TEXT_REQUIRE_WEBKIT=1.*WebKit did not launch/s);
+  assert.deepEqual(record.skips, []);
+  assert.match(engine.summary(), /^WebKit: 0 ran, 0 skipped, 1 failed/);
+});
+
+test('each test gets a freshly launched engine that is closed afterwards, even when the test fails', async () => {
+  const browsers = [];
+  const engine = optionalProofEngine({ ...WEBKIT, env: {}, report: () => {}, launch: async () => {
+    const browser = { id: browsers.length + 1, closed: false, close: async () => { browser.closed = true; } };
+    browsers.push(browser);
+    return browser;
+  } });
+  const seen = [];
+  await engine.withBrowser(fakeTest().t, async browser => { seen.push(browser.id); assert.equal(browser.closed, false); });
+  await assert.rejects(engine.withBrowser(fakeTest().t, async browser => {
+    seen.push(browser.id);
+    throw new Error('layout assertion failed');
+  }), /layout assertion failed/);
+  assert.deepEqual(seen, [1, 2]);
+  assert.deepEqual(browsers.map(browser => browser.closed), [true, true]);
+  assert.match(engine.summary(), /^WebKit: 2 ran, 0 skipped$/);
+});
+
+test('a test that also checks another engine keeps running when the optional one is missing, and the skip is counted', async () => {
+  const engine = optionalProofEngine({ ...WEBKIT, env: {}, report: () => {},
+    launch: async () => { throw new Error('no WebKit'); } });
+  const { t, record } = fakeTest();
+  let ran = false;
+  await engine.withBrowser(t, async () => { ran = true; }, { partial: true });
+  assert.equal(ran, false);
+  assert.deepEqual(record.skips, [], 'the Chromium half of the test still counts');
+  assert.match(record.diagnostics.join('\n'), /WebKit did not launch/);
+  assert.match(engine.summary(), /^WebKit: 0 ran, 1 skipped/);
 });
