@@ -7883,10 +7883,10 @@ export const transferShuttleControlCommand = onCall<{
   let heldCraftIds: ReadonlySet<string> = new Set();
   // A facilitator's handoff that is a Wolf custody hold's remedy (b2fix5 R1).
   let remedyTransfer = false;
-  // #624: a facilitator's reclaim of a craft whose printed owner is unseated
-  // leaves it unheld, as such a craft starts.
-  let releaseUnseated = false;
   const committed = await db.runTransaction(async tx => {
+    // #624: a facilitator's reclaim of a craft whose printed owner is unseated
+    // leaves it unheld, as such a craft starts. Decided afresh on every attempt.
+    let releaseUnseated = false;
     const [session, actor, players, instance, wolfAttack] = await Promise.all([
       tx.get(sessionRef),
       tx.get(actorRef),
