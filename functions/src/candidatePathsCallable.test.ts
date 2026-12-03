@@ -640,7 +640,7 @@ describe('Station P stays on its own Reactor path', () => {
     expect(workspace.paths.map(path => path.code)).toEqual([]);
     await expect(handlers.execute(request({ sessionId: 's1', requestId: 'candidate-reactor', expectedRevision: 0,
       expectedGroupId: 'fleet-1', code: 'P', coordinate: STATION, action: 'contribute-reactor', shipId: 'aegis' })))
-      .rejects.toMatchObject({ code: 'failed-precondition' });
+      .rejects.toMatchObject({ code: 'invalid-argument', message: expect.stringMatching(/known candidate action/i) });
     expect([...documents.entries()]).toEqual(before);
   });
 });
