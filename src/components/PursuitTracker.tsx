@@ -102,7 +102,7 @@ export default function PursuitTracker({
       {/* #655 m4: while the emergency window is open the pause banner announces it. */}
       <p className="pursuit-tracker__countdown" aria-live={emergencyWindow === undefined ? 'polite' : 'off'}>
         <span>WOLF PURSUIT TRACK // </span>
-        <strong data-pending={!hasAuthoritativeValue || emergencyWindow !== undefined}
+        <strong data-pending={!hasAuthoritativeValue || emergencyWindow !== undefined || holding}
           data-awaiting-cic={currentTurn > 0 && !hasAuthoritativeValue}>
           {!hasAuthoritativeValue
             ? 'Awaiting CIC handshake'

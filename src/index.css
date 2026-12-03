@@ -7833,3 +7833,10 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     overscroll-behavior: contain;
   }
 }
+
+/* #655: the tracker's word states (holding, facilitator deciding, emergency jump offered)
+   wrap inside the tracker on a phone with enlarged text: the column never grows past the
+   tracker, and the header and countdown drop their second item to a new line when needed. */
+.pursuit-tracker { grid-template-columns: minmax(0, 1fr); }
+.pursuit-tracker__header,
+.pursuit-tracker__countdown { flex-wrap: wrap; }
