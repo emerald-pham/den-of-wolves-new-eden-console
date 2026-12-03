@@ -99,10 +99,22 @@ export function contactEffectText(contact: WolfAttackMemberContact, range: strin
     : `If destroyed at ${rangeTitle(range)}: no effect.`;
 }
 
-/** C3-L: the faces of one locked action, after the lock only. */
-export function lockedRollText(roll: WolfAttackMemberLockedRoll): string {
+/**
+ * Batch D risk review 3, N7: at Short Range each AEGIS fighter rolls one die and a
+ * 1 or 2 destroys that fighter (Fighter Wing sheet; `resolveAegisFighterWingShort`).
+ */
+function shortFighterLossText(roll: WolfAttackMemberLockedRoll, range: string | undefined): string {
+  if (range?.replace('-range', '') !== 'short' ||
+      (roll.sourceId !== 'aegis-alpha-wing' && roll.sourceId !== 'aegis-bravo-wing')) return '';
+  const lost = roll.faces.filter((face) => face <= 2).length;
+  return lost > 0
+    ? ` Each 1 or 2 at Short Range destroys a fighter: ${plural(lost, 'fighter', 'fighters')} lost.` : '';
+}
+
+/** C3-L: the faces of one locked action, after the lock only, with any fighters it cost (N7). */
+export function lockedRollText(roll: WolfAttackMemberLockedRoll, range?: string): string {
   const hits = `${plural(roll.hits, 'hit', 'hits')} of ${roll.damagePerHit} damage`;
   return roll.faces.length > 0
-    ? `${rangeWeaponLabel(roll.sourceId)} rolled ${roll.faces.join(', ')}: ${hits}.`
+    ? `${rangeWeaponLabel(roll.sourceId)} rolled ${roll.faces.join(', ')}: ${hits}.${shortFighterLossText(roll, range)}`
     : `${rangeWeaponLabel(roll.sourceId)}: no dice, ${hits}.`;
 }

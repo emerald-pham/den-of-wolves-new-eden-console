@@ -33,7 +33,7 @@ export function WolfLockedDiceList({ lockedDice, showRange = true }: Readonly<{
 }>) {
   const lines = lockedDice.flatMap(({ range, dice }) => dice.map((roll) => ({
     key: `${range}-${roll.actionId}`,
-    text: `${showRange ? `${rangeTitle(range)}: ` : ''}${lockedRollText(roll)}`,
+    text: `${showRange ? `${rangeTitle(range)}: ` : ''}${lockedRollText(roll, range)}`,
   })));
   if (lines.length === 0) return null;
   return (
