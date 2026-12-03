@@ -191,6 +191,55 @@ function identifiers(node) {
   return found;
 }
 
+/** Unwraps `x as const`, `x satisfies T`, `(x)` and `Object.freeze(x)`. */
+function unwrap(expression) {
+  let node = expression;
+  for (;;) {
+    if (!node) return node;
+    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isParenthesizedExpression(node)
+      || ts.isTypeAssertionExpression(node)) node = node.expression;
+    else if (ts.isCallExpression(node) && node.getText().startsWith('Object.freeze(') && node.arguments.length === 1) node = node.arguments[0];
+    else return node;
+  }
+}
+
+/**
+ * The rows of a table declared as one object literal, such as
+ * `ACTION_ADMISSION = { getWolfRangeActionChoice: { ... }, ... }`: each row's
+ * key and its lines, so a change inside one row can be traced to that key.
+ */
+function tableRows(statement, source, lineOf) {
+  const declarations = statement.declarationList.declarations;
+  if (declarations.length !== 1) return undefined;
+  const table = unwrap(declarations[0].initializer);
+  if (!table || !ts.isObjectLiteralExpression(table)) return undefined;
+  const rows = [];
+  for (const property of table.properties) {
+    if (!ts.isPropertyAssignment(property) || !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) return undefined;
+    const lead = source.text.slice(property.pos, property.getStart(source));
+    rows.push({ key: property.name.text, start: lineOf(property.pos) + (lead.includes('\n') ? 1 : 0), end: lineOf(property.end) });
+  }
+  return rows;
+}
+
+/**
+ * The keys of the table rows that hold every changed line of a statement, or
+ * undefined when a change touches the statement outside its rows.
+ */
+function changedRows(entry, ranges) {
+  if (!entry.rows) return undefined;
+  const keys = new Set();
+  for (const [start, end] of ranges) {
+    if (start > entry.end || end < entry.start) continue;
+    const touched = entry.rows.filter((row) => start <= row.end && end >= row.start);
+    const covered = touched.length > 0 && Math.min(...touched.map((row) => row.start)) <= start
+      && Math.max(...touched.map((row) => row.end)) >= end;
+    if (!covered) return undefined;
+    for (const row of touched) keys.add(row.key);
+  }
+  return keys;
+}
+
 const hasModifier = (node, kind) => (ts.canHaveModifiers(node) ? ts.getModifiers(node) ?? [] : [])
   .some((modifier) => modifier.kind === kind);
 
@@ -259,6 +308,7 @@ export function analyseModule(path, text, resolveSpecifier) {
     const isDefault = hasModifier(statement, ts.SyntaxKind.DefaultKeyword);
     if (ts.isVariableStatement(statement)) {
       entry.names.push(...statement.declarationList.declarations.flatMap((declaration) => bindingNames(declaration.name)));
+      entry.rows = tableRows(statement, source, lineOf);
     } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement)
       || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement))
       && statement.name && ts.isIdentifier(statement.name)) {
@@ -432,6 +482,21 @@ export async function analyseChange({ root, diff, readOld }) {
   const graph = dependents(modules);
   const seeds = new Set();
   const removedCallables = new Set();
+  const index = modules.get(FUNCTIONS_INDEX);
+  const callableNames = new Set(index ? index.exports.keys() : []);
+  const rowCallables = new Set();
+
+  // A change confined to rows of a table keyed by callable name (such as
+  // ACTION_ADMISSION) changes those callables, not every reader of the table.
+  // A row keyed by anything else changes the whole table.
+  const seedStatement = (path, entry, ranges) => {
+    const keys = ranges ? changedRows(entry, ranges) : undefined;
+    if (keys && keys.size > 0 && [...keys].every((key) => callableNames.has(key))) {
+      for (const key of keys) rowCallables.add(key);
+      return;
+    }
+    seedNames(path, entry.names);
+  };
   const oldStatements = [];
 
   const seedNames = (path, names) => {
@@ -451,7 +516,8 @@ export async function analyseChange({ root, diff, readOld }) {
     if (file.newPath && modules.has(file.newPath)) {
       const module = modules.get(file.newPath);
       for (const entry of module.statements) {
-        if (!file.hunks || overlaps(entry, file.newLines)) seedNames(file.newPath, entry.names);
+        if (!file.hunks) seedNames(file.newPath, entry.names);
+        else if (overlaps(entry, file.newLines)) seedStatement(file.newPath, entry, file.newLines);
       }
     }
     if (file.oldPath && /\.tsx?$/.test(file.oldPath) && !/\.test\.tsx?$/.test(file.oldPath)
@@ -462,7 +528,8 @@ export async function analyseChange({ root, diff, readOld }) {
       for (const entry of old.statements) {
         if (file.hunks && !overlaps(entry, file.oldLines)) continue;
         oldStatements.push(entry);
-        seedNames(file.newPath ?? file.oldPath, entry.names);
+        if (file.hunks) seedStatement(file.newPath ?? file.oldPath, entry, file.oldLines);
+        else seedNames(file.newPath ?? file.oldPath, entry.names);
         if (file.oldPath === FUNCTIONS_INDEX) {
           for (const [exported, local] of old.exports) {
             if (entry.names.includes(local) || entry.names.includes('*')) removedCallables.add(exported);
@@ -481,8 +548,7 @@ export async function analyseChange({ root, diff, readOld }) {
     for (const next of graph.get(key) ?? []) if (!affected.has(next)) pending.push(next);
   }
 
-  const index = modules.get(FUNCTIONS_INDEX);
-  const callables = new Set(removedCallables);
+  const callables = new Set([...removedCallables, ...rowCallables]);
   if (index) {
     for (const exported of index.exports.keys()) {
       if (resolveExport(modules, FUNCTIONS_INDEX, exported).some((key) => affected.has(key))) callables.add(exported);
