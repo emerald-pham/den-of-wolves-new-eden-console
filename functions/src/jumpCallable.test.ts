@@ -3970,7 +3970,7 @@ describe('#611 jump damage handles a craft nobody holds as the Wolf attack does'
       type: 'unheld-craft-at-destroyed-host', shipId: 'dione',
       unheldCraftAtDestroyedHosts: {
         parked: [expect.objectContaining({ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis' })],
-        stranded: [],
+        lost: [],
       },
     }));
   });

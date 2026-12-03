@@ -726,14 +726,14 @@ it('#611 destroys Dione carrying the SNN Press shuttle nobody holds and parks it
     type: 'unheld-craft-at-destroyed-host', shipId: 'dione', eventId: 'damage-destroyed-dione',
     unheldCraftAtDestroyedHosts: {
       parked: [expect.objectContaining({ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis' })],
-      stranded: [],
+      lost: [],
     },
   }));
 });
 
 // b2srvfix finding 7: a ship that has left play (here, crossed the Ring to New
 // Eden) is no host for a craft parked off a wreck.
-it('does not park an unheld craft on a ship of the group that has left play', async () => {
+it('does not park an unheld craft on a ship of the group that has left play, so it is lost with the wreck (#630)', async () => {
   mock.grantShip = 'dione';
   mock.damage = {
     dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(card => card.systemId), destroyed: false },
@@ -748,9 +748,10 @@ it('does not park an unheld craft on a ship of the group that has left play', as
     .resolves.toMatchObject({ destroyed: true });
 
   const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
-  expect(session.shuttleDockings).toEqual([{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }]);
+  // #630: with no living legal host in its group the craft is lost with the ship, never left docked at the wreck.
+  expect(session.shuttleDockings).toEqual([]);
   expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-dione', expect.objectContaining({
-    unheldCraftAtDestroyedHosts: { parked: [], stranded: ['snn-press-shuttle'] },
+    unheldCraftAtDestroyedHosts: { parked: [], lost: ['snn-press-shuttle'] },
   }));
 });
 

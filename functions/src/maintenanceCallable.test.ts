@@ -204,6 +204,8 @@ vi.mock('firebase-admin/firestore', () => ({
                 return { exists: true, get: (key: string) => fields[key] };
               }
               if (path.endsWith('/gmInstances')) return { exists: true, docs: [] };
+              // A cycle advance reads the Wolf attack state; none is declared here.
+              if (path.includes('/wolfAttackState/')) return { exists: false, data: () => undefined, get: () => undefined };
               return { exists: true, get: (key: string) => readSnapshot(key) };
             };
             const tx = {
@@ -464,6 +466,7 @@ import { recommendedRoleIds } from './roleConfiguration';
 import { initialShuttleDockingsForRoles } from './shuttlecraft';
 import { roleOwnedCraftForRoles } from './craftOwnership';
 import { emptySmallShipState } from './smallShip';
+import { SHIP_DAMAGE_DECKS } from './shipDamage';
 
 let advanceRequestSequence = 0;
 
@@ -1263,7 +1266,7 @@ it('#611 a riot that destroys the AEGIS parks the craft its departed holder left
     type: 'unheld-craft-at-destroyed-host', shipId: 'aegis',
     unheldCraftAtDestroyedHosts: {
       parked: [expect.objectContaining({ shuttleId: 'starlight', fromShipId: 'aegis', hostShipId: 'dione' })],
-      stranded: [],
+      lost: [],
     },
   }));
 });
@@ -3112,6 +3115,65 @@ it('advances to the next Team Phase after the Ring consumed an Engineering Shutt
   await expect(advanceTurn.run(request({ sessionId: 's1', instanceId: 'bridge', expectedTurn: 2,
     overridePhaseTimer: true }))).resolves.toMatchObject({ currentTurn: 3 });
   expect(mock.shuttleDockings).toEqual(remaining);
+});
+
+// #630: a riot destroys the Quellon, the only ship of its fleet group, with
+// craft aboard that no player holds. No living ship of the group can take them,
+// so they are lost with it, and the next Team Phase still opens.
+it('#630 opens the next Team Phase after a riot destroys a lone ship with unheld craft aboard', async () => {
+  const roles = recommendedRoleIds(18);
+  const vesselIds = activeVesselIdsForRoles(roles);
+  const dockings = initialShuttleDockingsForRoles(roles);
+  const quellonCraft = dockings.filter(({ shipId }) => shipId === 'quellon').map(({ shuttleId }) => shuttleId);
+  expect(quellonCraft.sort()).toEqual(['condor', 'hummingbird']);
+  const maintenance: RaceMaintenance = {
+    session: {
+      phase: 'active', currentTurn: 2, turnLimit: 6,
+      activeVesselIds: [...vesselIds], activeRoleIds: [...roles],
+      maintenanceCycles: { quellon: { step: 4, revision: 4, results: {}, charges: [], refuelled: [] } },
+      shipDamage: { quellon: { damagedSystemIds: SHIP_DAMAGE_DECKS.quellon!.map(card => card.systemId), destroyed: false } },
+      shipResources: { quellon: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 } },
+      shipUnrest: { quellon: 7 }, shipSurvivors: { quellon: 2000 },
+      shuttleDockings: dockings,
+      // Nobody holds the Quellon's craft: their owners left the session.
+      shuttleControl: {},
+      retainedShuttles: {}, shuttleCargo: {}, shuttleFuelled: {},
+      unrestAlerts: {}, populationAlerts: {}, capybaraEnabled: true, dioneEnabled: true,
+      turnPhase: { turn: 2, airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
+    } as Record<string, unknown>,
+    receipts: {}, undo: {}, events: {}, damageDraws: {},
+  };
+  mock.grantShip = 'quellon';
+  mock.activeRoleIds = roles;
+  mock.activeVesselIds = vesselIds;
+  mock.race = { attempts: 0, ready: Promise.resolve(), release: () => undefined, version: 0, maintenance };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: vesselIds.filter(shipId => shipId !== 'quellon'), memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['quellon'], memberUids: [] },
+  ];
+  mock.randomInt.mockImplementation((_min: number, max?: number) => max === 7 ? 1 : 0);
+
+  await expect(runMaintenance.run(request({
+    ...data, shipId: 'quellon', action: 'riot', expectedRevision: 4, requestId: 'riot-lone-quellon',
+  }))).resolves.toMatchObject({ status: 'committed', action: 'riot' });
+  expect(maintenance.session.shipDamage).toMatchObject({ quellon: { destroyed: true } });
+
+  // The facilitator closes the Team Phase and the Coordination Phase.
+  maintenance.session.turnPhase = { turn: 2, teamPhaseEndsAt: '2026-09-06T11:55:00.000Z',
+    openAirspaceEndsAt: '2099-09-06T11:59:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false } };
+  await expect(advanceTurn.run(request({ sessionId: 's1', instanceId: 'bridge', expectedTurn: 2,
+    overridePhaseTimer: true }))).resolves.toMatchObject({ currentTurn: 3 });
+  expect(maintenance.session.currentTurn).toBe(3);
+  const remaining = (maintenance.session.shuttleDockings as Array<{ shuttleId: string }>).map(({ shuttleId }) => shuttleId);
+  expect(remaining).not.toContain('condor');
+  expect(remaining).not.toContain('hummingbird');
+  // Only the facilitator's Shuttle control audit says what happened to them.
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-quellon',
+    expect.objectContaining({ type: 'unheld-craft-at-destroyed-host', shipId: 'quellon',
+      unheldCraftAtDestroyedHosts: { parked: [], lost: expect.arrayContaining(['condor', 'hummingbird']) } }));
+  expect(maintenance.damageDraws['sessions/s1/damageDraws/damage-destroyed-quellon'])
+    .not.toHaveProperty('unheldCraftAtDestroyedHosts');
 });
 
 it('advances a legacy session whose stored role tuple still includes Press', async () => {
