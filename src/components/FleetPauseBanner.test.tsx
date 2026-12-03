@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Player } from '@/types/game';
@@ -74,4 +74,29 @@ it('shows nothing when no ruling is open, and leaves the facilitator to their ow
 
   seed({ pursuitEmergencyWindow: marker }, { ...crew, role: 'gm', seatId: null, activeConsoleRoleId: null });
   expect(render(<FleetPauseBanner />).container).toBeEmptyDOMElement();
+});
+
+// #655 m4: the pause is announced from the banner, politely, when it begins and when
+// the jump is offered; the tracker on the same screen stays quiet meanwhile.
+it('announces the pause and then the offer from one polite status line', () => {
+  seed({ pursuitEmergencyWindow: marker });
+  render(<FleetPauseBanner />);
+  const status = within(screen.getByRole('region', { name: 'Fleet paused' })).getByRole('status');
+  expect(status).toHaveAttribute('aria-live', 'polite');
+  expect(status).toHaveTextContent('The fleet reached Wolf pursuit 10. ' +
+    'The facilitator is deciding whether to offer an emergency jump. If they don’t, the game ends.');
+
+  act(() => seed({ pursuitEmergencyWindow: { ...marker, status: 'offered' } }));
+  expect(status).toHaveAttribute('aria-live', 'polite');
+  expect(status).toHaveTextContent('The facilitator offered an emergency jump. Take it from a Jump Drive console.');
+});
+
+it('announces the other part\'s pause from the same polite status line', () => {
+  seed({ fleetPausedForRulingElsewhere: true, fleetPartitionRevision: 2,
+    broadcastAudience: { vesselIds: ['aegis', 'dione'] } });
+  render(<FleetPauseBanner />);
+  const status = within(screen.getByRole('region', { name: 'Fleet paused' })).getByRole('status');
+  expect(status).toHaveAttribute('aria-live', 'polite');
+  expect(status).toHaveTextContent(
+    'Play is paused for the whole fleet while the facilitator makes a ruling for another part of the fleet.');
 });

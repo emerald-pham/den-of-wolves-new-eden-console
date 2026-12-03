@@ -297,13 +297,13 @@ it('says pursuit is holding instead of counting down while the fleet group sits 
 
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
   expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // Holding');
-  expect(tracker).toHaveTextContent('Every ship in this fleet group is in this system, so pursuit does not rise ' +
+  expect(tracker).toHaveTextContent('Every ship on this track is in this system, so pursuit does not rise ' +
     'each cycle. Once one leaves, it rises 2 each cycle again.');
   expect(tracker).not.toHaveTextContent(/cycles?\b.*reaches 10|reaches 10 in/);
   expect(tracker).not.toHaveTextContent('2 cycles');
   expect(tracker).not.toHaveTextContent('Ion Nebula');
   expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute('aria-valuetext',
-    '6 of 10; holding while every ship in this fleet group stays in this system');
+    '6 of 10; holding while every ship on this track stays in this system');
 });
 
 // #655 S2: a jump into the Level 5 Planet (code G) does not reduce pursuit.
@@ -319,4 +319,21 @@ it('qualifies the rule line while this ship is at a system whose jump does not r
     'and the start system, but a jump into this system does not reduce it. ' +
     'Without jump progress it reaches 10 in 2 cycles.');
   expect(tracker).not.toHaveTextContent('Level 5');
+});
+
+// #655 m4: while the emergency window is open the pause banner announces it; the
+// tracker on the same screen changes its text silently, so nothing is read twice.
+it('stays silent for screen readers while the emergency window is open', () => {
+  const { rerender } = render(
+    <PursuitTracker currentTurn={5} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={8} />,
+  );
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  for (const status of ['awaiting-gm-decision', 'offered'] as const) {
+    rerender(
+      <PursuitTracker currentTurn={6} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={10}
+        emergencyWindowStatus={status} />,
+    );
+    expect(tracker).toHaveTextContent(status === 'offered' ? 'EMERGENCY JUMP OFFERED' : 'DECISION PENDING');
+    expect(tracker.querySelectorAll('[aria-live="polite"], [aria-live="assertive"]')).toHaveLength(0);
+  }
 });
