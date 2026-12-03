@@ -526,8 +526,11 @@ body {
   display: none;
 }
 
+/* The open panel hangs from the header, not from its summary: when enlarged
+   text wraps the header and puts the summary near the left edge, a panel
+   anchored to the summary would open off the screen (ticket 617). */
 .fleet-directives {
-  position: relative;
+  position: static;
   flex: 0 0 auto;
   font-family: var(--cic-mono);
 }
