@@ -7632,11 +7632,14 @@ type DestroyedHostShuttleTransition = NonNullable<ReturnType<typeof retainedShut
 
 /**
  * #630 (absorbing #632): everything that could refuse destroying `shipId`,
- * checked before any die is drawn, whatever the die would be. A refusal then
- * never reveals whether the result would have destroyed the ship, and the
- * retry after its remedy discards no draw. Checks every craft custody record
- * aboard (the shared refusal names the craft and the remedy) and the escape
- * record of every crew member the loss would mark for escape.
+ * checked before any die is drawn, whatever the die would be. A refusal here
+ * never reveals whether the result would have destroyed the ship. This check
+ * runs in its own transaction, so a custody or roster change between it and
+ * the step's transaction can still refuse a destruction after the dice were
+ * drawn; that refusal stores no receipt, and its retry draws again. Checks
+ * every craft custody record aboard (the shared refusal names the craft and
+ * the remedy) and the escape record of every crew member the loss would mark
+ * for escape.
  */
 function requireShipDestructionReady(
   session: DocumentSnapshot,
@@ -47387,10 +47390,12 @@ export const runMaintenance = onCall<{
     callableName: 'runMaintenance', sessionId: data.sessionId, uid,
   });
   // #630: a riot, and the begin step's environmental hazard, draw ship damage
-  // that could destroy the ship. Everything that would refuse that is checked
-  // here, after the rate limit and before the dice below are drawn, whatever
-  // they would be. Whether the ship sits at a hazard is fixed by its location,
-  // not by any die; an unreadable location is refused by the step itself.
+  // that could destroy the ship. What would refuse that is checked here, after
+  // the rate limit and before the dice below are drawn, whatever they would be.
+  // A change that lands between this check and the step's transaction can still
+  // refuse the destruction after the draw (see requireShipDestructionReady).
+  // Whether the ship sits at a hazard is fixed by its location, not by any die;
+  // an unreadable location is refused by the step itself.
   if (data.action === 'riot' || data.action === 'begin') {
     await db.runTransaction(async tx => {
       const [session, players] = await Promise.all([
