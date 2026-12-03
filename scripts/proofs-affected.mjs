@@ -1,0 +1,62 @@
+// Lists the native proof runners a change can affect (#657).
+//
+// Native emulator proofs are not run by CI, so a server change can break one
+// silently (#628 stalled the sparse Base proof's attack). This module maps a
+// change to the runners that call a changed callable or read a changed
+// projection, so the risk review and the release checklist can rerun or waive
+// each one. It prefers listing too many runners to missing one.
+
+import { posix } from 'node:path';
+
+/** Native proof runners: the emulator proof scripts and the Functions emulator tests. */
+export const RUNNER_PATTERNS = [
+  /^scripts\/(?:.+\/)?test-[^/]+\.emulator\.mjs$/,
+  /^functions\/src\/(?:.+\/)?[^/]+\.emulator\.test\.ts$/,
+];
+
+export const isRunner = (path) => RUNNER_PATTERNS.some((pattern) => pattern.test(path));
+
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const tokenPattern = (name) => new RegExp(`(?<![A-Za-z0-9_$])${escape(name)}(?![A-Za-z0-9_$])`);
+
+const LOCAL_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
+
+/** The runner and every local module it imports, transitively, that `sources` holds. */
+function closure(runner, sources) {
+  const seen = new Set();
+  const pending = [runner];
+  while (pending.length > 0) {
+    const path = pending.pop();
+    if (seen.has(path) || sources[path] === undefined) continue;
+    seen.add(path);
+    for (const [, specifier] of sources[path].matchAll(LOCAL_IMPORT)) {
+      const target = posix.normalize(posix.join(posix.dirname(path), specifier));
+      for (const candidate of [target, `${target}.ts`, `${target}.mjs`, `${target}.js`]) {
+        if (sources[candidate] !== undefined) pending.push(candidate);
+      }
+    }
+  }
+  return [...seen];
+}
+
+/**
+ * Pure core: which runners call a changed callable.
+ *
+ * @param {{ callables?: Iterable<string>, sources: Record<string, string> }} input
+ *   `sources` maps repository paths to text for every runner and the local
+ *   modules they import.
+ * @returns {{ runner: string, reasons: string[] }[]} sorted by runner path.
+ */
+export function affectedRunners({ callables = [], sources }) {
+  const names = [...new Set(callables)].map((name) => [name, tokenPattern(name)]);
+  const result = [];
+  for (const runner of Object.keys(sources).filter(isRunner).sort()) {
+    const files = closure(runner, sources);
+    const reasons = [];
+    for (const [name, pattern] of names) {
+      if (files.some((file) => pattern.test(sources[file]))) reasons.push(`calls ${name}`);
+    }
+    if (reasons.length > 0) result.push({ runner, reasons });
+  }
+  return result;
+}
