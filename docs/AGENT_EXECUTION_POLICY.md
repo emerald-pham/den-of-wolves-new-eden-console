@@ -390,7 +390,9 @@ metadata and validation; avoid full gates on a candidate still awaiting rebase.
 Treat one product checkpoint as one release candidate. Finish and reconcile all
 scoped implementation, regression repairs, release metadata, local risk gates,
 and required independent review before starting CI. Do not open a separate PR
-or CI cycle for each subchange.
+or CI cycle for each subchange. The local gates include every native proof the
+reconciled candidate affects, rerun or waived as
+[native proofs a change affects](#native-proofs-a-change-affects) requires.
 
 Prefer one exact-candidate CI and deployment run for the whole checkpoint. Run
 CI again only when a failed gate, a production-only finding, or a materially
@@ -534,6 +536,27 @@ Base an ETA on the remaining paths and gates and state the assumptions behind th
 range. After a repeated runner failure, give the next measurable milestone and
 revise the estimate after that milestone succeeds. Avoid renewing an unchanged
 time range while its assumptions are failing.
+
+### Native proofs a change affects
+
+CI does not run the native emulator proofs. For a change to Functions, Firestore
+rules or configuration, or a proof runner, run
+`npm run proofs:affected -- <base>`, with `<base>` the branch the change lands
+on (normally `origin/main`). The [proof-tooling guide](agents/proof-tooling.md#native-proofs-a-change-affects)
+explains how it maps runners to the callables they call and the projections
+they read.
+
+- **Independent risk review.** The brief for a review that `CLAUDE.md` requires
+  includes the command's output for the reviewed candidate. The reviewer checks
+  that each listed runner was rerun on the candidate or waived with a reason,
+  and reports an unlisted runner the change can reach as a finding.
+- **Release.** Before starting candidate CI, the owner runs it against
+  `origin/main` on the reconciled candidate and records, in the release record,
+  each listed runner with its rerun result (session or run id) or its waiver
+  and reason. A runner rerun on an earlier candidate counts only if no later
+  change it is listed for landed after that run.
+
+Implementers put the list in their evidence file; the owner decides reruns.
 
 ## Acceptance-loop recovery
 

@@ -1,7 +1,8 @@
 # Proof tooling
 
 Read this when preparing an allocated local proof, choosing an authority read,
-or testing a callable's fresh action and exact retry. Use the existing runner
+testing a callable's fresh action and exact retry, or finding the native proofs
+a change affects. Use the existing runner
 for that behavior; its source defines its cohort, deadlines and evidence.
 The [execution policy](../AGENT_EXECUTION_POLICY.md) owns authorization, review,
 test-first work and acceptance. [Worktree coordination](../WORKTREE_COORDINATION.md)
@@ -35,6 +36,56 @@ A browser harness `scripts/NAME.browser.test.mjs` keeps its esbuild options and
 inert ports in `scripts/NAME.proof-bundle.mjs`. The unit suite bundles every one
 of them without a browser (`node scripts/proof-port-bundles.mjs` runs the same
 check), so a port missing an export its component now imports fails locally.
+
+## Native proofs a change affects
+
+CI does not run the native emulator proofs, so a server change can break one
+without any signal (#628 stalled the sparse Base proof's attack). List the
+runners a change can affect:
+
+```bash
+npm run proofs:affected -- origin/main   # or the branch the change lands on
+npm run proofs:affected -- origin/main --json
+```
+
+It compares the working tree with the merge base of `<base>` and `HEAD`
+(untracked files are not included) and prints each affected runner with its
+reasons, then the changed callables, projection path segments and Functions
+modules. A runner is `scripts/**/test-*.emulator.mjs` or
+`functions/src/**/*.emulator.test.ts`; the local scripts it imports (such as
+`pc10-3-reconnect-harness.mjs`) count as part of it. A runner is listed when:
+
+- **calls X**: it names a changed callable `X` as a whole word. Runners drive
+  callables by name (`S.accepted(role, 'getWolfRangeActionChoice', …)`,
+  `require('../functions/lib/index.js').jumpShip`). A callable is changed when
+  an edited top-level declaration in `functions/src` reaches its export in
+  `functions/src/index.ts` through the declarations that use it, in any module
+  and through imports. An edit confined to rows of a table keyed by callable
+  name, such as `ACTION_ADMISSION`, changes only those rows' callables.
+- **reads S**: a string or template literal in it names Firestore path segment
+  `S`, and a changed declaration may write a path with that segment. A write is
+  a reference given to `set`, `update`, `create`, `delete` or `add`, or passed
+  to any call that is not a read (`get`, `where` and similar); variables and
+  reference helpers such as `navigationStateRef` are followed. Code that only
+  reads a path does not mark it changed. `sessions`, `players`, `current` and
+  `serverState` are too common to name a projection and are left out; the
+  `serverState` document id (`navigation`, `pdfEscortWing`) is kept.
+- **loads M**: it imports or requires a changed Functions module directly, from
+  source or as compiled `functions/lib/M.js`.
+- **changed F**: the runner or a script it imports changed.
+- **every runner**: `firestore.rules`, `firestore.indexes.json`,
+  `firebase.json` or the Functions package or TypeScript configuration changed.
+
+The analysis prefers listing too many runners to missing one: a name that only
+collides with a local variable still counts. It does not analyse client code,
+so changed `src/` files are printed under "Not analysed"; judge runners with
+browser members (the Vite app calls callables the runner never names) against
+them by hand. A callable whose name a runner builds at run time is not matched.
+
+Rerun every listed runner on the candidate, or waive it with a reason (for
+example, its only reason is a path segment the change writes in a document the
+runner never reads). The [execution policy](../AGENT_EXECUTION_POLICY.md#native-proofs-a-change-affects)
+says where the list and each rerun or waiver are recorded.
 
 ## Runtime plan and return
 
