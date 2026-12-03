@@ -4375,6 +4375,36 @@ it('#630 lists the craft lost with destroyed ships for the facilitator', async (
   expect(within(lost).getByRole('listitem')).toHaveTextContent('SNN Press Shuttle // lost with Dione');
 });
 
+// #630 (capy2 G1): a craft retained by a crew member whose console the ship's
+// loss closed (a Nebula loss included) has no live holder. It returns only when
+// the facilitator gives that player a replacement role, so the console says so.
+it('#630 names the role-reassignment remedy for a craft retained by crew of a lost ship', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2,
+    retainedShuttles: { 'snn-press-shuttle': { status: 'retained', shuttleId: 'snn-press-shuttle',
+      ownerRoleId: 'press-officer', holderUid: 'u5', destroyedHostShipId: 'dione', controlRevision: 1,
+      retainedAt: '2026-09-24T19:00:00.000Z' } } } as never);
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'u5', sessionId: 's1', displayName: 'Reporter', role: 'player', seatId: null,
+      assignedRoleId: 'press-officer', activeConsoleRoleId: null, connected: true,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+      escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'nebula-loss-1', revision: 1 },
+    }] as never);
+    return vi.fn();
+  });
+  renderConsole();
+
+  const retained = await screen.findByRole('region', { name: 'Craft held by crew of lost ships' });
+  expect(within(retained).getByRole('listitem')).toHaveTextContent(
+    "SNN Press Shuttle // held by Reporter, whose console Dione's loss closed");
+  expect(retained).toHaveTextContent(
+    'Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.');
+});
+
 it('ignores a late Long Range receipt after the active GM instance changes', async () => {
   const user = userEvent.setup();
   const deadlineAt = '2026-09-24T20:00:00.000Z';
