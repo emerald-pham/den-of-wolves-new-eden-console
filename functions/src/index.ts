@@ -44934,17 +44934,27 @@ function requireFreshHummingbirdCandidateAuthority(
 type HummingbirdCommand = Readonly<{
   session: DocumentSnapshot;
   player: DocumentSnapshot;
+  /** The Wolf attack state, which may spare the host's part of a split fleet (#651). */
+  wolfAttack: DocumentSnapshot;
   /** The ship Hummingbird is docked with, when its docking is valid. */
   hostShipId: string | undefined;
 }>;
 
 async function readHummingbirdCommand(tx: Transaction, sessionId: string, uid: string): Promise<HummingbirdCommand> {
-  const [session, player] = await Promise.all([
+  const [session, player, wolfAttack] = await Promise.all([
     tx.get(db.doc(`sessions/${sessionId}`)),
     tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    tx.get(wolfAttackStateDoc(sessionId)),
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  return { session, player, hostShipId: hummingbirdDocking(session, activeVesselIdsForSession(session))?.shipId };
+  return { session, player, wolfAttack,
+    hostShipId: hummingbirdDocking(session, activeVesselIdsForSession(session))?.shipId };
+}
+
+/** The Hummingbird's host keeps its open airspace while a Wolf attack holds another part (#651). */
+function requireHummingbirdScoutingPhase(command: HummingbirdCommand): void {
+  requireActionPhase(command.session, 'scouting', 'player',
+    turnPhaseForShips(command.session, command.wolfAttack, [command.hostShipId]));
 }
 
 /**
@@ -45273,7 +45283,7 @@ export const rollHummingbirdHarvest = onCall<{
     const replay = await replayCommandReceipt(tx, db, receipt);
     if (replay) return { replay: replay.reply } as const;
     requireFreshHummingbirdRoll(command.session, command.player, hostShipId);
-    requireActionPhase(command.session, 'scouting', 'player');
+    requireHummingbirdScoutingPhase(command);
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
     const staleReply: HummingbirdStaleReply = (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
       state, command.session, uid, data.requestId, data.expectedRevision, hostShipId,
@@ -45305,7 +45315,7 @@ export const rollHummingbirdHarvest = onCall<{
         ...roll.receipt.admission,
         preconditions: () => {
           requireFreshHummingbirdRoll(session, player, roll.hostShipId);
-          requireActionPhase(session, 'scouting', 'player');
+          requireHummingbirdScoutingPhase(roll.command);
         },
         revision: unstoredStaleRevision(assessed),
       },
@@ -45377,7 +45387,7 @@ export const allocateHummingbirdHarvest = onCall<{
     const preconditions = () => {
       requireFreshHummingbirdCandidateAuthority(session, player, hostShipId);
       requireCurrentHummingbirdGameplayCycle(session);
-      requireActionPhase(session, 'scouting', 'player');
+      requireHummingbirdScoutingPhase(command);
     };
     preconditions();
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
