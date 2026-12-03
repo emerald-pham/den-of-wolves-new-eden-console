@@ -2081,6 +2081,31 @@ describe('jump refusals during a split fleet\'s pursuit emergency (#655 N1)', ()
       message: 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.',
     });
   });
+
+  // Risk review 7 N1: the step guard skips a failure-based emergency jump, so admission alone
+  // must refuse it while the facilitator is still deciding.
+  it('refuses the paused part\'s failure-based emergency jump while the facilitator is still deciding', async () => {
+    splitWindow('awaiting-gm-decision');
+    mock.grantedShipId = 'aegis';
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'current-failure' } };
+    mock.jumpFailures = {
+      'current-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'current-failure', shipId: 'aegis', origin: '0000', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 4,
+      },
+    };
+    await expect(jumpShip.run(request({
+      ...data, requestId: 'awaiting-failure-emergency', destination: '5143', emergency: true,
+      failureRequestId: 'current-failure',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.',
+      details: expect.objectContaining({ commandError: 'invalid-phase' }),
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
 });
 
 it('still refuses a second ordinary jump in the same cycle', async () => {
