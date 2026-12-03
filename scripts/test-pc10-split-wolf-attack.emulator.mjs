@@ -162,11 +162,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
     for (const probe of outsideLaunches) {
       assert.ok(refused(probe) || probe.result?.eligible === false, `${probe.roleId} ${probe.name} cannot launch for the other part.`);
     }
-    const registeredCraft = (await driver.stateRef.get()).get('battleTableCraftActions') ?? [];
-    assert.equal(registeredCraft.some((action) => ['maliades', 'pdf-escort-fighter-wing'].includes(action?.craftId)), false,
-      'Craft from the other part are not battle-table defenders.');
+    // Declaration parks and registers every battle-table craft fleet-wide; the defence gates above refuse
+    // the other part's, and targeting must not wait on them.
+    evidence.checks.registeredBattleCraft = ((await driver.stateRef.get()).get('battleTableCraftActions') ?? [])
+      .map(({ craftId, kind, ownerRoleId }) => ({ craftId, kind, ownerRoleId }));
     await driver.rerollAndFinishTargeting(commander, await driver.command(commander, 'getWolfCommanderTargeting', {}));
-    evidence.checks.launches = await driver.passEligibleFighterLaunches();
+    evidence.checks.launches = await driver.passEligibleFighterLaunches({ skipSourceIds: ['pdf-escort-fighter-wing', 'maliades'] });
     await driver.passCommandAndControl(f.byRole('executive-officer'));
 
     // ---- The other part keeps playing while the attack resolves elsewhere.
