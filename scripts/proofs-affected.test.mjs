@@ -273,3 +273,51 @@ test('a row edit still lists the proofs whose cases enumerate the whole keyed ta
     'scripts/test-receipt.emulator.mjs',
   ]);
 });
+
+test('a projection the changed code writes through a returned write plan is changed', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/index.ts': [
+      'export const releaseSeat = onCall(async (sessionId: string, seatId: string) => {',
+      '  const seatRef = db.doc(`sessions/${sessionId}/seats/${seatId}`);',
+      '  return runCommand({',
+      '    plan: async () => ({',
+      "      writes: [{ kind: 'update', reference: seatRef, fields: { status: 'open' } }],",
+      '    }),',
+      '  });',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-seats.emulator.mjs': "await db.doc(`sessions/${id}/seats/${seat}`).get();\n",
+    'scripts/test-reads-other.emulator.mjs': "await db.doc(`sessions/${id}/fleetGroups/one`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 5,
+    "      writes: [{ kind: 'update', reference: seatRef, fields: {} }],",
+    "      writes: [{ kind: 'update', reference: seatRef, fields: { status: 'open' } }],");
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.ok(result.projections.includes('seats'), JSON.stringify(result.projections));
+  assert.deepEqual(result.runners, [{ runner: 'scripts/test-reads-seats.emulator.mjs', reasons: ['reads seats'] }]);
+});
+
+test('a projection a helper in another module writes is changed when its caller changes', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/audit.ts': [
+      'export async function recordAudit(tx: Tx, sessionId: string) {',
+      '  tx.set(db.doc(`sessions/${sessionId}/auditTrail/latest`), { at: 1 });',
+      '}',
+      '',
+    ].join('\n'),
+    'functions/src/index.ts': [
+      "import { recordAudit } from './audit';",
+      'export const kickPlayer = onCall(async (tx: Tx, sessionId: string) => {',
+      '  await recordAudit(tx, sessionId);',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-audit.emulator.mjs': "await db.doc(`sessions/${id}/auditTrail/latest`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 3, '  await recordAudit(tx, "x");', '  await recordAudit(tx, sessionId);');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.ok(result.projections.includes('auditTrail'), JSON.stringify(result.projections));
+  assert.ok(result.runners.some(({ runner, reasons }) => runner === 'scripts/test-reads-audit.emulator.mjs' && reasons.includes('reads auditTrail')),
+    JSON.stringify(result.runners));
+});
