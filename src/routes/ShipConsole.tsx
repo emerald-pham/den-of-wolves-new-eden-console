@@ -717,6 +717,10 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
             session.playerDiscovery.pursuitValue !== undefined
             ? { pursuitValue: session.playerDiscovery.pursuitValue }
             : {})}
+          {...(fleetGroupId && session.playerDiscovery?.groupId === fleetGroupId &&
+            session.playerDiscovery.pursuitChange !== undefined
+            ? { pursuitChange: session.playerDiscovery.pursuitChange }
+            : {})}
           {...(session.playerDiscovery?.pursuitDistance !== undefined
             ? { pursuitDistance: session.playerDiscovery.pursuitDistance }
             : {})}

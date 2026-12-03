@@ -4390,6 +4390,17 @@ body {
 
 .pursuit-tracker__metric--map strong { color: var(--cic-cyan-hot); }
 
+/* Table parity C1: the part's last pursuit recalculation, read as a calculation receipt. */
+.pursuit-tracker__receipt {
+  margin: 0;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--cic-rule);
+  color: var(--cic-ink);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .pursuit-tracker__metric--map {
   align-items: baseline;
 }
