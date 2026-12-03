@@ -4580,6 +4580,26 @@ it('does not hydrate the organiser map from cache or a callback after read autho
   expect(onGmDiscovery).not.toHaveBeenCalled();
 });
 
+// #620 (table parity C1, facilitator side): the facilitator reads each part's last
+// pursuit recalculation; a malformed receipt is dropped rather than shown.
+it('carries each part\'s pursuit receipt from the GM navigation projection and drops a malformed one', () => {
+  const { callbacks } = captureSessionListener();
+  const onGmDiscovery = vi.fn();
+  subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+    onGmDiscovery,
+  });
+  const cycle = { cause: 'cycle', scoreBefore: 3, scoreAfter: 5, distanceBefore: 1, distanceAfter: 1, cycleRise: 2 };
+  callbacks[2]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    sessionId: 's1', shipGalacticCoordinates: { aegis: '5143' }, shipNavigationLogs: { aegis: [] },
+    knownSystems: {}, organiserSites: {}, pursuitDistances: { aegis: 1 },
+    pursuitGroups: { 'fleet-1': 5, 'fleet-2': 4 }, shipFleetGroupIds: { aegis: 'fleet-1' }, revision: 8,
+    pursuitPartReceipts: { 'fleet-1': cycle, 'fleet-2': { ...cycle, cause: 'rumour' } },
+  }) });
+
+  expect(onGmDiscovery.mock.lastCall?.[0]?.pursuitPartReceipts).toEqual({ 'fleet-1': cycle });
+});
+
 it('accepts Voyage only from a complete, session-scoped GM navigation projection', () => {
   const { callbacks } = captureSessionListener();
   const onGmDiscovery = vi.fn();

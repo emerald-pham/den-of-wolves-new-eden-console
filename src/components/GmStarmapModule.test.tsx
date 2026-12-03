@@ -144,6 +144,34 @@ it('shows the GM each authoritative split group without merging location or purs
   expect(status).toHaveTextContent('Ordinary communications remain within each group');
 });
 
+it('gives the GM each part\'s pursuit distance and last change with its cause, and hides a stale one (#620)', () => {
+  render(<GmStarmapModule session={{
+    ...session,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipGalacticCoordinates: { aegis: '5143', dione: '6798', shepherd: '6798' },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', shepherd: 'fleet-2' },
+    pursuitGroups: { 'fleet-1': 3, 'fleet-2': 7 },
+    pursuitPartReceipts: {
+      'fleet-1': {
+        cause: 'jump', scoreBefore: 5, scoreAfter: 3, distanceBefore: 1, distanceAfter: 3, cycleRise: 0,
+      },
+      'fleet-2': {
+        cause: 'cycle', scoreBefore: 4, scoreAfter: 6, distanceBefore: 2, distanceAfter: 2, cycleRise: 2,
+      },
+    },
+  } as unknown as GameSession} />);
+
+  const status = screen.getByRole('region', { name: 'GM fleet group status' });
+  const first = within(status).getByRole('region', { name: 'FLEET-1 status' });
+  expect(first).toHaveTextContent('Pursuit distance3 systems from 0000');
+  expect(first).toHaveTextContent(
+    'Last change // ship movement: 5 → 3. −2: this part of the fleet now counts 3 systems from 0000, up from 1.',
+  );
+  const second = within(status).getByRole('region', { name: 'FLEET-2 status' });
+  expect(second).toHaveTextContent('7 / 10');
+  expect(second).not.toHaveTextContent('Last change');
+});
+
 it('removes a destroyed selected ship while keeping living movement choices and fallback', async () => {
   const user = userEvent.setup();
   vi.mocked(moveShipToLocation).mockClear();

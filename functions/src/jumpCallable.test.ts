@@ -839,6 +839,24 @@ it('keeps the jump\'s pursuit receipt server-side and gives it to the part\'s ow
   }
 });
 
+// #620 (table parity C1, facilitator side): the facilitator sees each part's
+// last pursuit recalculation, so the GM projection carries every part's receipt
+// under its own field; no member projection gains anything.
+it('gives the facilitator\'s projection each part\'s pursuit receipt', async () => {
+  mock.coordinate = '0000';
+  await expect(jumpShip.run(vesselRequest({
+    ...data, requestId: 'pursuit-receipt-gm', destination: '5143',
+  }))).resolves.toMatchObject({ status: 'jumped', destination: '5143' });
+  const receipt = { cause: 'jump', scoreBefore: 2, scoreAfter: 1, distanceBefore: 0, distanceAfter: 1, cycleRise: 0 };
+  expect(mock.set.mock.calls.find(([path]) => path === 'sessions/s1/gmDiscovery/current')?.[1])
+    .toMatchObject({ pursuitPartReceipts: { 'fleet-1': receipt } });
+  expect(mock.setOptions).toHaveBeenCalledWith('sessions/s1/gmDiscovery/current', expect.objectContaining({
+    mergeFields: expect.arrayContaining(['pursuitPartReceipts']),
+  }));
+  const member = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/playerDiscoveries/u1')?.[1];
+  expect(JSON.stringify(member)).not.toContain('pursuitPartReceipts');
+});
+
 it.each(['move', 'jump'] as const)('keeps immutable mission reward knowledge after %s and does not grant it to another UID', async transition => {
   mock.missionExploredCoordinatesByUid = { u1: ['6798'], parkedParticipant: ['1413'] };
   mock.fleetGroups[0]!.memberUids = ['u1', 'u2'];

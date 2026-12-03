@@ -131,6 +131,22 @@ describe('session reconciliation', () => {
     });
   });
 
+  // #620: a newer facilitator projection without a part's receipt (the game started, or the parts
+  // rejoined) must not leave the old receipt on screen.
+  it('a facilitator projection without pursuit receipts withdraws the ones shown before', () => {
+    const cycle = { cause: 'cycle' as const, scoreBefore: 3, scoreAfter: 5, distanceBefore: 1, distanceAfter: 1,
+      cycleRise: 2 as const };
+    const shown = replay([
+      { type: 'header-snapshot', session: header },
+      { type: 'session-freshness', fresh: true },
+      { type: 'gm-discovery', projection: { pursuitGroups: { 'fleet-1': 5 }, pursuitPartReceipts: { 'fleet-1': cycle } } },
+    ], { state: initialClientSessionState(header), context: facilitatorContext() });
+    expect(shown.state.session?.pursuitPartReceipts).toEqual({ 'fleet-1': cycle });
+
+    const { state } = replay([{ type: 'gm-discovery', projection: { pursuitGroups: { 'fleet-1': 2 } } }], shown);
+    expect(state.session).not.toHaveProperty('pursuitPartReceipts');
+  });
+
   it('projection update: candidate names wait for a server-fresh player projection, then appear', () => {
     const waiting = replay([
       { type: 'header-snapshot', session: header },
