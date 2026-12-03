@@ -2153,3 +2153,172 @@ test('in WebKit on 320 and 390 px phones with 200% text, the facilitator\'s elec
     }
     assert.deepEqual(failures, [], `facilitator election workspace in WebKit at 200% text:\n${failures.join('\n')}`);
   });
+
+// #655 B1: the pause banner at pursuit 10 is the first thing in the page, under the
+// fixed header, the fleet ticker and, on ship routes, the DRADIS plot. A scratch page
+// without that chrome cannot show whether a player can read it, so this opens it in
+// the real app shell on a real route. Every line of the banner must be topmost at some
+// reachable scroll position: here, the line scrolled towards the middle of the screen.
+const PAUSE_WINDOW = {type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3, openedAt: STAMP};
+const PAUSE_SCENES = [
+  {
+    name: 'paused-ship', route: '/ships/aegis/roles/admiral',
+    state: (() => {
+      const state = preparedSession('admiral');
+      state.session.pursuitEmergencyWindow = PAUSE_WINDOW;
+      return state;
+    })(),
+    ready: '.console-workspace',
+  },
+  {
+    name: 'paused-offered-roles', route: '/console',
+    state: (() => {
+      const state = preparedSession('admiral');
+      state.session.pursuitEmergencyWindow = {...PAUSE_WINDOW, status: 'offered'};
+      return state;
+    })(),
+    ready: '.fleet-pause-banner',
+  },
+];
+const PAUSE_VIEWPORTS = [{width: 360, height: 740}, PHONE, DESKTOP, {width: 844, height: 390}];
+
+async function measurePauseBannerReadability(page) {
+  return page.evaluate(async () => {
+    const problems = [];
+    const banner = document.querySelector('.fleet-pause-banner');
+    if (!banner) return ['no .fleet-pause-banner in the page'];
+    const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    for (const paragraph of banner.querySelectorAll('p')) {
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      const lines = [...range.getClientRects()].filter((rect) => rect.width > 2 && rect.height > 2)
+        .map((rect) => ({top: rect.top + scrollY, left: rect.left, right: rect.right, height: rect.height}));
+      const label = paragraph.textContent.trim().replace(/\s+/g, ' ').slice(0, 40);
+      for (const [index, line] of lines.entries()) {
+        scrollTo(0, Math.max(0, line.top + line.height / 2 - innerHeight / 2));
+        await frame();
+        const y = line.top - scrollY + line.height / 2;
+        for (const fraction of [0.05, 0.5, 0.95]) {
+          const x = line.left + (line.right - line.left) * fraction;
+          const top = document.elementFromPoint(x, y);
+          if (!top || !paragraph.contains(top) && top !== paragraph) {
+            const cover = top ? `${top.tagName.toLowerCase()}.${String(top.className).trim().split(/\s+/).join('.')}` : 'nothing';
+            problems.push(`"${label}" line ${index + 1} at ${Math.round(fraction * 100)}% is under ${cover}`);
+            break;
+          }
+        }
+      }
+    }
+    scrollTo(0, 0);
+    return problems;
+  });
+}
+
+async function pauseBannerProblems(engine, engineName) {
+  const problems = [];
+  for (const scene of PAUSE_SCENES) {
+    for (const viewport of PAUSE_VIEWPORTS) {
+      for (const rootFontSize of ['16px', '32px']) {
+        await withConsolePage({...scene, ready: `${scene.ready}`}, viewport, async (page) => {
+          await page.locator('.fleet-pause-banner').waitFor({state: 'visible', timeout: 15_000});
+          const size = `${viewport.width}x${viewport.height}-root${rootFontSize.replace('px', '')}`;
+          await page.screenshot({path: `${EVIDENCE}/pause-banner-${scene.name}-${engineName}-${size}.png`});
+          for (const problem of await measurePauseBannerReadability(page)) {
+            problems.push(`${scene.name} ${size}: ${problem}`);
+          }
+        }, {rootFontSize, engine});
+      }
+    }
+  }
+  return problems;
+}
+
+test('the pause banner reads in full inside the real app shell on phones, desktop and short landscape, at default and 200% text (#655)', async () => {
+  const problems = await pauseBannerProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], `Pause banner hidden in the app shell:\n${problems.join('\n')}`);
+});
+
+test('in WebKit, the pause banner reads in full inside the real app shell (#655)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await pauseBannerProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], `Pause banner hidden in WebKit:\n${problems.join('\n')}`);
+  });
+
+// #655 m1: on a 1440x900 desktop with 200% text the instrument rail under DRADIS is
+// shorter than the pursuit tracker, and the ship console clips what overflows it. The
+// tracker's readout and status must be reachable by a scroll the player can make
+// (the page or a scrolling box), never by scrolling a box that hides its overflow.
+async function measureReachable(page, selectors) {
+  return page.evaluate(async (selectors) => {
+    const problems = [];
+    const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    for (const selector of selectors) {
+      const element = document.querySelector(selector);
+      if (!element) { problems.push(`${selector} is missing`); continue; }
+      element.scrollIntoView({block: 'center', inline: 'nearest'});
+      for (let box = element.parentElement; box; box = box.parentElement) {
+        const {overflowY} = getComputedStyle(box);
+        if (overflowY === 'hidden' || overflowY === 'clip') box.scrollTop = 0;
+      }
+      await frame();
+      const rect = element.getBoundingClientRect();
+      const x = rect.left + Math.min(rect.width / 2, 24);
+      const y = rect.top + rect.height / 2;
+      const top = document.elementFromPoint(x, y);
+      if (!top || !element.contains(top) && top !== element) {
+        problems.push(`${selector} at ${Math.round(x)},${Math.round(y)} is under ${top ? `${top.tagName.toLowerCase()}.${String(top.className).trim().split(/\s+/).join('.')}` : 'nothing (off screen or clipped)'}`);
+      }
+    }
+    return problems;
+  }, selectors);
+}
+
+test('at 1440x900 with 200% text, the pursuit tracker readout and status can be scrolled into view (#655)', async () => {
+  const admiral = ESCAPE_PAGES.find(({name}) => name === 'admiral-ship');
+  let problems = [];
+  await withConsolePage({...admiral, ready: '.pursuit-tracker'}, DESKTOP, async (page) => {
+    problems = await measureReachable(page, ['.pursuit-tracker__countdown', '.pursuit-tracker__metric',
+      '.pursuit-tracker__status']);
+    await page.screenshot({path: `${EVIDENCE}/admiral-pursuit-tracker-1440x900-root32.png`});
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Pursuit tracker hidden at 1440x900, 32px root:\n${problems.join('\n')}`);
+});
+
+// #655: the tracker's word states (holding in this system, facilitator deciding, emergency
+// jump offered) replace the cycle count with words. On a phone at 200% text each must wrap
+// inside the tracker instead of running past it and the edge of the screen. A saved offline
+// view has no pursuit value, so the tracker is mounted in a ship console's status rail.
+async function trackerWordProblems(engine, engineName) {
+  const problems = [];
+  for (const scene of ['tracker-holding', 'tracker-deciding', 'tracker-offered']) {
+    for (const viewport of [NARROW_PHONE, {width: 360, height: 740}]) {
+      await withHarnessPanel(scene, viewport, '.pursuit-tracker', async (page) => {
+        const size = `${viewport.width}x${viewport.height}`;
+        await page.locator('.pursuit-tracker').screenshot({path: `${EVIDENCE}/${scene}-${engineName}-${size}-root32.png`});
+        for (const problem of await page.evaluate(() => {
+          const found = [];
+          const edge = Math.min(innerWidth, document.querySelector('.pursuit-tracker').getBoundingClientRect().right);
+          for (const element of document.querySelectorAll('.pursuit-tracker__countdown strong, .pursuit-tracker__basis')) {
+            const box = element.getBoundingClientRect();
+            if (box.width > 2 && box.right > edge + 1) {
+              found.push(`"${element.textContent.trim().slice(0, 40)}" ends at ${Math.round(box.right)}, past ${Math.round(edge)}`);
+            }
+          }
+          return found;
+        })) problems.push(`${scene} ${size}: ${problem}`);
+      }, {rootFontSize: '32px', engine});
+    }
+  }
+  return problems;
+}
+
+test('on phones at 200% text, the pursuit tracker word states stay inside the tracker (#655)', async () => {
+  const problems = await trackerWordProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], `Pursuit tracker words overflow:\n${problems.join('\n')}`);
+});
+
+test('in WebKit on phones at 200% text, the pursuit tracker word states stay inside the tracker (#655)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await trackerWordProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], `Pursuit tracker words overflow in WebKit:\n${problems.join('\n')}`);
+  });

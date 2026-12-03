@@ -7,7 +7,9 @@
 // the facilitator's attack decision summary, from prepared views (typography
 // review 0.5.90). The check's Vite server replaces the
 // candidate service with a fixed workspace; GM reads go to an in-memory
-// command transport, so no fleet link is needed.
+// command transport, so no fleet link is needed. The pursuit tracker scenes
+// show its word states (#655) in a ship console's status rail, which a saved
+// offline view cannot, because the pursuit value arrives only from the fleet.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { HashRouter } from 'react-router-dom';
@@ -18,6 +20,7 @@ import CandidateRevealPanel from '../src/components/CandidateRevealPanel';
 import FocusDialog from '../src/components/FocusDialog';
 import GmAwayMissionLifecycleWorkspace from '../src/components/GmAwayMissionLifecycleWorkspace';
 import GmWolfDecisionSummary from '../src/components/GmWolfDecisionSummary';
+import PursuitTracker from '../src/components/PursuitTracker';
 import { WolfCommanderTargetingPanelView } from '../src/components/WolfCommanderTargetingPanel';
 import { WolfRangeActionPanelView } from '../src/components/WolfRangeActionPanel';
 import { createCommandClient } from '../src/lib/commandClient';
@@ -161,12 +164,29 @@ function battleSheetScene(): React.ReactElement {
   );
 }
 
+type TrackerScene = 'tracker-holding' | 'tracker-deciding' | 'tracker-offered';
+
+function trackerScene(scene: TrackerScene) {
+  return (
+    <main className="ship-console ship-console--aegis">
+      <aside className="ship-console__instruments" aria-label="AEGIS instruments">
+        <PursuitTracker currentTurn={3} shipId="aegis" shipName="AEGIS" shipCoordinate="1096"
+          pursuitDistance={1} pursuitValue={scene === 'tracker-holding' ? 6 : 10}
+          emergencyWindowStatus={scene === 'tracker-deciding' ? 'awaiting-gm-decision'
+            : scene === 'tracker-offered' ? 'offered' : undefined}
+          pursuitSiteRule={scene === 'tracker-holding' ? 'holds' : undefined} />
+      </aside>
+    </main>
+  );
+}
+
 export function mountLargeTextPanel(host: HTMLElement,
-  scene: 'candidate' | 'gm-secret-roll' | 'focus-dialog' | 'battle-sheet'): void {
+  scene: 'candidate' | 'gm-secret-roll' | 'focus-dialog' | 'battle-sheet' | TrackerScene): void {
   const transport = createInMemoryCommandTransport(() => {
     throw Object.assign(new Error('No reply in this harness.'), { code: 'functions/unavailable' });
   });
-  const ui = scene === 'candidate' ? candidateScene()
+  const ui = scene.startsWith('tracker-') ? trackerScene(scene as TrackerScene)
+    : scene === 'candidate' ? candidateScene()
     : scene === 'focus-dialog' ? focusDialogScene()
       : scene === 'battle-sheet' ? battleSheetScene() : gmSecretRollScene();
   createRoot(host).render(

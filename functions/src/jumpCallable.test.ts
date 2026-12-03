@@ -88,6 +88,8 @@ const mock = vi.hoisted(() => ({
   /** #611: optional session shuttle fields; left out of the session when undefined. */
   shuttleFields: undefined as Record<string, unknown> | undefined,
   pursuitEmergencyWindow: undefined as Record<string, unknown> | undefined,
+  /** #655: the facilitator-only root list of the paused part's ships while the fleet is split. */
+  pursuitEmergencyPausedShipIds: undefined as string[] | undefined,
   transactionRetries: 0,
   randomInt: vi.fn(() => 6),
   randomUUID: vi.fn(() => 'jump-event'),
@@ -284,6 +286,7 @@ beforeEach(() => {
   mock.jumpFailures = {};
   mock.shuttleFields = undefined;
   mock.pursuitEmergencyWindow = undefined;
+  mock.pursuitEmergencyPausedShipIds = undefined;
   mock.transactionRetries = 0;
   mock.randomInt.mockReset();
   mock.randomInt.mockReturnValue(6);
@@ -435,6 +438,8 @@ beforeEach(() => {
           ...(mock.singlePlayerDemo ? { singlePlayerDemo: mock.singlePlayerDemo } : {}),
           ...(mock.gameOutcome ? { gameOutcome: mock.gameOutcome } : {}),
           ...(memberPursuitWindow ? { pursuitEmergencyWindow: memberPursuitWindow } : {}),
+          ...(mock.pursuitEmergencyPausedShipIds
+            ? { pursuitEmergencyPausedShipIds: mock.pursuitEmergencyPausedShipIds } : {}),
           missionCraftCommitments: mock.missionCraftCommitments,
           smallShipStates: mock.smallShipStates,
           voyage33Admission: mock.voyage33Admission,
@@ -1378,6 +1383,36 @@ it('changes only the moving ship fleet group and uses the full printed destinati
   );
 });
 
+// #655 S2: the moving part's members learn, from their own projection, when the
+// printed chart holds pursuit (Ion Nebula, chart A 1096) or withholds the jump's
+// reduction (Level 5 Planet, chart A 6964), so the tracker can say so.
+it.each([
+  ['1096', 'holds'],
+  ['6964', 'no-reduction'],
+  ['5143', undefined],
+] as const)('projects the pursuit site rule to the moving part after a move to %s', async (destination, rule) => {
+  mock.pursuitGroups = { 'fleet-1': 6, 'fleet-2': 6 };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'] },
+    { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u3'] },
+  ];
+  mock.players = [
+    { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+    { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'admiral' } },
+    { id: 'u3', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'dione-captain' } },
+  ];
+
+  await expect(moveShipToLocation.run(request({
+    ...data, requestId: `site-rule-${destination}`, destination,
+  }))).resolves.toMatchObject({ destination });
+  const own = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/playerDiscoveries/u2')?.[1];
+  const other = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/playerDiscoveries/u3')?.[1];
+  expect(own).toMatchObject({ currentCoordinate: destination });
+  if (rule === undefined) expect(own).not.toHaveProperty('pursuitSiteRule');
+  else expect(own).toMatchObject({ pursuitSiteRule: rule });
+  expect(other).not.toHaveProperty('pursuitSiteRule');
+});
+
 it('starts no Station arrival attack for a group jumping to a Station another group liberated', async () => {
   // #577: the liberation record is server-only; movement must read it whichever group liberated it.
   mock.chartId = 'B';
@@ -1966,6 +2001,58 @@ it('lets a ship that already jumped this cycle take the offered pursuit-10 emerg
   }))).resolves.toMatchObject({
     status: 'jumped', emergency: true, shipId: 'aegis', destination: '5143',
     state: { lastJumpTurn: 1, emergencyJumpUsed: true },
+  });
+});
+
+// #655 N1: while one part of a split fleet is paused at pursuit 10, the other
+// part's crew may not learn of the emergency or tell an awaiting decision from an
+// offer (Facilitator's Guide, "Other adjudications"). Its refusal is the generic
+// split pause its banner shows; the paused part's own wording is unchanged.
+describe('jump refusals during a split fleet\'s pursuit emergency (#655 N1)', () => {
+  const splitWindow = (status: 'awaiting-gm-decision' | 'offered') => {
+    mock.pursuitGroups = { 'fleet-1': 10, 'fleet-2': 4 };
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: [] },
+    ];
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status, cycle: 1,
+      navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+    };
+    mock.pursuitEmergencyPausedShipIds = ['aegis'];
+    mock.grantedShipId = 'dione';
+  };
+
+  it.each([
+    ['awaiting-gm-decision', false],
+    ['awaiting-gm-decision', true],
+    ['offered', false],
+    ['offered', true],
+  ] as const)('gives the other part the generic split pause (window %s, emergency %s)', async (status, emergency) => {
+    splitWindow(status);
+    const refusal = await jumpShip.run(request({
+      ...data, shipId: 'dione', requestId: `other-part-${status}-${emergency}`, destination: '5143',
+      ...(emergency ? { emergency: true } : {}),
+    })).then(() => undefined, (error: unknown) => error);
+
+    expect(refusal).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+      details: expect.objectContaining({ commandError: 'invalid-phase', reason: 'pursuit-emergency-window', fleetSplit: true }),
+    });
+    expect(JSON.stringify(refusal)).not.toMatch(/emergency decision|facilitator offer|AEGIS|aegis|offered|awaiting/i);
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the paused part\'s own refusal for an ordinary jump', async () => {
+    splitWindow('awaiting-gm-decision');
+    mock.grantedShipId = 'aegis';
+    await expect(jumpShip.run(request({
+      ...data, requestId: 'paused-part-plain-jump', destination: '5143',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.',
+    });
   });
 });
 

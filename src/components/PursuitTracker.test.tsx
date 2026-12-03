@@ -247,7 +247,7 @@ it('says how the track moves beside the countdown', () => {
 it('shows a pending facilitator decision instead of game over while the emergency decision is open', () => {
   render(
     <PursuitTracker currentTurn={6} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={10}
-      emergencyDecisionOpen />,
+      emergencyWindowStatus="awaiting-gm-decision" />,
   );
 
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
@@ -256,4 +256,84 @@ it('shows a pending facilitator decision instead of game over while the emergenc
   expect(tracker).not.toHaveTextContent('GAME OVER');
   expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute(
     'aria-valuetext', '10 of 10; the facilitator is deciding whether to offer an emergency jump');
+});
+
+// #655 S1: once the facilitator offers the jump, the crew decides, so the tracker
+// must agree with the pause banner (Facilitator's Guide, "Jump failures — Emergency jump").
+it('says the emergency jump was offered, not that the facilitator is deciding, once it is offered', () => {
+  const { rerender } = render(
+    <PursuitTracker currentTurn={6} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={10}
+      emergencyWindowStatus="offered" />,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('EMERGENCY JUMP OFFERED');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // Emergency jump offered');
+  expect(tracker).toHaveTextContent('Take it from a Jump Drive console. ' +
+    'If pursuit is still 10 when no ship can make one, the game ends.');
+  expect(tracker).not.toHaveTextContent('Facilitator deciding');
+  expect(tracker).not.toHaveTextContent('DECISION PENDING');
+  expect(tracker).not.toHaveTextContent('GAME OVER');
+  expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute('aria-valuetext',
+    '10 of 10; the facilitator offered an emergency jump; take it from a Jump Drive console');
+
+  // Resolved: the jump lowered pursuit and the window closed.
+  rerender(
+    <PursuitTracker currentTurn={6} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={8} />,
+  );
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 1 cycle');
+  expect(tracker).not.toHaveTextContent('offered');
+  expect(tracker).not.toHaveTextContent('Facilitator deciding');
+});
+
+// #655 S2: the printed chart holds pursuit while every ship of the part is in the
+// Ion Nebula (code I), so there is no deadline to count down. The copy never names
+// the system: the reader is in it, and the name could spoil another chart.
+it('says pursuit is holding instead of counting down while the fleet group sits in a holding system', () => {
+  render(
+    <PursuitTracker currentTurn={4} shipId="shepherd" shipName="Shepherd" shipCoordinate="1096" pursuitValue={6}
+      pursuitSiteRule="holds" />,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // Holding');
+  expect(tracker).toHaveTextContent('Every ship on this track is in this system, so pursuit does not rise ' +
+    'each cycle. Once one leaves, it rises 2 each cycle again.');
+  expect(tracker).not.toHaveTextContent(/cycles?\b.*reaches 10|reaches 10 in/);
+  expect(tracker).not.toHaveTextContent('2 cycles');
+  expect(tracker).not.toHaveTextContent('Ion Nebula');
+  expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute('aria-valuetext',
+    '6 of 10; holding while every ship on this track stays in this system');
+});
+
+// #655 S2: a jump into the Level 5 Planet (code G) does not reduce pursuit.
+it('qualifies the rule line while this ship is at a system whose jump does not reduce pursuit', () => {
+  render(
+    <PursuitTracker currentTurn={4} shipId="shepherd" shipName="Shepherd" shipCoordinate="6964" pursuitValue={6}
+      pursuitSiteRule="no-reduction" />,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 2 cycles');
+  expect(tracker).toHaveTextContent('Rises 2 each cycle and drops 1 for each system between your furthest ship ' +
+    'and the start system, but a jump into this system does not reduce it. ' +
+    'Without jump progress it reaches 10 in 2 cycles.');
+  expect(tracker).not.toHaveTextContent('Level 5');
+});
+
+// #655 m4: while the emergency window is open the pause banner announces it; the
+// tracker on the same screen changes its text silently, so nothing is read twice.
+it('stays silent for screen readers while the emergency window is open', () => {
+  const { rerender } = render(
+    <PursuitTracker currentTurn={5} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={8} />,
+  );
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  for (const status of ['awaiting-gm-decision', 'offered'] as const) {
+    rerender(
+      <PursuitTracker currentTurn={6} shipId="shepherd" shipName="Shepherd" shipCoordinate="0000" pursuitValue={10}
+        emergencyWindowStatus={status} />,
+    );
+    expect(tracker).toHaveTextContent(status === 'offered' ? 'EMERGENCY JUMP OFFERED' : 'DECISION PENDING');
+    expect(tracker.querySelectorAll('[aria-live="polite"], [aria-live="assertive"]')).toHaveLength(0);
+  }
 });

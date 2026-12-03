@@ -278,20 +278,24 @@ function AppRoutes() {
         {(screen) => (
           <>
             <PrivateLoyaltyPanel />
-            <FleetPauseBanner />
-            {session && me && (
-              <DeferredModuleBoundary key={`${session.id}:${me.uid}`} fallback={(
-                <aside className="crisis-report deferred-crisis-notice cic-frame" aria-label="Crisis report unavailable">
-                  <p role="alert">Crisis report could not open. Reload the console to try again.</p>
-                  <button type="button" className="cic-action-button" onClick={() => window.location.reload()}>
-                    Reload console
-                  </button>
-                </aside>
-              )}>
-                <Suspense fallback={null}><CrisisReportPanel /></Suspense>
-              </DeferredModuleBoundary>
-            )}
-            <Suspense fallback={null}><FleetGroupWorkspace /></Suspense>
+            {/* #655 B1: notices at the top of every route sit below the fixed header and, on a
+                ship route, clear of the DRADIS plot (see .app-top-flow). Empty, it takes no room. */}
+            <div className="app-top-flow">
+              <FleetPauseBanner />
+              {session && me && (
+                <DeferredModuleBoundary key={`${session.id}:${me.uid}`} fallback={(
+                  <aside className="crisis-report deferred-crisis-notice cic-frame" aria-label="Crisis report unavailable">
+                    <p role="alert">Crisis report could not open. Reload the console to try again.</p>
+                    <button type="button" className="cic-action-button" onClick={() => window.location.reload()}>
+                      Reload console
+                    </button>
+                  </aside>
+                )}>
+                  <Suspense fallback={null}><CrisisReportPanel /></Suspense>
+                </DeferredModuleBoundary>
+              )}
+              <Suspense fallback={null}><FleetGroupWorkspace /></Suspense>
+            </div>
             {showAwayMissionDiscardPanel && (
               <Suspense fallback={null}>
                 <AwayMissionDiscardPanel />

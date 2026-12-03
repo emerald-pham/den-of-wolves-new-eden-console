@@ -4792,6 +4792,31 @@ it('redacts cached candidate names, accepts only the exact code/title schema, an
   expect(onPlayerDiscovery).toHaveBeenLastCalledWith(null);
 });
 
+// #655 S2: the reader's own projected pursuit site rule reaches the tracker; an
+// unknown value is dropped rather than shown.
+it('hydrates only a known pursuit site rule from the private member discovery projection', () => {
+  const { callbacks } = captureSessionListener();
+  const onPlayerDiscovery = vi.fn();
+  const stop = subscribeSessionState('site-rule', 'site-reader', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onPlayerDiscovery,
+    onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+  });
+  const projection = { groupId: 'fleet-1', shipId: 'aegis', revision: 3, currentCoordinate: '1096',
+    fleetGroupVesselIds: ['aegis'], knownCoordinates: ['0000', '1096'], knownSystems: {}, navigationLogs: [],
+    pursuitValue: 6 };
+  const publish = (data: unknown) => callbacks[2]?.({ metadata: { fromCache: false }, exists: () => true, data: () => data });
+  for (const pursuitSiteRule of ['holds', 'no-reduction'] as const) {
+    publish({ ...projection, pursuitSiteRule });
+    expect(onPlayerDiscovery).toHaveBeenLastCalledWith(expect.objectContaining({ pursuitSiteRule }));
+  }
+  for (const pursuitSiteRule of ['frozen', 1, null]) {
+    publish({ ...projection, pursuitSiteRule });
+    expect(onPlayerDiscovery).toHaveBeenLastCalledWith(expect.objectContaining({ pursuitValue: 6 }));
+    expect(onPlayerDiscovery.mock.lastCall?.[0]).not.toHaveProperty('pursuitSiteRule');
+  }
+  stop();
+});
+
 it('hydrates only a valid local mission craft allowlist from the private member discovery projection', () => {
   const { callbacks } = captureSessionListener();
   const onPlayerDiscovery = vi.fn();

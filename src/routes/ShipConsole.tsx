@@ -711,10 +711,11 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           shipName={ship.name}
           shipCoordinate={shipCoordinate}
           redAlertActive={session.fleetRedAlert?.active === true}
-          emergencyDecisionOpen={session.pursuitEmergencyWindow !== undefined}
+          emergencyWindowStatus={session.pursuitEmergencyWindow?.status}
           {...(fleetGroupId && session.playerDiscovery?.groupId === fleetGroupId &&
             session.playerDiscovery.pursuitValue !== undefined
-            ? { pursuitValue: session.playerDiscovery.pursuitValue }
+            ? { pursuitValue: session.playerDiscovery.pursuitValue,
+              pursuitSiteRule: session.playerDiscovery.pursuitSiteRule }
             : {})}
           {...(session.playerDiscovery?.pursuitDistance !== undefined
             ? { pursuitDistance: session.playerDiscovery.pursuitDistance }
