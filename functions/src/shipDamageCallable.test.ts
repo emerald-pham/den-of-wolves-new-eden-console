@@ -1425,3 +1425,32 @@ it('keeps the GM repair ruling and the committed repair in one facilitator-only 
     redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
   });
 });
+
+it('backfills an add-damage receipt committed without its facilitator detail once from the bound receipt on replay (#115)', async () => {
+  const requestId = 'damage-backfill';
+  const detailPath = `sessions/s1/actionAuditDetails/${requestId}`;
+  const stored = new Map<string, Record<string, unknown>>();
+  mock.set.mockImplementation((path: string, fields: Record<string, unknown>) => { stored.set(path, fields); });
+  const baseGet = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (path: string) => {
+    const fields = stored.get(path);
+    if (fields) return snapshot(fields);
+    return path.includes('/actionAuditDetails/') ? snapshot({}, false) : baseGet(path);
+  });
+  const command = damageRequest({ ...data, requestId, expectedRevision: 0 });
+  await addShipDamage.run(command);
+  const committedDetail = stored.get(detailPath);
+  expect(committedDetail).toMatchObject({ audience: 'facilitator', requestId });
+
+  // The session as that draw left it, with the receipt and audit but no detail.
+  mock.vesselActionRevisions = { aegis: 1 };
+  stored.delete(detailPath);
+  mock.set.mockClear(); mock.update.mockClear(); mock.randomInt.mockClear();
+  await addShipDamage.run(command);
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set.mock.calls).toEqual([[detailPath, committedDetail]]);
+  mock.set.mockClear();
+  await addShipDamage.run(command);
+  expect(mock.set).not.toHaveBeenCalled();
+});

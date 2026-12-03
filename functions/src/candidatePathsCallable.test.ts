@@ -514,6 +514,36 @@ describe('#584 Ring procedures on the shared command receipt with the GM procedu
   });
 });
 
+describe('#115 Ring procedure details rebuilt on replay', () => {
+  const detailPath = 'sessions/s1/actionAuditDetails/ring-materials';
+  const contribution = () => request(ringAction('ring-materials', 0,
+    { action: 'contribute-materials', shipId: 'aegis', amount: 10 }));
+
+  it('rebuilds a Ring contribution detail missing beside its receipt once from the calculation committed with it', async () => {
+    seedRingRepairCrew();
+    await handlers.execute(contribution());
+    const committedDetail = documents.get(detailPath);
+    expect(committedDetail).toMatchObject({ result: { calculation: { materials: 10 } } });
+    documents.delete(detailPath);
+
+    await handlers.execute(contribution());
+    expect(documents.get(detailPath)).toEqual(committedDetail);
+    const recorded = structuredClone([...documents.entries()]);
+    await handlers.execute(contribution());
+    expect([...documents.entries()]).toEqual(recorded);
+  });
+
+  it('leaves a Ring detail absent when its calculation record is missing too, rather than inventing one', async () => {
+    seedRingRepairCrew();
+    await handlers.execute(contribution());
+    documents.delete(detailPath);
+    documents.delete('sessions/s1/candidateCalculationAudits/ring-materials');
+
+    await handlers.execute(contribution());
+    expect(documents.has(detailPath)).toBe(false);
+  });
+});
+
 /** A lost acknowledgement: the player drops off, then returns with fresh presence. */
 function reconnect(uid: string, during: () => Promise<void>) {
   const player = documents.get(`sessions/s1/players/${uid}`)!;

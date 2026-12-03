@@ -523,3 +523,28 @@ it('replays a fighter build receipt as release 0.5.86 stored it', async () => {
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+it('backfills a fighter build receipt committed without its facilitator detail once from the bound receipt on replay (#115)', async () => {
+  const detailPath = 'sessions/s1/actionAuditDetails/build-1';
+  await buildFighter.run(request(base));
+  const committedDetail = mock.set.mock.calls.find(([path]) => path === detailPath)?.[1];
+  expect(committedDetail).toMatchObject({ audience: 'facilitator', requestId: 'build-1' });
+  // The receipt and audit as a release before the build kept its detail left them; no detail is stored.
+  mock.receipts[receiptPath] = storedReceipt();
+  const details = new Map<string, unknown>();
+  const baseGet = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (path: string) => {
+    if (!path.includes('/actionAuditDetails/')) return baseGet(path);
+    const fields = details.get(path) as Record<string, unknown> | undefined;
+    return { exists: fields !== undefined, data: () => fields, get: (key: string) => fields?.[key] };
+  });
+  mock.set.mockClear(); mock.update.mockClear();
+  mock.set.mockImplementation((path: string, fields: Record<string, unknown>) => { details.set(path, fields); });
+
+  await buildFighter.run(request(base));
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set.mock.calls).toEqual([[detailPath, committedDetail]]);
+  mock.set.mockClear();
+  await buildFighter.run(request(base));
+  expect(mock.set).not.toHaveBeenCalled();
+});

@@ -464,3 +464,19 @@ it('replays a Blacksmith repair receipt as the previous release stored it, never
   expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
 });
+
+it('backfills a Blacksmith repair receipt committed without its facilitator detail once from the bound receipt on replay (#115)', async () => {
+  const detailPath = 'sessions/s1/actionAuditDetails/repair-1';
+  await repairConsolesFromBlacksmith.run(request(command));
+  const committedDetail = mock.documents.get(detailPath);
+  expect(committedDetail).toMatchObject({ audience: 'facilitator', requestId: 'repair-1' });
+  // The receipt and audit as a release before the action kept its detail left them.
+  mock.documents.delete(detailPath);
+  mock.set.mockClear();
+
+  await expect(repairConsolesFromBlacksmith.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.documents.get(detailPath)).toEqual(committedDetail);
+  mock.set.mockClear();
+  await expect(repairConsolesFromBlacksmith.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.set).not.toHaveBeenCalled();
+});
