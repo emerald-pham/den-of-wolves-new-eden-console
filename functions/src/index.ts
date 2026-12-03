@@ -19265,7 +19265,8 @@ export const readFacilitatorFleetGroupNotes = onCall(async request => {
   const sessionId = raw.sessionId;
   const instanceId = raw.instanceId as string;
   return db.runTransaction(async tx => {
-    const { session } = await requireFacilitatorInstance(tx, sessionId, uid, instanceId);
+    const { session } = await withMissingSessionAsFacilitatorRefusal(() =>
+      requireFacilitatorInstance(tx, sessionId, uid, instanceId));
     requireActiveGameplayPhase(session);
     const [players, groupSnapshots] = await Promise.all([
       tx.get(db.collection(`sessions/${sessionId}/players`)),
@@ -40670,6 +40671,22 @@ function replacedEscapeRecordText(raw: unknown): string {
 }
 
 /**
+ * #620 review 8 N8 (#660): a missing session is refused exactly as a caller who
+ * is not a live facilitator, so neither facilitator tool tells a signed-in
+ * account whether a session id exists.
+ */
+async function withMissingSessionAsFacilitatorRefusal<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof HttpsError && error.code === 'not-found') {
+      throw new HttpsError('permission-denied', FACILITATOR_INSTANCE_REQUIRED);
+    }
+    throw error;
+  }
+}
+
+/**
  * #620 (from batch C #630/#624): a verified facilitator repairs a crew member's
  * malformed escape record, which otherwise refuses every action that reads it.
  * The facilitator is checked before the record is read; the repair is one
@@ -40700,7 +40717,8 @@ export const repairCrewEscapeRecord = onCall<{
     actorUid: uid, instanceId: repair.instanceId, expectedRevision: null, payload: { targetUid: repair.targetUid },
   };
   return db.runTransaction(async (tx): Promise<EscapeRecordRepairResult> => {
-    const authority = await readFacilitatorActor(tx, repair.sessionId, uid, repair.instanceId);
+    const authority = await withMissingSessionAsFacilitatorRefusal(() =>
+      readFacilitatorActor(tx, repair.sessionId, uid, repair.instanceId));
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'repairCrewEscapeRecord',
