@@ -296,8 +296,9 @@ export default function ShuttleControl({ control }: Props) {
   const [repairRecovery, setRepairRecovery] = useState<BlacksmithRepairRecovery | null>(null);
   // R5-S1: the server authorizes a player's transfer by the printed role they
   // hold now, so a custody owner left stale by a role swap is not offered it and
-  // the role's current holder is.
-  const myRoleId = me.assignedRoleId || me.activeConsoleRoleId || null;
+  // the role's current holder is. That role is the assigned one, or an active
+  // Press Officer console, as the server reads it (R5R-N2).
+  const myRoleId = me.assignedRoleId || (me.activeConsoleRoleId === 'press-officer' ? 'press-officer' : null);
   const holdsPrintedRole = me.role === 'player' && myRoleId === control.ownerRoleId;
   const staleCustodyOwner = me.uid === control.ownerUid && myRoleId !== null && myRoleId !== control.ownerRoleId;
   const canTransfer = me.role === 'gm' || holdsPrintedRole || (me.uid === control.ownerUid && !staleCustodyOwner);
