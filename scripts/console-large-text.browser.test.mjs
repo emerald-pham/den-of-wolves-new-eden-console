@@ -2243,3 +2243,43 @@ test('in WebKit, the pause banner reads in full inside the real app shell (#655)
     const problems = await pauseBannerProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], `Pause banner hidden in WebKit:\n${problems.join('\n')}`);
   });
+
+// #655 m1: on a 1440x900 desktop with 200% text the instrument rail under DRADIS is
+// shorter than the pursuit tracker, and the ship console clips what overflows it. The
+// tracker's readout and status must be reachable by a scroll the player can make
+// (the page or a scrolling box), never by scrolling a box that hides its overflow.
+async function measureReachable(page, selectors) {
+  return page.evaluate(async (selectors) => {
+    const problems = [];
+    const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    for (const selector of selectors) {
+      const element = document.querySelector(selector);
+      if (!element) { problems.push(`${selector} is missing`); continue; }
+      element.scrollIntoView({block: 'center', inline: 'nearest'});
+      for (let box = element.parentElement; box; box = box.parentElement) {
+        const {overflowY} = getComputedStyle(box);
+        if (overflowY === 'hidden' || overflowY === 'clip') box.scrollTop = 0;
+      }
+      await frame();
+      const rect = element.getBoundingClientRect();
+      const x = rect.left + Math.min(rect.width / 2, 24);
+      const y = rect.top + rect.height / 2;
+      const top = document.elementFromPoint(x, y);
+      if (!top || !element.contains(top) && top !== element) {
+        problems.push(`${selector} at ${Math.round(x)},${Math.round(y)} is under ${top ? `${top.tagName.toLowerCase()}.${String(top.className).trim().split(/\s+/).join('.')}` : 'nothing (off screen or clipped)'}`);
+      }
+    }
+    return problems;
+  }, selectors);
+}
+
+test('at 1440x900 with 200% text, the pursuit tracker readout and status can be scrolled into view (#655)', async () => {
+  const admiral = ESCAPE_PAGES.find(({name}) => name === 'admiral-ship');
+  let problems = [];
+  await withConsolePage({...admiral, ready: '.pursuit-tracker'}, DESKTOP, async (page) => {
+    problems = await measureReachable(page, ['.pursuit-tracker__countdown', '.pursuit-tracker__metric',
+      '.pursuit-tracker__status']);
+    await page.screenshot({path: `${EVIDENCE}/admiral-pursuit-tracker-1440x900-root32.png`});
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Pursuit tracker hidden at 1440x900, 32px root:\n${problems.join('\n')}`);
+});
