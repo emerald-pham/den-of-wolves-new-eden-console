@@ -685,3 +685,36 @@ it.each(['ring', 'nebula'] as const)(
     expect(parked).toEqual(expect.arrayContaining(dockedAtArrivedShip));
   },
 );
+
+// #662: a craft its holder kept when its ship was destroyed is retained, not
+// parked. The ordinary airspace closure threw "exactly one parking source" for
+// it, so neither the deadline task nor a later cycle advance could park the rest.
+it('#662 parks the rest at the ordinary deadline and leaves a retained craft retained', async () => {
+  vi.setSystemTime(new Date(closedAtMs + 10_000));
+  seedSession();
+  const session = mock.documents.get(sessionPath)!;
+  const dockingsBefore = structuredClone(session.shuttleDockings);
+  const retained = { starlight: {
+    status: 'retained', shuttleId: 'starlight', ownerRoleId: 'wing-commander', holderUid: 'holder',
+    destroyedHostShipId: 'aegis', controlRevision: 4, retainedAt: '2026-09-23T12:05:00.000Z',
+  } };
+  Object.assign(session, {
+    shipDamage: { aegis: { damagedSystemIds: [], destroyed: true } },
+    shuttleControl: { starlight: {
+      shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'owner', holderUid: 'holder', revision: 4,
+    } },
+    retainedShuttles: retained,
+  });
+
+  await (parkShuttlesAtAirspaceClosure as { run: (request: unknown) => Promise<void> }).run(
+    callableRequest(closureTaskPlan().taskId),
+  );
+
+  const saved = mock.documents.get(sessionPath)!;
+  expect(saved.shuttleDockings).toEqual(dockingsBefore);
+  expect(saved.retainedShuttles).toEqual(retained);
+  const events = [...mock.documents.entries()].filter(([path]) => path.startsWith(`${sessionPath}/events/`));
+  expect(events.map(([, event]) => event)).toEqual([
+    expect.objectContaining({ type: 'airspace-closure-parking', turn: 2, parkedShuttleCount: 0 }),
+  ]);
+});
