@@ -131,3 +131,51 @@ it('tells the crew of a ship lost in the Deep Nebula what happened and what happ
   expect(fleeDestroyedShip).toHaveBeenCalledTimes(1);
   expect(screen.getByText(/awaiting your next role/i)).toBeVisible();
 });
+
+// #613: the crew of a ship lost in the Deep Nebula sees the face it rolled in the
+// open, the printed mark it missed and why, never the hidden bonus's value.
+function lostInNebula(currentMemberNebulaLoss: unknown) {
+  useSessionStore.getState().setSession({
+    ...session, currentTurn: 4,
+    shipActionClosures: { aegis: { reason: 'lost-in-nebula', cycle: 4, populationLost: 3000 } },
+    currentMemberNebulaLoss,
+  } as never);
+  useSessionStore.getState().setMe({
+    ...player, escapeState: { ...player.escapeState, destructionEventId: 'nebula-loss-nebula-aegis-1' },
+  });
+}
+
+it('shows the lost crew the face it rolled, the Home mark it missed and why the ship was lost (#613)', () => {
+  lostInNebula({ shipId: 'aegis', face: 2, edition: 'home' });
+  renderRoute();
+
+  expect(screen.getByText('Die rolled').nextElementSibling).toHaveTextContent('2');
+  expect(screen.getByText(/AEGIS rolled 2/)).toHaveTextContent(
+    'AEGIS rolled 2 on its long jump into the Deep Nebula. Home rules: the die plus the fleet’s hidden Nebula ' +
+    'preparation, plus 1 for each ship already lost here, must make 9 or more to reach New Eden. It fell short, so ' +
+    'the ship was lost.');
+  expect(document.body).not.toHaveTextContent(/modifier|threshold|total|\+\d/i);
+});
+
+it('names the Deluxe mark of 8, where earlier losses add nothing (#613)', () => {
+  lostInNebula({ shipId: 'aegis', face: 3, edition: 'deluxe' });
+  renderRoute();
+
+  expect(screen.getByText(/AEGIS rolled 3/)).toHaveTextContent(
+    'AEGIS rolled 3 on its long jump into the Deep Nebula. Deluxe rules: the die plus the fleet’s hidden Nebula ' +
+    'preparation must make 8 or more to reach New Eden. It fell short, so the ship was lost.');
+  expect(screen.queryByText(/already lost here/)).not.toBeInTheDocument();
+});
+
+it('shows no face for another ship\'s loss, or before the face reaches the console (#613)', () => {
+  lostInNebula({ shipId: 'dione', face: 2, edition: 'home' });
+  const { unmount } = renderRoute();
+  expect(screen.getByRole('heading', { name: /AEGIS lost in the Deep Nebula/i })).toBeVisible();
+  expect(screen.queryByText(/rolled/)).not.toBeInTheDocument();
+  expect(screen.queryByText('Die rolled')).not.toBeInTheDocument();
+  unmount();
+
+  lostInNebula(undefined);
+  renderRoute();
+  expect(screen.queryByText(/rolled/)).not.toBeInTheDocument();
+});

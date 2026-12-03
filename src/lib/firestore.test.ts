@@ -95,6 +95,19 @@ it('does not invent foreign resources or Press docking from a current member ses
   expect(dione.shuttleDockings?.map(entry => entry.shuttleId)).toEqual(['endeavour']);
 });
 
+it('keeps a lost Nebula ship\'s own face from the member read, and drops a malformed or secret-bearing one (#613)', () => {
+  const read = (currentMemberNebulaLoss: unknown) =>
+    sessionFrom('nebula-loss', { ...sessionData(12), currentMemberNebulaLoss }).currentMemberNebulaLoss;
+
+  expect(read({ shipId: 'aegis', face: 2, edition: 'home' })).toEqual({ shipId: 'aegis', face: 2, edition: 'home' });
+  expect(read({ shipId: 'aegis', face: 5, edition: 'deluxe' })).toEqual({ shipId: 'aegis', face: 5, edition: 'deluxe' });
+  for (const malformed of [
+    { shipId: 'aegis', face: 7, edition: 'home' }, { shipId: 'aegis', face: 0, edition: 'home' },
+    { shipId: 'aegis', face: 2, edition: 'tabletop' }, { face: 2, edition: 'home' },
+    { shipId: 'aegis', face: 2, edition: 'home', total: 5 }, 'aegis:2', undefined,
+  ]) expect(read(malformed)).toBeUndefined();
+});
+
 it('hydrates the elected President’s capped crisis-award status from the member projection', () => {
   const value = sessionFrom('president-crisis-award', {
     ...sessionData(8), phase: 'active', currentTurn: 2,

@@ -164,7 +164,7 @@ import { turnPhaseState, turnStateForPhaseContext } from './turnPhase';
 import { parseMaintenanceEvent } from './maintenanceEvent';
 import { useSessionStore } from '@/store/useSessionStore';
 import { parseMaintenanceCycle } from './shipStateProjection';
-import { parseShipActionClosures } from './shipActionClosures';
+import { parseMemberNebulaLoss, parseShipActionClosures } from './shipActionClosures';
 import { entityId, parseEntityId } from '@/types/identifiers';
 import {
   acceptServerSessionAuthority,
@@ -3423,6 +3423,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     : undefined;
   const dradisContactTriggeredAt = data.dradisContactTriggeredAt;
   const announcement = turnStartAnnouncement(data.turnStartAnnouncement);
+  const nebulaLoss = parseMemberNebulaLoss(data.currentMemberNebulaLoss);
   const phaseClock = turnPhaseState(data.turnPhase);
   const playerCount = Number.isSafeInteger(data.playerCount) && data.playerCount >= 8 && data.playerCount <= 20
     ? data.playerCount as number
@@ -3664,6 +3665,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
       ? { currentMemberIsPresident: data.currentMemberIsPresident } : {}),
     ...(typeof data.currentMemberBallotSubmitted === 'boolean'
       ? { currentMemberBallotSubmitted: data.currentMemberBallotSubmitted } : {}),
+    ...(nebulaLoss ? { currentMemberNebulaLoss: nebulaLoss } : {}),
     ...(resolvedCrisisOutcome ? { resolvedCrisisOutcome } : {}),
     debriefMode: debriefMode(data.debriefMode),
     pressDispatch: normalizePressDispatch(data.pressDispatch),
