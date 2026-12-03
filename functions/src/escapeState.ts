@@ -116,3 +116,18 @@ export function escapeRepairHeldShipIds(player: Readonly<{
     : player.roleShipIds;
   return [...new Set(ships.filter((shipId): shipId is string => shipId !== undefined))];
 }
+
+/**
+ * #620 review 8 re-review N11: a readable record that a re-roled crew member
+ * does not hold. A re-role clears any earlier record, so a record on a re-roled
+ * player is theirs only for the replacement role's ship. One for any other ship
+ * was written by the rule before N9, and the facilitator's repair clears it.
+ */
+export function escapeRecordOutsideReRole(player: Readonly<{
+  replacementStatus: unknown;
+  replacementRoleId: unknown;
+  replacementShipId: string | undefined;
+}>, state: PlayerEscapeState): boolean {
+  return player.replacementStatus == null && typeof player.replacementRoleId === 'string' &&
+    state.shipId !== player.replacementShipId;
+}

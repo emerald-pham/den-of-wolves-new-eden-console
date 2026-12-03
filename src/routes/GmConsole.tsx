@@ -43,7 +43,9 @@ import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
 import { AEGIS_FIGHTER_WING_CAPACITY, FIGHTER_WING_IDS } from '@/data/aegisConsoles';
 import { consoleSabotageTargetsForShip } from '@/data/consoleSabotageTargets';
 import { findVessel, SHIPS, SMALL_SHIPS } from '@/data/ships';
-import { previewEscapeRecordRepair, repairCrewEscapeRecord } from '@/lib/escapeRecordRepairService';
+import {
+  escapeRecordRepairReason, previewEscapeRecordRepair, repairCrewEscapeRecord,
+} from '@/lib/escapeRecordRepairService';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import { ORIGIN_GALACTIC_COORDINATE } from '@/data/ships';
 import { activeFleetShipIds, CONSOLE_ROLES, DEFAULT_ACTIVE_ROLE_IDS } from '@/data/roles';
@@ -4742,11 +4744,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 </p>
                 {(() => {
                   const target = replacementCandidates.find((player) => player.uid === replacementTargetUid);
-                  if (!target?.escapeStateMalformed && !target?.escapeRepair && !escapeRepairMessage) return null;
+                  const repairReason = target ? escapeRecordRepairReason(target) : undefined;
+                  if (!repairReason && !target?.escapeRepair && !escapeRepairMessage) return null;
                   const name = normalizeDisplayName(target?.displayName);
                   const confirming = !!target && escapeRepairConfirmUid === target.uid;
                   // Review 8 N2: the confirming press says which result the server's repair will have.
-                  const plan = target?.escapeStateMalformed ? previewEscapeRecordRepair(target, session.shipDamage) : undefined;
+                  const plan = repairReason && target ? previewEscapeRecordRepair(target, session.shipDamage) : undefined;
                   const shipName = (shipId: string) => findVessel(shipId)?.name ?? shipId;
                   const preview = plan?.outcome === 'restored'
                     ? `Return ${name} to the escape choice for the ${shipName(plan.escapeState.shipId)}`
@@ -4754,12 +4757,20 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   const lastRepair = target?.escapeRepair;
                   return (
                     <div className="gm-escape-repair">
-                      {target?.escapeStateMalformed && <>
-                        <p className="gm-player-roster__hint">
-                          {name}&apos;s escape record cannot be read, so their replacement role and escape choice are
-                          refused. Repair rebuilds it on the server: a crew member who still holds a lost ship returns
-                          to that ship&apos;s escape choice; anyone else has the record cleared.
-                        </p>
+                      {repairReason && target && <>
+                        {repairReason === 'unreadable' ? (
+                          <p className="gm-player-roster__hint">
+                            {name}&apos;s escape record cannot be read, so their replacement role and escape choice are
+                            refused. Repair rebuilds it on the server: a crew member who still holds a lost ship returns
+                            to that ship&apos;s escape choice; anyone else has the record cleared.
+                          </p>
+                        ) : (
+                          <p className="gm-player-roster__hint">
+                            {name}&apos;s escape record is for the {shipName(target.escapeState?.shipId ?? '')}, which is
+                            not theirs since their replacement role. Repair clears it on the server, or returns them to
+                            the escape choice for their replacement role&apos;s ship if that ship was lost.
+                          </p>
+                        )}
                         {plan?.outcome === 'unclear' && (
                           <p className="gm-player-roster__note">
                             {name} holds more than one lost ship and the record names neither, so the repair cannot
@@ -4777,7 +4788,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                           {escapeRepairBusy ? 'Repairing…' : confirming ? `ARE YOU SURE? // ${preview}` : 'Repair escape record'}
                         </button>
                       </>}
-                      {lastRepair && !target?.escapeStateMalformed && <>
+                      {lastRepair && !repairReason && <>
                         <p className="gm-player-roster__note">
                           Escape record repaired in Cycle {lastRepair.cycle} // {lastRepair.outcome === 'restored' && lastRepair.shipId
                             ? `returned to the escape choice for the ${shipName(lastRepair.shipId)}.`

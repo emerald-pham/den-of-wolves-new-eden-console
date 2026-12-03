@@ -15,6 +15,7 @@ import { withVesselStateRevisions } from './vesselStateRevisions';
 import { projectMaintenanceEvent } from './maintenanceEvent';
 import { canOperateRole, shipForRole } from './crewAccess';
 import {
+  escapeRecordOutsideReRole,
   escapeRepairHeldShipIds,
   escapeStateForDestruction,
   fleePlayerEscapeState,
@@ -40912,7 +40913,14 @@ export const repairCrewEscapeRecord = onCall<{
           throw commandError('failed-precondition', 'That crew member is not in this session.', 'conflict');
         }
         const stored = target.get('escapeState');
-        if (stored === undefined || stored === null || parsePlayerEscapeState(stored) !== undefined) {
+        const readable = parsePlayerEscapeState(stored);
+        const replacementRoleId = target.get('replacementRoleId');
+        // Re-review N11: a readable record for a ship a re-roled crew member does not hold is repairable too.
+        const notTheirs = readable !== undefined && escapeRecordOutsideReRole({
+          replacementStatus: target.get('replacementStatus'), replacementRoleId,
+          replacementShipId: typeof replacementRoleId === 'string' ? replacementRoleFor(replacementRoleId)?.vesselId : undefined,
+        }, readable);
+        if (stored === undefined || stored === null || (readable !== undefined && !notTheirs)) {
           throw commandError('failed-precondition',
             'This crew member\'s escape record already reads correctly. Nothing was changed.', 'conflict');
         }

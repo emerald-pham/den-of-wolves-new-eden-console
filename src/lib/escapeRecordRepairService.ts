@@ -3,7 +3,7 @@ import { replacementRoleFor } from '@/data/replacementRoles';
 import type { Player, ShipDamage } from '@/types/game';
 import { shipForRole } from '../../functions/src/crewAccess';
 import {
-  escapeRepairHeldShipIds, planEscapeRecordRepair, type EscapeRecordRepairPlan,
+  escapeRecordOutsideReRole, escapeRepairHeldShipIds, planEscapeRecordRepair, type EscapeRecordRepairPlan,
 } from '../../functions/src/escapeState';
 import { CommandFailure, ClientGuardError, type CommandTransport } from './commandClient';
 import { normalizeCommandError } from './commandErrors';
@@ -59,9 +59,26 @@ export async function repairCrewEscapeRecord(
  * Review 8 N2 (#620): what the server's repair will do, for the confirming press.
  * It runs the server's own rule on the roster's copy of the crew member's record.
  */
+/**
+ * Why the facilitator's repair applies to this crew member's record, using the
+ * server's rules: it cannot be read, or (re-review N11) it reads but names a
+ * ship a re-roled crew member does not hold. Otherwise the server refuses.
+ */
+export function escapeRecordRepairReason(
+  player: Pick<Player, 'replacementStatus' | 'replacementRoleId' | 'escapeState' | 'escapeStateMalformed'>,
+): 'unreadable' | 'not-theirs' | undefined {
+  if (player.escapeStateMalformed) return 'unreadable';
+  const replacementRoleId = player.replacementRoleId;
+  return player.escapeState && escapeRecordOutsideReRole({
+    replacementStatus: player.replacementStatus,
+    replacementRoleId,
+    replacementShipId: typeof replacementRoleId === 'string' ? replacementRoleFor(replacementRoleId)?.vesselId : undefined,
+  }, player.escapeState) ? 'not-theirs' : undefined;
+}
+
 export function previewEscapeRecordRepair(
   player: Pick<Player, 'replacementStatus' | 'replacementRoleId' | 'assignedRoleId' | 'activeConsoleRoleId' |
-    'escapeStateMalformedShipId'>,
+    'escapeStateMalformedShipId' | 'escapeState'>,
   shipDamage: ShipDamage | undefined,
 ): EscapeRecordRepairPlan {
   const replacementRoleId = player.replacementRoleId;
@@ -72,6 +89,7 @@ export function previewEscapeRecordRepair(
     roleShipIds: [shipForRole(player.assignedRoleId), shipForRole(player.activeConsoleRoleId)],
   }).filter((shipId) => shipDamage?.[shipId]?.destroyed === true);
   return planEscapeRecordRepair(
-    player.escapeStateMalformedShipId ? { shipId: player.escapeStateMalformedShipId } : undefined,
+    player.escapeStateMalformedShipId ? { shipId: player.escapeStateMalformedShipId }
+      : player.escapeState ? { shipId: player.escapeState.shipId } : undefined,
     lostShipIds, 'preview');
 }
