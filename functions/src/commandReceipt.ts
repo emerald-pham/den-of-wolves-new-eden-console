@@ -352,9 +352,13 @@ export type CommandAudit<R> = Readonly<{
    * committed reply (#115). The envelope writes it with a commit, and an exact
    * committed replay whose audit is confirmed or backfilled adds a missing one
    * once from the bound receipt, so receipts committed before the action kept
-   * its detail gain it. A step that returns its own detail declares none here.
+   * its detail gain it. A step may still return its own detail, which the
+   * commit writes instead, when it holds values the reply does not (such as a
+   * calculation the action also stores beside its receipt); the declaration
+   * then rebuilds that detail on replay, or answers `undefined` when it cannot,
+   * and the missing detail stays absent.
    */
-  detail?: (reply: R) => ActionAuditDetail;
+  detail?: (reply: R) => ActionAuditDetail | undefined;
 }>;
 
 export type CommandReceiptOutcome<R> = Readonly<{
@@ -813,9 +817,6 @@ async function runEnvelope<R>(
     if (input.audit && result.audit) {
       tx.set(auditRef, auditRecord(bound, input.audit.action, result.audit, input.createdAt));
     }
-    if (input.audit?.detail && result.audit?.detail) {
-      throw new Error(`A ${label} commit carries its facilitator detail from its step or its declaration, not both.`);
-    }
     const committedDetail = result.audit?.detail ?? (result.audit ? input.audit?.detail?.(result.reply) : undefined);
     if (input.audit && result.audit && committedDetail) {
       tx.set(detailRef, buildActionAuditDetailRecord({
@@ -904,10 +905,12 @@ function replayAudit<R>(
   // the detail the action declares, once, from the bound request and reply
   // (#115). A detail already stored is the committed one and is kept.
   if (!audited.detail || !detail || detail.snapshot.exists) return true;
+  const derived = audited.detail(reply);
+  if (derived === undefined) return true;
   if (!tx) return false;
   tx.set(detail.reference, buildActionAuditDetailRecord({
     sessionId: fingerprint.sessionId, actorUid: fingerprint.actorUid, action: audited.action,
     requestId: fingerprint.requestId, revision: classification.revision,
-  }, audited.detail(reply), createdAt));
+  }, derived, createdAt));
   return true;
 }

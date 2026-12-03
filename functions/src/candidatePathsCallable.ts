@@ -322,8 +322,9 @@ export function createCandidateCallables(d: Dependencies) {
     const base = `sessions/${command.sessionId}`;
     const auditAction = RING_PROCEDURE_AUDIT[command.action];
     return db.runTransaction(async tx => {
-      const [world, procedureAudit] = await Promise.all([authority(tx, command, uid, at),
-        tx.get(db.doc(`${base}/actionAudits/${command.requestId}`))]);
+      const [world, procedureAudit, calculationAudit] = await Promise.all([authority(tx, command, uid, at),
+        tx.get(db.doc(`${base}/actionAudits/${command.requestId}`)),
+        auditAction ? tx.get(db.doc(`${base}/candidateCalculationAudits/${command.requestId}`)) : Promise.resolve(undefined)]);
       const outcome = await runCommandReceipt<CandidateActionReply>(tx, db, {
         admission: {
           action: 'executeCandidateAction',
@@ -342,7 +343,11 @@ export function createCandidateCallables(d: Dependencies) {
         createdAt: d.serverTimestamp(),
         isReply: (value): value is CandidateActionReply => isCandidateReply(value, command),
         ...(auditAction ? { audit: { action: auditAction, classifyReplay: (reply: CandidateActionReply): CommandReplayAudit =>
-          reply.status === 'replayed' ? { kind: 'unaudited' } : receiptBoundReplayAudit(procedureAudit, reply.revision) } } : {}),
+          reply.status === 'replayed' ? { kind: 'unaudited' } : receiptBoundReplayAudit(procedureAudit, reply.revision),
+          // #115: a receipt committed before its detail was kept rebuilds it from the
+          // calculation record committed beside it; without that record it stays absent.
+          detail: (reply: CandidateActionReply) => calculationAudit?.exists ? { choice: f.payload, result: detailJson({ ...reply,
+            calculation: calculationAudit.get('calculation'), consequences: calculationAudit.get('consequences') }) } : undefined } } : {}),
         legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         unboundRecords: [`${base}/candidateCalculationAudits/${command.requestId}`],
         step: async () => {
