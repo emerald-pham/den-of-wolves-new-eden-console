@@ -51,6 +51,7 @@ vi.mock('@/lib/sessionService', () => ({
   stageWolfAttackPreparation: vi.fn(),
   declareWolfAttack: vi.fn(),
   advanceWolfAttackToLongRange: vi.fn(),
+  recheckWolfAttackHold: vi.fn(),
   commitWolfBoardingSpecialChoice: vi.fn(),
   getWolfBoardingSpecialChoice: vi.fn(),
   getWolfAmnestyView: vi.fn(async () => ({ type: 'wolf-amnesty-view',
@@ -94,7 +95,7 @@ vi.mock('@/lib/vipHostService', () => ({
 
 const { kickGmInstance, kickPlayer, assignRole, releaseRole, setReplacementEligibility, assignReplacementRole, setCapybaraEnabled, setDioneEnabled, setPressEnabled, setDebriefMode, setGmControlsLocked,
   replayTurnStartAnnouncement, advanceTurn, startGame, extendAirspaceWindow, setWolfAttackWindow, getWolfAttackThreatWindowOptions, stageWolfAttackPreparation, declareWolfAttack, startWolfConsoleVisit, resolveWolfConsoleSabotage, setEmergencyTimerPaused, calculateArrestPosse,
-  advanceWolfAttackToLongRange,
+  advanceWolfAttackToLongRange, recheckWolfAttackHold,
   confirmSetup, setFacilitatorResponsibility, setFacilitatorCensusNote, deliverWolfCultIntelligence, authorUniversalArbourVision, authorFacilitatorRuleCall, setCandidatePlanCheckpoint, transitionCrisis, setDiseaseQuarantine, admitVoyage33, recordZealotryResponse, recordCivilUnrestResolution, applyShipCounterSteps, scavengeDestroyedShipStores, triggerDradisContact,
   setFighterWingCount } =
   await import('@/lib/sessionService');
@@ -4327,6 +4328,49 @@ it.each([
   expect(hold).toHaveTextContent('Attack held // targeting');
   expect(hold).toHaveTextContent('The current Dione maintenance authority is missing or malformed.');
   expect(hold).toHaveTextContent('Use Attack progress recovery to enter Long Range.');
+});
+
+// #624: a hold whose cause was fixed on the session record is released only
+// when the lifecycle runs again; the facilitator's Re-check runs it now.
+it('#624 lets the facilitator re-check a held Wolf attack at the revision it shows', async () => {
+  const user = userEvent.setup();
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(recheckWolfAttackHold).mockResolvedValue({ status: 'released', sessionId: 's1', revision: 5 } as never);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 4, preparationRevision: 2, currentStep: 'targeting',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      resolutionBlocker: { revision: 4, turn: 1, step: 'targeting',
+        message: 'The current Dione maintenance authority is malformed.', remedy: 'Correct the record named above.' },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Wolf attack hold' });
+  await user.click(within(hold).getByRole('button', { name: 'Re-check attack' }));
+  await waitFor(() => expect(recheckWolfAttackHold).toHaveBeenCalledWith(4));
+  expect(await within(hold).findByText('Hold released // the attack continues.')).toBeVisible();
+});
+
+// #630: craft lost with a destroyed ship are recorded only on the GM-only
+// session document; the facilitator sees which craft and which ship.
+it('#630 lists the craft lost with destroyed ships for the facilitator', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2,
+    lostShuttles: { 'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione',
+      lostAt: '2026-09-24T19:00:00.000Z' } } } as never);
+  renderConsole();
+
+  const lost = await screen.findByRole('region', { name: 'Craft lost with destroyed ships' });
+  expect(within(lost).getByRole('listitem')).toHaveTextContent('SNN Press Shuttle // lost with Dione');
 });
 
 it('ignores a late Long Range receipt after the active GM instance changes', async () => {

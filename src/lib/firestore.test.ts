@@ -599,6 +599,23 @@ it('hydrates retained shuttle custody without resurrecting its destroyed-host do
     docking.shuttleId === 'snn-press-shuttle')).toBe(false);
 });
 
+it('hydrates the facilitator record of craft lost with destroyed ships and drops malformed entries (#630)', () => {
+  const session = sessionFrom('lost-craft', {
+    ...sessionData(20),
+    lostShuttles: {
+      'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione',
+        lostAt: '2026-09-21T09:30:00.000Z' },
+      philia: { shuttleId: 'starlight', destroyedHostShipId: 'dione', lostAt: '2026-09-21T09:30:00.000Z' },
+      forged: { shuttleId: 'forged', destroyedHostShipId: 'dione', lostAt: '2026-09-21T09:30:00.000Z' },
+    },
+  });
+  expect(session.lostShuttles).toEqual({
+    'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione',
+      lostAt: '2026-09-21T09:30:00.000Z' },
+  });
+  expect(sessionFrom('none', sessionData(8)).lostShuttles).toEqual({});
+});
+
 it('hydrates pending attack Scrap pickups and drops malformed entries', () => {
   const session = sessionFrom('pickups', {
     ...sessionData(8),
