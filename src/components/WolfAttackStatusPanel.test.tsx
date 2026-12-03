@@ -117,3 +117,45 @@ describe('Wolf attack on a part without the AEGIS', () => {
     expect(screen.getByRole('region', { name: 'Wolf attack status' })).not.toHaveTextContent('AEGIS is not with');
   });
 });
+
+// #659 E5 / C3-L: the attacked part reads the Wolf cards on the battle table and the
+// AEGIS dice once they are locked, beside the attack status.
+describe('Wolf contact cards and locked faces for the attacked part (#659)', () => {
+  const declared: WolfAttackMemberView = {
+    ...view, status: 'declared', currentStep: 'medium-range', range: 'medium', results: [],
+    remainingThreatCount: undefined, returningThreatCount: undefined,
+    contacts: [
+      { contactId: 'contact-1', wolfShipId: 'wolf-cruiser', targetShipId: 'icebreaker', damageCapacity: 3,
+        damageLeft: 2, destroyed: false, rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 1 } } },
+      { contactId: 'contact-2', wolfShipId: 'wolf-battlestation', targetShipId: 'aegis', damageCapacity: 6,
+        damageLeft: 6, destroyed: false, rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 3 } } },
+    ],
+  };
+
+  it('lists each contact\'s type, target, damage left and effect at this range', () => {
+    render(<WolfAttackStatusView view={declared} />);
+    const board = screen.getByRole('list', { name: 'Wolf contacts' });
+    expect(board).toHaveTextContent('Wolf contact 1 — Wolf Cruiser — attacking ICEBREAKER — 2 of 3 damage left');
+    expect(board).toHaveTextContent('If destroyed at Medium Range: 1 damage to ICEBREAKER.');
+    expect(board).toHaveTextContent('Wolf contact 2 — Wolf Battlestation — attacking AEGIS — 6 of 6 damage left');
+    expect(screen.queryByRole('list', { name: 'Locked AEGIS dice' })).not.toBeInTheDocument();
+  });
+
+  it('says a Battlestation cannot take damage at Short Range', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', contacts: [{
+      ...declared.contacts![1]!, rangeEffect: { canBeDamaged: false, ifDestroyed: { kind: 'cannot-take-damage' } } }] }} />);
+    expect(screen.getByRole('list', { name: 'Wolf contacts' })).toHaveTextContent('Cannot take damage at Short Range.');
+  });
+
+  it('shows the locked faces of each locked range', () => {
+    render(<WolfAttackStatusView view={{ ...declared, lockedDice: [
+      { range: 'long', dice: [{ actionId: 'aegis-missile-launchers-long', sourceId: 'aegis-missile-launchers',
+        faces: [], hits: 1, damagePerHit: 3 }] },
+      { range: 'medium', dice: [{ actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers',
+        faces: [3, 4], hits: 1, damagePerHit: 1 }] },
+    ] }} />);
+    const dice = screen.getByRole('list', { name: 'Locked AEGIS dice' });
+    expect(dice).toHaveTextContent('Long Range: Missile launchers: no dice, 1 hit of 3 damage.');
+    expect(dice).toHaveTextContent('Medium Range: Point-defence lasers rolled 3, 4: 1 hit of 1 damage.');
+  });
+});

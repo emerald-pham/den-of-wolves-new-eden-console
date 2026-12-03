@@ -224,3 +224,92 @@ it('explains each Wolf contact and the locked hits in plain words beside the tar
   expect(screen.getByText('Wolf ship types and the damage each has taken are not shown on this console yet.'))
     .toBeVisible();
 });
+
+// #659 E4: beside each weapon the operator reads its dice, threshold and damage at
+// this range (AEGIS Battle Sheet), and why a Battle Sheet weapon is not offered.
+it('states each weapon\'s dice, threshold, damage and target limit beside its choice (#659 E4)', () => {
+  render(<WolfRangeActionPanelView
+    view={{ ...pendingView, eligibleActions: [
+      { actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers', range: 'medium-range',
+        dice: { count: 4, successAt: 5, damagePerHit: 1 }, maxTargets: 4 },
+      { actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers', range: 'medium-range',
+        dice: { count: 2, successAt: 4, damagePerHit: 1 }, maxTargets: 3 },
+    ], unavailableWeapons: [] }}
+    onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
+
+  expect(screen.getByRole('checkbox', { name: /missile launchers/i }).closest('label'))
+    .toHaveTextContent('Roll 4 dice: 1 damage per 5+, each hit on a different target, up to 4 targets.');
+  expect(screen.getByRole('checkbox', { name: /point-defence lasers/i }).closest('label'))
+    .toHaveTextContent('Roll 2 dice: 1 damage per 4+, each hit on a different target, up to 3 targets.');
+});
+
+it('states a fixed-damage weapon\'s damage beside its choice (#659 E4)', () => {
+  render(<WolfRangeActionPanelView
+    view={{ ...pendingView, currentStep: 'long-range', range: 'long-range', eligibleActions: [
+      { actionId: 'aegis-missile-launchers-long', sourceId: 'aegis-missile-launchers', range: 'long-range',
+        fixedDamage: 3, maxTargets: 1 },
+    ], unavailableWeapons: [{ sourceId: 'aegis-point-defence-lasers', reason: 'no-action-at-range' }] }}
+    onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
+
+  expect(screen.getByRole('checkbox', { name: /missile launchers/i }).closest('label'))
+    .toHaveTextContent('No dice: 3 damage to 1 target.');
+  expect(screen.getByText('Point-defence lasers: no Long Range action on the AEGIS Battle Sheet.')).toBeVisible();
+});
+
+it('says why no AEGIS weapon can be selected at this range (#659 E4)', () => {
+  render(<WolfRangeActionPanelView
+    view={{ ...pendingView, eligibleActions: [], unavailableWeapons: [
+      { sourceId: 'aegis-missile-launchers', reason: 'uncharged' },
+      { sourceId: 'aegis-point-defence-lasers', reason: 'damaged' },
+    ] }}
+    onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
+
+  expect(screen.getByText(/No selectable AEGIS weapons at Medium Range\. You can still pass this range\./)).toBeVisible();
+  expect(screen.getByText('Missile launchers: not charged. Weapons are charged during maintenance.')).toBeVisible();
+  expect(screen.getByText('Point-defence lasers: damaged, so it cannot fire until it is repaired.')).toBeVisible();
+});
+
+// #659 E5 / C3-L: once the attacked part has the Wolf cards, each target choice names
+// the Wolf ship type and damage left, the board says what destroying it does at this
+// range, and the locked faces appear only after the lock.
+const cruiserContacts = [
+  { contactId: 'contact-1', wolfShipId: 'wolf-fighter-wing', targetShipId: 'aegis', damageCapacity: 1,
+    damageLeft: 1, destroyed: false, rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'no-effect' } } },
+  { contactId: 'contact-2', wolfShipId: 'wolf-cruiser', targetShipId: 'dione', damageCapacity: 3,
+    damageLeft: 2, destroyed: false, rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 1 } } },
+  { contactId: 'contact-3', wolfShipId: 'wolf-destroyer', targetShipId: 'icebreaker', damageCapacity: 2,
+    damageLeft: 0, destroyed: true, rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 1 } } },
+] as const;
+const mediumFaces = [{ range: 'medium', dice: [
+  { actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers', faces: [6, 2, 5, 1], hits: 2, damagePerHit: 1 },
+] }] as const;
+
+it('names each contact\'s Wolf ship type, damage left and effect at this range once the cards are public (#659 E5)', () => {
+  render(<WolfRangeActionPanelView
+    view={{ ...pendingView, choiceStatus: 'targets-required',
+      hitSlots: [{ actionId: 'aegis-missile-launchers-medium', count: 2, damagePerHit: 1 }] }}
+    memberContacts={cruiserContacts} lockedDice={mediumFaces}
+    onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
+
+  expect(screen.getAllByRole('option', { name: 'Wolf contact 2 — Wolf Cruiser, 2 of 3 damage left — attacking DIONE' })[0])
+    .toHaveValue('contact-2');
+  const board = screen.getByRole('list', { name: 'Wolf contacts' });
+  expect(board).toHaveTextContent('Wolf contact 2 — Wolf Cruiser — attacking DIONE — 2 of 3 damage left');
+  expect(board).toHaveTextContent('If destroyed at Medium Range: 1 damage to DIONE.');
+  expect(board).toHaveTextContent('If destroyed at Medium Range: no effect.');
+  expect(board).toHaveTextContent('Wolf contact 3 — Wolf Destroyer — attacking ICEBREAKER — destroyed');
+  expect(screen.queryByText(/not shown on this console yet/i)).not.toBeInTheDocument();
+  expect(screen.getByRole('list', { name: 'Locked AEGIS dice' }))
+    .toHaveTextContent('Missile launchers rolled 6, 2, 5, 1: 2 hits of 1 damage.');
+});
+
+it('shows no faces while the use/pass choice is still open (#659 C3-L)', () => {
+  render(<WolfRangeActionPanelView view={pendingView} memberContacts={cruiserContacts}
+    lockedDice={[{ range: 'long', dice: [{ actionId: 'aegis-missile-launchers-long', sourceId: 'aegis-missile-launchers',
+      faces: [], hits: 1, damagePerHit: 3 }] }]}
+    onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
+
+  expect(screen.queryByRole('list', { name: 'Locked AEGIS dice' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/rolled/i)).not.toBeInTheDocument();
+  expect(screen.getByRole('list', { name: 'Wolf contacts' })).toHaveTextContent('Wolf contact 2 — Wolf Cruiser');
+});

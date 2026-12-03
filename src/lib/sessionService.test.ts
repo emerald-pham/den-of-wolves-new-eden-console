@@ -140,6 +140,28 @@ describe('Wolf range contact guidance DTO', () => {
     ],
   };
 
+  // #659 E4: the operator's view carries each weapon's profile and why a Battle Sheet weapon is not offered.
+  it('keeps each weapon\'s dice profile and the reasons a Battle Sheet weapon is not offered (#659 E4)', async () => {
+    const pendingMedium = {
+      type: 'wolf-range-action-choice-view', sessionId: 's1', turn: 1, revision: 9,
+      currentStep: 'medium-range', range: 'medium-range', choiceStatus: 'pending', deadlineAt: '2026-10-03T12:10:00.000Z',
+      eligibleActions: [{ actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers',
+        range: 'medium-range', dice: { count: 4, successAt: 5, damagePerHit: 1 }, maxTargets: 4 }],
+      unavailableWeapons: [{ sourceId: 'aegis-point-defence-lasers', reason: 'uncharged' }],
+      hitSlots: [], contacts: [{ contactId: 'contact-1', targetShipId: 'aegis', available: true }],
+    };
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: pendingMedium }));
+    await expect(getWolfRangeActionChoice()).resolves.toMatchObject({
+      eligibleActions: [{ actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers',
+        range: 'medium-range', dice: { count: 4, successAt: 5, damagePerHit: 1 }, maxTargets: 4 }],
+      unavailableWeapons: [{ sourceId: 'aegis-point-defence-lasers', reason: 'uncharged' }],
+    });
+
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: { ...pendingMedium,
+      eligibleActions: [{ ...pendingMedium.eligibleActions[0], dice: { count: 4, successAt: 5, damagePerHit: 1, rolls: [6] } }] } }));
+    await expect(getWolfRangeActionChoice()).rejects.toThrow(/invalid Wolf range choice view/i);
+  });
+
   it('accepts public damage guidance for Wing-first Short assignments', async () => {
     const callable = callableReturning({ data: shortAssignmentView });
     vi.mocked(httpsCallable).mockReturnValue(callable);
