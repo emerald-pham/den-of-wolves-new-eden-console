@@ -219,6 +219,39 @@ it('shows the facilitator each part\'s group notes beside that part\'s ships, re
   ]);
 });
 
+// Review 8 N7 (#620): a part whose stored notes cannot be read says so; the others still show.
+it('marks only the part whose notes cannot be read, and still shows the other part\'s notes', async () => {
+  const splitSession = {
+    ...session,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipGalacticCoordinates: { aegis: '5143', dione: '6798', shepherd: '6798' },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', shepherd: 'fleet-2' },
+    pursuitGroups: { 'fleet-1': 4, 'fleet-2': 7 },
+    fleetPartitionRevision: 1,
+  } as unknown as GameSession;
+  useSessionStore.getState().reset();
+  onTestFinished(() => useSessionStore.getState().reset());
+  useSessionStore.setState({ session: splitSession,
+    me: { uid: 'gm', sessionId: 's1', role: 'gm', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id: 'bridge', sessionId: 's1', uid: 'gm' } as never,
+    connection: 'live', sessionSnapshotFreshness: 'server' });
+  const transport = createInMemoryCommandTransport(() => ({ parts: [
+    { groupId: 'fleet-1', shipIds: ['aegis'], messages: [
+      { id: 'n1', actorUid: 'wing', text: 'AEGIS holds at the jump point.', sentAt: '2026-09-30T10:00:00.000Z' }] },
+    { groupId: 'fleet-2', shipIds: ['dione', 'shepherd'], messages: [], notesUnavailable: true },
+  ] }));
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <GmStarmapModule session={splitSession} />
+  </CommandClientContext.Provider>);
+
+  const status = screen.getByRole('region', { name: 'GM fleet group status' });
+  const first = within(status).getByRole('region', { name: 'FLEET-1 status' });
+  const second = within(status).getByRole('region', { name: 'FLEET-2 status' });
+  expect(await within(first).findByText('AEGIS holds at the jump point.')).toBeVisible();
+  expect(within(second).getByText(
+    'This part\'s stored group notes cannot be read.')).toBeVisible();
+});
+
 it('removes a destroyed selected ship while keeping living movement choices and fallback', async () => {
   const user = userEvent.setup();
   vi.mocked(moveShipToLocation).mockClear();

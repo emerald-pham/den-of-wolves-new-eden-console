@@ -4793,11 +4793,14 @@ it('#630 names the role-reassignment remedy for a craft retained by crew of a lo
 // #620 (from batch C #630/#624): a crew member's escape record that no longer
 // reads refuses every action that reads it, replacement roles included. The
 // facilitator repairs it from the replacement panel through the server.
+// Review 8 N2/N3: the confirming press says which result the repair will have,
+// and the result names the control that wakes a Wolf attack held on the record.
 it('#620 offers the facilitator a confirmed repair for a crew member\'s unreadable escape record', async () => {
   const user = userEvent.setup();
   const activeSession = useSessionStore.getState().session;
   if (!activeSession) throw new Error('Expected the test session.');
-  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2 });
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2,
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: true } } } as never);
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);
   vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
@@ -4814,7 +4817,8 @@ it('#620 offers the facilitator a confirmed repair for a crew member\'s unreadab
   commandTransport.handle((callable, payload) => {
     if (callable !== 'repairCrewEscapeRecord') throw new Error(`No in-memory reply for ${callable}.`);
     return { status: 'committed', sessionId: 's1', requestId: payload.requestId, targetUid: 'u5', outcome: 'restored',
-      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 } };
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 },
+      replaced: '{"status":"pending","revision":"two"}' };
   });
   renderConsole();
 
@@ -4828,14 +4832,73 @@ it('#620 offers the facilitator a confirmed repair for a crew member\'s unreadab
     "Reporter's escape record cannot be read, so their replacement role and escape choice are refused.");
   await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
   expect(repairCalls()).toEqual([]);
-  await user.click(within(panel).getByRole('button', { name: /are you sure/i }));
+  await user.click(within(panel).getByRole('button', {
+    name: 'ARE YOU SURE? // Return Reporter to the escape choice for the Dione' }));
 
   expect(await within(panel).findByText(
-    'Escape record repaired // Reporter returns to the escape choice for the Dione.')).toBeVisible();
+    'Escape record repaired // Reporter returns to the escape choice for the Dione. ' +
+    'If a Wolf attack was held on this record, it rechecks now; if it stays held, use Re-check attack.')).toBeVisible();
   expect(repairCalls()).toEqual([
     { sessionId: 's1', instanceId: 'local-1', requestId: expect.any(String), targetUid: 'u5' },
   ]);
 });
+
+describe('#620 review 8: the escape record repair preview and record', () => {
+  const showPlayer = (player: Record<string, unknown>, shipDamage: Record<string, unknown>) => {
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 3, shipDamage } as never);
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([{ uid: 'u5', sessionId: 's1', displayName: 'Reporter', role: 'player', seatId: null,
+        activeConsoleRoleId: null, connected: true, joinedAt: '2026-01-01T00:01:00.000Z', ...player }] as never);
+      return vi.fn();
+    });
+    renderConsole();
+  };
+  const destroyed = { damagedSystemIds: [], destroyed: true };
+
+  it('previews clearing a re-roled player whose new ship is in play (S1)', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain', replacementRoleId: 'doctor', replacementStatus: null,
+      escapeStateMalformed: true, escapeStateMalformedShipId: 'dione' }, { dione: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
+    expect(within(panel).getByRole('button', {
+      name: "ARE YOU SURE? // Clear Reporter's escape record: no lost ship is still theirs" })).toBeVisible();
+  });
+
+  it('does not offer a repair the server would refuse as unclear', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain', activeConsoleRoleId: 'admiral', escapeStateMalformed: true },
+      { dione: destroyed, aegis: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    expect(panel).toHaveTextContent(
+      'Reporter holds more than one lost ship and the record names neither, so the repair cannot tell which escape to restore.');
+    expect(within(panel).getByRole('button', { name: 'Repair escape record' })).toBeDisabled();
+  });
+
+  it('shows the facilitator the last repair: when, what it did and the record it replaced (N2)', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain',
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 },
+      escapeRepair: { requestId: 'repair-1', outcome: 'restored', shipId: 'dione',
+        replaced: '{"status":"pending","revision":"two"}', actorUid: 'gm-2', cycle: 3,
+        recordedAt: '2026-12-03T14:00:00.000Z' } }, { dione: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    expect(panel).toHaveTextContent(
+      'Escape record repaired in Cycle 3 // returned to the escape choice for the Dione. ' +
+      'Replaced record: {"status":"pending","revision":"two"}');
+    expect(within(panel).getByRole('region', { name: 'Decision attribution' }))
+      .toHaveTextContent('Decision actor // facilitator // gm-2');
+    expect(within(panel).queryByRole('button', { name: 'Repair escape record' })).toBeNull();
+  });
+});
+
 const repairCalls = () =>
   commandTransport.calls.filter((call) => call.callable === 'repairCrewEscapeRecord').map(({ payload }) => payload);
 

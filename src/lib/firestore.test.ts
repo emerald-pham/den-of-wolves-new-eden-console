@@ -5352,6 +5352,39 @@ it('marks a stored escape record that no longer reads on the GM roster, and only
   expect(cleared).not.toHaveProperty('escapeStateMalformed');
 });
 
+// Review 8 N1/N2 (#620): the roster reads escape records with the server's own
+// parser, and carries the facilitator's last repair of one.
+it('flags exactly the escape records the server refuses and carries the last repair', () => {
+  const callbacks: Array<(snapshot: unknown) => void> = [];
+  vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, callback: unknown) => {
+    callbacks.push(callback as (snapshot: unknown) => void);
+    return vi.fn();
+  }) as never);
+  const onPlayers = vi.fn();
+  subscribeSessionPlayers('escape-parity', onPlayers, vi.fn());
+  const fled = { status: 'fled', shipId: 'dione', destructionEventId: 'riot-9', revision: 2 };
+  const repair = { requestId: 'repair-1', outcome: 'restored', shipId: 'dione', replaced: '{"status":"fled"}',
+    actorUid: 'gm-1', cycle: 3, recordedAt: '2026-12-03T14:00:00.000Z' };
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    docs: [
+      { id: 'null-flee', data: () => ({ role: 'player', displayName: 'Null flee',
+        escapeState: { ...fled, fleeRequestId: null } }) },
+      { id: 'named-ship', data: () => ({ role: 'player', displayName: 'Named ship',
+        escapeState: { status: 'pending', shipId: 'quellon', revision: 'two' } }) },
+      { id: 'repaired', data: () => ({ role: 'player', displayName: 'Repaired', escapeState: fled, escapeRepair: repair }) },
+      { id: 'bad-repair', data: () => ({ role: 'player', displayName: 'Bad repair', escapeRepair: { outcome: 'restored' } }) },
+    ],
+  });
+  const [nullFlee, namedShip, repaired, badRepair] = onPlayers.mock.lastCall?.[0] as Record<string, unknown>[];
+  expect(nullFlee).toMatchObject({ escapeStateMalformed: true });
+  expect(nullFlee).not.toHaveProperty('escapeState');
+  // The repair's preview needs the ship an unreadable record still names.
+  expect(namedShip).toMatchObject({ escapeStateMalformed: true, escapeStateMalformedShipId: 'quellon' });
+  expect(repaired).toMatchObject({ escapeState: fled, escapeRepair: repair });
+  expect(badRepair).not.toHaveProperty('escapeRepair');
+});
+
 it('keeps pending re-role history but strips every stale active authority pointer', () => {
   const callbacks: Array<(snapshot: unknown) => void> = [];
   vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, callback: unknown) => {

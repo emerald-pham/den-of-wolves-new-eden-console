@@ -190,3 +190,21 @@ it('shows no face for another ship\'s loss, or before the face reaches the conso
   renderRoute();
   expect(screen.queryByText(/rolled/)).not.toBeInTheDocument();
 });
+
+// Review 8 N2 (#620): the crew member reads why their escape screen came back.
+it('tells the crew member this cycle that the facilitator repaired their escape record, and what it is now', () => {
+  useSessionStore.getState().setSession({ ...session, currentTurn: 2 } as never);
+  useSessionStore.getState().setMe({ ...player, escapeRepair: { requestId: 'repair-1', outcome: 'restored',
+    shipId: 'aegis', replaced: '{}', actorUid: 'gm1', cycle: 2, recordedAt: '2026-12-03T14:00:00.000Z' } } as never);
+  renderRoute();
+  expect(screen.getByRole('status', { name: 'Escape record repair' })).toHaveTextContent(
+    'The facilitator repaired your escape record in Cycle 2. It is back to your escape from the AEGIS.');
+});
+
+it('says nothing of a repair from an earlier cycle', () => {
+  useSessionStore.getState().setSession({ ...session, currentTurn: 3 } as never);
+  useSessionStore.getState().setMe({ ...player, escapeRepair: { requestId: 'repair-1', outcome: 'restored',
+    shipId: 'aegis', replaced: '{}', actorUid: 'gm1', cycle: 2, recordedAt: '2026-12-03T14:00:00.000Z' } } as never);
+  renderRoute();
+  expect(screen.queryByRole('status', { name: 'Escape record repair' })).toBeNull();
+});
