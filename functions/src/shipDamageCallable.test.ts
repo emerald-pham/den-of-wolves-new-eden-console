@@ -1412,3 +1412,16 @@ it('shows the facilitator the Nebula die and the crew its result when damage set
     candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-2',
       rolls: expect.arrayContaining([{ id: 'dione-die', face: 4, result: 'success', audience: 'gm' }]) })]) } });
 });
+
+it('keeps the GM repair ruling and the committed repair in one facilitator-only detail receipt (#115)', async () => {
+  const { repairAllShipDamage } = await import('./index');
+  const requestId = 'repair-detail-1';
+  const committed = await repairAllShipDamage.run(request({ ...data, requestId, expectedRevision: 0 }));
+  expect(mock.set).toHaveBeenCalledWith(`sessions/s1/actionAuditDetails/${requestId}`, {
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'repair-damage', requestId,
+    revision: 1, resolutionSource: 'facilitator', audience: 'facilitator',
+    choice: { shipId: 'aegis' },
+    result: committed,
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+  });
+});

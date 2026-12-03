@@ -245,3 +245,17 @@ it.each([
   expect(mock.delete).not.toHaveBeenCalled();
   expect(mock.documents).toEqual(before);
 });
+
+it('keeps the ruling and its committed call in one facilitator-only detail receipt (#115)', async () => {
+  const committed = await authorFacilitatorRuleCall.run(request());
+  expect(mock.documents.get('sessions/s1/actionAuditDetails/call-1')).toEqual({
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'facilitator-rule-call',
+    requestId: 'call-1', revision: 1, resolutionSource: 'facilitator', audience: 'facilitator',
+    choice: {
+      ambiguity: baseData.ambiguity, source: baseData.source, decision: baseData.decision,
+      audience: 'gm-only', recipientUid: null, supersedesCallId: null,
+    },
+    result: committed,
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+  });
+});

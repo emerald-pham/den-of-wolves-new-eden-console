@@ -291,6 +291,8 @@ type Advance = Readonly<{
   classifyReplay?: (reply: CounterReply) => CommandReplayAudit;
   /** An action that writes no standardized audit. */
   unaudited?: boolean;
+  /** #115: the action declares its facilitator detail with its audit instead of returning it from the step. */
+  declaredDetail?: boolean;
   /** The expected revision an action supplies apart from its fingerprint's. */
   suppliedRevision?: number | null;
   /** An action that refuses a stale view outright instead of storing a stale reply. */
@@ -429,7 +431,11 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         createdAt: h.serverTimestamp(),
         isReply: isCounterReply,
         ...(options.unaudited ? {} : {
-          audit: { action: 'fighter-construction', classifyReplay: options.classifyReplay ?? classifyCounterReplay },
+          audit: {
+            action: 'fighter-construction', classifyReplay: options.classifyReplay ?? classifyCounterReplay,
+            ...(options.declaredDetail
+              ? { detail: (reply: CounterReply) => ({ choice: command.payload, result: reply }) } : {}),
+          },
         }),
         ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
         ...(options.unboundRecords ? { unboundRecords: options.unboundRecords } : {}),
@@ -486,7 +492,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
             writes,
             audit: {
               revision: revision + 1, actorRoleId: 'wing-commander', phase: 'active',
-              detail: { choice: command.payload, result: reply },
+              ...(options.declaredDetail ? {} : { detail: { choice: command.payload, result: reply } }),
             },
           };
         },
@@ -759,6 +765,30 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         action: 'fighter-construction', revision: 1, actorRoleId: 'wing-commander', phase: 'active',
       });
       // A replay never writes the facilitator detail.
+      expect(await h.read(paths().detail)).toBeUndefined();
+    });
+
+    it('an action that declares its detail backfills a missing facilitator detail once from its bound receipt on replay (#115)', async () => {
+      await advance({ declaredDetail: true });
+      const committedDetail = await h.read(paths().detail);
+      expect(committedDetail).toMatchObject({ choice: { step: 1 }, result: committed, revision: 1 });
+      // A receipt committed before the action wrote its detail.
+      await h.remove(paths().detail);
+
+      await expect(advance({ declaredDetail: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().detail)).toEqual({ ...committedDetail, createdAt: expect.anything() });
+    });
+
+    it('an action that declares its detail writes none for a stale reply, and a preflight leaves a missing one to the transaction (#115)', async () => {
+      await h.seed(paths().session, { counter: 0, revision: 3 });
+      await expect(advance({ declaredDetail: true })).resolves.toMatchObject({ outcome: 'stale' });
+      await expect(advance({ declaredDetail: true })).resolves.toMatchObject({ outcome: 'replayed' });
+      expect(await h.read(paths().detail)).toBeUndefined();
+
+      await h.remove(paths().receipt);
+      await advance({ declaredDetail: true, expectedRevision: 3 });
+      await h.remove(paths().detail);
+      await expect(advance({ declaredDetail: true, expectedRevision: 3, preflight: true })).resolves.toBeUndefined();
       expect(await h.read(paths().detail)).toBeUndefined();
     });
 
