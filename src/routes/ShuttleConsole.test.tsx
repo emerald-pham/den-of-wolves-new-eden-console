@@ -3801,6 +3801,33 @@ it('offers no transfer to a seated player whose only claim to the printed role i
   expect(within(control).queryByRole('button', { name: 'Reclaim control' })).not.toBeInTheDocument();
 });
 
+// R5R-N2: the Press Officer is the one role the server reads from an active
+// console (`shuttleOwnerRoleForPlayer`), so a Press Officer seated that way is
+// the SNN Press shuttle's printed owner and may take it back.
+it('offers Reclaim control to a Press Officer seated by console when another player holds the Press shuttle', () => {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', activeRoleIds: ['admiral', 'executive-officer'], pressEnabled: true,
+    shuttleDockings: [{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }],
+    shuttleVisitLog: [{ id: 'visit-press', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked',
+      occurredAt: 'SESSION START' }],
+    shuttleControl: { 'snn-press-shuttle': {
+      shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'former-press', holderUid: 'former-press',
+      revision: 2,
+    } },
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  state.setMe({ ...state.me!, uid: 'u1', displayName: 'Press Officer', assignedRoleId: null,
+    activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1' });
+  render(<MemoryRouter initialEntries={['/shuttles/snn-press-shuttle']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(within(control).getByRole('button', { name: 'Reclaim control' })).toBeInTheDocument();
+});
+
 it('offers Reclaim control to the current printed owner, not the stale custody owner, after a role swap', async () => {
   const user = userEvent.setup();
   const state = useSessionStore.getState();
