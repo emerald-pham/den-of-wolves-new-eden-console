@@ -169,9 +169,15 @@ export default function JumpDriveConsole({
 
   const blocked = !presentationOnly && (!access.writable || consoleLocked);
   const exactEmergencyRetry = attempt?.emergency === true;
+  const pursuitEmergencyOffered = pursuitValue !== undefined && pursuitValue >= 10 &&
+    pursuitEmergencyWindowStatus === 'offered';
   const emergencyAvailable = !blindMode && (exactEmergencyRetry || (!emergencyJumpUsed &&
-    ((pursuitValue !== undefined && pursuitValue >= 10 && pursuitEmergencyWindowStatus === 'offered') ||
-      Boolean(lastFailureRequestId))));
+    (pursuitEmergencyOffered || Boolean(lastFailureRequestId))));
+  const emergencyRefusedAsUsed = emergencyJumpUsed && !exactEmergencyRetry &&
+    (pursuitEmergencyOffered || pursuitEmergencyWindowStatus === 'awaiting-gm-decision' || Boolean(lastFailureRequestId));
+  const emergencyCause = exactEmergencyRetry ? '' : pursuitEmergencyOffered
+    ? ' The facilitator offered it because the pursuit track reached 10.'
+    : lastFailureRequestId ? ' It is open because this ship\u2019s last jump failed.' : '';
   const disabled = blocked || pending || (lockoutActive && !attempt);
   const editingDisabled = presentationOnly ? pending : blocked || pending || attempt !== null ||
     (lockoutActive && !emergencyAvailable);
@@ -289,7 +295,8 @@ export default function JumpDriveConsole({
 
       {pursuitEmergencyWindowStatus === 'awaiting-gm-decision' && !exactEmergencyRetry && (
         <p className="jump-drive__notice" role="status" aria-label="Pursuit emergency decision">
-          Pursuit emergency // waiting for the facilitator to offer an emergency jump.
+          Pursuit emergency // the pursuit track reached 10 and Wolf forces surround this part of the fleet.
+          {' '}The facilitator decides whether to offer an emergency jump. If the facilitator declines, the game ends in failure.
         </p>
       )}
 
@@ -420,7 +427,20 @@ export default function JumpDriveConsole({
           (!attempt && (power < 100 || !charged))}
         onClick={() => void submitJump()}
       >{pending ? blindMode ? 'Blind jumping…' : 'Jumping…' : attempt?.emergency ? 'Emergency jump pending' : attempt ? attempt.blind ? 'Retry blind-jump confirmation' : 'Retry jump confirmation' : blindMode ? 'Blind jump' : `Jump to ${destination}`}</button>
+      {emergencyRefusedAsUsed && (
+        <p className="jump-drive__blind-help decision-guidance" role="note" aria-label="Emergency jump">
+          Emergency jump // this ship has already used its one emergency jump this game.
+        </p>
+      )}
+      {emergencyAvailable && !blindMode && (
+        <p className="jump-drive__blind-help decision-guidance" id={`${id}-emergency-help`}>
+          Emergency jump // once per game for this ship; no drive charge is needed. Lock a system a short, medium or
+          {' '}long jump away. It spends all {fuel} fuel aboard, damages the jump drive, then damages half of the
+          {' '}ship{'\u2019'}s other undamaged consoles, rounded up, by damage card draw.{emergencyCause}
+        </p>
+      )}
       {emergencyAvailable && !blindMode && <button
+        aria-describedby={`${id}-emergency-help`}
         ref={emergencyLaunchRef}
         className="cic-action-button jump-drive__launch jump-drive__emergency"
         type="button"
