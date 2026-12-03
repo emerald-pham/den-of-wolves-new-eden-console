@@ -2644,6 +2644,22 @@ describe('players', () => {
     )));
   });
 
+  // #620: a malformed crew escape record is repaired only by the facilitator's
+  // callable (repairCrewEscapeRecord) inside a server transaction. No client,
+  // the facilitator included, writes a player's escape record directly.
+  it('denies every client write to a player\'s escape record, the facilitator\'s included', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), `${SESSION}/players/alice`), {
+        escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 'two' },
+      });
+    });
+    const repaired = { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 };
+    await assertFails(updateDoc(doc(as('gm1'), `${SESSION}/players/alice`), { escapeState: repaired }));
+    await assertFails(updateDoc(doc(as('gm1'), `${SESSION}/players/alice`), { escapeState: null }));
+    await assertFails(updateDoc(doc(as('alice'), `${SESSION}/players/alice`), { escapeState: repaired }));
+    await assertFails(updateDoc(doc(as('alice'), `${SESSION}/players/alice`), { escapeState: null }));
+  });
+
   it('cannot self-register without redeeming a join code through the callable', async () => {
     await assertFails(
       setDoc(doc(as('bob'), `${SESSION}/players/bob`), {
