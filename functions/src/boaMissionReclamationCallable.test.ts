@@ -14,6 +14,7 @@ const mock = vi.hoisted(() => {
   const get = vi.fn(async (target: { path: string }) => {
     if (target.path.endsWith('/missionOpportunities') ||
         target.path.endsWith('/boaMissionReclamationChoices') ||
+        target.path.endsWith('/boaMissionReclamationClearedChoices') ||
         // A fleet-group collection read answers with every stored group (#647).
         target.path.endsWith('/fleetGroups')) {
       const prefix = `${target.path}/`;
@@ -229,6 +230,87 @@ describe('Boa mission reclamation callables', () => {
     seedDealtMissionStart();
     await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
       lapsedChoices: [{ missionOpportunityId: ARRIVAL, taskOpportunityId: 'L-1', reason: 'location-changed' }],
+    });
+  });
+
+  // #620: a fleet regroup retired the arrival the Recycler had picked a task on, and
+  // its pick could not carry over to the arrival the site keeps.
+  it('tells the Recycler this cycle that a regroup cleared their pick, and why', async () => {
+    const clearance = (opportunityId: string, fields: Fields = {}) => put(
+      `sessions/s1/boaMissionReclamationClearedChoices/${opportunityId}`, {
+        type: 'boa-mission-reclamation-cleared-choice', sessionId: SESSION, opportunityId, keptOpportunityId: ARRIVAL,
+        actorUid: ACTOR, opportunityTaskId: 'L-2', chart: 'A', coordinate: '5143', siteCode: 'L', groupId: 'fleet-1',
+        reason: 'kept-arrival-has-choice', clearedCycle: 2, clearedByRequestId: 'regroup-1', clearedAt: 'server-time',
+        ...fields });
+    clearance('arrival-fleet-2-A-5143');
+    clearance('arrival-fleet-3-A-5143', { clearedCycle: 1 });
+    clearance('arrival-fleet-4-A-5143', { actorUid: 'someone-else' });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      clearedChoices: [{ missionOpportunityId: 'arrival-fleet-2-A-5143', siteName: 'Active Wolf Outpost',
+        coordinate: '5143', taskOpportunityId: 'L-2', reason: 'kept-arrival-has-choice' }],
+    });
+  });
+
+  // #620 risk review 7 (D7-S3): parts of a split fleet may not communicate, so the
+  // line reaches the Recycler only while Boa is with the part that holds that system.
+  it('tells the Recycler about a cleared pick only while Boa is with the part that holds that system (#620, D7-S3)', async () => {
+    const clearance = (opportunityId: string, fields: Fields) => put(
+      `sessions/s1/boaMissionReclamationClearedChoices/${opportunityId}`, {
+        type: 'boa-mission-reclamation-cleared-choice', sessionId: SESSION, opportunityId, keptOpportunityId: opportunityId,
+        actorUid: ACTOR, opportunityTaskId: 'D-1', chart: 'A', coordinate: '6837', siteCode: 'D', groupId: 'fleet-2',
+        reason: 'site-mission-started', clearedCycle: 2, clearedByRequestId: 'regroup-1', clearedAt: 'server-time',
+        ...fields });
+    // P4: the Shepherd's part regrouped at 6837 while Boa's part is at 5143.
+    clearance('arrival-fleet-2-A-6837', {});
+    // Another part's regroup at Boa's own system, before any partition joined them.
+    clearance('arrival-fleet-3-A-5143', { coordinate: '5143', siteCode: 'L', groupId: 'fleet-3' });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      clearedChoices: [],
+    });
+  });
+
+  // #620 risk review 7 (D7R-N3): the lineage keeps the line inside the part; the
+  // coordinate keeps it to the system Boa is at, even for the Recycler's own part.
+  it('keeps the Recycler\'s own part\'s cleared line for the system Boa is at (#620, D7R-N3)', async () => {
+    put('sessions/s1/boaMissionReclamationClearedChoices/arrival-fleet-2-A-6837', {
+      type: 'boa-mission-reclamation-cleared-choice', sessionId: SESSION, opportunityId: 'arrival-fleet-2-A-6837',
+      keptOpportunityId: 'arrival-fleet-1-A-6837', actorUid: ACTOR, opportunityTaskId: 'D-1', chart: 'A',
+      coordinate: '6837', siteCode: 'D', groupId: 'fleet-1', reason: 'site-mission-started', clearedCycle: 2,
+      clearedByRequestId: 'regroup-1', clearedAt: 'server-time' });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      clearedChoices: [],
+    });
+    put('sessions/s1/serverState/navigation', {
+      shipGalacticCoordinates: { capybara: '6837', aegis: '6837' }, revision: 5,
+    });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      clearedChoices: [expect.objectContaining({ missionOpportunityId: 'arrival-fleet-2-A-6837', coordinate: '6837' })],
+    });
+  });
+
+  // #620 risk review 7 (D7-S2): Boa is offered only what the deal accepts for a merged fleet.
+  it('offers and accepts no task at a site a part absorbed into the Recycler\'s group already started (#620, D7-S2)', async () => {
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', memberUids: [ACTOR], vesselIds: ['capybara', 'aegis'], mergedGroupIds: ['fleet-2'],
+    });
+    put('sessions/s1/missionStartSnapshots/arrival-fleet-2-A-5143', { type: 'away-mission-start-snapshot' });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      opportunities: [],
+    });
+    await expect(callables.chooseBoaMissionReclamationOpportunity(request({ ...command, requestId: 'boa-lineage-played' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.documents.has(`sessions/s1/boaMissionReclamationChoices/${ARRIVAL}`)).toBe(false);
+    expect(mock.documents.has('sessions/s1/commandReceipts/boa-lineage-played')).toBe(false);
+  });
+
+  it('offers no task at a site the parent fleet had played before Boa\'s part split off (#620, D7R-N1)', async () => {
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', memberUids: [ACTOR], vesselIds: ['capybara', 'aegis'],
+      inheritedMissionStartIds: ['arrival-fleet-3-A-5143'],
+    });
+    put('sessions/s1/missionStartSnapshots/arrival-fleet-3-A-5143', { type: 'away-mission-start-snapshot' });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      opportunities: [],
     });
   });
 

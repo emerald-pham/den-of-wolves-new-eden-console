@@ -56,6 +56,49 @@ it('mounts the facilitator partition confirmation but hides notes when context g
   expect(screen.queryByRole('button', { name: 'Send group note' })).toBeNull();
 });
 
+// #620: when parts rejoin at a printed mission system, the confirmation names each
+// arrival it retired, why, and what happened to a Boa pick on it.
+it('names each retired mission arrival and why in the facilitator partition notice', async () => {
+  mocks.confirm.mockResolvedValue({ status: 'committed', navigationRevision: 2, groupIds: ['fleet-1', 'fleet-3'],
+    retiredArrivals: [
+      { retiredOpportunityId: 'arrival-fleet-2-A-6837', keptOpportunityId: 'arrival-fleet-1-A-6837',
+        fromGroupId: 'fleet-2', groupId: 'fleet-1', coordinate: '6837', siteCode: 'D',
+        siteName: 'Abandoned Explorer Outpost', sourceShipId: 'shepherd', sourceCycle: 4,
+        reason: 'group-holds-arrival', boaPick: 'carried' },
+      { retiredOpportunityId: 'arrival-fleet-4-A-8378-cycle-4', keptOpportunityId: 'arrival-fleet-3-A-8378-cycle-4',
+        fromGroupId: 'fleet-4', groupId: 'fleet-3', coordinate: '8378', siteCode: 'J', siteName: 'Unstable Star',
+        sourceShipId: 'quellon', sourceCycle: 4, reason: 'site-mission-started', boaPick: 'cleared' },
+    ] });
+  seed('gm'); render(<FleetGroupWorkspace />);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm separated fleet groups' }));
+  const notice = await screen.findByText(/Current ship positions confirmed/);
+  expect(notice).toHaveTextContent(/fleet-2 away mission arrival at 6837 \(Abandoned Explorer Outpost\), from the SHEPHERD, was retired: fleet group fleet-1 already holds an arrival there/);
+  expect(notice).toHaveTextContent(/pending Boa choice moved to the kept arrival/);
+  expect(notice).toHaveTextContent(/fleet-4 away mission arrival at 8378 \(Unstable Star\), from the QUELLON, was retired: fleet group fleet-3 already started this system’s away mission/);
+  expect(notice).toHaveTextContent(/pending Boa choice was cleared/);
+});
+
+// #620 risk review 7 (D7-N2): a lineage retirement credits the part that started the
+// mission, and an every-cycle site is closed for this cycle only.
+it('credits the part that started the mission when a lineage retirement is named', async () => {
+  mocks.confirm.mockResolvedValue({ status: 'committed', navigationRevision: 2, groupIds: ['fleet-1'],
+    retiredArrivals: [
+      { retiredOpportunityId: 'arrival-fleet-1-A-6837', keptOpportunityId: 'arrival-fleet-2-A-6837',
+        fromGroupId: 'fleet-1', groupId: 'fleet-1', coordinate: '6837', siteCode: 'D',
+        siteName: 'Abandoned Explorer Outpost', sourceShipId: 'aegis', sourceCycle: 4,
+        reason: 'site-mission-started', boaPick: 'cleared' },
+      { retiredOpportunityId: 'arrival-fleet-1-A-8378-cycle-3', keptOpportunityId: 'arrival-fleet-2-A-8378-cycle-4',
+        fromGroupId: 'fleet-1', groupId: 'fleet-1', coordinate: '8378', siteCode: 'J', siteName: 'Unstable Star',
+        sourceShipId: 'aegis', sourceCycle: 3, reason: 'site-mission-started', boaPick: 'none' },
+    ] });
+  seed('gm'); render(<FleetGroupWorkspace />);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm separated fleet groups' }));
+  const notice = await screen.findByText(/Current ship positions confirmed/);
+  expect(notice).toHaveTextContent(/at 6837 \(Abandoned Explorer Outpost\), from the AEGIS, was retired: fleet group fleet-2 already started this system’s away mission, so no second one is dealt\./);
+  expect(notice).toHaveTextContent(/only while Boa is with fleet group fleet-1 at this system/);
+  expect(notice).toHaveTextContent(/at 8378 \(Unstable Star\), from the AEGIS, was retired: fleet group fleet-2 already started this system’s away mission, so no second one is dealt this cycle\./);
+});
+
 it('shares only a known coordinate to selected ships from the fresh current-group projection', async () => {
   seed(); render(<FleetGroupWorkspace />);
   const system = await screen.findByLabelText('Scanned system to share');

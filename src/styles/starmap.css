@@ -847,3 +847,12 @@
 [data-motion='reduce'] .starmap__link--selected {
   animation: none;
 }
+
+/* Ticket 617: on a phone at 200% text a node's coordinate (UNKNOWN) and code (START) stop
+   where they fit its square, with its inset at the default-text size; each vw value is at
+   least the rem size on a 320px phone, so default text is unchanged. */
+@media (max-width: 42rem) {
+  .starmap__node { padding: min(0.3rem, 4.8px); }
+  .starmap__node-coordinate { font-size: min(0.6875rem, 3.5vw); }
+  .starmap__node-code { font-size: min(0.82rem, 4.2vw); }
+}

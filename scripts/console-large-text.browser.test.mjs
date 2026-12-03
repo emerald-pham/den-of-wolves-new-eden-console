@@ -13,6 +13,7 @@ import test, {after, before} from 'node:test';
 import {createServer, preview} from 'vite';
 import {chromium, webkit} from 'playwright';
 import {optionalProofEngine} from './proof-tooling-browser-lifecycle.mjs';
+import {READABLE_TEXT, measureWordBreaks, shownSplit, unhyphenatedSplits} from './large-text-measure.mjs';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -118,64 +119,6 @@ const WHOLE_WORD_LABELS = ['.jump-drive__power-scale span', '.jump-drive__teleme
 const HEADINGS_AND_BUTTONS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', '.console-workspace__eyebrow', 'button'].join(',');
 // Everything a player reads as a heading, control or label.
 const HEADINGS_CONTROLS_AND_LABELS = [WHOLE_WORD_LABELS, HEADINGS_AND_BUTTONS, 'label'].join(',');
-
-// Each word split across lines inside the visible matches of `selector`, with the
-// character positions where a new line starts. A break straight after a written
-// hyphen (or soft hyphen) is a hyphenation point. Any other break counts as one
-// only when the engine still makes it with anywhere-breaking switched off, which
-// leaves hyphenation as its only way into a word.
-async function measureWordBreaks(page, selector, within = '.console-workspace') {
-  return page.evaluate(({selector, within}) => {
-    const visible = (element) => {
-      const style = getComputedStyle(element);
-      const box = element.getBoundingClientRect();
-      return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 2 && box.height > 2;
-    };
-    const lineStarts = (node, start, length) => {
-      const starts = [];
-      let top = null;
-      for (let index = start; index < start + length; index += 1) {
-        const range = document.createRange();
-        range.setStart(node, index);
-        range.setEnd(node, index + 1);
-        const rect = range.getClientRects()[0];
-        if (!rect || rect.width === 0) continue;
-        if (top !== null && Math.abs(rect.top - top) > 2) starts.push(index - start);
-        top = rect.top;
-      }
-      return starts;
-    };
-    const splits = [];
-    for (const element of document.querySelectorAll(selector)) {
-      if (!element.closest(within) || !visible(element)) continue;
-      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        for (const match of node.data.matchAll(/\S+/g)) {
-          const breaks = lineStarts(node, match.index, match[0].length);
-          if (breaks.length === 0) continue;
-          const written = breaks.filter((at) => /[-\u2010\u00ad]/.test(match[0][at - 1]));
-          const rest = breaks.filter((at) => !written.includes(at));
-          let hyphenated = [];
-          if (rest.length > 0) {
-            const previous = [element.style.overflowWrap, element.style.wordBreak];
-            element.style.setProperty('overflow-wrap', 'normal', 'important');
-            element.style.setProperty('word-break', 'normal', 'important');
-            const kept = lineStarts(node, match.index, match[0].length);
-            [element.style.overflowWrap, element.style.wordBreak] = previous;
-            hyphenated = rest.filter((at) => kept.includes(at));
-          }
-          const label = element.textContent.trim().replace(/\s+/g, ' ').slice(0, 40);
-          splits.push({word: match[0], label, tag: element.tagName.toLowerCase(),
-            breaks, hyphenationPoints: [...written, ...hyphenated]});
-        }
-      }
-    }
-    return splits;
-  }, {selector, within});
-}
-
-const shownSplit = ({tag, label, word, breaks}) =>
-  `${tag} "${label}": "${breaks.reduce((text, at, index) => `${text.slice(0, at + index * 3)} / ${text.slice(at + index * 3)}`, word)}"`;
 
 // Width a select needs to show an option as its current choice: the same control,
 // sized to that one option, measured by the engine outside the page layout.
@@ -1054,10 +997,6 @@ async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sf
   }
 }
 
-const READABLE_TEXT = ['h1', 'h2', 'h3', 'h4', 'h5', 'p', 'li', 'label', 'strong', 'span', 'dt', 'dd', 'button', 'summary'].join(',');
-const unhyphenatedSplits = (splits) => splits
-  .filter(({breaks, hyphenationPoints}) => breaks.some((at) => !hyphenationPoints.includes(at)));
-
 test('at 320x844 with 200% text, the candidate preparation panel keeps whole words', async () => {
   let split = [];
   await withHarnessPanel('candidate', NARROW_PHONE, '.candidate-preparation h2', async (page) => {
@@ -1114,6 +1053,11 @@ const DIALOGS = [
   {name: 'stale-seat-intervention', route: '/roles', dialog: '.role-seat-intervention',
     state: gmPreparedSession({}, [{id: 'admiral', roleId: 'admiral', label: 'Admiral', status: 'claimed', holderUid: 'another-player'}]),
     open: (page) => page.getByRole('button', {name: /CLEAR STALE HOLDER/}).first().click()},
+  // #617 gaps: the facilitator's own read/write control opens the confirmation on the observer
+  // route. It captures the claimed GM instance from the store; the callable runs only on confirm.
+  {name: 'observer-write-confirmation', route: '/ships/aegis/observer', dialog: '.gm-write-confirm',
+    state: {...gmPreparedSession(), mode: 'console', lastRoute: '/ships/aegis/observer'},
+    open: (page) => page.getByRole('button', {name: 'GM ship console read write access'}).click()},
 ];
 
 // Text inside the open dialog that reaches past it, past the viewport or past a box that clips it,
@@ -3652,3 +3596,289 @@ test('at default text size on 320 and 390 px phones, each facilitator fleet card
   }
   assert.deepEqual(problems, [], problems.join('\n'));
 });
+
+// #617 gaps (from the #617 large-text lane): the facilitator replays the current cycle
+// transmission with the console's own "Replay last transmission // GM only" control, which runs
+// in the browser alone, and on phones at 200% text the transmission's overlines, header, slide
+// and readouts keep whole words and show their text in full inside the phone.
+const GM_REPLAY = {name: 'gm-replay', route: '/gm', ready: '.gm-console .ship-console__name',
+  state: gmPreparedSession({turnStartAnnouncement: {turn: 3, survivorPopulation: 41250, revision: 1}})};
+const TRANSMISSION = '.intrusion--fleet .intrusion__signal';
+
+async function transmissionProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
+    await withConsolePage(GM_REPLAY, viewport, async (page) => {
+      await page.getByRole('button', {name: 'Replay last transmission // GM only'}).click();
+      await page.locator(TRANSMISSION).waitFor({state: 'visible', timeout: 10_000});
+      await page.screenshot({path: `${EVIDENCE}/gm-replay-${engineName}-${viewport.width}-root32.png`});
+      const split = unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, TRANSMISSION));
+      const clipped = await page.locator(TRANSMISSION).evaluate((console_) => {
+        const found = [];
+        const ownText = (part) => [...part.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+        const frame = console_.getBoundingClientRect();
+        for (const part of console_.querySelectorAll('*')) {
+          if (!ownText(part)) continue;
+          const box = part.getBoundingClientRect();
+          if (box.width <= 2) continue;
+          const text = `"${part.textContent.trim().slice(0, 32)}"`;
+          if (part.scrollWidth > part.clientWidth + 1) found.push(`${text} shows ${part.clientWidth}px of ${part.scrollWidth}px`);
+          else if (box.left < Math.max(0, frame.left) - 1 || box.right > Math.min(innerWidth, frame.right) + 1) {
+            found.push(`${text} spans ${Math.round(box.left)}-${Math.round(box.right)}px outside the transmission ${Math.round(frame.left)}-${Math.round(frame.right)}px`);
+          }
+        }
+        return found;
+      });
+      problems.push(...[...split.map(shownSplit), ...clipped].map((problem) => `${engineName} ${viewport.width}px: ${problem}`));
+    }, {rootFontSize: '32px', engine, sfMonoWidth});
+  }
+  return problems;
+}
+
+test('on 320, 360 and 390 px phones with 200% text and Safari\'s SF Mono width, the replayed cycle transmission keeps whole words and shows its text in full (#617)', async () => {
+  const problems = await transmissionProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320, 360 and 390 px phones with 200% text, the replayed cycle transmission keeps whole words and shows its text in full (#617)',
+  async () => {
+    const problems = await transmissionProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617 gaps: a sweep of the facilitator console at 320 and 390 px with 200% text, at rest and
+// with a Wolf attack's current choices on screen. Headings, labels, legends, terms and buttons
+// keep whole words; a break straight after a slash is allowed.
+const GM_LABELS = [TITLES_AND_HEADINGS, 'label', 'legend', 'dt', 'th', 'button', 'summary'].join(',');
+const GM_SWEEP_SCENES = [GM_CONSOLE, GM_HOLD];
+
+async function gmSweepProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const scene of GM_SWEEP_SCENES) {
+    for (const viewport of [NARROW_PHONE, PHONE]) {
+      await withConsolePage(scene, viewport, async (page) => {
+        if (scene.live) await applyLiveState(page, scene.live);
+        if (scene === GM_HOLD) await page.locator('.gm-wolf-decisions').first().waitFor({state: 'visible', timeout: 10_000});
+        await page.screenshot({path: `${EVIDENCE}/gm-sweep-${scene.name}-${engineName}-${viewport.width}-root32.png`, fullPage: true});
+        const split = unhyphenatedSplits(await measureWordBreaks(page, GM_LABELS, '.gm-console'))
+          .filter(({word, breaks}) => breaks.some((at) => word[at - 1] !== '/'));
+        problems.push(...split.map((entry) => `${engineName} ${scene.name} ${viewport.width}px: ${shownSplit(entry)}`));
+      }, {rootFontSize: '32px', engine, sfMonoWidth});
+    }
+  }
+  return [...new Set(problems)];
+}
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, the facilitator console\'s headings and labels keep whole words (#617)', async () => {
+  const problems = await gmSweepProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320 and 390 px phones with 200% text, the facilitator console\'s headings and labels keep whole words (#617)',
+  async () => {
+    const problems = await gmSweepProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617 gaps: on the expanded observer DRADIS at 200% text on phones, the decorative
+// "DRADIS // ORIENTATION LOCKED" label never runs under or over the Close DRADIS control.
+async function dradisLabelProblems(engine, engineName, rootFontSize = '32px') {
+  const problems = [];
+  const scene = DRADIS_EFFECT_SCENES.find(({name}) => name === 'observer-dradis');
+  for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
+    await withConsolePage(scene, viewport, async (page) => {
+      await page.getByRole('button', {name: 'Zoom into DRADIS panel'}).first().click();
+      await page.getByRole('button', {name: 'Close DRADIS'}).waitFor({state: 'visible', timeout: 5_000});
+      await page.screenshot({path: `${EVIDENCE}/observer-dradis-label-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+      const found = await page.evaluate(() => {
+        const label = document.querySelector('.ship-plot .dradis-label');
+        const close = document.querySelector('.ship-plot .ship-plot__close');
+        if (!label || !close) return ['the DRADIS label or Close DRADIS is not shown'];
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const lines = [...range.getClientRects()].filter((rect) => rect.width > 1);
+        const button = close.getBoundingClientRect();
+        const overlaps = lines.some((line) => line.left < button.right && line.right > button.left
+          && line.top < button.bottom && line.bottom > button.top);
+        const text = label.textContent.trim();
+        return overlaps ? [`"${text}" overlaps Close DRADIS (${lines.map((line) => `${Math.round(line.left)}-${Math.round(line.right)}x${Math.round(line.top)}-${Math.round(line.bottom)}`).join(', ')} against ${Math.round(button.left)}-${Math.round(button.right)}x${Math.round(button.top)}-${Math.round(button.bottom)})`] : [];
+      });
+      problems.push(...found.map((problem) => `${engineName} ${viewport.width}px root ${rootFontSize}: ${problem}`));
+    }, {rootFontSize, engine});
+  }
+  return problems;
+}
+
+test('on 320, 360 and 390 px phones with 200% text, the expanded observer DRADIS label stays clear of Close DRADIS (#617)', async () => {
+  const problems = await dradisLabelProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320, 360 and 390 px phones with 200% text, the expanded observer DRADIS label stays clear of Close DRADIS (#617)',
+  async () => {
+    const problems = await dradisLabelProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617 gaps, round 2: at default text the expanded observer DRADIS label stays clear of Close
+// DRADIS on phones too (WebKit overlapped them at 320px).
+test('on 320, 360 and 390 px phones at default text, the expanded observer DRADIS label stays clear of Close DRADIS (#617)', async () => {
+  const problems = await dradisLabelProblems(browser, 'chromium', '16px');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320, 360 and 390 px phones at default text, the expanded observer DRADIS label stays clear of Close DRADIS (#617)',
+  async () => {
+    const problems = await dradisLabelProblems(webkitBrowser, 'webkit', '16px');
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617 gaps, round 2: the replayed cycle transmission plays over the screen and takes no input,
+// so a player can read it only if each of its slides is on screen in full. On phones at 200% text
+// every line of the overlines, header, slide and readouts stays inside the phone's height.
+async function transmissionHeightProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
+    await withConsolePage(GM_REPLAY, viewport, async (page) => {
+      await page.getByRole('button', {name: 'Replay last transmission // GM only'}).click();
+      const console_ = page.locator('.turn-start-announcement__console');
+      await console_.waitFor({state: 'visible', timeout: 10_000});
+      const slides = Number(await console_.getAttribute('data-slide-count'));
+      for (let slide = 0; slide < slides; slide += 1) {
+        await page.locator(`.turn-start-announcement__console[data-slide="${slide}"]`).waitFor({state: 'attached', timeout: 10_000});
+        await page.waitForTimeout(600);
+        await page.screenshot({path: `${EVIDENCE}/gm-replay-height-${engineName}-${viewport.width}x${viewport.height}-slide${slide}-root32.png`});
+        const found = await page.locator(TRANSMISSION).evaluate((signal) => {
+          const ownText = (part) => [...part.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+          const off = [];
+          for (const part of [signal, ...signal.querySelectorAll('*')]) {
+            if (!ownText(part)) continue;
+            const range = document.createRange();
+            range.selectNodeContents(part);
+            for (const line of [...range.getClientRects()].filter((rect) => rect.width > 1 && rect.height > 1)) {
+              if (line.top < -1 || line.bottom > innerHeight + 1) {
+                off.push(`"${part.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}" has a line at ${Math.round(line.top)}-${Math.round(line.bottom)}px in a ${innerHeight}px screen`);
+                break;
+              }
+            }
+          }
+          return off;
+        });
+        problems.push(...found.map((problem) => `${engineName} ${viewport.width}x${viewport.height} slide ${slide + 1}: ${problem}`));
+      }
+    }, {rootFontSize: '32px', engine, sfMonoWidth});
+  }
+  return problems;
+}
+
+test('on 320, 360 and 390 px phones with 200% text and Safari\'s SF Mono width, every slide of the replayed cycle transmission is on screen in full (#617)', async () => {
+  const problems = await transmissionHeightProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320, 360 and 390 px phones with 200% text, every slide of the replayed cycle transmission is on screen in full (#617)',
+  async () => {
+    const problems = await transmissionHeightProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617 gaps, round 2: the pinned fleet ticker never covers readable or interactive content on
+// phones at 200% text. At the top of the facilitator console and of a ship console nothing is
+// under it, each heading, paragraph and list item brought into view lands below it (the page's
+// scroll padding), and Tab moves keyboard focus through the route without stopping under it.
+const SHIP_CONSOLE = {name: 'admiral-ship', route: '/ships/aegis/roles/admiral',
+  state: {...preparedSession('admiral'), lastRoute: '/ships/aegis/roles/admiral'}, ready: '.ship-console__name'};
+
+async function tickerCoverProblems(engine, engineName) {
+  const problems = [];
+  for (const scene of [GM_CONSOLE, SHIP_CONSOLE]) {
+    for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
+      await withConsolePage(scene, viewport, async (page) => {
+        const where = `${engineName} ${scene.name} ${viewport.width}x${viewport.height}`;
+        const found = await page.evaluate(async () => {
+          const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const ticker = () => document.querySelector('.fleet-broadcast')?.getBoundingClientRect();
+          const covers = (box, under) => box.top < under.bottom - 0.5 && box.bottom > under.top + 0.5 &&
+            box.left < under.right - 0.5 && box.right > under.left + 0.5;
+          const ownText = (part) => [...part.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+          const name = (part) => `${part.tagName.toLowerCase()} "${part.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}"`;
+          const content = [...document.querySelectorAll('main *')].filter((part) => !part.closest('.app-header, .fleet-broadcast') &&
+            (ownText(part) || part.matches('button, a[href], input, select, textarea, summary')) &&
+            part.getBoundingClientRect().height > 2 && getComputedStyle(part).visibility !== 'hidden');
+          const off = [];
+          scrollTo(0, 0);
+          await frame();
+          if (!ticker() || ticker().height === 0) return ['no pinned ticker'];
+          for (const part of content) if (covers(part.getBoundingClientRect(), ticker())) off.push(`at the top, ${name(part)} is under the ticker`);
+          for (const part of content.filter((part) => part.matches('h1, h2, h3, h4, h5, p, li, dt, dd, legend'))) {
+            part.scrollIntoView({block: 'start'});
+            await frame();
+            const box = part.getBoundingClientRect();
+            if (box.height <= innerHeight - ticker().bottom && covers(box, ticker())) {
+              off.push(`brought into view, ${name(part)} spans ${Math.round(box.top)}-${Math.round(box.bottom)}px under the ticker (to ${Math.round(ticker().bottom)}px)`);
+            }
+          }
+          scrollTo(0, 0);
+          return off;
+        });
+        problems.push(...found.map((problem) => `${where}: ${problem}`));
+        await page.evaluate(() => {
+          const first = [...document.querySelectorAll('main button, main a[href], main select, main input, main textarea, main summary')]
+            .find((element) => element.getBoundingClientRect().height > 0 && !element.disabled);
+          first?.focus();
+        });
+        for (let press = 0; press < 80; press += 1) {
+          await page.keyboard.press(engineName === 'webkit' ? 'Alt+Tab' : 'Tab');
+          if (!await page.evaluate(() => Boolean(document.activeElement?.closest('main')))) break;
+          const covered = await underTicker(page);
+          if (covered) problems.push(`${where}: Tab leaves ${covered}`);
+        }
+      }, {rootFontSize: '32px', engine});
+    }
+  }
+  return [...new Set(problems)];
+}
+
+test('on 320, 360 and 390 px phones with 200% text, the pinned ticker never covers the facilitator or ship console (#617)', async () => {
+  const problems = await tickerCoverProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320, 360 and 390 px phones with 200% text, the pinned ticker never covers the facilitator or ship console (#617)',
+  async () => {
+    const problems = await tickerCoverProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617 gaps, round 2: the facilitator console sweep extends from headings and labels to its body
+// text and numeric counters. On 320 and 390 px phones at 200% text, paragraphs, list items, terms,
+// table cells, links and counters keep whole words and whole numbers (2,500 stays on one line);
+// a break straight after a slash is allowed.
+const GM_BODY = [READABLE_TEXT, 'td', 'a', 'em', 'small', 'output', 'time', 'b'].join(',');
+
+async function gmBodySweepProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const scene of GM_SWEEP_SCENES) {
+    for (const viewport of [NARROW_PHONE, PHONE]) {
+      await withConsolePage(scene, viewport, async (page) => {
+        if (scene.live) await applyLiveState(page, scene.live);
+        if (scene === GM_HOLD) await page.locator('.gm-wolf-decisions').first().waitFor({state: 'visible', timeout: 10_000});
+        const split = unhyphenatedSplits(await measureWordBreaks(page, GM_BODY, '.gm-console'))
+          .filter(({word, breaks}) => breaks.some((at) => word[at - 1] !== '/'));
+        problems.push(...split.map((entry) => `${engineName} ${scene.name} ${viewport.width}px: ${shownSplit(entry)}`));
+      }, {rootFontSize: '32px', engine, sfMonoWidth});
+    }
+  }
+  return [...new Set(problems)];
+}
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, the facilitator console\'s body text and counters keep whole words and numbers (#617)', async () => {
+  const problems = await gmBodySweepProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320 and 390 px phones with 200% text, the facilitator console\'s body text and counters keep whole words and numbers (#617)',
+  async () => {
+    const problems = await gmBodySweepProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });

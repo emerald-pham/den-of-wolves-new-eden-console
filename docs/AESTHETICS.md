@@ -1172,7 +1172,14 @@ its hold notice at 5vw and its Wolf card and modifier labels at 4.5vw. The AEGIS
 coordinate readout is never narrower than its coordinates, so the digit bank
 moves to the next row rather than overlapping them. The rendered checks lay
 pages out at SF Mono's width in Chromium with a local monospace face scaled to
-that advance.
+that advance. Where a fix must leave default text untouched but cannot fit one
+`min()` value, use a container query in `rem` (container queries resolve `rem`
+against the enlarged root, media queries do not): the facilitator console's
+identity panel (`gm-console`, under 15rem), the fleet transmission overlay
+(under 16rem) and a fleet card (under 11rem) reflow only at enlarged text on
+phones. The transmission takes no input, so every slide fits the screen there.
+The expanded DRADIS moves its orientation label below Close DRADIS under 20rem,
+which also covers a 320px phone at default text.
 The endgame debrief applies the same rule to its dialog gutters, its route and
 survivor-ledger insets, and Continue's padding and cover bands, so its words and
 survivor counts stay whole on a 320px phone and a short landscape phone keeps at

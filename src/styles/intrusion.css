@@ -397,6 +397,38 @@
     grid-template-columns: 1fr;
     gap: 0.7rem;
   }
+
+  /* Ticket 617: on a phone at 200% text the transmission stays inside the screen. Its
+     column never grows past the phone, its gutters stop at their default-text size, the
+     sequence (TRANSMISSION 01 / 04) wraps at its spaces, and each slide's display text
+     stops where its longest word (CYCLE, SURVIVORS, OBJECTIVE, AUTHORIZED) still fits a
+     320px phone in SF Mono. Each vw value is at least the rem size at 320px, so default
+     text is unchanged. */
+  .intrusion {
+    grid-template-columns: minmax(0, 1fr);
+    padding: min(1.5rem, 24px);
+  }
+  .turn-start-announcement__console { padding: clamp(min(1rem, 16px), 3vw, min(2rem, 32px)); }
+  .turn-start-announcement__sequence { white-space: normal; }
+  .turn-start-announcement__turn { font-size: clamp(min(2.5rem, 20vw), 9vw, 7rem); }
+  .turn-start-announcement__population,
+  .turn-start-announcement__survive { font-size: clamp(min(2.25rem, 12vw), 8vw, 6.2rem); }
+  .turn-start-announcement__message { font-size: clamp(min(1.15rem, 11vw), 3.4vw, 2.65rem); }
+}
+
+/* Ticket 617: the fleet transmission takes no input, so on a phone at enlarged text every
+   slide fits the screen. The overlay is fixed to the viewport, so as a size container it
+   lays out exactly as before; under 16rem of content width it is a phone at enlarged text
+   (at default text a 320px phone leaves it 272px). The overlines take their own line
+   height, and the console's gaps, header and slide stop taking height beyond their text. */
+.intrusion--fleet { container: fleet-transmission / size; }
+@container fleet-transmission (width < 16rem) {
+  .intrusion--fleet .intrusion__signal .cic-overline { display: block; line-height: 1.3; }
+  .turn-start-announcement__console { gap: 8px; padding-block: 12px; }
+  .turn-start-announcement__header { gap: 2px; padding-bottom: 6px; }
+  .turn-start-announcement__slide { min-height: 0; }
+  .turn-start-announcement__readouts { gap: 6px; padding-top: 6px; }
+  .turn-start-announcement__readout { gap: 2px; }
 }
 
 @keyframes cic-transmission {

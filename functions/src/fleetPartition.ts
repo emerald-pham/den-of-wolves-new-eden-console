@@ -6,7 +6,8 @@ export interface PartitionMember { readonly uid: string; readonly groupId: strin
 
 /** A facilitator confirms physical partitions after movement; no client chooses its audience. */
 export function planFleetPartition(navigation: NavigationState, groups: readonly FleetGroupRecord[],
-  members: readonly PartitionMember[], activeVesselIds: readonly string[], leftPlay: ShipLeftPlay = () => false) {
+  members: readonly PartitionMember[], activeVesselIds: readonly string[], leftPlay: ShipLeftPlay = () => false,
+  startedMissionIds: ReadonlySet<string> = new Set()) {
   const vesselIds = groups.flatMap(group => group.vesselIds);
   const memberIds = groups.flatMap(group => group.memberUids);
   if (!groups.length || groups.some(group => !fleetGroupRecord(group) || !/^fleet-[1-9][0-9]*$/.test(group.id)) ||
@@ -41,11 +42,20 @@ export function planFleetPartition(navigation: NavigationState, groups: readonly
       if (typeof coordinate !== 'string' || !isStarSystemCoordinate(coordinate)) throw new Error('Fleet partition ship coordinates are malformed.');
       byCoordinate.set(coordinate, [...(byCoordinate.get(coordinate) ?? []), vesselId]);
     }
+    // #620 (D7R-N1, coordinator ruling): a lineage gets what an unsplit fleet would, so a part
+    // split off keeps the sites its fleet had played (its own, its absorbed parts' and what it had
+    // inherited), fixed at the split: the parent's later starts are not the new part's history.
+    const parentLineage = new Set([group.id, ...(group.mergedGroupIds ?? [])]);
+    const parentHistory = [...new Set([...(group.inheritedMissionStartIds ?? []),
+      ...[...startedMissionIds].filter(startId => parentLineage.has(/^arrival-(fleet-[1-9][0-9]*)-/.exec(startId)?.[1] ?? ''))])]
+      .sort();
     const partitions = [...byCoordinate.values()].map((ids, index) => {
       const id = index === 0 ? group.id : allocate();
       const inherited = [...(group.mergedGroupIds ?? [])].filter(alias => alias !== id);
+      const history = index === 0 ? [...(group.inheritedMissionStartIds ?? [])] : parentHistory;
       return { id, vesselIds: ids, memberUids: [] as string[], memberShipIds: {} as Record<string, string>,
-        ...(inherited.length ? { mergedGroupIds: [...new Set(inherited)] } : {}) };
+        ...(inherited.length ? { mergedGroupIds: [...new Set(inherited)] } : {}),
+        ...(history.length ? { inheritedMissionStartIds: history } : {}) };
     });
     for (const member of members.filter(member => member.groupId === group.id)) {
       const partition = member.shipId === null ? partitions[0] : partitions.find(part => part.vesselIds.includes(member.shipId!));
