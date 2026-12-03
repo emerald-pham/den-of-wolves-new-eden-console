@@ -32,7 +32,7 @@
     "test:pc10-3:mission-reconnect": "node scripts/test-pc10-3-mission-reconnect.emulator.mjs",
     "test:pc10-3:attack-reconnect": "node scripts/test-pc10-3-attack-reconnect.emulator.mjs",
     "test:pc10-6:nebula": "node scripts/test-pc10-6-nebula.emulator.mjs",
-    "test:proof-preflight": "node scripts/proof-test-invocation.mjs -- node --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs",
+    "test:proof-preflight": "node scripts/proof-test-invocation.mjs -- node --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs",
     "proofs:affected": "node scripts/proofs-affected.mjs",
     "test:proof-redalert-browser": "node --test scripts/proof-tooling-redalert.browser.test.mjs",
     "test:pc10-1:emulator": "npm run emulators:configure -- auto && node scripts/test-pc10-scientist-fieldwork.emulator.mjs && node scripts/test-pc10-1-candidate-discovery.emulator.mjs && node scripts/test-pc10-1-fieldwork-reload-reconnect.emulator.mjs",
