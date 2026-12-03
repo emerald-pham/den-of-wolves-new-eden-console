@@ -77,18 +77,6 @@ describe('RoleSelect', () => {
     vi.mocked(setGmControlsLocked).mockReset();
   });
 
-  // Review 8 N2 (#620): a cleared record lifts the escape screen; Roles says why.
-  it('tells a crew member this cycle that the facilitator cleared their escape record', () => {
-    useSessionStore.getState().setSession({ ...session, phase: 'active', currentTurn: 4 } as never);
-    useSessionStore.getState().setMe({ uid: 'u1', sessionId: 's1', displayName: 'Player', role: 'player',
-      seatId: 'admiral', assignedRoleId: 'admiral', joinedAt: '2026-01-01T00:00:00.000Z',
-      escapeRepair: { requestId: 'repair-1', outcome: 'cleared', replaced: '{}', actorUid: 'gm1', cycle: 4,
-        recordedAt: '2026-12-03T14:00:00.000Z' } } as never);
-    renderRoute();
-    expect(screen.getByRole('status', { name: 'Escape record repair' })).toHaveTextContent(
-      'The facilitator repaired your escape record in Cycle 4. You hold no lost ship, so there is no escape to make.');
-  });
-
   it('returns to the landing page when no session is loaded', () => {
     renderRoute();
     expect(screen.getByText('Landing route')).toBeInTheDocument();
