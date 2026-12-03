@@ -94,7 +94,8 @@ vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({
   getFirestore: () => mock.db,
   FieldValue: { delete: () => 'delete-field', serverTimestamp: () => 'server-time' },
-  Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
+  // A class, so the member session read's `instanceof Timestamp` checks run (#613 loss face).
+  Timestamp: class Timestamp { static now() { return { toMillis: () => Date.now() }; } },
 }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
@@ -107,7 +108,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({
   onSchedule: (_schedule: string, handler: (event: unknown) => unknown) => ({ run: handler }),
 }));
 
-import { attemptNebulaJump, getNebulaJumpWorkspace, jumpShip } from './index';
+import { attemptNebulaJump, getCurrentMemberSession, getNebulaJumpWorkspace, jumpShip } from './index';
 import { sessionDebriefProjection } from './sessionDebrief';
 
 const NEBULA = '0408'; // Chart A Deep Nebula (O).
@@ -1078,5 +1079,44 @@ describe('Each ship rolls its Deep Nebula die in the open (613-A-parity)', () =>
     expect(JSON.stringify(member)).not.toMatch(HIDDEN);
     expect(sessionDebriefProjection(debrief, { groupId: 'fleet-2', vesselIds: ['quellon'] })?.candidate)
       .toEqual({ code: 'O', groups: [] });
+  });
+});
+
+// #613 loss face: once its ship is lost, the crew's console shows the loss
+// screen, which reads the member session, not the Nebula panel. That read
+// carries the crew's own open face, never the hidden calculation.
+describe('The crew of a ship lost in the Nebula reads the face that lost it (#613)', () => {
+  const SECRET = /scout|modifier|threshold|total|priorLoss|"die"/i;
+  const memberRead = async (uid: string) =>
+    ((await getCurrentMemberSession.run(call({ sessionId: 's1' }, uid))) as { session: Fields }).session;
+
+  it('gives the lost ship\'s crew its own face and printed rules edition, with no secret field', async () => {
+    scoutMarker('scan-1');
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+
+    const lostCrew = await memberRead('admiral-1');
+    expect(lostCrew.currentMemberNebulaLoss).toEqual({ shipId: 'aegis', face: 2, edition: 'home' });
+    expect(JSON.stringify(lostCrew.currentMemberNebulaLoss)).not.toMatch(SECRET);
+  });
+
+  it('names the Deluxe edition the loss was rolled under', async () => {
+    put('sessions/s1/serverState/candidates', { edition: 'deluxe' });
+    mock.randomInt.mockImplementation(() => 3);
+    await attempt('admiral-1');
+
+    expect((await memberRead('admiral-1')).currentMemberNebulaLoss)
+      .toEqual({ shipId: 'aegis', face: 3, edition: 'deluxe' });
+  });
+
+  it('gives no loss face to a crew whose ship is still in play, or reached New Eden', async () => {
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+    expect(await memberRead('dione-1')).not.toHaveProperty('currentMemberNebulaLoss');
+
+    for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5', 'scan-6', 'scan-7']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 6);
+    await attemptDione();
+    expect(await memberRead('dione-1')).not.toHaveProperty('currentMemberNebulaLoss');
   });
 });
