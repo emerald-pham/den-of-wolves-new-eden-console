@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
@@ -15,6 +15,12 @@ const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   boarding: 'Boarding Action',
   resolved: 'Attack complete',
 };
+
+/** A server timestamp may wrap after its date on a narrow screen, never inside its time (ticket 617). */
+function wrappableTime(time: string): ReactNode {
+  const at = time.indexOf('T');
+  return at < 0 ? time : <>{time.slice(0, at + 1)}<wbr />{time.slice(at + 1)}</>;
+}
 
 function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome']): string {
   const values: string[] = [];
@@ -105,7 +111,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
                 <span>{result.sourceId} → {result.contactReference}</span>
                 <span>{formatOutcome(result.outcome)}</span>
               </>}
-              <small>Committed {result.serverTime}</small>
+              <small>Committed {wrappableTime(result.serverTime)}</small>
             </li>
           ))}
         </ol>

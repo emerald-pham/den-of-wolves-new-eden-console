@@ -2517,6 +2517,40 @@ body {
 
 .gm-event-alert--critical p { margin: 0; }
 .gm-event-alert--critical p + p { margin-top: 0.4rem; }
+/* Long remedies read as sentences under the alert's capitalised first line (ticket 617). */
+.gm-event-alert--critical p + p {
+  font-size: 0.875rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* The facilitator's other event alerts (lost and stranded craft): the critical
+   alert's frame without the threat colour, under an amber overline, as the ship
+   console's lost-craft notice reads (ticket 617). */
+.gm-event-alert:not(.gm-event-alert--critical) {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--cic-rule);
+  background: color-mix(in srgb, var(--cic-void) 94%, transparent);
+  color: var(--cic-ink);
+}
+.gm-event-alert:not(.gm-event-alert--critical) p,
+.gm-event-alert:not(.gm-event-alert--critical) ul { margin: 0; }
+.gm-event-alert:not(.gm-event-alert--critical) > p:first-child {
+  color: var(--cic-amber);
+  font: 0.65rem/1.6 var(--cic-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.gm-event-alert:not(.gm-event-alert--critical) ul {
+  display: grid;
+  gap: 0.35rem;
+  padding-left: 1.1rem;
+  overflow-wrap: anywhere;
+}
 
 .gm-dradis {
   display: grid;
@@ -2923,7 +2957,7 @@ body {
 /* The contact address is one word: on a phone at enlarged text the access copy
    stops growing where the address still fits the panel, above its default-text
    size (ticket 617). */
-.settings-dialog__gm-access p { margin-top: 0.65rem; font-size: min(0.85rem, 5vw); }
+.settings-dialog__gm-access p { margin-top: 0.65rem; font-size: min(0.85rem, 4.8vw); }
 
 .settings-dialog__gm-access-status {
   color: var(--cic-ink) !important;
@@ -2974,7 +3008,9 @@ body {
   right: max(1rem, env(safe-area-inset-right));
   bottom: max(1rem, env(safe-area-inset-bottom));
   width: min(28rem, calc(100vw - max(1rem, env(safe-area-inset-left)) - max(1rem, env(safe-area-inset-right))));
-  max-height: calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom)));
+  /* At most half the screen, so the station chooser it clears always keeps the
+     other half, even at 200% text on a phone or in short landscape (ticket 617). */
+  max-height: min(calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))), 50dvh);
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -5407,10 +5443,21 @@ body {
 }
 
 @media (max-width: 520px) {
+  /* Beside the compass. At enlarged text the compass and its offset stop at their
+     default-text size, so the effects keep room for whole words (ticket 617). */
   .ship-plot > .dradis-effect-controls {
-    left: calc(max(0.75rem, env(safe-area-inset-left)) + 10.25rem);
+    left: calc(max(0.75rem, env(safe-area-inset-left)) + min(10.25rem, 164px));
     right: max(0.75rem, env(safe-area-inset-right));
     width: auto;
+    padding: min(0.65rem, 10.4px);
+  }
+  .ship-plot > .dradis-effect-controls .dradis-effect-controls__trigger {
+    padding: min(0.65rem, 10.4px);
+    font-size: min(1rem, 5vw);
+  }
+  .ship-plot > .dradis-effect-controls .dradis-effect-controls__title,
+  .ship-plot > .dradis-effect-controls .dradis-effect-controls__status {
+    font-size: min(0.62rem, 3.1vw);
   }
 }
 
@@ -5439,6 +5486,20 @@ body {
   height: 5.25rem;
   transform: rotateX(58deg) rotateZ(-18deg);
   transform-style: preserve-3d;
+}
+
+@media (max-width: 520px) {
+  /* The compass stops at its default-text size, leaving the effects beside it room (ticket 617). */
+  .ship-plot__compass {
+    width: min(9.5rem, 152px);
+    padding: min(0.55rem, 8.8px);
+    font-size: min(0.52rem, 2.6vw);
+    perspective: min(11rem, 176px);
+  }
+  .ship-plot__compass-rig {
+    width: min(7rem, 112px);
+    height: min(5.25rem, 84px);
+  }
 }
 
 .ship-plot__compass-ring,
@@ -6540,6 +6601,9 @@ body {
    in full below the header (ticket 655 B1). Either way the shared fleet ticker stays pinned at the
    top: it is release-critical and stays on every joined screen (docs/TICKER_BEHAVIOR.md). */
 @media (max-height: 42rem) and (min-width: 48.01rem) {
+  /* The resource column is about 141px at 844x390 with 200% text: its ruling
+     note stops where FACILITATOR: stays whole, above its default size (ticket 617). */
+  .ship-resources .ship-counter-ruling { font-size: min(0.875rem, 2.1vw); }
   /* Keyboard focus on any control, header controls included, stops below the
      pinned ticker (at most 3rem tall here), never under it (ticket 617). */
   html:has(.app-top-flow:not(:empty)),
@@ -7537,6 +7601,9 @@ body {
     padding: min(1rem, 16px);
   }
 
+  /* INFORMATIONAL stays whole in Safari on a 320px phone. */
+  .session-waiver__copy > p:last-child { font-size: min(0.875rem, 8vw); }
+
   .session-waiver__check {
     grid-column: 1;
   }
@@ -7935,6 +8002,14 @@ body {
 html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:not(:empty) {
   padding-right: calc(var(--ship-plot-widget-size) + max(0.75rem, env(safe-area-inset-right)) + 0.75rem);
 }
+/* The private loyalty card stays centred and narrows only where it would reach
+   under the plot fixed at the top right, as it does at 200% text (ticket 617). */
+@media (min-width: 42.01rem) and (min-height: 42.01rem) {
+  html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .private-loyalty-panel {
+    width: min(100% - 2rem, 42rem,
+      100% - 2 * (var(--ship-plot-widget-size) + max(0.75rem, env(safe-area-inset-right)) + 0.75rem));
+  }
+}
 @media (max-width: 42rem), (max-height: 42rem) {
   html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:not(:empty) {
     padding-top: calc(var(--console-plot-top) + var(--ship-plot-widget-size) + 0.75rem);
@@ -8008,4 +8083,30 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   .gm-console .presidential-election-workspace > section > h4,
   .gm-console .presidential-election-workspace h5 { font-size: min(0.8rem, 4.5vw); }
   .gm-console .presidential-election-workspace button { font-size: min(0.8rem, 7vw); }
+  /* Ticket 617, on 360 and 390px phones at 200% text. The Jump Drive's action
+     words (EMERGENCY, DESTINATION, COORDINATES) and the census readout's Civil
+     Unrest label, which wraps instead of being cut off, stay whole; each stops
+     growing at or above its default size on a 320px phone, as do the lost-craft
+     lists, the alert remedies and the facilitator's attack choices
+     (HUMMINGBIRD, FEATHERSTONEHAUGH, REPLACEMENT). */
+  .jump-drive__blind-toggle,
+  .jump-drive__launch { padding-inline: min(1rem, 16px); }
+  .jump-drive .cic-action-button { font-size: min(0.72rem, 5vw); }
+  .ship-census__counter { gap: min(0.7rem, 11.2px); }
+  .ship-census__counter .resource-label { font-size: min(1rem, 5vw); }
+  .ship-census__counter .resource-icon { width: min(1.1rem, 5.5vw); height: min(1.1rem, 5.5vw); }
+  .ship-census__counter > strong { font-size: min(1.1rem, 5.5vw); }
+  .ship-census__counter .overflow-ticker { white-space: normal; }
+  .ship-census__counter .overflow-ticker__track { width: auto; }
+  .ship-console__lost-craft ul { font-size: min(1rem, 5vw); }
+  /* The facilitator's column is about 170px here, so a long holder name
+     (FEATHERSTONEHAUGH) stays whole: the alert text grows only past its default
+     size where the screen allows, and its insets stop at their default size. */
+  .gm-event-alert:not(.gm-event-alert--critical) {
+    padding: min(0.75rem, 12px) min(1rem, 16px);
+    font-size: max(min(1rem, 4.4vw), min(1rem, 16px));
+  }
+  .gm-event-alert:not(.gm-event-alert--critical) ul { padding-left: min(1.1rem, 17.6px); }
+  .gm-event-alert--critical p + p { font-size: min(0.875rem, 5vw); }
+  .gm-console .gm-wolf-decisions { padding: min(0.8rem, 12.8px); font-size: min(0.875rem, 4.5vw); }
 }
