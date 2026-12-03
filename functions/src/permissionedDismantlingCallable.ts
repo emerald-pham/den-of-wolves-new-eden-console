@@ -479,8 +479,14 @@ function currentTargetPlayer(
   return currentTargetShipId(player, activeRoleIds) === targetShipId;
 }
 
-function requireActiveSession(session: DocumentSnapshot): void {
+/**
+ * The session exists, the caller has a player record in it, and it is in active
+ * play. A caller with no record is refused first, with the action's own actor
+ * refusal, so it learns nothing about the session's phase or its proposals (#660).
+ */
+function requireActiveSession(session: DocumentSnapshot, actor: DocumentSnapshot, nonMemberDenial: string): void {
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  if (!actor.exists) denied(nonMemberDenial);
   if (session.get('phase') !== 'active') {
     precondition('Permissioned dismantling is available only during active gameplay.');
   }
@@ -994,7 +1000,7 @@ export function createPermissionedDismantlingCallables(
       const [session, actor, proposalSnapshot, targetStateSnapshot, inboxSnapshot] = await Promise.all([
         tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef), tx.get(targetStateRef), tx.get(inboxRef),
       ]);
-      requireActiveSession(session);
+      requireActiveSession(session, actor, 'A connected active player is required to operate this engineering craft.');
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
         precondition('The server clock is unavailable.');
@@ -1117,7 +1123,7 @@ export function createPermissionedDismantlingCallables(
       const [session, actor, proposalSnapshot, consentSnapshot] = await Promise.all([
         tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef), tx.get(consentRef),
       ]);
-      requireActiveSession(session);
+      requireActiveSession(session, actor, 'Only a different active player currently assigned to the target ship may consent.');
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
         precondition('The server clock is unavailable.');
@@ -1247,7 +1253,7 @@ export function createPermissionedDismantlingCallables(
       const [session, actor, proposalSnapshot] = await Promise.all([
         tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef),
       ]);
-      requireActiveSession(session);
+      requireActiveSession(session, actor, 'Only a different active player currently assigned to the target ship may decline.');
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
         precondition('The server clock is unavailable.');
@@ -1306,14 +1312,15 @@ export function createPermissionedDismantlingCallables(
     const actorUid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const command = requireRevokeCommand(request.data);
     const sessionRef = doc(db, 'sessions/' + command.sessionId);
+    const actorRef = doc(db, 'sessions/' + command.sessionId + '/players/' + actorUid);
     const proposalRef = doc(db, proposalPath(command.sessionId, command.proposalId));
     const consentRef = doc(db, consentPath(command.sessionId, command.consentId));
     return db.runTransaction(async (rawTx) => {
       const tx = rawTx as Transaction;
-      const [session, proposalSnapshot, consentSnapshot] = await Promise.all([
-        tx.get(sessionRef), tx.get(proposalRef), tx.get(consentRef),
+      const [session, actor, proposalSnapshot, consentSnapshot] = await Promise.all([
+        tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef), tx.get(consentRef),
       ]);
-      requireActiveSession(session);
+      requireActiveSession(session, actor, 'Only the player who granted this consent may revoke it.');
       const proposal = proposalRecord(proposalSnapshot.data() ?? {});
       const consent = consentRecord(consentSnapshot.data() ?? {});
       if (proposal.sessionId !== command.sessionId || proposal.proposalId !== command.proposalId ||
@@ -1372,7 +1379,7 @@ export function createPermissionedDismantlingCallables(
         tx.get(sessionRef), tx.get(proposerRef), tx.get(proposalRef),
         tx.get(consentRef), tx.get(receiptRef),
       ]);
-      requireActiveSession(session);
+      requireActiveSession(session, proposer, 'Only the original engineering-craft proposer may apply this dismantling.');
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
         precondition('The server clock is unavailable.');
