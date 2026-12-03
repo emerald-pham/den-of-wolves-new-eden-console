@@ -4367,6 +4367,8 @@ it('#630 lists the craft lost with destroyed ships for the facilitator', async (
   useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2,
     lostShuttles: { 'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione',
       lostAt: '2026-09-24T19:00:00.000Z' } } } as never);
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
   renderConsole();
 
   const lost = await screen.findByRole('region', { name: 'Craft lost with destroyed ships' });
