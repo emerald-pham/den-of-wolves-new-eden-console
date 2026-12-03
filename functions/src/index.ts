@@ -863,6 +863,7 @@ import {
   FLEET_TICKER_PRIORITIES,
   fleetTickerAudienceHasSource,
   fleetTickerHasLiveSource,
+  mapFleetTickerStreams,
   publishFleetTicker,
   publishFleetTickerToStreams,
   recoverActivePressMessages,
@@ -1552,20 +1553,27 @@ function fleetTickerForMutation(
     : phase?.turn === turn ? `airspace:${turn}:${tickerAirspaceState(phase, now)}` : undefined;
   const currentState = currentSourceId
     ? reconcileFleetTicker(retireAirspaceFleetTicker(recovered, now, currentSourceId), now) : recovered;
+  // Every stream, each part of a split fleet included, takes the current copy (#645).
   let changed = false;
-  const updateCopy = (entry: FleetTickerMessage): FleetTickerMessage => {
-    if (entry.source !== 'automatic') return entry;
-    const text = entry.sourceId === TURN_ZERO_ATC_SOURCE_ID ? FLEET_TICKER_COPY.turnZero
-      : /^airspace:[1-9]\d*:restricted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceClosed
-      : /^airspace:[1-9]\d*:lifted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceOpen
-      : entry.text;
-    if (text === entry.text) return entry;
+  const updated = mapFleetTickerStreams(currentState, (stream) => {
+    let streamChanged = false;
+    const updateCopy = (entry: FleetTickerMessage): FleetTickerMessage => {
+      if (entry.source !== 'automatic') return entry;
+      const text = entry.sourceId === TURN_ZERO_ATC_SOURCE_ID ? FLEET_TICKER_COPY.turnZero
+        : /^airspace:[1-9]\d*:restricted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceClosed
+        : /^airspace:[1-9]\d*:lifted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceOpen
+        : entry.text;
+      if (text === entry.text) return entry;
+      streamChanged = true;
+      return { ...entry, text };
+    };
+    const current = stream.current ? updateCopy(stream.current) : null;
+    const queued = stream.queued.map(updateCopy);
+    if (!streamChanged) return stream;
     changed = true;
-    return { ...entry, text };
-  };
-  const current = currentState.current ? updateCopy(currentState.current) : null;
-  const queued = currentState.queued.map(updateCopy);
-  return changed ? { ...currentState, current, queued, revision: currentState.revision + 1 } : currentState;
+    return { ...stream, current, queued, revision: stream.revision + 1 };
+  });
+  return changed ? updated : currentState;
 }
 
 /**
