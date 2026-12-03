@@ -25,13 +25,17 @@ replacement role, seat or console, they belong to no part:
 | `broadcastAudience` | same | `{ vesselIds: [] }`, also before the stored ticker has its own parts |
 | Turn-start announcement, election, office holders | same | None |
 | DRADIS contact and pursuit emergency marker | same | None |
-| Group notes | `groupNoteAuthority` (#649) | Refused (unchanged) |
+| Group notes | `groupNoteAuthority` (#649) | Refused (unchanged); the facilitator is never held and keeps their own group's notes |
+| Press station | `refreshPresence` | Refused until placed ("Press opens once the facilitator places you in your part of the fleet.") |
 | Roster (`players`) | `firestore.rules` `isCurrentOperationalMember` | Denied; their own record stays readable |
 | Seats, crisis report, public grievances, damage cards, Press intake | `isReaderPartMember` (shared by every #649 helper) | Denied |
 | Crisis report written without an audience | `crisisReports` | Denied |
 | Shuttle routes, group events, attack view with a part | `isCurrentFleetGroupHistoryReader` | Denied |
+| Private discovery projection (`playerDiscoveries/{uid}`) | `playerDiscoveryProjection` (every writer) | Own knowledge only: the start coordinate and their own mission coordinates; no part's ships, pursuit score, candidate reveals or mission craft |
+| Fleet plot | `readFleetGroupNavigation` | Refused, like group notes |
 
-The rules predicate is `readerAwaitsPlacement`. It matches the server's
+The discovery writer reads "split" as more than one pursuit score (one per part). The rules
+predicate is `readerAwaitsPlacement`. It matches the server's
 `isUnplacedSplitJoiner`: a `player` with no assigned role, replacement role, seat or console in a
 session that has split, whose group does not hold every active ship. The projection passes
 `awaitingPlacement` in the member scope.
@@ -40,7 +44,13 @@ session that has split, whose group does not hold every active ship. The project
 joiner into the group holding their ship. From then on the projection and every rule use that
 group, so a late joiner placed in `fleet-2` reads no `fleet-1` roster, ticker,
 `broadcastAudience` or record. The header personnel count reopens when a held member is placed
-in the group they were already held in (`AppHeader`, `heldForPlacement`).
+in the group they were already held in (`AppHeader`, `heldForPlacement`), and so does the group
+panel's notes, plot and roster (`FleetGroupWorkspace` key).
+
+**Press holders have a part.** A held member cannot take the Press station, which would end the
+hold without the facilitator. A current Press holder (any member holding a console) is no late
+joiner for the replacement exemption, so a role on a ship in another part is refused. A past
+Press holder who released the station leaves no trace and still counts as a late joiner.
 
 **Small-craft Press entries.** `writePressLogEvent` now takes the command's session snapshot.
 `pressLogAudienceShipId` maps a small craft or Voyage 33-0 to the active ship it is docked at
@@ -60,6 +70,10 @@ snapshot.
   `applyCommissarPurge`, `addShipDamage`, `adjustShipPopulation`, `applyShipCounterSteps`,
   `runSmallShipMaintenance`, `runVoyage33Maintenance`, `runMaintenance`,
   `recordPresidentActionCommand`). Only small-craft entries change.
+- **Discovery projection:** `playerDiscoveryProjection` (`awaitsPlacement`), used by every
+  `writePlayerDiscoveryProjection` caller (join, resume, publish, role assignment). The
+  placement's own write carries the new role, so the placed member's projection is the part's.
+- **Callable:** `readFleetGroupNavigation` refuses a held member.
 - **Client:** `AppHeader` roster effect dependency.
 - Not changed: version, changelog, `firestore.indexes.json`, workflows, threat model.
 
@@ -73,18 +87,16 @@ snapshot.
 3. **No announcement, election or alarm while held.** These belong to a part; a held member has
    none. The DRADIS contact and pursuit emergency marker are hidden too.
 4. **The held member's own record stays readable.** It carries nothing about any part, and the
-   client needs it to see its placement.
-5. **A small craft without an active host keeps its own id.** No part holds that id while the
+   client needs it to see its placement. Their discovery projection likewise keeps the holding
+   group id, which their own record already names, but nothing of that group.
+5. **A held member keeps their own mission knowledge.** Coordinates they explored on a mission
+   are theirs, not a part's.
+6. **A small craft without an active host keeps its own id.** No part holds that id while the
    fleet is split, so the entry stays hidden until the parts rejoin.
-6. **Rejoined is the same as one part holding every active ship.** The rules use that test; the
+7. **Rejoined is the same as one part holding every active ship.** The rules use that test; the
    projection uses "one group". They differ only for a group with no ships, which the partition
    planner never writes.
 
-### Open items (outside the agreed seams)
+### Open items
 
-- **Discovery projection.** The join path writes the held member's `playerDiscoveries/{uid}` with
-  `fleet-1`'s ships and navigation, and later republishes keep it. The rule allows the read. A
-  repair belongs in the discovery producer, with the client's discovery listener restart.
-- **Fleet plot.** `readFleetGroupNavigation` returns `fleet-1`'s ship positions to a held
-  member, and `FleetGroupWorkspace` calls it for every member.
-- **`shipConfetti/{shipId}`** stays readable by any member (inventory minor item).
+- **`shipConfetti/{shipId}`** stays readable by any member; another lane owns it.

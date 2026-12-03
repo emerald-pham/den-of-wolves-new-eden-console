@@ -530,3 +530,43 @@ it.each(['__proto__', 'constructor', 'toString'])('projects reserved-name UID %s
   expect(own.knownCoordinates).toContain('4454');
   expect(own.knownCoordinates).not.toContain('5143');
 });
+
+// #654: while the fleet is split, a member who joined with no role, seat or
+// console waits in a holding area. The server keeps them in fleet-1 only as a
+// holding place, so their private discovery projection carries no part's ships,
+// pursuit, candidate reveals or mission craft, only their own knowledge.
+describe('the discovery projection of a member held for placement (#654)', () => {
+  const held = player({ fleetGroupId: 'fleet-1', assignedRoleId: null, replacementRoleId: null,
+    seatId: null, activeConsoleRoleId: null });
+  const reveals = [{ code: 'N' as const, title: 'Ring world sighted' }];
+  const withParts = (pursuitGroups: Record<string, number>) => ({
+    ...navigation, pursuitGroups, missionCommittedCraftIdsByHostShip: { dione: ['starlight'] },
+    missionExploredCoordinatesByUid: { newcomer: ['6798'] },
+  });
+
+  it('writes no part\'s data for a held member while the fleet is split', () => {
+    const set = vi.fn();
+    writePlayerDiscoveryProjection({ set }, firestore.doc('sessions/s1/playerDiscoveries/newcomer'), held,
+      withParts({ 'fleet-1': 2, 'fleet-2': 7 }), 4, ['dione'], reveals);
+    const written = set.mock.calls[0]?.[1] as Record<string, unknown>;
+
+    expect(written).toMatchObject({ groupId: 'fleet-1', fleetGroupVesselIds: [], revision: 4,
+      knownCoordinates: ['0000', '6798'], navigationLogs: [] });
+    for (const key of ['pursuitValue', 'candidateReveals', 'missionCommittedCraftIds', 'shipId', 'currentCoordinate']) {
+      expect(written).not.toHaveProperty(key);
+    }
+    expect(JSON.stringify(written)).not.toContain('dione');
+  });
+
+  it('keeps a roleless member\'s group data while the fleet is whole', () => {
+    expect(playerDiscoveryProjection(held, withParts({ 'fleet-1': 2 }), 4, ['dione', 'shepherd'], reveals, 'newcomer'))
+      .toMatchObject({ groupId: 'fleet-1', fleetGroupVesselIds: ['dione', 'shepherd'], pursuitValue: 2,
+        candidateReveals: reveals, missionCommittedCraftIds: ['starlight'] });
+  });
+
+  it('gives a placed late joiner their ship\'s part as before', () => {
+    expect(playerDiscoveryProjection(player({ fleetGroupId: 'fleet-2', replacementRoleId: 'shepherd-captain' }),
+      withParts({ 'fleet-1': 2, 'fleet-2': 7 }), 4, ['shepherd'], reveals, 'newcomer'))
+      .toMatchObject({ groupId: 'fleet-2', fleetGroupVesselIds: ['shepherd'], pursuitValue: 7, candidateReveals: reveals });
+  });
+});
