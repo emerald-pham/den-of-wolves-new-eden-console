@@ -60,9 +60,14 @@ and live-site gameplay are not part of this record.
   on phones and in short landscape the notice still covers the last station
   (typography mn-2, below).
 - **A mutiny no longer blocks the AEGIS riot.** A captain swap now moves the
-  swapped roles' craft custody to their new holders, and a custody left stale
-  by an earlier swap no longer refuses a riot die (#630; no changelog line, see
+  swapped roles' craft custody to their new holders, a retained craft's two
+  records move together, and a custody left stale by a swap under 0.5.91 no
+  longer refuses a die for the ship being destroyed. No changelog line: the
+  regression never shipped (#630, see
   [Mutiny custody repair](#mutiny-custody-repair)).
+- **The cycle advances past the airspace deadline while a craft is held by the
+  crew of a lost ship.** That craft stays with its holder; the other craft park
+  as before. A live 0.5.91 defect, found by risk review 5 (R5-P1, #662).
 - **Held late joiners read no part's candidate reveals** (#654, risk review 3
   of batch A, S10). Not player-visible: the console never showed them.
 
@@ -72,6 +77,8 @@ and live-site gameplay are not part of this record.
 |---|---|
 | `445495b94` | `package.json` and root lockfile 0.5.91 → 0.5.92 |
 | `194bcac90` | `src/changelog.ts` 0.5.92 entry (12 lines); the 0.5.91 entry is frozen under its version |
+| `99e7af418` | Changelog: the station chooser clearance is claimed only at the standard text size (typography mn-2) |
+| `19ba3d5ae` | Changelog: one line for #662, the cycle advancing past the airspace deadline while a craft is held by the crew of a lost ship (13 lines) |
 | none | CI fingerprint: already current at `6fd97838…`. The only CI-contract input changed since `main` is the `package.json` script `test:station-reselect:browser` (#502, `65388e391`); `be8ef4fc3` recorded the fingerprint after it, while merging batch A. The version bump is excluded by design |
 
 Progress: 715 done, 15 partial, 0 active, 21 missing, 0 blocked of 751
@@ -92,6 +99,7 @@ prompt status changed in this batch; ticket closeouts follow deployment.
 | #114 J1 Queryable action receipt metadata | [ticket-115](batch-c/ticket-115.md#j13--shuttle-service-is-the-service-shuttle-recharge-provisional) | J1.3 recharge detail; the nine `legacy-optional` revision rows now required | J1.3 reading provisional for the owner |
 | #654 Late joiners stay inside their own part (closed; S10) | [latejoin](fleet-split/latejoin.md) | Candidate workspace refused to a held member (`5400d6795`) | `getNebulaJumpWorkspace` and debrief candidate groups for a held reader are fixed only in batch B (#613, `7a706567a`), not in this candidate |
 | #651, #481 (closed; batch A test follow-ups) | handback | Risk review 4 (batch A) S1, N1–N3 coverage tests and registry prose | — |
+| #662 The ordinary airspace closure leaves a retained craft retained and lets the cycle advance | [Mutiny custody repair](#mutiny-custody-repair) | Met: `39cd1fe1b` red, `8741233ef` fix; `a70521078` refuses a retained craft out of step with its custody | No native runner reaches an airspace closure with a retained craft; proven by `airspaceClosureTaskHandlers` tests |
 
 ## Independent risk reviews
 
@@ -101,7 +109,9 @@ prompt status changed in this batch; ticket closeouts follow deployment.
 | 2 | `f4392f8ca` | Approved; R2-S1, R2-S2, R2-N1 | Repaired (`ticket/630-review-fixes-2`) |
 | 3 | `653fb75eb` | No blocker; R3-S1 (GM operability), R3-N1–N4 | R3-S1, N1, N2, N4 repaired (`ticket/635-release-clarity`); R3-N3 open |
 | 4 | `2dfab0bdc` | APPROVED, 0 blockers; R4-S1, R4-N1–N3. The reviewer checked that the commits after it, to `ba07784ed`, are release metadata and docs only | R4-S1 accepted as a known gap for 0.5.92 (below); R4-N1–N3 routed to batch D (#620) |
-| 5 | `1972825c8` | **Pending:** the mutiny custody repair (`8a662070a`, `c2ad64c54`, `1972825c8`) | — |
+| 5 | `1972825c8` | NOT APPROVED: blockers R5-B1, R5-B2; R5-S1; R5-N1–N3; R5-P1 (pre-existing, #662) | Fix round 1 (`39cd1fe1b`…`e0179753d`) |
+| 5, re-review 1 | `e0179753d` | NOT APPROVED: blocker R5R-B1 (introduced by the R5-B2 fix); R5R-N1–N3. Every R5 finding closed or acceptably decided | Fix round 2 (`56decc3d1`…`fe9849932`) |
+| 5, re-review 2 | `fe9849932` | **APPROVED**, 0 blockers; R5R2-N1–N3 (nits) | All three nits repaired in `f073f3b04`, `7b3a55d88`, `4c85f7ee7` (test and comment only). The commits after `fe9849932` to `4c85f7ee7` are runner, test and comment only |
 
 R4-S1 (should-fix): a member held for placement mid-split can still read the
 holding part's Deep Nebula results and debrief candidate groups through
@@ -165,6 +175,47 @@ mutinies in Cycles 5 and 6), and the craft runner passed both cases (#611
 coordinator's decision: the repair makes the entry's riot line hold after a
 captain swap.
 
+**Risk review 5 and its two fix rounds.** Every fix is a red test commit
+followed by a separate code commit; red evidence is in the lane's handback.
+
+| Finding | What it was | Repair |
+|---|---|---|
+| R5-B1 (blocker) | A swap rewrote a retained craft's control entry but not its retained record, leaving a state no action could repair (no advance, Wolf attack, boarding teams or scrap) | `804f3afe8` red, `d49ecf499`: `resolveShipMutiny` reads `retainedShuttles` (a malformed map refuses, nothing written) and sets the retained record's `holderUid` and `controlRevision` from the new control entry in the same update |
+| R5-B2 (blocker for 0.5.91 sessions) | The recorded-swap heal rewrote custody session-wide at any destruction, retained craft included | `927734360` red, `bf5875672`: the heal reads only craft docked at the ship being destroyed |
+| R5-S1 (should-fix) | Shuttle control offered Hand off and Reclaim to the stale custody owner, not the current printed owner | `33e5b9cf2` red, `7a8d28d21`: `ShuttleControl.tsx` decides from the player's current role; the facilitator step below covers sessions swapped under 0.5.91 |
+| R5-N1 | A swap during a pending departure or transit left that movement stale | `d49ecf499`: a pending (`requested`) departure is deleted, as a transfer does; a craft in transit keeps its holder, revision, departure and chain |
+| R5-N2 | Three gate mutations survived the suite | `927734360`: three parameterised `maintenanceCallable` cases, each killing its own mutant |
+| R5-N3 | The malformed `shuttleControl` refusal has no in-app recovery | Kept fail-closed: a recovery would need a new privileged custody write with its own review, and no app writer produces the state. Accepted by the reviewer |
+| R5-P1 (#662, pre-existing in 0.5.91) | The ordinary airspace closure threw for any retained standard craft, so the cycle could not advance past the deadline | `39cd1fe1b` red, `8741233ef`: `resolveAirspaceClosureShuttleParking` validates each retained entry against its custody, refuses a mismatch ("Retained craft do not match their current custody at airspace closure."), and treats valid retained craft as represented but not parked; the task handler's replay check excludes them |
+| R5R-B1 (blocker) | A two-ship Wolf attack wrote the later target's unhealed custody over the earlier target's healed one | `611e58b32` red, `31c8f3ebc`: the Wolf attack's multi-target merge (`advanceWolfAttackLifecycle`) takes only each destroyed ship's own craft (`affectedIds`) |
+| R5R-N1 | The #662 custody check had no negative test | `a70521078`: holder drift and revision drift each refuse with no document changed |
+| R5R-N2 | Shuttle control derived the player's role more loosely than the server | `a596b10f7` red, `6bfd30e29`: the role is `assignedRoleId`, or `press-officer` for a Press Officer seated by console, as the server's `shuttleOwnerRoleForPlayer` reads it |
+| R5R-N3 | A craft left out of a swap because it was in transit kept a stale stored owner | `d9ffc1e00` red, `a6b0af0ce`: its `ownerUid` moves to the role's new holder; holder, revision, departure and chain stay |
+| R5R2-N1–N3 | Lost-craft half of the R5R-B1 fix untested; no client test for the Press Officer branch; a detached test comment | `f073f3b04`, `7b3a55d88`, `4c85f7ee7` |
+
+**Callable and server changes in these rounds:** `resolveShipMutiny`
+(captain-swap custody, retained records, departures and transit),
+`retainedShuttleTransitionForDestruction` and every caller (the heal is
+scoped to the ship being destroyed), `advanceWolfAttackLifecycle` (the
+multi-target merge), and the airspace closure task handler (#662). The web
+client changed in Shuttle control. Authorization, `firestore.rules`, indexes
+and the callable list are unchanged.
+
+The lane's checks on `fe9849932`: Functions 6,394/6,394 with the strict test
+typecheck, rules 218/218, unit 4,576/4,576, lint 0 errors, both builds; on
+`4c85f7ee7` the touched suites (Shuttle console 106/106; Wolf boarding,
+airspace closure, mutiny and maintenance 276/276) and `tsc -b`. A rendered
+check of Shuttle control in the real app shell at phone, desktop and short
+landscape with 200% text showed the current Executive Officer's Reclaim
+topmost with no overflow, no transfer controls for the former Executive
+Officer, and the back links. Native: the craft runner passed on `fe9849932`
+(#611 `96yszb47Z7HauzS85dH7`, #606 `x9ItslFOxIROMsI0xfQu`), and the full Base
+game reached the debrief on `35fbf71fd` (session `UzagbpB2VW3M2JOMbt7P`,
+16:49–17:39Z, AEGIS role swap in Cycle 6, two split pursuit rulings). The
+earlier Base game stops on `e0179753d` and `fe9849932` were the specified
+#629/#655 split ruling pause and a runner ship-choice defect, both repaired in
+the runner (`56decc3d1`, `35fbf71fd`), not product defects.
+
 ## Recorded assumptions
 
 - **630-A1.** An unheld craft whose ship is destroyed, with no living ship of
@@ -206,7 +257,19 @@ From risk review 1 (N8, N9) and the review-fix lanes:
    facilitator tab may still offer Release range; the server refuses it while
    anyone operates the Battle Sheet.
 
-The changelog's facilitator line covers items 1, 2 and 3.
+5. **Sessions with a captain swap under 0.5.91** (R5-S1). After the deploy,
+   check each role-printed craft on any ship that had a captain swap under
+   0.5.91. Any transfer rewrites the craft's stored owner to the current role
+   holder. Either the current printed owner presses Reclaim control, which
+   0.5.92 now shows them, or the facilitator hands the craft off to the player
+   who should hold it. A hand-off to the player who already holds it is
+   refused ("That player already holds the shuttle"), so in that case the
+   facilitator hands it to anyone else and then back. This also covers chained
+   swaps and the scout taxi, Maliades, Macaw and Chacau panels, which still
+   read the stored owner, and a craft that was in transit during a swap.
+
+The changelog's facilitator line covers items 1, 2 and 3. Item 5 is a
+facilitator release step for the owner; it has no changelog line.
 
 ## Tests added, changed, skipped or deleted, and why
 
@@ -287,6 +350,38 @@ Existing tests changed, by lane:
   #646 holds the cycle advance while a lone ship sits elsewhere; confirming
   the partition instead would split Shepherd out of the attacked group the
   proof was written for.
+- **Risk review 5 rounds.** Tests added, each to prove its finding:
+  - `airspaceClosureTaskHandlers`: a retained craft stays retained and the
+    rest park (#662, red); holder and revision drift each refuse with nothing
+    written (R5R-N1, guards on existing code, each failing under its own
+    mutant).
+  - `ShuttleConsole.test.tsx`: the current printed owner is offered Reclaim
+    and the stale custody owner nothing (R5-S1, red); a player whose only
+    claim is an active console is offered no transfer (R5R-N2, red); a Press
+    Officer seated by console is offered Reclaim (R5R2-N2, red under a
+    mutant).
+  - `mutinyCallable`: a swap keeps a retained craft's records together,
+    clears its pending departure and leaves a craft in transit (R5-B1, R5-N1,
+    red).
+  - `maintenanceCallable`: the heal applies only to craft aboard the ship
+    being destroyed (R5-B2, red), and three gate cases (no resolved mutiny,
+    an acting appointment, a printed role on another ship), each killing its
+    own mutant (R5-N2).
+  - `wolfBoardingCallable`: a two-ship Wolf attack keeps a healed craft's
+    control and retained records together (R5R-B1, red), and keeps a craft
+    lost with the earlier target out of custody (R5R2-N1, red under a
+    mutant). `fe9849932` added non-null lookups for the strict test
+    typecheck.
+- **Changed in these rounds.** `d9ffc1e00` changed this lane's own R5-N1
+  test (`804f3afe8`): its in-transit craft was "untouched" and is now
+  expected to move only `ownerUid`, the behaviour re-review 1 asked for
+  (R5R-N3). The holder, revision, departure and chain assertions stay, in a
+  test-only commit before the code. `4c85f7ee7` moved a test comment back to
+  its own test. The Base game runner (`56decc3d1`) now rules on a pursuit
+  emergency that a confirmed split opens before advancing again, the
+  specified #629/#655 pause; `35fbf71fd` makes its emergency jump choose an
+  eligible ship, skipping a used or mutinous one as the server does, or has
+  the facilitator decline. No test was skipped or deleted.
 - **Batch A follow-ups and fixtures.** `App.test.tsx`'s Firestore mock gained
   `subscribeSessionPlayers` (`12b3063ea`); the fleet-groups runner's
   facilitator group-notes step matches main's batch A expectation after the
@@ -295,7 +390,8 @@ Existing tests changed, by lane:
 ## Follow-ups
 
 - #630: N1 (a multi-ship Wolf destruction can re-add custody for a craft lost
-  earlier in the same attack), N4 (preflight backfill spends a rate-limit
+  earlier in the same attack; the R5R-B1 filtered merge `31c8f3ebc` and its
+  test `f073f3b04` now cover this case, to be confirmed when #630 closes), N4 (preflight backfill spends a rate-limit
   token), N5 (maintenance pre-check order), N7 (cycle advance throws on an
   unprinted coordinate), an in-app repair for a malformed crew escape record,
   and re-verifying the retained-craft server re-dock.
@@ -308,6 +404,10 @@ Existing tests changed, by lane:
   part while split (from 0.5.91).
 - #654: the Nebula workspace and debrief candidate groups for a held reader
   land with batch B (#613).
+- Risk review 5: R5-N3 (no in-app recovery from a malformed `shuttleControl`;
+  a copy change to "nothing changed; the custody record needs repair" is a
+  small follow-up); the scout taxi, Maliades, Macaw and Chacau panels still
+  read the stored owner (covered by deploy window item 5).
 
 ## Release validation
 
