@@ -27,6 +27,28 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 715, partial: 15, active: 0, missing: 21, blocked: 0,
     },
     changes: [
+      'A craft left with nobody aboard a destroyed ship, when no ship in its part of the fleet can take it, is now lost with that ship instead of stopping the next Team Phase. Consoles in that part of the fleet say which craft were lost and why.',
+      'A riot, a hazard at the start of a cycle, a failed jump\'s damage and a Nebula jump are refused before any die is rolled when a craft or crew record would stop a ship from being lost, so no roll is spent or revealed.',
+      'The cycle now advances past the airspace deadline while a craft is held by the crew of a lost ship. That craft stays with its holder, and the other craft park as before.',
+      'Facilitators can clear every Wolf attack hold caused by a craft record from Shuttle control, Union craft included. Reclaim control leaves a craft with no holder when nobody holds its owner\'s role, and Re-check attack releases a held attack once its cause is fixed.',
+      'AEGIS dice locked before the Battle Sheet changed hands are assigned by its current operator, with nothing rolled again. When nobody holds the Battle Sheet, the facilitator\'s Release range resolves those dice with no targets, and the facilitator console names an operator who is away or offline and how a replacement role frees their seat.',
+      'With no Executive Officer seated, the Admiral\'s AEGIS Battle Sheet commands are no longer refused by the console before they reach the fleet link.',
+      'Range consoles name each Wolf contact by the ship it is attacking, say that Wolf ship types and damage are not shown yet, and report a range the facilitator released with no damage.',
+      'When the fleet splits, each part\'s pursuit now follows its own distance from 0000, and destroyed ships and ships that have left the fleet no longer count toward how far it has fled. If a split leaves a part at pursuit 10, the facilitator decides straight away whether to offer it an emergency jump. The pursuit tracker says why your part of the fleet\'s pursuit last changed.',
+      'After another device takes over the facilitator console, it no longer shows the previous device\'s records, and a late answer to an earlier command cannot bring them back.',
+      'The facilitator console keeps automatic procedures and facilitator rulings in separate receipt lists, each ruling with its choice and result. It also lists craft lost with destroyed ships and how to return a craft held by crew of a lost ship, and its attack summary says Command and Control had no targets instead of naming a missing Executive Officer.',
+      'After a station loss, the station chooser makes room for the notice, so at the standard text size on phones and desktops every station can be scrolled clear of it. An action queued after the loss says it was not completed, and a station claim answered after you left a session no longer warns in the session you are in now.',
+      'Facilitators: reload every facilitator console once this update has finished, and again if the receipt lists stay empty. A fleet already split before the update keeps each part\'s pursuit as it was until those parts rejoin.',
+      '715 of 751 planned items are complete in the catalog snapshot used to build this release (95.21%).',
+    ],
+  },
+  {
+    version: '0.5.91',
+    implementationProgress: {
+      completed: 715, total: 751, percentage: '95.21%',
+      done: 715, partial: 15, active: 0, missing: 21, blocked: 0,
+    },
+    changes: [
       'When ships separate, the facilitator confirms the new parts of the fleet before the next cycle, and new or replacement crew join the part their ship is in.',
       'A ship that rejoins part of the fleet at a mission system that part has already reached no longer stops the cycle from advancing; that part keeps its one mission there.',
       'While the fleet is split, Press dispatches, the Admiral\'s red alert, announcements and public records such as crisis reports, grievances, laws, elections, damage cards and seats reach only your own part of the fleet, and the Press desk shows which ships that is.',

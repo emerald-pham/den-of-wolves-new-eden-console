@@ -16,6 +16,8 @@ import {
   type WolfAttackParkingDocking,
 } from './wolfAttackParking';
 import { parseShuttleTransit, type ShuttleTransitState } from './shuttleTransit';
+import { parseRetainedShuttles } from './retainedShuttles';
+import { parseShuttleControl } from './shuttleControl';
 
 const KNOWN_SHUTTLE_IDS = new Set(ROLE_OWNED_CRAFT_CATALOG
   .filter((craft) => craft.kind === 'shuttle')
@@ -26,6 +28,8 @@ export type AirspaceClosureParkingResult = Readonly<{
   visitLog: readonly ShuttleArrivalVisit[];
   decisions: readonly WolfAttackParkingDecision[];
   clearedTransitIds: readonly string[];
+  /** Craft held by crew who fled a destroyed ship (#662): neither parked nor docked. */
+  retainedShuttleIds: readonly string[];
 }>;
 
 /**
@@ -47,6 +51,12 @@ export function resolveAirspaceClosureShuttleParking(input: Readonly<{
   consumedShuttleIds?: readonly string[];
   /** Ships whose fleet actions are closed: never a parking host (#598 family). */
   closedHostShipIds?: readonly string[];
+  /**
+   * #662: the session's retained craft and current custody. A retained craft
+   * stays with its holder, as in a Wolf attack declaration; its records must
+   * still agree.
+   */
+  retention?: Readonly<{ entries: unknown; control: unknown }>;
 }>): AirspaceClosureParkingResult {
   const consumedShuttleIds = input.consumedShuttleIds ?? [];
   const consumed = new Set(consumedShuttleIds);
@@ -87,16 +97,36 @@ export function resolveAirspaceClosureShuttleParking(input: Readonly<{
     return parsed;
   });
 
+  const retained = parseRetainedShuttles(input.retention?.entries);
+  if (!retained) throw new Error('Retained-craft authority is malformed at airspace closure.');
+  const retainedEntries = Object.values(retained);
+  const retainedShuttleIds = retainedEntries.map((entry) => entry.shuttleId);
+
   const currentShuttleIds = new Set([
     ...dockings.map((docking) => docking.shuttleId),
     ...transits.map((transit) => transit.shuttleId),
+    ...retainedShuttleIds,
   ]);
   const enabledShuttles = roleOwnedCraftForRoles(input.activeRoleIds)
     .filter((craft) => craft.kind === 'shuttle')
     .filter((craft) => craft.enabledMode === 'standard' || currentShuttleIds.has(craft.id));
   // Every enabled shuttle keeps its visit history; only shuttles still in play park.
   const activeShuttleIds = new Set(enabledShuttles.map((craft) => craft.id));
-  const shuttleIds = enabledShuttles.map((craft) => craft.id).filter((id) => !consumed.has(id));
+  // #662: a retained craft stays with its holder, as in a Wolf attack
+  // declaration, once its record agrees with its current custody.
+  if (retainedEntries.length > 0) {
+    const control = parseShuttleControl(input.retention?.control);
+    const printed = new Map(enabledShuttles.map((craft) => [craft.id, craft.ownerRoleId]));
+    if (!control || retainedEntries.some((entry) => {
+      const custody = control[entry.shuttleId];
+      return consumed.has(entry.shuttleId) || printed.get(entry.shuttleId) !== entry.ownerRoleId || !custody ||
+        custody.ownerRoleId !== entry.ownerRoleId || custody.holderUid !== entry.holderUid ||
+        custody.revision !== entry.controlRevision;
+    })) throw new Error('Retained craft do not match their current custody at airspace closure.');
+  }
+  const retainedIdSet = new Set(retainedShuttleIds);
+  const shuttleIds = enabledShuttles.map((craft) => craft.id)
+    .filter((id) => !consumed.has(id) && !retainedIdSet.has(id));
   const parkableShuttleIds = new Set(shuttleIds);
   if (shuttleIds.length === 0 || [...consumed].some((id) => !KNOWN_SHUTTLE_IDS.has(id)) ||
       dockings.some((docking) => !parkableShuttleIds.has(docking.shuttleId)) ||
@@ -133,7 +163,8 @@ export function resolveAirspaceClosureShuttleParking(input: Readonly<{
   }
 
   if (!shuttleDockingsAreParked(parking.dockings, input.activeVesselIds) ||
-      !shuttleDockingsMatchRoleOwnedCraft(input.activeRoleIds, parking.dockings, consumedShuttleIds)) {
+      !shuttleDockingsMatchRoleOwnedCraft(input.activeRoleIds, parking.dockings,
+        [...consumedShuttleIds, ...retainedShuttleIds])) {
     throw new Error('The resulting shuttle docking ledger is incomplete at airspace closure.');
   }
 
@@ -196,6 +227,7 @@ export function resolveAirspaceClosureShuttleParking(input: Readonly<{
     visitLog: nextVisits,
     decisions: parking.decisions,
     clearedTransitIds: parking.clearedTransitIds,
+    retainedShuttleIds,
   };
 }
 
