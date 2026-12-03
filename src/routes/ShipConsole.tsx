@@ -704,7 +704,9 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           </button>
         </section>
       </section>
-      <aside className="ship-console__instruments" aria-label={`${ship.name} instruments`}>
+      {/* #655 mn3: on a desktop with enlarged text the rail scrolls on its own, so it takes
+          keyboard focus (Safari's Option-Tab skips a scroller that does not). */}
+      <aside className="ship-console__instruments" tabIndex={0} aria-label={`${ship.name} instruments`}>
         <PursuitTracker
           currentTurn={session.currentTurn ?? 1}
           shipId={ship.id}

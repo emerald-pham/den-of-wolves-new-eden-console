@@ -6423,23 +6423,27 @@ body {
 }
 
 /* Short landscape ship consoles scroll the session chrome away with the page,
-   so its tall status block cannot cover damage, stores, or actions while reading. */
+   so its tall status block cannot cover damage, stores, or actions while reading.
+   A notice at the top of any route (.app-top-flow: the pause banner, the crisis report or,
+   throughout live play, the fleet-group workspace) does the same, so the notice can be read
+   in full below the header (#655 B1). Either way the shared fleet ticker stays pinned at the
+   top: it is release-critical and stays on every joined screen (docs/TICKER_BEHAVIOR.md). */
 @media (max-height: 42rem) and (min-width: 48.01rem) {
   /* Let the composed ship status and maintenance document scroll while the
      shared live-news instrument remains present throughout that scroll. */
-  html:has(.ship-console--gameplay) .app-header {
+  html:is(:has(.ship-console--gameplay), :has(.app-top-flow:not(:empty))) .app-header {
     position: absolute;
     flex-wrap: wrap;
   }
 
-  html:has(.ship-console--gameplay) .app-header > .fleet-broadcast__reserve {
+  html:is(:has(.ship-console--gameplay), :has(.app-top-flow:not(:empty))) .app-header > .fleet-broadcast__reserve {
     display: block;
     flex: 0 0 100%;
     order: -1;
     min-height: 2.5rem;
   }
 
-  html:has(.ship-console--gameplay) .fleet-broadcast {
+  html:is(:has(.ship-console--gameplay), :has(.app-top-flow:not(:empty))) .fleet-broadcast {
     position: fixed;
     top: max(0.75rem, env(safe-area-inset-top));
     right: max(0.75rem, env(safe-area-inset-right));
@@ -6450,10 +6454,15 @@ body {
     min-height: 0;
   }
 
-  html:has(.ship-console--gameplay) .fleet-broadcast__ticker {
+  html:is(:has(.ship-console--gameplay), :has(.app-top-flow:not(:empty))) .fleet-broadcast__ticker {
     min-height: 0;
     max-height: 3rem;
     overflow: hidden;
+  }
+
+  /* Focus and in-page scrolling stop a top-of-route notice below the pinned ticker. */
+  html:has(.app-top-flow:not(:empty)) .app-top-flow > * {
+    scroll-margin-block-start: calc(max(0.75rem, env(safe-area-inset-top)) + 3rem);
   }
 
   html:has(.ship-console--gameplay) :where(
@@ -7812,13 +7821,8 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   }
 }
 /* In short landscape the wrapped status header can fill most of the screen, so while a
-   top-of-route notice is showing the header scrolls away with the page, as it already
-   does on a gameplay ship console, and the notice can be read in full below it. */
-@media (max-height: 42rem) and (min-width: 48.01rem) {
-  html:has(.app-top-flow:not(:empty)) .app-header {
-    position: absolute;
-  }
-}
+   top-of-route notice is showing the header scrolls away with the page and the fleet
+   ticker stays pinned: see the short landscape ship console rule above. */
 
 /* Ticket 655 m1: on a desktop the status rail sits in the space under the fixed DRADIS plot.
    With enlarged text it can be taller than that space; it then scrolls on its own
@@ -7832,6 +7836,12 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+}
+/* Ticket 655 mn3: the rail takes keyboard focus so it can be scrolled from the keyboard. The ring
+   draws inside the 4px padding ring, clear of the scrolled content. */
+.ship-console__instruments:focus-visible {
+  outline: 2px solid var(--cic-amber);
+  outline-offset: -3px;
 }
 
 /* Ticket 655: the tracker's word states (holding, facilitator deciding, emergency jump offered)

@@ -1,8 +1,10 @@
 .fleet-pause-banner {
   display: grid;
   gap: 0.5rem;
-  /* Pixel insets: enlarged text keeps the reading width on a phone. */
-  margin: 12px clamp(8px, 3vw, 24px);
+  /* Pixel insets: enlarged text keeps the reading width on a phone. In landscape the
+     side safe areas (camera housing, rounded corners) widen them, as the other chrome does. */
+  margin: 12px max(clamp(8px, 3vw, 24px), env(safe-area-inset-right))
+    12px max(clamp(8px, 3vw, 24px), env(safe-area-inset-left));
   padding: 12px clamp(12px, 3vw, 16px);
   border: 1px solid var(--cic-amber);
   background: var(--cic-panel);
