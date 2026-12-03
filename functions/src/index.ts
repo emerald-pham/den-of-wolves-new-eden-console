@@ -11273,9 +11273,10 @@ export const retargetShuttleTransit = onCall<{
       !Object.hasOwn(value, 'fleetGroupId') && !Object.hasOwn(value, 'holderUid');
   };
   return db.runTransaction(async tx => {
-    const [session, actor, transitSnapshot, transitChainSnapshot, proposedEvent] = await Promise.all([
+    const [session, actor, transitSnapshot, transitChainSnapshot, proposedEvent, wolfAttack] = await Promise.all([
       tx.get(sessionRef), tx.get(actorRef), tx.get(transitRef), tx.get(transitChainRef),
       tx.get(db.doc(`sessions/${data.sessionId}/events/${proposedEventId}`)),
+      tx.get(wolfAttackStateDoc(data.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const actorGroupId = actor.get('fleetGroupId');
@@ -11290,9 +11291,18 @@ export const retargetShuttleTransit = onCall<{
       : null);
     const controls = parseShuttleControl(session.get('shuttleControl'));
     const connected = 'Only a connected shuttle holder may retarget transit.';
+    // A trip whose origin, current and new destinations are all outside the
+    // attacked part of a split fleet keeps their open airspace (#651).
+    const now = Date.now();
+    const sparedPhase = (state: unknown) => {
+      const transit = authorityOf()?.transit;
+      return transit ? sparedPartTurnPhase(session.get('turnPhase'), state,
+        [transit.originShipId, transit.destinationShipId, data.destinationShipId], now) : undefined;
+    };
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'retargetShuttleTransit',
+        wolfAttackHoldSpares: (state) => sparedPhase(state) !== undefined,
         actor: { uid, player: actor, now: new Date() },
         authorize: () => requireShuttleCrewSettled(actor, session, data.shuttleId),
         denialWording: {
@@ -11365,7 +11375,8 @@ export const retargetShuttleTransit = onCall<{
         const activeVesselIds = session.get('activeVesselIds');
         const activeRoleIds = configuredRoleIds(session);
         const rawDockings = session.get('shuttleDockings');
-        const phase = turnPhaseState(session.get('turnPhase'));
+        const phase = sparedPhase(wolfAttack.exists ? wolfAttack.data() : undefined) ??
+          turnPhaseState(session.get('turnPhase'));
         const currentCycle = session.get('currentTurn');
         if (!group || group.id !== transit.fleetGroupId || !controls?.[data.shuttleId] || !phase ||
             !Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
@@ -11392,7 +11403,7 @@ export const retargetShuttleTransit = onCall<{
             group,
             activeVesselIds,
             phase,
-            now: Date.now(),
+            now,
           });
         } catch (cause) {
           throw commandError(
