@@ -785,7 +785,7 @@ export function resolveLockedWolfRange(input: Readonly<{
   assignments: readonly WolfRangeAssignment[];
   roster: readonly WolfCombatShip[];
   targetShiftPlan?: WolfRangeTargetShiftPlan;
-  /** #635: actions whose locked dice a facilitator released with no target assignment (635-A1). */
+  /** #635: actions whose locked dice a facilitator released with no target assignment while nobody operated the Battle Sheet (635-A2). */
   releasedActionIds?: readonly string[];
 }>): { readonly roster: readonly WolfCombatShip[]; readonly receipt: WolfRangeReceipt } {
   const actions = input.actions.filter(action => action.range === input.range);
