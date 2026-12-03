@@ -287,12 +287,49 @@ describe('Wolf attack contacts and locked dice for the attacked part (#659)', ()
     expect(JSON.stringify(view)).not.toMatch(/"notes"|homing|compositionKind|initialDie|finalDie|preparation/i);
   });
 
-  it('gives no contacts before targets exist (the pre-targeting Force Field stage)', () => {
+  // Batch D risk review 3, N5 (coordinator decision under table parity): the
+  // facilitator lays the Wolf cards out before the attack is announced, but no
+  // target is known while the Gorgoneion chooses its Force Field. So the cards
+  // show at that stage without a target, and nothing else from the private
+  // composition or pursuit record crosses.
+  it('shows each Wolf ship card without a target during the pre-target Force Field stage (N5)', () => {
     const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime, state: {
       ...declaredAtTargeting, calculationReceipt: { type: 'wolf-combat-calculation-stage', step: 'pre-target-force-field',
-        composition: { shipIds: ['wolf-destroyer'], counts: {}, damageCapacity: 2 } } } });
-    expect(view).not.toHaveProperty('contacts');
-    expect(JSON.stringify(view)).not.toMatch(/wolf-destroyer/);
+        targetRing: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'],
+        pursuitPressure: { navigationRevision: 4, targetGroupId: 'fleet-1', targetGroupValue: 7 },
+        composition: { shipIds: ['wolf-destroyer', 'wolf-cruiser'], counts: { 'wolf-destroyer': 1, 'wolf-cruiser': 1 },
+          damageCapacity: 5 } } } });
+    expect(view.contacts).toEqual([
+      { contactId: 'contact-1', wolfShipId: 'wolf-destroyer', damageCapacity: 2, damageLeft: 2, destroyed: false },
+      { contactId: 'contact-2', wolfShipId: 'wolf-cruiser', damageCapacity: 3, damageLeft: 3, destroyed: false },
+    ]);
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    expect(JSON.stringify(view)).not.toMatch(/targetShipId|pursuit|navigationRevision|counts|"notes"|homing|preparation/i);
+  });
+
+  it('gives no cards at the pre-target stage when the composition is malformed (N5)', () => {
+    for (const composition of [undefined, { shipIds: 'wolf-destroyer' }, { shipIds: [] }, { shipIds: ['wolf-mothership'] }]) {
+      const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime, state: {
+        ...declaredAtTargeting, calculationReceipt: { type: 'wolf-combat-calculation-stage', step: 'pre-target-force-field',
+          composition } } });
+      expect(view).not.toHaveProperty('contacts');
+    }
+  });
+
+  it('accepts targetless cards only at the Targeting step, and only when every card lacks a target (N5)', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1', serverTime, state: declaredAtTargeting });
+    const [first, second] = view.contacts!;
+    const untargeted = (contact: typeof first) => {
+      const { targetShipId: _target, ...rest } = contact!;
+      return rest;
+    };
+    expect(isWolfAttackMemberView({ ...view, contacts: [untargeted(first), untargeted(second)] })).toBe(true);
+    expect(isWolfAttackMemberView({ ...view, contacts: [untargeted(first), second] })).toBe(false);
+    const medium = projectWolfAttackMemberView({ sessionId: 'session-1', state: atMedium, serverTime });
+    expect(isWolfAttackMemberView({ ...medium, contacts: medium.contacts!.map((contact) => {
+      const { targetShipId: _target, ...rest } = contact;
+      return rest;
+    }) })).toBe(false);
   });
 
   it('shows the current damage left and what destroying each contact does at this range', () => {

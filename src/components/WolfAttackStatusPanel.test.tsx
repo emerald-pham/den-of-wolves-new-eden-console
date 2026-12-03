@@ -161,4 +161,17 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     expect(dice).toHaveTextContent('Long Range: Missile launchers: no dice, 1 hit of 3 damage.');
     expect(dice).toHaveTextContent('Medium Range: Point-defence lasers rolled 3, 4: 1 hit of 1 damage.');
   });
+
+  // Batch D risk review 3, N5: the cards are on the battle table before the
+  // Gorgoneion chooses its Force Field, but no target is known yet.
+  it('lists the Wolf cards without a target before Targeting, and says when the targets come (N5)', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'targeting', range: null, contacts: [
+      { contactId: 'contact-1', wolfShipId: 'wolf-cruiser', damageCapacity: 3, damageLeft: 3, destroyed: false },
+      { contactId: 'contact-2', wolfShipId: 'wolf-fighter-wing', damageCapacity: 1, damageLeft: 1, destroyed: false },
+    ] as unknown as WolfAttackMemberView['contacts'] }} />);
+    const board = screen.getByRole('list', { name: 'Wolf contacts' });
+    expect(board).toHaveTextContent('Wolf contact 1 — Wolf Cruiser — target set at Targeting — 3 of 3 damage left');
+    expect(board).toHaveTextContent('Wolf contact 2 — Wolf Fighter Wing — target set at Targeting — 1 of 1 damage left');
+    expect(board).not.toHaveTextContent(/attacking|undefined/i);
+  });
 });
