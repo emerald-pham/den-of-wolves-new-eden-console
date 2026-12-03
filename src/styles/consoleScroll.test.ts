@@ -65,3 +65,9 @@ it('keeps the facilitator replacement panel inside a phone at doubled text (#620
   expect(select).toContain('min-width: min(12rem, 100%)');
   expect(select).toContain('max-width: 100%');
 });
+
+it('wraps the replaced escape record, which has no spaces, inside the replacement panel (#620 review 8)', () => {
+  // The record is raw JSON; at doubled text it ran past the panel on desktop and short landscape.
+  const repair = css.match(/^\.gm-escape-repair p\s*\{([^}]*)\}/m)?.[1] ?? '';
+  expect(repair).toContain('overflow-wrap: anywhere');
+});
