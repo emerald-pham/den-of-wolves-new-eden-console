@@ -5307,6 +5307,34 @@ it('publishes an unchanged GM roster when reconnect changes only snapshot metada
   ]);
 });
 
+// #620: an escape record the console cannot read is not dropped silently from the
+// facilitator's roster: it is marked, so the facilitator can repair it.
+it('marks a stored escape record that no longer reads on the GM roster, and only that one', () => {
+  const callbacks: Array<(snapshot: unknown) => void> = [];
+  vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, callback: unknown) => {
+    callbacks.push(callback as (snapshot: unknown) => void);
+    return vi.fn();
+  }) as never);
+  const onPlayers = vi.fn();
+  subscribeSessionPlayers('escape-records', onPlayers, vi.fn());
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    docs: [
+      { id: 'malformed', data: () => ({ role: 'player', displayName: 'Malformed',
+        escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 'two' } }) },
+      { id: 'readable', data: () => ({ role: 'player', displayName: 'Readable',
+        escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 } }) },
+      { id: 'cleared', data: () => ({ role: 'player', displayName: 'Cleared', escapeState: null }) },
+    ],
+  });
+  const [malformed, readable, cleared] = onPlayers.mock.lastCall?.[0] as Record<string, unknown>[];
+  expect(malformed).toMatchObject({ uid: 'malformed', escapeStateMalformed: true });
+  expect(malformed).not.toHaveProperty('escapeState');
+  expect(readable).toMatchObject({ uid: 'readable', escapeState: { status: 'pending', shipId: 'dione' } });
+  expect(readable).not.toHaveProperty('escapeStateMalformed');
+  expect(cleared).not.toHaveProperty('escapeStateMalformed');
+});
+
 it('keeps pending re-role history but strips every stale active authority pointer', () => {
   const callbacks: Array<(snapshot: unknown) => void> = [];
   vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, callback: unknown) => {

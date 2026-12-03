@@ -4790,6 +4790,55 @@ it('#630 names the role-reassignment remedy for a craft retained by crew of a lo
     'Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.');
 });
 
+// #620 (from batch C #630/#624): a crew member's escape record that no longer
+// reads refuses every action that reads it, replacement roles included. The
+// facilitator repairs it from the replacement panel through the server.
+it('#620 offers the facilitator a confirmed repair for a crew member\'s unreadable escape record', async () => {
+  const user = userEvent.setup();
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2 });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([
+      { uid: 'u5', sessionId: 's1', displayName: 'Reporter', role: 'player', seatId: null,
+        assignedRoleId: 'dione-captain', activeConsoleRoleId: null, connected: true,
+        joinedAt: '2026-01-01T00:01:00.000Z', escapeStateMalformed: true },
+      { uid: 'u6', sessionId: 's1', displayName: 'Pilot', role: 'player', seatId: null,
+        assignedRoleId: 'admiral', activeConsoleRoleId: null, connected: true,
+        joinedAt: '2026-01-01T00:01:00.000Z' },
+    ] as never);
+    return vi.fn();
+  });
+  commandTransport.handle((callable, payload) => {
+    if (callable !== 'repairCrewEscapeRecord') throw new Error(`No in-memory reply for ${callable}.`);
+    return { status: 'committed', sessionId: 's1', requestId: payload.requestId, targetUid: 'u5', outcome: 'restored',
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 } };
+  });
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  const target = within(panel).getByRole('combobox', { name: 'Player record' });
+  await user.selectOptions(target, 'u6');
+  expect(within(panel).queryByRole('button', { name: /repair escape record/i })).toBeNull();
+
+  await user.selectOptions(target, 'u5');
+  expect(panel).toHaveTextContent(
+    "Reporter's escape record cannot be read, so their replacement role and escape choice are refused.");
+  await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
+  expect(repairCalls()).toEqual([]);
+  await user.click(within(panel).getByRole('button', { name: /are you sure/i }));
+
+  expect(await within(panel).findByText(
+    'Escape record repaired // Reporter returns to the escape choice for the Dione.')).toBeVisible();
+  expect(repairCalls()).toEqual([
+    { sessionId: 's1', instanceId: 'local-1', requestId: expect.any(String), targetUid: 'u5' },
+  ]);
+});
+const repairCalls = () =>
+  commandTransport.calls.filter((call) => call.callable === 'repairCrewEscapeRecord').map(({ payload }) => payload);
+
 it('ignores a late Long Range receipt after the active GM instance changes', async () => {
   const user = userEvent.setup();
   const deadlineAt = '2026-09-24T20:00:00.000Z';
