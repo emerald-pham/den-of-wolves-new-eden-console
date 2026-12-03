@@ -1492,11 +1492,15 @@ async function laneBranchSha(entry, options, cwd) {
       return null;
     }
   };
-  let refSha = null;
-  for (const candidate of [`refs/heads/${entry.branchName}`, `refs/remotes/origin/${entry.branchName}`]) {
-    refSha = await resolveCommit(candidate);
-    if (refSha) break;
+  const localSha = await resolveCommit(`refs/heads/${entry.branchName}`);
+  const originSha = await resolveCommit(`refs/remotes/origin/${entry.branchName}`);
+  // A removed worktree leaves its local ref behind; when origin's ref has moved
+  // on, the two disagree about the commit that landed, and neither is taken.
+  if (localSha && originSha && localSha !== originSha) {
+    throw new Error(`Cannot finish coordination entry ${entry.id} as landed: ${entry.branchName} (${localSha}) differs from `
+      + `origin/${entry.branchName} (${originSha}); delete or update the stale ref so one commit names what landed.`);
   }
+  const refSha = localSha ?? originSha;
   const supplied = text(options['branch-sha']);
   if (supplied) {
     // --branch-sha stands in for the lane's refs only once both are gone.
