@@ -22,7 +22,7 @@ export interface FleetGroupRecord {
   readonly inheritedMissionStartIds?: readonly string[];
 }
 
-const INHERITED_START_ID = /^arrival-fleet-[1-9][0-9]*-[ABC]-[0-9]{4}(-cycle-[0-9]+)?$/;
+export const INHERITED_START_ID = /^arrival-fleet-[1-9][0-9]*-[ABC]-[0-9]{4}(-cycle-[0-9]+)?$/;
 
 /**
  * Resolve the only legal audience for ordinary player communication. A

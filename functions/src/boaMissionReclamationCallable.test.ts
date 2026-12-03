@@ -289,6 +289,18 @@ describe('Boa mission reclamation callables', () => {
   });
 
   // #620 risk review 7 (D7-S2): Boa is offered only what the deal accepts for a merged fleet.
+  it('refuses a Boa choice at a site the parent fleet had played before Boa\'s part split off (#620, D7P-N1)', async () => {
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', memberUids: [ACTOR], vesselIds: ['capybara', 'aegis'],
+      inheritedMissionStartIds: ['arrival-fleet-3-A-5143'],
+    });
+    put('sessions/s1/missionStartSnapshots/arrival-fleet-3-A-5143', { type: 'away-mission-start-snapshot' });
+    await expect(callables.chooseBoaMissionReclamationOpportunity(request({ ...command, requestId: 'boa-inherited' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.documents.has(`sessions/s1/boaMissionReclamationChoices/${ARRIVAL}`)).toBe(false);
+    expect(mock.documents.has('sessions/s1/commandReceipts/boa-inherited')).toBe(false);
+  });
+
   it('offers and accepts no task at a site a part absorbed into the Recycler\'s group already started (#620, D7-S2)', async () => {
     put('sessions/s1/fleetGroups/fleet-1', {
       id: 'fleet-1', memberUids: [ACTOR], vesselIds: ['capybara', 'aegis'], mergedGroupIds: ['fleet-2'],

@@ -35,9 +35,9 @@ const LAPSE_EXPLANATIONS: Readonly<Record<BoaMissionReclamationLapseReason, stri
  */
 const CLEAR_EXPLANATIONS: Readonly<Record<BoaMissionReclamationClearReason, (thisCycle: string) => string>> = {
   'kept-arrival-has-choice': (thisCycle) =>
-    `ships regrouped there and the fleet keeps one away mission at this system${thisCycle}, which already has a Boa choice`,
+    `ships regrouped and the fleet keeps one away mission at this system${thisCycle}, which already has a Boa choice`,
   'site-mission-started': (thisCycle) =>
-    `ships regrouped there and the fleet has already started this system’s away mission, so no second one is dealt${thisCycle}`,
+    `ships regrouped and the fleet has already started this system’s away mission, so no second one is dealt${thisCycle}`,
 };
 /** An every-cycle site (Unstable Star and the like) has a cycle-scoped opportunity id. */
 const EVERY_CYCLE_OPPORTUNITY = /-cycle-\d+$/;

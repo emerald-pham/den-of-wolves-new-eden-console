@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { planFleetPartition, reconcilePartitionMember } from './fleetPartition';
 import { partitionPendingMissionOpportunities } from './missionEligibility';
+import { fleetGroupRecord } from './fleetGroups';
 import { navigationState } from './navigationProjection';
 const vessels = ['aegis', 'dione', 'icebreaker'];
 const groups = [{ id: 'fleet-1', vesselIds: vessels, memberUids: ['alice', 'bob', 'gm'] }];
@@ -143,4 +144,17 @@ it('records on a split-off part the sites its parent fleet had played, as they s
   // The split carries what the parent fleet played so far, and nothing its own later starts add.
   expect(plan.groups.find(group => group.id === 'fleet-2')).toMatchObject({
     inheritedMissionStartIds: ['arrival-fleet-1-A-5143'] });
+});
+
+it('inherits only canonical start ids at a split, so one malformed start cannot fail every group read (#620, D7P-N1)', () => {
+  const ships = ['aegis', 'dione'];
+  const before = [{ id: 'fleet-1', vesselIds: ships, memberUids: ['alice', 'bob'] }];
+  const members = [{ uid: 'alice', groupId: 'fleet-1', shipId: 'aegis' }, { uid: 'bob', groupId: 'fleet-1', shipId: 'dione' }];
+  const state = navigationState({ shipGalacticCoordinates: { aegis: '6837', dione: '1413' },
+    pursuitGroups: { 'fleet-1': 3 } }, ships);
+  const plan = planFleetPartition(state, before, members, ships, () => false,
+    new Set(['arrival-fleet-1-A-5143', 'arrival-fleet-1-bogus']));
+  const split = plan.groups.find(group => group.id === 'fleet-2')!;
+  expect(split.inheritedMissionStartIds).toEqual(['arrival-fleet-1-A-5143']);
+  expect(fleetGroupRecord(split)).toBeDefined();
 });
