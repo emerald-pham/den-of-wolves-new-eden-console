@@ -1,10 +1,13 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CHANGELOG } from '../changelog';
 import {
   formatImplementationProgress,
   readImplementationProgress,
+  readReleasedVersion,
   validateImplementationProgress,
   validateReleaseFragment,
 } from '../../scripts/validate-implementation-progress.mjs';
@@ -36,8 +39,13 @@ const releasedChangelog = (prompts: Prompts, override: Partial<{ percentage: str
     }`);
 };
 const released = () => structuredClone(catalog) as unknown as { prompts: Prompts };
-const validate = (edited: { prompts: Prompts }, changelogSource: string) => validateImplementationProgress({
-  ...inputs, catalogSource: JSON.stringify(edited), changelogSource,
+/** Validate against a changelog; by default its current entry's version is the released one on main. */
+const validate = (
+  edited: { prompts: Prompts },
+  changelogSource: string,
+  releasedVersion: string | null = inputs.applicationVersion,
+) => validateImplementationProgress({
+  ...inputs, catalogSource: JSON.stringify(edited), changelogSource, releasedVersion,
 });
 
 const pc09Ids = '471 472 473 580 605a 474 475 476 477 478 479 480 481 482 483 484 490 491 492 493 494 621 214 503a 506 508 513 514 516 517 519 520 521 521a 521b 524 645 523b 523c 524b 524c 524d 528 529 537 538 539 540 180'.split(' ');
@@ -220,6 +228,40 @@ describe('catalog-backed implementation progress', () => {
         expect(result.errors.join('\n')).toContain('but the ledger has');
         expect(result.errors.join('\n')).toContain('real mismatch');
         expect(result.notices ?? []).toEqual([]);
+      }
+    });
+
+    it('holds a new, unreleased entry to the catalog counts, so stale counts there are a real mismatch', () => {
+      const edited = released();
+      const staleEntry = releasedChangelog(edited.prompts);
+      const target = edited.prompts.find(row => row.status === 'missing');
+      if (!target) throw new Error('Catalog fixture has no missing prompt to close.');
+      target.status = 'done';
+
+      for (const releasedVersion of ['0.0.1', null]) {
+        const result = validate(edited, staleEntry, releasedVersion);
+        expect(result.releaseProgress?.state).toBe('mismatch');
+        expect(result.errors.join('\n')).toContain('but the ledger has');
+        expect(result.errors.join('\n')).toContain('real mismatch');
+        expect(result.errors.join('\n')).toContain('not released');
+        expect(result.notices ?? []).toEqual([]);
+      }
+    });
+
+    it('takes the released version from origin/main, and has none without it', () => {
+      const repo = mkdtempSync(join(tmpdir(), 'released-version-'));
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+      try {
+        git('init', '-q');
+        writeFileSync(join(repo, 'package.json'), JSON.stringify({ version: '1.2.3' }));
+        git('add', 'package.json');
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'release');
+        expect(readReleasedVersion({ cwd: repo })).toBeNull();
+        git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+        writeFileSync(join(repo, 'package.json'), JSON.stringify({ version: '1.2.4' }));
+        expect(readReleasedVersion({ cwd: repo })).toBe('1.2.3');
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
       }
     });
   });
