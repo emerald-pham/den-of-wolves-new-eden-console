@@ -1,9 +1,10 @@
 import gliese from '@/assets/flags/gliese.png';
+import { SHIP_NAMES } from '../shipNames';
 import { defineShip } from './templates';
 
 export default defineShip({
   id: 'refinery-124',
-  name: 'Refinery 124',
+  name: SHIP_NAMES['refinery-124'],
   vesselType: 'Refinery station',
   nation: 'Gliese',
   nationShort: 'GLIESE',

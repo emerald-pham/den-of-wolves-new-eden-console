@@ -134,9 +134,10 @@ scratchpad, outside the repository.
 | Rules suite, `npm run test:rules` | lanes | 216 passed after the round-1 and round-2 repairs |
 
 `base3` predates the later Functions changes (the `c32646e3c` merge and
-#651's own spared-part admission), so all three runners were run again on the
-final candidate; those results are recorded with the release validation,
-outside the repository.
+#651's own spared-part admission), so all three runners are to be run again
+on the final candidate. On `5685e97e8` the split-fleet Wolf attack runner and
+the fleet-groups script passed; the full Base game waits for the final head,
+which the risk review 3 repair will change.
 
 ## Recorded assumptions
 
