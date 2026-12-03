@@ -10,7 +10,8 @@
 // live crisis report. Nothing writes to the session store or seeds a scene.
 //
 // On 320, 360 and 390 px phones each member's grievance form (its audience radio labels
-// included) and candidate panel keep whole words and keep their text inside the phone.
+// included) and candidate panel keep whole words and keep their text inside the phone, and the
+// pinned fleet ticker never covers their text or controls once brought into view or focused.
 //
 // Run: `npm run emulators:configure -- auto`, then
 //      `node scripts/test-617-live-large-text.emulator.mjs`.
@@ -64,6 +65,30 @@ if (await enterReconnectRow({ script, kind: '617-live-large-text' })) {
     return problems;
   }, within);
 
+  /** Text and controls in `within` that stay under the pinned fleet ticker once brought into view or focused. */
+  const tickerProblems = (page, within) => page.evaluate(async (within) => {
+    const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const region = document.querySelector(within);
+    const surface = document.querySelector('.fleet-broadcast');
+    if (!region || !surface) return [];
+    const problems = [];
+    const name = part => `"${part.textContent.trim().replace(/\s+/g, ' ').slice(0, 32) || part.getAttribute('aria-label') || part.tagName.toLowerCase()}"`;
+    for (const part of region.querySelectorAll('h2, h3, h4, p, li, legend, button, input, textarea, select, summary')) {
+      if (part.getBoundingClientRect().height <= 2) continue;
+      if (part.matches('button, input, textarea, select, summary')) part.focus({ preventScroll: false });
+      else part.scrollIntoView({ block: 'start' });
+      await frame();
+      const box = part.getBoundingClientRect();
+      const ticker = surface.getBoundingClientRect();
+      if (box.height > innerHeight - ticker.bottom) continue;
+      if (box.top < ticker.bottom - 0.5 && box.bottom > ticker.top + 0.5) {
+        problems.push(`${name(part)} spans ${Math.round(box.top)}-${Math.round(box.bottom)}px under the ticker (to ${Math.round(ticker.bottom)}px)`);
+      }
+    }
+    document.activeElement?.blur?.();
+    return problems;
+  }, within);
+
   /** The member's own ship console, live, at 200% text from the first layout. */
   const openConsole = async (member) => {
     await member.context.addInitScript(() => {
@@ -99,7 +124,7 @@ if (await enterReconnectRow({ script, kind: '617-live-large-text' })) {
         await region.scrollIntoViewIfNeeded();
         await region.screenshot({ path: join(evidenceDirectory, `${engine}-${name}-${viewport.width}-root32.png`) });
         const split = unhyphenatedSplits(await measureWordBreaks(page, `${READABLE_TEXT},legend`, within)).map(shownSplit);
-        const found = [...split, ...await fitProblems(page, within)];
+        const found = [...split, ...await fitProblems(page, within), ...await tickerProblems(page, within)];
         results.push({ engine, region: name, viewport: `${viewport.width}x${viewport.height}`, problems: found });
         problems.push(...found.map(problem => `${engine} ${name} ${viewport.width}px: ${problem}`));
       }
