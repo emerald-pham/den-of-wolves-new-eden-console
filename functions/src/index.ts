@@ -776,6 +776,7 @@ import {
 import {
   deriveWolfBoardingSupportCraft,
   relocateWolfBoardingSupportCraft,
+  WolfBoardingCraftCustodyError,
   type WolfBoardingCraftAuthority,
   type WolfBoardingCraftAuthorityInput,
 } from './wolfBoardingSupport';
@@ -7821,6 +7822,7 @@ export const transferShuttleControlCommand = onCall<{
   const wolfAttackRef = db.doc('sessions/' + data.sessionId + '/wolfAttackState/current');
   let custodyHeldAttack = false;
   let heldDestroyedShipIds: ReadonlySet<string> = new Set();
+  let heldCraftIds: ReadonlySet<string> = new Set();
   // A facilitator's handoff that is a Wolf custody hold's remedy (b2fix5 R1).
   let remedyTransfer = false;
   const committed = await db.runTransaction(async tx => {
@@ -7833,6 +7835,7 @@ export const transferShuttleControlCommand = onCall<{
     ]);
     custodyHeldAttack = wolfAttackHeldOnCraftCustody(wolfAttack);
     heldDestroyedShipIds = custodyHeldAttack ? shipsDestroyedByHeldWolfDraw(wolfAttack) : new Set();
+    heldCraftIds = custodyHeldAttack ? craftNamedByWolfBoardingHold(wolfAttack) : new Set();
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const actorIsFacilitator = actor.get('role') === 'gm';
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
@@ -7881,7 +7884,8 @@ export const transferShuttleControlCommand = onCall<{
           const dockings = session.get('shuttleDockings');
           remedyTransfer = actorIsFacilitator && Array.isArray(dockings) && dockings.some((docking) =>
             isRecord(docking) && docking.shuttleId === data.shuttleId &&
-            typeof docking.shipId === 'string' && heldDestroyedShipIds.has(docking.shipId));
+            typeof docking.shipId === 'string' &&
+            (heldDestroyedShipIds.has(docking.shipId) || heldCraftIds.has(data.shuttleId)));
           if (remedyTransfer) requireActiveGameplayPhase(session);
           else requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
           const activeRoleIds = configuredRoleIds(session);
@@ -8140,6 +8144,13 @@ function heldWolfBoardingDefence(state: DocumentSnapshot): readonly WolfBoarding
   } catch {
     return undefined;
   }
+}
+
+/** #624: the craft a boarding-record hold names, whose facilitator handoff it admits. */
+function craftNamedByWolfBoardingHold(state: DocumentSnapshot): ReadonlySet<string> {
+  const blocker = state.get('resolutionBlocker');
+  return new Set(isRecord(blocker) && blocker.cause === 'boarding-record' && Array.isArray(blocker.craftIds)
+    ? blocker.craftIds.filter((id): id is string => typeof id === 'string') : []);
 }
 
 /** The ships the draw kept by a custody-held boarding destroys; empty when none is kept. */
@@ -29020,6 +29031,12 @@ function recordWolfAttackHold(
     step: 'targeting' | 'boarding'; error: unknown; remedy: string;
     /** Private state kept with a new hold, such as the damage already drawn. */
     keep?: Readonly<Record<string, unknown>>;
+    /**
+     * #624: a hold on a craft record read before boarding resolves. It clears
+     * itself once the record reads again; `craftIds` names the craft whose
+     * facilitator handoff the hold admits.
+     */
+    boardingRecord?: Readonly<{ craftIds: readonly string[] }>;
   }>,
 ): void {
   const revision = state.get('revision');
@@ -29035,12 +29052,39 @@ function recordWolfAttackHold(
   tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
     ...hold.keep,
     revision: blockerRevision,
-    resolutionBlocker: { revision: blockerRevision, turn, step: hold.step, message, remedy: hold.remedy, recordedAt },
+    resolutionBlocker: { revision: blockerRevision, turn, step: hold.step, message, remedy: hold.remedy, recordedAt,
+      ...(hold.boardingRecord ? { cause: 'boarding-record', craftIds: [...hold.boardingRecord.craftIds] } : {}) },
     updatedAt: FieldValue.serverTimestamp(),
   });
   tx.set(db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/wolf-attack-held-${hold.step}-${turn}-${blockerRevision}`), {
     type: 'wolf-attack-held', step: hold.step, turn, revision: blockerRevision,
     actorUid: 'server', message, remedy: hold.remedy, createdAt: FieldValue.serverTimestamp(),
+  });
+}
+
+/** #624: the visible hold, cause and remedy for a boarding read that failed on a record. */
+function recordBoardingRecordHold(tx: Transaction, sessionId: string, state: DocumentSnapshot, error: unknown): void {
+  const custodyCraftId = isRecord(error) && typeof error.custodyCraftId === 'string' ? error.custodyCraftId : undefined;
+  if (custodyCraftId) {
+    const craftName = craftLabelForRefusal(custodyCraftId);
+    recordWolfAttackHold(tx, sessionId, state, {
+      step: 'boarding',
+      error: new Error(`The ${craftName} custody record names someone other than its printed owner, so boarding ` +
+        'cannot continue.'),
+      remedy: `In Shuttle control, the facilitator uses Hand off control to give the ${craftName} to a connected ` +
+        "player in its printed owner's fleet group, its printed owner included, which is allowed while this hold " +
+        'stands. The craft stays docked where it is, and boarding continues as soon as that is done.',
+      boardingRecord: { craftIds: [custodyCraftId] },
+    });
+    return;
+  }
+  recordWolfAttackHold(tx, sessionId, state, {
+    step: 'boarding',
+    error: error instanceof Error && error.message ? error
+      : new Error('A boarding record could not be read, so boarding cannot continue.'),
+    remedy: 'Correct the record named above. Boarding continues when the attack is next checked: after an ' +
+      'attack choice or a change to the crew.',
+    boardingRecord: { craftIds: [] },
   });
 }
 
@@ -29066,7 +29110,22 @@ async function reconcileWolfAttackBoarding(
   let boardingSnapshot: WolfBoardingProtocolSnapshot;
   try {
     boardingSnapshot = wolfBoardingProtocolSnapshot(session, state, players, fleetGroupSnapshots, battleSheetOperator);
-  } catch { return; }
+  } catch (error) {
+    // #624: a boarding that cannot read its craft or crew records shows the
+    // facilitator why, instead of stalling silently.
+    recordBoardingRecordHold(tx, sessionId, state, error);
+    return;
+  }
+  const standingBlocker = state.get('resolutionBlocker');
+  if (isRecord(standingBlocker) && standingBlocker.cause === 'boarding-record' &&
+      standingBlocker.revision === revision) {
+    // The record reads again: lift the hold, and the next run carries on.
+    tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
+      revision: (revision as number) + 1, resolutionBlocker: FieldValue.delete(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return;
+  }
   const { inputs, protocol, stage, supportCraft } = boardingSnapshot;
   const { targetRing, receipt: targeting, roster } = inputs;
   const currentTurn = inputs.turn;
@@ -35400,8 +35459,13 @@ function wolfBoardingCurrentAuthority(
       retainedShuttles: session.get('retainedShuttles') ?? {},
     });
   } catch (error) {
-    throw commandError('failed-precondition',
+    const refusal = commandError('failed-precondition',
       error instanceof Error ? error.message : 'The authoritative boarding shuttle support is malformed.', 'conflict');
+    // #624: the boarding hold names the craft whose custody the facilitator can repair.
+    if (error instanceof WolfBoardingCraftCustodyError) {
+      Object.defineProperty(refusal, 'custodyCraftId', { value: error.craftId });
+    }
+    throw refusal;
   }
   return { supportCraft, playerShipByUid };
 }
