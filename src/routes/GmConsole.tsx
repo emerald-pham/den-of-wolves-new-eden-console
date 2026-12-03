@@ -139,6 +139,15 @@ import type {
   FacilitatorRuleCall,
 } from '@/types/game';
 import type { WolfAttackThreatWindowOptions } from '@/lib/sessionService';
+import { clearSessionDraft, readSessionDraft } from '@/lib/sessionDraftStorage';
+import {
+  facilitatorTextDraft,
+  parseArbourVisionDraft,
+  parseCensusNoteDraft,
+  parseRuleCallDraft,
+  parseWolfCultIntelligenceDraft,
+  type FacilitatorTextDraftScope,
+} from '@/lib/facilitatorTextDraft';
 
 import {
   CRISIS_KINDS,
@@ -1164,6 +1173,45 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         ? current
         : arbourVisionRecipientUids[0]!);
   }, [arbourVisionRecipientUids]);
+
+  // #620 (from #616): an expired queued facilitator text command returns here as
+  // a draft for this session and facilitator; restoring refills the form only.
+  const pendingCommandCount = pendingCommands.length;
+  useEffect(() => {
+    if (!sessionId || !me?.uid || me.role !== 'gm') return;
+    const take = <T,>(scope: FacilitatorTextDraftScope, parse: (value: unknown) => T | null): T | null => {
+      const draft = facilitatorTextDraft(sessionId, me.uid, scope);
+      const restored = readSessionDraft(draft, parse);
+      if (restored) clearSessionDraft(draft);
+      return restored;
+    };
+    for (const entry of loyaltyCensus?.entries ?? []) {
+      const census = take(`census-note:${entry.uid}`, parseCensusNoteDraft);
+      if (census) setCensusNotes((current) => ({ ...current, [entry.uid]: census.note }));
+    }
+    const ruleCall = take('rule-call', parseRuleCallDraft);
+    if (ruleCall) {
+      setRuleCallAmbiguity(ruleCall.ambiguity);
+      setRuleCallSource(ruleCall.source);
+      setRuleCallDecision(ruleCall.decision);
+      setRuleCallAudience(ruleCall.audience);
+      setRuleCallRecipientUid(ruleCall.recipientUid ?? '');
+    }
+    const wolfCult = take('wolf-cult-intelligence', parseWolfCultIntelligenceDraft);
+    if (wolfCult) {
+      setWolfCultFortressCoordinate(wolfCult.fortressCoordinate);
+      setWolfCultSuppliesCoordinate(wolfCult.suppliesCoordinate);
+      if (wolfAgentRecipients.some((entry) => entry.uid === wolfCult.agentUid)) setWolfCultAgentUid(wolfCult.agentUid);
+      setWolfCultCodeWord(wolfCult.codeWord);
+    }
+    const arbour = take('arbour-vision', parseArbourVisionDraft);
+    if (arbour) {
+      if (arbourVisionRecipientUids.includes(arbour.targetUid)) setArbourVisionTargetUid(arbour.targetUid);
+      setArbourVisionKind(arbour.kind);
+      setArbourVisionText(arbour.text);
+    }
+  }, [arbourVisionRecipientUids, loyaltyCensus?.entries, me?.role, me?.uid, pendingCommandCount, sessionId,
+    wolfAgentRecipients]);
 
   useEffect(() => {
     if (!wolfAttackPreparation) return;

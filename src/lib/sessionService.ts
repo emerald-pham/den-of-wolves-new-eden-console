@@ -14,6 +14,7 @@ import { deliberateStationChoicePending } from './stationReselect';
 import { beginStationEntry, stationEntryIsCurrent, supersedeStationEntry } from './stationEntryGeneration';
 import { writeSessionDraft } from './sessionDraftStorage';
 import { civilUnrestGrievanceDraft } from './civilUnrestGrievanceDraft';
+import { facilitatorTextDraft } from './facilitatorTextDraft';
 import type {
   FacilitatorRuleCall,
   GameSession,
@@ -1401,12 +1402,45 @@ function outboxMayReplay(): boolean {
  * Returns the notice sentence that says so, or null when it has no draft.
  */
 function returnExpiredCommandToDraft(command: PendingCommand): string | null {
-  if (command.kind !== 'submitCivilUnrestGrievance') return null;
-  const { sessionId, crisisId, affectedShipId, text, visibility } = command.payload;
   const uid = useSessionStore.getState().me?.uid;
-  if (!uid || typeof affectedShipId !== 'string' || typeof text !== 'string' || text.length === 0) return null;
-  writeSessionDraft(civilUnrestGrievanceDraft(sessionId, uid, crisisId, affectedShipId), { text, visibility });
-  return 'Its text is back in the grievance form; review the live state and send it again if it is still needed.';
+  if (!uid) return null;
+  const returned = (form: string) =>
+    `Its text is back in the ${form}; review the live state and send it again if it is still needed.`;
+  switch (command.kind) {
+    case 'submitCivilUnrestGrievance': {
+      const { sessionId, crisisId, affectedShipId, text, visibility } = command.payload;
+      if (typeof affectedShipId !== 'string' || typeof text !== 'string' || text.length === 0) return null;
+      writeSessionDraft(civilUnrestGrievanceDraft(sessionId, uid, crisisId, affectedShipId), { text, visibility });
+      return returned('grievance form');
+    }
+    // #620 (from #616): the facilitator's queued text commands return to their own forms.
+    case 'setFacilitatorCensusNote': {
+      const { sessionId, targetUid, note } = command.payload;
+      if (note.length === 0) return null;
+      writeSessionDraft(facilitatorTextDraft(sessionId, uid, `census-note:${targetUid}`), { note });
+      return returned('census note form');
+    }
+    case 'authorFacilitatorRuleCall': {
+      const { sessionId, ambiguity, source, decision, audience, recipientUid } = command.payload;
+      writeSessionDraft(facilitatorTextDraft(sessionId, uid, 'rule-call'), {
+        ambiguity, source, decision, audience, ...(recipientUid ? { recipientUid } : {}),
+      });
+      return returned('rule call form');
+    }
+    case 'deliverWolfCultIntelligence': {
+      const { sessionId, fortressCoordinate, suppliesCoordinate, agentUid, codeWord } = command.payload;
+      writeSessionDraft(facilitatorTextDraft(sessionId, uid, 'wolf-cult-intelligence'),
+        { fortressCoordinate, suppliesCoordinate, agentUid, codeWord });
+      return returned('Wolf Cult intelligence form');
+    }
+    case 'authorArbourVision': {
+      const { sessionId, targetUid, kind, text } = command.payload;
+      writeSessionDraft(facilitatorTextDraft(sessionId, uid, 'arbour-vision'), { targetUid, kind, text });
+      return returned('Arbour vision form');
+    }
+    default:
+      return null;
+  }
 }
 
 let outboxFlushInFlight: Promise<boolean> | null = null;
