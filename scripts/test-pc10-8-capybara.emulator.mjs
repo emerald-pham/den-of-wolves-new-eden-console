@@ -1433,6 +1433,16 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
         fuelSpent: attempt.fuelSpent, private: { die: attempt.die, scoutModifier: attempt.scoutModifier,
           priorLosses: attempt.priorLosses, total: attempt.total, threshold: attempt.threshold },
         closure: afterLoss.shipActionClosures?.[LOSS_SHIP] ?? null, survivors: afterLoss.shipSurvivors?.[LOSS_SHIP] ?? null };
+      // 613-A-parity: the crew rolled the die in the open, so its loss screen names that face and why it fell short,
+      // never the hidden preparation bonus or the total. The member read that carries the face lands within one refresh.
+      const lossScreenRoll = async (label) => {
+        const roll = page.getByText(new RegExp(`^CAPYBARA rolled ${attempt.die} on its long jump into the Deep Nebula\\. `));
+        await roll.waitFor({ state: 'visible', timeout: 30_000 });
+        const text = (await roll.innerText()).trim();
+        assert.doesNotMatch(text, /total|modifier|bonus|\d\s*\+|\+\s*\d/i, `${label}: the loss screen hides the calculation.`);
+        return text;
+      };
+      lossEntry.lossScreenRoll = await lossScreenRoll('After the loss');
       await page.screenshot({ path: join(evidenceDirectory, 'v2-capybara-loss.png'), fullPage: true });
       // The original actor reloads; its exact retry replays the same loss, with no roll, fuel or state change.
       await members.recycler.reload();
@@ -1454,6 +1464,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       assert.equal(JSON.stringify((await nebulaState()).attempts[LOSS_SHIP]), JSON.stringify(attempt), 'A fresh request never re-rolls.');
       lossEntry.reload = { replay: replay.result.status ?? null, replayOutcome: replay.result.outcome,
         freshRequest: fresh.ok ? { status: fresh.result.status, outcome: fresh.result.outcome } : { refused: fresh.message } };
+      lossEntry.reload.lossScreenRoll = await lossScreenRoll('After the reload');
       await page.screenshot({ path: join(evidenceDirectory, 'v2-capybara-after-reload.png'), fullPage: true });
       // C4.2's combat-dependent partition decides which crews share the Capybara's group, so the AEGIS crew is not
       // always there. The reader is the crew of the first other ship (fleet order) in that group, else the Captain.
