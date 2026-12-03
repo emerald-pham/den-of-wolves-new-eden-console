@@ -3682,6 +3682,34 @@ webkitTest('in WebKit on 320 and 390 px phones with 200% text, the facilitator c
     assert.deepEqual(problems, [], problems.join('\n'));
   });
 
+// #617 round 3: at the default text size on 320 and 390 px phones, the facilitator replacement
+// panel's 1rem uppercase actions ("Record eligibility", "Assign replacement role") keep whole words.
+const GM_REPLACEMENT = 'section[aria-label="Facilitator replacement roles"]';
+
+async function replacementDefaultProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(GM_CONSOLE, viewport, async (page) => {
+      await page.locator(GM_REPLACEMENT).scrollIntoViewIfNeeded();
+      await page.locator(GM_REPLACEMENT).screenshot({path: `${EVIDENCE}/gm-replacement-${engineName}-${viewport.width}-root16.png`});
+      const split = unhyphenatedSplits(await measureWordBreaks(page, GM_LABELS, GM_REPLACEMENT));
+      problems.push(...split.map((entry) => `${engineName} ${viewport.width}px: ${shownSplit(entry)}`));
+    }, {engine, sfMonoWidth});
+  }
+  return problems;
+}
+
+test('on 320 and 390 px phones at the default text size with Safari\'s SF Mono width, the facilitator replacement panel\'s actions keep whole words (#617)', async () => {
+  const problems = await replacementDefaultProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320 and 390 px phones at the default text size, the facilitator replacement panel\'s actions keep whole words (#617)',
+  async () => {
+    const problems = await replacementDefaultProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
 // #617 gaps: on the expanded observer DRADIS at 200% text on phones, the decorative
 // "DRADIS // ORIENTATION LOCKED" label never runs under or over the Close DRADIS control.
 async function dradisLabelProblems(engine, engineName, rootFontSize = '32px') {
