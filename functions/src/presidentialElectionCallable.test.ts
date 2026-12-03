@@ -649,3 +649,20 @@ it('fixes a split-fleet electorate inside the Dione\'s part without asking (#620
     policy: { ...policy, eligibleVoterUids: ['u2', 'u3'], populationWeighting: 'equal', vicePresidentEnabled: false },
   }))).resolves.toMatchObject({ status: 'committed', revision: 1 });
 });
+
+// #620 review-2 S2: the split-electorate check reads the fleet's parts, but only after the
+// caller is admitted as the facilitator. A stranger hears the facilitator refusal, never
+// whether the fleet's partition record is malformed; the facilitator still fails closed.
+it('refuses a non-facilitator before reading a malformed fleet partition (#620)', async () => {
+  Object.assign(mock.documents.get('sessions/s1')!, { fleetPartitionRevision: 'corrupt' });
+  const configure = (uid: string, requestId: string) => configurePresidentialElection.run(request({
+    sessionId: 's1', instanceId: 'gm-instance', requestId, expectedRevision: 0,
+    policy: { ...policy, vicePresidentEnabled: false },
+  }, uid));
+
+  const stranger = await configure('u2', 'configure-stranger').catch((error: unknown) => error) as Error;
+  expect(stranger.message).toBe('An active facilitator instance is required for this election decision.');
+  await expect(configure('gm', 'configure-corrupt'))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: 'Fleet partition authority is malformed.' });
+  expect(mock.documents.has('sessions/s1/presidentialElections/current')).toBe(false);
+});
