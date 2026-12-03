@@ -162,6 +162,31 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     expect(dice).toHaveTextContent('Medium Range: Point-defence lasers rolled 3, 4: 1 hit of 1 damage.');
   });
 
+  // Batch D risk review 3, N7: at Short Range each fighter rolls one die, and a 1 or
+  // a 2 destroys that fighter (Fighter Wing sheet). The faces line says so; Medium
+  // Range fighter dice and other sources cost nothing.
+  it('says each Short Range fighter 1 or 2 cost a fighter, and nothing else does (N7)', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', lockedDice: [
+      { range: 'medium', dice: [{ actionId: 'aegis-alpha-wing-medium-0', sourceId: 'aegis-alpha-wing',
+        faces: [1], hits: 0, damagePerHit: 1 }] },
+      { range: 'short', dice: [
+        { actionId: 'aegis-alpha-wing-short-0', sourceId: 'aegis-alpha-wing', faces: [2], hits: 0, damagePerHit: 1 },
+        { actionId: 'aegis-alpha-wing-short-1', sourceId: 'aegis-alpha-wing', faces: [5], hits: 1, damagePerHit: 1 },
+        { actionId: 'aegis-bravo-wing-short', sourceId: 'aegis-bravo-wing', faces: [1, 2, 4, 5], hits: 2, damagePerHit: 1 },
+        { actionId: 'aegis-point-defence-lasers-short', sourceId: 'aegis-point-defence-lasers', faces: [1, 3], hits: 1,
+          damagePerHit: 1 },
+      ] },
+    ] }} />);
+    const lines = screen.getAllByRole('listitem').map((item) => item.textContent);
+    expect(lines).toContain('Medium Range: Alpha Fighter Wing rolled 1: 0 hits of 1 damage.');
+    expect(lines).toContain('Short Range: Alpha Fighter Wing rolled 2: 0 hits of 1 damage. ' +
+      'Each 1 or 2 at Short Range destroys a fighter: 1 fighter lost.');
+    expect(lines).toContain('Short Range: Alpha Fighter Wing rolled 5: 1 hit of 1 damage.');
+    expect(lines).toContain('Short Range: Bravo Fighter Wing rolled 1, 2, 4, 5: 2 hits of 1 damage. ' +
+      'Each 1 or 2 at Short Range destroys a fighter: 2 fighters lost.');
+    expect(lines).toContain('Short Range: Point-defence lasers rolled 1, 3: 1 hit of 1 damage.');
+  });
+
   // Batch D risk review 3, N5: the cards are on the battle table before the
   // Gorgoneion chooses its Force Field, but no target is known yet.
   it('lists the Wolf cards without a target before Targeting, and says when the targets come (N5)', () => {
