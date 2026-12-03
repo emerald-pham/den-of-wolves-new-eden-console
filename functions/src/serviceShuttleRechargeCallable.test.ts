@@ -424,3 +424,22 @@ it('refuses a first console recharge request from a caller who does not hold the
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.documents.has('sessions/s1/commandReceipts/first-from-non-holder')).toBe(false);
 });
+
+// #115 / J1.3 (provisional reading: the service-shuttle recharge): a recharge
+// committed before the action kept its facilitator detail gains it on replay.
+it('backfills a recharge receipt committed without its facilitator detail once from the bound receipt on replay', async () => {
+  const detailPath = 'sessions/s1/actionAuditDetails/recharge-1';
+  await rechargeHostConsoleFromShuttle.run(request(command));
+  const committedDetail = mock.documents.get(detailPath);
+  mock.documents.delete(detailPath);
+  mock.set.mockClear(); mock.update.mockClear();
+
+  await expect(rechargeHostConsoleFromShuttle.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set.mock.calls.map(([target]) => (target as { path: string }).path)).toEqual([detailPath]);
+  expect(mock.documents.get(detailPath)).toEqual(committedDetail);
+
+  mock.set.mockClear();
+  await expect(rechargeHostConsoleFromShuttle.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.set).not.toHaveBeenCalled();
+});

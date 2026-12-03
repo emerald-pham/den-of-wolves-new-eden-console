@@ -224,3 +224,17 @@ it('refuses to scavenge stores from a ship lost in the Deep Nebula, which went w
   expect(mock.updates).toEqual([]);
   expect(mock.stored.has('sessions/s1/shipStoreScavenges/aegis')).toBe(false);
 });
+
+it('keeps the GM allocation and the committed transfers in one facilitator-only detail receipt (#115)', async () => {
+  const committed = await scavengeDestroyedShipStores.run(request());
+  expect(mock.stored.get('sessions/s1/actionAuditDetails/scavenge-1')).toEqual({
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'ship-store-scavenge',
+    requestId: 'scavenge-1', revision: 5, resolutionSource: 'facilitator', audience: 'facilitator',
+    choice: {
+      sourceShipId: 'aegis',
+      allocations: '{"dione":{"food":4,"fuel":3,"materials":2,"ore":2,"securityTeams":1,"water":1}}',
+    },
+    result: committed,
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+  });
+});

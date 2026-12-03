@@ -652,7 +652,7 @@ import {
 } from './eventEnvelope';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import {
-  actionAuditActorRoleId, buildActionAuditRecord,
+  actionAuditActorRoleId, buildActionAuditDetailRecord, buildActionAuditRecord,
   type ReceiptBoundActionAudit,
 } from './actionAudit';
 import {
@@ -8883,6 +8883,8 @@ export const rechargeHostConsoleFromShuttle = onCall<{
         classifyReplay: (replay) => receiptBoundReplayAudit(
           actionAudit, (replay as ServiceShuttleRechargeReply).rechargeRevision,
         ),
+        // Declared, so a recharge committed before its detail was kept gains it on replay (#115).
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<ServiceShuttleRechargeReply | ServiceShuttleRechargeStaleReply> => {
@@ -8934,7 +8936,6 @@ export const rechargeHostConsoleFromShuttle = onCall<{
             revision: result.ledger.revision,
             actorRoleId: actionAuditActorRoleId(actor),
             phase: vesselActionPhase(session),
-            detail: { choice: fingerprint.payload, result: reply },
           },
         };
       },
@@ -18350,6 +18351,11 @@ export const authorFacilitatorRuleCall = onCall<{
           resolutionSource: 'facilitator',
           createdAt: FieldValue.serverTimestamp(),
         }));
+        // The facilitator-only companion keeps the ruling and the committed call (#115).
+        writes.set(db.doc(`sessions/${call.sessionId}/actionAuditDetails/${call.requestId}`), buildActionAuditDetailRecord({
+          sessionId: call.sessionId, actorUid: uid, action: 'facilitator-rule-call',
+          requestId: call.requestId, revision,
+        }, { choice: fingerprint.payload, result }, FieldValue.serverTimestamp()));
         if (supersededRef) writes.update(supersededRef, { supersededByCallId: call.requestId });
         if (recipientRef && recipientCall) writes.set(recipientRef, recipientCall);
         if (call.supersedesCallId && superseded?.get('audience') === 'selected-player' &&
@@ -41857,6 +41863,7 @@ export const scavengeDestroyedShipStores = onCall<{
       audit: {
         action: 'ship-store-scavenge',
         classifyReplay: (result) => vesselActionReplayAudit(result, uid, change.requestId),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       step: (): CommandStepResult<Record<string, unknown>> => {
         const writes = recordCommandWrites();
@@ -42134,6 +42141,7 @@ export const adjustShipResource = onCall<{
       audit: {
         action: 'ship-resource-adjustment',
         classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       step: (): CommandStepResult<Record<string, unknown>> => {
         const inventories = shipResources(session.get('shipResources'));
@@ -42205,6 +42213,7 @@ export const adjustShipUnrest = onCall<{
       audit: {
         action: 'ship-unrest-adjustment',
         classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
         const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
@@ -43682,6 +43691,7 @@ export const adjustShipPopulation = onCall<{
       audit: {
         action: 'ship-population-adjustment',
         classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
         const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
@@ -43856,6 +43866,7 @@ export const applyShipCounterSteps = onCall<{
       audit: {
         action: 'ship-counter-batch',
         classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
         const writes = recordCommandWrites();
@@ -44120,6 +44131,8 @@ export const setFighterWingCount = onCall<{
         classifyReplay: (result) => fighterWingCountReplayAudit(
           result, change.sessionId, uid, change.requestId, fingerprint,
         ),
+        // The wing and count the facilitator ruled, as its receipt's fingerprint binds them.
+        detail: (reply) => ({ choice: { wingId: change.wingId, count: change.count }, result: reply }),
       },
       step: (): CommandStepResult<Record<string, unknown>> => {
         const revision = currentRevision + 1;
@@ -49812,6 +49825,7 @@ export const repairAllShipDamage = onCall<{
         classifyReplay: (result) => repairAllShipDamageReplayAudit(
           result, uid, change.shipId, identity.requestId, identity.expectedRevision,
         ),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       step: (): CommandStepResult<Record<string, unknown>> => {
         const revision = currentRevision + 1;
