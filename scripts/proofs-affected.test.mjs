@@ -99,7 +99,7 @@ test('a change in a module the callable imports lists the callable and its runne
 });
 
 test('a change to one row of a table keyed by callable name changes that callable, not every reader of the table', async () => {
-  const diff = await editInside('functions/src/actionAdmission.ts', /^  getWolfRangeActionChoice: \{/);
+  const diff = await editInside('functions/src/actionAdmission.ts', /^ {2}getWolfRangeActionChoice: \{/);
   const result = await analyseChange({ root, diff, readOld: readCurrent });
   assert.ok(result.callables.includes('getWolfRangeActionChoice'));
   assert.ok(!result.callables.includes('claimSeat'), 'claimSeat reads the table but not this row');
