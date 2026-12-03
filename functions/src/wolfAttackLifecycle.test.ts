@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   aegisWolfRangeActions,
+  aegisWolfRangeUnavailableWeapons,
+  wolfRangeActionChoiceOption,
   boaWolfRangeActions,
   gorgoneionWolfRangeActions,
   highwallWolfRangeActions,
@@ -118,5 +120,48 @@ describe('resumable Wolf attack lifecycle primitives', () => {
     expect(validateWolfBoardingDefenceChoice(4, 3)).toBe(3);
     expect(() => validateWolfBoardingDefenceChoice(4, 5)).toThrow(/available security teams/i);
     expect(() => validateWolfBoardingDefenceChoice(-1, 0)).toThrow(/available security teams/i);
+  });
+});
+
+// #659 E4: the use/pass list says, beside each weapon, its dice, threshold and
+// damage at this range (AEGIS Battle Sheet), and why a Battle Sheet weapon is not offered.
+describe('AEGIS range weapon choices explain themselves (#659 E4)', () => {
+  const base = { charges: ['missile-launchers', 'point-defence-lasers'], damagedSystemIds: [], destroyed: false, upgrades: [] };
+
+  it('describes a dice weapon by its dice, threshold, damage per hit and target limit', () => {
+    const [missiles, lasers] = aegisWolfRangeActions({ ...base, range: 'medium-range',
+      upgrades: ['missile-launchers'], enrichedWarheads: true });
+    expect(wolfRangeActionChoiceOption(missiles!)).toEqual({ actionId: 'aegis-missile-launchers-medium',
+      sourceId: 'aegis-missile-launchers', range: 'medium-range',
+      dice: { count: 5, successAt: 4, damagePerHit: 1 }, maxTargets: 5 });
+    expect(wolfRangeActionChoiceOption(lasers!)).toEqual({ actionId: 'aegis-point-defence-lasers-medium',
+      sourceId: 'aegis-point-defence-lasers', range: 'medium-range',
+      dice: { count: 2, successAt: 4, damagePerHit: 1 }, maxTargets: 2 });
+  });
+
+  it('describes a fixed-damage weapon by its damage and target limit', () => {
+    const [missiles] = aegisWolfRangeActions({ ...base, range: 'long-range' });
+    expect(wolfRangeActionChoiceOption(missiles!)).toEqual({ actionId: 'aegis-missile-launchers-long',
+      sourceId: 'aegis-missile-launchers', range: 'long-range', fixedDamage: 2, maxTargets: 1 });
+  });
+
+  it('names why each Battle Sheet weapon is not offered at this range', () => {
+    expect(aegisWolfRangeUnavailableWeapons({ ...base, range: 'medium-range' })).toEqual([]);
+    expect(aegisWolfRangeUnavailableWeapons({ ...base, range: 'long-range' })).toEqual([
+      { sourceId: 'aegis-point-defence-lasers', reason: 'no-action-at-range' },
+    ]);
+    expect(aegisWolfRangeUnavailableWeapons({ ...base, range: 'short-range', charges: [] })).toEqual([
+      { sourceId: 'aegis-missile-launchers', reason: 'no-action-at-range' },
+      { sourceId: 'aegis-point-defence-lasers', reason: 'uncharged' },
+    ]);
+    expect(aegisWolfRangeUnavailableWeapons({ ...base, range: 'medium-range',
+      charges: ['point-defence-lasers'], damagedSystemIds: ['point-defence-lasers'] })).toEqual([
+      { sourceId: 'aegis-missile-launchers', reason: 'uncharged' },
+      { sourceId: 'aegis-point-defence-lasers', reason: 'damaged' },
+    ]);
+    expect(aegisWolfRangeUnavailableWeapons({ ...base, range: 'medium-range', destroyed: true })).toEqual([
+      { sourceId: 'aegis-missile-launchers', reason: 'destroyed' },
+      { sourceId: 'aegis-point-defence-lasers', reason: 'destroyed' },
+    ]);
   });
 });

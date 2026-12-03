@@ -4296,3 +4296,22 @@ it('#659 the attacked part sees contact cards before the lock and the locked fac
     sourceId: 'aegis-missile-launchers', faces: [], hits: 1, damagePerHit: 3 }] }]);
   expect(JSON.stringify(after)).not.toMatch(/xo-1|lock-long-659/);
 });
+
+// #659 E4: the operator's range view carries each weapon's dice, threshold and
+// damage, and the reason a Battle Sheet weapon is not offered now.
+it('#659 tells the operator each weapon\'s profile and why a Battle Sheet weapon is not offered', async () => {
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view.eligibleActions).toEqual([{ actionId: 'aegis-missile-launchers-long', sourceId: 'aegis-missile-launchers',
+    range: 'long-range', fixedDamage: 3, maxTargets: 1 }]);
+  expect(view.unavailableWeapons).toEqual([{ sourceId: 'aegis-point-defence-lasers', reason: 'no-action-at-range' }]);
+
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: {
+    ...(session.maintenanceCycles as Fields).aegis as Fields, charges: [] } } });
+  const uncharged = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(uncharged.eligibleActions).toEqual([]);
+  expect(uncharged.unavailableWeapons).toEqual([
+    { sourceId: 'aegis-missile-launchers', reason: 'uncharged' },
+    { sourceId: 'aegis-point-defence-lasers', reason: 'no-action-at-range' },
+  ]);
+});
