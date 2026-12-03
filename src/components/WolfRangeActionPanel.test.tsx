@@ -317,3 +317,28 @@ it('shows no faces while the use/pass choice is still open (#659 C3-L)', () => {
   expect(screen.queryByText(/rolled/i)).not.toBeInTheDocument();
   expect(screen.getByRole('list', { name: 'Wolf contacts' })).toHaveTextContent('Wolf contact 2 — Wolf Cruiser');
 });
+
+// Batch D risk review 3, N2: the operator's own range view already applies a
+// pending Commander dial, while the attacked part's cards keep the committed
+// target until the range commits. On the operator's panel one contact shows one
+// target: the board follows the operator's view, the same as the target choices.
+it('shows one target per contact on the operator\'s panel while a Commander dial is pending (N2)', () => {
+  render(<WolfRangeActionPanelView
+    view={{ ...pendingView, choiceStatus: 'targets-required',
+      contacts: [
+        { contactId: 'contact-1', targetShipId: 'aegis', available: true },
+        { contactId: 'contact-2', targetShipId: 'aegis', available: true },
+        { contactId: 'contact-3', targetShipId: 'icebreaker', available: false },
+      ],
+      hitSlots: [{ actionId: 'aegis-missile-launchers-medium', count: 2, damagePerHit: 1 }] }}
+    memberContacts={cruiserContacts} lockedDice={mediumFaces}
+    onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
+
+  const board = screen.getByRole('list', { name: 'Wolf contacts' });
+  expect(board).toHaveTextContent('Wolf contact 2 — Wolf Cruiser — attacking AEGIS — 2 of 3 damage left');
+  expect(board).toHaveTextContent('If destroyed at Medium Range: 1 damage to AEGIS.');
+  expect(board).not.toHaveTextContent(/attacking DIONE|damage to DIONE/);
+  expect(screen.getAllByRole('option', { name: 'Wolf contact 2 — Wolf Cruiser, 2 of 3 damage left — attacking AEGIS' })[0])
+    .toHaveValue('contact-2');
+  expect(screen.queryByRole('option', { name: /attacking DIONE/ })).not.toBeInTheDocument();
+});
