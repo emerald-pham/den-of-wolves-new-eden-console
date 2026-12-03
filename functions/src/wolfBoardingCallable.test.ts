@@ -825,6 +825,68 @@ it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press
     .map(({ action, shipId }) => [action, shipId])).toEqual([['docked', 'dione'], ['departed', 'dione'], ['docked', 'aegis']]);
 });
 
+// R5R-B1: a Wolf attack that destroys two ships settles each ship's own craft.
+// The Starlight aboard AEGIS still names the former Wing Commander, who became
+// Admiral in a recorded AEGIS captain swap. Its holder survives, so it leaves
+// in retained custody under the current Wing Commander. Dione's later
+// settlement must not write the Starlight's earlier custody back over that.
+// (The Starlight carries no boarding support, so boarding itself does not read
+// its custody before the ships are destroyed.)
+it('#630 keeps a healed craft\'s control and retained records together when the attack also destroys a later ship', async () => {
+  let die = 0;
+  const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
+  const dioneRoster = wolfCombatRoster(dioneTargeting);
+  patch(attackPath, { calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1,
+    step: 'targeting', targeting: dioneTargeting }, combatRoster: dioneRoster,
+    rangeReceipts: (fields(attackPath).rangeReceipts as Fields[]).map((range) => ({ ...range,
+      targetSnapshot: dioneRoster.map(({ instanceId, target }) => ({ instanceId, target })) })) });
+  await commitSpecialFixture('commander-ruling');
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, {
+    activeRoleIds: ['admiral', 'wing-commander'],
+    shipDamage: { ...damage,
+      aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId), destroyed: false },
+      dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId), destroyed: false } },
+    shipMutinies: { aegis: { status: 'resolved', revision: 2, triggerUnrest: 8, triggeredAt: '2026-10-03T11:00:00.000Z',
+      reduction: 2, recoveryRequestId: 'mutiny-recovery', recoveredAt: '2026-10-03T11:01:00.000Z' } },
+    shipCommandCaptains: { aegis: 'former-wing' },
+    shuttleDockings: [
+      { shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    shuttleVisitLog: [
+      { id: 'initial-starlight', shuttleId: 'starlight', shipId: 'aegis', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+      { id: 'initial-snn', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    shuttleControl: { starlight: {
+      shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'former-wing', holderUid: 'former-wing', revision: 0,
+    } },
+  });
+  // The former Wing Commander now commands as Admiral; the former Admiral is Wing Commander.
+  put(`${sessionPath}/players/former-wing`, { uid: 'former-wing', role: 'player', connected: true,
+    assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1' });
+  put(`${sessionPath}/players/former-admiral`, { uid: 'former-admiral', role: 'player', connected: true,
+    assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione', 'icebreaker'],
+    memberUids: ['xo-1', 'former-wing', 'former-admiral'],
+    memberShipIds: { 'xo-1': 'aegis', 'former-wing': 'aegis', 'former-admiral': 'aegis' } });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath).resolutionBlocker).toBeUndefined();
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  const session = fields(sessionPath);
+  expect(session.shipDamage as Record<string, Fields>).toMatchObject({ aegis: { destroyed: true }, dione: { destroyed: true } });
+  const control = (session.shuttleControl as Record<string, Fields>).starlight;
+  const retained = (session.retainedShuttles as Record<string, Fields>).starlight;
+  expect(control).toEqual({ shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'former-admiral',
+    holderUid: 'former-admiral', revision: 1 });
+  expect(retained).toMatchObject({ status: 'retained', shuttleId: 'starlight', ownerRoleId: 'wing-commander',
+    destroyedHostShipId: 'aegis' });
+  expect({ holderUid: retained.holderUid, controlRevision: retained.controlRevision })
+    .toEqual({ holderUid: control.holderUid, controlRevision: control.revision });
+});
+
 it('#611 holds a boarding whose destroyed ship carries a craft with a forged custody record, and tells the facilitator', async () => {
   let die = 0;
   const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
