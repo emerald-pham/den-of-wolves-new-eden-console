@@ -3,6 +3,19 @@ import { Link, Navigate } from 'react-router-dom';
 import { fleeDestroyedShip } from '@/lib/sessionService';
 import { useSessionStore } from '@/store/useSessionStore';
 import { shipActionClosureFor } from '@/lib/shipActionClosures';
+import type { MemberNebulaLoss } from '@/types/game';
+
+/**
+ * What the crew's open Deep Nebula die did (613-A-parity): the face, the
+ * printed mark and why the ship was lost. The fleet's preparation bonus stays
+ * hidden, as the facilitator keeps it at the table.
+ */
+function nebulaLossRoll(shipName: string, loss: MemberNebulaLoss): string {
+  const rule = loss.edition === 'deluxe'
+    ? 'Deluxe rules: the die plus the fleet\u2019s hidden Nebula preparation must make 8 or more to reach New Eden.'
+    : 'Home rules: the die plus the fleet\u2019s hidden Nebula preparation, plus 1 for each ship already lost here, must make 9 or more to reach New Eden.';
+  return `${shipName} rolled ${loss.face} on its long jump into the Deep Nebula. ${rule} It fell short, so the ship was lost.`;
+}
 
 /** Player-facing handoff for the server-owned destroyed-ship transition. */
 export default function EscapeState() {
@@ -24,6 +37,8 @@ export default function EscapeState() {
   // A ship lost in the Deep Nebula went with all hands: there was nothing to flee.
   const nebulaLoss = shipActionClosureFor(session, escapeState.shipId)?.reason === 'lost-in-nebula'
     ? shipActionClosureFor(session, escapeState.shipId) : undefined;
+  const nebulaRoll = nebulaLoss && session.currentMemberNebulaLoss?.shipId === escapeState.shipId
+    ? session.currentMemberNebulaLoss : undefined;
   async function flee(): Promise<void> {
     setBusy(true);
     setMessage(null);
@@ -59,8 +74,11 @@ export default function EscapeState() {
               ? 'Your printed identity, survivor record, escape pods, and assigned craft remain available for endgame evaluation.'
               : 'Your printed identity remains retained. Ship consoles and station claims are suspended while you leave the destroyed ship.'}
         </p>
+        {nebulaRoll && <p className="role-select__lede">{nebulaLossRoll(shipName, nebulaRoll)}</p>}
         <dl className="session-mode__readouts">
           <div><dt>{nebulaLoss ? 'Lost ship' : 'Destroyed ship'}</dt><dd>{shipName}</dd></div>
+          {nebulaRoll && <div><dt>Die rolled</dt><dd>{nebulaRoll.face}</dd></div>}
+          {nebulaRoll && <div><dt>Needed</dt><dd>{nebulaRoll.edition === 'deluxe' ? '8 or more' : '9 or more'}</dd></div>}
           <div><dt>{nebulaLoss ? 'Crew status' : 'Escape status'}</dt><dd>{totalFleetLoss
             ? 'PRESERVED FOR ENDGAME'
             : nebulaLoss
