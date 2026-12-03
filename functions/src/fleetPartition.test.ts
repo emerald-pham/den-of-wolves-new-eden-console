@@ -85,3 +85,21 @@ it('caps a re-based part at 10 (#629)', () => {
   expect(planFleetPartition(spread, groups, players, vessels).navigation.pursuitGroups)
     .toEqual({ 'fleet-1': 6, 'fleet-2': 7, 'fleet-3': 10 });
 });
+
+// #629 (coordinator follow-up): only ships in play count toward a part's distance, the source
+// credits its recorded distance, and a part with no ship left in play holds the source score.
+it('re-bases from the source\'s credited distance over ships in play (#629)', () => {
+  // The AEGIS led to 8378 and was destroyed; the recorded credit is already the Dione's 5.
+  const spread = navigationState({ shipGalacticCoordinates: { aegis: '8378', dione: '3068', icebreaker: '0000' },
+    pursuitGroups: { 'fleet-1': 4 }, pursuitGroupDistances: { 'fleet-1': 5 } }, vessels);
+  const plan = planFleetPartition(spread, groups, players, vessels, (shipId) => shipId === 'aegis');
+  expect(plan.navigation.pursuitGroups).toEqual({ 'fleet-1': 4, 'fleet-2': 4, 'fleet-3': 9 });
+  expect(plan.navigation.pursuitGroupDistances).toEqual({ 'fleet-1': 5, 'fleet-2': 5, 'fleet-3': 0 });
+});
+
+it('holds the source score for a split part with no ship left in play (#629)', () => {
+  const spread = navigationState({ shipGalacticCoordinates: { aegis: '8378', dione: '3068', icebreaker: '0000' },
+    pursuitGroups: { 'fleet-1': 3 } }, vessels);
+  const plan = planFleetPartition(spread, groups, players, vessels, (shipId) => shipId === 'icebreaker');
+  expect(plan.navigation.pursuitGroups).toEqual({ 'fleet-1': 3, 'fleet-2': 4, 'fleet-3': 3 });
+});
