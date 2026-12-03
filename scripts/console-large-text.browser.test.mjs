@@ -12,6 +12,7 @@ import {join, resolve} from 'node:path';
 import test, {after, before} from 'node:test';
 import {createServer, preview} from 'vite';
 import {chromium, webkit} from 'playwright';
+import {optionalProofEngine} from './proof-tooling-browser-lifecycle.mjs';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -2044,19 +2045,35 @@ test('on 320 and 390 px phones with 200% text, the Battle Sheet\'s Wolf range ta
   assert.deepEqual(failures, [], `Battle Sheet hit selects at 200% text:\n${failures.join('\n')}`);
 });
 
-// The same scene in real WebKit, when it is installed (CI installs Chromium only).
-// CONSOLE_TEXT_WEBKIT_EXECUTABLE names a WebKit build when Playwright's own is missing.
+// The same scenes in real WebKit, when it launches (CI installs Chromium only).
+// CONSOLE_TEXT_WEBKIT_EXECUTABLE names a WebKit build when Playwright's own is missing, and
+// CONSOLE_TEXT_REQUIRE_WEBKIT=1 fails the WebKit cases instead of skipping them. The run ends
+// with a "WebKit: N ran, M skipped" line. Each WebKit case launches its own browser: one shared
+// browser stalled after 15 to 20 cases in a long local run. Nothing here awaits at the top
+// level, so a --test-name-pattern run cannot finish the root (and its after hooks) early.
+const webkitEngine = optionalProofEngine({
+  label: 'WebKit', requireVariable: 'CONSOLE_TEXT_REQUIRE_WEBKIT', executableVariable: 'CONSOLE_TEXT_WEBKIT_EXECUTABLE',
+  launch: () => webkit.launch(process.env.CONSOLE_TEXT_WEBKIT_EXECUTABLE
+    ? {executablePath: process.env.CONSOLE_TEXT_WEBKIT_EXECUTABLE} : {}),
+});
+after(() => webkitEngine.report());
+// The running WebKit case's own browser (cases run one at a time).
 let webkitBrowser;
-try {
-  webkitBrowser = await webkit.launch(process.env.CONSOLE_TEXT_WEBKIT_EXECUTABLE
-    ? {executablePath: process.env.CONSOLE_TEXT_WEBKIT_EXECUTABLE} : {});
-} catch {
-  webkitBrowser = undefined;
+async function withWebKit(t, check, options) {
+  return webkitEngine.withBrowser(t, async (launched) => {
+    webkitBrowser = launched;
+    try {
+      return await check(launched);
+    } finally {
+      webkitBrowser = undefined;
+    }
+  }, options);
 }
-after(async () => { await webkitBrowser?.close(); });
+const webkitTest = (name, check) => test(name, (t) => withWebKit(t, check));
+const engineTest = (engineName, name, check) => (engineName === 'chromium' ? test(name, check) : webkitTest(name, check));
 
-test('in WebKit on 320 and 390 px phones with 200% text, the Battle Sheet page does not scroll sideways (#643)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit on 320 and 390 px phones with 200% text, the Battle Sheet page does not scroll sideways (#643)',
+  async () => {
     const failures = [];
     for (const viewport of [NARROW_PHONE, PHONE]) {
       await withHarnessPanel('battle-sheet', viewport, '.wolf-range-action__target-choice select', async (page) => {
@@ -2176,8 +2193,8 @@ test('the facilitator\'s Elect a Vice President checkbox sits beside its label o
   assert.deepEqual(failures, [], `Elect a Vice President checkbox placement:\n${failures.join('\n')}`);
 });
 
-test('in WebKit on 320 and 390 px phones with 200% text, the facilitator\'s election workspace keeps whole words, shows each chosen choice in full and keeps its checkbox beside its label (#650)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit on 320 and 390 px phones with 200% text, the facilitator\'s election workspace keeps whole words, shows each chosen choice in full and keeps its checkbox beside its label (#650)',
+  async () => {
     const failures = [];
     for (const viewport of [NARROW_PHONE, PHONE]) {
       await withConsolePage(GM_ELECTION, viewport, async (page) => {
@@ -2402,8 +2419,8 @@ test('the pause banner reads in full inside the real app shell on phones, deskto
   assert.deepEqual(problems, [], `Pause banner hidden in the app shell:\n${problems.join('\n')}`);
 });
 
-test('in WebKit, the pause banner reads in full inside the real app shell (#655)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit, the pause banner reads in full inside the real app shell (#655)',
+  async () => {
     const problems = await pauseBannerProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], `Pause banner hidden in WebKit:\n${problems.join('\n')}`);
   });
@@ -2481,8 +2498,8 @@ test('on phones at 200% text, the pursuit tracker word states stay inside the tr
   assert.deepEqual(problems, [], `Pursuit tracker words overflow:\n${problems.join('\n')}`);
 });
 
-test('in WebKit on phones at 200% text, the pursuit tracker word states stay inside the tracker (#655)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit on phones at 200% text, the pursuit tracker word states stay inside the tracker (#655)',
+  async () => {
     const problems = await trackerWordProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], `Pursuit tracker words overflow in WebKit:\n${problems.join('\n')}`);
   });
@@ -2592,8 +2609,8 @@ test('in short landscape with a notice at the top of the route, the fleet ticker
   assert.deepEqual(problems, [], `Fleet ticker off screen with a notice showing:\n${problems.join('\n')}`);
 });
 
-test('in WebKit, in short landscape with a notice at the top of the route, the fleet ticker stays on screen (#655)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit, in short landscape with a notice at the top of the route, the fleet ticker stays on screen (#655)',
+  async () => {
     const problems = await tickerWithNoticeProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], `Fleet ticker off screen in WebKit with a notice showing:\n${problems.join('\n')}`);
   });
@@ -2667,8 +2684,8 @@ test('at 1440x900 with 200% text, the keyboard reaches and scrolls the status ra
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit at 1440x900 with 200% text, the keyboard reaches and scrolls the status rail (#655)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit at 1440x900 with 200% text, the keyboard reaches and scrolls the status rail (#655)',
+  async () => {
     const problems = await railKeyboardProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], problems.join('\n'));
   });
@@ -2698,8 +2715,8 @@ test('at 1024x600 and 1440x900 with 200% text, the ship role list does not scrol
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit at 1024x600 and 1440x900 with 200% text, the ship role list does not scroll sideways (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit at 1024x600 and 1440x900 with 200% text, the ship role list does not scroll sideways (#617)',
+  async () => {
     const problems = await shipRoleListScrollProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], problems.join('\n'));
   });
@@ -2753,8 +2770,8 @@ test('in short landscape and at 1024x600 with 200% text, the Fleet directives pa
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit, in short landscape and at 1024x600 with 200% text, the Fleet directives panel opens inside the viewport, anchored to the header (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit, in short landscape and at 1024x600 with 200% text, the Fleet directives panel opens inside the viewport, anchored to the header (#617)',
+  async () => {
     const problems = await fleetDirectivesPanelProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], problems.join('\n'));
   });
@@ -2833,8 +2850,8 @@ test('in short landscape, keyboard focus on Fleet directives or Settings never l
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit, in short landscape, keyboard focus on Fleet directives or Settings never lands under the pinned ticker (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit, in short landscape, keyboard focus on Fleet directives or Settings never lands under the pinned ticker (#617)',
+  async () => {
     const problems = await headerFocusProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], problems.join('\n'));
   });
@@ -2868,8 +2885,8 @@ test('on a 320px phone with 200% text, moving back through the facilitator conso
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit on a 320px phone with 200% text, moving back through the facilitator console never leaves keyboard focus under the ticker (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit on a 320px phone with 200% text, moving back through the facilitator console never leaves keyboard focus under the ticker (#617)',
+  async () => {
     const problems = await gmBackwardFocusProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], problems.join('\n'));
   });
@@ -2942,8 +2959,8 @@ test('at 200% text and Safari\'s SF Mono width, the listed facilitator and AEGIS
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit at 200% text, the listed facilitator and AEGIS labels keep whole words (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit at 200% text, the listed facilitator and AEGIS labels keep whole words (#617)',
+  async () => {
     const problems = await listedLabelProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
@@ -2996,8 +3013,8 @@ test('on phones at 200% text and Safari\'s SF Mono width, the Engineering/servic
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit on phones at 200% text, the Engineering/service modifier breaks only after its slash (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit on phones at 200% text, the Engineering/service modifier breaks only after its slash (#617)',
+  async () => {
     const problems = await slashModifierProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
@@ -3068,8 +3085,8 @@ test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, every
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit on 320 and 390 px phones with 200% text, every election state on the facilitator console keeps whole words and stays on screen (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit on 320 and 390 px phones with 200% text, every election state on the facilitator console keeps whole words and stays on screen (#617)',
+  async () => {
     const problems = await electionStatesProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
@@ -3091,8 +3108,8 @@ async function fixProcedureButtonType(engine, rootFontSize) {
 }
 
 for (const [engineName, engine] of [['chromium', () => browser], ['webkit', () => webkitBrowser]]) {
-  test(`in ${engineName}, the facilitator's Fix procedure before ballots button uses the console type and doubles at 200% text (#617)`,
-    {skip: engineName === 'chromium' || webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+  engineTest(engineName, `in ${engineName}, the facilitator's Fix procedure before ballots button uses the console type and doubles at 200% text (#617)`,
+    async () => {
       const normal = await fixProcedureButtonType(engine(), '16px');
       const large = await fixProcedureButtonType(engine(), '32px');
       // Engines differ in which family names they quote, so compare the names alone.
@@ -3239,8 +3256,8 @@ test('on 360 and 390 px phones with 200% text and Safari\'s SF Mono width, the C
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit on 360 and 390 px phones with 200% text, the Civil Unrest readout shows in full and the Jump Drive keeps whole words while an emergency jump is offered (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit on 360 and 390 px phones with 200% text, the Civil Unrest readout shows in full and the Jump Drive keeps whole words while an emergency jump is offered (#617)',
+  async () => {
     const problems = await emergencyJumpProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
@@ -3323,8 +3340,8 @@ test('on 360 and 390 px phones with 200% text and Safari\'s SF Mono width, the l
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit on 360 and 390 px phones with 200% text, the lost-craft text and the lock-holder-away reason keep whole words (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit on 360 and 390 px phones with 200% text, the lost-craft text and the lock-holder-away reason keep whole words (#617)',
+  async () => {
     const problems = await lostCraftProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
@@ -3402,19 +3419,19 @@ test('on the facilitator console, remedy paragraphs are sentence case at 0.875re
 
 // #617 (from #620's handback): at 844x390 with 200% text the ship console's resource column is
 // about 141px wide, and its facilitator ruling note keeps "Facilitator" whole.
-test('at 844x390 with 200% text, the ship console\'s resource ruling note keeps whole words, in Chromium at SF Mono width and in WebKit (#617)', async () => {
+test('at 844x390 with 200% text, the ship console\'s resource ruling note keeps whole words, in Chromium at SF Mono width and in WebKit (#617)', async (t) => {
   const problems = [];
-  for (const [engine, engineName, sfMonoWidth] of [[browser, 'chromium', true], [webkitBrowser, 'webkit', false]]) {
-    if (!engine) continue;
-    await withConsolePage(SHIP_RULING_NOTE, {width: 844, height: 390}, async (page) => {
-      const note = page.locator('.ship-resources .ship-counter-ruling').first();
-      if (await note.count() === 0) { problems.push(`${engineName}: the resource ruling note is not shown`); return; }
-      await note.scrollIntoViewIfNeeded();
-      await page.screenshot({path: `${EVIDENCE}/resource-ruling-note-${engineName}-844x390-root32.png`});
-      const split = unhyphenatedSplits(await measureWordBreaks(page, '.ship-counter-ruling, .ship-counter-ruling *', '.ship-resources'));
-      problems.push(...split.map((entry) => `${engineName}: ${shownSplit(entry)}`));
-    }, {rootFontSize: '32px', engine, sfMonoWidth});
-  }
+  const check = (engine, engineName, sfMonoWidth) => withConsolePage(SHIP_RULING_NOTE, {width: 844, height: 390}, async (page) => {
+    const note = page.locator('.ship-resources .ship-counter-ruling').first();
+    if (await note.count() === 0) { problems.push(`${engineName}: the resource ruling note is not shown`); return; }
+    await note.scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${EVIDENCE}/resource-ruling-note-${engineName}-844x390-root32.png`});
+    const split = unhyphenatedSplits(await measureWordBreaks(page, '.ship-counter-ruling, .ship-counter-ruling *', '.ship-resources'));
+    problems.push(...split.map((entry) => `${engineName}: ${shownSplit(entry)}`));
+  }, {rootFontSize: '32px', engine, sfMonoWidth});
+  await check(browser, 'chromium', true);
+  // Without WebKit the Chromium half still holds, and the WebKit half is counted as skipped.
+  await withWebKit(t, (engine) => check(engine, 'webkit', false), {partial: true});
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
@@ -3435,8 +3452,8 @@ const ATTACK_RESULT_SHIP = {name: 'attack-results', route: '/ships/shepherd/role
   live: {states: [{match: ['aegisWithOtherPart', 'activeVesselIds'], index: 0, value: attackMemberView}]}};
 
 for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
-  test(`in ${engineName} on a 360px phone with 200% text, each attack-result row keeps whole words (#617)`,
-    {skip: engineName === 'chromium' || webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+  engineTest(engineName, `in ${engineName} on a 360px phone with 200% text, each attack-result row keeps whole words (#617)`,
+    async () => {
       const problems = [];
       await withConsolePage(ATTACK_RESULT_SHIP, {width: 360, height: 740}, async (page) => {
         await applyLiveState(page, ATTACK_RESULT_SHIP.live);
@@ -3491,8 +3508,8 @@ async function hiddenLines(page, selector) {
 }
 
 for (const [engineName, engine] of [['chromium', () => browser], ['webkit', () => webkitBrowser]]) {
-  test(`in ${engineName} at 1440x900 with 200% text, no line of the private loyalty panel runs under the DRADIS plot (#617)`,
-    {skip: engineName === 'chromium' || webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+  engineTest(engineName, `in ${engineName} at 1440x900 with 200% text, no line of the private loyalty panel runs under the DRADIS plot (#617)`,
+    async () => {
       let result;
       await withConsolePage(LOYALTY_SHIP_ROLES, DESKTOP, async (page) => {
         await applyLiveState(page, LOYALTY_SHIP_ROLES.live);
@@ -3524,8 +3541,8 @@ for (const [engineName, engine] of [['chromium', () => browser], ['webkit', () =
 
 // #617: the every-dialog check also passes in WebKit, at 320, 360 and 390 px with 200% text
 // (the Settings changelog was 7px wider than its box in WebKit at 360).
-test('in WebKit at 320, 360 and 390 px with 200% text, every dialog keeps whole words inside the phone (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit at 320, 360 and 390 px with 200% text, every dialog keeps whole words inside the phone (#617)',
+  async () => {
     const failures = [];
     for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
       for (const target of DIALOGS) {
@@ -3614,8 +3631,8 @@ test('on 360 and 390 px phones with 200% text and Safari\'s SF Mono width, the f
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
-test('in WebKit on 360 and 390 px phones with 200% text, the facilitator\'s DRADIS effects and fleet-part label keep whole words (#617)',
-  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+webkitTest('in WebKit on 360 and 390 px phones with 200% text, the facilitator\'s DRADIS effects and fleet-part label keep whole words (#617)',
+  async () => {
     const problems = await dradisEffectProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
