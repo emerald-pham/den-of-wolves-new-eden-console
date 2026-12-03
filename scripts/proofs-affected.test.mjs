@@ -581,3 +581,35 @@ test('a scheduler built through a two-level factory that writes the session docu
     [{ declaration: 'sweepSessions', file: 'functions/src/index.ts' }]);
   assert.match(result.notAnalysedWrites[0].reason, /scheduler or trigger/);
 });
+
+// Risk review 4, N18: a sibling factory that reaches the same factory deeper
+// must not hide the shallower route to a scheduler within three factories.
+test('a scheduler reached within three factories is printed as not analysed even when a sibling factory reaches the same factory first', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/index.ts': [
+      'function scheduleEvery(schedule: string, run: Handler) {',
+      '  return onSchedule(schedule, run);',
+      '}',
+      'function scheduleSweep(run: Handler) {',
+      "  return scheduleEvery('* * * * *', run);",
+      '}',
+      'function createSweeper(run: Handler) {',
+      '  return scheduleSweep(run);',
+      '}',
+      'function withSweepLogging(run: Handler) {',
+      '  return createSweeper(run);',
+      '}',
+      'export const sweepSessions = withSweepLogging(createSweeper(async (sessionId: string) => {',
+      '  await db.doc(`sessions/${sessionId}`).update({ swept: true });',
+      '}));',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-session.emulator.mjs': "await db.doc(`sessions/${id}`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 14, '  await db.doc(`sessions/${sessionId}`).update({});',
+    '  await db.doc(`sessions/${sessionId}`).update({ swept: true });');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.notAnalysedWrites.map(({ declaration, file }) => ({ declaration, file })),
+    [{ declaration: 'sweepSessions', file: 'functions/src/index.ts' }]);
+  assert.match(result.notAnalysedWrites[0].reason, /scheduler or trigger/);
+});
