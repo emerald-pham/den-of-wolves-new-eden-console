@@ -46639,6 +46639,9 @@ async function requireMaintenanceRoleAuthority(
         allowMutinyResolution,
       );
     }
+  } else {
+    // #647: these roles skip the ship-crew console check above, so the part check is their own.
+    await requireConsoleShipInFleetPart(tx, sessionId, snapshot, uid, shipId);
   }
   if (consoleRoleId && player.get('role') !== 'gm') {
     if (replacementVipHost) {
