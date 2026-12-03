@@ -19226,6 +19226,10 @@ export const readFleetGroupNavigation = onCall(async request => {
       if (groupId !== data.expectedGroupId || !groups.some(group => group.id === groupId && group.memberUids.includes(uid))) {
         throw new HttpsError('permission-denied', 'The player no longer belongs to that fleet group.');
       }
+      // #654: a member held for placement mid-split belongs to no part, so reads no part's plot.
+      if (isUnplacedSplitJoiner(actor.data(), groups.length > 1)) {
+        throw new HttpsError('permission-denied', 'The fleet plot opens once the facilitator gives you a role in your part of the fleet.');
+      }
     }
     const group = groups.find(candidate => candidate.id === groupId);
     if (!group) throw commandError('failed-precondition', 'Current fleet navigation is unavailable.', 'conflict');

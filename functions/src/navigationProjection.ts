@@ -347,6 +347,17 @@ export function playerShipId(player: Pick<DocumentSnapshot, 'get'>): string | un
   return shipForRole(player.get('assignedRoleId'));
 }
 
+/**
+ * #654: the same reading as `isUnplacedSplitJoiner`. While the fleet is split
+ * (one pursuit score per part), a player with no role, replacement role, seat
+ * or console waits in a holding area and belongs to no part.
+ */
+function awaitsPlacement(player: Pick<DocumentSnapshot, 'get'>, navigation: NavigationState): boolean {
+  return Object.keys(navigation.pursuitGroups).length > 1 && player.get('role') !== 'gm' &&
+    typeof player.get('assignedRoleId') !== 'string' && player.get('replacementRoleId') == null &&
+    typeof player.get('seatId') !== 'string' && typeof player.get('activeConsoleRoleId') !== 'string';
+}
+
 export function playerDiscoveryProjection(
   player: Pick<DocumentSnapshot, 'get'>,
   navigation: NavigationState,
@@ -360,6 +371,18 @@ export function playerDiscoveryProjection(
   const missionCoordinates = actorUid && missionKnowledge && Object.hasOwn(missionKnowledge, actorUid)
     ? missionKnowledge[actorUid] ?? [] : [];
   const groupId = typeof player.get('fleetGroupId') === 'string' ? player.get('fleetGroupId') as string : '';
+  if (awaitsPlacement(player, navigation)) {
+    // Only their own knowledge; the group id is their holding pointer, which their own record already names.
+    return {
+      groupId,
+      fleetGroupVesselIds: [],
+      knownCoordinates: [INITIAL_COORDINATE, ...missionCoordinates],
+      knownSystems: discoverySystemsForCoordinates([INITIAL_COORDINATE, ...missionCoordinates]),
+      pursuitDistance: 0,
+      navigationLogs: [],
+      revision,
+    };
+  }
   const shipId = currentGroupShipId === undefined ? playerShipId(player)
     : isResourceShipId(currentGroupShipId) && fleetGroupVesselIds.includes(currentGroupShipId)
       ? currentGroupShipId : undefined;

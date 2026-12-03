@@ -472,3 +472,20 @@ it.each([{ expectedCycle: 4 }, { expectedNavigationRevision: 3 }, { expectedCont
       .rejects.toMatchObject({ code: 'failed-precondition' });
     expect(mock.writes).not.toHaveBeenCalled();
   });
+
+// #654: a member who joined mid-split with no role waits in a holding area. The
+// server keeps them in fleet-1 only as a holding place, so they read no part's plot.
+it('gives a member held for placement mid-split no part\'s fleet plot (#654)', async () => {
+  seedSplitNavigation();
+  put('sessions/s1/players/newcomer', { role: 'player', connected: true, fleetGroupId: 'fleet-1',
+    assignedRoleId: null, replacementRoleId: null, seatId: null, activeConsoleRoleId: null });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['wing', 'newcomer'],
+    memberShipIds: { wing: 'aegis' } });
+
+  await expect(calls.readFleetGroupNavigation.run(request({ sessionId: 's1', requestId: 'nav-held',
+    expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-1' }, 'newcomer')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  await expect(calls.readFleetGroupNavigation.run(request({ sessionId: 's1', requestId: 'nav-wing',
+    expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-1' }, 'wing')))
+    .resolves.toMatchObject({ groupId: 'fleet-1' });
+});
