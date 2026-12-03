@@ -214,13 +214,13 @@ function identifiers(node) {
   return found;
 }
 
-/** Unwraps `x as const`, `x satisfies T`, `(x)` and `Object.freeze(x)`. */
+/** Unwraps `x as const`, `x satisfies T`, `x!`, `(x)` and `Object.freeze(x)`. */
 function unwrap(expression) {
   let node = expression;
   for (;;) {
     if (!node) return node;
     if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isParenthesizedExpression(node)
-      || ts.isTypeAssertionExpression(node)) node = node.expression;
+      || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node)) node = node.expression;
     else if (ts.isCallExpression(node) && node.getText().startsWith('Object.freeze(') && node.arguments.length === 1) node = node.arguments[0];
     else return node;
   }
@@ -274,42 +274,113 @@ const calledName = (call) => (ts.isPropertyAccessExpression(call.expression) ? c
   : ts.isIdentifier(call.expression) ? call.expression.text : null);
 
 /**
- * A Firestore path string: its literal segments, and the names it is built
- * from (path helpers such as `choicePath(id)`, or a constant), which the
- * caller resolves to their declarations. A literal counts as a path only when
- * it holds a `/`, unless `anyLiteral` (the argument of `.doc()` itself).
+ * What a path or reference is built from: its literal segments; the names it
+ * is built from (`helpers`: path helpers such as `choicePath(id)`, constants,
+ * and parameters, which resolve to nothing); the helpers called inside a
+ * template or concatenation (`segmentHelpers`), whose single-segment literals
+ * count, as `recordsCollection(kind)` in `sessions/${id}/${recordsCollection(kind)}`
+ * returns `'alphaRecords'`; and each fallback (`a ?? b`, `a || b`,
+ * `c ? a : b`) as its sides, so a fallback with one side that resolves to
+ * nothing is printed as partly resolved rather than traced through the other.
  */
-function describePath(node, source, bound, anyLiteral = false, depth = 0) {
-  const found = { segments: new Set(), helpers: new Set() };
-  const merge = (other) => {
-    for (const segment of other.segments) found.segments.add(segment);
-    for (const helper of other.helpers) found.helpers.add(helper);
-  };
+const emptyPath = () => ({ segments: new Set(), helpers: new Set(), segmentHelpers: new Set(), fallbacks: [] });
+function mergePath(found, other) {
+  for (const segment of other.segments) found.segments.add(segment);
+  for (const helper of other.helpers) found.helpers.add(helper);
+  for (const helper of other.segmentHelpers ?? []) found.segmentHelpers.add(helper);
+  found.fallbacks.push(...(other.fallbacks ?? []));
+}
+
+/**
+ * A Firestore path string. A literal counts as a path only when it holds a
+ * `/`, unless `anyLiteral` (the argument of `.doc()` itself). `segment` marks
+ * an operand of a template or concatenation.
+ */
+function describePath(node, source, bound, anyLiteral = false, depth = 0, segment = false) {
+  const found = emptyPath();
   const inner = unwrap(node);
   if (!inner || depth > 4) return found;
+  const side = (expression) => ({ ...describePath(expression, source, bound, anyLiteral, depth + 1),
+    text: shorten(expression.getText(source).replace(/\s+/g, ' ')) });
   if (ts.isStringLiteralLike(inner) || ts.isTemplateExpression(inner)) {
     const text = inner.getText(source);
     if (anyLiteral || text.replace(/\$\{[^}]*\}/g, '').includes('/')) {
-      for (const segment of pathSegments(ts.isTemplateExpression(inner)
-        ? inner.getText(source).replace(/\$\{[^}]*\}/g, '${}') : text)) found.segments.add(segment);
+      for (const each of pathSegments(ts.isTemplateExpression(inner)
+        ? inner.getText(source).replace(/\$\{[^}]*\}/g, '${}') : text)) found.segments.add(each);
     }
     if (ts.isTemplateExpression(inner)) {
-      for (const span of inner.templateSpans) merge(describePath(span.expression, source, bound, false, depth + 1));
+      for (const span of inner.templateSpans) mergePath(found, describePath(span.expression, source, bound, false, depth + 1, true));
     }
-  } else if (ts.isBinaryExpression(inner) && [ts.SyntaxKind.PlusToken, ts.SyntaxKind.QuestionQuestionToken,
-    ts.SyntaxKind.BarBarToken].includes(inner.operatorToken.kind)) {
-    // A concatenation, or a fallback such as `input.receiptPath ?? \`sessions/…\``.
-    merge(describePath(inner.left, source, bound, anyLiteral, depth + 1));
-    merge(describePath(inner.right, source, bound, anyLiteral, depth + 1));
+  } else if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    mergePath(found, describePath(inner.left, source, bound, anyLiteral, depth + 1, true));
+    mergePath(found, describePath(inner.right, source, bound, anyLiteral, depth + 1, true));
+  } else if (ts.isBinaryExpression(inner) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken]
+    .includes(inner.operatorToken.kind)) {
+    // A fallback such as `input.receiptPath ?? \`sessions/…\``.
+    const sides = [side(inner.left), side(inner.right)];
+    for (const each of sides) mergePath(found, each);
+    found.fallbacks.push(sides);
   } else if (ts.isConditionalExpression(inner)) {
-    merge(describePath(inner.whenTrue, source, bound, anyLiteral, depth + 1));
-    merge(describePath(inner.whenFalse, source, bound, anyLiteral, depth + 1));
+    const sides = [side(inner.whenTrue), side(inner.whenFalse)];
+    for (const each of sides) mergePath(found, each);
+    found.fallbacks.push(sides);
   } else if (ts.isCallExpression(inner) && ts.isIdentifier(inner.expression)) {
     found.helpers.add(inner.expression.text);
+    if (segment) found.segmentHelpers.add(inner.expression.text);
   } else if (ts.isIdentifier(inner)) {
-    if (bound.has(inner.text)) merge(describePath(bound.get(inner.text), source, bound, anyLiteral, depth + 1));
+    if (bound.has(inner.text)) mergePath(found, describePath(bound.get(inner.text), source, bound, anyLiteral, depth + 1, segment));
     else found.helpers.add(inner.text);
   }
+  return found;
+}
+
+/** The type annotation of the parameter an identifier names, from its enclosing functions. */
+function parameterType(identifier, source) {
+  for (let node = identifier.parent; node; node = node.parent) {
+    if (!ts.isFunctionLike(node)) continue;
+    const parameter = node.parameters.find((each) => ts.isIdentifier(each.name) && each.name.text === identifier.text);
+    if (parameter) return parameter.type ? parameter.type.getText(source) : '';
+  }
+  return undefined;
+}
+
+// A transaction, batch or command writer: its write methods take the
+// reference as their first argument (`tx.update(seat.ref, …)`).
+const WRITER_NAME = /^(?:tx|txn|transaction|batch|writeBatch|bulkWriter|writer|writes)$/;
+const WRITER_TYPE = /\b(?:Transaction|WriteBatch|BulkWriter|DomainWriter)\b/;
+// A name or type that holds a Firestore reference (`seat.ref`, `seatRef`, `holder: DocumentReference`).
+const REFERENCE_NAME = /(?:^r|R)ef(?:erence)?$/;
+const REFERENCE_TYPE = /\b(?:DocumentReference|CollectionReference)\b/;
+
+function isWriter(expression, source) {
+  const inner = unwrap(expression);
+  if (!inner) return false;
+  if (ts.isPropertyAccessExpression(inner)) return WRITER_NAME.test(inner.name.text);
+  if (!ts.isIdentifier(inner)) return false;
+  return WRITER_NAME.test(inner.text) || WRITER_TYPE.test(parameterType(inner, source) ?? '');
+}
+
+function isReferenceLike(expression, source, bound, depth = 0) {
+  const inner = unwrap(expression && ts.isAwaitExpression(expression) ? expression.expression : expression);
+  if (!inner || depth > 4) return false;
+  if (ts.isPropertyAccessExpression(inner)) return REFERENCE_NAME.test(inner.name.text);
+  if (ts.isCallExpression(inner)) {
+    const name = calledName(inner);
+    return REFERENCE_BUILDERS.has(name) || (ts.isIdentifier(inner.expression) && REFERENCE_NAME.test(name));
+  }
+  if (!ts.isIdentifier(inner)) return false;
+  if (REFERENCE_NAME.test(inner.text) || REFERENCE_TYPE.test(parameterType(inner, source) ?? '')) return true;
+  return bound.has(inner.text) && isReferenceLike(bound.get(inner.text), source, bound, depth + 1);
+}
+
+/** The expressions a function body returns, outside functions nested in it. */
+function returnedExpressions(body) {
+  const found = [];
+  const visit = (node) => {
+    if (ts.isReturnStatement(node) && node.expression) found.push(node.expression);
+    if (!ts.isFunctionLike(node)) ts.forEachChild(node, visit);
+  };
+  visit(body);
   return found;
 }
 
@@ -317,24 +388,77 @@ function describePath(node, source, bound, anyLiteral = false, depth = 0) {
  * A Firestore reference expression: a `.doc()`/`.collection()` chain, or a
  * call to a helper (such as `navigationStateRef(id)`) that may return one.
  * Returns its literal path segments, the helpers it calls or is built from,
- * whether it is a `.doc()`/`.collection()` chain (`builder`), and its text.
+ * its fallbacks, whether it is a `.doc()`/`.collection()` chain (`builder`),
+ * and its text. In a write's reference position (`position`), a bare-name
+ * helper's path arguments are read as `.doc()`'s are (`doc(db, inboxPath(id))`),
+ * an unbound name counts as a helper, and a reference that resolves to
+ * nothing (`seat.ref`, a parameter) is kept so it can be printed.
  */
-function describeReference(node, source, bound, depth = 0) {
-  const found = { segments: new Set(), helpers: new Set(), builder: false, text: '' };
+function describeReference(node, source, bound, depth = 0, position = false) {
+  const found = { ...emptyPath(), builder: false, position, text: '' };
   if (!node || depth > 4) return found;
   const inner = unwrap(ts.isAwaitExpression(node) ? node.expression : node);
+  const finish = () => {
+    if (!found.text && inner) found.text = shorten(inner.getText(source).replace(/\s+/g, ' '));
+    return found;
+  };
   if (inner && ts.isIdentifier(inner)) {
-    return bound.has(inner.text) ? describeReference(bound.get(inner.text), source, bound, depth + 1) : found;
+    if (bound.has(inner.text)) {
+      const held = describeReference(bound.get(inner.text), source, bound, depth + 1, position);
+      return held.text || !position ? held : { ...held, text: inner.text };
+    }
+    if (position) found.helpers.add(inner.text);
+    return finish();
   }
-  if (!inner || !ts.isCallExpression(inner)) return found;
+  // In a write's reference position, a choice between references
+  // (`partnerUid ? db.doc(…) : undefined`): each
+  // side that is not empty is described, and one that resolves to nothing
+  // while another resolves is printed as partly resolved.
+  const choice = !position || !inner ? undefined : ts.isConditionalExpression(inner) ? [inner.whenTrue, inner.whenFalse]
+    : ts.isBinaryExpression(inner) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken]
+      .includes(inner.operatorToken.kind) ? [inner.left, inner.right] : undefined;
+  if (choice) {
+    const sides = choice.filter((side) => !(ts.isIdentifier(unwrap(side)) && unwrap(side).text === 'undefined')
+      && unwrap(side).kind !== ts.SyntaxKind.NullKeyword)
+      .map((side) => describeReference(side, source, bound, depth + 1, position));
+    for (const side of sides) {
+      mergePath(found, side);
+      found.builder ||= side.builder;
+    }
+    if (sides.length > 1) found.fallbacks.push(sides);
+    return finish();
+  }
+  // An element of a list of references (`pointerRefs[index]`).
+  if (position && inner && ts.isElementAccessExpression(inner)) {
+    const list = describeReference(inner.expression, source, bound, depth + 1, position);
+    mergePath(found, list);
+    found.builder = list.builder;
+    return finish();
+  }
+  if (!inner || !ts.isCallExpression(inner)) return position ? finish() : found;
   const name = calledName(inner);
+  // A local function that returns a reference (`const refFor = (id) => db.doc(…)`),
+  // or a list of references mapped from ids (`ids.map((id) => db.doc(…))`).
+  const local = !position ? undefined
+    : ts.isIdentifier(inner.expression) && bound.has(inner.expression.text) ? unwrap(bound.get(inner.expression.text))
+    : name === 'map' && inner.arguments.length > 0 ? unwrap(inner.arguments[0]) : undefined;
+  if (local && (ts.isArrowFunction(local) || ts.isFunctionExpression(local))) {
+    const returned = ts.isBlock(local.body) ? returnedExpressions(local.body) : [local.body];
+    for (const expression of returned) {
+      const each = describeReference(expression, source, bound, depth + 1);
+      mergePath(found, each);
+      found.builder ||= each.builder;
+    }
+    if (found.builder || found.segments.size > 0 || found.helpers.size > 0) return finish();
+  }
   if (ts.isIdentifier(inner.expression)) {
     found.helpers.add(inner.expression.text);
-    return found;
+    if (position) for (const argument of inner.arguments) mergePath(found, describePath(argument, source, bound, true));
+    return finish();
   }
-  if (!REFERENCE_BUILDERS.has(name)) return found;
+  if (!REFERENCE_BUILDERS.has(name)) return position ? finish() : found;
   found.builder = true;
-  found.text = inner.getText(source).replace(/\s+/g, ' ');
+  found.text = shorten(inner.getText(source).replace(/\s+/g, ' '));
   for (const segment of firestoreSegments(inner.getText(source))) found.segments.add(segment);
   // Follow the chain's root, as in `navigationStateRef(id).collection('audit')`,
   // and each path argument, as in `db.doc(groupEventPath(id))`.
@@ -342,16 +466,13 @@ function describeReference(node, source, bound, depth = 0) {
   while (root && (ts.isPropertyAccessExpression(root) || ts.isCallExpression(root))) {
     if (ts.isCallExpression(root) && ts.isIdentifier(root.expression)) found.helpers.add(root.expression.text);
     if (ts.isCallExpression(root) && REFERENCE_BUILDERS.has(calledName(root)) && root.arguments.length > 0) {
-      const path = describePath(root.arguments[0], source, bound, true);
-      for (const segment of path.segments) found.segments.add(segment);
-      for (const helper of path.helpers) found.helpers.add(helper);
+      mergePath(found, describePath(root.arguments[0], source, bound, true));
     }
     root = root.expression;
   }
   if (root && ts.isIdentifier(root) && bound.has(root.text)) {
     const parent = describeReference(bound.get(root.text), source, bound, depth + 1);
-    for (const segment of parent.segments) found.segments.add(segment);
-    for (const helper of parent.helpers) found.helpers.add(helper);
+    mergePath(found, parent);
   }
   return found;
 }
@@ -362,32 +483,46 @@ function describeReference(node, source, bound, depth = 0) {
  * only read them (such as a helper that writes an audit), or named by the
  * `reference` of a write plan. Variables are followed to the reference they
  * hold. Reads (`tx.get(ref)`) are left out, so code that only reads a
- * projection does not mark it changed.
+ * projection does not mark it changed. A write's own reference (the first
+ * argument of a transaction or writer, or a reference whose method writes) is
+ * kept even when it resolves to nothing, so it is printed rather than dropped.
  */
 function writtenReferences(statement, source) {
   const bound = new Map();
   const written = [];
+  const positions = new Set();
   const visit = (node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) bound.set(node.name.text, node.initializer);
     // A write plan (`{ kind: 'update', reference: seatRef, fields }`) names
     // the document a later executor writes.
     if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === 'reference') {
       written.push(node.initializer);
+      positions.add(node.initializer);
     }
-    if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'reference') written.push(node.name);
+    if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'reference') {
+      written.push(node.name);
+      positions.add(node.name);
+    }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
       bound.set(node.left.text, node.right);
     }
     if (ts.isCallExpression(node)) {
       const name = calledName(node);
-      if (ts.isPropertyAccessExpression(node.expression) && WRITE_METHODS.has(name)) written.push(node.expression.expression);
+      if (ts.isPropertyAccessExpression(node.expression) && WRITE_METHODS.has(name)) {
+        const receiver = node.expression.expression;
+        written.push(receiver);
+        const [first] = node.arguments;
+        if (first && isWriter(receiver, source)) positions.add(first);
+        else if (isReferenceLike(receiver, source, bound)) positions.add(receiver);
+        else if (first && isReferenceLike(first, source, bound)) positions.add(first);
+      }
       if (!READ_METHODS.has(name)) written.push(...node.arguments);
     }
     ts.forEachChild(node, visit);
   };
   visit(statement);
-  return written.map((node) => describeReference(node, source, bound))
-    .filter((found) => found.builder || found.segments.size > 0 || found.helpers.size > 0);
+  return written.map((node) => describeReference(node, source, bound, 0, positions.has(node)))
+    .filter((found) => found.position || found.builder || found.segments.size > 0 || found.helpers.size > 0);
 }
 
 /** The names a statement calls directly (`recordAudit(tx, id)`), for helper writes. */
@@ -407,17 +542,14 @@ function calledNames(statement) {
  * string constant it declares), and the helpers they are built from.
  */
 function returnedReferences(statement, source) {
-  const found = { segments: new Set(), helpers: new Set() };
+  const found = { ...emptyPath(), literals: new Set() };
   const bound = new Map();
-  const merge = (other) => {
-    for (const segment of other.segments) found.segments.add(segment);
-    for (const helper of other.helpers) found.helpers.add(helper);
-  };
   const add = (node) => {
     for (const segment of firestoreSegments(node.getText(source))) found.segments.add(segment);
-    merge(describePath(node, source, bound));
+    mergePath(found, describePath(node, source, bound));
+    for (const literal of describePath(node, source, bound, true).segments) found.literals.add(literal);
     const reference = describeReference(node, source, bound);
-    if (reference.builder) merge(reference);
+    if (reference.builder) mergePath(found, reference);
   };
   const bind = (node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) bound.set(node.name.text, node.initializer);
@@ -433,7 +565,10 @@ function returnedReferences(statement, source) {
   if (ts.isVariableStatement(statement)) {
     for (const declaration of statement.declarationList.declarations) {
       const value = unwrap(declaration.initializer);
-      if (value && ts.isStringLiteralLike(value)) merge(describePath(value, source, bound, true));
+      if (value && ts.isStringLiteralLike(value)) mergePath(found, describePath(value, source, bound, true));
+      // A module-level reference (`const configRef = db.doc('config/app')`).
+      const reference = describeReference(value, source, bound);
+      if (reference.builder) mergePath(found, reference);
     }
   }
   return found;
@@ -653,14 +788,16 @@ const CALLABLE = /\b(?:onCall|auditedOnCall)\s*[<(]/;
 /**
  * Whether an exported declaration is a scheduler or trigger rather than a
  * callable: it names a trigger builder itself, or (when it is no `onCall`) a
- * factory it calls does, as `createAutomaticScoutResolver` returns
- * `onDocumentWritten`.
+ * factory it calls does, up to three factories deep, as
+ * `createAutomaticScoutResolver` returns `onDocumentWritten`.
  */
-function isTriggerDeclaration(module, entry, declarationsOf) {
+function isTriggerDeclaration(module, entry, declarationsOf, depth = 0, seen = new Set()) {
+  if (depth > 0 && CALLABLE.test(entry.text)) return false;
   if (TRIGGER.test(entry.text)) return true;
-  if (CALLABLE.test(entry.text)) return false;
+  if (CALLABLE.test(entry.text) || depth >= 3 || seen.has(entry)) return false;
+  seen.add(entry);
   return [...(entry.calls ?? [])].some((name) => declarationsOf(module, name)
-    .some(({ entry: factory }) => TRIGGER.test(factory.text) && !CALLABLE.test(factory.text)));
+    .some(({ module: owner, entry: factory }) => isTriggerDeclaration(owner, factory, declarationsOf, depth + 1, seen)));
 }
 
 /** Every emulator proof file in the repository, outside dependencies and build output. */
@@ -886,15 +1023,45 @@ export async function analyseChange({ root, diff, readOld }) {
   };
   // The literal segments a reference or path helper returns, following the
   // helpers it is built from (`choicePath` -> `choicesPath`), in any module.
-  const helperSegments = (module, helper, seen = new Set()) => {
+  // A helper called inside a template or concatenation (`anyLiteral`) also
+  // counts the single-segment literals it returns.
+  const helperSegments = (module, helper, seen = new Set(), anyLiteral = false) => {
     const segments = [];
     for (const { module: owner, entry } of declarationsOf(module, helper)) {
       if (seen.has(entry) || !entry.returns) continue;
       seen.add(entry);
       segments.push(...entry.returns.segments);
+      if (anyLiteral) segments.push(...entry.returns.literals);
       for (const next of entry.returns.helpers) segments.push(...helperSegments(owner, next, seen));
+      for (const next of entry.returns.segmentHelpers) segments.push(...helperSegments(owner, next, seen, true));
     }
     return segments;
+  };
+  // The segments a path or reference description resolves to.
+  const resolvePath = (module, found) => {
+    const segments = new Set(found.segments);
+    if (!module) return segments;
+    for (const helper of found.helpers) for (const segment of helperSegments(module, helper)) segments.add(segment);
+    for (const helper of found.segmentHelpers) for (const segment of helperSegments(module, helper, new Set(), true)) segments.add(segment);
+    return segments;
+  };
+  // The side of a fallback that resolves to nothing while another side
+  // resolves, in the path itself or in a helper it is built from; or undefined.
+  const unresolvedSide = (module, found, seen = new Set()) => {
+    for (const sides of found.fallbacks) {
+      const resolved = sides.map((side) => resolvePath(module, side).size > 0);
+      if (resolved.includes(true) && resolved.includes(false)) return sides[resolved.indexOf(false)].text;
+    }
+    if (!module) return undefined;
+    for (const helper of found.helpers) {
+      for (const { module: owner, entry } of declarationsOf(module, helper)) {
+        if (seen.has(entry) || !entry.returns) continue;
+        seen.add(entry);
+        const side = unresolvedSide(owner, entry.returns, seen);
+        if (side) return `${side} (in ${helper})`;
+      }
+    }
+    return undefined;
   };
   // Every reference a declaration writes, and the ones its helpers write, in
   // its module or another, transitively, each with its resolved segments.
@@ -902,9 +1069,7 @@ export async function analyseChange({ root, diff, readOld }) {
     if (!entry.writes || visited.has(entry)) return;
     visited.add(entry);
     for (const reference of entry.writes) {
-      const segments = new Set(reference.segments);
-      if (module) for (const helper of reference.helpers) for (const segment of helperSegments(module, helper)) segments.add(segment);
-      visit({ reference, segments, entry, path });
+      visit({ reference, segments: resolvePath(module, reference), partly: unresolvedSide(module, reference), entry, path });
     }
     if (!module) return;
     for (const name of entry.calls ?? []) {
@@ -915,7 +1080,8 @@ export async function analyseChange({ root, diff, readOld }) {
   // Projections: Firestore paths an affected declaration may write, directly
   // or through a reference or path helper it calls (in its module or
   // imported). A `.doc()`/`.collection()` write whose path the tool cannot
-  // resolve is reported as not analysed, never dropped.
+  // resolve, or resolves only through one side of a fallback, is reported as
+  // not analysed, never dropped.
   const projections = new Set();
   const notAnalysed = new Map();
   const notAnalysedWrite = (file, declaration, reason) => {
@@ -923,10 +1089,13 @@ export async function analyseChange({ root, diff, readOld }) {
     if (!notAnalysed.has(key)) notAnalysed.set(key, { file, declaration, reason });
   };
   const visitedWriters = new Set();
-  const recordWrite = ({ reference, segments, entry, path }) => {
+  const recordWrite = ({ reference, segments, partly, entry, path }) => {
     for (const segment of segments) projections.add(segment);
-    if (reference.builder && segments.size === 0) {
-      notAnalysedWrite(path, entry.names.join(', '), `writes ${shorten(reference.text)}, whose path the tool cannot resolve`);
+    if ((reference.builder || reference.position) && segments.size === 0) {
+      notAnalysedWrite(path, entry.names.join(', '), `writes ${reference.text}, whose path the tool cannot resolve`);
+    } else if ((reference.builder || reference.position) && partly) {
+      notAnalysedWrite(path, entry.names.join(', '), `writes ${reference.text}, whose path is only partly resolved:`
+        + ` ${partly} resolves to nothing`);
     }
   };
   for (const module of modules.values()) {
