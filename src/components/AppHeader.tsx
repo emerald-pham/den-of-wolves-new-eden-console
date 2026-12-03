@@ -303,6 +303,11 @@ export default function AppHeader() {
   const fleetGroupId = useSessionStore((state) => state.me?.fleetGroupId);
   const resumeGeneration = useResumeGeneration();
   const playerRole = useSessionStore((state) => state.me?.role);
+  // A mid-split joiner with no role, seat or console is held for placement and
+  // the rules deny them the roster (#654); their placement reopens the count.
+  const heldForPlacement = useSessionStore((state) => state.session?.fleetPartitionRevision !== undefined &&
+    state.me?.role === 'player' && typeof state.me.assignedRoleId !== 'string' && state.me.replacementRoleId == null &&
+    typeof state.me.seatId !== 'string' && typeof state.me.activeConsoleRoleId !== 'string');
   const reconnectDisplayStatus = useConnectionStatusGrace(
     status,
     Boolean(sessionId && playerUid),
@@ -363,7 +368,7 @@ export default function AppHeader() {
       active = false;
       unsubscribe();
     };
-  }, [fleetGroupId, playerRole, playerSessionId, playerUid, resumeGeneration, sessionId]);
+  }, [fleetGroupId, heldForPlacement, playerRole, playerSessionId, playerUid, resumeGeneration, sessionId]);
 
   useEffect(() => subscribeServiceWorkerUpdates(setServiceWorkerUpdate), []);
 

@@ -1101,3 +1101,25 @@ describe('small-craft Captain consoles in a split fleet (#647)', () => {
     expect(mock.set).not.toHaveBeenCalled();
   });
 });
+
+// While the fleet is split, the Press reads an entry only while its audience
+// ship is in the Press part (#649). A small craft is in no part, so its
+// survivor news is tagged at write time with the ship it is docked at (#654).
+it('tags a small craft\'s Press entry with the ship it is docked at (#654)', async () => {
+  const baseState = emptySmallShipState('gorgoneion', 'aegis');
+  mock.session.smallShipStates = {
+    gorgoneion: {
+      ...baseState, population: 1_000, unrest: 10,
+      mutiny: {
+        status: 'resolved', revision: 1, triggerUnrest: 8, triggeredAt: 'earlier',
+        recoveredAt: 'earlier', recoveryRequestId: 'earlier-recovery', reduction: 2,
+      },
+      cycle: { ...baseState.cycle, step: 3, revision: 3, turn: 1 },
+    },
+  };
+  await runSmallShipMaintenance.run(request({ ...maintenanceBase, action: 'riot', expectedRevision: 3, requestId: 'tagged-riot' }));
+
+  const pressWrites = mock.set.mock.calls.filter(([path]) => String(path).includes('/pressLog/'));
+  expect(pressWrites).toHaveLength(1);
+  expect(pressWrites[0]?.[1]).toMatchObject({ vesselId: 'gorgoneion', audienceShipId: 'aegis' });
+});
