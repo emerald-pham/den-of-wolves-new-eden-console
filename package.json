@@ -17,6 +17,7 @@
     "typecheck": "tsc -b && npm run typecheck:functions-tests",
     "typecheck:functions-tests": "tsc -p scripts/tsconfig.functions-tests.json",
     "lint": "eslint . --ext .ts,.tsx",
+    "lint:scripts": "eslint scripts --ext .mjs",
     "test": "vitest run --project unit --project functions",
     "test:unit": "vitest run --project unit",
     "test:functions": "npm run typecheck:functions-tests && vitest run --project functions",
