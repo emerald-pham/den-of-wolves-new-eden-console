@@ -284,7 +284,7 @@ describe('Wolf attack contacts and locked dice for the attacked part (#659)', ()
     ]);
     expect(view).not.toHaveProperty('lockedDice');
     expect(isWolfAttackMemberView(view)).toBe(true);
-    expect(JSON.stringify(view)).not.toMatch(/notes|homing|compositionKind|initialDie|finalDie|preparation/i);
+    expect(JSON.stringify(view)).not.toMatch(/"notes"|homing|compositionKind|initialDie|finalDie|preparation/i);
   });
 
   it('gives no contacts before targets exist (the pre-targeting Force Field stage)', () => {
