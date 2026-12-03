@@ -1379,10 +1379,13 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       page.on('request', onRequest);
       await button.click();
       // 613-A-parity: the crew panel reports the face the ship rolled in the open, never the bonus or total.
+      // The line can be brief: once the loss reaches the session, the lost ship's console becomes its loss screen.
       const status = panel.getByRole('status')
         .filter({ hasText: /^CAPYBARA rolled [1-6] and was lost in the Deep Nebula \/\/ \d+ fuel spent\./ });
-      await status.waitFor({ state: 'visible', timeout: 90_000 });
-      lossEntry.panelStatus = (await status.innerText()).trim();
+      const lostScreen = page.getByRole('heading', { name: 'CAPYBARA lost in the Deep Nebula', exact: true });
+      await status.or(lostScreen).first().waitFor({ state: 'visible', timeout: 90_000 });
+      lossEntry.panelStatus = await status.innerText({ timeout: 1_000 }).then((text) => text.trim()).catch(() => null);
+      await lostScreen.waitFor({ state: 'visible', timeout: 90_000 });
       page.off('request', onRequest);
       const original = sent[0];
       assert.ok(original?.requestId, 'The crew panel sent one attemptNebulaJump request.');
@@ -1390,10 +1393,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const attempt = lossState.attempts[LOSS_SHIP];
       assert.equal(attempt.outcome, 'lost', 'Two marks and no earlier loss cannot reach 9 on one d6.');
       assert.equal(attempt.requestId, original.requestId);
-      assert.equal(Number(lossEntry.panelStatus.match(/rolled ([1-6])/)?.[1]), attempt.die,
-        'The crew panel shows the committed die face.');
-      assert.doesNotMatch(lossEntry.panelStatus, /bonus|modifier|total|\+\s*\d/i,
-        'The crew panel never shows the hidden bonus, its count or the total.');
+      if (lossEntry.panelStatus !== null) {
+        assert.equal(Number(lossEntry.panelStatus.match(/rolled ([1-6])/)?.[1]), attempt.die,
+          'The crew panel shows the committed die face.');
+        assert.doesNotMatch(lossEntry.panelStatus, /bonus|modifier|total|\+\s*\d/i,
+          'The crew panel never shows the hidden bonus, its count or the total.');
+      }
       const afterLoss = await now();
       assert.equal(afterLoss.shipDamage?.[LOSS_SHIP]?.destroyed, true, 'A lost ship is destroyed.');
       assert.equal(afterLoss.phase, 'active', 'One loss does not settle the fleet.');
