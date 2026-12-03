@@ -1732,8 +1732,15 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // A dispenser pop is news from its ship, so while the fleet is split a
+      // member reads only the dispensers of their own part's ships (#645). The
+      // SNN dispenser names no ship; its Press console keeps reading it.
       match /shipConfetti/{shipId} {
-        allow get: if isMember(sessionId);
+        allow get: if isGm(sessionId)
+          || (isMember(sessionId)
+            && (shipId == 'snn-press-shuttle'
+              || readerSeesWholeFleet(sessionId)
+              || readerPartHasShip(sessionId, shipId)));
         allow list, write: if false;
       }
     }
