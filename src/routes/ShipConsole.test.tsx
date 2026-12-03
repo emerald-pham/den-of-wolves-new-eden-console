@@ -2842,3 +2842,28 @@ it('tells the crew which craft were lost with a destroyed ship of their part, an
     'Lost with the Dione: SNN Press Shuttle. Nobody held it, and no ship left in your part of the fleet ' +
     'could take it aboard, so it left play with the ship.');
 });
+
+// Table parity C1: the ship console passes the part's own pursuit receipt to the tracker.
+it('shows the part\'s own last pursuit change beside the pursuit tracker', () => {
+  const activeSession = useSessionStore.getState().session;
+  const me = useSessionStore.getState().me;
+  if (!activeSession || !me) throw new Error('Expected the test session.');
+  useSessionStore.getState().setMe({ ...me, fleetGroupId: 'fleet-1' });
+  useSessionStore.getState().setSession({
+    ...activeSession, currentTurn: 4,
+    shipGalacticCoordinates: { aegis: '1413' },
+    playerDiscovery: {
+      groupId: 'fleet-1', shipId: 'aegis', currentCoordinate: '1413', knownCoordinates: ['0000', '1413'],
+      knownSystems: { 'system-01': '0000' }, pursuitDistance: 1, pursuitValue: 3, navigationLogs: [], revision: 1,
+      pursuitChange: { cause: 'jump', scoreBefore: 4, scoreAfter: 3, distanceBefore: 0, distanceAfter: 1, cycleRise: 0 },
+    },
+  });
+
+  render(<MemoryRouter initialEntries={['/ships/aegis']}>
+    <Routes><Route path="/ships/:shipId" element={<ShipConsole />} /></Routes>
+  </MemoryRouter>);
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(within(tracker).getByRole('note', { name: 'Last pursuit change' }))
+    .toHaveTextContent('Last change // ship movement: 4 → 3.');
+});
