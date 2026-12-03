@@ -868,3 +868,65 @@ describe('automatic emulator row choice', () => {
     await expect(withBlindLsof(() => isPortFree(port))).resolves.toBe(true);
   });
 });
+
+describe('emulator row ownership through emulators:configure', () => {
+  // Each fixture worktree is a temp directory with a base firebase.json; the
+  // registry is a temp file and the port check is a stub, never this machine.
+  async function rowFixture() {
+    const { directory, filePath } = await fixture();
+    const configure = await import('../../scripts/configure-emulator-slot.mjs');
+    const worktree = async (name: string) => {
+      const path = resolve(directory, name);
+      await mkdir(path);
+      await writeFile(resolve(path, 'firebase.json'), `${JSON.stringify({ emulators: {} })}\n`);
+      return path;
+    };
+    const configureRow = (repositoryDirectory: string, slot?: number) => configure.configureEmulatorSlot({
+      slot, repositoryDirectory, coordinationPath: filePath, portCheck: async () => true,
+    });
+    const rows = async () => parseCoordinationState(await readFile(filePath, 'utf8')).configurations
+      .map(({ slot, worktree: owner }) => ({ slot, worktree: owner }))
+      .sort((left, right) => left.slot - right.slot);
+    return { directory, filePath, configure, worktree, configureRow, rows, cleanup: () => rm(directory, { recursive: true, force: true }) };
+  }
+
+  it('regenerates the configuration for a row this worktree already owns', async () => {
+    const rows = await rowFixture();
+    try {
+      const lane = await rows.worktree('lane');
+      await rows.configureRow(lane, 3);
+      const again = await rows.configureRow(lane, 3);
+      expect(again.configuration.slot).toBe(3);
+      expect(await readFile(resolve(lane, '.env.emulators.local'), 'utf8')).toContain('VITE_DEV_SERVER_PORT=5176');
+      expect(await rows.rows()).toEqual([{ slot: 3, worktree: lane }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+
+  it('still refuses a row another live worktree owns', async () => {
+    const rows = await rowFixture();
+    try {
+      const owner = await rows.worktree('owner');
+      const other = await rows.worktree('other');
+      await rows.configureRow(owner, 3);
+      await expect(rows.configureRow(other, 3)).rejects.toThrow('No free emulator slot');
+      expect(await rows.rows()).toEqual([{ slot: 3, worktree: owner }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+
+  it('keeps a worktree on the row it already owns when it regenerates with auto', async () => {
+    const rows = await rowFixture();
+    try {
+      const lane = await rows.worktree('lane');
+      await rows.configureRow(lane, 4);
+      const automatic = await rows.configureRow(lane);
+      expect(automatic.configuration.slot).toBe(4);
+      expect(await rows.rows()).toEqual([{ slot: 4, worktree: lane }]);
+    } finally {
+      await rows.cleanup();
+    }
+  });
+});
