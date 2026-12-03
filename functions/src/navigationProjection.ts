@@ -198,6 +198,7 @@ export function advancePursuitForCycle(
   fleetGroups: readonly PursuitFleetGroup[],
   chart: ChartId,
   leftPlayGroupIds: ReadonlySet<string> = new Set(),
+  leftPlay: ShipLeftPlay = () => false,
 ): NavigationState {
   const groupsById = new Map(fleetGroups.map((group) => [group.id, group]));
   const ionNebulaCoordinates = new Set(Object.entries(organiserSitesForChart(chart))
@@ -209,14 +210,25 @@ export function advancePursuitForCycle(
     }
   }
   const pursuitGroups: Record<string, number> = {};
+  const pursuitGroupDistances: Record<string, number> = { ...navigation.pursuitGroupDistances };
   for (const [groupId, value] of Object.entries(navigation.pursuitGroups)) {
     const group = groupsById.get(groupId);
     if (!group) throw new Error(`Pursuit group ${groupId} has no fleet-group authority.`);
     const inIonNebula = group.vesselIds.every((shipId) =>
       ionNebulaCoordinates.has(navigation.shipGalacticCoordinates[shipId] ?? ''));
-    pursuitGroups[groupId] = inIonNebula || leftPlayGroupIds.has(groupId) ? value : Math.min(10, value + 2);
+    const distance = inPlayDistance(navigation.shipGalacticCoordinates, group.vesselIds, leftPlay);
+    if (inIonNebula || leftPlayGroupIds.has(groupId) || distance === undefined) {
+      pursuitGroups[groupId] = value;
+      continue;
+    }
+    // The start of each turn recalculates (#629): +2, and a ship that left play
+    // since the last recalculation no longer counts toward the distance.
+    pursuitGroups[groupId] = Math.max(0, Math.min(10,
+      value + 2 + creditedDistance(navigation, group) - distance));
+    pursuitGroupDistances[groupId] = distance;
   }
-  return { ...navigation, pursuitGroups };
+  return { ...navigation, pursuitGroups,
+    ...(Object.keys(pursuitGroupDistances).length > 0 ? { pursuitGroupDistances } : {}) };
 }
 
 /**

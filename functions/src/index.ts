@@ -3188,6 +3188,7 @@ function writeTurnPursuitState(
           .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds,
             (shipId) => damage[shipId]?.destroyed === true))
           .map((group) => group.id)),
+        shipLeftPlayForSession(authority.sessionSnapshot),
       );
     }
   } catch (cause) {
