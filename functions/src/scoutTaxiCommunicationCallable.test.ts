@@ -489,3 +489,30 @@ it('gives a member held for placement mid-split no part\'s fleet plot (#654)', a
     expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-1' }, 'wing')))
     .resolves.toMatchObject({ groupId: 'fleet-1' });
 });
+
+// SF1 (risk review 2): the facilitator's record holds no role, seat or console
+// (GMs act through gmInstances), but the facilitator is no newcomer waiting for
+// placement. While the fleet is split they keep the notes of the group their
+// record sits in, as on main; a held newcomer in that group is still refused.
+it('lets the facilitator read and send their own group\'s notes while split, and still refuses a held newcomer', async () => {
+  seedSplitNavigation();
+  put('sessions/s1/players/gm', { role: 'gm', connected: true, fleetGroupId: 'fleet-1' });
+  put('sessions/s1/players/newcomer', { role: 'player', connected: true, fleetGroupId: 'fleet-1',
+    assignedRoleId: null, replacementRoleId: null, seatId: null, activeConsoleRoleId: null });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm', 'wing', 'newcomer'],
+    memberShipIds: { wing: 'aegis' } });
+
+  await expect(calls.readFleetGroupMessages.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'gm')))
+    .resolves.toEqual({ groupId: 'fleet-1', messages: [] });
+  await expect(calls.sendFleetGroupMessage.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1',
+    requestId: 'gm-note-1', text: 'Facilitator: hold at the jump point.' }, 'gm')))
+    .resolves.toMatchObject({ status: 'committed', groupId: 'fleet-1', messageId: 'gm-note-1' });
+  await expect(calls.readFleetGroupMessages.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'wing')))
+    .resolves.toMatchObject({ messages: [{ id: 'gm-note-1', actorUid: 'gm' }] });
+
+  await expect(calls.readFleetGroupMessages.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'newcomer')))
+    .rejects.toMatchObject({ code: 'permission-denied',
+      message: 'Group notes open once the facilitator gives you a role in your part of the fleet.' });
+  await expect(calls.sendFleetGroupMessage.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1',
+    requestId: 'held-note-1', text: 'Hello?' }, 'newcomer'))).rejects.toMatchObject({ code: 'permission-denied' });
+});

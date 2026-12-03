@@ -42,7 +42,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       batch.set(db.doc(`sessions/${id}/players/gm`), { uid: 'gm', sessionId: id, role: 'gm', connected: true, fleetGroupId: 'fleet-1' });
       batch.set(db.doc(`sessions/${id}/players/alice`), { uid: 'alice', sessionId: id, role: 'player', connected: true,
         fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain', activeConsoleRoleId: 'dione-captain' });
-      // #649: group notes belong to a member with a role in their part, so the AEGIS part's reader is its Admiral.
+      // The AEGIS part's seated Admiral also reads its notes.
       batch.set(db.doc(`sessions/${id}/players/bob`), { uid: 'bob', sessionId: id, role: 'player', connected: true,
         fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral' });
       batch.set(db.doc(`sessions/${id}/gmInstances/bridge`), { uid: 'gm', connected: true, lastSeenAt: now });
@@ -65,10 +65,10 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.deepEqual(new Set(own.messages.map(message => message.id)), new Set(['note-1', 'note-2']));
       await assert.rejects(readFleetGroupMessages.run(request('gm', { sessionId: id, expectedGroupId: 'fleet-2' })), /cross fleet groups/);
       await assert.rejects(sendFleetGroupMessage.run(request('alice', { ...note.data, expectedGroupId: 'fleet-1' })), /cross fleet groups/);
-      // #649 (`groupNoteAuthority`): with the fleet split, a member with no role or seat, the facilitator
-      // included, holds no part's notes.
-      await assert.rejects(readFleetGroupMessages.run(request('gm', { sessionId: id, expectedGroupId: 'fleet-1' })),
-        /Group notes open once the facilitator gives you a role in your part of the fleet/);
+      // The facilitator is never held for placement (#649, risk review 2 SF1): while split they keep the
+      // notes of the group their record sits in, as on main. The seated Admiral reads the same empty notes.
+      const facilitator = await readFleetGroupMessages.run(request('gm', { sessionId: id, expectedGroupId: 'fleet-1' }));
+      assert.deepEqual(facilitator.messages, []);
       const other = await readFleetGroupMessages.run(request('bob', { sessionId: id, expectedGroupId: 'fleet-1' }));
       assert.deepEqual(other.messages, []);
       await db.doc(`sessions/${id}/players/alice`).update({ connected: false });
