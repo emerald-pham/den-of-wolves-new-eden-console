@@ -3771,10 +3771,6 @@ it('offers the facilitator Reclaim control only once the GM roster shows nobody 
   } }]));
 });
 
-// R5-S1: a 0.5.91 mutiny swap left the Pallas custody naming the former
-// Executive Officer, who now holds the Admiral role. The server lets the
-// current Executive Officer reclaim it and refuses the former one, so Shuttle
-// control offers the transfer to the player who holds the printed role.
 // R5R-N2: the printed role a player holds is read as the server reads it: the
 // assigned role, or an active Press Officer console. Any other active console
 // does not make a seated player the craft's printed owner.
@@ -3828,6 +3824,10 @@ it('offers Reclaim control to a Press Officer seated by console when another pla
   expect(within(control).getByRole('button', { name: 'Reclaim control' })).toBeInTheDocument();
 });
 
+// R5-S1: a 0.5.91 mutiny swap left the Pallas custody naming the former
+// Executive Officer, who now holds the Admiral role. The server lets the
+// current Executive Officer reclaim it and refuses the former one, so Shuttle
+// control offers the transfer to the player who holds the printed role.
 it('offers Reclaim control to the current printed owner, not the stale custody owner, after a role swap', async () => {
   const user = userEvent.setup();
   const state = useSessionStore.getState();
