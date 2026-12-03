@@ -6,7 +6,12 @@
 // projection, so the risk review and the release checklist can rerun or waive
 // each one. It prefers listing too many runners to missing one.
 
-import { posix } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
+import { join, posix, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
 
 /** Native proof runners: the emulator proof scripts and the Functions emulator tests. */
 export const RUNNER_PATTERNS = [
@@ -110,4 +115,483 @@ export function affectedRunners({ callables = [], projections = [], changedFiles
     if (reasons.length > 0) result.push({ runner, reasons });
   }
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// From a diff to the changed callables, projections and Functions modules.
+// ---------------------------------------------------------------------------
+
+/** The Functions entry point: its exports are the deployed callables and triggers. */
+export const FUNCTIONS_INDEX = 'functions/src/index.ts';
+
+/**
+ * Files whose change can alter every native proof: the Functions runtime and
+ * its dependencies, and the Firestore rules, indexes and emulator config.
+ */
+export const EVERY_RUNNER_FILES = new Set([
+  'firestore.rules',
+  'firestore.indexes.json',
+  'firebase.json',
+  'functions/package.json',
+  'functions/package-lock.json',
+  'functions/tsconfig.json',
+]);
+
+/**
+ * Path segments too common to name a projection. `sessions` is the root of
+ * every session path, `current` is the id of every singleton document, and
+ * `players` holds every member's own document, which every callable reads to
+ * authorise its caller; a change there is reached through the callables a
+ * runner calls by name.
+ */
+export const STRUCTURAL_SEGMENTS = new Set(['sessions', 'current', 'players']);
+
+/** Changed line ranges per file from a unified diff (`git diff -U0`). */
+export function parseDiff(text) {
+  const files = [];
+  let file = null;
+  for (const line of text.split('\n')) {
+    const header = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
+    if (header) {
+      file = { oldPath: header[1], newPath: header[2], oldLines: [], newLines: [], hunks: false };
+      files.push(file);
+      continue;
+    }
+    if (!file) continue;
+    if (!file.hunks && line.startsWith('--- ')) {
+      file.oldPath = line === '--- /dev/null' ? null : line.replace(/^--- a\//, '');
+      continue;
+    }
+    if (!file.hunks && line.startsWith('+++ ')) {
+      file.newPath = line === '+++ /dev/null' ? null : line.replace(/^\+\+\+ b\//, '');
+      continue;
+    }
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!hunk) continue;
+    file.hunks = true;
+    const range = (start, count) => (count === 0 ? [start, start + 1] : [start, start + count - 1]);
+    file.oldLines.push(range(Number(hunk[1]), hunk[2] === undefined ? 1 : Number(hunk[2])));
+    file.newLines.push(range(Number(hunk[3]), hunk[4] === undefined ? 1 : Number(hunk[4])));
+  }
+  return files;
+}
+
+function bindingNames(name) {
+  if (ts.isIdentifier(name)) return [name.text];
+  return name.elements.flatMap((element) => (ts.isOmittedExpression(element) ? [] : bindingNames(element.name)));
+}
+
+function identifiers(node) {
+  const found = new Set();
+  const visit = (child) => {
+    if (ts.isIdentifier(child)) found.add(child.text);
+    ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return found;
+}
+
+const hasModifier = (node, kind) => (ts.canHaveModifiers(node) ? ts.getModifiers(node) ?? [] : [])
+  .some((modifier) => modifier.kind === kind);
+
+/**
+ * Top-level statements of a TypeScript module with the names each declares and
+ * the identifiers it uses, plus its imports and exports. A statement that
+ * declares nothing (an expression, `export *`) is `*`: it can change the whole
+ * module.
+ */
+export function analyseModule(path, text, resolveSpecifier) {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true,
+    path.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const lineOf = (position) => source.getLineAndCharacterOfPosition(position).line + 1;
+  const statements = [];
+  const imports = new Map();
+  const exports = new Map();
+  const stars = [];
+  for (const statement of source.statements) {
+    const entry = { start: lineOf(statement.pos), end: lineOf(statement.end), names: [], refs: new Set(), text: statement.getText(source) };
+    statements.push(entry);
+    if (ts.isImportDeclaration(statement)) {
+      const from = resolveSpecifier(path, statement.moduleSpecifier.text);
+      const clause = statement.importClause;
+      if (clause?.name) {
+        entry.names.push(clause.name.text);
+        if (from) imports.set(clause.name.text, { from, name: 'default' });
+      }
+      const bindings = clause?.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) {
+        entry.names.push(bindings.name.text);
+        if (from) imports.set(bindings.name.text, { from, name: '*' });
+      } else if (bindings) {
+        for (const element of bindings.elements) {
+          entry.names.push(element.name.text);
+          if (from) imports.set(element.name.text, { from, name: (element.propertyName ?? element.name).text });
+        }
+      }
+      continue;
+    }
+    if (ts.isExportDeclaration(statement)) {
+      const from = statement.moduleSpecifier ? resolveSpecifier(path, statement.moduleSpecifier.text) : null;
+      if (!statement.exportClause) {
+        if (from) stars.push(from);
+        entry.names.push('*');
+      } else if (ts.isNamedExports(statement.exportClause)) {
+        for (const element of statement.exportClause.elements) {
+          const exported = element.name.text;
+          const local = (element.propertyName ?? element.name).text;
+          if (statement.moduleSpecifier) {
+            // `export { a as b } from './x'` behaves as an import of `b` that is exported.
+            if (from) imports.set(exported, { from, name: local });
+            exports.set(exported, exported);
+            entry.names.push(exported);
+          } else {
+            exports.set(exported, local);
+            entry.names.push(local);
+          }
+        }
+      } else {
+        entry.names.push('*');
+      }
+      continue;
+    }
+    entry.refs = identifiers(statement);
+    const exported = hasModifier(statement, ts.SyntaxKind.ExportKeyword);
+    const isDefault = hasModifier(statement, ts.SyntaxKind.DefaultKeyword);
+    if (ts.isVariableStatement(statement)) {
+      entry.names.push(...statement.declarationList.declarations.flatMap((declaration) => bindingNames(declaration.name)));
+    } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement)
+      || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement))
+      && statement.name && ts.isIdentifier(statement.name)) {
+      entry.names.push(statement.name.text);
+    } else if (ts.isExportAssignment(statement)) {
+      entry.names.push('default');
+      exports.set('default', 'default');
+    } else {
+      entry.names.push('*');
+    }
+    if (exported) for (const name of entry.names) exports.set(isDefault ? 'default' : name, name);
+  }
+  const names = new Set(statements.flatMap((entry) => entry.names).filter((name) => name !== '*'));
+  return { path, statements, imports, exports, stars, names };
+}
+
+const overlaps = (entry, ranges) => ranges.some(([start, end]) => start <= entry.end && end >= entry.start);
+
+async function listFiles(root, directory, keep) {
+  const found = [];
+  const walk = async (relative) => {
+    let entries;
+    try {
+      entries = await readdir(join(root, relative), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name === 'lib' || entry.name.startsWith('.')) continue;
+      const path = posix.join(relative, entry.name);
+      if (entry.isDirectory()) await walk(path);
+      else if (keep(path)) found.push(path);
+    }
+  };
+  await walk(directory);
+  return found.sort();
+}
+
+function specifierResolver(root) {
+  return (from, specifier) => {
+    if (!specifier.startsWith('.')) return null;
+    const target = posix.normalize(posix.join(posix.dirname(from), specifier));
+    const candidates = [target, `${target}.ts`, `${target}.tsx`, `${target}/index.ts`, target.replace(/\.js$/, '.ts')];
+    return candidates.find((candidate) => /\.tsx?$/.test(candidate) && existsSync(join(root, candidate))) ?? null;
+  };
+}
+
+/** Every Functions module (tests excluded) and the repository modules they import. */
+async function loadFunctionsGraph(root) {
+  const resolveSpecifier = specifierResolver(root);
+  const modules = new Map();
+  const pending = await listFiles(root, 'functions/src', (path) => /\.ts$/.test(path) && !/\.test\.ts$/.test(path) && !/\.d\.ts$/.test(path));
+  while (pending.length > 0) {
+    const path = pending.pop();
+    if (modules.has(path)) continue;
+    const module = analyseModule(path, await readFile(join(root, path), 'utf8'), resolveSpecifier);
+    modules.set(path, module);
+    for (const { from } of module.imports.values()) if (!modules.has(from)) pending.push(from);
+    for (const from of module.stars) if (!modules.has(from)) pending.push(from);
+  }
+  return modules;
+}
+
+/** The declarations an export resolves to, following re-exports; `module#*` when unknown. */
+function resolveExport(modules, path, exported, seen = new Set()) {
+  const module = modules.get(path);
+  if (!module || seen.has(`${path}#${exported}`)) return [`${path}#*`];
+  seen.add(`${path}#${exported}`);
+  const local = module.exports.get(exported);
+  if (local !== undefined) {
+    const imported = module.imports.get(local);
+    if (imported) return imported.name === '*' ? [`${imported.from}#*`] : resolveExport(modules, imported.from, imported.name, seen);
+    return [`${path}#${local}`];
+  }
+  for (const star of module.stars) {
+    const starModule = modules.get(star);
+    if (starModule && (starModule.exports.has(exported) || starModule.stars.length > 0)) {
+      const keys = resolveExport(modules, star, exported, seen);
+      if (!keys.every((key) => key.endsWith('#*'))) return keys;
+    }
+  }
+  return [`${path}#*`];
+}
+
+/**
+ * Who depends on each declaration: `module#name` -> the declarations whose
+ * code names it, in its own module or through an import. A name that only
+ * collides with a local variable still counts, which can over-list but never
+ * misses a use.
+ */
+function dependents(modules) {
+  const graph = new Map();
+  const add = (target, dependent) => {
+    if (!graph.has(target)) graph.set(target, new Set());
+    graph.get(target).add(dependent);
+  };
+  for (const module of modules.values()) {
+    for (const name of module.names) add(`${module.path}#${name}`, `${module.path}#*`);
+    for (const entry of module.statements) {
+      const own = entry.names.includes('*') ? [...module.names] : entry.names;
+      const targets = new Set();
+      for (const ref of entry.refs) {
+        const imported = module.imports.get(ref);
+        if (imported) {
+          const keys = imported.name === '*' ? [`${imported.from}#*`] : resolveExport(modules, imported.from, imported.name);
+          for (const key of keys) targets.add(key);
+        } else if (module.names.has(ref)) {
+          targets.add(`${module.path}#${ref}`);
+        }
+      }
+      // A re-export depends on what it re-exports.
+      for (const name of entry.names) {
+        const imported = module.imports.get(name);
+        if (imported && module.exports.get(name) === name && !entry.refs.size) {
+          for (const key of imported.name === '*' ? [`${imported.from}#*`] : resolveExport(modules, imported.from, imported.name)) targets.add(key);
+        }
+      }
+      for (const target of targets) for (const name of own) add(target, `${module.path}#${name}`);
+    }
+  }
+  return graph;
+}
+
+/** Firestore path segments a statement names in `.doc()`, `.collection()` or `.collectionGroup()`. */
+function firestoreSegments(text) {
+  const segments = new Set();
+  const call = /\.(?:doc|collection|collectionGroup)\(\s*(?:'((?:\\.|[^'\\\n])*)'|"((?:\\.|[^"\\\n])*)"|`([^`]*)`)/g;
+  for (const match of text.matchAll(call)) {
+    const path = (match[1] ?? match[2] ?? match[3]).replace(/\$\{[^}]*\}/g, '/');
+    for (const segment of path.split('/')) if (SEGMENT.test(segment)) segments.add(segment);
+  }
+  return segments;
+}
+
+/** The runners and the local scripts they import, as `affectedRunners` expects. */
+async function loadRunnerSources(root) {
+  const runners = [
+    ...await listFiles(root, 'scripts', isRunner),
+    ...await listFiles(root, 'functions/src', isRunner),
+  ];
+  const sources = {};
+  const pending = [...runners];
+  while (pending.length > 0) {
+    const path = pending.pop();
+    if (sources[path] !== undefined) continue;
+    let text;
+    try {
+      text = await readFile(join(root, path), 'utf8');
+    } catch {
+      continue;
+    }
+    sources[path] = text;
+    for (const target of importTargets(path, text)) {
+      if (target.startsWith('functions/')) continue; // Functions modules are matched through `modules`.
+      if (/\.(?:mjs|js|cjs)$/.test(target) && existsSync(join(root, target))) pending.push(target);
+    }
+  }
+  return sources;
+}
+
+/**
+ * Analyses a `git diff -U0` against the repository at `root`.
+ *
+ * @param {{ root: string, diff: string, readOld: (path: string) => Promise<string | null> }} input
+ *   `readOld` returns a file as it was on the diff's old side.
+ */
+export async function analyseChange({ root, diff, readOld }) {
+  const files = parseDiff(diff);
+  const modules = await loadFunctionsGraph(root);
+  const resolveSpecifier = specifierResolver(root);
+  const graph = dependents(modules);
+  const seeds = new Set();
+  const removedCallables = new Set();
+  const oldStatements = [];
+
+  const seedNames = (path, names) => {
+    const module = modules.get(path);
+    if (!module) return;
+    for (const name of names) {
+      if (name === '*') {
+        for (const each of module.names) seeds.add(`${path}#${each}`);
+        seeds.add(`${path}#*`);
+      } else if (module.names.has(name)) {
+        seeds.add(`${path}#${name}`);
+      }
+    }
+  };
+
+  for (const file of files) {
+    if (file.newPath && modules.has(file.newPath)) {
+      const module = modules.get(file.newPath);
+      for (const entry of module.statements) {
+        if (!file.hunks || overlaps(entry, file.newLines)) seedNames(file.newPath, entry.names);
+      }
+    }
+    if (file.oldPath && /\.tsx?$/.test(file.oldPath) && !/\.test\.tsx?$/.test(file.oldPath)
+      && (file.oldPath.startsWith('functions/src/') || modules.has(file.oldPath))) {
+      const text = await readOld(file.oldPath);
+      if (text === null) continue;
+      const old = analyseModule(file.oldPath, text, resolveSpecifier);
+      for (const entry of old.statements) {
+        if (file.hunks && !overlaps(entry, file.oldLines)) continue;
+        oldStatements.push(entry);
+        seedNames(file.newPath ?? file.oldPath, entry.names);
+        if (file.oldPath === FUNCTIONS_INDEX) {
+          for (const [exported, local] of old.exports) {
+            if (entry.names.includes(local) || entry.names.includes('*')) removedCallables.add(exported);
+          }
+        }
+      }
+    }
+  }
+
+  const affected = new Set();
+  const pending = [...seeds];
+  while (pending.length > 0) {
+    const key = pending.pop();
+    if (affected.has(key)) continue;
+    affected.add(key);
+    for (const next of graph.get(key) ?? []) if (!affected.has(next)) pending.push(next);
+  }
+
+  const index = modules.get(FUNCTIONS_INDEX);
+  const callables = new Set(removedCallables);
+  if (index) {
+    for (const exported of index.exports.keys()) {
+      if (resolveExport(modules, FUNCTIONS_INDEX, exported).some((key) => affected.has(key))) callables.add(exported);
+    }
+  }
+
+  const affectedModules = [...modules.keys()]
+    .filter((path) => path !== FUNCTIONS_INDEX && affected.has(`${path}#*`))
+    .sort();
+
+  // Projections: Firestore paths named by an affected declaration or by a
+  // declaration it uses directly, such as a document-reference helper.
+  const projections = new Set();
+  for (const module of modules.values()) {
+    for (const entry of module.statements) {
+      if (!entry.names.some((name) => affected.has(`${module.path}#${name}`))) continue;
+      const texts = [entry.text];
+      for (const ref of entry.refs) if (module.names.has(ref) && ref !== entry.names[0]) {
+        const used = module.statements.find((other) => other.names.includes(ref));
+        if (used && used.text.length < 4000) texts.push(used.text);
+      }
+      for (const text of texts) for (const segment of firestoreSegments(text)) projections.add(segment);
+    }
+  }
+  for (const entry of oldStatements) for (const segment of firestoreSegments(entry.text)) projections.add(segment);
+  for (const segment of STRUCTURAL_SEGMENTS) projections.delete(segment);
+
+  const sources = await loadRunnerSources(root);
+  const changedFiles = [...new Set(files.flatMap(({ oldPath, newPath }) => [oldPath, newPath]).filter(Boolean))].sort();
+  const runners = affectedRunners({
+    callables: [...callables].sort(),
+    projections: [...projections].sort(),
+    changedFiles,
+    modules: affectedModules,
+    sources,
+  });
+
+  const everyRunner = changedFiles.filter((path) => EVERY_RUNNER_FILES.has(path));
+  if (everyRunner.length > 0) {
+    const byRunner = new Map(runners.map((entry) => [entry.runner, entry]));
+    for (const runner of Object.keys(sources).filter(isRunner)) {
+      if (!byRunner.has(runner)) byRunner.set(runner, { runner, reasons: [] });
+      byRunner.get(runner).reasons.push(...everyRunner.map((path) => `changed ${path} (every runner)`));
+    }
+    runners.splice(0, runners.length, ...[...byRunner.values()].sort((a, b) => a.runner.localeCompare(b.runner)));
+  }
+
+  const unanalysed = changedFiles.filter((path) => !modules.has(path) && sources[path] === undefined
+    && !EVERY_RUNNER_FILES.has(path) && !/\.md$/.test(path) && !/\.test\.tsx?$/.test(path)
+    && !path.startsWith('docs/'));
+
+  return {
+    callables: [...callables].sort(),
+    projections: [...projections].sort(),
+    modules: affectedModules,
+    runners,
+    unanalysed,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// CLI: npm run proofs:affected -- <base>
+// ---------------------------------------------------------------------------
+
+function git(root, args) {
+  return execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: root, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+export function formatReport({ base, mergeBase, result }) {
+  const lines = [
+    `Native proofs affected since ${base} (merge base ${mergeBase.slice(0, 12)}, working tree included):`,
+    '',
+  ];
+  if (result.runners.length === 0) lines.push('  none');
+  for (const { runner, reasons } of result.runners) {
+    const shown = reasons.slice(0, 6).join('; ');
+    lines.push(`  ${runner}`, `      ${shown}${reasons.length > 6 ? `; and ${reasons.length - 6} more` : ''}`);
+  }
+  lines.push('', `Changed callables (${result.callables.length}): ${result.callables.join(', ') || 'none'}`);
+  lines.push(`Changed projection path segments (${result.projections.length}): ${result.projections.join(', ') || 'none'}`);
+  lines.push(`Affected Functions modules (${result.modules.length}): ${result.modules.join(', ') || 'none'}`);
+  if (result.unanalysed.length > 0) {
+    lines.push('', `Not analysed (${result.unanalysed.length}); judge browser-member runners against these by hand:`);
+    for (const path of result.unanalysed) lines.push(`  ${path}`);
+  }
+  lines.push('', 'Rerun each listed runner, or waive it with a reason in the review or release record.');
+  return lines.join('\n');
+}
+
+async function main(argv) {
+  const json = argv.includes('--json');
+  const base = argv.find((arg) => !arg.startsWith('--')) ?? 'origin/main';
+  const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const mergeBase = git(root, ['merge-base', base, 'HEAD']).trim();
+  const diff = git(root, ['diff', '-U0', '--no-renames', '--no-color', '--no-ext-diff', mergeBase]);
+  const readOld = async (path) => {
+    try {
+      return git(root, ['show', `${mergeBase}:${path}`]);
+    } catch {
+      return null;
+    }
+  };
+  const result = await analyseChange({ root, diff, readOld });
+  process.stdout.write(json ? `${JSON.stringify({ base, mergeBase, ...result }, null, 2)}\n` : `${formatReport({ base, mergeBase, result })}\n`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main(process.argv.slice(2)).catch((error) => {
+    process.stderr.write(`${error.stack ?? error}\n`);
+    process.exitCode = 1;
+  });
 }
