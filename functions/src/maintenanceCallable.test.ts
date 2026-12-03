@@ -3281,6 +3281,65 @@ it('#630 opens the next Team Phase after a riot destroys a lone ship with unheld
     .not.toHaveProperty('unheldCraftAtDestroyedHosts');
 });
 
+// #630 review S1: rolling back the riot cannot restore the destroyed ship or the
+// craft's dockings, so it must keep the record that the craft were lost with it.
+// Otherwise they are docked nowhere, held by nobody and not lost, and the next
+// Team Phase is refused.
+it('#630 keeps craft lost with a riot-destroyed ship lost when the facilitator rolls the riot back', async () => {
+  const { rollbackMaintenance } = await import('./index');
+  const roles = recommendedRoleIds(18);
+  const vesselIds = activeVesselIdsForRoles(roles);
+  const dockings = initialShuttleDockingsForRoles(roles);
+  const maintenance: RaceMaintenance = {
+    session: {
+      phase: 'active', currentTurn: 2, turnLimit: 6,
+      activeVesselIds: [...vesselIds], activeRoleIds: [...roles],
+      maintenanceCycles: { quellon: { step: 4, revision: 4, results: {}, charges: [], refuelled: [] } },
+      shipDamage: { quellon: { damagedSystemIds: SHIP_DAMAGE_DECKS.quellon!.map(card => card.systemId), destroyed: false } },
+      shipResources: { quellon: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 } },
+      shipUnrest: { quellon: 7 }, shipSurvivors: { quellon: 2000 },
+      shuttleDockings: dockings,
+      shuttleControl: {},
+      retainedShuttles: {}, shuttleCargo: {}, shuttleFuelled: {},
+      unrestAlerts: {}, populationAlerts: {}, capybaraEnabled: true, dioneEnabled: true,
+      turnPhase: { turn: 2, airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
+    } as Record<string, unknown>,
+    receipts: {}, rollbackReceipts: {}, undo: {}, events: {}, damageDraws: {},
+  };
+  mock.grantShip = 'quellon';
+  mock.activeRoleIds = roles;
+  mock.activeVesselIds = vesselIds;
+  mock.race = { attempts: 0, ready: Promise.resolve(), release: () => undefined, version: 0, maintenance };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: vesselIds.filter(shipId => shipId !== 'quellon'), memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['quellon'], memberUids: [] },
+  ];
+  mock.randomInt.mockImplementation((_min: number, max?: number) => max === 7 ? 1 : 0);
+
+  await expect(runMaintenance.run(request({
+    ...data, shipId: 'quellon', action: 'riot', expectedRevision: 4, requestId: 'riot-then-rollback',
+  }))).resolves.toMatchObject({ status: 'committed', action: 'riot' });
+  expect(maintenance.session.shipDamage).toMatchObject({ quellon: { destroyed: true } });
+  expect(Object.keys(maintenance.session.lostShuttles as object).sort()).toEqual(['condor', 'hummingbird']);
+  const lostAfterRiot = structuredClone(maintenance.session.lostShuttles);
+
+  await expect(rollbackMaintenance.run(request({ sessionId: 's1', shipId: 'quellon', instanceId: 'bridge',
+    requestId: 'rollback-lost-craft', expectedRevision: 5 }))).resolves.toBeDefined();
+  // The ship stays destroyed and its craft stay out of the docking ledger, so
+  // they stay lost.
+  expect(maintenance.session.shipDamage).toMatchObject({ quellon: { destroyed: true } });
+  const docked = (maintenance.session.shuttleDockings as Array<{ shuttleId: string }>).map(({ shuttleId }) => shuttleId);
+  expect(docked).not.toContain('condor');
+  expect(docked).not.toContain('hummingbird');
+  expect(maintenance.session.lostShuttles).toEqual(lostAfterRiot);
+
+  maintenance.session.turnPhase = { turn: 2, teamPhaseEndsAt: '2026-09-06T11:55:00.000Z',
+    openAirspaceEndsAt: '2099-09-06T11:59:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false } };
+  await expect(advanceTurn.run(request({ sessionId: 's1', instanceId: 'bridge', expectedTurn: 2,
+    overridePhaseTimer: true }))).resolves.toMatchObject({ currentTurn: 3 });
+});
+
 it('advances a legacy session whose stored role tuple still includes Press', async () => {
   mock.currentTurn = 1;
   mock.activeRoleIds = [...recommendedRoleIds(18), 'press-officer'];
