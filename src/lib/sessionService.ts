@@ -7474,12 +7474,9 @@ function wolfRangeActionChoiceReadReply(value: unknown): WolfRangeActionChoiceRe
       : null;
   }
   const ranges: readonly WolfAttackRange[] = ['long-range', 'medium-range', 'short-range'];
-  const allowed = new Set([
-    'type', 'sessionId', 'turn', 'revision', 'currentStep', 'range', 'choiceStatus', 'deadlineAt',
-    'eligibleActions', 'unavailableWeapons', 'hitSlots', 'contacts',
-  ]);
-  if (Object.keys(reply).some((key) => !allowed.has(key)) ||
-      reply.type !== 'wolf-range-action-choice-view' || typeof reply.sessionId !== 'string' ||
+  // Batch D risk review 3, F2: a top-level field a newer server added is dropped,
+  // not fatal; the view below is rebuilt from the known fields, each checked exactly.
+  if (reply.type !== 'wolf-range-action-choice-view' || typeof reply.sessionId !== 'string' ||
       !Number.isSafeInteger(reply.turn) || (reply.turn as number) < 1 ||
       !Number.isSafeInteger(reply.revision) || (reply.revision as number) < 1 ||
       !ranges.includes(reply.range as WolfAttackRange) || reply.currentStep !== reply.range ||

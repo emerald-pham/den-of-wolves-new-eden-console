@@ -27,7 +27,7 @@ import { emulatorPorts, useEmulators } from './firebaseConfig';
 import { parsePdfEscortWingMemberView } from './pdfEscortWingProjection';
 import { parsePresidentialElectionProjection, parsePresidentialOfficesProjection } from './presidentialElectionProjection';
 import { parseVoyage33MovementState } from '../../functions/src/voyage33Movement';
-import { isWolfAttackMemberView } from '../../functions/src/wolfAttackAudience';
+import { isWolfAttackMemberView, knownWolfAttackMemberViewFields } from '../../functions/src/wolfAttackAudience';
 import { readerFleetPartShipIds } from './fleetPart';
 import {
   ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION,
@@ -5562,8 +5562,10 @@ export function subscribeWolfAttackMemberView(
           return;
         }
         failures = 0;
-        const valid = value !== null && rawRevision !== undefined && isWolfAttackMemberView(value) &&
-          value.sessionId === sessionId;
+        // F2: drop top-level fields a newer server added; known fields keep their exact checks.
+        const known = value === null ? null : knownWolfAttackMemberViewFields(value);
+        const valid = known !== null && rawRevision !== undefined && isWolfAttackMemberView(known) &&
+          known.sessionId === sessionId;
         if (!valid) {
           latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision ?? 0);
           invalidatedThroughRevision = Math.max(invalidatedThroughRevision ?? 0, latestRawRevision);
@@ -5577,7 +5579,7 @@ export function subscribeWolfAttackMemberView(
           return;
         }
         invalidatedThroughRevision = undefined;
-        onView(value as WolfAttackMemberView);
+        onView(known as WolfAttackMemberView);
       },
       () => {
         if (!subscribed) return;

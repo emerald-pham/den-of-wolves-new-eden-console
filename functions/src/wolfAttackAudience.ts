@@ -479,15 +479,29 @@ export function projectWolfAttackMemberView(input: Readonly<{
   });
 }
 
+const MEMBER_VIEW_FIELDS: ReadonlySet<string> = new Set([
+  'type', 'schemaVersion', 'sessionId', 'attackId', 'turn', 'revision', 'status', 'phase',
+  'currentStep', 'range', 'deadlineAt', 'serverTime', 'visibility', 'remainingThreatCount',
+  'returningThreatCount', 'battleSheetOperator', 'audienceGroupId', 'redaction', 'results',
+  'contacts', 'lockedDice',
+]);
+
+/**
+ * Batch D risk review 3, F2: a reader's copy of a stored view with only the
+ * top-level fields this build knows. A newer server may add a field before an
+ * open tab reloads; the tab drops it rather than losing the whole attack. Every
+ * known field, and everything nested in it, still goes through
+ * `isWolfAttackMemberView`. Writers never use this: they keep the exact check.
+ */
+export function knownWolfAttackMemberViewFields(value: unknown): unknown {
+  if (!record(value)) return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => MEMBER_VIEW_FIELDS.has(key)));
+}
+
 /** Reject stored or callable views which smuggle private attack state. */
 export function isWolfAttackMemberView(value: unknown): value is WolfAttackMemberView {
   if (!record(value)) return false;
-  const allowed = new Set([
-    'type', 'schemaVersion', 'sessionId', 'attackId', 'turn', 'revision', 'status', 'phase',
-    'currentStep', 'range', 'deadlineAt', 'serverTime', 'visibility', 'remainingThreatCount',
-    'returningThreatCount', 'battleSheetOperator', 'audienceGroupId', 'redaction', 'results',
-    'contacts', 'lockedDice',
-  ]);
+  const allowed = MEMBER_VIEW_FIELDS;
   const hasRemainingThreatCount = Object.hasOwn(value, 'remainingThreatCount');
   const hasReturningThreatCount = Object.hasOwn(value, 'returningThreatCount');
   return Object.keys(value).every(key => allowed.has(key)) &&
