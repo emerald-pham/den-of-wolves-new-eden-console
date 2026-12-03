@@ -1168,6 +1168,46 @@ it('lets the facilitator clear the hold by handing the held craft to its printed
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
 });
 
+// #624: with no Press Officer seated, the Press shuttle has no printed owner to
+// hand it back to, so neither a reclaim nor a handoff could fix a custody record
+// naming someone else. The facilitator's Reclaim control now leaves it unheld,
+// as a craft with an unseated owner starts, which clears the hold.
+it('lets the facilitator clear a hold on a craft whose printed owner is unseated by reclaiming it', async () => {
+  await commitSpecialFixture('commander-ruling');
+  const aegisLeft = new Set(['armoured-hull-i', 'storage']);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, {
+    activeRoleIds: ['executive-officer', 'press-officer'],
+    shipDamage: { ...damage, aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => !aegisLeft.has(systemId)), destroyed: false } },
+    shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    // No Press Officer is seated; the Press shuttle custody names the Wolf Commander.
+    shuttleControl: { ...(fields(sessionPath).shuttleControl as Fields), 'snn-press-shuttle': {
+      shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'commander-1',
+      holderUid: 'commander-1', revision: 2 } },
+  });
+  entropy.randomInt.mockImplementation((_min: number, upperBound?: number) => (upperBound ?? 1) - 1);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding' } });
+  const blocker = fields(attackPath).resolutionBlocker as Fields;
+  expect(`${String(blocker.message)} ${String(blocker.remedy)}`).toMatch(/Reclaim control/);
+  entropy.randomInt.mockReset().mockReturnValue(0);
+
+  await expect(transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-reclaim-press',
+    instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'reclaim', expectedRevision: 2 }, 'gm-1')))
+    .resolves.toMatchObject({ status: 'committed', action: 'reclaim' });
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).aegis).toMatchObject({ destroyed: true });
+  // Unheld, the Press shuttle parks on Dione, the living ship of AEGIS's fleet group.
+  expect(fields(sessionPath).shuttleControl as Fields).not.toHaveProperty('snn-press-shuttle');
+  expect((fields(sessionPath).shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'snn-press-shuttle'))
+    .toMatchObject({ shipId: 'dione' });
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+});
+
 // b2fix3 finding 4: Shuttle control hides Reclaim control while the holder is
 // the stored owner, and in Team phase only the facilitator may transfer, so
 // the hold names the facilitator's Hand off control and whom it may reach.

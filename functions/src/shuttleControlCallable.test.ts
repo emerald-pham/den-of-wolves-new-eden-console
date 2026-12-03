@@ -644,3 +644,36 @@ it('lets the facilitator hand a held Union craft to a group player aboard a ship
     previousHostShipId: 'quellon', hostShipId: 'quellon', actorRole: 'facilitator',
   });
 });
+
+// #624: a craft whose printed owner role is unseated starts with no custody.
+// A custody record naming someone else has no printed owner to return to, so
+// the facilitator's reclaim leaves the craft unheld, docked where it is. Only
+// the facilitator may do it; nobody may hand the craft on.
+it('lets only the facilitator reclaim a craft whose printed owner is unseated, leaving it unheld where it is', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  session.activeRoleIds = ['wing-commander', 'icebreaker-miner', 'press-officer'];
+  session.shuttleControl = {
+    ...(session.shuttleControl as Fields),
+    'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'crew',
+      holderUid: 'crew', revision: 2 },
+  };
+  for (const [requestId, uid, extra] of [
+    ['crew-reclaim', 'crew', {}],
+    ['gm-handoff-unseated', 'gm', { instanceId: 'bridge', action: 'handoff', targetUid: 'wing' }],
+  ] as const) {
+    await expect(transferShuttleControlCommand.run(request({ ...command, requestId, shuttleId: 'snn-press-shuttle',
+      action: 'reclaim', targetUid: undefined, expectedRevision: 2, ...extra }, uid))).rejects.toBeDefined();
+  }
+  expect(mock.update).not.toHaveBeenCalled();
+
+  await expect(transferShuttleControlCommand.run(request({ ...command, requestId: 'gm-release',
+    instanceId: 'bridge', shuttleId: 'snn-press-shuttle', action: 'reclaim', targetUid: undefined,
+    expectedRevision: 2 }, 'gm'))).resolves.toMatchObject({ status: 'committed', action: 'reclaim' });
+  const after = mock.documents.get('sessions/s1')!;
+  expect(after.shuttleControl).toEqual({ starlight: expect.objectContaining({ holderUid: 'wing' }) });
+  expect((after.shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'snn-press-shuttle'))
+    .toMatchObject({ shipId: 'aegis', dockedAt: 'SESSION START' });
+  expect(mock.documents.get('sessions/s1/shuttleControlAudit/gm-release')).toMatchObject({
+    actorRole: 'facilitator', previousHolderUid: 'crew', holderUid: null, hostShipId: 'aegis',
+  });
+});
