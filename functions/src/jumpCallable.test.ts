@@ -55,7 +55,7 @@ const mock = vi.hoisted(() => ({
     vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'],
     memberUids: ['u1'],
   }] as Array<{ id: string; vesselIds: string[]; memberUids: string[]; memberShipIds?: Record<string,string>;
-    mergedGroupIds?: string[] }>,
+    mergedGroupIds?: string[]; inheritedMissionStartIds?: string[] }>,
   players: [{ id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } }] as Array<{
     id: string; fields: Record<string, unknown>;
   }>,
@@ -1067,6 +1067,36 @@ describe('a merged fleet arriving where its lineage already played (#620, D7-S2)
     mock.startedOpportunityIds = ['arrival-fleet-2-A-8378-cycle-1'];
     await expect(moveShipToLocation.run(vesselRequest({
       ...data, requestId: 'lineage-earlier-star', destination: '8378',
+    }))).resolves.toMatchObject({ missionOpportunityId: 'arrival-fleet-1-A-8378-cycle-2' });
+  });
+});
+
+// #620 polish (D7P-N1): the writer reads what a part inherited when it split off,
+// and an inherited Unstable Star attempt closes only its own cycle.
+describe('a split-off part arriving where its parent fleet already played (#620, D7R-N1)', () => {
+  it('opens no arrival at a site the parent fleet had started', async () => {
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, inheritedMissionStartIds: ['arrival-fleet-2-A-1413'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-1413'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'inherited-played-arrival', destination: '1413',
+    }))).resolves.not.toHaveProperty('missionOpportunityId');
+  });
+
+  it('opens no Unstable Star arrival in the cycle the parent fleet attempted it', async () => {
+    mock.currentTurn = 2;
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, inheritedMissionStartIds: ['arrival-fleet-2-A-8378-cycle-2'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-8378-cycle-2'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'inherited-star-same-cycle', destination: '8378',
+    }))).resolves.not.toHaveProperty('missionOpportunityId');
+  });
+
+  it('opens an Unstable Star arrival in the cycle after the parent fleet attempted it', async () => {
+    mock.currentTurn = 2;
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, inheritedMissionStartIds: ['arrival-fleet-2-A-8378-cycle-1'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-8378-cycle-1'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'inherited-star-next-cycle', destination: '8378',
     }))).resolves.toMatchObject({ missionOpportunityId: 'arrival-fleet-1-A-8378-cycle-2' });
   });
 });
@@ -4979,6 +5009,20 @@ describe('regrouped fleets and mission arrivals (#620)', () => {
   const confirm = (requestId: string) => (jumpCallables as unknown as {
     confirmFleetPartition: { run: (request: unknown) => Promise<unknown> };
   }).confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', requestId, expectedNavigationRevision: 0 }));
+
+  // #620 polish (D7P-N1): the confirm feeds the split the session's starts, and a split-off
+  // part keeps only those of the fleet it left.
+  it('writes the parent fleet\'s starts, and no other group\'s, onto a part split off at the confirm', async () => {
+    meetAt6837();
+    mock.coordinates = { ...mock.coordinates, dione: '5143' };
+    mock.startedOpportunityIds = ['arrival-fleet-3-A-1413', 'arrival-fleet-2-A-5143'];
+
+    await expect(confirm('split-history')).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.set).toHaveBeenCalledWith('sessions/s1/fleetGroups/fleet-4', expect.objectContaining({
+      vesselIds: ['icebreaker', 'quellon', 'refinery-124'], inheritedMissionStartIds: ['arrival-fleet-3-A-1413'] }));
+    expect(mock.set).toHaveBeenCalledWith('sessions/s1/fleetGroups/fleet-3',
+      expect.not.objectContaining({ inheritedMissionStartIds: expect.anything() }));
+  });
 
   it('names the retired duplicate arrival and why, and keeps it in a record keyed by the request id', async () => {
     meetAt6837();
