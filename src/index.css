@@ -2446,7 +2446,7 @@ body {
   line-height: 1.45;
 }
 
-/* #620 review-2 N1: the ruling notes this ship's crew reads now, as the server stored them. */
+/* Ticket 620 review-2 N1: the ruling notes this ship's crew reads now, as the server stored them. */
 .gm-fleet-resource-ship__crew-reads {
   display: grid;
   gap: 0.2rem;
