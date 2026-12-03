@@ -23241,6 +23241,10 @@ export const getNebulaJumpWorkspace = onCall<{
     if (!group || (!facilitator && !group.memberUids.includes(uid))) {
       throw new HttpsError('permission-denied', 'Deep Nebula results stay within the current fleet group.');
     }
+    // #654: a member held for placement mid-split belongs to no part, so reads no part's Nebula results.
+    if (!facilitator && isUnplacedSplitJoiner(player.data(), groups.docs.length > 1)) {
+      throw new HttpsError('permission-denied', 'Deep Nebula results open once the facilitator gives you a role in your part of the fleet.');
+    }
     const cycle = sessionTurn(session.get('currentTurn'));
     const coordinate = nebulaCoordinateForSession(session);
     const activeVesselIds = activeVesselIdsForSession(session);

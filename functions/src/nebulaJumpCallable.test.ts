@@ -1002,7 +1002,9 @@ describe('A mixed-route ending explains every route and names the first arrival 
     // 613-A-parity: fleet 1 rolled its dice in the open; the Ring group read none of them.
     expect(fleet1).toMatchObject({ candidate: { groups: [{ rolls: expect.arrayContaining([
       { id: 'aegis-die', face: 6, result: 'success' }, { id: 'dione-die', face: 6, result: 'success' }]) }] } });
-    const gm = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true });
+    const ringGroup = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['icebreaker'] });
+    expect(JSON.stringify(ringGroup)).not.toMatch(/aegis|dione|"face"/);
+    const gm =sessionDebriefProjection(session().debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true });
     expect(gm).toMatchObject({ candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-1',
       rolls: expect.arrayContaining([{ id: 'aegis-die', face: 6, result: 'success', audience: 'members' },
         { id: 'dione-die', face: 6, result: 'success', audience: 'members' }]) })]) } });
@@ -1061,6 +1063,28 @@ describe('Each ship rolls its Deep Nebula die in the open (613-A-parity)', () =>
       .rejects.toMatchObject({ code: 'permission-denied' });
     await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'stranger-1')))
       .rejects.toMatchObject({ code: 'permission-denied' });
+  });
+
+  // S7 (risk review 2): a player who joined mid-split with no role waits in
+  // fleet 1 only as a holding place (#649/#654) and belongs to no part, so they
+  // read none of its faces; fleet 1's placed crew still read them.
+  it('gives a member held for placement mid-split no face, while the placed crew still reads it', async () => {
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+    put('sessions/s1', { ...mock.documents.get('sessions/s1'), fleetPartitionRevision: 1 });
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['admiral-1', 'dione-1', 'newcomer-1'],
+    });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: [], memberUids: [] });
+    put('sessions/s1/players/newcomer-1', {
+      uid: 'newcomer-1', role: 'player', connected: true, fleetGroupId: 'fleet-1',
+      assignedRoleId: null, replacementRoleId: null, seatId: null, activeConsoleRoleId: null,
+    });
+
+    await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'newcomer-1')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'dione-1'))).resolves.toMatchObject({
+      ships: [{ shipId: 'aegis', result: { outcome: 'lost', face: 2 } }, { shipId: 'dione' }] });
   });
 
   it('keeps each open face in its fleet group\'s debrief, and only there', async () => {

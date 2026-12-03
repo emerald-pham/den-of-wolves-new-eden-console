@@ -17,6 +17,13 @@ function wire(value: unknown): unknown {
   return value;
 }
 
+interface DebriefReaderScope {
+  readonly groupId: string;
+  readonly vesselIds: readonly string[];
+  readonly debriefAudit?: boolean;
+  readonly awaitingPlacement?: boolean;
+}
+
 /**
  * The immutable debrief, audience-filtered on the server to the reader's own
  * group and vessels, with its own group's open die faces (613-A-parity). A
@@ -24,20 +31,23 @@ function wire(value: unknown): unknown {
  * whose session holds a `debriefSnapshot`, for a connected GM (#613), or the
  * original GM's closed-history read. The caller checks the GM role in the same transaction.
  */
-function readerDebrief(session: DocumentSnapshot,
-  scope: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly debriefAudit?: boolean }) {
-  return sessionDebriefProjection(session.get('debriefSnapshot'), {
+function readerDebrief(session: DocumentSnapshot, scope: DebriefReaderScope) {
+  const debrief = sessionDebriefProjection(session.get('debriefSnapshot'), {
     groupId: scope.groupId, vesselIds: scope.vesselIds, ...(scope.debriefAudit === true ? { gm: true } : {}),
   });
+  // #654: a member held for placement belongs to no part, so reads none of the
+  // holding group's candidate results: no requirements, rolls, losses or path.
+  if (!debrief || scope.awaitingPlacement !== true || !debrief.candidate) return debrief;
+  return { ...debrief, candidate: { ...(debrief.candidate as Record<string, unknown>), groups: [] } };
 }
 
 /** Attach the debrief for the same vessels the projection entitled (its own group's ships and small craft). */
 function withReaderDebrief(session: DocumentSnapshot, projected: Record<string, unknown>, groupId: string,
-  debriefAudit: boolean) {
+  debriefAudit: boolean, awaitingPlacement: boolean) {
   const projectedScope = projected.memberSessionScope as { readonly vesselIds?: unknown } | undefined;
   const vesselIds = Array.isArray(projectedScope?.vesselIds)
     ? projectedScope.vesselIds.filter((id): id is string => typeof id === 'string') : [];
-  const debriefSnapshot = readerDebrief(session, { groupId, vesselIds, debriefAudit });
+  const debriefSnapshot = readerDebrief(session, { groupId, vesselIds, debriefAudit, awaitingPlacement });
   return debriefSnapshot ? { ...projected, debriefSnapshot } : projected;
 }
 
@@ -46,8 +56,7 @@ function withReaderDebrief(session: DocumentSnapshot, projected: Record<string, 
  * and the reader's audience-filtered debrief. No operational, private or join
  * state survives closure into this read.
  */
-function closedHistorySession(session: DocumentSnapshot, sessionId: string,
-  scope: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly debriefAudit?: boolean }) {
+function closedHistorySession(session: DocumentSnapshot, sessionId: string, scope: DebriefReaderScope) {
   const projected = memberSessionProjection({ id: sessionId, gameOutcome: session.get('gameOutcome') }, scope);
   const debriefSnapshot = readerDebrief(session, scope);
   const integer = (key: string) => Number.isSafeInteger(session.get(key)) ? { [key]: session.get(key) as number } : {};
@@ -156,6 +165,12 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
       } catch {
         throw new HttpsError('permission-denied', 'Current fleet membership is unavailable.');
       }
+      // #649/#654: a mid-split joiner with no role waits in a holding area and
+      // belongs to no part: no ships, no part's broadcasts and no part's records,
+      // live or after the session closes.
+      const awaitingPlacement = scope.groupId !== 'gm' && session.get('fleetPartitionRevision') !== undefined &&
+        isUnplacedSplitJoiner(actor.data(), groups.docs.length > 1);
+      if (awaitingPlacement) scope = { ...scope, vesselIds: [], awaitingPlacement: true };
       if (closedHistory) {
         return {
           type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
@@ -165,11 +180,6 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         };
       }
       if (!Array.isArray(scope.vesselIds)) throw new HttpsError('failed-precondition', 'Session roster is unavailable.');
-      // #649/#654: a mid-split joiner with no role waits in a holding area and
-      // belongs to no part: no ships, no part's broadcasts and no part's records.
-      const awaitingPlacement = scope.groupId !== 'gm' && session.get('fleetPartitionRevision') !== undefined &&
-        isUnplacedSplitJoiner(actor.data(), groups.docs.length > 1);
-      if (awaitingPlacement) scope = { ...scope, vesselIds: [], awaitingPlacement: true };
       const craftIds = scope.vesselIds.length === 0 ? [] : departures.docs.flatMap(departure =>
         departure.get('fleetGroupId') === scope.groupId &&
         ['requested', 'in-transit'].includes(String(departure.get('status')))
@@ -196,7 +206,7 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
         ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId),
         ...(awaitingPlacement ? { fleetGroupVesselIds: [] } : {}) })) as Record<string, unknown>,
-      scope.groupId, actor.get('role') === 'gm');
+      scope.groupId, actor.get('role') === 'gm', awaitingPlacement);
       return {
         type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
         connectionGeneration: actor.get('connectionGeneration') ?? 1,

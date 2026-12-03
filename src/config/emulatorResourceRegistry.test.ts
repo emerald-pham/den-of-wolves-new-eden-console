@@ -1209,6 +1209,20 @@ describe('finishing a coordination entry whose removed lane landed through an in
     }
   });
 
+  // Risk review 2, N9: once both refs are gone the validated commit may be an
+  // earlier one than the commit that landed, so the owner names it.
+  it('refuses a lane whose refs are gone until --branch-sha names its landed commit', async () => {
+    const lane = await landedLaneFixture();
+    try {
+      await execFileAsync('git', ['branch', '-D', 'lane/x'], { cwd: lane.checkout });
+      await expectRefusedAndStillActive(lane, /--branch-sha/);
+      const closed = await finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout, 'branch-sha': lane.laneSha });
+      expect(closed).toMatchObject({ status: 'complete', outcome: 'landed', finalBranchSha: lane.laneSha });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
   it('refuses while it cannot tell whether the lane worktree is gone', async () => {
     const lane = await landedLaneFixture();
     const parent = resolve(lane.entry.worktree, '..', 'locked-parent');

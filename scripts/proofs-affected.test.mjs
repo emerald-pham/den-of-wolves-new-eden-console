@@ -337,3 +337,99 @@ test('the report asks for a browser-member judgement only for client files and s
   const client = reportFor({ unanalysed: ['src/App.tsx'] });
   assert.match(client, /browser-member[^\n]*\n {2}src\/App\.tsx/i);
 });
+
+// Risk review 2, S8: a write the tool cannot trace must never close the report
+// with a silent "none".
+test('a write through a path-string helper, composed from another helper, lists the runner that reads that document', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/choices.ts': [
+      'function choicesPath(sessionId: string): string {',
+      '  return `sessions/${sessionId}/reclamationChoices`;',
+      '}',
+      'export function choicePath(sessionId: string, id: string): string {',
+      '  return `${choicesPath(sessionId)}/${id}`;',
+      '}',
+      '',
+    ].join('\n'),
+    'functions/src/index.ts': [
+      "import { choicePath } from './choices';",
+      'export const chooseReclamation = onCall(async (tx: Tx, sessionId: string, id: string) => {',
+      '  tx.set(db.doc(choicePath(sessionId, id)), { chosen: true });',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-choices.emulator.mjs': "await db.doc(`sessions/${id}/reclamationChoices/${choice}`).get();\n",
+    'scripts/test-reads-other.emulator.mjs': "await db.doc(`sessions/${id}/fleetGroups/one`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 3, '  tx.set(db.doc(choicePath(sessionId, id)), {});',
+    '  tx.set(db.doc(choicePath(sessionId, id)), { chosen: true });');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.ok(result.projections.includes('reclamationChoices'), JSON.stringify(result.projections));
+  assert.ok(result.runners.some(({ runner, reasons }) => runner === 'scripts/test-reads-choices.emulator.mjs'
+    && reasons.includes('reads reclamationChoices')), JSON.stringify(result.runners));
+  assert.deepEqual(result.notAnalysedWrites, []);
+});
+
+test('a write reference the tool cannot resolve is printed as not analysed with its declaration and file, never as a bare none', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/writer.ts': [
+      'export function writeAt(tx: Tx, path: string) {',
+      '  tx.set(db.doc(path), { at: 1 });',
+      '}',
+      '',
+    ].join('\n'),
+    'functions/src/index.ts': [
+      "import { writeAt } from './writer';",
+      'export const stampRecord = onCall(async (tx: Tx, path: string) => writeAt(tx, path));',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-other.emulator.mjs': "await db.doc(`sessions/${id}/fleetGroups/one`).get();\n",
+  });
+  const diff = editLine('functions/src/writer.ts', 2, '  tx.set(db.doc(path), {});', '  tx.set(db.doc(path), { at: 1 });');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.notAnalysedWrites.map(({ declaration, file }) => ({ declaration, file })),
+    [{ declaration: 'writeAt', file: 'functions/src/writer.ts' }]);
+  const report = formatReport({ base: 'base', mergeBase: '0'.repeat(40), result });
+  assert.match(report, /Not analysed — must rerun or waive[^\n]*\n {2}functions\/src\/writer\.ts writeAt: /);
+  assert.doesNotMatch(report, /:\n\n {2}none\n/);
+});
+
+test('a scheduler or trigger that writes the session document is printed as not analysed, since no runner calls it by name', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/index.ts': [
+      "export const expireStaleSessions = onSchedule('* * * * *', async (sessionId: string) => {",
+      '  await db.doc(`sessions/${sessionId}`).update({ phase: "closed" });',
+      '});',
+      'export const joinSession = onCall(async (sessionId: string) => {',
+      '  await db.doc(`sessions/${sessionId}`).update({ joined: true });',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-session.emulator.mjs': "await db.doc(`sessions/${id}`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 2, '  await db.doc(`sessions/${sessionId}`).update({});',
+    '  await db.doc(`sessions/${sessionId}`).update({ phase: "closed" });');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.notAnalysedWrites.map(({ declaration, file }) => ({ declaration, file })),
+    [{ declaration: 'expireStaleSessions', file: 'functions/src/index.ts' }]);
+  const report = formatReport({ base: 'base', mergeBase: '0'.repeat(40), result });
+  assert.match(report, /Not analysed — must rerun or waive[^\n]*\n {2}functions\/src\/index\.ts expireStaleSessions: [^\n]*sessions/);
+});
+
+test('a write whose path falls back to a literal (`a ?? b`, `a ? b : c`) is traced through the literal', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/index.ts': [
+      'export const recordReceipt = onCall(async (tx: Tx, input: Input, sessionId: string, id: string) => {',
+      '  tx.set(db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${id}`), { done: true });',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-receipts.emulator.mjs': "await db.doc(`sessions/${id}/commandReceipts/${request}`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 2,
+    '  tx.set(db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${id}`), {});',
+    '  tx.set(db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${id}`), { done: true });');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.ok(result.runners.some(({ runner }) => runner === 'scripts/test-reads-receipts.emulator.mjs'), JSON.stringify(result.runners));
+  assert.deepEqual(result.notAnalysedWrites, []);
+});

@@ -619,8 +619,10 @@ export function pruneDeadReservations(state, isAlive = processIsAlive) {
 
 /**
  * A worktree counts as gone only when `lstat` reports ENOENT. Any other error
- * (EACCES, an unmounted volume, I/O) keeps its row, with a warning, so a live
- * worktree's row is never handed to another.
+ * (EACCES, I/O) keeps its row, with a warning. A path on an ejected or
+ * unmounted volume reports ENOENT on macOS and Linux, so that row is pruned
+ * and may be handed to another checkout; after a remount both name the same
+ * ports, and the second emulator start fails on the busy port.
  */
 export function worktreeMayExist(worktree) {
   try {
@@ -1506,9 +1508,10 @@ async function laneBranchSha(entry, options, cwd) {
     return suppliedSha;
   }
   if (refSha) return refSha;
-  const validated = text(entry.validation?.commitSha);
-  if (validated) return validated;
-  throw new Error(`Cannot finish coordination entry ${entry.id} as landed: branch ${entry.branchName} is gone; pass --branch-sha <sha>.`);
+  // The validated commit is not taken as the landed one: later commits may
+  // have landed after it, and the record, profile and receipt would then name
+  // the earlier commit.
+  throw new Error(`Cannot finish coordination entry ${entry.id} as landed: branch ${entry.branchName} is gone; pass --branch-sha <sha> with the commit that landed.`);
 }
 
 /**

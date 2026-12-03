@@ -144,3 +144,53 @@ it('treats a roleless member as an ordinary member once the parts have rejoined'
   expect((session.fleetTicker as { current: { text: string } }).current.text).toBe('AIRSPACE CONTROL // AIRSPACE OPEN');
   expect(session.turnStartAnnouncement).toEqual({ turn: 2, survivorPopulation: 53_000, formalAnnouncements });
 });
+
+// S7 (risk review 2): fleet 1 rolled its Deep Nebula dice in the open, so its
+// placed crew read each face in the debrief (613-A-parity). A member held for
+// placement belongs to no part, so neither the live nor the closed read gives
+// them fleet 1's rolls, losses or path.
+const nebulaDebrief = {
+  type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+  cycle: 4, occurredAt: '2026-12-02T10:00:00.000Z', committedAt: '2026-12-02T10:00:00.000Z',
+  outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'O',
+    cycle: 4, occurredAt: '2026-12-02T10:00:00.000Z' },
+  candidate: { code: 'O', groups: [
+    { groupId: 'fleet-1', requirements: [{ id: 'O-requirements', status: 'met' }],
+      rolls: [{ id: 'aegis', result: 'success', audience: 'members' },
+        { id: 'aegis-die', face: 5, result: 'success', audience: 'members' }],
+      losses: [], humanCalls: [],
+      path: [{ action: 'nebula-jump', result: 'reached', shipId: 'aegis', fuelSpent: 6, audience: 'members' }] },
+  ] },
+};
+
+function settledNebulaDebrief(phase: 'debrief' | 'closed') {
+  Object.assign(records['sessions/s1']!, { phase, currentTurn: 4, debriefSnapshot: nebulaDebrief,
+    gameOutcome: nebulaDebrief.outcome });
+  records['sessions/s1/players/xo'] = { connected: true, role: 'player', fleetGroupId: 'fleet-1',
+    connectionGeneration: 1, assignedRoleId: 'aegis-xo', activeConsoleRoleId: 'aegis-xo' };
+  records['sessions/s1/fleetGroups/fleet-1']!.memberUids = ['press', 'newcomer', 'xo'];
+}
+
+it('gives a member held for placement none of the holding part\'s die faces in the live debrief', async () => {
+  settledNebulaDebrief('debrief');
+
+  const held = (await read(request('newcomer'))).session;
+  expect(JSON.stringify(held)).not.toMatch(/aegis-die|"face"|nebula-jump/);
+
+  const placed = (await read(request('xo'))).session;
+  expect(placed.debriefSnapshot).toMatchObject({ candidate: { groups: [{
+    rolls: [{ id: 'aegis', result: 'success' }, { id: 'aegis-die', face: 5, result: 'success' }] }] } });
+});
+
+it('gives a member held for placement none of the holding part\'s die faces after the session closes', async () => {
+  settledNebulaDebrief('closed');
+  records['sessions/s1/players/newcomer']!.connected = false;
+  records['sessions/s1/players/xo']!.connected = false;
+
+  const held = (await read(request('newcomer'))).session;
+  expect(JSON.stringify(held)).not.toMatch(/aegis-die|"face"|nebula-jump/);
+
+  const placed = (await read(request('xo'))).session;
+  expect(placed.debriefSnapshot).toMatchObject({ candidate: { groups: [{
+    rolls: [{ id: 'aegis', result: 'success' }, { id: 'aegis-die', face: 5, result: 'success' }] }] } });
+});
