@@ -139,12 +139,13 @@ export const EVERY_RUNNER_FILES = new Set([
 
 /**
  * Path segments too common to name a projection. `sessions` is the root of
- * every session path, `current` is the id of every singleton document, and
- * `players` holds every member's own document, which every callable reads to
- * authorise its caller; a change there is reached through the callables a
- * runner calls by name.
+ * every session path and its document is written by most commands; `players`
+ * holds each member's own document, which every callable reads to authorise
+ * its caller and passes to helpers. Changes to either reach a runner through
+ * the callables it calls by name (`claimSeat`, `assignRole`, `advanceTurn`).
+ * `current` is the id of every singleton document.
  */
-export const STRUCTURAL_SEGMENTS = new Set(['sessions', 'current', 'players']);
+export const STRUCTURAL_SEGMENTS = new Set(['sessions', 'players', 'current']);
 
 /** Changed line ranges per file from a unified diff (`git diff -U0`). */
 export function parseDiff(text) {
@@ -240,6 +241,97 @@ function changedRows(entry, ranges) {
   return keys;
 }
 
+const REFERENCE_BUILDERS = new Set(['doc', 'collection', 'collectionGroup']);
+// Calls that only read the reference they are given; any other call that is
+// given a reference may write through it.
+const READ_METHODS = new Set(['get', 'getAll', 'where', 'orderBy', 'limit', 'select', 'onSnapshot', 'count',
+  'listDocuments', 'isEqual', 'doc', 'collection', 'collectionGroup']);
+const WRITE_METHODS = new Set(['set', 'update', 'create', 'delete', 'add']);
+
+const calledName = (call) => (ts.isPropertyAccessExpression(call.expression) ? call.expression.name.text
+  : ts.isIdentifier(call.expression) ? call.expression.text : null);
+
+/**
+ * A Firestore reference expression: a `.doc()`/`.collection()` chain, or a
+ * call to a helper (such as `navigationStateRef(id)`) that may return one.
+ * Returns its literal path segments and the helpers it calls.
+ */
+function describeReference(node, source, bound, depth = 0) {
+  const found = { segments: new Set(), helpers: new Set() };
+  if (!node || depth > 4) return found;
+  const inner = unwrap(ts.isAwaitExpression(node) ? node.expression : node);
+  if (inner && ts.isIdentifier(inner)) {
+    return bound.has(inner.text) ? describeReference(bound.get(inner.text), source, bound, depth + 1) : found;
+  }
+  if (!inner || !ts.isCallExpression(inner)) return found;
+  const name = calledName(inner);
+  if (ts.isIdentifier(inner.expression)) {
+    found.helpers.add(inner.expression.text);
+    return found;
+  }
+  if (!REFERENCE_BUILDERS.has(name)) return found;
+  for (const segment of firestoreSegments(inner.getText(source))) found.segments.add(segment);
+  // Follow the chain's root, as in `navigationStateRef(id).collection('audit')`.
+  let root = inner.expression;
+  while (root && (ts.isPropertyAccessExpression(root) || ts.isCallExpression(root))) {
+    if (ts.isCallExpression(root) && ts.isIdentifier(root.expression)) found.helpers.add(root.expression.text);
+    root = root.expression;
+  }
+  if (root && ts.isIdentifier(root) && bound.has(root.text)) {
+    const parent = describeReference(bound.get(root.text), source, bound, depth + 1);
+    for (const segment of parent.segments) found.segments.add(segment);
+    for (const helper of parent.helpers) found.helpers.add(helper);
+  }
+  return found;
+}
+
+/**
+ * The Firestore references a statement may write: references given to
+ * `set`/`update`/`create`/`delete`/`add`, or passed to any call that does not
+ * only read them (such as a helper that writes an audit). Variables are
+ * followed to the reference they hold. Reads (`tx.get(ref)`) are left out, so
+ * code that only reads a projection does not mark it changed.
+ */
+function writtenReferences(statement, source) {
+  const bound = new Map();
+  const written = [];
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) bound.set(node.name.text, node.initializer);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
+      bound.set(node.left.text, node.right);
+    }
+    if (ts.isCallExpression(node)) {
+      const name = calledName(node);
+      if (ts.isPropertyAccessExpression(node.expression) && WRITE_METHODS.has(name)) written.push(node.expression.expression);
+      if (!READ_METHODS.has(name)) written.push(...node.arguments);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(statement);
+  const writes = { segments: new Set(), helpers: new Set() };
+  for (const node of written) {
+    const found = describeReference(node, source, bound);
+    for (const segment of found.segments) writes.segments.add(segment);
+    for (const helper of found.helpers) writes.helpers.add(helper);
+  }
+  return writes;
+}
+
+/** The literal path segments of references a function returns, for reference helpers. */
+function returnedReferences(statement, source) {
+  const segments = new Set();
+  const add = (node) => {
+    for (const segment of firestoreSegments(node.getText(source))) segments.add(segment);
+  };
+  const visit = (node) => {
+    if (ts.isReturnStatement(node) && node.expression) add(node.expression);
+    if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) add(node.body);
+    ts.forEachChild(node, visit);
+  };
+  visit(statement);
+  return segments;
+}
+
 const hasModifier = (node, kind) => (ts.canHaveModifiers(node) ? ts.getModifiers(node) ?? [] : [])
   .some((modifier) => modifier.kind === kind);
 
@@ -304,6 +396,8 @@ export function analyseModule(path, text, resolveSpecifier) {
       continue;
     }
     entry.refs = identifiers(statement);
+    entry.writes = writtenReferences(statement, source);
+    entry.returnsRef = returnedReferences(statement, source);
     const exported = hasModifier(statement, ts.SyntaxKind.ExportKeyword);
     const isDefault = hasModifier(statement, ts.SyntaxKind.DefaultKeyword);
     if (ts.isVariableStatement(statement)) {
@@ -527,7 +621,7 @@ export async function analyseChange({ root, diff, readOld }) {
       const old = analyseModule(file.oldPath, text, resolveSpecifier);
       for (const entry of old.statements) {
         if (file.hunks && !overlaps(entry, file.oldLines)) continue;
-        oldStatements.push(entry);
+        oldStatements.push({ path: file.newPath ?? file.oldPath, entry });
         if (file.hunks) seedStatement(file.newPath ?? file.oldPath, entry, file.oldLines);
         else seedNames(file.newPath ?? file.oldPath, entry.names);
         if (file.oldPath === FUNCTIONS_INDEX) {
@@ -559,21 +653,33 @@ export async function analyseChange({ root, diff, readOld }) {
     .filter((path) => path !== FUNCTIONS_INDEX && affected.has(`${path}#*`))
     .sort();
 
-  // Projections: Firestore paths named by an affected declaration or by a
-  // declaration it uses directly, such as a document-reference helper.
+  // Projections: Firestore paths an affected declaration may write, directly
+  // or through a reference helper it calls (in its module or imported).
   const projections = new Set();
+  const helperSegments = (module, helper) => {
+    const imported = module.imports.get(helper);
+    const keys = imported && imported.name !== '*' ? resolveExport(modules, imported.from, imported.name)
+      : module.names.has(helper) ? [`${module.path}#${helper}`] : [];
+    const segments = [];
+    for (const key of keys) {
+      const [path, name] = key.split('#');
+      const owner = modules.get(path);
+      const declaration = owner?.statements.find((other) => other.names.includes(name));
+      if (declaration?.returnsRef) segments.push(...declaration.returnsRef);
+    }
+    return segments;
+  };
+  const addWrites = (module, entry) => {
+    if (!entry.writes) return;
+    for (const segment of entry.writes.segments) projections.add(segment);
+    if (module) for (const helper of entry.writes.helpers) for (const segment of helperSegments(module, helper)) projections.add(segment);
+  };
   for (const module of modules.values()) {
     for (const entry of module.statements) {
-      if (!entry.names.some((name) => affected.has(`${module.path}#${name}`))) continue;
-      const texts = [entry.text];
-      for (const ref of entry.refs) if (module.names.has(ref) && ref !== entry.names[0]) {
-        const used = module.statements.find((other) => other.names.includes(ref));
-        if (used && used.text.length < 4000) texts.push(used.text);
-      }
-      for (const text of texts) for (const segment of firestoreSegments(text)) projections.add(segment);
+      if (entry.names.some((name) => affected.has(`${module.path}#${name}`))) addWrites(module, entry);
     }
   }
-  for (const entry of oldStatements) for (const segment of firestoreSegments(entry.text)) projections.add(segment);
+  for (const { path, entry } of oldStatements) addWrites(modules.get(path), entry);
   for (const segment of STRUCTURAL_SEGMENTS) projections.delete(segment);
 
   const sources = await loadRunnerSources(root);
