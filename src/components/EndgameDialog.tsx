@@ -100,6 +100,13 @@ function CandidateSummary({ snapshot }: { readonly snapshot: SessionDebriefSnaps
           )}
           <section aria-label="Server rolls">
             <h5>Server rolls</h5>
+            {candidate.code === 'O' && group.rolls.some(roll => roll.face !== undefined) && (
+              <p>
+                Each ship rolled one die in the open. The die plus the fleet’s hidden Nebula preparation
+                {' '}(1 for each scouting mission flown into the nebula), and under Home rules 1 for each ship
+                {' '}already lost there, decided whether it reached New Eden.
+              </p>
+            )}
             {group.rolls.length > 0 ? (
               <ul>{group.rolls.map((roll, rollIndex) => (
                 <li key={`${roll.id}-${rollIndex}`}>{readableId(roll.id)} — {roll.result}

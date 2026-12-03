@@ -2,7 +2,11 @@ import type { ActionSpec, ReadSpec } from './commandClient';
 
 export type NebulaOutcome = 'reached' | 'lost';
 
-/** One fleet-group ship in the member-safe Deep Nebula workspace. It never carries the private roll. */
+/**
+ * One fleet-group ship in the member-safe Deep Nebula workspace. It carries the
+ * die face each ship rolled in the open (613-A-parity), never the hidden
+ * scouting bonus, the earlier-loss count or the total.
+ */
 export interface NebulaWorkspaceShip {
   readonly shipId: string;
   readonly status: 'awaiting' | 'destroyed' | NebulaOutcome;
@@ -10,7 +14,7 @@ export interface NebulaWorkspaceShip {
   readonly blocker?: string;
   readonly fuelCost?: number;
   readonly revision?: number;
-  readonly result?: Readonly<{ outcome: NebulaOutcome; fuelSpent: number; cycle: number }>;
+  readonly result?: Readonly<{ outcome: NebulaOutcome; face?: number; fuelSpent: number; cycle: number }>;
 }
 
 export type NebulaEdition = 'home' | 'deluxe';
@@ -29,6 +33,8 @@ export interface NebulaJumpReply {
   readonly status: 'committed' | 'replayed' | 'recovered' | 'stale';
   readonly shipId: string;
   readonly outcome?: NebulaOutcome;
+  /** The die face rolled in the open; an older server sends none. */
+  readonly face?: number;
   readonly fuelSpent?: number;
   readonly cycle?: number;
 }
@@ -36,13 +42,15 @@ export interface NebulaJumpReply {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const dieFace = (value: unknown): value is number => count(value) && value >= 1 && value <= 6;
 
 function parseShip(raw: unknown): NebulaWorkspaceShip | undefined {
   if (!isRecord(raw) || typeof raw.shipId !== 'string' || typeof raw.canAttempt !== 'boolean' ||
       !['awaiting', 'destroyed', 'reached', 'lost'].includes(String(raw.status))) return undefined;
   const result = raw.result;
   if (result !== undefined && (!isRecord(result) || (result.outcome !== 'reached' && result.outcome !== 'lost') ||
-      !count(result.fuelSpent) || !count(result.cycle))) return undefined;
+      !count(result.fuelSpent) || !count(result.cycle) ||
+      (result.face !== undefined && !dieFace(result.face)))) return undefined;
   return {
     shipId: raw.shipId,
     status: raw.status as NebulaWorkspaceShip['status'],
@@ -51,7 +59,8 @@ function parseShip(raw: unknown): NebulaWorkspaceShip | undefined {
     ...(count(raw.fuelCost) ? { fuelCost: raw.fuelCost } : {}),
     ...(count(raw.revision) ? { revision: raw.revision } : {}),
     ...(isRecord(result) ? { result: {
-      outcome: result.outcome as NebulaOutcome, fuelSpent: result.fuelSpent as number, cycle: result.cycle as number,
+      outcome: result.outcome as NebulaOutcome, ...(dieFace(result.face) ? { face: result.face } : {}),
+      fuelSpent: result.fuelSpent as number, cycle: result.cycle as number,
     } } : {}),
   };
 }
@@ -87,12 +96,14 @@ export function nebulaJumpAction(shipId: string, expectedRevision: number): Acti
         return undefined;
       }
       if (data.status === 'stale') return { status: 'stale', shipId };
-      if ((data.outcome !== 'reached' && data.outcome !== 'lost') || !count(data.fuelSpent) || !count(data.cycle)) {
+      if ((data.outcome !== 'reached' && data.outcome !== 'lost') || !count(data.fuelSpent) || !count(data.cycle) ||
+          (data.face !== undefined && !dieFace(data.face))) {
         return undefined;
       }
       return {
         status: data.status as NebulaJumpReply['status'], shipId,
-        outcome: data.outcome, fuelSpent: data.fuelSpent, cycle: data.cycle,
+        outcome: data.outcome, ...(dieFace(data.face) ? { face: data.face } : {}),
+        fuelSpent: data.fuelSpent, cycle: data.cycle,
       };
     },
   };
