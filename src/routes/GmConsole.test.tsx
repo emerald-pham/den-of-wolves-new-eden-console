@@ -4685,12 +4685,63 @@ it('#635 names the absent operator holding locked dice and the replacement role 
   expect(hold).toHaveTextContent('Mira, the Executive Officer, holds these locked dice and is offline.');
   expect(hold).toHaveTextContent('Release range stays closed while they hold the seat, because the choice of ' +
     'targets is still theirs. When they return to the Battle Sheet, they assign the dice.');
+  // Batch C risk review 4, R4-N1: freeing the Executive Officer's seat hands the
+  // Battle Sheet to an Admiral seated aboard AEGIS, if there is one, so the
+  // remedy no longer promises that Release range opens.
   expect(hold).toHaveTextContent('If they have left the game, record them removed in Facilitator replacement ' +
-    'roles, then assign them a replacement role. That frees the seat and opens Release range here.');
+    'roles, then assign them a replacement role. That frees the seat: an Admiral seated aboard AEGIS then takes ' +
+    'the Battle Sheet and assigns these dice; with none, Release range opens here.');
   expect(hold).toHaveTextContent('Kick works only on a connected player.');
   expect(within(hold).queryByRole('button', { name: 'Release range' })).toBeNull();
   expect(screen.queryByRole('region', { name: 'Range release' })).toBeNull();
   expect(screen.getByRole('region', { name: 'Facilitator replacement roles' })).toBeVisible();
+});
+
+// Batch C risk review 4, R4-N1: with an Admiral seated aboard AEGIS, freeing the
+// absent Executive Officer's seat makes the Admiral the Battle Sheet operator
+// (#628), so Release range stays closed. The remedy says what happens instead.
+// An absent Admiral has no successor, so freeing their seat does open the release.
+it.each([
+  ['executive-officer', 'Executive Officer', 'That frees the seat: an Admiral seated aboard AEGIS then takes the ' +
+    'Battle Sheet and assigns these dice; with none, Release range opens here.'],
+  ['admiral', 'Admiral', 'That frees the seat and opens Release range here.'],
+] as const)('R4-N1 says what freeing an absent %s\'s seat does to the locked dice', async (operatorRole, operatorName, remedy) => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([
+      { uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: operatorRole,
+        assignedRoleId: operatorRole, activeConsoleRoleId: operatorRole, connected: false,
+        joinedAt: '2026-01-01T00:01:00.000Z' },
+      { uid: 'admiral-1', sessionId: 's1', displayName: 'Tove', role: 'player', seatId: 'admiral',
+        assignedRoleId: 'admiral', activeConsoleRoleId: null, connected: true, joinedAt: '2026-01-01T00:02:00.000Z' },
+    ].filter((player) => operatorRole === 'executive-officer' || player.uid === 'operator-1') as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: operatorRole, commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'long-range', status: 'targets-required', actors: [{ uid: 'operator-1', connected: false }],
+          actionCount: 1, selectedActionCount: 1, reason: 'lock-holder-away' } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Range held for an absent operator' });
+  expect(hold).toHaveTextContent(`Mira, the ${operatorName}, holds these locked dice and is offline.`);
+  expect(hold).toHaveTextContent(remedy);
+  if (operatorRole === 'executive-officer') {
+    expect(hold).not.toHaveTextContent('That frees the seat and opens Release range here.');
+  }
 });
 
 // #630: craft lost with a destroyed ship are recorded only on the GM-only
