@@ -2322,3 +2322,188 @@ test('in WebKit on phones at 200% text, the pursuit tracker word states stay ins
     const problems = await trackerWordProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], `Pursuit tracker words overflow in WebKit:\n${problems.join('\n')}`);
   });
+
+// #655 S1: in short landscape a notice at the top of a route (the pause banner, the crisis
+// report or the fleet-group workspace, which fills .app-top-flow throughout live play) lets
+// the status header scroll away so the notice can be read. The shared fleet ticker is
+// release-critical and must stay painted on every joined screen (docs/TICKER_BEHAVIOR.md),
+// so it stays on screen after the page is scrolled to its end, and the notice's first line
+// is not covered by it. The pause banner stands in for any notice: the rule keys on the flow
+// having content, and the workspace itself needs a live connection (see
+// scripts/test-ticker-live-short-landscape.emulator.mjs for that live-session proof).
+const TICKER_TEXT = 'SNN // SHORT LANDSCAPE TICKER CHECK';
+const tickerSession = (route, status) => {
+  const state = preparedSession('admiral');
+  state.session.pursuitEmergencyWindow = {...PAUSE_WINDOW, status};
+  state.session.fleetTicker = {
+    revision: 7, nextSequence: 7, replayCursor: 7,
+    current: {id: 'console-text:fleet-ticker:7', sequence: 7, source: 'press', priority: 50,
+      text: TICKER_TEXT, tone: 'normal', gap: 'long', createdAt: STAMP},
+    queued: [], draining: [], dismissed: [],
+  };
+  state.lastRoute = route;
+  return state;
+};
+const TICKER_NOTICE_SCENES = [
+  {name: 'roles', route: '/console', state: tickerSession('/console', 'offered'), ready: '.fleet-pause-banner'},
+  {name: 'ship-roles', route: '/ships/aegis/roles', state: tickerSession('/ships/aegis/roles', 'awaiting-gm-decision'),
+    ready: '.fleet-pause-banner'},
+  {name: 'ship', route: '/ships/aegis/roles/admiral', state: tickerSession('/ships/aegis/roles/admiral', 'awaiting-gm-decision'),
+    ready: '.fleet-pause-banner'},
+];
+const SHORT_LANDSCAPES = [{width: 844, height: 390}, {width: 1024, height: 600}, {width: 1366, height: 650}];
+
+async function measureTickerWithNotice(page) {
+  return page.evaluate(async (expected) => {
+    const problems = [];
+    const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const name = (element) => element
+      ? `${element.tagName.toLowerCase()}.${String(element.className).trim().split(/\s+/).join('.')}` : 'nothing';
+    const tickerOnScreen = (where) => {
+      const ticker = document.querySelector('.fleet-broadcast .fleet-ticker');
+      const window_ = ticker?.querySelector('.fleet-ticker__window');
+      if (!ticker || !window_) return [`${where}: no fleet ticker in the header`];
+      const box = window_.getBoundingClientRect();
+      if (box.width < 2 || box.height < 2 || box.top < 0 || box.bottom > innerHeight || box.left < 0 || box.right > innerWidth) {
+        return [`${where}: the ticker window is not on screen (${Math.round(box.top)}..${Math.round(box.bottom)} of ${innerHeight})`];
+      }
+      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      if (!top || !ticker.contains(top)) return [`${where}: the ticker is under ${name(top)}`];
+      const label = ticker.querySelector('[role="status"]');
+      const text = label?.getAttribute('aria-label') ?? label?.textContent ?? '';
+      if (!text.includes(expected)) return [`${where}: the ticker reads "${text.trim().slice(0, 60)}"`];
+      return [];
+    };
+    scrollTo(0, 0);
+    await frame();
+    problems.push(...tickerOnScreen('at the top'));
+    const first = document.querySelector('.fleet-pause-banner p');
+    if (first) {
+      const range = document.createRange();
+      range.selectNodeContents(first);
+      const found = [...range.getClientRects()].find((rect) => rect.width > 2 && rect.height > 2);
+      if (found) {
+        // As the pause banner gate does: the line scrolled towards the middle of the screen,
+        // which leaves it at the top of the page when the page cannot scroll that far.
+        scrollTo(0, Math.max(0, found.top + scrollY + found.height / 2 - innerHeight / 2));
+        await frame();
+        const line = [...range.getClientRects()].find((rect) => rect.width > 2 && rect.height > 2);
+        for (const fraction of [0.05, 0.5, 0.95]) {
+          const top = document.elementFromPoint(line.left + (line.right - line.left) * fraction, line.top + line.height / 2);
+          if (!top || !first.contains(top) && top !== first) {
+            problems.push(`the notice's first line at ${Math.round(fraction * 100)}% is under ${name(top)}`);
+            break;
+          }
+        }
+      }
+    }
+    scrollTo(0, document.documentElement.scrollHeight);
+    await frame();
+    problems.push(...tickerOnScreen(`scrolled ${Math.round(scrollY)}px to the end`));
+    scrollTo(0, 0);
+    return problems;
+  }, TICKER_TEXT);
+}
+
+async function tickerWithNoticeProblems(engine, engineName) {
+  const problems = [];
+  for (const scene of TICKER_NOTICE_SCENES) {
+    for (const viewport of SHORT_LANDSCAPES) {
+      for (const rootFontSize of ['16px', '32px']) {
+        await withConsolePage(scene, viewport, async (page) => {
+          await page.locator('.fleet-broadcast .fleet-ticker').first().waitFor({state: 'visible', timeout: 15_000});
+          const size = `${viewport.width}x${viewport.height}-root${rootFontSize.replace('px', '')}`;
+          for (const problem of await measureTickerWithNotice(page)) problems.push(`${scene.name} ${size}: ${problem}`);
+          await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+          await page.screenshot({path: `${EVIDENCE}/ticker-notice-${scene.name}-${engineName}-${size}-end.png`});
+        }, {rootFontSize, engine});
+      }
+    }
+  }
+  return problems;
+}
+
+test('in short landscape with a notice at the top of the route, the fleet ticker stays on screen at default and 200% text (#655)', async () => {
+  const problems = await tickerWithNoticeProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], `Fleet ticker off screen with a notice showing:\n${problems.join('\n')}`);
+});
+
+test('in WebKit, in short landscape with a notice at the top of the route, the fleet ticker stays on screen (#655)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await tickerWithNoticeProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], `Fleet ticker off screen in WebKit with a notice showing:\n${problems.join('\n')}`);
+  });
+
+// #655 typography review 3 mn2: on a landscape phone the side safe areas hold the camera
+// housing and rounded corners. The pause banner's text must sit inside them, as the rest of
+// the chrome does. Chromium emulates the insets (47px, an iPhone in landscape) over CDP.
+test('in landscape with side safe-area insets, the pause banner text stays inside them (#655)', async () => {
+  const problems = [];
+  const inset = 47;
+  for (const rootFontSize of ['16px', '32px']) {
+    await withConsolePage(TICKER_NOTICE_SCENES[0], {width: 844, height: 390}, async (page) => {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', {insets: {left: inset, right: inset}});
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await page.screenshot({path: `${EVIDENCE}/pause-banner-safe-area-844x390-root${rootFontSize.replace('px', '')}.png`});
+      problems.push(...(await page.evaluate((inset) => {
+        const found = [];
+        for (const element of document.querySelectorAll('.fleet-pause-banner p, .fleet-pause-banner h2, .fleet-pause-banner button')) {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          for (const rect of [...range.getClientRects()].filter((box) => box.width > 2 && box.height > 2)) {
+            if (rect.left < inset || rect.right > innerWidth - inset) {
+              found.push(`"${element.textContent.trim().slice(0, 32)}" spans ${Math.round(rect.left)}-${Math.round(rect.right)}, inside a ${inset}px side inset`);
+              break;
+            }
+          }
+        }
+        return found;
+      }, inset)).map((problem) => `root ${rootFontSize}: ${problem}`));
+    }, {rootFontSize});
+  }
+  assert.deepEqual(problems, [], `Pause banner text inside the safe area:\n${problems.join('\n')}`);
+});
+
+// #655 typography review 3 mn3: at 1440x900 with 200% text the status rail under DRADIS is a
+// scroll window over the pursuit tracker. A keyboard user must reach it and scroll it:
+// Safari's Option-Tab (Alt+Tab here) skips a scroller that takes no focus, so it takes focus,
+// shows the focus ring, and scrolls with the arrow keys.
+async function railKeyboardProblems(engine, engineName) {
+  const admiral = ESCAPE_PAGES.find(({name}) => name === 'admiral-ship');
+  const problems = [];
+  await withConsolePage({...admiral, ready: '.pursuit-tracker'}, DESKTOP, async (page) => {
+    const rail = page.locator('.ship-console__instruments').first();
+    const overflow = await rail.evaluate((element) => element.scrollHeight - element.clientHeight);
+    if (overflow <= 1) return;
+    let reached = false;
+    for (let press = 0; press < 150 && !reached; press += 1) {
+      await page.keyboard.press(engineName === 'webkit' ? 'Alt+Tab' : 'Tab');
+      reached = await rail.evaluate((element) => document.activeElement === element);
+    }
+    if (!reached) { problems.push(`${engineName}: the keyboard never reaches the ${overflow}px rail scroller`); return; }
+    const state = await rail.evaluate((element) => ({
+      name: element.getAttribute('aria-label') ?? '', outline: getComputedStyle(element).outlineStyle,
+      width: parseFloat(getComputedStyle(element).outlineWidth), top: element.scrollTop,
+    }));
+    if (!state.name) problems.push(`${engineName}: the focused rail has no accessible name`);
+    if (state.outline === 'none' || !(state.width > 0)) problems.push(`${engineName}: the focused rail shows no focus ring`);
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('PageDown');
+    await page.waitForTimeout(150);
+    if (await rail.evaluate((element) => element.scrollTop) <= state.top) problems.push(`${engineName}: the arrow keys do not scroll the rail`);
+    await page.screenshot({path: `${EVIDENCE}/rail-keyboard-${engineName}-1440x900-root32.png`});
+  }, {rootFontSize: '32px', engine});
+  return problems;
+}
+
+test('at 1440x900 with 200% text, the keyboard reaches and scrolls the status rail (#655)', async () => {
+  const problems = await railKeyboardProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+test('in WebKit at 1440x900 with 200% text, the keyboard reaches and scrolls the status rail (#655)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await railKeyboardProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
