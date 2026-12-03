@@ -2118,6 +2118,15 @@ export const ACTION_ADMISSION = {
       'with the failed-precondition conflict a new repair always gave, before any stale reply; a former holder ' +
       'still reads back a repair they committed.',
   },
+  repairCrewEscapeRecord: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Active gameplay only; the target must be a player whose stored escape record no longer parses (#620). ' +
+      'A record that reads, or none, is refused unchanged. The repair returns a holder of a lost ship to its ' +
+      'escape choice and clears the record of anyone else; no player path.',
+  },
   repairConsolesFromMacaw: {
     actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',

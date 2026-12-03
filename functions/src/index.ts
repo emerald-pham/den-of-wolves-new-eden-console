@@ -40583,6 +40583,127 @@ export const fleeDestroyedShip = onCall<{
   });
 });
 
+type EscapeRecordRepairResult = Readonly<{
+  status: 'committed';
+  sessionId: string;
+  requestId: string;
+  targetUid: string;
+  outcome: 'restored' | 'cleared';
+  escapeState?: PlayerEscapeState;
+}>;
+
+function isEscapeRecordRepairResult(
+  value: unknown, sessionId: string, requestId: string, targetUid: string,
+): value is EscapeRecordRepairResult {
+  return isRecord(value) && value.status === 'committed' && value.sessionId === sessionId &&
+    value.requestId === requestId && value.targetUid === targetUid &&
+    ((value.outcome === 'cleared' && value.escapeState === undefined) ||
+      (value.outcome === 'restored' && parsePlayerEscapeState(value.escapeState) !== undefined));
+}
+
+/**
+ * #620: the escape record a malformed one is repaired to. A crew member who
+ * still holds a lost ship returns to that ship's escape choice, keeping every
+ * part of the stored record that still reads; one who holds no lost ship has
+ * no escape to make, so the record is cleared.
+ */
+function repairedEscapeRecord(
+  raw: unknown, lostShipIds: readonly string[], requestId: string,
+): PlayerEscapeState | null {
+  if (lostShipIds.length === 0) return null;
+  const stored = isRecord(raw) ? raw : {};
+  const shipId = typeof stored.shipId === 'string' && lostShipIds.includes(stored.shipId)
+    ? stored.shipId
+    : lostShipIds.length === 1 ? lostShipIds[0] : undefined;
+  if (shipId === undefined) {
+    throw commandError(
+      'failed-precondition',
+      'This crew member holds more than one lost ship, so the escape to restore is unclear. Nothing was changed.',
+      'conflict',
+    );
+  }
+  const fled = stored.status === 'fled' && typeof stored.fleeRequestId === 'string' && stored.fleeRequestId.length > 0;
+  return {
+    status: fled ? 'fled' : 'pending',
+    shipId,
+    destructionEventId: typeof stored.destructionEventId === 'string' && stored.destructionEventId.length > 0
+      ? stored.destructionEventId : `facilitator-repair-${requestId}`,
+    revision: Number.isSafeInteger(stored.revision) && (stored.revision as number) >= 1 ? stored.revision as number : 1,
+    ...(fled ? { fleeRequestId: stored.fleeRequestId as string } : {}),
+  };
+}
+
+/**
+ * #620 (from batch C #630/#624): a verified facilitator repairs a crew member's
+ * malformed escape record, which otherwise refuses every action that reads it.
+ * The facilitator is checked before the record is read; the repair is one
+ * write in this transaction, and a record that already reads is left alone.
+ */
+export const repairCrewEscapeRecord = onCall<{
+  sessionId?: unknown;
+  instanceId?: unknown;
+  requestId?: unknown;
+  targetUid?: unknown;
+}>(async (request) => {
+  const uid = commandCallerUid(request.auth);
+  const raw = request.data;
+  if (!isRecord(raw) ||
+      Object.keys(raw).some((key) => !['sessionId', 'instanceId', 'requestId', 'targetUid'].includes(key)) ||
+      !isCanonicalRequestId(raw.sessionId) || !isCanonicalRequestId(raw.instanceId) ||
+      !isCanonicalRequestId(raw.requestId) || !isCanonicalRequestId(raw.targetUid)) {
+    throw new HttpsError('invalid-argument', 'An escape record repair names its session, facilitator connection, request and player.');
+  }
+  const repair = {
+    sessionId: raw.sessionId as string, instanceId: raw.instanceId as string,
+    requestId: raw.requestId as string, targetUid: raw.targetUid as string,
+  };
+  const targetRef = db.doc(`sessions/${repair.sessionId}/players/${repair.targetUid}`);
+  const fingerprint: CommandFingerprint = {
+    action: 'repair-crew-escape-record', sessionId: repair.sessionId, requestId: repair.requestId,
+    actorUid: uid, instanceId: repair.instanceId, expectedRevision: null, payload: { targetUid: repair.targetUid },
+  };
+  return db.runTransaction(async (tx): Promise<EscapeRecordRepairResult> => {
+    const authority = await readFacilitatorActor(tx, repair.sessionId, uid, repair.instanceId);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'repairCrewEscapeRecord',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireActiveGameplayPhase(authority.session),
+      },
+      fingerprint,
+      label: 'escape record repair',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is EscapeRecordRepairResult =>
+        isEscapeRecordRepairResult(value, repair.sessionId, repair.requestId, repair.targetUid),
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
+      step: async (): Promise<CommandStepResult<EscapeRecordRepairResult>> => {
+        const target = await tx.get(targetRef);
+        if (!target.exists || target.get('role') !== 'player') {
+          throw commandError('failed-precondition', 'That crew member is not in this session.', 'conflict');
+        }
+        const stored = target.get('escapeState');
+        if (stored === undefined || stored === null || parsePlayerEscapeState(stored) !== undefined) {
+          throw commandError('failed-precondition',
+            'This crew member\'s escape record already reads correctly. Nothing was changed.', 'conflict');
+        }
+        const damage = shipDamage(authority.session.get('shipDamage'));
+        const lostShipIds = playerAuthoritativeVesselIds(target).filter((shipId) => damage[shipId]?.destroyed === true);
+        const next = repairedEscapeRecord(stored, lostShipIds, repair.requestId);
+        const writes = recordCommandWrites();
+        writes.update(targetRef, { escapeState: next });
+        const reply: EscapeRecordRepairResult = next
+          ? { status: 'committed', sessionId: repair.sessionId, requestId: repair.requestId,
+            targetUid: repair.targetUid, outcome: 'restored', escapeState: next }
+          : { status: 'committed', sessionId: repair.sessionId, requestId: repair.requestId,
+            targetUid: repair.targetUid, outcome: 'cleared' };
+        return { kind: 'commit', reply, writes: writes.writes };
+      },
+    });
+    return reply;
+  });
+});
+
 /** Renew the short server-side lease that distinguishes live devices from ghosts. */
 export const refreshPresence = onCall<{
   sessionId?: string; activeConsoleRoleId?: string | null; instanceId?: string;
