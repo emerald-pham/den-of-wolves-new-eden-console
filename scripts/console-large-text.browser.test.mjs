@@ -2186,3 +2186,62 @@ test('in WebKit on 320 and 390 px phones with 200% text, the facilitator\'s elec
     }
     assert.deepEqual(failures, [], `facilitator election workspace in WebKit at 200% text:\n${failures.join('\n')}`);
   });
+
+// #613 (613-A-parity): a ship lost in the Deep Nebula switches its crew straight to the loss
+// screen, so that screen must say which face they rolled, the printed mark it failed against
+// and why the ship was lost. It runs in the built app shell, under the fixed header and ticker.
+const NEBULA_LOSS = {
+  name: 'nebula-loss-screen', route: '/escape', ready: '#escape-state-title',
+  state: (() => {
+    const prepared = preparedSession('admiral');
+    return {...prepared,
+      session: {...prepared.session, currentTurn: 4,
+        shipActionClosures: {aegis: {reason: 'lost-in-nebula', cycle: 4, populationLost: 3000}},
+        currentMemberNebulaLoss: {shipId: 'aegis', face: 2, edition: 'home'}},
+      me: {...prepared.me, activeConsoleRoleId: null,
+        escapeState: {status: 'pending', shipId: 'aegis', destructionEventId: 'nebula-loss-nebula-aegis-1', revision: 3}},
+      lastRoute: '/escape'};
+  })(),
+};
+const NEBULA_LOSS_VIEWPORTS = [{width: 360, height: 800}, PHONE, DESKTOP, {width: 844, height: 390}];
+
+test('a ship lost in the Deep Nebula shows its crew the face it rolled, the mark it missed and why, in the app shell at 100% and 200% text (#613)', async () => {
+  const failures = [];
+  for (const viewport of NEBULA_LOSS_VIEWPORTS) {
+    for (const rootFontSize of ['16px', '32px']) {
+      const at = `${viewport.width}x${viewport.height} ${rootFontSize} root`;
+      await withConsolePage(NEBULA_LOSS, viewport, async (page) => {
+        await page.screenshot({path: `${EVIDENCE}/nebula-loss-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+        const view = await page.evaluate(() => {
+          const shown = (element) => !!element && element.checkVisibility({visibilityProperty: true}) &&
+            element.getBoundingClientRect().width > 2;
+          const header = document.querySelector('header.app-header');
+          const title = document.querySelector('#escape-state-title');
+          const panel = title?.closest('section');
+          const lines = [...(panel?.querySelectorAll('p, dt, dd, h1, a, button') ?? [])].filter(shown);
+          return {
+            header: shown(header), ticker: shown(document.querySelector('.fleet-broadcast')),
+            titleBelowHeader: !!header && !!title &&
+              title.getBoundingClientRect().top >= header.getBoundingClientRect().bottom - 1,
+            text: panel?.innerText.replace(/\s+/g, ' ') ?? '',
+            outside: lines.filter((element) => {
+              const box = element.getBoundingClientRect();
+              return box.left < -0.5 || box.right > innerWidth + 0.5;
+            }).map((element) => element.textContent.trim().slice(0, 40)),
+            horizontalScroll: document.documentElement.scrollWidth - innerWidth,
+          };
+        });
+        if (!view.header) failures.push(`${at}: the app header is not shown`);
+        if (!view.ticker) failures.push(`${at}: the fleet ticker is not shown`);
+        if (!view.titleBelowHeader) failures.push(`${at}: the loss title sits under the fixed header`);
+        for (const expected of [/AEGIS rolled 2/, /Die rolled\s*2/i, /9 or more/, /fell short/i, /Nebula preparation/]) {
+          if (!expected.test(view.text)) failures.push(`${at}: the loss screen does not say ${expected}`);
+        }
+        if (/modifier|threshold|total|\+\d/i.test(view.text)) failures.push(`${at}: the loss screen states a hidden value`);
+        if (view.outside.length > 0) failures.push(`${at}: text outside the viewport: ${view.outside.join(' | ')}`);
+        if (view.horizontalScroll > 0) failures.push(`${at}: page scrolls horizontally by ${view.horizontalScroll}px`);
+      }, {rootFontSize});
+    }
+  }
+  assert.deepEqual(failures, [], `Deep Nebula loss screen:\n${failures.join('\n')}`);
+});
