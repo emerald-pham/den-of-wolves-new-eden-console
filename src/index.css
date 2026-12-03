@@ -6426,24 +6426,27 @@ body {
    so its tall status block cannot cover damage, stores, or actions while reading.
    A notice at the top of any route (.app-top-flow: the pause banner, the crisis report or,
    throughout live play, the fleet-group workspace) does the same, so the notice can be read
-   in full below the header (#655 B1). Either way the shared fleet ticker stays pinned at the
+   in full below the header (ticket 655 B1). Either way the shared fleet ticker stays pinned at the
    top: it is release-critical and stays on every joined screen (docs/TICKER_BEHAVIOR.md). */
 @media (max-height: 42rem) and (min-width: 48.01rem) {
   /* Let the composed ship status and maintenance document scroll while the
      shared live-news instrument remains present throughout that scroll. */
-  html:is(:has(.ship-console--gameplay), :has(.app-top-flow:not(:empty))) .app-header {
+  html:has(.app-top-flow:not(:empty)) .app-header,
+  html:has(.ship-console--gameplay) .app-header {
     position: absolute;
     flex-wrap: wrap;
   }
 
-  html:is(:has(.ship-console--gameplay), :has(.app-top-flow:not(:empty))) .app-header > .fleet-broadcast__reserve {
+  html:has(.app-top-flow:not(:empty)) .app-header > .fleet-broadcast__reserve,
+  html:has(.ship-console--gameplay) .app-header > .fleet-broadcast__reserve {
     display: block;
     flex: 0 0 100%;
     order: -1;
     min-height: 2.5rem;
   }
 
-  html:is(:has(.ship-console--gameplay), :has(.app-top-flow:not(:empty))) .fleet-broadcast {
+  html:has(.app-top-flow:not(:empty)) .fleet-broadcast,
+  html:has(.ship-console--gameplay) .fleet-broadcast {
     position: fixed;
     top: max(0.75rem, env(safe-area-inset-top));
     right: max(0.75rem, env(safe-area-inset-right));
@@ -6454,7 +6457,8 @@ body {
     min-height: 0;
   }
 
-  html:is(:has(.ship-console--gameplay), :has(.app-top-flow:not(:empty))) .fleet-broadcast__ticker {
+  html:has(.app-top-flow:not(:empty)) .fleet-broadcast__ticker,
+  html:has(.ship-console--gameplay) .fleet-broadcast__ticker {
     min-height: 0;
     max-height: 3rem;
     overflow: hidden;
