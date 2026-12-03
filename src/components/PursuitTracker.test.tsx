@@ -80,12 +80,12 @@ it('keeps the wolf pursuit countdown visible at the lower end of the cycle', () 
 
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
   expect(tracker).toHaveAttribute('data-threat-level', 'tracked');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 8 points from 10');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // UNTIL 10 // 8 points');
   expect(tracker).not.toHaveTextContent('COUNTDOWN TO FAILURE');
-  expect(tracker.querySelector('[aria-live="polite"]')).toHaveTextContent('8 points from 10');
+  expect(tracker.querySelector('[aria-live="polite"]')).toHaveTextContent('UNTIL 10 // 8 points');
   expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute(
     'aria-valuetext',
-    '2 of 10; 8 points from 10',
+    '2 of 10; 8 points until 10',
   );
 });
 
@@ -123,7 +123,7 @@ it('escalates the apocalyptic threat treatment through closing, critical, and te
 
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
   expect(tracker).toHaveAttribute('data-threat-level', 'closing');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 3 points from 10');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // UNTIL 10 // 3 points');
 
   rerender(
     <PursuitTracker
@@ -136,7 +136,7 @@ it('escalates the apocalyptic threat treatment through closing, critical, and te
     />,
   );
   expect(tracker).toHaveAttribute('data-threat-level', 'critical');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 2 points from 10');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // UNTIL 10 // 2 points');
 
   rerender(
     <PursuitTracker
@@ -149,7 +149,7 @@ it('escalates the apocalyptic threat treatment through closing, critical, and te
     />,
   );
   expect(tracker).toHaveAttribute('data-threat-level', 'terminal');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 0 points from 10');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // UNTIL 10 // 0 points');
   expect(tracker).toHaveTextContent('SURROUNDED // TRACK REACHED 10 // GAME OVER');
 });
 
