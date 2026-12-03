@@ -155,9 +155,8 @@ application chrome, joined routes, session projection, global styling, runtime
 dependencies or the ticker harness, run `npm run test:ticker:browser` and meet
 its [browser smoke gate](docs/TICKER_BEHAVIOR.md#browser-smoke-gate).
 
-Gameplay is automation-first.
-Before adding or changing a facilitator procedure, read
-[calculation receipts and facilitator interventions](docs/AESTHETICS.md#calculation-receipts-and-facilitator-interventions).
+Gameplay is automation-first and mirrors the table: before changing a facilitator procedure or who can see a value, read
+[calculation receipts and facilitator interventions](docs/AESTHETICS.md#calculation-receipts-and-facilitator-interventions) and [table parity](docs/AESTHETICS.md#table-parity).
 Before writing player-facing copy, read the [player copy contract](docs/PLAYER_COPY_LEXICON.md),
 which owns the cycle vocabulary, and run `npm run test:copy-consistency`.
 
