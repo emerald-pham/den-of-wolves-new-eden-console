@@ -80,12 +80,12 @@ it('keeps the wolf pursuit countdown visible at the lower end of the cycle', () 
 
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
   expect(tracker).toHaveAttribute('data-threat-level', 'tracked');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 8 cycles');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 8 points from 10');
   expect(tracker).not.toHaveTextContent('COUNTDOWN TO FAILURE');
-  expect(tracker.querySelector('[aria-live="polite"]')).toHaveTextContent('8 cycles');
+  expect(tracker.querySelector('[aria-live="polite"]')).toHaveTextContent('8 points from 10');
   expect(tracker.querySelector('[role="progressbar"]')).toHaveAttribute(
     'aria-valuetext',
-    '2 of 10; 8 cycles to failure',
+    '2 of 10; 8 points from 10',
   );
 });
 
@@ -123,7 +123,7 @@ it('escalates the apocalyptic threat treatment through closing, critical, and te
 
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
   expect(tracker).toHaveAttribute('data-threat-level', 'closing');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 3 cycles');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 3 points from 10');
 
   rerender(
     <PursuitTracker
@@ -136,7 +136,7 @@ it('escalates the apocalyptic threat treatment through closing, critical, and te
     />,
   );
   expect(tracker).toHaveAttribute('data-threat-level', 'critical');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 2 cycles');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 2 points from 10');
 
   rerender(
     <PursuitTracker
@@ -149,8 +149,8 @@ it('escalates the apocalyptic threat treatment through closing, critical, and te
     />,
   );
   expect(tracker).toHaveAttribute('data-threat-level', 'terminal');
-  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 0 cycles');
-  expect(tracker).toHaveTextContent('SURROUNDED // GAME OVER');
+  expect(tracker).toHaveTextContent('WOLF PURSUIT TRACK // 0 points from 10');
+  expect(tracker).toHaveTextContent('SURROUNDED // TRACK REACHED 10 // GAME OVER');
 });
 
 it('announces threshold severity changes once while keeping hydrated state quiet', () => {
@@ -179,7 +179,7 @@ it('announces threshold severity changes once while keeping hydrated state quiet
       pursuitValue={10}
     />,
   );
-  expect(status).toHaveTextContent('SURROUNDED // GAME OVER');
+  expect(status).toHaveTextContent('SURROUNDED // TRACK REACHED 10 // GAME OVER');
   expect(status).toHaveAttribute('aria-live', 'polite');
 });
 
@@ -268,4 +268,38 @@ it('explains a jump deeper, a held score and a capped track in plain words', () 
   );
   expect(screen.getByRole('note', { name: 'Last pursuit change' })).toHaveTextContent(
     '+2 for the new cycle. The track stops at 10.');
+});
+
+// Table parity E3 (#659): the countdown, the score and the end state each say
+// their cause. The track rises 2 a cycle, so "10 minus score" is points, not cycles.
+it('explains what moves the track, what it brings and when 10 arrives with no progress', () => {
+  render(
+    <PursuitTracker currentTurn={3} shipId="aegis" shipName="AEGIS" shipCoordinate="1413"
+      pursuitDistance={1} pursuitValue={5} />,
+  );
+
+  const rule = screen.getByRole('note', { name: 'How the pursuit track moves' });
+  expect(rule).toHaveTextContent(/rises 2 at the start of each cycle/i);
+  expect(rule).toHaveTextContent(/falls 1 for each system your part of the fleet sits from 0000/i);
+  expect(rule).toHaveTextContent(/more Wolf ships join each attack/i);
+  expect(rule).toHaveTextContent(/at 10 the Wolves surround this part of the fleet/i);
+  expect(rule).toHaveTextContent(/with no further progress, 10 arrives in 3 cycles/i);
+});
+
+it('holds the track at a pending emergency decision instead of game over while the facilitator decides', () => {
+  const { rerender } = render(
+    <PursuitTracker currentTurn={5} shipId="aegis" shipName="AEGIS" shipCoordinate="0000"
+      pursuitValue={10} pursuitEmergencyWindowStatus="awaiting-gm-decision" />,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('SURROUNDED // FACILITATOR DECIDING ON AN EMERGENCY JUMP');
+  expect(tracker).not.toHaveTextContent('GAME OVER');
+
+  rerender(
+    <PursuitTracker currentTurn={5} shipId="aegis" shipName="AEGIS" shipCoordinate="0000"
+      pursuitValue={10} pursuitEmergencyWindowStatus="offered" />,
+  );
+  expect(tracker).toHaveTextContent('SURROUNDED // EMERGENCY JUMP OFFERED');
+  expect(tracker).not.toHaveTextContent('GAME OVER');
 });
