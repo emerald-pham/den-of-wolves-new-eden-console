@@ -63,21 +63,23 @@ function closure(runner, sources) {
  * A runner calls a callable when its name appears as a whole word in the
  * runner or a local module it imports (runners pass callable names as
  * strings). It reads a projection when the projection's Firestore path
- * segment appears in a string or template literal there.
+ * segment appears in a string or template literal there. It is also listed
+ * when the runner or one of those modules is itself in `changedFiles`.
  *
  * @param {{ callables?: Iterable<string>, projections?: Iterable<string>,
- *   sources: Record<string, string> }} input
+ *   changedFiles?: Iterable<string>, sources: Record<string, string> }} input
  *   `sources` maps repository paths to text for every runner and the local
  *   modules they import.
  * @returns {{ runner: string, reasons: string[] }[]} sorted by runner path.
  */
-export function affectedRunners({ callables = [], projections = [], sources }) {
+export function affectedRunners({ callables = [], projections = [], changedFiles = [], sources }) {
+  const changed = new Set(changedFiles);
   const names = [...new Set(callables)].map((name) => [name, tokenPattern(name)]);
   const documents = [...new Set(projections)];
   const result = [];
   for (const runner of Object.keys(sources).filter(isRunner).sort()) {
     const files = closure(runner, sources);
-    const reasons = [];
+    const reasons = files.filter((file) => changed.has(file)).sort().map((file) => `changed ${file}`);
     for (const [name, pattern] of names) {
       if (files.some((file) => pattern.test(sources[file]))) reasons.push(`calls ${name}`);
     }
