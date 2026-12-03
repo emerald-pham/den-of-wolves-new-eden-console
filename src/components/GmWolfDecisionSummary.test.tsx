@@ -152,3 +152,27 @@ it('says AEGIS is in the other part of a split fleet rather than that no operato
     .toHaveTextContent('AEGIS is in the other part of the fleet');
   expect(region).not.toHaveTextContent('No Executive Officer at the current AEGIS command post');
 });
+
+// #635: nobody holds the Battle Sheet to assign dice locked earlier; the summary names the hold and its remedy.
+it('names a range held for a former Battle Sheet operator and the facilitator release that clears it', () => {
+  render(<GmWolfDecisionSummary summary={{ ...pending,
+    range: { range: 'long-range', status: 'targets-required', actors: [{ uid: 'private-eo-uid', connected: true }],
+      actionCount: 1, selectedActionCount: 1, reason: 'lock-holder-not-operator' },
+  }} currentStep="long-range" players={players} available />);
+  const row = screen.getByRole('group', { name: 'Long Range decisions' });
+  expect(row).toHaveTextContent('Nobody holds the Battle Sheet to assign these locked dice');
+  expect(row).toHaveTextContent('Release range resolves the locked dice with no targets');
+});
+
+// #635 (batch C risk review 3, R3-S1): a seated operator who is offline or away
+// still holds the locked dice; the summary names them and why Release range waits.
+it('names the absent seated operator who still holds a range\'s locked dice', () => {
+  render(<GmWolfDecisionSummary summary={{ ...pending,
+    range: { range: 'long-range', status: 'targets-required', actors: [{ uid: 'private-eo-uid', connected: false }],
+      actionCount: 1, selectedActionCount: 1, reason: 'lock-holder-away' },
+  }} currentStep="long-range" players={players} available />);
+  const row = screen.getByRole('group', { name: 'Long Range decisions' });
+  expect(row).toHaveTextContent('The seated operator holding these locked dice is away or offline');
+  expect(row).toHaveTextContent('A replacement role frees their seat for Release range');
+  expect(row).toHaveTextContent('Mira // Reconnect pending');
+});

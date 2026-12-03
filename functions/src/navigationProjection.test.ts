@@ -571,6 +571,114 @@ describe('the discovery projection of a member held for placement (#654)', () =>
   });
 });
 
+// #629 (coordinator follow-up): a destroyed ship, or one whose fleet actions are closed, is no
+// longer part of the fleet, so it does not count toward its group's distance from 0000. The score
+// credits the distance at its last recalculation, so a group whose deepest ship left play gets
+// that distance back at its next recalculation, once. Depths: 1413 is 1, 9997 is 2, 8378 is 6.
+describe('pursuit distance counts only ships still in play (#629)', () => {
+  const ships = ['aegis', 'quellon'];
+  const group = [{ id: 'fleet-1', vesselIds: ships }];
+  const quellonDestroyed = (shipId: string) => shipId === 'quellon';
+
+  it('measures a jump from the ships in play, once refunding a destroyed leader\'s distance', () => {
+    // The Quellon led the group to 8378 (credited 6) and was destroyed there.
+    const start = navigationState({ shipGalacticCoordinates: { aegis: '1413', quellon: '8378' },
+      pursuitGroups: { 'fleet-1': 3 } }, ships);
+    const first = adjustPursuitForMovement(
+      { ...start, shipGalacticCoordinates: { ...start.shipGalacticCoordinates, aegis: '9997' } },
+      group, 'aegis', '9997', 'A', '1413', quellonDestroyed);
+    // Credited 6, now 2 in play: 3 + 4.
+    expect(first.pursuitGroups).toEqual({ 'fleet-1': 7 });
+    expect(first.pursuitGroupDistances).toEqual({ 'fleet-1': 2 });
+    const second = adjustPursuitForMovement(
+      { ...first, shipGalacticCoordinates: { ...first.shipGalacticCoordinates, aegis: '1413' } },
+      group, 'aegis', '1413', 'A', '9997', quellonDestroyed);
+    // Credited 2, now 1: the refund is not repeated.
+    expect(second.pursuitGroups).toEqual({ 'fleet-1': 8 });
+    expect(second.pursuitGroupDistances).toEqual({ 'fleet-1': 1 });
+  });
+
+  it('refunds a destroyed leader\'s distance once at the cycle advance', () => {
+    const start = navigationState({ shipGalacticCoordinates: { aegis: '1413', quellon: '8378' },
+      pursuitGroups: { 'fleet-1': 1 } }, ships);
+    const first = advancePursuitForCycle(start, group, 'A', new Set(), quellonDestroyed);
+    // +2 for the cycle, and credited 6 is now 1 in play: 1 + 2 + 5.
+    expect(first.pursuitGroups).toEqual({ 'fleet-1': 8 });
+    expect(first.pursuitGroupDistances).toEqual({ 'fleet-1': 1 });
+    expect(advancePursuitForCycle(first, group, 'A', new Set(), quellonDestroyed).pursuitGroups)
+      .toEqual({ 'fleet-1': 10 });
+  });
+});
+
+// Table parity C1: each recalculation records, for the group it moved, the
+// before/after score and distance and why, so the part's own pursuit tracker can
+// show the calculation receipt the assistant facilitator would read out.
+describe('each pursuit recalculation records its receipt for the group it changed (table parity C1)', () => {
+  const ships = ['aegis', 'quellon'];
+  const group = [{ id: 'fleet-1', vesselIds: ships }];
+  const quellonDestroyed = (shipId: string) => shipId === 'quellon';
+
+  it('records the cycle rise and a destroyed leader\'s refund at the cycle advance', () => {
+    const start = navigationState({ shipGalacticCoordinates: { aegis: '1413', quellon: '8378' },
+      pursuitGroups: { 'fleet-1': 1 } }, ships);
+    expect(advancePursuitForCycle(start, group, 'A', new Set(), quellonDestroyed).pursuitGroupChanges).toEqual({
+      'fleet-1': { cause: 'cycle', scoreBefore: 1, scoreAfter: 8, distanceBefore: 6, distanceAfter: 1,
+        cycleRise: 2, shipLeftPlay: true },
+    });
+  });
+
+  it('records a jump that carried the group one system deeper', () => {
+    const start = navigationState({ shipGalacticCoordinates: { aegis: '0000', quellon: '0000' },
+      pursuitGroups: { 'fleet-1': 4 } }, ships);
+    const moved = adjustPursuitForMovement(
+      { ...start, shipGalacticCoordinates: { ...start.shipGalacticCoordinates, aegis: '1413' } },
+      group, 'aegis', '1413', 'A', '0000');
+    expect(moved.pursuitGroupChanges).toEqual({
+      'fleet-1': { cause: 'jump', scoreBefore: 4, scoreAfter: 3, distanceBefore: 0, distanceAfter: 1, cycleRise: 0 },
+    });
+  });
+
+  it('keeps every other group\'s receipt and records a hold for a group with no ship in play', () => {
+    const groups = [{ id: 'fleet-1', vesselIds: ['aegis'] }, { id: 'fleet-2', vesselIds: ['quellon'] }];
+    const start = navigationState({ shipGalacticCoordinates: { aegis: '1413', quellon: '8378' },
+      pursuitGroups: { 'fleet-1': 3, 'fleet-2': 5 } }, ships);
+    const advanced = advancePursuitForCycle(start, groups, 'A', new Set(), quellonDestroyed);
+    expect(advanced.pursuitGroupChanges).toEqual({
+      'fleet-1': { cause: 'cycle', scoreBefore: 3, scoreAfter: 5, distanceBefore: 1, distanceAfter: 1, cycleRise: 2 },
+      'fleet-2': { cause: 'cycle', scoreBefore: 5, scoreAfter: 5, distanceBefore: 6, distanceAfter: 6, cycleRise: 0,
+        hold: 'no-ship-in-play' },
+    });
+  });
+});
+
+// Table parity C1 (security): a part reads only its own pursuit receipt. Part 1
+// never receives part 2's distance or the cause of part 2's last change.
+describe('a member\'s discovery projection carries only its own part\'s pursuit receipt (table parity C1)', () => {
+  const ships = ['aegis', 'quellon'];
+  const groups = [{ id: 'fleet-1', vesselIds: ['aegis'] }, { id: 'fleet-2', vesselIds: ['quellon'] }];
+  const start = navigationState({ shipGalacticCoordinates: { aegis: '1413', quellon: '8378' },
+    pursuitGroups: { 'fleet-1': 3, 'fleet-2': 5 } }, ships);
+  const advanced = advancePursuitForCycle(start, groups, 'A');
+
+  it('gives part 1 its own receipt and nothing of part 2', () => {
+    const projection = playerDiscoveryProjection(player({ role: 'player', fleetGroupId: 'fleet-1',
+      assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral' }), advanced, 4, ['aegis']);
+    expect(projection.pursuitChange).toEqual({ cause: 'cycle', scoreBefore: 3, scoreAfter: 5,
+      distanceBefore: 1, distanceAfter: 1, cycleRise: 2 });
+    const serialized = JSON.stringify(projection);
+    expect(serialized).not.toContain('fleet-2');
+    expect(serialized).not.toContain('"distanceAfter":6');
+    expect(serialized).not.toContain('pursuitGroupDistances');
+    expect(serialized).not.toContain('pursuitGroupChanges');
+  });
+
+  it('gives a member held for placement no part\'s receipt', () => {
+    const projection = playerDiscoveryProjection(player({ role: 'player', fleetGroupId: 'fleet-1',
+      assignedRoleId: null, replacementRoleId: null, seatId: null, activeConsoleRoleId: null }), advanced, 4, []);
+    expect(projection).not.toHaveProperty('pursuitChange');
+  });
+});
+
 // #655 S2: the printed chart holds pursuit while every ship of a part sits in the
 // Ion Nebula, and a jump into the Level 5 Planet never reduces it (organiser star
 // chart, codes I and G). Chart A: 1096 is the Ion Nebula and 6964 the Level 5 Planet.

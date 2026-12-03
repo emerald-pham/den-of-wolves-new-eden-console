@@ -20,7 +20,7 @@ import { parseShuttleTransitAuthority } from './shuttleTransit';
 import { turnPhaseState } from './turnZero';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 import { resolveAirspaceClosureShuttleParking } from './airspaceClosureParking';
-import { parseCandidateCraftReservations } from './candidateAvailability';
+import { outOfPlayShuttleIds } from './lostShuttles';
 import { shipOutOfPlay } from './shipActionClosures';
 import {
   airspaceClosureEventId,
@@ -238,7 +238,7 @@ export async function parkAtOrdinaryAirspaceDeadline(
     return group;
   });
   // #591: a shuttle consumed by the Ring repair stays out of play; a malformed record fails closed.
-  const consumedShuttleIds = Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations')));
+  const consumedShuttleIds = outOfPlayShuttleIds(session);
   let parking;
   try {
     parking = resolveAirspaceClosureShuttleParking({
@@ -253,6 +253,8 @@ export async function parkAtOrdinaryAirspaceDeadline(
       consumedShuttleIds,
       // A ship whose fleet actions are closed takes no parked shuttle; a malformed closure fails closed.
       closedHostShipIds: vessels.filter((shipId) => shipOutOfPlay(session.get('shipActionClosures'), shipId)),
+      // #662: a craft whose holder fled a destroyed ship stays retained.
+      retention: { entries: session.get('retainedShuttles'), control: session.get('shuttleControl') },
     });
   } catch (cause) {
     throw new Error(
@@ -269,7 +271,8 @@ export async function parkAtOrdinaryAirspaceDeadline(
         event.parkedShuttleCount !== closureDockedVisitCount(parking.visitLog, currentTurn, closedAt) ||
         parking.clearedTransitIds.length > 0 ||
         !shuttleDockingsAreParked(parking.dockings, vessels) ||
-        !shuttleDockingsMatchRoleOwnedCraft(roles, parking.dockings, consumedShuttleIds)) {
+        !shuttleDockingsMatchRoleOwnedCraft(roles, parking.dockings,
+          [...consumedShuttleIds, ...parking.retainedShuttleIds])) {
       throw new Error('The existing airspace-closure projection conflicts with live transit authority.');
     }
     return;

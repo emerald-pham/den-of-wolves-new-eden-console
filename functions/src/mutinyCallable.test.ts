@@ -130,6 +130,85 @@ it('atomically swaps captain and officer seats while preserving loyalty owners a
 
 });
 
+// #630 mutiny custody: a captain swap moves the whole role, so the craft printed
+// to each swapped role now belong to its new holder. A craft the former role
+// holder kept goes with the role; one handed to another player stays with them.
+it('moves the swapped roles\' craft custody to their new role holders', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  mock.documents.set('sessions/s1', { ...session, shuttleControl: {
+    philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'new', holderUid: 'new', revision: 2 },
+    maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'new', holderUid: 'pilot', revision: 1 },
+    pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo', holderUid: 'xo', revision: 0 },
+  } });
+
+  await expect(resolveShipMutiny.run(request())).resolves.toMatchObject({ status: 'committed' });
+
+  expect(mock.documents.get('sessions/s1')?.shuttleControl).toEqual({
+    philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'old', holderUid: 'old', revision: 3 },
+    maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'old', holderUid: 'pilot', revision: 2 },
+    pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo', holderUid: 'xo', revision: 0 },
+  });
+});
+
+// R5-B1: a craft its holder kept when another ship was destroyed is retained.
+// Its retained record pins the holder and control revision that the cycle
+// advance, the Wolf declaration, boarding and scrap all check, so the swap
+// moves both records together.
+it('moves a retained craft\'s retained record with its swapped custody', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  const retained = (shuttleId: string, holderUid: string, controlRevision: number) => ({
+    status: 'retained', shuttleId, ownerRoleId: 'dione-engineer', holderUid,
+    destroyedHostShipId: 'quellon', controlRevision, retainedAt: '2026-12-03T10:00:00.000Z',
+  });
+  mock.documents.set('sessions/s1', { ...session,
+    shuttleControl: {
+      philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'new', holderUid: 'new', revision: 2 },
+      maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'new', holderUid: 'pilot', revision: 1 },
+    },
+    retainedShuttles: { philia: retained('philia', 'new', 2), maliades: retained('maliades', 'pilot', 1) },
+  });
+
+  await expect(resolveShipMutiny.run(request())).resolves.toMatchObject({ status: 'committed' });
+
+  const after = mock.documents.get('sessions/s1')!;
+  expect(after.retainedShuttles).toEqual({
+    philia: retained('philia', 'old', 3), maliades: retained('maliades', 'pilot', 2),
+  });
+  const control = after.shuttleControl as Record<string, { holderUid: string; revision: number }>;
+  for (const [shuttleId, entry] of Object.entries(after.retainedShuttles as Record<string, { holderUid: string; controlRevision: number }>)) {
+    expect([entry.holderUid, entry.controlRevision]).toEqual([control[shuttleId]!.holderUid, control[shuttleId]!.revision]);
+  }
+});
+
+// R5-N1: a pending departure carries the control revision it was requested at,
+// so the swap clears it, as a transfer does. A craft already in transit keeps
+// its holder and revision until it docks, so its route stays valid.
+// R5R-N3: its stored owner still moves to the role's new holder, so no check
+// that reads the owner follows the former role holder.
+it('clears a swapped craft\'s pending departure and moves only the owner of a craft in transit', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  const maliades = { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'new', holderUid: 'new', revision: 4 };
+  mock.documents.set('sessions/s1', { ...session, shuttleControl: {
+    philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'new', holderUid: 'new', revision: 2 },
+    maliades,
+  } });
+  mock.documents.set('sessions/s1/shuttleDepartures/philia', {
+    status: 'requested', requestId: 'departure-philia', shuttleId: 'philia', holderUid: 'new', controlRevision: 2,
+  });
+  const inTransit = { status: 'in-transit', requestId: 'departure-maliades', shuttleId: 'maliades', holderUid: 'new', controlRevision: 4 };
+  const chain = { shuttleId: 'maliades', transitRequestId: 'transit-maliades', revision: 1 };
+  mock.documents.set('sessions/s1/shuttleDepartures/maliades', inTransit);
+  mock.documents.set('sessions/s1/shuttleTransitChains/maliades', chain);
+
+  await expect(resolveShipMutiny.run(request())).resolves.toMatchObject({ status: 'committed' });
+
+  expect(mock.documents.has('sessions/s1/shuttleDepartures/philia')).toBe(false);
+  expect((mock.documents.get('sessions/s1')?.shuttleControl as Record<string, unknown>).maliades)
+    .toEqual({ ...maliades, ownerUid: 'old' });
+  expect(mock.documents.get('sessions/s1/shuttleDepartures/maliades')).toEqual(inTransit);
+  expect(mock.documents.get('sessions/s1/shuttleTransitChains/maliades')).toEqual(chain);
+});
+
 it('rejects non-GM authority, an unclaimed target seat, and stale revision without changing state', async () => {
   await expect(resolveShipMutiny.run(request(command, 'old'))).rejects.toMatchObject({ code: 'permission-denied' });
   expect(mock.update).not.toHaveBeenCalled();

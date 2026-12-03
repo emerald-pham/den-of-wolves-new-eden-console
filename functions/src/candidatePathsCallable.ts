@@ -18,6 +18,7 @@ import { jumpFuelCost } from './jumpDrive';
 import { serviceRechargeResourceState, serviceRechargeUpgradeState } from './serviceShuttleRecharge';
 import { turnPhaseState } from './turnZero';
 import { admitActor, requireSignedInUid } from './actor';
+import { isUnplacedSplitJoiner } from './memberSession';
 import { organiserSitesForChart } from './starChartLookup';
 import { parseNebulaJumpState } from './nebulaJump';
 import { parseShipActionClosure, shipActionClosureRefusal } from './shipActionClosures';
@@ -160,6 +161,10 @@ export function createCandidateCallables(d: Dependencies) {
         parsedGroups.some(group => group!.vesselIds.some(ship => !activeIds.includes(ship)))) return precondition('Current fleet group authority is unavailable.');
     const group = parsedGroups.find(g => g?.id === data.expectedGroupId);
     if (!group || (!gm && !group.memberUids.includes(uid))) throw new HttpsError('permission-denied', 'Current fleet group membership is required.');
+    // #654: a member held for placement mid-split belongs to no part, so reads no part's candidate reveals.
+    if (!gm && isUnplacedSplitJoiner(actor.data(), parsedGroups.length > 1)) {
+      throw new HttpsError('permission-denied', 'Candidate operations open once the facilitator gives you a role in your part of the fleet.');
+    }
     const cycle = session.get('currentTurn');
     const chart = session.get('chartId');
     if (!Number.isSafeInteger(cycle) || cycle < 1 || !['A', 'B', 'C'].includes(chart) ||
@@ -322,8 +327,9 @@ export function createCandidateCallables(d: Dependencies) {
     const base = `sessions/${command.sessionId}`;
     const auditAction = RING_PROCEDURE_AUDIT[command.action];
     return db.runTransaction(async tx => {
-      const [world, procedureAudit] = await Promise.all([authority(tx, command, uid, at),
-        tx.get(db.doc(`${base}/actionAudits/${command.requestId}`))]);
+      const [world, procedureAudit, calculationAudit] = await Promise.all([authority(tx, command, uid, at),
+        tx.get(db.doc(`${base}/actionAudits/${command.requestId}`)),
+        auditAction ? tx.get(db.doc(`${base}/candidateCalculationAudits/${command.requestId}`)) : Promise.resolve(undefined)]);
       const outcome = await runCommandReceipt<CandidateActionReply>(tx, db, {
         admission: {
           action: 'executeCandidateAction',
@@ -342,7 +348,11 @@ export function createCandidateCallables(d: Dependencies) {
         createdAt: d.serverTimestamp(),
         isReply: (value): value is CandidateActionReply => isCandidateReply(value, command),
         ...(auditAction ? { audit: { action: auditAction, classifyReplay: (reply: CandidateActionReply): CommandReplayAudit =>
-          reply.status === 'replayed' ? { kind: 'unaudited' } : receiptBoundReplayAudit(procedureAudit, reply.revision) } } : {}),
+          reply.status === 'replayed' ? { kind: 'unaudited' } : receiptBoundReplayAudit(procedureAudit, reply.revision),
+          // #115: a receipt committed before its detail was kept rebuilds it from the
+          // calculation record committed beside it; without that record it stays absent.
+          detail: (reply: CandidateActionReply) => calculationAudit?.exists ? { choice: f.payload, result: detailJson({ ...reply,
+            calculation: calculationAudit.get('calculation'), consequences: calculationAudit.get('consequences') }) } : undefined } } : {}),
         legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         unboundRecords: [`${base}/candidateCalculationAudits/${command.requestId}`],
         step: async () => {

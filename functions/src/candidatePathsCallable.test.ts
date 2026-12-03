@@ -514,6 +514,36 @@ describe('#584 Ring procedures on the shared command receipt with the GM procedu
   });
 });
 
+describe('#115 Ring procedure details rebuilt on replay', () => {
+  const detailPath = 'sessions/s1/actionAuditDetails/ring-materials';
+  const contribution = () => request(ringAction('ring-materials', 0,
+    { action: 'contribute-materials', shipId: 'aegis', amount: 10 }));
+
+  it('rebuilds a Ring contribution detail missing beside its receipt once from the calculation committed with it', async () => {
+    seedRingRepairCrew();
+    await handlers.execute(contribution());
+    const committedDetail = documents.get(detailPath);
+    expect(committedDetail).toMatchObject({ result: { calculation: { materials: 10 } } });
+    documents.delete(detailPath);
+
+    await handlers.execute(contribution());
+    expect(documents.get(detailPath)).toEqual(committedDetail);
+    const recorded = structuredClone([...documents.entries()]);
+    await handlers.execute(contribution());
+    expect([...documents.entries()]).toEqual(recorded);
+  });
+
+  it('leaves a Ring detail absent when its calculation record is missing too, rather than inventing one', async () => {
+    seedRingRepairCrew();
+    await handlers.execute(contribution());
+    documents.delete(detailPath);
+    documents.delete('sessions/s1/candidateCalculationAudits/ring-materials');
+
+    await handlers.execute(contribution());
+    expect(documents.has(detailPath)).toBe(false);
+  });
+});
+
 /** A lost acknowledgement: the player drops off, then returns with fresh presence. */
 function reconnect(uid: string, during: () => Promise<void>) {
   const player = documents.get(`sessions/s1/players/${uid}`)!;
@@ -973,5 +1003,41 @@ describe('The candidate path keeps no dead Station P authority (#613)', () => {
     // The Station keeps its own Reactor path (contributeAncientStationReactor), so the candidate path never
     // builds a Station site and needs no liberation authority.
     expect(transactionReads).not.toContain('sessions/s1/serverState/candidateStationLiberations');
+  });
+});
+
+describe('A member held for placement mid-split reads no part\'s candidate reveals (#654)', () => {
+  /** fleet-1 has found the Ring; fleet-2 flies apart; a late joiner waits in fleet-1 with no role, seat or console. */
+  function seedHeldJoiner() {
+    addSecondFleetGroup();
+    put('sessions/s1/players/held', { role: 'player', connected: true, fleetGroupId: 'fleet-1' });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'],
+      memberUids: ['admiral', 'captain', 'gm', 'held'] });
+  }
+
+  it('refuses the held member the holding part\'s candidate workspace', async () => {
+    seedHeldJoiner();
+
+    const held = handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'held'));
+
+    await expect(held).rejects.toMatchObject({ code: 'permission-denied',
+      message: 'Candidate operations open once the facilitator gives you a role in your part of the fleet.' });
+  });
+
+  it('still gives a placed member of the holding part its Ring reveal', async () => {
+    seedHeldJoiner();
+
+    const placed = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+
+    expect(ringPath(placed)).toMatchObject({ code: 'N', coordinate: RING });
+  });
+
+  it('gives the other part only its own, empty, candidate workspace', async () => {
+    seedHeldJoiner();
+
+    const other = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-2' }, 'pilot'));
+
+    expect(other.paths).toEqual([]);
+    expect(JSON.stringify(other)).not.toContain(RING);
   });
 });

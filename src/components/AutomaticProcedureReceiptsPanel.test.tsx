@@ -90,3 +90,36 @@ it('keeps the case-sensitive actor ID in its own identifier element so hint styl
   const identifier = within(receipt).getByText(actorUid, { selector: 'code.automatic-receipts-panel__identifier' });
   expect(identifier.textContent).toBe(actorUid);
 });
+
+it('files facilitator rulings under their own heading, apart from automatic procedures (#115)', () => {
+  render(<AutomaticProcedureReceiptsPanel sessionId="s1" isGm />);
+  const publish = mocks.subscribeGmActionAuditDetails.mock.calls[0]![1] as
+    (details: readonly GmActionAuditDetail[]) => void;
+  const rulings: GmActionAuditDetail[] = Array.from({ length: 3 }, (_, index) => ({
+    requestId: `click-${index}`, action: 'ship-resource-adjustment', actorUid: 'gm-1', revision: index + 1,
+    resolutionSource: 'facilitator', choice: { shipId: 'aegis', resourceId: 'fuel', delta: 1 }, result: { amount: index },
+  }));
+  act(() => publish([...rulings, repair]));
+
+  const automatic = screen.getByRole('region', { name: 'Automatic procedures' });
+  const facilitator = screen.getByRole('region', { name: 'Facilitator rulings' });
+  expect(within(automatic).getByRole('article', { name: /Blacksmith repair/ })).toBeInTheDocument();
+  expect(within(automatic).queryByRole('article', { name: /Ship resource adjustment/ })).toBeNull();
+  expect(within(facilitator).getAllByRole('article', { name: /Ship resource adjustment/ })).toHaveLength(3);
+  expect(within(facilitator).queryByRole('article', { name: /Blacksmith repair/ })).toBeNull();
+});
+
+it('says which audience has nothing yet when only rulings have arrived (#115)', () => {
+  render(<AutomaticProcedureReceiptsPanel sessionId="s1" isGm />);
+  const publish = mocks.subscribeGmActionAuditDetails.mock.calls[0]![1] as
+    (details: readonly GmActionAuditDetail[]) => void;
+  act(() => publish([{
+    requestId: 'click-1', action: 'ship-unrest-adjustment', actorUid: 'gm-1', revision: 1,
+    resolutionSource: 'facilitator', choice: { shipId: 'aegis', delta: 1 }, result: { amount: 2 },
+  }]));
+
+  expect(within(screen.getByRole('region', { name: 'Automatic procedures' }))
+    .getByText('No automatic procedure receipts yet.')).toBeInTheDocument();
+  expect(within(screen.getByRole('region', { name: 'Facilitator rulings' }))
+    .getByRole('article', { name: /Ship unrest adjustment/ })).toBeInTheDocument();
+});

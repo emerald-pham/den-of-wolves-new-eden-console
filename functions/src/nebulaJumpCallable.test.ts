@@ -372,6 +372,31 @@ describe('A ship whose docked craft has a broken custody record is refused befor
   }
 });
 
+// #630 (absorbing #632): a loss marks every crew member of the ship for
+// escape, which a malformed escape record refuses. That check runs before the
+// roll too, so the refusal never reveals a loss or discards a die.
+describe('A crew member with a malformed escape record is refused before the Nebula roll', () => {
+  for (const [die, outcome] of [[2, 'lost'], [5, 'reached']] as const) {
+    it(`refuses without rolling, naming the crew member, when the die would have ${outcome}`, async () => {
+      for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5']) scoutMarker(id);
+      patchSession({ activeRoleIds: ['admiral', 'executive-officer', 'dione-captain'] });
+      put('sessions/s1/players/xo-1', {
+        uid: 'xo-1', role: 'player', connected: true, fleetGroupId: 'fleet-1', displayName: 'Kara',
+        assignedRoleId: 'executive-officer', seatId: 'executive-officer', activeConsoleRoleId: 'executive-officer',
+        escapeState: { status: 'pending' },
+      });
+      mock.randomInt.mockImplementation(() => die);
+      const before = structuredClone(session());
+
+      await expect(attempt('admiral-1')).rejects.toThrow(/Kara.*escape record/);
+
+      expect(mock.randomInt).not.toHaveBeenCalled();
+      expect(session()).toEqual(before);
+      expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
+    });
+  }
+});
+
 function attemptDione(fields: Fields = {}) {
   return attemptNebulaJump.run(call({
     sessionId: 's1', shipId: 'dione', requestId: 'nebula-dione-1', expectedRevision: 5, ...fields,

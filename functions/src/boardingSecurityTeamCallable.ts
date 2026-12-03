@@ -2,7 +2,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import type { Transaction } from 'firebase-admin/firestore';
 import { requireSignedInUid } from './actor';
 import { boardingSecurityTeamAuthority } from './boardingSecurityTeams';
-import { parseCandidateCraftReservations } from './candidateAvailability';
+import { outOfPlayShuttleIds } from './lostShuttles';
 
 type Data = Record<string, unknown>;
 
@@ -137,7 +137,7 @@ export function createBoardingSecurityTeamCallable(
       let consumedShuttleIds: ReadonlySet<string>;
       try {
         // #603: a shuttle the Ring repair consumed is out of play; a malformed record fails closed.
-        consumedShuttleIds = new Set(Object.keys(parseCandidateCraftReservations(session.get('candidateCraftReservations'))));
+        consumedShuttleIds = new Set(outOfPlayShuttleIds(session));
         authority = boardingSecurityTeamAuthority({
           consumedShuttleIds: [...consumedShuttleIds],
           activeRoleIds: session.get('activeRoleIds'),

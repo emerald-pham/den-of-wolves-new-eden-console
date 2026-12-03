@@ -9,6 +9,7 @@ const mock = vi.hoisted(() => ({
   revision: 0,
   receipts: {} as Record<string, Record<string, unknown>>,
   audits: {} as Record<string, Record<string, unknown>>,
+  details: {} as Record<string, Record<string, unknown>>,
   set: vi.fn(),
   retry: false, retryFuel: undefined as number | undefined,
   unrestAlerts: {} as Record<string, unknown>, populationAlerts: {} as Record<string, unknown>,
@@ -37,6 +38,7 @@ vi.mock('firebase-admin/firestore', () => ({
       for (const [path, value] of Object.entries(writes)) {
         if (path.includes('/commandReceipts/')) mock.receipts[path] = value;
         if (path.includes('/actionAudits/')) mock.audits[path] = value;
+        if (path.includes('/actionAuditDetails/')) mock.details[path] = value;
       }
       return result;
     },
@@ -50,9 +52,10 @@ import {
 } from './index';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
-  const withRevision = data.counter === undefined || data.expectedRevision !== undefined
+  // #115: every new command carries the vessel revision its console observed.
+  const withRevision = 'expectedRevision' in data
     ? data
-    : { ...data, expectedRevision: 0 };
+    : { ...data, expectedRevision: data.counter === undefined ? mock.revision : 0 };
   return callableRequest(withRevision.requestId === undefined
     ? { ...withRevision, requestId: 'test-counter' }
     : withRevision, uid);
@@ -67,11 +70,16 @@ beforeEach(() => {
   mock.update.mockReset();
   mock.receipts = {};
   mock.audits = {};
+  mock.details = {};
   mock.set.mockReset();
   mock.get.mockImplementation(async (path: string) => {
     if (path.includes('/actionAudits/')) {
       const audit = mock.audits[path];
       return { exists: audit !== undefined, get: (key: string) => audit?.[key], data: () => audit };
+    }
+    if (path.includes('/actionAuditDetails/')) {
+      const detail = mock.details[path];
+      return { exists: detail !== undefined, get: (key: string) => detail?.[key], data: () => detail };
     }
     if (path.includes('/commandReceipts/')) {
       const receipt = mock.receipts[path];
@@ -567,6 +575,14 @@ it('replays a counter batch receipt and audit as the previous release stored the
   };
   const receiptPath = 'sessions/s1/commandReceipts/counter-previous-release';
   const auditPath = 'sessions/s1/actionAudits/counter-previous-release';
+  const detailPath = 'sessions/s1/actionAuditDetails/counter-previous-release';
+  // #115: the facilitator detail this batch now keeps, derived from its own receipt.
+  const detail = {
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'ship-counter-batch',
+    requestId: 'counter-previous-release', revision: 1, resolutionSource: 'facilitator', audience: 'facilitator',
+    choice: previousRelease.receipt.fingerprint.payload, result: reply,
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+  };
   const command = request({
     sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'resource',
     resourceId: 'fuel', steps: [1, 1, -1], expectedRevision: 0, requestId: 'counter-previous-release',
@@ -581,7 +597,13 @@ it('replays a counter batch receipt and audit as the previous release stored the
   mock.fuel = 7; mock.revision = 1;
   mock.receipts = { [receiptPath]: structuredClone(previousRelease.receipt) };
   mock.audits = { [auditPath]: structuredClone(previousRelease.audit) };
+  mock.details = {};
   mock.set.mockClear(); mock.update.mockClear();
+  // #115: a receipt from before facilitator details gains its detail from the receipt, once.
+  await expect(applyShipCounterSteps.run(command)).resolves.toEqual(previousRelease.reply);
+  expect(mock.set.mock.calls).toEqual([[detailPath, detail]]);
+  expect(mock.update).not.toHaveBeenCalled();
+  mock.set.mockClear();
   await expect(applyShipCounterSteps.run(command)).resolves.toEqual(previousRelease.reply);
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
@@ -607,6 +629,14 @@ it('replays a counter batch receipt as release 0.5.86 stored it', async () => {
   };
   const receiptPath = 'sessions/s1/commandReceipts/counter-0586';
   const auditPath = 'sessions/s1/actionAudits/counter-0586';
+  const detailPath = 'sessions/s1/actionAuditDetails/counter-0586';
+  // #115: the facilitator detail a batch now keeps, which 0.5.86 did not write.
+  const detail = {
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'ship-counter-batch',
+    requestId: 'counter-0586', revision: 1, resolutionSource: 'facilitator', audience: 'facilitator',
+    choice: { shipId: 'dione', counter: 'resource', steps: '1,1,-1', resourceId: 'fuel' }, result: reply,
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+  };
   const release0586 = {
     reply,
     replayReply: reply,
@@ -632,16 +662,88 @@ it('replays a counter batch receipt as release 0.5.86 stored it', async () => {
     resourceId: 'fuel', steps: [1, 1, -1], expectedRevision: 0, requestId: 'counter-0586',
   });
 
-  // Committed now, the batch writes exactly the receipt and audit 0.5.86 wrote, and no facilitator detail.
+  // Committed now, the batch writes exactly the receipt and audit 0.5.86 wrote, plus its facilitator detail (#115).
   await expect(applyShipCounterSteps.run(command)).resolves.toEqual(release0586.reply);
-  expect(Object.fromEntries(mock.set.mock.calls)).toEqual(release0586.documents);
+  expect(Object.fromEntries(mock.set.mock.calls)).toEqual({ ...release0586.documents, [detailPath]: detail });
 
   // The session as 0.5.86's commit left it, holding 0.5.86's own receipt and audit.
   mock.fuel = 7; mock.revision = 1;
   mock.receipts = { [receiptPath]: structuredClone(release0586.documents[receiptPath]!) };
   mock.audits = { [auditPath]: structuredClone(release0586.documents[auditPath]!) };
+  mock.details = {};
   mock.set.mockClear(); mock.update.mockClear();
+  // #115: its replay backfills the missing facilitator detail from the bound receipt, once.
+  await expect(applyShipCounterSteps.run(command)).resolves.toEqual(release0586.replayReply);
+  expect(mock.set.mock.calls).toEqual([[detailPath, detail]]);
+  expect(mock.update).not.toHaveBeenCalled();
+  mock.set.mockClear();
   await expect(applyShipCounterSteps.run(command)).resolves.toEqual(release0586.replayReply);
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+function detailWrite(requestId: string): unknown {
+  return mock.set.mock.calls.find(([path]) => path === `sessions/s1/actionAuditDetails/${requestId}`)?.[1];
+}
+
+it('keeps a GM resource ruling and its committed amount in one facilitator-only detail receipt (#115)', async () => {
+  const committed = await adjustShipResource.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', resourceId: 'fuel', delta: -1,
+    requestId: 'resource-detail', expectedRevision: 0,
+  }));
+  expect(detailWrite('resource-detail')).toEqual({
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'ship-resource-adjustment',
+    requestId: 'resource-detail', revision: 1, resolutionSource: 'facilitator', audience: 'facilitator',
+    choice: { shipId: 'dione', resourceId: 'fuel', delta: -1 },
+    result: committed,
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+  });
+});
+
+it('keeps a GM unrest ruling and its committed amount in one facilitator-only detail receipt (#115)', async () => {
+  const committed = await adjustShipUnrest.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', delta: -1,
+    requestId: 'unrest-detail', expectedRevision: 0,
+  }));
+  expect(detailWrite('unrest-detail')).toEqual({
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'ship-unrest-adjustment',
+    requestId: 'unrest-detail', revision: 1, resolutionSource: 'facilitator', audience: 'facilitator',
+    choice: { shipId: 'dione', delta: -1 },
+    result: committed,
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+  });
+});
+
+it('keeps ordered GM counter steps and the applied result in one facilitator-only detail receipt (#115)', async () => {
+  const committed = await applyShipCounterSteps.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'resource',
+    resourceId: 'fuel', steps: [1, 1], requestId: 'batch-detail',
+  }));
+  expect(detailWrite('batch-detail')).toMatchObject({
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'ship-counter-batch',
+    requestId: 'batch-detail', revision: 1, resolutionSource: 'facilitator', audience: 'facilitator',
+    choice: expect.objectContaining({ shipId: 'dione', counter: 'resource', resourceId: 'fuel' }),
+    result: committed,
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+  });
+});
+
+// #115 (P635): a new counter command names the vessel revision it was written against.
+it.each([
+  ['adjustShipResource', () => adjustShipResource.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', resourceId: 'fuel', delta: 1,
+    requestId: 'no-revision-resource', expectedRevision: undefined,
+  }))],
+  ['adjustShipUnrest', () => adjustShipUnrest.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', delta: -1, requestId: 'no-revision-unrest', expectedRevision: undefined,
+  }))],
+  ['dismissUnrestAlert', () => {
+    mock.unrestAlerts = { dione: dioneUnrestAlert };
+    return dismissUnrestAlert.run(request({ ...dismissal, requestId: 'no-revision-dismiss', expectedRevision: undefined }));
+  }],
+] as const)('refuses a new %s that omits its expected revision, before any write', async (_name, run) => {
+  await expect(run()).rejects.toMatchObject({
+    code: 'invalid-argument', details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+  });
   expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });

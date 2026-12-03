@@ -472,6 +472,22 @@ it('refuses a Philia repair from a Dione Engineer console a scout taxi carried i
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
 });
 
+it('backfills a Philia repair receipt committed without its facilitator detail once from the bound receipt on replay (#115)', async () => {
+  const detailPath = 'sessions/s1/actionAuditDetails/repair-1';
+  await repairConsolesFromPhilia.run(request(command));
+  const committedDetail = mock.documents.get(detailPath);
+  expect(committedDetail).toMatchObject({ audience: 'facilitator', requestId: 'repair-1' });
+  // The receipt and audit as a release before the action kept its detail left them.
+  mock.documents.delete(detailPath);
+  mock.set.mockClear();
+
+  await expect(repairConsolesFromPhilia.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.documents.get(detailPath)).toEqual(committedDetail);
+  mock.set.mockClear();
+  await expect(repairConsolesFromPhilia.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 // #651: a Wolf attack on one part of a split fleet holds only that part. The
 // Philia reads the phase of its dock, dione in fleet-1; fleet-2 holds aegis.
 describe('a Philia repair while a Wolf attack holds one part of a split fleet (#651)', () => {

@@ -75,6 +75,8 @@ vi.mock('@/lib/firestore', () => ({
   subscribeConnectedPlayers: vi.fn(() => vi.fn()),
   subscribeShuttleDeparture: vi.fn(() => vi.fn()),
   subscribeSessionState: vi.fn(() => vi.fn()),
+  // The Shuttle console's owner-role roster (#624) opens a session players listener.
+  subscribeSessionPlayers: vi.fn(() => vi.fn()),
   subscribeWolfAttackMemberView: vi.fn((_sessionId: string, onView: (view: WolfAttackMemberView | null) => void) => {
     onView(null);
     return vi.fn();

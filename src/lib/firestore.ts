@@ -16,6 +16,7 @@ import {
   type CollectionReference,
   type DocumentData,
   type Query,
+  type QueryFieldFilterConstraint,
   type Unsubscribe,
   type Firestore,
 } from 'firebase/firestore';
@@ -34,6 +35,7 @@ import {
   type ActionAuditResolutionSource,
 } from '../../functions/src/actionAudit';
 import type {
+  PursuitGroupChange,
   CommissarPurgeAuthority,
   CandidateReveal,
   CandidatePlanCheckpoint,
@@ -1680,7 +1682,8 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
     const rangeActors = range ? actors(range.actors) : null;
     const rangeStatuses = ['pending', 'targets-required', 'committed', 'passed', 'unavailable', 'auto-passed'];
     const rangeReasons = ['automatic-progress-pending', 'no-configured-executive-officer', 'no-configured-admiral',
-      'no-current-executive-officer', 'no-current-admiral', 'malformed-current-range', 'aegis-in-other-part'];
+      'no-current-executive-officer', 'no-current-admiral', 'malformed-current-range', 'aegis-in-other-part',
+      'lock-holder-not-operator', 'lock-holder-away'];
     if (!range || !rangeActors || !ranges.includes(String(range.range)) || !rangeStatuses.includes(String(range.status)) ||
         (range.actionCount !== undefined && (!Number.isSafeInteger(range.actionCount) || (range.actionCount as number) < 0)) ||
         (range.selectedActionCount !== undefined && (!Number.isSafeInteger(range.selectedActionCount) ||
@@ -2198,6 +2201,7 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
     : { [shipId ?? 'unknown']: raw.navigationLogs });
   const ownHistory = systemHistoryForShip(raw?.systemHistory);
   const projectedPursuitValue = nonNegativeInteger(raw?.pursuitValue);
+  const pursuitChange = pursuitChangeValue(raw?.pursuitChange);
   const candidateReveals = raw?.candidateReveals === undefined
     ? undefined
     : candidateRevealValues(raw.candidateReveals);
@@ -2214,6 +2218,7 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
     ...(projectedPursuitValue !== undefined && projectedPursuitValue <= 10
       ? { pursuitValue: projectedPursuitValue }
       : {}),
+    ...(pursuitChange && pursuitChange.scoreAfter === projectedPursuitValue ? { pursuitChange } : {}),
     ...(raw?.pursuitSiteRule === 'holds' || raw?.pursuitSiteRule === 'no-reduction'
       ? { pursuitSiteRule: raw.pursuitSiteRule }
       : {}),
@@ -2221,6 +2226,31 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
     ...(ownHistory ? { systemHistory: ownHistory } : {}),
     ...(candidateReveals !== undefined ? { candidateReveals } : {}),
     revision,
+  };
+}
+
+/** Table parity C1: the own part's pursuit receipt; anything malformed shows no receipt. */
+function pursuitChangeValue(value: unknown): PursuitGroupChange | undefined {
+  const raw = recordValue(value);
+  if (!raw) return undefined;
+  const allowed = new Set(['cause', 'scoreBefore', 'scoreAfter', 'distanceBefore', 'distanceAfter', 'cycleRise',
+    'hold', 'shipLeftPlay', 'levelFivePlanet']);
+  const score = (field: unknown) => Number.isSafeInteger(field) && (field as number) >= 0 && (field as number) <= 10;
+  const distance = (field: unknown) => Number.isSafeInteger(field) && (field as number) >= 0 && (field as number) <= 99;
+  if (Object.keys(raw).some((key) => !allowed.has(key)) ||
+      (raw.cause !== 'cycle' && raw.cause !== 'jump' && raw.cause !== 'split') ||
+      !score(raw.scoreBefore) || !score(raw.scoreAfter) || !distance(raw.distanceBefore) ||
+      !distance(raw.distanceAfter) || (raw.cycleRise !== 0 && raw.cycleRise !== 2) ||
+      (raw.hold !== undefined && raw.hold !== 'ion-nebula' && raw.hold !== 'no-ship-in-play') ||
+      (raw.shipLeftPlay !== undefined && raw.shipLeftPlay !== true) ||
+      (raw.levelFivePlanet !== undefined && raw.levelFivePlanet !== true)) return undefined;
+  return {
+    cause: raw.cause, scoreBefore: raw.scoreBefore as number, scoreAfter: raw.scoreAfter as number,
+    distanceBefore: raw.distanceBefore as number, distanceAfter: raw.distanceAfter as number,
+    cycleRise: raw.cycleRise as 0 | 2,
+    ...(raw.hold !== undefined ? { hold: raw.hold } : {}),
+    ...(raw.shipLeftPlay === true ? { shipLeftPlay: true as const } : {}),
+    ...(raw.levelFivePlanet === true ? { levelFivePlanet: true as const } : {}),
   };
 }
 
@@ -2907,6 +2937,21 @@ function shuttleControl(value: unknown): NonNullable<GameSession['shuttleControl
       holderUid,
       revision: raw.revision as number,
     }]];
+  }));
+}
+
+/** #630: the facilitator's record of craft lost with destroyed ships; malformed entries are dropped. */
+function lostShuttles(value: unknown): NonNullable<GameSession['lostShuttles']> {
+  const stored = recordValue(value);
+  if (!stored) return {};
+  const knownShuttleIds = new Set(SHUTTLECRAFT.map((shuttle) => shuttle.id));
+  return Object.fromEntries(Object.entries(stored).flatMap(([shuttleId, entry]) => {
+    const raw = recordValue(entry);
+    const parsedShuttleId = parseEntityId('shuttle', shuttleId);
+    const destroyedHostShipId = raw ? parseEntityId('vessel', raw.destroyedHostShipId) : undefined;
+    if (!raw || !knownShuttleIds.has(shuttleId) || parsedShuttleId !== shuttleId || raw.shuttleId !== shuttleId ||
+        !destroyedHostShipId || typeof raw.lostAt !== 'string' || !raw.lostAt) return [];
+    return [[shuttleId, { shuttleId: parsedShuttleId, destroyedHostShipId, lostAt: raw.lostAt }]];
   }));
 }
 
@@ -3677,6 +3722,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     warriorRepairDrones: warriorRepairDrones(data.warriorRepairDrones),
     ...(currentHighwallMining ? { highwallMining: currentHighwallMining } : {}),
     retainedShuttles: retained,
+    lostShuttles: lostShuttles(data.lostShuttles),
     attackScrapPickups: attackScrapPickups(data.attackScrapPickups),
     ...boaReclamationPendingField(data.boaReclamationPending),
     ...(quarantine ? { quarantineDocking: quarantine } : {}),
@@ -3722,6 +3768,10 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     // scope carries no split marker, and the Press scope names no vessels, so
     // the second projection cannot rebuild it.
     if (session.broadcastAudience) projected.broadcastAudience = session.broadcastAudience;
+    // Table parity C2: the server kept only the craft lost with this reader's own part's ships.
+    if (session.lostShuttles && Object.keys(session.lostShuttles).length > 0) {
+      projected.lostShuttles = session.lostShuttles;
+    }
     // The server already bound this independent craft to the current Press
     // actor. Keep its validated docking/history through the second local
     // projection without giving Press any vessel operational maps.
@@ -5292,34 +5342,47 @@ function gmActionAuditDetail(value: unknown, sessionId: string): GmActionAuditDe
   };
 }
 
-/** Subscribe to facilitator-only automatic-procedure receipts; clients cannot write these records. */
+/**
+ * Subscribe to facilitator-only procedure receipts; clients cannot write these
+ * records. Automatic procedures (server rules or server randomness) and
+ * facilitator rulings each read their own newest page, so a run of counter
+ * clicks cannot push automatic receipts out of view. A failed page (for
+ * example while its index builds) empties only that audience.
+ */
 export function subscribeGmActionAuditDetails(
   sessionId: string,
   onDetails: (details: readonly GmActionAuditDetail[]) => void,
 ): Unsubscribe {
   let subscribed = true;
+  const pages: [readonly GmActionAuditDetail[], readonly GmActionAuditDetail[]] = [[], []];
+  const publish = () => {
+    if (subscribed) onDetails([...pages[0], ...pages[1]]);
+  };
   onDetails([]);
-  const unsubscribe = onSnapshot(
-    query(
-      collection(db(), `sessions/${sessionId}/actionAuditDetails`),
-      orderBy('createdAt', 'desc'),
-      limit(40),
-    ),
+  const details = collection(db(), `sessions/${sessionId}/actionAuditDetails`);
+  const listen = (audience: QueryFieldFilterConstraint, page: 0 | 1) => onSnapshot(
+    query(details, audience, orderBy('createdAt', 'desc'), limit(40)),
     { includeMetadataChanges: true },
     (snapshot) => {
       if (!subscribed || snapshot.metadata?.fromCache === true) return;
-      onDetails(snapshot.docs.flatMap((entry) => {
+      pages[page] = snapshot.docs.flatMap((entry) => {
         const parsed = gmActionAuditDetail(entry.data(), sessionId);
         return parsed && parsed.requestId === entry.id ? [parsed] : [];
-      }));
+      });
+      publish();
     },
     () => {
-      if (subscribed) onDetails([]);
+      pages[page] = [];
+      publish();
     },
   );
+  const stops = [
+    listen(where('resolutionSource', 'in', ['server-random', 'server-rules']), 0),
+    listen(where('resolutionSource', '==', 'facilitator'), 1),
+  ];
   return () => {
     subscribed = false;
-    unsubscribe();
+    for (const stop of stops) stop();
     onDetails([]);
   };
 }

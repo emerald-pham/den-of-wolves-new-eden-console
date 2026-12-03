@@ -120,7 +120,7 @@ it('commits a GM correction with a new per-wing revision and private receipt', a
   expect(mock.audits[auditPath]).not.toHaveProperty('instanceId');
   expect(mock.transactionCalls).toBe(1);
   expect(mock.set.mock.calls.map(([path]) => path).sort()).toEqual([
-    auditPath, 'sessions/s1/fighterWingCountRequests/wing-1',
+    auditPath, 'sessions/s1/actionAuditDetails/wing-1', 'sessions/s1/fighterWingCountRequests/wing-1',
   ].sort());
 });
 
@@ -356,4 +356,15 @@ it('replays a fighter-wing correction receipt and audit as the previous release 
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.receipts).toEqual({ [receiptPath]: storedReceipt });
   expect(mock.audits).toEqual({ [auditPath]: storedAudit });
+});
+
+it('keeps the GM wing count and the committed correction in one facilitator-only detail receipt (#115)', async () => {
+  const committed = await setFighterWingCount.run(request(base));
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/actionAuditDetails/wing-1', {
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'fighter-wing-count',
+    requestId: 'wing-1', revision: 1, resolutionSource: 'facilitator', audience: 'facilitator',
+    choice: { wingId: 'fighter-wing-alpha', count: 3 },
+    result: committed,
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+  });
 });

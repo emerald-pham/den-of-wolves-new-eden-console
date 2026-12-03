@@ -237,6 +237,7 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   result.smallShipStates = selectedMap(smallShips, ships);
   if (scope.groupId !== 'gm') { result.populationAlerts = {};result.unrestAlerts = {}; }
   for (const key of CRAFT_MAP_FIELDS) result[key] = selectedMap(root[key], craft);
+  projectLostCraft(root, scope, result);
   for (const [key, id] of Object.entries(CRAFT_DETAIL_FIELDS)) {
     if (!craft.has(id) || root[key] === undefined) continue;
     if (key === 'maliadesState' && scope.groupId !== 'gm') {
@@ -321,6 +322,25 @@ function projectAwaitingPlacement(root: Record<string, unknown>, result: Record<
   if (root.pursuitEmergencyWindow !== undefined || root.fleetPausedForRulingElsewhere === true) {
     result.fleetPausedForRulingElsewhere = true;
   }
+}
+
+/**
+ * Table parity C2 (#630): the craft lost with a destroyed ship reach only that ship's own part, since the parts
+ * of a split fleet cannot communicate. Each entry carries the craft, the ship and the time, never a holder.
+ */
+function projectLostCraft(
+  root: Record<string, unknown>,
+  scope: MemberSessionScope,
+  result: Record<string, unknown>,
+): void {
+  const partShips = new Set(scope.fleetGroupVesselIds ?? []);
+  const lost = Object.fromEntries(Object.entries(record(root.lostShuttles)).flatMap(([shuttleId, value]) => {
+    const entry = record(value);
+    if (entry.shuttleId !== shuttleId || typeof entry.destroyedHostShipId !== 'string' ||
+        typeof entry.lostAt !== 'string' || (scope.groupId !== 'gm' && !partShips.has(entry.destroyedHostShipId))) return [];
+    return [[shuttleId, { shuttleId, destroyedHostShipId: entry.destroyedHostShipId, lostAt: entry.lostAt }]];
+  }));
+  if (Object.keys(lost).length > 0) result.lostShuttles = lost;
 }
 
 /**

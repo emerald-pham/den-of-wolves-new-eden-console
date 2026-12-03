@@ -61,6 +61,10 @@ const GUIDANCE: Readonly<Record<CommandErrorKind, string>> = {
 export const QUEUED_COMMAND_NOT_COMPLETED =
   'A queued action from before the change was not completed. Review the live state before retrying.';
 
+/** The same, when an action queued after the change (or at an unknown time) was not completed (#461 story 48). */
+export const QUEUED_COMMAND_AFTER_CHANGE_NOT_COMPLETED =
+  'A queued action was not completed. Review the live state before retrying.';
+
 const FIREBASE_CODES = new Set([
   'ok',
   'cancelled',

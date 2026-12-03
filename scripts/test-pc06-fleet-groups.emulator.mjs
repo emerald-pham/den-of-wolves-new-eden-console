@@ -52,7 +52,8 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.deepEqual(first, replay);
       assert.deepEqual(first, { status: 'committed', navigationRevision: 5, groupIds: ['fleet-1', 'fleet-2'] });
       const nav = (await db.doc(`sessions/${id}/serverState/navigation`).get()).data();
-      assert.deepEqual(nav.pursuitGroups, { 'fleet-1': 5, 'fleet-2': 5 });
+      // #629: the AEGIS's part at 0000 is re-based on its own distance (0), not the Dione's at 1413 (1).
+      assert.deepEqual(nav.pursuitGroups, { 'fleet-1': 6, 'fleet-2': 5 });
       assert.deepEqual(nav.missionExploredCoordinatesByUid, { alice: ['1413'] });
       assert.equal((await db.doc(`sessions/${id}/players/alice`).get()).get('fleetGroupId'), 'fleet-2');
       assert.equal((await db.doc(`sessions/${id}/playerDiscoveries/alice`).get()).get('groupId'), 'fleet-2');

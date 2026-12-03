@@ -236,11 +236,15 @@ function setConnectRateLimitWait(seconds: number): void {
   }));
 }
 
+/** The reselect instruction, stamped with when it was raised (#461 story 48). */
 function stationSelectionNotice() {
-  return normalizeCommandError({
-    code: 'functions/permission-denied',
-    details: { commandError: 'station-selection-required' },
-  });
+  return {
+    ...normalizeCommandError({
+      code: 'functions/permission-denied',
+      details: { commandError: 'station-selection-required' },
+    }),
+    issuedAt: new Date().toISOString(),
+  };
 }
 
 /** Drop identity-scoped private projections after the server rejects station authority. */
@@ -650,13 +654,25 @@ function wolfCommanderAuthorityCheckpointIsCurrent(
     hasFreshSessionAuthority();
 }
 
+/**
+ * #628 / 635-A2: the Executive Officer operates the AEGIS Battle Sheet, or the Admiral while no Executive
+ * Officer is seated. The server decides which of the two operates now; the client only refuses consoles
+ * that can never operate it, so the Admiral's calls reach the server.
+ */
+function isAegisBattleSheetConsole(roleId: string | null | undefined): roleId is 'executive-officer' | 'admiral' {
+  return roleId === 'executive-officer' || roleId === 'admiral';
+}
+
+/** The Battle Sheet console that sent the call is still the caller's active console when the reply arrives. */
 function aegisExecutiveOfficerAuthorityCheckpointIsCurrent(
   sessionId: string,
   checkpoint: SessionAuthorityCheckpoint | undefined,
+  operatorRoleId: string | null | undefined,
 ): boolean {
   const store = useSessionStore.getState();
   return store.session?.id === sessionId && store.me?.sessionId === sessionId &&
-    store.me?.role === 'player' && store.me?.activeConsoleRoleId === 'executive-officer' &&
+    store.me?.role === 'player' && isAegisBattleSheetConsole(store.me?.activeConsoleRoleId) &&
+    store.me?.activeConsoleRoleId === operatorRoleId &&
     authorityCheckpointIsCurrent(checkpoint);
 }
 
@@ -769,6 +785,18 @@ function isStaleAuthorityReply(command: PendingCommand, result: unknown): result
     typeof reply.currentRevision === 'number' && Number.isSafeInteger(reply.currentRevision) &&
     (reply.entity === 'setup' || reply.entity === 'facilitator' || reply.entity === 'seat') &&
     (reply.entity !== 'seat' || typeof reply.seatId === 'string');
+}
+
+/**
+ * A stale reply describes the session and identity that sent the request. Once
+ * another session or uid is shown, its notice would describe a request the
+ * player can no longer see, so it is not recorded (#502).
+ */
+function stillShowsRequestIdentity(command: PendingCommand, requestUid: string | undefined): boolean {
+  const sessionId = (command.payload as { readonly sessionId?: unknown }).sessionId;
+  const current = useSessionStore.getState();
+  return typeof sessionId === 'string' && current.session?.id === sessionId &&
+    requestUid !== undefined && sessionAuthorityUid(current) === requestUid;
 }
 
 function recordStaleAuthorityReply(): void {
@@ -1272,12 +1300,13 @@ async function sendOrQueue(
       ? undefined
       : commandAuthorityCheckpoint(command, store);
     const claimContext = gmClaimApplyContext(command, store);
+    const requestUid = sessionAuthorityUid(store);
     await ensureSignedIn();
     const sent = useSessionStore.getState().session;
     const result = await executeCommand(command);
     onResult?.(result);
     if (isStaleAuthorityReply(command, result)) {
-      recordStaleAuthorityReply();
+      if (stillShowsRequestIdentity(command, requestUid)) recordStaleAuthorityReply();
       return 'stale';
     }
     applyCommandResult(command, result, sent, checkpoint, false, claimContext);
@@ -1350,8 +1379,8 @@ const QUEUED_COMMAND_LABELS: Readonly<Record<PendingCommand['kind'], string>> = 
  * from reclaiming the old station, so it is never replaced; the problem is
  * marked on it instead.
  */
-function reportQueuedCommandProblem(report: () => void): void {
-  if (!useSessionStore.getState().markQueuedCommandNotCompleted()) report();
+function reportQueuedCommandProblem(command: PendingCommand, report: () => void): void {
+  if (!useSessionStore.getState().markQueuedCommandNotCompleted(command.createdAt)) report();
 }
 
 /**
@@ -1428,7 +1457,7 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
     ) {
       store.removeCommand(command.id);
       const returnedToDraft = returnExpiredCommandToDraft(command);
-      reportQueuedCommandProblem(() => store.setCommunicationError({
+      reportQueuedCommandProblem(command, () => store.setCommunicationError({
         code: 'Wolf Intercepted Request Timeout',
         message: `Your queued ${QUEUED_COMMAND_LABELS[command.kind]} expired before the connection returned and was not sent. ${
           returnedToDraft ?? 'Review the live state and enter it again if it is still needed.'}`,
@@ -1437,12 +1466,12 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
     }
     if (!isCleanupCommand(command) && command.queuedWithServerAuthority !== true) {
       store.removeCommand(command.id);
-      reportQueuedCommandProblem(recordStaleAuthorityReply);
+      reportQueuedCommandProblem(command, recordStaleAuthorityReply);
       continue;
     }
     if (!isCleanupCommand(command) && !isReplaySafeCommand(command)) {
       store.removeCommand(command.id);
-      reportQueuedCommandProblem(recordAmbiguousCommand);
+      reportQueuedCommandProblem(command, recordAmbiguousCommand);
       continue;
     }
     if (!isCleanupCommand(command) && !outboxMayReplay()) {
@@ -1459,15 +1488,17 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
         ? undefined
         : commandAuthorityCheckpoint(command, store);
       const claimContext = gmClaimApplyContext(command, useSessionStore.getState());
+      const requestUid = sessionAuthorityUid(useSessionStore.getState());
       const sent = useSessionStore.getState().session;
       const result = await executeCommand(command);
-      if (isStaleAuthorityReply(command, result)) reportQueuedCommandProblem(recordStaleAuthorityReply);
-      else applyCommandResult(command, result, sent, checkpoint, true, claimContext);
+      if (isStaleAuthorityReply(command, result)) {
+        if (stillShowsRequestIdentity(command, requestUid)) reportQueuedCommandProblem(command, recordStaleAuthorityReply);
+      } else applyCommandResult(command, result, sent, checkpoint, true, claimContext);
       store.removeCommand(command.id);
     } catch (cause) {
       if (isTransientCommandError(cause)) return false;
       store.removeCommand(command.id);
-      reportQueuedCommandProblem(() => store.setCommunicationError(interception(cause)));
+      reportQueuedCommandProblem(command, () => store.setCommunicationError(interception(cause)));
     }
   }
   if (deferred) {
@@ -6533,6 +6564,33 @@ export async function advanceWolfAttackToLongRange(
   }
 }
 
+export interface WolfAttackHoldRecheck {
+  readonly status: 'held' | 'released';
+  readonly sessionId: string;
+  readonly revision: number | null;
+}
+
+/** #624: run the held Wolf attack's lifecycle again once its cause is fixed. */
+export async function recheckWolfAttackHold(expectedRevision: number): Promise<WolfAttackHoldRecheck> {
+  const store = useSessionStore.getState();
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before re-checking the Wolf attack.');
+  requireFreshSessionAuthority('Reconnect before re-checking the Wolf attack.');
+  const sessionId = store.session.id;
+  await ensureSignedIn();
+  const payload = { sessionId, instanceId: store.gmInstance.id, expectedRevision };
+  const call = commandCallable<typeof payload, unknown>('recheckWolfAttackHold');
+  try {
+    const data = (await call(payload)).data as Partial<WolfAttackHoldRecheck> | null;
+    if (!data || data.sessionId !== sessionId || (data.status !== 'held' && data.status !== 'released')) {
+      throw new ClientGuardError('The server returned an invalid Wolf attack re-check.');
+    }
+    return { status: data.status, sessionId, revision: typeof data.revision === 'number' ? data.revision : null };
+  } catch (cause) {
+    useSessionStore.getState().setCommunicationError(interception(cause));
+    throw cause;
+  }
+}
+
 /** Read the active Dione Engineer's server-filtered Maliades launch state. */
 export async function getDioneMaliadesLaunch(): Promise<DioneMaliadesLaunchView> {
   const store = useSessionStore.getState();
@@ -7185,8 +7243,8 @@ export async function finishWolfCommanderTargetingRerolls(
 export async function getAegisCommandAndControl(): Promise<AegisCommandAndControlView> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
-      store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new ClientGuardError('Only the active AEGIS Executive Officer may read Command and Control.');
+      !isAegisBattleSheetConsole(store.me.activeConsoleRoleId)) {
+    throw new ClientGuardError('Only the AEGIS Battle Sheet operator (the Executive Officer, or the Admiral while none is seated) may read Command and Control.');
   }
   requireFreshSessionAuthority('Reconnect before reading AEGIS Command and Control.');
   const sessionId = store.session.id;
@@ -7199,7 +7257,7 @@ export async function getAegisCommandAndControl(): Promise<AegisCommandAndContro
     if (!reply || reply.sessionId !== sessionId) {
       throw new ClientGuardError('The server returned an invalid AEGIS Command and Control view.');
     }
-    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
+    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint, store.me.activeConsoleRoleId)) {
       throw new ClientGuardError('The AEGIS Executive Officer session or authority changed before this response arrived.');
     }
     return reply;
@@ -7217,8 +7275,8 @@ export async function applyAegisCommandAndControl(
 ): Promise<AegisCommandAndControlResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
-      store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new ClientGuardError('Only the active AEGIS Executive Officer may use Command and Control.');
+      !isAegisBattleSheetConsole(store.me.activeConsoleRoleId)) {
+    throw new ClientGuardError('Only the AEGIS Battle Sheet operator (the Executive Officer, or the Admiral while none is seated) may use Command and Control.');
   }
   requireFreshSessionAuthority('Reconnect before redirecting a Wolf ship.');
   const sessionId = store.session.id;
@@ -7234,7 +7292,7 @@ export async function applyAegisCommandAndControl(
         reply.turn !== expectedTurn || reply.revision !== expectedRevision + 1 || reply.rosterIndex !== rosterIndex) {
       throw new ClientGuardError('The server returned an invalid AEGIS Command and Control receipt.');
     }
-    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
+    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint, store.me.activeConsoleRoleId)) {
       throw new ClientGuardError('The AEGIS Executive Officer session or authority changed before this response arrived.');
     }
     return reply;
@@ -7251,8 +7309,8 @@ export async function passAegisCommandAndControl(
 ): Promise<AegisCommandAndControlPassResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
-      store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new ClientGuardError('Only the active AEGIS Executive Officer may pass Command and Control.');
+      !isAegisBattleSheetConsole(store.me.activeConsoleRoleId)) {
+    throw new ClientGuardError('Only the AEGIS Battle Sheet operator (the Executive Officer, or the Admiral while none is seated) may pass Command and Control.');
   }
   requireFreshSessionAuthority('Reconnect before passing AEGIS Command and Control.');
   const sessionId = store.session.id;
@@ -7268,7 +7326,7 @@ export async function passAegisCommandAndControl(
         reply.turn !== expectedTurn || reply.revision !== expectedRevision + 1) {
       throw new ClientGuardError('The server returned an invalid AEGIS Command and Control pass receipt.');
     }
-    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
+    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint, store.me.activeConsoleRoleId)) {
       throw new ClientGuardError('The AEGIS Executive Officer session or authority changed before this response arrived.');
     }
     return reply;
@@ -8098,8 +8156,8 @@ export async function commitWolfForceFieldChoice(
 /** Read and commit the active AEGIS Executive Officer's current range choice. */
 export async function getWolfRangeActionChoice(): Promise<WolfRangeActionChoiceReadResult> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me || store.me.role !== 'player' || store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new ClientGuardError('Only the active AEGIS Executive Officer may read Wolf range choices.');
+  if (!store.session || !store.me || store.me.role !== 'player' || !isAegisBattleSheetConsole(store.me.activeConsoleRoleId)) {
+    throw new ClientGuardError('Only the AEGIS Battle Sheet operator (the Executive Officer, or the Admiral while none is seated) may read Wolf range choices.');
   }
   requireFreshSessionAuthority('Reconnect before reading Wolf range choices.');
   const sessionId = store.session.id;
@@ -8109,7 +8167,7 @@ export async function getWolfRangeActionChoice(): Promise<WolfRangeActionChoiceR
   try {
     const reply = wolfRangeActionChoiceReadReply((await call({ sessionId })).data);
     if (!reply || reply.sessionId !== sessionId) throw new ClientGuardError('The server returned an invalid Wolf range choice view.');
-    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
+    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint, store.me.activeConsoleRoleId)) {
       throw new ClientGuardError('The Executive Officer session or authority changed before this range view arrived.');
     }
     return reply;
@@ -8309,8 +8367,8 @@ export async function commitWolfRangeActionChoice(
   turn: number, revision: number, range: WolfAttackRange, actionIds: readonly string[],
 ): Promise<WolfRangeActionChoiceResult> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me || store.me.role !== 'player' || store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new ClientGuardError('Only the active AEGIS Executive Officer may choose a Wolf range action.');
+  if (!store.session || !store.me || store.me.role !== 'player' || !isAegisBattleSheetConsole(store.me.activeConsoleRoleId)) {
+    throw new ClientGuardError('Only the AEGIS Battle Sheet operator (the Executive Officer, or the Admiral while none is seated) may choose a Wolf range action.');
   }
   requireFreshSessionAuthority('Reconnect before choosing Wolf range actions.');
   const sessionId = store.session.id;
@@ -8328,7 +8386,7 @@ export async function commitWolfRangeActionChoice(
         reply.revision !== revision + 1 || reply.range !== range || !validChoiceStatus) {
       throw new ClientGuardError('The server returned an invalid Wolf range choice receipt.');
     }
-    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
+    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint, store.me.activeConsoleRoleId)) {
       throw new ClientGuardError('The Executive Officer session or authority changed before the range choice committed.');
     }
     return reply;
@@ -8344,8 +8402,8 @@ export async function assignWolfRangeTargets(
   assignments: readonly Readonly<{ actionId: string; contactIds: readonly string[] }>[],
 ): Promise<WolfRangeTargetAssignmentResult> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me || store.me.role !== 'player' || store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new ClientGuardError('Only the active AEGIS Executive Officer may assign Wolf range targets.');
+  if (!store.session || !store.me || store.me.role !== 'player' || !isAegisBattleSheetConsole(store.me.activeConsoleRoleId)) {
+    throw new ClientGuardError('Only the AEGIS Battle Sheet operator (the Executive Officer, or the Admiral while none is seated) may assign Wolf range targets.');
   }
   requireFreshSessionAuthority('Reconnect before assigning Wolf range targets.');
   const sessionId = store.session.id;
@@ -8364,8 +8422,38 @@ export async function assignWolfRangeTargets(
         reply.committedContacts < assignments.reduce((count, assignment) => count + assignment.contactIds.length, 0)) {
       throw new ClientGuardError('The server returned an invalid Wolf target assignment receipt.');
     }
-    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
+    if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint, store.me.activeConsoleRoleId)) {
       throw new ClientGuardError('The Executive Officer session or authority changed before targets committed.');
+    }
+    return reply;
+  } catch (cause) {
+    useSessionStore.getState().setCommunicationError(interception(cause));
+    throw cause;
+  }
+}
+
+/**
+ * #635: the facilitator's release of a range whose locked dice belong to a former
+ * Battle Sheet operator. The dice resolve with no target assignment.
+ */
+export async function releaseWolfRangeLock(
+  range: WolfAttackRange, turn: number, revision: number,
+): Promise<WolfRangeTargetAssignmentResult> {
+  const store = useSessionStore.getState();
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before releasing a Wolf range.');
+  requireFreshSessionAuthority('Reconnect before releasing a Wolf range.');
+  const sessionId = store.session.id;
+  await ensureSignedIn();
+  const requestId = commandId();
+  const payload = {
+    sessionId, instanceId: store.gmInstance.id, requestId, expectedTurn: turn, expectedRevision: revision, range,
+  };
+  const call = commandCallable<typeof payload, unknown>('releaseWolfRangeLock');
+  try {
+    const reply = wolfRangeTargetAssignmentResultReply((await call(payload)).data);
+    if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
+        reply.revision !== revision + 1 || reply.fromStep !== range) {
+      throw new ClientGuardError('The server returned an invalid Wolf range release receipt.');
     }
     return reply;
   } catch (cause) {
@@ -8549,8 +8637,8 @@ function aegisEnrichedWarheadViewReply(value: unknown): AegisEnrichedWarheadView
 
 export async function getAegisEnrichedWarheadChoice(): Promise<AegisEnrichedWarheadView> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me || store.me.role !== 'player' || store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new ClientGuardError('Only the active AEGIS Executive Officer may read enriched warheads.');
+  if (!store.session || !store.me || store.me.role !== 'player' || !isAegisBattleSheetConsole(store.me.activeConsoleRoleId)) {
+    throw new ClientGuardError('Only the AEGIS Battle Sheet operator (the Executive Officer, or the Admiral while none is seated) may read enriched warheads.');
   }
   requireFreshSessionAuthority('Reconnect before reading enriched warheads.');
   const sessionId = store.session.id;
@@ -8559,7 +8647,7 @@ export async function getAegisEnrichedWarheadChoice(): Promise<AegisEnrichedWarh
   const call = commandCallable<{ sessionId: string }, unknown>('getAegisEnrichedWarheadChoice');
   const view = aegisEnrichedWarheadViewReply((await call({ sessionId })).data);
   if (!view || view.sessionId !== sessionId) throw new ClientGuardError('The server returned an invalid enriched warhead view.');
-  if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
+  if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint, store.me.activeConsoleRoleId)) {
     throw new ClientGuardError('The Executive Officer authority changed before this response arrived.');
   }
   return view;
@@ -8569,8 +8657,8 @@ export async function commitAegisEnrichedWarheadChoice(
   expectedTurn: number, expectedRevision: number, choice: 'enrich' | 'pass',
 ): Promise<AegisEnrichedWarheadResult> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me || store.me.role !== 'player' || store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new ClientGuardError('Only the active AEGIS Executive Officer may choose enriched warheads.');
+  if (!store.session || !store.me || store.me.role !== 'player' || !isAegisBattleSheetConsole(store.me.activeConsoleRoleId)) {
+    throw new ClientGuardError('Only the AEGIS Battle Sheet operator (the Executive Officer, or the Admiral while none is seated) may choose enriched warheads.');
   }
   requireFreshSessionAuthority('Reconnect before choosing enriched warheads.');
   const sessionId = store.session.id;
@@ -8588,7 +8676,7 @@ export async function commitAegisEnrichedWarheadChoice(
     view.revision !== expectedRevision + 1 || view.choiceStatus !== (choice === 'enrich' ? 'enriched' : 'passed')) {
     throw new ClientGuardError('The server returned an invalid enriched warhead receipt.');
   }
-  if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
+  if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint, store.me.activeConsoleRoleId)) {
     throw new ClientGuardError('The Executive Officer authority changed before this response arrived.');
   }
   return { type: 'aegis-enriched-warhead-result', status: 'committed', sessionId, requestId: payload.requestId,

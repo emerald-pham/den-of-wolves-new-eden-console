@@ -352,6 +352,22 @@ it('refuses a Chacau repair from a Refinery 124 Engineer console a scout taxi ca
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
 });
 
+it('backfills a Chacau repair receipt committed without its facilitator detail once from the bound receipt on replay (#115)', async () => {
+  const detailPath = 'sessions/s1/actionAuditDetails/chacau-1';
+  await repairConsolesFromChacau.run(request(command));
+  const committedDetail = mock.documents.get(detailPath);
+  expect(committedDetail).toMatchObject({ audience: 'facilitator', requestId: 'chacau-1' });
+  // The receipt and audit as a release before the action kept its detail left them.
+  mock.documents.delete(detailPath);
+  mock.set.mockClear();
+
+  await expect(repairConsolesFromChacau.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.documents.get(detailPath)).toEqual(committedDetail);
+  mock.set.mockClear();
+  await expect(repairConsolesFromChacau.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 // #651: a Wolf attack on one part of a split fleet holds only that part. The
 // Chacau reads the phase of its dock, refinery-124 in fleet-1; fleet-2 holds aegis.
 describe('a Chacau repair while a Wolf attack holds one part of a split fleet (#651)', () => {

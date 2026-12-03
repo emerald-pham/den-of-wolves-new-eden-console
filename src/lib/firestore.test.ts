@@ -613,6 +613,23 @@ it('hydrates retained shuttle custody without resurrecting its destroyed-host do
     docking.shuttleId === 'snn-press-shuttle')).toBe(false);
 });
 
+it('hydrates the facilitator record of craft lost with destroyed ships and drops malformed entries (#630)', () => {
+  const session = sessionFrom('lost-craft', {
+    ...sessionData(20),
+    lostShuttles: {
+      'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione',
+        lostAt: '2026-09-21T09:30:00.000Z' },
+      philia: { shuttleId: 'starlight', destroyedHostShipId: 'dione', lostAt: '2026-09-21T09:30:00.000Z' },
+      forged: { shuttleId: 'forged', destroyedHostShipId: 'dione', lostAt: '2026-09-21T09:30:00.000Z' },
+    },
+  });
+  expect(session.lostShuttles).toEqual({
+    'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione',
+      lostAt: '2026-09-21T09:30:00.000Z' },
+  });
+  expect(sessionFrom('none', sessionData(8)).lostShuttles).toEqual({});
+});
+
 it('hydrates pending attack Scrap pickups and drops malformed entries', () => {
   const session = sessionFrom('pickups', {
     ...sessionData(8),
@@ -5851,6 +5868,49 @@ it('projects only complete facilitator automatic-procedure receipts from the ser
   expect(unsubscribeSpies[0]).toHaveBeenCalledTimes(1);
 });
 
+it('keeps automatic receipts in view however many facilitator rulings arrive (#115)', () => {
+  const { callbacks, errors, unsubscribeSpies } = captureSessionListener();
+  vi.mocked(where).mockClear();
+  const onDetails = vi.fn();
+  const stop = subscribeGmActionAuditDetails('s1', onDetails);
+  // Each audience has its own newest-first page, so counter clicks cannot crowd out automatic receipts.
+  expect(callbacks).toHaveLength(2);
+  expect(where).toHaveBeenCalledWith('resolutionSource', 'in', ['server-random', 'server-rules']);
+  expect(where).toHaveBeenCalledWith('resolutionSource', '==', 'facilitator');
+  const base = {
+    schemaVersion: 1, sessionId: 's1', actorUid: 'holder', revision: 2, audience: 'facilitator',
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: '2026-11-14T12:00:00.000Z',
+  };
+  const automatic = {
+    ...base, action: 'blacksmith-repair', requestId: 'repair-1', resolutionSource: 'server-rules',
+    choice: { hostShipId: 'icebreaker' }, result: { status: 'committed' },
+  };
+  const rulings = Array.from({ length: 40 }, (_, index) => ({
+    ...base, action: 'ship-resource-adjustment', requestId: `click-${index}`, resolutionSource: 'facilitator',
+    choice: { shipId: 'aegis', resourceId: 'fuel', delta: 1 }, result: { amount: index },
+  }));
+  const publish = (listener: number, docs: readonly Record<string, unknown>[]) => callbacks[listener]?.({
+    metadata: { fromCache: false },
+    docs: docs.map((data) => ({ id: String(data.requestId), data: () => data })),
+  });
+
+  publish(0, [automatic]);
+  publish(1, rulings);
+  const shown = onDetails.mock.lastCall?.[0] as readonly { requestId: string; resolutionSource: string }[];
+  expect(shown).toHaveLength(41);
+  expect(shown.filter((detail) => detail.resolutionSource === 'facilitator')).toHaveLength(40);
+  expect(shown.map((detail) => detail.requestId)).toContain('repair-1');
+
+  // One audience failing (for example while its index builds) leaves the other in view.
+  errors[1]?.(new Error('index building'));
+  expect((onDetails.mock.lastCall?.[0] as readonly { requestId: string }[]).map((detail) => detail.requestId))
+    .toEqual(['repair-1']);
+  stop();
+  expect(unsubscribeSpies[0]).toHaveBeenCalledTimes(1);
+  expect(unsubscribeSpies[1]).toHaveBeenCalledTimes(1);
+  expect(onDetails).toHaveBeenLastCalledWith([]);
+});
+
 it('reads which ships reached New Eden and drops a malformed closure (#580)', () => {
   const value = sessionFrom('closures', {
     ...sessionData(12),
@@ -6051,6 +6111,40 @@ it('delivers a summary that places AEGIS in the other part of a split fleet (#65
   expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
 });
 
+// #635: a range whose locked dice belong to a former Battle Sheet operator waits on the facilitator.
+it('delivers a summary naming a range held for a former Battle Sheet operator (#635)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['dione', 'icebreaker', 'quellon'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'long-range', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-split', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const summary = { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+    commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+    range: { range: 'long-range', status: 'targets-required', actors: [], actionCount: 1, selectedActionCount: 1,
+      reason: 'lock-holder-not-operator' } };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state, decisionSummary: summary }) });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+
+  // R3-S1: a seated operator who is away or offline still holds the dice, and the summary names them.
+  const away = { ...summary, range: { ...summary.range, actors: [{ uid: 'xo-1', connected: false }],
+    reason: 'lock-holder-away' } };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state, decisionSummary: away }) });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: away }));
+});
+
 // While the fleet is split, the member projection names the reader's part (ticket 644).
 it('hydrates the ships a split fleet part reaches, and nothing for a whole fleet or malformed value', () => {
   expect(sessionFrom('split', { ...sessionData(12), broadcastAudience: { vesselIds: ['aegis', 'dione'] } })
@@ -6058,4 +6152,42 @@ it('hydrates the ships a split fleet part reaches, and nothing for a whole fleet
   expect(sessionFrom('whole', sessionData(12)).broadcastAudience).toBeUndefined();
   expect(sessionFrom('malformed', { ...sessionData(12), broadcastAudience: { vesselIds: ['aegis', 7] } })
     .broadcastAudience).toBeUndefined();
+});
+
+// Table parity C1: the member's discovery projection carries its own part's
+// pursuit receipt. Keep a well-formed one; drop a malformed one without
+// rejecting the rest of the projection.
+it('keeps the part\'s own well-formed pursuit receipt from the discovery projection and drops a malformed one', () => {
+  vi.mocked(doc).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
+  const { callbacks } = captureSessionListener();
+  const firstCall = vi.mocked(onSnapshot).mock.calls.length;
+  const onPlayerDiscovery = vi.fn();
+  subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayerDiscovery, onGmDiscovery: vi.fn(),
+    onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+    sessionSnapshotAuthority: sessionSnapshotAuthorityFor('s1', 'u1'),
+  });
+  const listenerFor = (path: string) => {
+    const index = vi.mocked(onSnapshot).mock.calls.slice(firstCall)
+      .findIndex(([reference]) => (reference as { path?: string } | undefined)?.path === path);
+    return callbacks[index];
+  };
+  listenerFor('sessions/s1')?.(sessionSnapshot(liveTurnData(2, 'lifted', { pursuitGroups: { 'fleet-1': 8 } }), false));
+  const receipt = { cause: 'cycle', scoreBefore: 1, scoreAfter: 8, distanceBefore: 6, distanceAfter: 1,
+    cycleRise: 2, shipLeftPlay: true };
+  const discovery = (pursuitChange: unknown, revision: number) => {
+    const fields: Record<string, unknown> = { groupId: 'fleet-1', shipId: 'aegis', currentCoordinate: '1413',
+      knownCoordinates: ['0000', '1413'], knownSystems: { 'system-01': '0000' },
+      pursuitDistance: 1, pursuitValue: 8, pursuitChange, navigationLogs: [], revision };
+    return { metadata: { fromCache: false }, exists: () => true, data: () => fields,
+      get: (field: string) => fields[field] };
+  };
+  const discoveryListener = listenerFor('sessions/s1/playerDiscoveries/u1');
+
+  discoveryListener?.(discovery(receipt, 3));
+  expect(onPlayerDiscovery).toHaveBeenLastCalledWith(expect.objectContaining({ pursuitValue: 8, pursuitChange: receipt }));
+  discoveryListener?.(discovery({ ...receipt, groupId: 'fleet-2' }, 4));
+  expect(onPlayerDiscovery).toHaveBeenLastCalledWith(expect.objectContaining({ pursuitValue: 8, revision: 4 }));
+  expect(onPlayerDiscovery.mock.lastCall?.[0]).not.toHaveProperty('pursuitChange');
+  vi.mocked(doc).mockReset();
 });

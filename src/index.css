@@ -3021,6 +3021,7 @@ body {
     max(0.75rem, env(safe-area-inset-right)) +
     var(--ship-plot-widget-size) + clamp(1.5rem, 4vw, 3rem)
   );
+  padding-bottom: calc(2rem + var(--cic-notice-clearance, 0px));
 }
 
 .ship-role-select .session-mode__panel {
@@ -3061,6 +3062,9 @@ body {
   min-height: 100dvh;
   margin: 0 auto;
   padding: clamp(6rem, 12vh, 8rem) clamp(1rem, 4vw, 3rem) 3rem;
+  /* The station-loss notice stays up while the player chooses: every station
+     can scroll clear of it (candidate 461, story 49). */
+  padding-bottom: calc(3rem + var(--cic-notice-clearance, 0px));
 }
 
 .fleet-roster__header {
@@ -3561,6 +3565,28 @@ body {
 .ship-console__privacy-controls .cic-action-button {
   justify-self: start;
   text-align: left;
+}
+
+/* Table parity C2: craft lost with a destroyed ship of the reader's part. */
+.ship-console__lost-craft {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border-color: color-mix(in srgb, var(--ship-accent) 55%, var(--cic-rule));
+  background: color-mix(in srgb, var(--cic-void) 94%, transparent);
+}
+
+.ship-console__lost-craft p,
+.ship-console__lost-craft ul {
+  margin: 0;
+}
+
+.ship-console__lost-craft ul {
+  display: grid;
+  gap: 0.35rem;
+  padding-left: 1.1rem;
+  overflow-wrap: anywhere;
 }
 
 /* Commissar replacement action ---------------------------------- */
@@ -4380,6 +4406,17 @@ body {
 }
 
 .pursuit-tracker__metric--map strong { color: var(--cic-cyan-hot); }
+
+/* Table parity C1: the part's last pursuit recalculation, read as a calculation receipt. */
+.pursuit-tracker__receipt {
+  margin: 0;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--cic-rule);
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 
 .pursuit-tracker__metric--map {
   align-items: baseline;

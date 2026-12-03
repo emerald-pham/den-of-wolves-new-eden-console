@@ -328,6 +328,19 @@ it('writes an explicit zero mission-deck cursor required by the private pre-deal
   );
 });
 
+// #629: a score's credited distance belongs to the score it was recorded with, so starting the
+// game resets both; no distance credited before the start can survive into Cycle 1.
+it('clears every credited pursuit distance when it sets the starting pursuit (#629)', async () => {
+  await startGame.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'start-credits', expectedSetupRevision: 0,
+  }));
+  expect(mock.set).toHaveBeenCalledWith(
+    expect.objectContaining({ path: 'sessions/s1/serverState/navigation' }),
+    expect.objectContaining({ pursuitGroups: { 'fleet-1': 2 }, pursuitGroupDistances: 'delete-field' }),
+    { merge: true },
+  );
+});
+
 it('starts a fully staffed roster in one transaction with locked setup, Turn 1, and pursuit 2', async () => {
   await expect(startGame.run(request({
     sessionId: 's1', instanceId: 'bridge', requestId: 'start-1', expectedSetupRevision: 0,

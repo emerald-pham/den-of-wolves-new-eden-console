@@ -425,3 +425,19 @@ it('refuses a first cargo transfer request from a caller who does not hold the c
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.documents.has('sessions/s1/commandReceipts/first-from-non-holder')).toBe(false);
 });
+
+it('backfills a shuttle cargo transfer receipt committed without its facilitator detail once from the bound receipt on replay (#115)', async () => {
+  const detailPath = 'sessions/s1/actionAuditDetails/cargo-1';
+  await transferShuttleCargoCommand.run(request(command));
+  const committedDetail = mock.documents.get(detailPath);
+  expect(committedDetail).toMatchObject({ audience: 'facilitator', requestId: 'cargo-1' });
+  // The receipt and audit as a release before the action kept its detail left them.
+  mock.documents.delete(detailPath);
+  mock.set.mockClear();
+
+  await expect(transferShuttleCargoCommand.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.documents.get(detailPath)).toEqual(committedDetail);
+  mock.set.mockClear();
+  await expect(transferShuttleCargoCommand.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+  expect(mock.set).not.toHaveBeenCalled();
+});

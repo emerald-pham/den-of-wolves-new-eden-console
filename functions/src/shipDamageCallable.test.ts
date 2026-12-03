@@ -726,14 +726,14 @@ it('#611 destroys Dione carrying the SNN Press shuttle nobody holds and parks it
     type: 'unheld-craft-at-destroyed-host', shipId: 'dione', eventId: 'damage-destroyed-dione',
     unheldCraftAtDestroyedHosts: {
       parked: [expect.objectContaining({ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis' })],
-      stranded: [],
+      lost: [],
     },
   }));
 });
 
 // b2srvfix finding 7: a ship that has left play (here, crossed the Ring to New
 // Eden) is no host for a craft parked off a wreck.
-it('does not park an unheld craft on a ship of the group that has left play', async () => {
+it('does not park an unheld craft on a ship of the group that has left play, so it is lost with the wreck (#630)', async () => {
   mock.grantShip = 'dione';
   mock.damage = {
     dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(card => card.systemId), destroyed: false },
@@ -748,9 +748,10 @@ it('does not park an unheld craft on a ship of the group that has left play', as
     .resolves.toMatchObject({ destroyed: true });
 
   const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
-  expect(session.shuttleDockings).toEqual([{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }]);
+  // #630: with no living legal host in its group the craft is lost with the ship, never left docked at the wreck.
+  expect(session.shuttleDockings).toEqual([]);
   expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/unheld.damage-destroyed-dione', expect.objectContaining({
-    unheldCraftAtDestroyedHosts: { parked: [], stranded: ['snn-press-shuttle'] },
+    unheldCraftAtDestroyedHosts: { parked: [], lost: ['snn-press-shuttle'] },
   }));
 });
 
@@ -1028,7 +1029,7 @@ it.each(['aegis', 'capybara'])('repairs all %s damage and restores its deck with
   mock.grantShip = shipId;
   const { repairAllShipDamage } = await import('./index');
   mock.damage = { [shipId]: { damagedSystemIds: ['reactor'], destroyed: true } };
-  await repairAllShipDamage.run(request({ ...data, shipId }));
+  await repairAllShipDamage.run(damageRequest({ ...data, shipId }));
   expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
     [`shipDamage.${shipId}`]: { damagedSystemIds: [], destroyed: false }, updatedAt: 'server-time',
     [`vesselActionRevisions.${shipId}`]: 1,
@@ -1039,7 +1040,7 @@ it('writes a metadata-only facilitator audit with repair, event, and receipt in 
   const { repairAllShipDamage } = await import('./index');
   const requestId = 'repair-audit-1';
 
-  await expect(repairAllShipDamage.run(request({ ...data, requestId }))).resolves.toMatchObject({
+  await expect(repairAllShipDamage.run(damageRequest({ ...data, requestId }))).resolves.toMatchObject({
     repaired: true, revision: 1, idempotencyKey: requestId,
   });
 
@@ -1291,7 +1292,7 @@ const DAMAGE_ACTIONS = [
   ['addShipDamage', () => addShipDamage.run(damageRequest({ ...data, requestId: 'escape-damage' }))],
   ['repairAllShipDamage', async () => {
     const { repairAllShipDamage } = await import('./index');
-    return repairAllShipDamage.run(request({ ...data, requestId: 'escape-repair' }));
+    return repairAllShipDamage.run(damageRequest({ ...data, requestId: 'escape-repair' }));
   }],
 ] as const;
 
@@ -1410,4 +1411,56 @@ it('shows the facilitator the Nebula die and the crew its result when damage set
   expect(sessionDebriefProjection(terminal.debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true })).toMatchObject({
     candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-2',
       rolls: expect.arrayContaining([{ id: 'dione-die', face: 4, result: 'success', audience: 'gm' }]) })]) } });
+});
+
+it('keeps the GM repair ruling and the committed repair in one facilitator-only detail receipt (#115)', async () => {
+  const { repairAllShipDamage } = await import('./index');
+  const requestId = 'repair-detail-1';
+  const committed = await repairAllShipDamage.run(request({ ...data, requestId, expectedRevision: 0 }));
+  expect(mock.set).toHaveBeenCalledWith(`sessions/s1/actionAuditDetails/${requestId}`, {
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'repair-damage', requestId,
+    revision: 1, resolutionSource: 'facilitator', audience: 'facilitator',
+    choice: { shipId: 'aegis' },
+    result: committed,
+    redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+  });
+});
+
+it('backfills an add-damage receipt committed without its facilitator detail once from the bound receipt on replay (#115)', async () => {
+  const requestId = 'damage-backfill';
+  const detailPath = `sessions/s1/actionAuditDetails/${requestId}`;
+  const stored = new Map<string, Record<string, unknown>>();
+  mock.set.mockImplementation((path: string, fields: Record<string, unknown>) => { stored.set(path, fields); });
+  const baseGet = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (path: string) => {
+    const fields = stored.get(path);
+    if (fields) return snapshot(fields);
+    return path.includes('/actionAuditDetails/') ? snapshot({}, false) : baseGet(path);
+  });
+  const command = damageRequest({ ...data, requestId, expectedRevision: 0 });
+  await addShipDamage.run(command);
+  const committedDetail = stored.get(detailPath);
+  expect(committedDetail).toMatchObject({ audience: 'facilitator', requestId });
+
+  // The session as that draw left it, with the receipt and audit but no detail.
+  mock.vesselActionRevisions = { aegis: 1 };
+  stored.delete(detailPath);
+  mock.set.mockClear(); mock.update.mockClear(); mock.randomInt.mockClear();
+  await addShipDamage.run(command);
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set.mock.calls).toEqual([[detailPath, committedDetail]]);
+  mock.set.mockClear();
+  await addShipDamage.run(command);
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #115 (P635): a new repair names the vessel revision it was written against.
+it('refuses a new repairAllShipDamage that omits its expected revision, before any write', async () => {
+  const { repairAllShipDamage } = await import('./index');
+  await expect(repairAllShipDamage.run(request({ ...data, requestId: 'no-revision-repair' }))).rejects.toMatchObject({
+    code: 'invalid-argument', details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });

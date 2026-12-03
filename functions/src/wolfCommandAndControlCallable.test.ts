@@ -71,6 +71,7 @@ import {
   getAegisCommandAndControl,
   launchDioneMaliades,
   passAegisCommandAndControl,
+  recheckWolfAttackHold,
 } from './index';
 
 const firstTurnCards = [
@@ -656,6 +657,56 @@ it('#611 holds targeting on a malformed Dione maintenance record and tells the f
   });
 });
 
+// #624: the attack lifecycle runs only on attack and player writes, so fixing a
+// targeting hold's cause on the session record did not release it. The
+// facilitator's Re-check runs the lifecycle at once; only a verified
+// facilitator may, and only while a hold stands at the current revision.
+it('#624 releases a targeting hold when the facilitator re-checks it after its cause is fixed', async () => {
+  currentGame({ commander: false });
+  makeMaliadesLaunchable();
+  const group = mock.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  mock.documents.set('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...(group.memberUids as string[]), 'dione-1'],
+    memberShipIds: { ...(group.memberShipIds as Fields), 'dione-1': 'dione' } });
+  mock.documents.set('sessions/s1/players/dione-1', { ...mock.documents.get('sessions/s1/players/dione-1')!,
+    fleetGroupId: 'fleet-1' });
+  const sessionFields = mock.documents.get('sessions/s1')!;
+  const dione = { turn: 1, step: 7, revision: 9, results: { '5': 'Reactor powered up.' }, refuelled: [] };
+  mock.documents.set('sessions/s1', { ...sessionFields, maintenanceCycles: {
+    ...(sessionFields.maintenanceCycles as Fields), dione: { ...dione, charges: 'fighter-bay' },
+  } });
+  await passAegisCommandAndControl.run(request({
+    sessionId: 's1', requestId: 'pass-cnc-624', expectedTurn: 1, expectedRevision: 1,
+  }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const held = structuredClone(mock.documents.get('sessions/s1/wolfAttackState/current')!);
+  expect(held).toMatchObject({ currentStep: 'targeting', resolutionBlocker: { step: 'targeting' } });
+  player('gm-1', { role: 'gm' });
+  put('sessions/s1/gmInstances/gm-1', { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+
+  // Only a verified facilitator may re-check; a refusal and a re-check with the cause unfixed change nothing.
+  await expect(recheckWolfAttackHold.run(request({ sessionId: 's1', instanceId: 'gm-1',
+    expectedRevision: held.revision }, 'xo-1'))).rejects.toMatchObject({ code: 'permission-denied',
+    message: expect.stringMatching(/active facilitator instance/i) });
+  await expect(recheckWolfAttackHold.run(request({ sessionId: 's1', instanceId: 'gm-1',
+    expectedRevision: held.revision }, 'gm-1'))).resolves.toMatchObject({ status: 'held' });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toEqual(held);
+
+  // The cause is corrected out of band; the re-check releases the hold.
+  const fixed = mock.documents.get('sessions/s1')!;
+  mock.documents.set('sessions/s1', { ...fixed, maintenanceCycles: {
+    ...(fixed.maintenanceCycles as Fields), dione: { ...dione, charges: [] },
+  } });
+  await expect(recheckWolfAttackHold.run(request({ sessionId: 's1', instanceId: 'gm-1',
+    expectedRevision: held.revision }, 'gm-1'))).resolves.toMatchObject({ status: 'released' });
+  const released = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(released.revision).toBeGreaterThan(held.revision as number);
+  expect((released.resolutionBlocker as Fields | undefined)?.revision).not.toBe(released.revision);
+  // That attack write fires the lifecycle trigger in production, which finishes targeting.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.currentStep).not.toBe('targeting');
+});
+
 it.each([
   ['uncharged', { maintenanceCycles: { aegis: {
     turn: 1, step: 7, revision: 2, results: { '5': 'Reactor powered up.' }, charges: [], refuelled: [],
@@ -676,6 +727,23 @@ it.each([
       status: 'unavailable', reason,
     });
   });
+
+// #629: a targeting completion records `undamaged` only when C&C was charged, undamaged and
+// operated with nothing to redirect: the attack had no targets. The current writer never reaches
+// it (a receipt needs at least one roll), so the record is a stored or earlier one; the summary
+// must still name it truthfully.
+it('#629 after targeting, the facilitator summary says C&C had no targets for an undamaged completion', async () => {
+  currentGame({ commander: false });
+  attackState({ currentStep: 'long-range', revision: 2,
+    targetingCompletion: { turn: 1, revision: 2, status: 'no-commander', commandAndControl: 'undamaged' } });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect((state.decisionSummary as Fields | undefined)?.commandAndControl).toMatchObject({
+    status: 'not-needed', reason: 'no-targets',
+  });
+});
 
 // #628 owner decision (2026-12-01): the Admiral operates the AEGIS Battle Sheet
 // whenever no Executive Officer is seated.

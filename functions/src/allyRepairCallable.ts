@@ -317,6 +317,7 @@ export const repairConsolesFromAlly = onCall<{
       audit: {
         action: 'ally-repair',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as AllyRepairReply).repairRevision),
+        detail: (reply) => ({ choice: fingerprint.payload, result: reply }),
       },
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: (): CommandStepResult<AllyRepairReply | AllyRepairCallableStaleReply> => {
@@ -360,7 +361,6 @@ export const repairConsolesFromAlly = onCall<{
             revision: reply.repairRevision,
             actorRoleId: actionAuditActorRoleId(actor),
             phase: 'active',
-            detail: { choice: fingerprint.payload, result: reply },
           },
         };
       },

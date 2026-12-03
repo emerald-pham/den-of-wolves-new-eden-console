@@ -1014,6 +1014,7 @@ describe('Prompt 020 production lobby-to-Team-Phase composition', () => {
       resourceId: 'scrap',
       delta: 1,
       requestId: 'inactive-counter',
+      expectedRevision: 0,
     }, base.ownerUid))).rejects.toMatchObject({ code: 'failed-precondition' });
 
     mock.reset();
@@ -1025,6 +1026,7 @@ describe('Prompt 020 production lobby-to-Team-Phase composition', () => {
       resourceId: 'scrap',
       delta: 1,
       requestId: 'active-counter',
+      expectedRevision: 0,
     }, expansion.ownerUid))).resolves.toMatchObject({ amount: 4 });
   });
 
@@ -1037,6 +1039,7 @@ describe('Prompt 020 production lobby-to-Team-Phase composition', () => {
       resourceId: 'fuel',
       delta: 1,
       requestId: 'vessel-replay-1',
+      expectedRevision: 0,
     };
     const committed = await adjustShipResource.run(request(command, base.ownerUid));
     expect(committed).toMatchObject({

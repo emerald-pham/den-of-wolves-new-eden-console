@@ -76,7 +76,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       const grant = async shipId => db.doc(`sessions/${id}/gmInstances/bridge/private/shipConsoleWriteGrant`).set({
         type: 'gm-ship-console-write-grant', sessionId: id, instanceId: 'bridge', uid: gm, shipId, grantedAt: now });
       await grant('aegis');
-      const first = request(gm, { sessionId: id, instanceId: 'bridge', shipId: 'aegis', destination: firstDestination, requestId: 'first-jump' });
+      const first = request(gm, { sessionId: id, instanceId: 'bridge', shipId: 'aegis', destination: firstDestination, requestId: 'first-jump', expectedRevision: 0 });
       const replies = await Promise.all([jumpShip.run(first), jumpShip.run(first)]);
       assert.deepEqual(replies[0], replies[1]);
       assert.equal(replies[0].status, 'jumped');
@@ -95,7 +95,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       const pursuitBefore = (await navRef.get()).get('pursuitGroups');
       assert.equal((await db.doc(`sessions/${id}/players/${bob}`).get()).get('fleetGroupId'), 'fleet-2');
       await grant('icebreaker');
-      const second = request(gm, { sessionId: id, instanceId: 'bridge', shipId: 'icebreaker', destination: secondDestination, requestId: 'second-jump' });
+      const second = request(gm, { sessionId: id, instanceId: 'bridge', shipId: 'icebreaker', destination: secondDestination, requestId: 'second-jump', expectedRevision: 0 });
       const moved = await jumpShip.run(second);
       assert.equal(moved.status, 'jumped');
       const afterSecond = (await navRef.get()).data();

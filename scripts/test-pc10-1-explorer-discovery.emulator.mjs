@@ -321,7 +321,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
     const aegis = () => jumpShip.run(call(players.admiral,
       { sessionId: id, shipId: 'aegis', destination: '4888', requestId: 'race-aegis', expectedRevision: 0, emergency: false }));
     const move = (uid) => moveShipToLocation.run(call(uid,
-      { sessionId: id, instanceId: 'gm-browser', shipId: 'dione', destination: '4888', requestId: 'race-dione' }));
+      { sessionId: id, instanceId: 'gm-browser', shipId: 'dione', destination: '4888', requestId: 'race-dione', expectedRevision: 0 }));
     try {
       // Only a live facilitator may use the chart move.
       for (const actor of [players.admiral, players.dione, players.explorer]) {

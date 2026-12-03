@@ -380,6 +380,10 @@ export interface CommunicationError {
   readonly retryAfterSeconds?: number;
   /** A queued action was not completed while the reselect instruction was up. */
   readonly queuedCommandNotCompleted?: true;
+  /** One such action was queued after this notice was raised, or when is unknown (#461 story 48). */
+  readonly queuedAfterChange?: true;
+  /** When the reselect instruction was raised. */
+  readonly issuedAt?: string;
 }
 
 /**
@@ -470,7 +474,8 @@ interface SessionState {
    * without replacing it. Returns false when no reselect instruction is up, so
    * the caller reports the problem on its own.
    */
-  markQueuedCommandNotCompleted: () => boolean;
+  /** `queuedAt` is when the action that was not completed was queued. */
+  markQueuedCommandNotCompleted: (queuedAt?: string) => boolean;
   setMode: (mode: ConsoleMode | null) => void;
   setLastRoute: (lastRoute: string | null) => void;
   setConnection: (connection: SessionState['connection']) => void;
@@ -689,11 +694,19 @@ export const useSessionStore = create<SessionState>()(
           pendingCommands: state.pendingCommands.filter((command) => command.id !== id),
         })),
       setCommunicationError: (communicationError) => set({ communicationError }),
-      markQueuedCommandNotCompleted: () => {
+      markQueuedCommandNotCompleted: (queuedAt) => {
         const notice = get().communicationError;
         if (notice?.kind !== 'station-selection-required') return false;
-        if (!notice.queuedCommandNotCompleted) {
-          set({ communicationError: { ...notice, queuedCommandNotCompleted: true } });
+        const queuedTime = queuedAt === undefined ? Number.NaN : Date.parse(queuedAt);
+        const issuedTime = notice.issuedAt === undefined ? Number.NaN : Date.parse(notice.issuedAt);
+        // Only an action known to predate the notice is "from before the change".
+        const queuedAfterChange = !(queuedTime < issuedTime);
+        if (!notice.queuedCommandNotCompleted || (queuedAfterChange && !notice.queuedAfterChange)) {
+          set({ communicationError: {
+            ...notice,
+            queuedCommandNotCompleted: true,
+            ...(queuedAfterChange || notice.queuedAfterChange ? { queuedAfterChange: true } : {}),
+          } });
         }
         return true;
       },

@@ -160,6 +160,16 @@ describe('action admission declarations', () => {
     }
   });
 
+  it('requires an expected revision from the nine vessel commands that once made it optional (#115)', () => {
+    const vesselCommands = [
+      'adjustShipPopulation', 'adjustShipResource', 'adjustShipUnrest', 'dismissPopulationAlert',
+      'dismissUnrestAlert', 'jumpShip', 'moveShipToLocation', 'repairAllShipDamage', 'setShipConsoleLock',
+    ] as const;
+    for (const name of vesselCommands) expect(ACTION_ADMISSION[name].revision, name).toBe('required');
+    const rules: readonly string[] = Object.values(ACTION_ADMISSION).map((row) => row.revision);
+    expect(rules, 'no row keeps the retired legacy-optional rule').not.toContain('legacy-optional');
+  });
+
   it('gives every row an actor path, a Wolf attack hold and a revision rule', () => {
     for (const [name, declared] of Object.entries(ACTION_ADMISSION)) {
       const row: typeof declared & { trigger?: string } = declared;

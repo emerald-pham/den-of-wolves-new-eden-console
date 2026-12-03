@@ -17,8 +17,9 @@ import type { ActorRequirement } from './actor';
  *   the attack keeps airspace restricted); an `exception` names the action's
  *   own attack predicate.
  * - `revision`: `required` refuses a missing or mismatched expected revision
- *   (a stored stale reply with no write counts as refused);
- *   `legacy-optional` compares it only when the client sends one;
+ *   (a stored stale reply with no write counts as refused); an exact replay
+ *   of a stored receipt is answered before this check, so a receipt stored
+ *   without a revision still replays;
  *   `not-applicable` carries none.
  * - `openQuestion` records where this action disagrees with actions of the
  *   same kind. Behaviour is unchanged; see PRODUCT_MILESTONE_ASSUMPTIONS.md
@@ -72,7 +73,7 @@ export type AdmissionPath = readonly ActorRequirement[];
 
 export type WolfAttackHold = 'holds' | 'allowed' | Readonly<{ exception: string }>;
 
-export type RevisionRule = 'required' | 'legacy-optional' | 'not-applicable';
+export type RevisionRule = 'required' | 'not-applicable';
 
 export type ActionAdmissionDeclaration = Readonly<{
   actor: readonly AdmissionPath[];
@@ -184,7 +185,7 @@ export const ACTION_ADMISSION = {
     // An escaping player hears the escape refusal before the facilitator one.
     actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true; no scoped GM ship write ' +
       'grant.',
@@ -193,7 +194,7 @@ export const ACTION_ADMISSION = {
     // An escaping player hears the escape refusal before the facilitator one.
     actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true (canAdjustShipCounter requires ' +
       'gm role plus instanceId); no scoped GM ship write grant required; ship must be active in ' +
@@ -203,7 +204,7 @@ export const ACTION_ADMISSION = {
     // An escaping player hears the escape refusal before the facilitator one.
     actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true; no scoped GM ship write ' +
       'grant; blocked while the GM unrest alert is undismissed.',
@@ -256,6 +257,24 @@ export const ACTION_ADMISSION = {
     callSite: 'Runs on each write of the session\'s Wolf attack state; re-reads the session and attack in its ' +
       'transaction and advances a step only while the attack\'s turn and revision match the live session in its ' +
       'restricted airspace phase with no timer pause, otherwise it changes nothing.',
+  },
+  releaseWolfRangeLock: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: { exception: 'Requires the declared attack at the requested range step, its dice locked by ' +
+      'a former operator while nobody operates the AEGIS Battle Sheet or is entitled to: a seated operator away ' +
+      'from the console still blocks it (#635, 635-A2, R2-S1).' },
+    revision: 'required',
+    revisionFields: ['expectedTurn', 'expectedRevision'],
+    callSite: 'Session phase must be active. Resolves the locked dice with no target assignment (635-A2); ' +
+      'targets a launched source committed for itself stand.',
+  },
+  recheckWolfAttackHold: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: { exception: 'Requires a declared attack whose hold stands at its current revision (#624).' },
+    revision: 'required',
+    revisionFields: ['expectedRevision'],
+    callSite: 'Session phase must be active. Writes nothing itself; after its transaction it runs the Wolf ' +
+      'attack lifecycle, which advances the attack or leaves the same hold, recorded once (#624).',
   },
   advanceWolfAttackToLongRange: {
     actor: [['active-player', 'verified-facilitator']],
@@ -982,7 +1001,7 @@ export const ACTION_ADMISSION = {
   dismissPopulationAlert: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true; instanceId required; no ' +
       'scoped GM ship write grant.',
@@ -1003,7 +1022,7 @@ export const ACTION_ADMISSION = {
   dismissUnrestAlert: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only through the declared facilitator path; instanceId required by the ' +
       'request guard; the ship must be active in the session; no scoped GM ship write grant.',
@@ -1472,7 +1491,7 @@ export const ACTION_ADMISSION = {
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'holds',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Non-GM path needs an active configured console role aboard the named ship (any ' +
       'ship role, not a specific station) and refuses a pending replacement or historical ' +
@@ -1485,7 +1504,9 @@ export const ACTION_ADMISSION = {
       'bypass it.',
     handlerAuthorization: 'Before the receipt: a non-facilitator needs a configured active role aboard ' +
       'the named ship that its replacement still allows, with no pending replacement (a mutinous ship ' +
-      'may still jump); a GM needs the scoped GM ship console write grant for that ship.',
+      'may still jump); a GM needs the scoped GM ship console write grant for that ship. The single-player ' +
+      'Demo refusal then runs in authorize, after the declared actor and crew authority and before the ' +
+      'receipt, so a Demo replay is refused too (#481).',
   },
   jumpSmallShip: {
     // The split-out jump module receives the caller's authority as the
@@ -1633,13 +1654,15 @@ export const ACTION_ADMISSION = {
     // An escaping player hears the escape refusal before the facilitator one.
     actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'holds',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only (canAdjustShipCounter with gmOnly=true) without a scoped ship write grant; ' +
       'ship must be active; facilitator movement action phase; refused in single-player demo; stale ' +
       'revision returns a stale envelope without mutating.',
     openQuestion: 'Unlike jumpShip and setShipConsoleLock, the GM path here does not require the ' +
       'scoped gm ship console write grant.',
+    handlerAuthorization: 'The single-player Demo refusal runs in authorize, after the declared actor and ' +
+      'before the receipt, so a Demo replay is refused too (#481).',
   },
   openPrivateMissionDiscards: {
     actor: [['active-player', 'verified-facilitator']],
@@ -2036,13 +2059,11 @@ export const ACTION_ADMISSION = {
     // An escaping player hears the escape refusal before the facilitator one.
     actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true with a scoped GM ship write ' +
       'grant.',
     handlerAuthorization: HANDLER_AUTHORIZATION.GM_SHIP_WRITE_GRANT,
-    openQuestion: 'addShipDamage requires expectedRevision on new commands, but ' +
-      'repairAllShipDamage still accepts a new command without it.',
   },
   repairConsolesFromAlly: {
     // An escaping holder hears the Ally permission refusal, which the shared
@@ -2750,7 +2771,7 @@ export const ACTION_ADMISSION = {
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'allowed',
-    revision: 'legacy-optional',
+    revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Not GM-only: any active configured console role aboard the named ship may lock or ' +
       'unlock it (requireUsableShip applies); GM path needs the scoped GM ship console write grant; ' +
@@ -2952,12 +2973,14 @@ export const ACTION_ADMISSION = {
       'quarantine limit (#595), requireShipInPlay refuses a handoff or reclaim that would dock the shuttle at a ship out of the ' +
       'fleet\'s play; a shuttle already docked there may still be handed to a ship in play (#598).' +
       ' While the fleet is split (#647), a reclaim or hand-off needs the craft\'s current dock, its new dock and the new holder in the owner\'s current part of the fleet.' +
-      ' While a Wolf attack holds another part of a split fleet (#651), a transfer runs where the shuttle\'s dock is outside that part, and a reclaim where its previous and new hosts both are.',
+      ' While a Wolf attack holds another part of a split fleet (#651), a transfer runs where the shuttle\'s dock is outside that part, and a reclaim where its previous and new hosts both are.' +
+      ' A hold\'s remedy changes custody only, so its recipient needs no ship the craft could dock at (#624).',
     openQuestion: 'The printed owner role, not the current control holder, is the player who may ' +
       'transfer control.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement, a player presenting a GM ' +
       'instance (permission-denied), an unavailable or ambiguous printed owner (failed-precondition), then a ' +
-      'player who is not that printed owner (permission-denied).',
+      'player who is not that printed owner (permission-denied). A verified facilitator\'s reclaim of a craft ' +
+      'whose printed owner role nobody holds is admitted and leaves the craft with no custody, as it starts (#624).',
   },
   transferVipCard: {
     actor: [['active-player', 'player-role'], ['active-player', 'verified-facilitator']],

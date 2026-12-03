@@ -31,7 +31,8 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  *    run the action's own authorization for anything its row cannot express;
  * 2. read the command receipt and its standardized audit;
  * 3. recognise a retry, refusing a foreign actor or a changed command;
- * 4. on replay, validate the audit or backfill a missing one;
+ * 4. on replay, validate the audit or backfill a missing one, then backfill a
+ *    missing facilitator detail the action declares;
  * 5. refuse an audit, or a record the action writes beside its receipt, that
  *    has no bound receipt (an action outside the audit contract reads no audit);
  * 6. run the action's call-site preconditions, then its declared Wolf-attack
@@ -352,6 +353,18 @@ export type CommandLegacyReceipt<R> = Readonly<{
 export type CommandAudit<R> = Readonly<{
   action: ActionAuditAction;
   classifyReplay(reply: R): CommandReplayAudit;
+  /**
+   * The facilitator detail the action derives from its own request and
+   * committed reply (#115). The envelope writes it with a commit, and an exact
+   * committed replay whose audit is confirmed or backfilled adds a missing one
+   * once from the bound receipt, so receipts committed before the action kept
+   * its detail gain it. A step may still return its own detail, which the
+   * commit writes instead, when it holds values the reply does not (such as a
+   * calculation the action also stores beside its receipt); the declaration
+   * then rebuilds that detail on replay, or answers `undefined` when it cannot,
+   * and the missing detail stays absent.
+   */
+  detail?: (reply: R) => ActionAuditDetail | undefined;
 }>;
 
 export type CommandReceiptOutcome<R> = Readonly<{
@@ -499,12 +512,10 @@ function enforceDeclaredRevision<R>(
   const fields = declaredRevisionFields(row, admission).filter(([, field]) => !field.beforeReceipt);
   const expected = revision.expected === undefined ? fingerprintExpected : revision.expected;
   const kind = revision.unstored ? 'stale-unstored' : 'stale';
-  if (expected !== null || row.revision !== 'legacy-optional') {
-    if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
-      throw admissionDenied('missing-revision');
-    }
-    if (expected !== revision.current) return { kind, reply: revision.stale() };
+  if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
+    throw admissionDenied('missing-revision');
   }
+  if (expected !== revision.current) return { kind, reply: revision.stale() };
   const moved = fields.find(([, field]) => field.expected !== field.current)?.[1];
   if (!moved) return undefined;
   return { kind, reply: moved.stale ? moved.stale() : revision.stale() };
@@ -733,13 +744,14 @@ async function runEnvelope<R>(
   const bound = { ...fingerprint, sessionId };
   const receiptRef = db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
+  const detailRef = db.doc(`sessions/${sessionId}/actionAuditDetails/${requestId}`);
   const audited = input.audit;
   const unboundPaths = input.unboundRecords ?? [];
   const revisionKeyedPaths = input.revisionKeyedUnboundRecords ?? [];
   const legacyPaths = input.legacyRequestIds ? legacyCommandPaths(sessionId, requestId) : [];
   const ownLegacy = input.legacyReceipt;
   // An action with no standardized audit never reads one, as before the module.
-  const [[receipt, unbound, legacy, ownLegacyReceipt, revisionKeyedUnbound], audit, attack] = await Promise.all([
+  const [[receipt, unbound, legacy, ownLegacyReceipt, revisionKeyedUnbound], audit, attack, detail] = await Promise.all([
     Promise.all([
       reader.get(receiptRef),
       Promise.all(unboundPaths.map((path) => reader.get(db.doc(path)))),
@@ -751,6 +763,8 @@ async function runEnvelope<R>(
     row.wolfAttack === 'allowed' || (!writer && !input.checkNew)
       ? Promise.resolve(undefined)
       : reader.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
+    // Only an action that declares its detail reads it, to backfill a missing one on replay.
+    input.audit?.detail ? reader.get(detailRef) : Promise.resolve(undefined),
   ]);
 
   const allowedLegacy = new Set([
@@ -775,7 +789,10 @@ async function runEnvelope<R>(
     const reply = receipt.get(input.resultField ?? 'result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
     await input.receiptFields?.replay?.(receipt, reply);
-    if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, input.createdAt)) {
+    // A backfill keeps the time its command was committed, not this retry's (#115).
+    const committedAt = receipt.get('createdAt') ?? input.createdAt;
+    if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, committedAt,
+      detail === undefined ? undefined : { reference: detailRef, snapshot: detail })) {
       return undefined;
     }
     return { outcome: 'replayed', reply: input.replayed ? input.replayed(reply, receipt.get('createdAt')) : reply };
@@ -807,14 +824,12 @@ async function runEnvelope<R>(
     if (input.audit && result.audit) {
       tx.set(auditRef, auditRecord(bound, input.audit.action, result.audit, input.createdAt));
     }
-    if (input.audit && result.audit?.detail) {
-      tx.set(
-        db.doc(`sessions/${sessionId}/actionAuditDetails/${requestId}`),
-        buildActionAuditDetailRecord({
-          sessionId, actorUid: fingerprint.actorUid, action: input.audit.action, requestId,
-          revision: result.audit.revision,
-        }, result.audit.detail, input.createdAt),
-      );
+    const committedDetail = result.audit?.detail ?? (result.audit ? input.audit?.detail?.(result.reply) : undefined);
+    if (input.audit && result.audit && committedDetail) {
+      tx.set(detailRef, buildActionAuditDetailRecord({
+        sessionId, actorUid: fingerprint.actorUid, action: input.audit.action, requestId,
+        revision: result.audit.revision,
+      }, committedDetail, input.createdAt));
     }
   }
   if (result.kind === 'commit' && result.receipt === 'none') return { outcome: 'committed', reply: result.reply };
@@ -852,7 +867,10 @@ function writeReceipt<R>(
   tx.create(receiptRef, fields);
 }
 
-/** Confirm or backfill a replay's audit; false when a preflight would have to write. */
+/**
+ * Confirm or backfill a replay's audit, then backfill a declared detail it
+ * lacks; false when a preflight would have to write.
+ */
 function replayAudit<R>(
   tx: CommandReceiptTransaction | undefined,
   auditRef: unknown,
@@ -862,6 +880,7 @@ function replayAudit<R>(
   label: string,
   reply: R,
   createdAt: unknown,
+  detail?: Readonly<{ reference: unknown; snapshot: CommandReceiptSnapshot }>,
 ): boolean {
   const classification = audited.classifyReplay(reply);
   if (classification.kind === 'mismatch') {
@@ -883,11 +902,29 @@ function replayAudit<R>(
     if (!actionAuditRecordMatches(audit.data(), expected)) {
       throw conflict(`This ${label} receipt has a mismatched standardized audit record.`);
     }
+  } else {
+    // Receipts committed before standardized audits may add their original
+    // metadata once, from the bound receipt only.
+    if (!tx) return false;
+    tx.set(auditRef, expected);
+  }
+  // A committed receipt from before its action kept a facilitator detail adds
+  // the detail the action declares, once, from the bound request and reply
+  // (#115). A detail already stored is the committed one and is kept.
+  if (!audited.detail || !detail || detail.snapshot.exists) return true;
+  // A stored reply that cannot form a detail skips it; the exact retry still answers.
+  let record: ReturnType<typeof buildActionAuditDetailRecord>;
+  try {
+    const derived = audited.detail(reply);
+    if (derived === undefined) return true;
+    record = buildActionAuditDetailRecord({
+      sessionId: fingerprint.sessionId, actorUid: fingerprint.actorUid, action: audited.action,
+      requestId: fingerprint.requestId, revision: classification.revision,
+    }, derived, createdAt);
+  } catch {
     return true;
   }
-  // Receipts committed before standardized audits may add their original
-  // metadata once, from the bound receipt only. The detail is never backfilled.
   if (!tx) return false;
-  tx.set(auditRef, expected);
+  tx.set(detail.reference, record);
   return true;
 }

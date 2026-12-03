@@ -123,3 +123,28 @@ it('sends a command queued after an earlier loss on a later reconnect that repor
   expect(state.communicationError).toMatchObject({ kind: 'station-selection-required', message: STATION_LOSS_NOTICE });
   expectRenderedNotice({ notCompleted: false });
 });
+
+it('does not say "from before the change" for a refused action queued after the station was lost (#461 story 48)', async () => {
+  // The station is lost on one reconnect, which raises the reselect instruction.
+  await connectAutomatically();
+  expect(useSessionStore.getState().communicationError).toMatchObject({ kind: 'station-selection-required' });
+  // Afterwards, while the player is offline again, they queue an action from a screen that stays open.
+  await new Promise((done) => { setTimeout(done, 5); });
+  useSessionStore.getState().setConnection('offline');
+  useSessionStore.getState().enqueueCommand(grievance('after-loss', 0));
+  server.handlers.resumeSession = () => newer({ session: scientistSession, player: lostPlayer });
+  server.handlers.submitCivilUnrestGrievance = () => {
+    throw Object.assign(new Error('refused'), {
+      code: 'functions/permission-denied', details: { commandError: 'unauthorized' },
+    });
+  };
+
+  await connectAutomatically();
+
+  expect(grievanceCalls().map(({ data }) => data.requestId)).toEqual(['req-after-loss']);
+  render(createElement(CommunicationError));
+  const alert = screen.getByRole('alert');
+  expect(alert).toHaveTextContent(STATION_LOSS_NOTICE);
+  expect(alert).toHaveTextContent('A queued action was not completed. Review the live state before retrying.');
+  expect(alert).not.toHaveTextContent('from before the change');
+});

@@ -230,6 +230,47 @@ it('uses explicit authoritative Red Alert state without changing pursuit severit
   expect(tracker).not.toHaveTextContent('RED ALERT ACTIVE');
 });
 
+// Table parity C1: the score moves for a reason the table can read out. Show
+// the part's last recalculation as a calculation receipt under the track.
+it('shows the cause of the last change beside the track, including a ship that left play', () => {
+  render(
+    <PursuitTracker currentTurn={4} shipId="aegis" shipName="AEGIS" shipCoordinate="1413"
+      pursuitDistance={1} pursuitValue={8}
+      pursuitChange={{ cause: 'cycle', scoreBefore: 1, scoreAfter: 8, distanceBefore: 6, distanceAfter: 1,
+        cycleRise: 2, shipLeftPlay: true }} />,
+  );
+
+  const receipt = screen.getByRole('note', { name: 'Last pursuit change' });
+  expect(receipt).toHaveTextContent('Last change // cycle start: 1 → 8.');
+  expect(receipt).toHaveTextContent('+2 for the new cycle.');
+  expect(receipt).toHaveTextContent('+5: your part of the fleet now counts 1 system from 0000, down from 6, ' +
+    'because a ship that counted toward it has left play.');
+});
+
+it('explains a jump deeper, a held score and a capped track in plain words', () => {
+  const { rerender } = render(
+    <PursuitTracker currentTurn={4} shipId="aegis" shipName="AEGIS" shipCoordinate="1413" pursuitValue={3}
+      pursuitChange={{ cause: 'jump', scoreBefore: 4, scoreAfter: 3, distanceBefore: 0, distanceAfter: 1, cycleRise: 0 }} />,
+  );
+  expect(screen.getByRole('note', { name: 'Last pursuit change' })).toHaveTextContent(
+    'Last change // ship movement: 4 → 3. −1: your part of the fleet now counts 1 system from 0000, up from 0.');
+
+  rerender(
+    <PursuitTracker currentTurn={4} shipId="aegis" shipName="AEGIS" shipCoordinate="1413" pursuitValue={5}
+      pursuitChange={{ cause: 'cycle', scoreBefore: 5, scoreAfter: 5, distanceBefore: 6, distanceAfter: 6,
+        cycleRise: 0, hold: 'ion-nebula' }} />,
+  );
+  expect(screen.getByRole('note', { name: 'Last pursuit change' })).toHaveTextContent(
+    'Last change // cycle start: 5 → 5. No rise: your whole part of the fleet is in the Ion Nebula.');
+
+  rerender(
+    <PursuitTracker currentTurn={4} shipId="aegis" shipName="AEGIS" shipCoordinate="1413" pursuitValue={10}
+      pursuitChange={{ cause: 'cycle', scoreBefore: 9, scoreAfter: 10, distanceBefore: 1, distanceAfter: 1, cycleRise: 2 }} />,
+  );
+  expect(screen.getByRole('note', { name: 'Last pursuit change' })).toHaveTextContent(
+    '+2 for the new cycle. The track stops at 10.');
+});
+
 // Table parity: the track's rule sits beside the readout (Player's Guide, "Pursuit Track").
 it('says how the track moves beside the countdown', () => {
   render(

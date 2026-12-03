@@ -1,6 +1,6 @@
 import { fleetGroupRecord, type FleetGroupRecord } from './fleetGroups';
 import { isStarSystemCoordinate } from './navigation';
-import type { NavigationState } from './navigationProjection';
+import type { NavigationState, ShipLeftPlay } from './navigationProjection';
 
 export interface FleetGroupRejoinAudit {
   readonly coordinate: string;
@@ -15,6 +15,17 @@ function groupOrdinal(id: string): number {
   return Number(id.slice('fleet-'.length));
 }
 
+/** Receipts of groups no rejoin touched; a rejoined group's receipt described a part that no longer exists. */
+function keptChanges(
+  changes: NavigationState['pursuitGroupChanges'],
+  rejoins: readonly FleetGroupRejoinAudit[],
+): NavigationState['pursuitGroupChanges'] {
+  if (!changes) return undefined;
+  const touched = new Set(rejoins.flatMap((rejoin) => [rejoin.survivingGroupId, ...rejoin.absorbedGroupIds]));
+  const kept = Object.fromEntries(Object.entries(changes).filter(([groupId]) => !touched.has(groupId)));
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
 function unique(values: readonly string[]): readonly string[] {
   return [...new Set(values)];
 }
@@ -22,11 +33,15 @@ function unique(values: readonly string[]): readonly string[] {
 /**
  * Merge distinct groups only after the authoritative navigation snapshot
  * places every ship in each group at the same printed system. The lowest
- * stable group ID survives; the highest prior pursuit value is retained.
+ * stable group ID survives; the highest prior pursuit value among the parts
+ * with a ship still in play is retained, with that part's credited distance.
+ * A part with no ship in play has nothing to surround and holds its score
+ * (#629, srvfix assumption 1), so its score is taken only when no part has one.
  */
 export function planFleetGroupRejoins(
   navigation: NavigationState,
   groups: readonly FleetGroupRecord[],
+  leftPlay: ShipLeftPlay = () => false,
 ): { readonly navigation: NavigationState; readonly groups: readonly FleetGroupRecord[]; readonly rejoins: readonly FleetGroupRejoinAudit[] } {
   if (!groups.length || groups.some(group => !fleetGroupRecord(group)) ||
       new Set(groups.map(group => group.id)).size !== groups.length) {
@@ -48,19 +63,29 @@ export function planFleetGroupRejoins(
 
   const nextGroups: FleetGroupRecord[] = [];
   const pursuitGroups: Record<string, number> = {};
+  const pursuitGroupDistances: Record<string, number> = {};
+  const keepDistance = (toId: string, fromId: string) => {
+    const distance = navigation.pursuitGroupDistances?.[fromId];
+    if (distance !== undefined) pursuitGroupDistances[toId] = distance;
+  };
   const rejoins: FleetGroupRejoinAudit[] = [];
   for (const [coordinate, colocated] of [...byCoordinate.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     if (colocated.length === 1) {
       const group = colocated[0]!;
       nextGroups.push(group);
       pursuitGroups[group.id] = navigation.pursuitGroups[group.id]!;
+      keepDistance(group.id, group.id);
       continue;
     }
     const survivor = colocated[0]!;
     const absorbedGroupIds = colocated.slice(1).map(group => group.id);
     const ids = colocated.map(group => group.id);
     const before = Object.fromEntries(ids.map(id => [id, navigation.pursuitGroups[id]!])) as Record<string, number>;
-    const pursuitAfter = Math.max(...Object.values(before));
+    const inPlay = colocated.filter(group => group.vesselIds.some(shipId => !leftPlay(shipId)));
+    const candidates = inPlay.length > 0 ? inPlay : colocated;
+    const chosen = candidates.reduce((best, group) =>
+      navigation.pursuitGroups[group.id]! > navigation.pursuitGroups[best.id]! ? group : best);
+    const pursuitAfter = navigation.pursuitGroups[chosen.id]!;
     const aliases = unique(colocated.flatMap(group => [
       ...(group.mergedGroupIds ?? []), group.id,
     ])).filter(id => id !== survivor.id).sort((a, b) => groupOrdinal(a) - groupOrdinal(b));
@@ -74,10 +99,14 @@ export function planFleetGroupRejoins(
       ...(aliases.length ? { mergedGroupIds: aliases } : {}),
     });
     pursuitGroups[survivor.id] = pursuitAfter;
+    keepDistance(survivor.id, chosen.id);
     rejoins.push({ coordinate, survivingGroupId: survivor.id, absorbedGroupIds, pursuitBefore: before, pursuitAfter });
   }
   return {
-    navigation: { ...navigation, pursuitGroups },
+    // Table parity C1: a rejoined group's receipts described the parts' separate scores; keep only an untouched group's.
+    navigation: { ...navigation, pursuitGroups,
+      pursuitGroupDistances: Object.keys(pursuitGroupDistances).length > 0 ? pursuitGroupDistances : undefined,
+      pursuitGroupChanges: keptChanges(navigation.pursuitGroupChanges, rejoins) },
     groups: nextGroups.sort((a, b) => groupOrdinal(a.id) - groupOrdinal(b.id)),
     rejoins,
   };

@@ -183,6 +183,22 @@ export interface CurrentGroupCandidateRevealProjection {
   readonly revision: number;
 }
 
+/**
+ * Table parity C1: one recalculation of the reader's own part's pursuit score, as a calculation receipt
+ * (mirrors `functions/src/navigationProjection.ts` `PursuitGroupChange`).
+ */
+export interface PursuitGroupChange {
+  readonly cause: 'cycle' | 'jump' | 'split';
+  readonly scoreBefore: number;
+  readonly scoreAfter: number;
+  readonly distanceBefore: number;
+  readonly distanceAfter: number;
+  readonly cycleRise: 0 | 2;
+  readonly hold?: 'ion-nebula' | 'no-ship-in-play';
+  readonly shipLeftPlay?: true;
+  readonly levelFivePlanet?: true;
+}
+
 /** Server-owned navigation knowledge for one entitled player/ship view. */
 export interface PlayerDiscoveryProjection {
   /** Entitled current group craft IDs only; no private mission identifiers. */
@@ -198,6 +214,8 @@ export interface PlayerDiscoveryProjection {
   readonly pursuitDistance: number;
   /** Server-owned pursuit value for this member's current fleet group only. */
   readonly pursuitValue?: number;
+  /** Table parity C1: this member's own part's last pursuit recalculation. */
+  readonly pursuitChange?: PursuitGroupChange;
   /**
    * #655: the printed chart rule changing this member's own group's pursuit now:
    * `holds` while every ship of it is in the Ion Nebula, `no-reduction` while this
@@ -725,7 +743,11 @@ export interface WolfAttackDecisionSummary {
     actionCount?: number;
     selectedActionCount?: number;
     reason?: 'automatic-progress-pending' | 'no-configured-executive-officer' | 'no-configured-admiral' |
-      'no-current-executive-officer' | 'no-current-admiral' | 'malformed-current-range' | 'aegis-in-other-part';
+      'no-current-executive-officer' | 'no-current-admiral' | 'malformed-current-range' | 'aegis-in-other-part' |
+      /** #635: the dice were locked by someone who no longer operates the Battle Sheet. */
+      'lock-holder-not-operator' |
+      /** #635 (R3-S1): a seated operator who is away or offline still holds the locked dice. */
+      'lock-holder-away';
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
@@ -1579,6 +1601,13 @@ export interface AttackScrapPickup {
   readonly destroyed: boolean;
 }
 
+/** #630: a craft no player held, lost with its destroyed ship; facilitator-only. */
+export interface LostShuttleEntry {
+  readonly shuttleId: ShuttleId;
+  readonly destroyedHostShipId: VesselId;
+  readonly lostAt: string;
+}
+
 export interface RetainedShuttleEntry {
   readonly status: 'retained';
   readonly shuttleId: ShuttleId;
@@ -1754,6 +1783,8 @@ export interface GameSession {
   readonly maliadesState?: MaliadesStateRecord | MaliadesOperationalView;
   readonly highwallMining?: HighwallMiningState;
   readonly retainedShuttles?: Readonly<Record<string, RetainedShuttleEntry>>;
+  /** #630: craft lost with destroyed ships, from the GM-only session document. */
+  readonly lostShuttles?: Readonly<Record<string, LostShuttleEntry>>;
   /**
    * Facilitator-only deal-preview flag: mission opportunities with a pending
    * Boa reclamation choice. It never names the chosen task, and member
