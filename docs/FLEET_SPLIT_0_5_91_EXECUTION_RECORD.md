@@ -46,6 +46,10 @@ here.
   is missing from production or when the verifier is given incomplete inputs.
 - **Mutiny recovery is proven in a full Base game.** The runner now installs a
   captain the server accepts, and the recovered crew goes back to work.
+- **A rejoining ship no longer stops the cycle.** When a ship rejoins part of
+  the fleet at a mission system that part already reached, the facilitator can
+  confirm the partition and the cycle advances; that part keeps its one
+  mission there (`6fd8afb6b`, found by the final Base game run).
 
 ## Acceptance
 
@@ -53,12 +57,12 @@ here.
 |---|---|---|---|
 | #644 Press and ship broadcasts reach only their part | [ticker](fleet-split/ticker.md) | Met at the callable, projection and rules seams | Independent review: risk reviews 1 and 2 |
 | #645 Every cross-ship interaction follows the split (spec) | [inventory](fleet-split/inventory.md) | Inventory, slices and the review repairs below | Open items under [Follow-ups](#follow-ups) |
-| #646 A split takes effect when ships separate | [splitlife](fleet-split/splitlife.md) | Met: the cycle holds at Advance until the partition is confirmed; joiners go to their ship's part | — |
+| #646 A split takes effect when ships separate | [splitlife](fleet-split/splitlife.md) | Met: the cycle holds at Advance until the partition is confirmed; joiners go to their ship's part; a regrouped ship's duplicate mission arrival retires instead of deadlocking the partition | Risk review 8 should-fixes S1–S3 (below) |
 | #647 Commands stay inside the actor's part | [splitauth](fleet-split/splitauth.md), [splitauth2](fleet-split/splitauth2.md), [splitauth3](fleet-split/splitauth3.md) | Met for the three ship-console choke points, role consoles and small-craft Captains | Philia and Macaw console repair and the Fighter Ace permission are group-checked only through their host ([splitauth](fleet-split/splitauth.md#unresolved-acceptance-partly-met)) |
 | #648 Wolf attacks stay inside the attacked part | [splitwolf](fleet-split/splitwolf.md) | Met; native split attack run under #651 | — |
 | #649 Announcements and public records stay inside their part | [splitrecords](fleet-split/splitrecords.md) | Met; risk review B1 and S3 repaired | Unheld union seats are hidden from members during a split |
 | #639 Safe deploy order and exported-Function check (absorbs #558) | README "Deploy order", [ci-deploy-setup](ci-deploy-setup.md) | Met at the script seam (`node --test`) | First real proof is this release's deployment |
-| #651 Native runs: mutiny recovery and a split Wolf attack | handback only (runner scripts) | Met: Base `base3` and split `split8` passed; also the spared-part product fix | Final-candidate reruns below |
+| #651 Native runs: mutiny recovery and a split Wolf attack | handback only (runner scripts) | Met: the full Base game passed on `e9e7276f4` and the split Wolf attack on every candidate; also the spared-part product fix | The runner does not re-role a stranded Wolf (below) |
 | #654 Late joiners and small-craft Press entries | [latejoin](fleet-split/latejoin.md) | Met, widened to the discovery projection and fleet plot, plus the Press card | A held member who types the Press route still reaches the console and gets the server refusal |
 | #655 Refusals, summaries and GM controls name the part | [inventory](fleet-split/inventory.md#rules-reading-the-pursuit-emergency-pause-while-the-fleet-is-split-655) | Met | Three-part disclosure and wording nits (risk review 2) |
 | #656 A closeout needs no test edits | handback only (validator and tests) | Met, with the released-version gate | Risk review 2 N9 gaps |
@@ -115,10 +119,49 @@ The reviewer judged the threat-model anchor change acceptable and verified
 B1, S1, S2, N1, N2, N4 and N5 as fixed and S3 as fixed for every holder who
 can exist. #656 does not weaken the changelog-totals check at release time.
 
-### Risk review 3
+### Risk reviews 3 to 8
 
-_Placeholder: risk review 3 was still running when this record was written.
-Its scope, findings and any repairs are to be recorded here._
+Each later review checked only the delta from the head the previous one
+approved. All six approved on security grounds; none found a hole that lets a
+caller read or do more than before.
+
+| Review | Head approved | Blockers and should-fix | Outcome |
+|---|---|---|---|
+| 3 | `f000447da` | F1 blocker for landing: `test:functions` failed because `terminalFreezePolicy.test.ts` could no longer see `rollHummingbirdHarvest`'s terminal-phase guard. F2 and F3 should-fix test gaps; F4–F6 nits | F1 repaired in `197ef0489`. Risk review 4 found the second half of F3, F4 and F5 still open, at lower risk |
+| 4 | `14842d363` | None blocking. S1: nothing pins the Hummingbird allocation's Scouting gate; N1–N4 test and prose gaps | Carried; no caller-visible change |
+| 5 | `2d2b3b258` | S1 and S2: rules accuracy of the pursuit tracker's wording after an offer and of its countdown while a part is paused | Repaired by the tracker-clarity lane (#655) |
+| 6 | `89b368104` | S1: in short landscape the ticker scrolled off screen on non-gameplay joined routes | Repaired by the ticker-pin lane (#655) |
+| 7 | `02eb48032` | No blocker, no should-fix. Four test-gap nits | R7-N1, N3 and N4 landed as test-only commits `472a04db1`, `aae040f60`, `6f5f6038f`; N2 carried |
+| 8 | `e9e7276f4` | No blocker. S1: a Recycler's Boa pick on a retired arrival is deleted with no notice. S2: nothing records which arrival was retired. S3 (pre-existing, needs an owner ruling): group numbering decides whether a regrouped fleet gets a second mission at a site one part already played. Five nits | Follow-ups, not 0.5.91 blockers |
+
+Reviews 3 to 6 noted that `scripts/validation-profile.mjs` asks for an
+exact-head independent security review receipt for this range; none was
+created (see [Proof gaps](#proof-gaps)).
+
+### Typography reviews 1 to 4
+
+| Review | Head | Verdict |
+|---|---|---|
+| 1 | `5685e97e8` | Signed off |
+| 2 | `2d2b3b258` | Not signed off: B1, the pause banner was drawn under the app header, ticker and DRADIS plot in the real app shell; M1, the tracker said "Facilitator deciding" after the offer |
+| 3 | `89b368104` | Not signed off: B1 and M1 fixed; MJ1, in short landscape the ticker scrolled off screen with the header |
+| 4 | `02eb48032` | Signed off: MJ1 closed, no blockers. Minor findings folded into #617 and #659 for batch D |
+
+Later commits change no styles or fonts.
+
+### Release validation on `14842d363`
+
+A local run of the CI `verify` steps affected by the repairs, on a clean tree:
+`test:proof-preflight`, `test:pc10-base-proofs` (22/22) and its browser checks
+(6/6), lint (0 errors), `test:unit` (4,480 passed), `test:functions` (6,263
+passed), both builds, the Functions artifact and built-site checks, bundle
+size, the typography gate, the large-text check (49 passed in Chromium; its 2
+WebKit tests were skipped because no WebKit executable was set), the ticker browser
+gate with both lifecycle proofs, `coordination:docs`, the threat model, the CI
+fingerprint check, copy consistency and `git diff --check` all passed. The
+first full run on `5685e97e8` had found the proof-preflight pin, the flag-image
+bundling through `commandErrors` and F1; all three were repaired by
+`bbfc616d4`, `b1e2d5d12` and `197ef0489`.
 
 ## Native proof runs
 
@@ -134,10 +177,59 @@ scratchpad, outside the repository.
 | Rules suite, `npm run test:rules` | lanes | 216 passed after the round-1 and round-2 repairs |
 
 `base3` predates the later Functions changes (the `c32646e3c` merge and
-#651's own spared-part admission), so all three runners are to be run again
-on the final candidate. On `5685e97e8` the split-fleet Wolf attack runner and
-the fleet-groups script passed; the full Base game waits for the final head,
-which the risk review 3 repair will change.
+#651's own spared-part admission), so all three runners were run again on the
+release candidate after the risk review 3 repairs (`14842d363`, clean tree,
+emulator row 7):
+
+| Proof | Result on `14842d363` |
+|---|---|
+| Split-fleet Wolf attack | Passed (session `cIA22hlSfjsQu0A9rlD5`, 220 s), every check including the other part's play during and after the attack |
+| Fleet groups | Passed, 1/1 |
+| Full Base game | **Failed at Cycle 4, a runner gap.** Two Cycle 3 drive failures left the Dione and the Shepherd behind; the facilitator confirmed two groups; the runner then declared the later Wolf attack without naming a fleet group, and the server correctly refused: "Select the fleet group whose independent pursuit will govern this Wolf attack." That refusal is unchanged since 0.5.90; no earlier run had split before an attack. Session `5Ply9DBbPS6APzLqTqsZ`, 35 minutes, real clock |
+
+The test-only runner fix is on `ticket/651-base-runner-split` (`3b51a46c4`): when
+more than one fleet group exists, the runner sets the attack window for the
+group holding the AEGIS, read from the server's fleet groups; with one group
+the request is unchanged.
+
+Later Base game runs found four more gaps, each fixed test-only in the runner
+before the full game passed:
+
+- `cf8034791`: follow a split fleet at every stage (the electorate and ballots
+  in the Dione's part, mission crew from the arrived group, jump fuel by
+  length, supply and fuel runs by part).
+- `f122c34d1`: record the pursuit emergency window, assert every group in it is
+  at Pursuit 10, and clear source alerts only after every group has jumped.
+- `f74f8b549`: follow destroyed ships and stranded crew (a stranded Wolf's
+  intelligence refusal is asserted exactly, with no clue written).
+- The fifth run, on `f37f0e696`, found a product defect rather than a runner
+  gap: `confirmFleetPartition` refused with "Pending mission arrival conflicts
+  with another recorded opportunity." when the Shepherd rejoined the AEGIS at
+  6837, so the held advance could never proceed. `6fd8afb6b` fixes it, test
+  first.
+
+### Final candidate runs
+
+Local emulator runs on a clean tree, emulator row 7, Node 22.
+
+| Proof | Commit | Result |
+|---|---|---|
+| Full Base game | `e9e7276f4` | **Passed**, 2,506 s, session `vRPooJyyJO947FWQZH5k`: six cycles ending `completed` with 72,510 survivors, six mutiny recoveries, a pursuit emergency window at the Cycle 6 advance holding fleet-1 (all six ships) at Pursuit 10, then three confirmed groups |
+| Split-fleet Wolf attack | `e9e7276f4` | Passed, 124 s, session `RMS6LwejF8lnXUzL9z1f` |
+| Fleet groups, base-sparse, jump system, mission transaction | `e9e7276f4` | Passed |
+| Boa reclamation | `040d56ff1` | Passed, 2/2, after two stale wording checks from #477 were updated (below) |
+
+### Final head
+
+`5f2fb26ce` adds only the three risk review 7 test-only commits to
+`040d56ff1`; the commit that adds this section changes only documentation.
+On `5f2fb26ce` (clean tree, Node 22): the web build, then the large-text
+check in Chromium and WebKit 61/61 with none skipped (WebKit via a local
+WebKit build named in `CONSOLE_TEXT_WEBKIT_EXECUTABLE`), `test:functions`
+6,296/6,296, the `commandErrors` unit tests 32/32 and `git diff --check`
+against `main` all passed. Lint, the full unit suite, rules, both builds'
+other gates and the native runners last passed on the commits named above;
+nothing they read changed after them.
 
 ## Recorded assumptions
 
@@ -204,7 +296,25 @@ handbacks and lane records list them. Existing tests changed:
 - Test doubles in several callable files gained `fleetGroups`, query and
   `FieldValue.delete` support; no assertion changed.
 
-No test was skipped or deleted.
+- **#651 runners** `scripts/test-pc10-7-base-game.emulator.mjs`: the five
+  test-only runner fixes above. Every read and denial assertion was kept.
+- **#477 wording** `scripts/test-pc10-2-boa-reclamation.emulator.mjs`: two
+  checks predated #477 (`0bbb3144e`, on `main` since 0.5.90), which moved two
+  refusals into the shared command receipt. `294dbf365` (line 110) now expects
+  "This Boa choice request belongs to a different actor." with
+  `permission-denied`; `040d56ff1` (line 126) expects "This Boa choice request
+  id is bound to a different command." with `failed-precondition`. Both match
+  the exact message and also assert the code, so neither is weaker.
+- **Risk review 7 nits** (test-only): `472a04db1` pins the refusal of a
+  failure-based emergency jump while the facilitator decides;
+  `aae040f60` pins that both split-fleet refusal tokens ignore a stray window
+  status; `6f5f6038f` makes the large-text rail keyboard gate report a fixture
+  rail that stops overflowing instead of passing without a key press.
+
+No test was skipped or deleted. `src/components/NebulaJumpPanel.test.tsx`
+("lets the crew attempt its own ship's long jump…") failed once under load on
+`2d2b3b258` and passed on every later run; it is unchanged and flagged as a
+suspected timing flake.
 
 ## Follow-ups
 
@@ -214,6 +324,7 @@ Folded into existing slice candidates:
 |---|---|---|
 | #617 | At 200% text on a 360px phone the GM DRADIS effects overlay is squeezed to about 44px wide (pre-existing) | #655 rendered check |
 | #620 | A facilitator view of every part's group notes while split | Risk review 2 SF1 |
+| #617, #659 | Typography review 4 minor findings | Typography review 4 |
 
 Recorded here and not filed:
 
@@ -235,17 +346,31 @@ Recorded here and not filed:
 - Whether the spared part may jump mid-attack is a rules question; it waits.
 - `scripts/verify-deployment.d.mts` does not declare `verificationOptions` or
   `deploymentInputProblems`.
+- `configurePresidentialElection` accepts voters outside the Dione's part
+  while the fleet is split, so a facilitator can configure an electorate whose
+  members cannot vote (#649 refuses their ballots). Under table parity it
+  should refuse or warn. The Base runner draws the electorate from the Dione's
+  part.
+- Risk review 8 S1–S3 (Boa pick lost on a retired arrival, no receipt of the
+  retirement, group numbering and second missions) need follow-up tickets.
+- Gap-map note: the Base runner does not cover the facilitator re-roling a
+  stranded Wolf. When the Wolf's ship is destroyed it asserts the refusal and
+  moves on.
 
 ## Proof gaps
 
-- Risk review 3 had not finished when this record was written.
+- The full Base game and the other native runners last ran on `e9e7276f4`.
+  Later commits change only one changelog string, one native runner and
+  tests, so they were not run again.
 - `security/threat-model.json` and its validator changed, so
   `scripts/validation-profile.mjs` asks for an exact-head independent security
-  review receipt naming the final head.
-- No independent typography review of the built candidate is recorded for the
-  new Press card state, the GM DRADIS status line or the cycle warning; the
-  lanes' rendered checks used headless Chromium on temporary fixtures, not
-  authenticated sessions.
+  review receipt naming the final head. No receipt was created; risk reviews 3
+  to 8 are the independent security reviews of this range. CI does not run
+  that profile.
+- The large-text check ran its WebKit tests only on `02eb48032` and the final
+  head, where a local WebKit build was named; earlier runs were Chromium only.
+- Typography reviews covered the built candidate in Chromium and WebKit, not
+  authenticated sessions on the live site.
 - SF4 (live split sessions during the deploy) rests on the owner's choice and
   the changelog's reload line.
 - The deploy order and exported-Function check are proven by script tests;

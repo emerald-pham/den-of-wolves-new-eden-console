@@ -59,10 +59,33 @@ it('relays to the current group only, with the Press hand-off off by default', a
   await user.click(screen.getByRole('button', { name: 'Relay to current fleet group' }));
 
   expect(relayed()).toEqual([expect.objectContaining({ expectedGroupId: 'fleet-2', text: 'Outer marker clear.', handToPress: false })]);
-  expect(await screen.findByRole('status')).toHaveTextContent('Relayed to fleet-2. Not handed to the Press.');
+  expect(await screen.findByRole('status')).toHaveTextContent('Relayed to your part of the fleet. Not handed to the Press.');
   expect(screen.getByRole('textbox', { name: 'News for your current fleet group' })).toHaveValue('');
   expect(storedDraft()).toBeNull();
   expect(panel).toBeVisible();
+});
+
+// Table parity (A3): the relay names the reader's part by its ships, not "fleet-2".
+it('names the part the relay reaches by its ships', () => {
+  seed({ activeVesselIds: ['aegis', 'dione', 'refinery-124', 'shepherd'], fleetPartitionRevision: 2,
+    broadcastAudience: { vesselIds: ['refinery-124', 'shepherd'] } });
+  renderPanel();
+
+  const panel = screen.getByRole('region', { name: 'P.D.F. Colonel news relay' });
+  expect(panel).toHaveTextContent('Relay news to your part of the fleet (Refinery 124 and Shepherd) outside Wolf attacks.');
+  expect(panel).not.toHaveTextContent('fleet-2');
+});
+
+// #655 m3: beside the part's name the relay says where replies appear in the same
+// words, not "the fleet group panel" (docs/PLAYER_COPY_LEXICON.md).
+it('says replies appear in the notes of the reader\'s part, in the words of its part name', () => {
+  seed({ activeVesselIds: ['aegis', 'dione', 'refinery-124', 'shepherd'], fleetPartitionRevision: 2,
+    broadcastAudience: { vesselIds: ['refinery-124', 'shepherd'] } });
+  renderPanel();
+
+  const panel = screen.getByRole('region', { name: 'P.D.F. Colonel news relay' });
+  expect(panel).toHaveTextContent('Replies appear in your part of the fleet’s notes.');
+  expect(panel).not.toHaveTextContent('fleet group panel');
 });
 
 it('hands only this relay to the Press when the Colonel explicitly chooses it, then resets the choice', async () => {
@@ -75,7 +98,7 @@ it('hands only this relay to the Press when the Colonel explicitly chooses it, t
 
   expect(relayed()).toEqual([expect.objectContaining({ text: 'Convoy re-forming.', handToPress: true })]);
   expect(await screen.findByRole('status'))
-    .toHaveTextContent('Relayed to fleet-2. Handed to the Press; the Press decides whether to publish it.');
+    .toHaveTextContent('Relayed to your part of the fleet. Handed to the Press; the Press decides whether to publish it.');
   expect(screen.getByRole('checkbox', { name: 'Also hand to the Press' })).not.toBeChecked();
 });
 

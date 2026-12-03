@@ -47,11 +47,13 @@ describe('pending arrival fleet rebinding guards', () => {
     expect(rebind([pending()], { aegis: '0000' })).toEqual([]);
   });
 
-  it('rejects target identity collisions rather than overwriting another arrival', () => {
+  it('retires a moving arrival into the target group opportunity rather than overwriting it', () => {
     const original = pending();
     const collision = { id: 'arrival-fleet-2-A-1413', value: { ...original.value,
       id: 'arrival-fleet-2-A-1413', groupId: 'fleet-2' } };
-    expect(() => rebind([original, collision])).toThrow(/conflicts/i);
+    expect(rebind([original, collision])).toEqual([
+      { fromId: original.id, retiredInto: 'arrival-fleet-2-A-1413' },
+    ]);
   });
 
   it.each([
@@ -60,6 +62,114 @@ describe('pending arrival fleet rebinding guards', () => {
   ])('fails closed for mismatched pending authority %j', (change) => {
     const original = pending();
     expect(() => rebind([{ ...original, value: { ...original.value, ...change } }])).toThrow();
+  });
+});
+
+describe('a regrouped fleet keeps one opportunity per printed mission system (#646)', () => {
+  const arrival = (groupId: string, coordinate: string, sourceShipId: string, sourceCycle: number, cycleScoped = false) => {
+    const id = `arrival-${groupId}-A-${coordinate}${cycleScoped ? `-cycle-${sourceCycle}` : ''}`;
+    return { id, value: { type: 'mission-opportunity', status: 'available', sessionId: 's1', id, groupId,
+      chart: 'A', coordinate, siteCode: coordinate === '8378' ? 'J' : 'D', sourceShipId,
+      sourceTransitionId: `jump-${sourceShipId}-${sourceCycle}`, sourceCycle } };
+  };
+  /** The stored opportunity re-keyed to another group, without its session binding. */
+  const movedTo = (record: ReturnType<typeof arrival>, groupId: string, id: string) => {
+    const opportunity: Record<string, unknown> = { ...record.value, id, groupId };
+    delete opportunity.sessionId;
+    return opportunity;
+  };
+  const regrouped: readonly FleetGroupRecord[] = [
+    { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: [] },
+    { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'quellon', 'refinery-124'], memberUids: [] }];
+  const atRegroup: Readonly<Record<string, string>> = { aegis: '6837', shepherd: '6837', dione: '1413',
+    icebreaker: '1413', quellon: '1413', 'refinery-124': '1413' };
+  const threeWay: readonly FleetGroupRecord[] = [
+    { id: 'fleet-1', vesselIds: ['aegis', 'shepherd', 'quellon'], memberUids: [] },
+    { id: 'fleet-4', vesselIds: ['dione', 'icebreaker', 'refinery-124'], memberUids: [] }];
+  const partition = (
+    records: Parameters<typeof partitionPendingMissionOpportunities>[3],
+    { started = [] as readonly string[], groups = regrouped, coordinates = atRegroup } = {},
+  ) => partitionPendingMissionOpportunities('s1', 'A', 4, records, new Set(started), groups, coordinates);
+
+  it('retires the Shepherd arrival into the AEGIS group opportunity it rejoins at 6837', () => {
+    const aegis = arrival('fleet-1', '6837', 'aegis', 3);
+    const shepherd = arrival('fleet-2', '6837', 'shepherd', 4);
+    expect(partition([aegis, shepherd])).toEqual([
+      { fromId: 'arrival-fleet-2-A-6837', retiredInto: 'arrival-fleet-1-A-6837' },
+    ]);
+  });
+
+  it('retires the duplicate into a target opportunity whose mission already started', () => {
+    const aegis = arrival('fleet-1', '6837', 'aegis', 3);
+    const shepherd = arrival('fleet-2', '6837', 'shepherd', 4);
+    expect(partition([aegis, shepherd], { started: [aegis.id] })).toEqual([
+      { fromId: 'arrival-fleet-2-A-6837', retiredInto: 'arrival-fleet-1-A-6837' },
+    ]);
+  });
+
+  it('never moves or retires a started arrival, even when its new group already holds the system', () => {
+    const aegis = arrival('fleet-1', '6837', 'aegis', 3);
+    const shepherd = arrival('fleet-2', '6837', 'shepherd', 4);
+    expect(partition([aegis, shepherd], { started: [shepherd.id] })).toEqual([]);
+  });
+
+  it('moves both arrivals when each vacates the identity the other takes', () => {
+    const aegis = arrival('fleet-1', '6837', 'aegis', 3);
+    const shepherd = arrival('fleet-2', '6837', 'shepherd', 4);
+    const swapped: readonly FleetGroupRecord[] = [{ id: 'fleet-1', vesselIds: ['shepherd'], memberUids: [] },
+      { id: 'fleet-2', vesselIds: ['aegis'], memberUids: [] }];
+    const result = partition([aegis, shepherd], { groups: swapped });
+    expect(result).toHaveLength(2);
+    expect(result).toEqual(expect.arrayContaining([
+      { fromId: aegis.id, opportunity: movedTo(aegis, 'fleet-2', 'arrival-fleet-2-A-6837') },
+      { fromId: shepherd.id, opportunity: movedTo(shepherd, 'fleet-1', 'arrival-fleet-1-A-6837') },
+    ]));
+  });
+
+  it('keeps the earlier arrival when two moving arrivals reach the same new identity, in either order', () => {
+    const coordinates = { ...atRegroup, aegis: '1413', quellon: '6837' };
+    const later = arrival('fleet-2', '6837', 'shepherd', 4);
+    const earlier = arrival('fleet-3', '6837', 'quellon', 3);
+    for (const records of [[later, earlier], [earlier, later]]) {
+      const result = partition(records, { groups: threeWay, coordinates });
+      expect(result).toHaveLength(2);
+      expect(result).toEqual(expect.arrayContaining([
+        { fromId: earlier.id, opportunity: movedTo(earlier, 'fleet-1', 'arrival-fleet-1-A-6837') },
+        { fromId: later.id, retiredInto: 'arrival-fleet-1-A-6837' },
+      ]));
+    }
+  });
+
+  it('breaks a same-cycle tie by the lower source identity, in either order', () => {
+    const coordinates = { ...atRegroup, aegis: '1413', quellon: '6837' };
+    const first = arrival('fleet-2', '6837', 'shepherd', 4);
+    const second = arrival('fleet-3', '6837', 'quellon', 4);
+    for (const records of [[second, first], [first, second]]) {
+      const result = partition(records, { groups: threeWay, coordinates });
+      expect(result).toHaveLength(2);
+      expect(result).toEqual(expect.arrayContaining([
+        { fromId: first.id, opportunity: movedTo(first, 'fleet-1', 'arrival-fleet-1-A-6837') },
+        { fromId: second.id, retiredInto: 'arrival-fleet-1-A-6837' },
+      ]));
+    }
+  });
+
+  it('lets a cycle-scoped Unstable Star arrival join a group that holds only another cycle', () => {
+    const coordinates = { ...atRegroup, aegis: '8378', shepherd: '8378' };
+    const aegis = arrival('fleet-1', '8378', 'aegis', 3, true);
+    const shepherd = arrival('fleet-2', '8378', 'shepherd', 4, true);
+    expect(partition([aegis, shepherd], { coordinates })).toEqual([
+      { fromId: shepherd.id, opportunity: movedTo(shepherd, 'fleet-1', 'arrival-fleet-1-A-8378-cycle-4') },
+    ]);
+  });
+
+  it('retires a cycle-scoped Unstable Star arrival into the same cycle of the group it joins', () => {
+    const coordinates = { ...atRegroup, aegis: '8378', shepherd: '8378' };
+    const aegis = arrival('fleet-1', '8378', 'aegis', 4, true);
+    const shepherd = arrival('fleet-2', '8378', 'shepherd', 4, true);
+    expect(partition([aegis, shepherd], { coordinates })).toEqual([
+      { fromId: shepherd.id, retiredInto: 'arrival-fleet-1-A-8378-cycle-4' },
+    ]);
   });
 });
 

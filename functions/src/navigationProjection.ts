@@ -77,6 +77,14 @@ export interface PlayerDiscoveryProjection {
   readonly pursuitValue?: number;
   /** Table parity C1: the reader's own part's last pursuit recalculation, never another part's. */
   readonly pursuitChange?: PursuitGroupChange;
+  /**
+   * #655: the printed chart rule that changes this reader's own part's pursuit
+   * right now. `holds`: every ship of the part is in the Ion Nebula, where the
+   * track does not rise. `no-reduction`: the reader's ship is at the Level 5
+   * Planet, whose jump does not reduce it. The reader is in that system, so
+   * this spoils nothing.
+   */
+  readonly pursuitSiteRule?: PursuitSiteRule;
   readonly navigationLogs: readonly NavigationLogEntry[];
   readonly systemHistory?: SystemHistoryForShip;
   readonly candidateReveals?: readonly CandidateReveal[];
@@ -86,6 +94,36 @@ export interface PlayerDiscoveryProjection {
 }
 
 const INITIAL_COORDINATE = '0000';
+
+export type PursuitSiteRule = 'holds' | 'no-reduction';
+
+function chartSiteCoordinates(chart: ChartId, code: string): ReadonlySet<string> {
+  return new Set(Object.entries(organiserSitesForChart(chart))
+    .filter(([, site]) => site.code === code)
+    .map(([coordinate]) => coordinate));
+}
+
+/** Organiser star chart, code I: the track does not rise while the whole group is in the nebula. */
+export function fleetGroupInIonNebula(
+  navigation: Pick<NavigationState, 'shipGalacticCoordinates'>,
+  vesselIds: readonly string[],
+  chart: ChartId,
+): boolean {
+  const ionNebulaCoordinates = chartSiteCoordinates(chart, 'I');
+  return vesselIds.every((shipId) => ionNebulaCoordinates.has(navigation.shipGalacticCoordinates[shipId] ?? ''));
+}
+
+function pursuitSiteRuleFor(
+  navigation: NavigationState,
+  fleetGroupVesselIds: readonly string[],
+  chart: ChartId | undefined,
+  currentCoordinate: string | undefined,
+): { readonly pursuitSiteRule?: PursuitSiteRule } {
+  if (chart === undefined || fleetGroupVesselIds.length === 0) return {};
+  if (fleetGroupInIonNebula(navigation, fleetGroupVesselIds, chart)) return { pursuitSiteRule: 'holds' };
+  return currentCoordinate !== undefined && chartSiteCoordinates(chart, 'G').has(currentCoordinate)
+    ? { pursuitSiteRule: 'no-reduction' } : {};
+}
 
 export function navigationStateDocumentPath(sessionId: string): string {
   return `sessions/${sessionId}/serverState/navigation`;
@@ -247,9 +285,6 @@ export function advancePursuitForCycle(
   leftPlay: ShipLeftPlay = () => false,
 ): NavigationState {
   const groupsById = new Map(fleetGroups.map((group) => [group.id, group]));
-  const ionNebulaCoordinates = new Set(Object.entries(organiserSitesForChart(chart))
-    .filter(([, site]) => site.code === 'I')
-    .map(([coordinate]) => coordinate));
   for (const group of fleetGroups) {
     if (navigation.pursuitGroups[group.id] === undefined) {
       throw new Error(`Fleet group ${group.id} has no pursuit authority.`);
@@ -261,8 +296,7 @@ export function advancePursuitForCycle(
   for (const [groupId, value] of Object.entries(navigation.pursuitGroups)) {
     const group = groupsById.get(groupId);
     if (!group) throw new Error(`Pursuit group ${groupId} has no fleet-group authority.`);
-    const inIonNebula = group.vesselIds.every((shipId) =>
-      ionNebulaCoordinates.has(navigation.shipGalacticCoordinates[shipId] ?? ''));
+    const inIonNebula = fleetGroupInIonNebula(navigation, group.vesselIds, chart);
     const distance = inPlayDistance(navigation.shipGalacticCoordinates, group.vesselIds, leftPlay);
     const credited = creditedDistance(navigation, group);
     if (inIonNebula || leftPlayGroupIds.has(groupId) || distance === undefined) {
@@ -566,6 +600,7 @@ export function playerDiscoveryProjection(
   candidateReveals?: readonly CandidateReveal[],
   actorUid?: string,
   currentGroupShipId?: string,
+  chart?: ChartId,
 ): PlayerDiscoveryProjection {
   const missionKnowledge = navigation.missionExploredCoordinatesByUid;
   const missionCoordinates = actorUid && missionKnowledge && Object.hasOwn(missionKnowledge, actorUid)
@@ -601,7 +636,7 @@ export function playerDiscoveryProjection(
       knownSystems: discoverySystemsForCoordinates([INITIAL_COORDINATE, ...missionCoordinates]),
       pursuitDistance: 0,
       ...(navigation.pursuitGroups[groupId] !== undefined
-        ? { pursuitValue: navigation.pursuitGroups[groupId] }
+        ? { pursuitValue: navigation.pursuitGroups[groupId], ...pursuitSiteRuleFor(navigation, fleetGroupVesselIds, chart, undefined) }
         : {}),
       ...ownPursuitChange(navigation, groupId),
       navigationLogs: [],
@@ -629,7 +664,8 @@ export function playerDiscoveryProjection(
     knownSystems: discoverySystemsForCoordinates(shipKnownCoordinates),
     pursuitDistance: pursuitDistanceForCoordinate(currentCoordinate),
     ...(navigation.pursuitGroups[groupId] !== undefined
-      ? { pursuitValue: navigation.pursuitGroups[groupId] }
+      ? { pursuitValue: navigation.pursuitGroups[groupId],
+        ...pursuitSiteRuleFor(navigation, fleetGroupVesselIds, chart, currentCoordinate) }
       : {}),
     ...ownPursuitChange(navigation, groupId),
     navigationLogs: entries,
@@ -649,9 +685,10 @@ export function writePlayerDiscoveryProjection(
   fleetGroupVesselIds: readonly string[] = [],
   candidateReveals?: readonly CandidateReveal[],
   currentGroupShipId?: string,
+  chart?: ChartId,
 ): void {
   const projection = playerDiscoveryProjection(
-    player, navigation, revision, fleetGroupVesselIds, candidateReveals, ref.id, currentGroupShipId,
+    player, navigation, revision, fleetGroupVesselIds, candidateReveals, ref.id, currentGroupShipId, chart,
   );
   tx.set(ref, projection);
 }

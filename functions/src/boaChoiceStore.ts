@@ -93,15 +93,22 @@ export interface SettleBoaChoiceAtDealInput {
   readonly deleteField: unknown;
 }
 
-/** A pending mission arrival that a fleet partition re-keys to another group. */
-export interface BoaChoiceArrivalMigration {
-  readonly fromId: string;
-  readonly opportunity: Readonly<{ id: string; groupId: string }>;
-}
+/**
+ * A pending mission arrival that a fleet partition re-keys to another group,
+ * or retires because that group already holds the same opportunity.
+ */
+export type BoaChoiceArrivalMigration =
+  | Readonly<{ fromId: string; opportunity: Readonly<{ id: string; groupId: string }> }>
+  | Readonly<{ fromId: string; retiredInto: string }>;
 
-/** The choices that move with a partition's arrivals. */
+/** The choices that move with a partition's arrivals, and those retired with theirs. */
 export type BoaChoiceMigrationPlan =
-  | Readonly<{ status: 'ready'; moves: readonly Readonly<{ fromId: string; toId: string; value: Data }>[] }>
+  | Readonly<{
+    status: 'ready';
+    moves: readonly Readonly<{ fromId: string; toId: string; value: Data }>[];
+    /** Present only when a retired arrival carried a pending choice. */
+    retiredIds?: readonly string[];
+  }>
   /** A moving arrival has a choice that is not server-shaped: the partition fails closed. */
   | Readonly<{ status: 'malformed' }>;
 
@@ -238,7 +245,9 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
      * Read the choices on arrivals a fleet partition moves. A pending choice is
      * keyed by its arrival, so a selected one moves with that arrival (and
      * lapses at the deal if its Recycler is not on that group's mission); a
-     * settled one stays bound to its original location.
+     * settled one stays bound to its original location. A selected choice on a
+     * retired duplicate arrival is retired with it: its location no longer
+     * exists, and the kept arrival keeps its own choice, if any.
      */
     async readMigrations(
       transaction: BoaChoiceTransaction,
@@ -248,24 +257,29 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
       const snapshots = await Promise.all(migrations.map(({ fromId }) =>
         transaction.get(db.doc(choicePath(sessionId, fromId)))));
       const moves: Readonly<{ fromId: string; toId: string; value: Data }>[] = [];
+      const retiredIds: string[] = [];
       for (const [index, migration] of migrations.entries()) {
         const snapshot = snapshots[index] as Snapshot;
         if (!snapshot.exists) continue;
         const choice = parseStoredBoaReclamationChoice(snapshot.data(), sessionId);
         if (!choice) return { status: 'malformed' };
         if (choice.status !== 'selected') continue;
+        if (!('opportunity' in migration)) {
+          retiredIds.push(migration.fromId);
+          continue;
+        }
         moves.push({ fromId: migration.fromId, toId: migration.opportunity.id, value: {
           ...(snapshot.data() as Data), opportunityId: migration.opportunity.id,
           groupId: migration.opportunity.groupId, migratedFromOpportunityId: migration.fromId,
         } });
       }
-      return { status: 'ready', moves };
+      return retiredIds.length === 0 ? { status: 'ready', moves } : { status: 'ready', moves, retiredIds };
     },
 
     /**
-     * Move each planned choice and its facilitator flag. Returns the session
-     * fields that move the flags; the partition merges them into its own
-     * session update.
+     * Move each planned choice and its facilitator flag, and remove each
+     * retired one with its flag. Returns the session fields that change the
+     * flags; the partition merges them into its own session update.
      */
     applyMigrations(
       transaction: Pick<BoaChoiceTransaction, 'set' | 'delete'>,
@@ -273,13 +287,16 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
       plan: Extract<BoaChoiceMigrationPlan, { status: 'ready' }>,
       write: Readonly<{ timestamp: unknown; deleteField: unknown }>,
     ): Data {
+      // Clear every vacated location first, so an arrival that takes another's vacated identity keeps its choice.
+      const vacatedIds = [...plan.moves.map(({ fromId }) => fromId), ...plan.retiredIds ?? []];
+      for (const vacatedId of vacatedIds) transaction.delete(db.doc(choicePath(sessionId, vacatedId)));
       for (const move of plan.moves) {
         transaction.set(db.doc(choicePath(sessionId, move.toId)), { ...move.value, updatedAt: write.timestamp });
-        transaction.delete(db.doc(choicePath(sessionId, move.fromId)));
       }
-      return Object.fromEntries(plan.moves.flatMap(({ fromId, toId }) => [
-        [pendingFlagField(fromId), write.deleteField], [pendingFlagField(toId), true],
-      ]));
+      return Object.fromEntries([
+        ...vacatedIds.map((vacatedId) => [pendingFlagField(vacatedId), write.deleteField]),
+        ...plan.moves.map(({ toId }) => [pendingFlagField(toId), true]),
+      ]);
     },
   };
 }
