@@ -3001,3 +3001,102 @@ test('in WebKit on phones at 200% text, the Engineering/service modifier breaks 
     const problems = await slashModifierProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
+
+// #617: each election state the facilitator console shows once a procedure is fixed (the
+// opening window still to come, ballots open, a tied tally waiting on the facilitator, and
+// each result) keeps whole words and stays inside the screen on phones at 200% text.
+const ELECTION_POLICY = {votingSystem: 'plurality', populationWeighting: 'ship-population', openCycle: 2,
+  closeCycle: 3, vicePresidentEnabled: true, campaigning: 'structured', supplyUse: 'facilitator-approved',
+  campaignInstructions: 'Each candidate may address every ship once. Supplies need facilitator approval.',
+  tieRule: 'facilitator-choice'};
+const ELECTION_CANDIDATES = [{id: 'ada', displayName: 'Ada Okonkwo'}, {id: 'lior', displayName: 'Lior Vasquez'},
+  {id: 'tamsin', displayName: 'Tamsin Hale'}];
+const electionTally = (president, vicePresident) => ({
+  president: {totalVotes: 4, totalWeight: 4, tiedCandidateIds: [], ...president},
+  vicePresident: {totalVotes: 4, totalWeight: 4, tiedCandidateIds: [], ...vicePresident},
+});
+const ELECTION_STATES = [
+  ['opening', 1, {state: 'scheduled'}],
+  ['ballots open', 3, {state: 'open'}],
+  ['tally', 4, {state: 'tie-pending', pendingPresidentTie: ['ada', 'lior'], vicePresidentOutcome: 'runner-up-pending',
+    tally: electionTally({scores: {ada: 2, lior: 2, tamsin: 0}, tiedCandidateIds: ['ada', 'lior']},
+      {scores: {ada: 0, lior: 2, tamsin: 2}, tiedCandidateIds: ['lior', 'tamsin']})}],
+  ['result', 4, {state: 'resolved', presidentCandidateId: 'ada', vicePresidentCandidateId: 'tamsin',
+    vicePresidentOutcome: 'runner-up', decidedCycle: 4,
+    tally: electionTally({scores: {ada: 3, lior: 1, tamsin: 0}, winnerId: 'ada'},
+      {scores: {ada: 0, lior: 1, tamsin: 3}, winnerId: 'tamsin'})}],
+  ['no winner', 4, {state: 'no-winner',
+    tally: electionTally({scores: {ada: 2, lior: 2, tamsin: 0}, tiedCandidateIds: ['ada', 'lior']},
+      {scores: {ada: 0, lior: 2, tamsin: 2}, tiedCandidateIds: ['lior', 'tamsin']})}],
+].map(([state, currentTurn, projection]) => ({state, scene: {name: `gm-election-${state.replace(' ', '-')}`, route: '/gm',
+  state: gmPreparedSession({currentTurn, presidentialElection: {type: 'presidential-election', revision: 3,
+    policy: ELECTION_POLICY, candidates: ELECTION_CANDIDATES, ...projection}}),
+  ready: `${GM_ELECTION_WORKSPACE} [aria-label="Election procedure"]`}}));
+
+async function electionStateProblems(page) {
+  const split = unhyphenatedSplits(await measureWordBreaks(page, ELECTION_TEXT, GM_ELECTION_WORKSPACE));
+  const offScreen = await page.evaluate((within) => [...document.querySelectorAll(`${within} *`)]
+    .filter((element) => {
+      const box = element.getBoundingClientRect();
+      return box.width > 0 && (box.left < -0.5 || box.right > innerWidth + 0.5);
+    })
+    .map((element) => {
+      const box = element.getBoundingClientRect();
+      return `${element.tagName.toLowerCase()} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}" spans ${Math.round(box.left)}-${Math.round(box.right)}px`;
+    }), GM_ELECTION_WORKSPACE);
+  const scroll = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  return [...split.map(shownSplit), ...await measureChosenText(page, GM_ELECTION_WORKSPACE), ...offScreen,
+    ...scroll > 0 ? [`the page scrolls ${scroll}px sideways`] : []];
+}
+
+async function electionStatesProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const {state, scene} of ELECTION_STATES) {
+    for (const viewport of [NARROW_PHONE, PHONE]) {
+      await withConsolePage(scene, viewport, async (page) => {
+        await page.locator(GM_ELECTION_WORKSPACE).scrollIntoViewIfNeeded();
+        await page.locator(GM_ELECTION_WORKSPACE).screenshot({path: `${EVIDENCE}/${scene.name}-${engineName}-${viewport.width}-root32.png`});
+        problems.push(...(await electionStateProblems(page)).map((problem) => `${engineName} ${state} ${viewport.width}px: ${problem}`));
+      }, {rootFontSize: '32px', engine, sfMonoWidth});
+    }
+  }
+  return problems;
+}
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, every election state on the facilitator console keeps whole words and stays on screen (#617)', async () => {
+  const problems = await electionStatesProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+test('in WebKit on 320 and 390 px phones with 200% text, every election state on the facilitator console keeps whole words and stays on screen (#617)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await electionStatesProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617: the facilitator's Fix procedure before ballots button is set in the console's
+// monospace type and grows with the reader's text size, as the election's other controls do.
+async function fixProcedureButtonType(engine, rootFontSize) {
+  let type;
+  await withConsolePage(GM_ELECTION, PHONE, async (page) => {
+    type = await page.evaluate((within) => {
+      const button = [...document.querySelectorAll(`${within} button`)]
+        .find((element) => element.textContent.includes('Fix procedure before ballots'));
+      const style = getComputedStyle(button);
+      return {family: style.fontFamily, size: parseFloat(style.fontSize),
+        mono: getComputedStyle(document.documentElement).getPropertyValue('--cic-mono').trim()};
+    }, GM_ELECTION_WORKSPACE);
+  }, {rootFontSize, engine});
+  return type;
+}
+
+for (const [engineName, engine] of [['chromium', () => browser], ['webkit', () => webkitBrowser]]) {
+  test(`in ${engineName}, the facilitator's Fix procedure before ballots button uses the console type and doubles at 200% text (#617)`,
+    {skip: engineName === 'chromium' || webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+      const normal = await fixProcedureButtonType(engine(), '16px');
+      const large = await fixProcedureButtonType(engine(), '32px');
+      assert.equal(normal.family.replace(/\s/g, ''), normal.mono.replace(/\s/g, ''), 'the button uses the console type');
+      assert.ok(Math.abs(large.size - 2 * normal.size) < 0.5,
+        `the button grows from ${normal.size}px to ${large.size}px when the root text doubles`);
+    });
+}
