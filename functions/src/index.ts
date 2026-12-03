@@ -35031,6 +35031,10 @@ export const getWolfRangeSupportActionChoice = onCall<{
       tx.get(db.collection(`sessions/${sessionId}/players`)), tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    // #660: a caller with no active player record hears the holder refusal before any session state.
+    if (!callerRecordMeets(['active-player', 'player-role'], player, uid)) {
+      throw new HttpsError('permission-denied', `The current ${sourceId} support holder is required.`);
+    }
     const inputs = requireWolfRangeState(session, attack, range);
     const availability = wolfRangeSupportAvailability({ session, attack, players: players.docs,
       fleetGroups: fleetGroups.docs, range, turn: inputs.turn, roster: inputs.roster,
