@@ -46366,12 +46366,7 @@ export const setSmallShipDocking = onCall<{
     const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
     const { session, player } = command;
     const prior = await tx.get(requestRef);
-    const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    requireSmallShipMode(session, id);
     const parsedCurrent = storedSmallShipState(session, id);
-    if (hasStoredSmallShipState(session, id) && !parsedCurrent) {
-      throw commandError('failed-precondition', 'The stored small-ship state is malformed. Refresh the session before operating it.', 'conflict');
-    }
     const current = parsedCurrent ?? emptySmallShipState(id);
     // An undock replay arrives after the current state has already cleared its
     // host. Keep the original authority read bound to the committed receipt so
@@ -46380,19 +46375,32 @@ export const setSmallShipDocking = onCall<{
       ? prior.get('authorityHostId') as string
       : (isRecord(prior.get('reply')) && typeof prior.get('reply')?.hostShipId === 'string'
         ? prior.get('reply')?.hostShipId as string : undefined);
-    const authorityHost = data.docked ? data.hostShipId : (priorAuthorityHost ?? current.hostShipId);
-    if (!authorityHost || !isResourceShipId(authorityHost) ||
-        !activeVesselIdsForSession(session).includes(authorityHost)) {
-      throw commandError('failed-precondition', 'Small ships must dock with an active fleet host.', 'conflict');
-    }
+    const requestedHost = data.docked ? data.hostShipId : (priorAuthorityHost ?? current.hostShipId);
+    // Both are set by authorize, which runs before anything else reads them.
+    let authorityHost!: string;
+    let fleetParts!: Awaited<ReturnType<typeof readFleetParts>>;
     // GM authority is validated before replay, so a receipt cannot disclose
     // another session's result. A completed command remains replayable after
     // its docking window advances; phase validation belongs to fresh writes.
+    // The craft's mode, stored state and host run in authorize, after the
+    // caller is admitted, so a non-member learns none of them (#660).
     const { reply: result } = await runCommandReceipt(tx, db, {
       ...smallShipReceipt(uid, data.sessionId, data.requestId, fingerprint, () => ({ authorityHostId: authorityHost })),
       admission: {
         action: 'setSmallShipDocking',
         actor: facilitatorAdmissionActor(uid, command),
+        authorize: async () => {
+          requireSmallShipMode(session, id);
+          if (hasStoredSmallShipState(session, id) && !parsedCurrent) {
+            throw commandError('failed-precondition', 'The stored small-ship state is malformed. Refresh the session before operating it.', 'conflict');
+          }
+          if (!requestedHost || !isResourceShipId(requestedHost) ||
+              !activeVesselIdsForSession(session).includes(requestedHost)) {
+            throw commandError('failed-precondition', 'Small ships must dock with an active fleet host.', 'conflict');
+          }
+          authorityHost = requestedHost;
+          fleetParts = await readFleetParts(tx, data.sessionId, session);
+        },
         preconditions: () => {
           requireMissionMovementAvailable(session, [id, authorityHost]);
           if (isSmallShipInMutiny(current)) {
