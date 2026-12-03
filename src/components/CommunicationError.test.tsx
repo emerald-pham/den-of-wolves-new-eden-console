@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import CommunicationError from './CommunicationError';
+import { normalizeCommandError } from '@/lib/commandErrors';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -69,4 +70,22 @@ it('shows a bounded retry wait without rendering the server message', () => {
   );
   expect(screen.getByRole('alert')).toHaveTextContent('Try again in about 60 seconds.');
   expect(screen.getByRole('alert')).not.toHaveTextContent('private limiter details');
+});
+
+// #659 (typography review 4, mn-3): the session service stores a refusal already
+// normalised, so the notice must keep its reason-specific copy instead of
+// normalising it again without the server's details.
+it('shows the stored reason-specific refusal, not generic phase guidance', () => {
+  useSessionStore.getState().setCommunicationError(normalizeCommandError({
+    code: 'functions/failed-precondition',
+    message: 'server text',
+    details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', pausedShipIds: ['icebreaker'] },
+  }));
+  render(<CommunicationError />);
+
+  const alert = screen.getByRole('alert');
+  expect(alert).toHaveTextContent(
+    'Gameplay is paused while the facilitator decides whether to offer an emergency jump to the part of the fleet with the Icebreaker.',
+  );
+  expect(alert).not.toHaveTextContent('This command is unavailable during the current phase');
 });
