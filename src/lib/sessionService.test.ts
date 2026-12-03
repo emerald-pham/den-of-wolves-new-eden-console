@@ -162,6 +162,20 @@ describe('Wolf range contact guidance DTO', () => {
     await expect(getWolfRangeActionChoice()).rejects.toThrow(/invalid Wolf range choice view/i);
   });
 
+  // Batch D risk review 3, F2: a newer server may add a top-level field to the
+  // range view before this tab reloads. The tab drops it and keeps the choice
+  // open, instead of refusing the whole view; known fields keep their exact checks.
+  it('drops an unknown top-level field from a newer server and keeps the choice (F2)', async () => {
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: { ...shortAssignmentView, futureHint: 'reload' } }));
+    const view = await getWolfRangeActionChoice();
+    expect(view).toMatchObject({ range: 'short-range', choiceStatus: 'targets-required' });
+    expect(view).not.toHaveProperty('futureHint');
+
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: { ...shortAssignmentView, futureHint: 'reload',
+      hitSlots: [{ actionId: 'highwall-short-range', count: 1, damagePerHit: 3, rolls: [5] }] } }));
+    await expect(getWolfRangeActionChoice()).rejects.toThrow(/invalid Wolf range choice view/i);
+  });
+
   it('accepts public damage guidance for Wing-first Short assignments', async () => {
     const callable = callableReturning({ data: shortAssignmentView });
     vi.mocked(httpsCallable).mockReturnValue(callable);
