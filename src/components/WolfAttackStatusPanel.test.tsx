@@ -121,9 +121,12 @@ describe('Wolf attack on a part without the AEGIS', () => {
 // #659 E5 / C3-L: the attacked part reads the Wolf cards on the battle table and the
 // AEGIS dice once they are locked, beside the attack status.
 describe('Wolf contact cards and locked faces for the attacked part (#659)', () => {
+  // The resolved fixture's survivor counts belong only to a resolved view.
+  const unresolved: Record<string, unknown> = { ...view };
+  delete unresolved.remainingThreatCount;
+  delete unresolved.returningThreatCount;
   const declared: WolfAttackMemberView = {
-    ...view, status: 'declared', currentStep: 'medium-range', range: 'medium', results: [],
-    remainingThreatCount: undefined, returningThreatCount: undefined,
+    ...(unresolved as unknown as WolfAttackMemberView), status: 'declared', currentStep: 'medium-range', range: 'medium', results: [],
     contacts: [
       { contactId: 'contact-1', wolfShipId: 'wolf-cruiser', targetShipId: 'icebreaker', damageCapacity: 3,
         damageLeft: 2, destroyed: false, rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 1 } } },
