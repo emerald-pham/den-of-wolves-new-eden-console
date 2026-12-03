@@ -175,6 +175,9 @@ export default function JumpDriveConsole({
     (pursuitEmergencyOffered || Boolean(lastFailureRequestId))));
   const emergencyRefusedAsUsed = emergencyJumpUsed && !exactEmergencyRetry &&
     (pursuitEmergencyOffered || pursuitEmergencyWindowStatus === 'awaiting-gm-decision' || Boolean(lastFailureRequestId));
+  // #659 N3: while the offer stands the server refuses a new ordinary or blind jump.
+  // An uncertain earlier request may still be confirmed with the same request id.
+  const ordinaryRefusedByOffer = pursuitEmergencyOffered && attempt === null;
   const emergencyCause = exactEmergencyRetry ? '' : pursuitEmergencyOffered
     ? ' The facilitator offered it because the pursuit track reached 10.'
     : lastFailureRequestId ? ' It is open because this ship\u2019s last jump failed.' : '';
@@ -210,7 +213,8 @@ export default function JumpDriveConsole({
 
   async function submitJump(emergency = false): Promise<void> {
     if (presentationOnly || blocked || pending || !locked ||
-        (emergency ? !emergencyAvailable || blindMode : disabled || (!attempt && (power < 100 || !charged)))) return;
+        (emergency ? !emergencyAvailable || blindMode
+          : disabled || ordinaryRefusedByOffer || (!attempt && (power < 100 || !charged)))) return;
     let request = attempt;
     if (!request) {
       try {
@@ -418,12 +422,19 @@ export default function JumpDriveConsole({
       <p className="jump-drive__blind-help decision-guidance" id={`${id}-route-help`}>{blindMode
         ? 'The server chooses a connected system; its coordinates remain hidden until the result is confirmed.'
         : 'Use a printed system reachable by a short, medium or long jump; the cost bands above show the fuel required. An invalid route causes a one-hour integrity lock. Confirm the destination before launch.'}</p>
+      {ordinaryRefusedByOffer && (
+        <p className="jump-drive__blind-help decision-guidance" id={`${id}-offered-refusal`} role="note"
+          aria-label="Ordinary jump refused">
+          Ordinary jump refused // the facilitator offered an emergency jump, so ordinary and blind jumps are refused
+          {' '}until pursuit drops below 10; only the offered emergency jump can launch.
+        </p>
+      )}
       <button
-        aria-describedby={`${id}-sequence-help ${id}-route-help`}
+        aria-describedby={`${id}-sequence-help ${id}-route-help${ordinaryRefusedByOffer ? ` ${id}-offered-refusal` : ''}`}
         ref={launchRef}
         className="cic-action-button jump-drive__launch"
         type="button"
-        disabled={presentationOnly || disabled || !locked || attempt?.emergency === true ||
+        disabled={presentationOnly || disabled || !locked || attempt?.emergency === true || ordinaryRefusedByOffer ||
           (!attempt && (power < 100 || !charged))}
         onClick={() => void submitJump()}
       >{pending ? blindMode ? 'Blind jumping…' : 'Jumping…' : attempt?.emergency ? 'Emergency jump pending' : attempt ? attempt.blind ? 'Retry blind-jump confirmation' : 'Retry jump confirmation' : blindMode ? 'Blind jump' : `Jump to ${destination}`}</button>
