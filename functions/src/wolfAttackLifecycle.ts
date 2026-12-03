@@ -143,6 +143,32 @@ export function wolfRangeActionChoiceOption(action: WolfRangeAction): WolfRangeA
   };
 }
 
+function boundedCount(value: unknown): boolean {
+  return Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 100;
+}
+
+/**
+ * Batch D risk review 3, N4: the output guard for one offered action. It accepts
+ * exactly what `wolfRangeActionChoiceOption` builds (the same five fields the
+ * client accepts), so a field later added to the mapper is refused, not published.
+ */
+export function isWolfRangeActionChoiceOption(value: unknown, range: WolfCombatRange): value is WolfRangeActionChoiceOption {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const option = value as Record<string, unknown>;
+  const hasDice = Object.hasOwn(option, 'dice');
+  const keys = ['actionId', 'sourceId', 'range', hasDice ? 'dice' : 'fixedDamage', 'maxTargets'];
+  if (Object.keys(option).length !== keys.length || !keys.every((key) => Object.hasOwn(option, key)) ||
+      typeof option.actionId !== 'string' || option.actionId.length < 1 || option.actionId.length > 128 ||
+      typeof option.sourceId !== 'string' || option.sourceId.length < 1 || option.sourceId.length > 128 ||
+      option.range !== range || !Number.isSafeInteger(option.maxTargets) || (option.maxTargets as number) < 1) return false;
+  if (!hasDice) return Number.isSafeInteger(option.fixedDamage) && (option.fixedDamage as number) >= 1;
+  const dice = option.dice;
+  if (typeof dice !== 'object' || dice === null || Array.isArray(dice)) return false;
+  const profile = dice as Record<string, unknown>;
+  return Object.keys(profile).length === 3 &&
+    boundedCount(profile.count) && boundedCount(profile.successAt) && boundedCount(profile.damagePerHit);
+}
+
 /** Gorgoneion's charged Missile Array fires once at each range with range-specific accuracy. */
 export function gorgoneionWolfRangeActions(input: Readonly<{
   range: WolfCombatRange;

@@ -793,6 +793,7 @@ import {
   aegisWolfRangeUnavailableWeapons,
   wolfAttackNextStep,
   wolfRangeActionChoiceOption,
+  isWolfRangeActionChoiceOption,
   type AegisRangeWeaponUnavailable,
   type WolfAttackLifecycleStep,
   type WolfRangeActionChoiceOption,
@@ -33777,6 +33778,11 @@ function rangeChoiceViewIsSafe(value: unknown): value is WolfRangeActionChoiceVi
     'type', 'sessionId', 'turn', 'revision', 'currentStep', 'range', 'choiceStatus', 'deadlineAt',
     'eligibleActions', 'unavailableWeapons', 'hitSlots', 'contacts',
   ]);
+  // Batch D risk review 3, N4: each offered action is checked field by field.
+  const safeActions = Array.isArray(value.eligibleActions) && isWolfCombatRange(value.range) &&
+    value.eligibleActions.every((raw) => isWolfRangeActionChoiceOption(raw, value.range as WolfCombatRange)) &&
+    new Set(value.eligibleActions.map((raw) => (raw as WolfRangeActionChoiceOption).actionId)).size ===
+      value.eligibleActions.length;
   const safeUnavailable = Array.isArray(value.unavailableWeapons) && value.unavailableWeapons.every((raw) =>
     isRecord(raw) && Object.keys(raw).length === 2 &&
     (raw.sourceId === 'aegis-missile-launchers' || raw.sourceId === 'aegis-point-defence-lasers') &&
@@ -33799,7 +33805,7 @@ function rangeChoiceViewIsSafe(value: unknown): value is WolfRangeActionChoiceVi
     typeof value.sessionId === 'string' && isWolfCombatRange(value.range) && value.currentStep === value.range &&
     (value.choiceStatus === 'pending' || value.choiceStatus === 'targets-required' || value.choiceStatus === 'committed') &&
     Number.isSafeInteger(value.turn) && Number.isSafeInteger(value.revision) &&
-    typeof value.deadlineAt === 'string' && Array.isArray(value.eligibleActions) && safeUnavailable && safeHitSlots &&
+    typeof value.deadlineAt === 'string' && safeActions && safeUnavailable && safeHitSlots &&
     safeContacts && !needsShortCoverage;
 }
 
