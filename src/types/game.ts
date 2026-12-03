@@ -737,7 +737,9 @@ export interface WolfAttackDecisionSummary {
     reason?: 'automatic-progress-pending' | 'no-configured-executive-officer' | 'no-configured-admiral' |
       'no-current-executive-officer' | 'no-current-admiral' | 'malformed-current-range' | 'aegis-in-other-part' |
       /** #635: the dice were locked by someone who no longer operates the Battle Sheet. */
-      'lock-holder-not-operator';
+      'lock-holder-not-operator' |
+      /** #635 (R3-S1): a seated operator who is away or offline still holds the locked dice. */
+      'lock-holder-away';
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
