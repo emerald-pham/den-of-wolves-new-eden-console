@@ -2249,6 +2249,61 @@ it('keeps the same role console working in a fleet that never split (#647 contro
     .resolves.toMatchObject({ step: 1 });
 });
 
+// #647: Joint Engineering and the Dione VIP Host replacement act without the
+// ship-crew console check, so they need the part check of their own. Quellon
+// and Refinery 124 (or AEGIS and the Dione) sit in different parts.
+function splitFleetMaintenance(player: Record<string, unknown>, groups: Array<Record<string, unknown>>) {
+  mock.activeRoleIds = recommendedRoleIds(14);
+  mock.get.mockImplementation(async (path: string) => path.includes('/maintenanceRequests/')
+    ? { exists: false, get: () => undefined }
+    : path === 'sessions/s1/serverState/navigation'
+      ? { exists: true, data: () => mock.navigation, get: (key: string) => mock.navigation?.[key] }
+      : path === 'sessions/s1/fleetGroups'
+        ? { docs: groups.map((group) => ({ id: group.id, exists: true, data: () => group,
+          get: (key: string) => group[key] })) }
+        : ({
+    exists: true,
+    id: path.split('/').at(-1),
+    get: (key: string) => path.includes('/players/')
+      ? ({ connected: true, role: 'player', ...player } as Record<string, unknown>)[key]
+      : ({ activeRoleIds: mock.activeRoleIds, turnPhase: mock.turnPhase, chartId: 'A', chartSelectionLocked: true,
+        fleetPartitionRevision: 1 } as Record<string, unknown>)[key],
+  }));
+}
+const jointEngineerInQuellonPart = () => splitFleetMaintenance(
+  { activeConsoleRoleId: 'joint-engineering-quellon-refinery', fleetGroupId: 'fleet-1' },
+  [{ id: 'fleet-1', vesselIds: ['quellon'], memberUids: ['u1'] },
+    { id: 'fleet-2', vesselIds: ['refinery-124'], memberUids: [] }],
+);
+
+it('refuses Joint Engineering maintenance on its paired ship in another part of a split fleet (#647)', async () => {
+  jointEngineerInQuellonPart();
+  await expect(runMaintenance.run(request({ ...data, shipId: 'refinery-124', instanceId: undefined,
+    consoleRoleId: 'joint-engineering-quellon-refinery', requestId: 'joint-remote-ship' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('keeps Joint Engineering maintenance on the paired ship in its own part of a split fleet (#647 control)', async () => {
+  jointEngineerInQuellonPart();
+  await expect(runMaintenance.run(request({ ...data, shipId: 'quellon', instanceId: undefined,
+    consoleRoleId: 'joint-engineering-quellon-refinery', requestId: 'joint-own-ship' })))
+    .resolves.toMatchObject({ step: 1 });
+});
+
+it('refuses the Dione VIP Host carried by a scout taxi to another part of a split fleet (#647)', async () => {
+  splitFleetMaintenance({ activeConsoleRoleId: null, replacementRoleId: 'vip-host', fleetGroupId: 'fleet-2' }, [
+    { id: 'fleet-1', vesselIds: ['dione'], memberUids: [] },
+    { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u1'], memberShipIds: { u1: 'aegis' } },
+  ]);
+  await expect(runMaintenance.run(request({ ...data, shipId: 'dione', instanceId: undefined,
+    requestId: 'vip-host-remote-ship' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('accepts the paired Joint Engineering console identity for its maintenance workspace', async () => {
   mock.activeRoleIds = recommendedRoleIds(14);
   mock.get.mockImplementation(async (path: string) => path.includes('/maintenanceRequests/')
