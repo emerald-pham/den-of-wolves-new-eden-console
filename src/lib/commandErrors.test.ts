@@ -136,6 +136,28 @@ describe('normalizeCommandError', () => {
     });
   });
 
+  // #655 N4: once offered, an unsplit fleet reads that the crew may take the jump.
+  it('says the emergency jump was offered once an unsplit fleet\'s window is offered', () => {
+    expect(normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', windowStatus: 'offered' },
+    })).toMatchObject({
+      kind: 'invalid-phase',
+      message: 'Gameplay is paused until pursuit drops below 10. ' +
+        'The facilitator offered an emergency jump; take it from a Jump Drive console.',
+    });
+  });
+
+  it('keeps a split fleet\'s refusal generic even if a window status arrives', () => {
+    expect(normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', fleetSplit: true,
+        windowStatus: 'offered' },
+    }).message).toBe('Gameplay is paused for the whole fleet while the facilitator makes a ruling.');
+  });
+
   it('preserves a bounded structured retry hint without exposing server text', () => {
     expect(normalizeCommandError({
       code: 'functions/resource-exhausted',

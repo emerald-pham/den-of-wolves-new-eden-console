@@ -54,4 +54,25 @@ describe('pursuit emergency pause admission (#655)', () => {
     });
     expect((error as { details: Record<string, unknown> }).details).not.toHaveProperty('pausedShipIds');
   });
+  // #655 N4: once offered, the crew decides whether to take the jump, as the banner says.
+  it('says the jump was offered once the facilitator offers it to an unsplit fleet', () => {
+    const error = refusal({ pursuitEmergencyWindow: { ...marker, status: 'offered' } });
+    expect(error).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused until pursuit drops below 10. ' +
+        'The facilitator offered an emergency jump; take it from a Jump Drive console.',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', windowStatus: 'offered' },
+    });
+    expect((error as Error).message).not.toContain('decides whether to offer');
+  });
+
+  it('keeps the split fleet\'s refusal generic after the offer, with no window status', () => {
+    const error = refusal({ pursuitEmergencyWindow: { ...marker, status: 'offered' },
+      pursuitEmergencyPausedShipIds: ['aegis', 'dione'] });
+    expect(error).toMatchObject({
+      message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', fleetSplit: true },
+    });
+    expect((error as { details: Record<string, unknown> }).details).not.toHaveProperty('windowStatus');
+  });
 });
