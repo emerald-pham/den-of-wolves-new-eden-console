@@ -1855,6 +1855,8 @@ export async function applyShipCounterSteps(
   shipId: string,
   target: ShipCounterBatchTarget,
   steps: readonly CounterStep[],
+  /** #620: the facilitator's own public note for the ruled ship's crew. */
+  publicNote?: string,
 ): Promise<ShipCounterBatchResult | null> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'gm' || !store.gmInstance ||
@@ -1882,6 +1884,7 @@ export async function applyShipCounterSteps(
     requestId: commandId(),
     expectedRevision,
     ...(target.counter === 'resource' ? { resourceId: target.resourceId } : {}),
+    ...(publicNote?.trim() ? { publicNote: publicNote.trim() } : {}),
   };
   const expected: CounterBatchReplyContext = {
     sessionId, instanceId, shipId,

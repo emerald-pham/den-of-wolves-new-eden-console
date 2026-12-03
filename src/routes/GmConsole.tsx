@@ -257,6 +257,8 @@ interface StagedCounter {
   readonly staleRevision?: number | undefined;
   readonly staleSnapshotVersion?: number | undefined;
   readonly retryBlock?: 'alert' | 'refresh' | undefined;
+  /** #620: the facilitator's public note for the crew, taken from the ship's note field at send. */
+  readonly publicNote?: string;
 }
 
 interface CounterDraftOwner {
@@ -358,14 +360,16 @@ function hasAuthoritativeCounterAlert(
 
 function sendStagedCounter(staged: StagedCounter): Promise<ShipCounterBatchResult | null> {
   const { target, steps } = staged;
+  const note = staged.publicNote ? [staged.publicNote] as const : [] as const;
   if (target.counter === 'resource') {
     return applyShipCounterSteps(
       target.shipId,
       { counter: 'resource', resourceId: target.resourceId },
       steps,
+      ...note,
     );
   }
-  return applyShipCounterSteps(target.shipId, { counter: target.counter }, steps);
+  return applyShipCounterSteps(target.shipId, { counter: target.counter }, steps, ...note);
 }
 
 function ShipRoleGroups({ roles, renderRole }: ShipRoleGroupsProps) {
@@ -664,6 +668,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     initialCounterDraftOwner ? restoreDetachedCounterDrafts(initialCounterDraftOwner) : {});
   const stagedCountersRef = useRef<Readonly<Record<string, StagedCounter>>>(stagedCounters);
   const counterTimers = useRef(new Map<string, number>());
+  // #620: per ship, the facilitator's optional public note for the next counter ruling.
+  const [crewNotes, setCrewNotes] = useState<Readonly<Record<string, string>>>({});
+  const crewNotesRef = useRef<Readonly<Record<string, string>>>(crewNotes);
+  const setCrewNote = (shipId: string, text: string): void => {
+    crewNotesRef.current = { ...crewNotesRef.current, [shipId]: text };
+    setCrewNotes(crewNotesRef.current);
+  };
   const [thresholdHolds, setThresholdHolds] = useState<Readonly<Record<string, CounterTarget>>>({});
   const [setupOpen, setSetupOpen] = useState(false);
   const [dradisExpanded, setDradisExpanded] = useState(false);
@@ -1536,12 +1547,17 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     const timer = counterTimers.current.get(key);
     if (timer !== undefined) window.clearTimeout(timer);
     counterTimers.current.delete(key);
-    const sending = { ...queued, sending: true };
+    // #620: a note written for this ship travels with this ruling; a retry keeps the one it took.
+    const shipId = queued.target.shipId;
+    const typedNote = queued.publicNote === undefined ? crewNotesRef.current[shipId]?.trim() : undefined;
+    const sending: StagedCounter = { ...queued, sending: true, ...(typedNote ? { publicNote: typedNote } : {}) };
+    if (typedNote) setCrewNote(shipId, '');
     removeDetachedCounterDraft(submittedOwner, key);
     replaceStagedCounters({ ...stagedCountersRef.current, [key]: sending });
     void (async () => {
       try {
         const result = await sendStagedCounter(sending);
+        if (!result && typedNote && !crewNotesRef.current[shipId]) setCrewNote(shipId, typedNote);
         if (result?.alertRaised) {
           setThresholdHolds((holds) => ({ ...holds, [key]: sending.target }));
         }
@@ -3764,6 +3780,22 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       <img src={ship.flag} alt={`${ship.name} flag`} />
                       <h3>{ship.name}</h3>
                     </header>
+                    <div className="gm-fleet-resource-ship__note">
+                      <label htmlFor={`${ship.id}-crew-note`}>Public note for the {ship.name} crew (optional)</label>
+                      <input
+                        id={`${ship.id}-crew-note`}
+                        type="text"
+                        maxLength={240}
+                        value={crewNotes[ship.id] ?? ''}
+                        disabled={!shipNumberWrite}
+                        aria-describedby={`${ship.id}-crew-note-hint`}
+                        onChange={(event) => setCrewNote(ship.id, event.target.value)}
+                      />
+                      <p id={`${ship.id}-crew-note-hint`}>
+                        Goes with the next counter change on this ship. Its part of the fleet reads it beside
+                        that counter this cycle. Write it as the crew should hear it: a hidden cause, such as sabotage, stays hidden.
+                      </p>
+                    </div>
                     <h4 className="gm-fleet-resource-ship__category">Resource stores</h4>
                     <ul>
                       {RESOURCE_DEFINITIONS.map((resource) => {

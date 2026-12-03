@@ -2413,6 +2413,39 @@ body {
   margin: 0.75rem;
 }
 
+/* Ticket 620: the facilitator's optional public note for the crew's next counter ruling. */
+.gm-fleet-resource-ship__note {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0.75rem;
+  color: var(--cic-ink);
+}
+
+.gm-fleet-resource-ship__note label {
+  color: var(--cic-muted);
+  font: 0.72rem/1.45 var(--cic-mono);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.gm-fleet-resource-ship__note input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 0.6rem;
+  border: 1px solid var(--cic-rule);
+  background: var(--cic-void);
+  color: var(--cic-ink);
+  font-size: 1rem;
+  line-height: 1.2;
+}
+
+.gm-fleet-resource-ship__note p {
+  margin: 0;
+  color: var(--cic-muted);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
 .gm-fleet-resource-ship__scavenge {
   display: grid;
   gap: 0.6rem;
@@ -4099,6 +4132,17 @@ body {
   border-color: color-mix(in srgb, var(--ship-accent) 55%, var(--cic-rule));
   background: color-mix(in srgb, var(--cic-void) 94%, transparent);
   font-family: var(--cic-mono);
+}
+
+/* Ticket 620: the facilitator's public note on a counter ruling, beside that counter. */
+.ship-counter-ruling {
+  margin: 0.55rem 0 0;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--cic-rule);
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .ship-census__counter {

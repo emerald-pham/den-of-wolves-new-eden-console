@@ -1,5 +1,6 @@
 import { ClientGuardError } from './clientGuardError';
 import { memberConsoleRepairLedger, memberRedactedCraftUse, memberSessionProjection } from '../../functions/src/memberSession';
+import { parseShipCounterRulingNotes } from '../../functions/src/counterRulingNotes';
 import { parseAwayMissionLifecyclePublicState } from './awayMissionLifecycleService';
 import {
   collection,
@@ -2945,6 +2946,12 @@ function shuttleControl(value: unknown): NonNullable<GameSession['shuttleControl
   }));
 }
 
+/** #620: the facilitator's public counter-ruling notes; a malformed note is dropped. */
+function shipCounterRulingNotesField(value: unknown): Pick<GameSession, 'shipCounterRulingNotes'> {
+  const notes = parseShipCounterRulingNotes(value);
+  return Object.keys(notes).length > 0 ? { shipCounterRulingNotes: notes } : {};
+}
+
 /** #630: the facilitator's record of craft lost with destroyed ships; malformed entries are dropped. */
 function lostShuttles(value: unknown): NonNullable<GameSession['lostShuttles']> {
   const stored = recordValue(value);
@@ -3728,6 +3735,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     ...(currentHighwallMining ? { highwallMining: currentHighwallMining } : {}),
     retainedShuttles: retained,
     lostShuttles: lostShuttles(data.lostShuttles),
+    ...shipCounterRulingNotesField(data.shipCounterRulingNotes),
     attackScrapPickups: attackScrapPickups(data.attackScrapPickups),
     ...boaReclamationPendingField(data.boaReclamationPending),
     ...(quarantine ? { quarantineDocking: quarantine } : {}),

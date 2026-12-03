@@ -2,6 +2,7 @@ import { createCastingCommands } from './castingCompanionCallable';
 import { getAuth as castingAdminAuth } from 'firebase-admin/auth';
 import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
 import { holdTurnAdvancePhase } from './turnInterstitial';
+import { counterRulingNoteKey, parseShipCounterRulingNotes } from './counterRulingNotes';
 import { isUnplacedSplitJoiner, parsedMemberSessionDetails } from './memberSession';
 import { commitTerminal, safeGameOutcome, type CandidateDebriefInput } from './sessionDebrief';
 import { createSessionDebriefCommands } from './sessionDebriefCallable';
@@ -199,6 +200,7 @@ import {
   requireTurnAdvanceRequest,
   requireShipConfettiRequest,
   requireShipCounterBatchRequest,
+  type ShipCounterBatchRequest,
   requireShipCounterRequest,
   requireFighterWingCountRequest,
   requireFighterBuildRequest,
@@ -20513,9 +20515,12 @@ function publicMemberSessionSource(sessionSnap: DocumentSnapshot, sessionId: str
   // Table parity C2: the member filter keeps only the reader's own part's lost craft. A malformed record shows none.
   let lostShuttles: LostShuttles = {};
   try { lostShuttles = parseLostShuttles(sessionSnap.get('lostShuttles')); } catch { lostShuttles = {}; }
+  // #620: the member filter keeps only the counter-ruling notes of the reader part's ships.
+  const shipCounterRulingNotes = parseShipCounterRulingNotes(sessionSnap.get('shipCounterRulingNotes'));
   return {
     id: sessionId,
     ...(Object.keys(lostShuttles).length > 0 ? { lostShuttles } : {}),
+    ...(Object.keys(shipCounterRulingNotes).length > 0 ? { shipCounterRulingNotes } : {}),
     name: typeof sessionSnap.get('name') === 'string' ? sessionSnap.get('name') : '',
     joinCode: typeof sessionSnap.get('joinCode') === 'string' ? sessionSnap.get('joinCode') : '',
     phase: typeof sessionSnap.get('phase') === 'string' ? sessionSnap.get('phase') : '',
@@ -43992,6 +43997,35 @@ export const adjustShipPopulation = onCall<{
  * GM counter inputs can arrive as a short ordered run. The transaction applies
  * each click in sequence so threshold alerts cannot be lost by netting changes.
  */
+/**
+ * #620 (table parity C4): the session patch for a counter ruling's public note. A noted ruling
+ * that moved the counter stores the facilitator's own text for the ship's part to read beside
+ * that counter; a later ruling on the same counter without a note withdraws the older note,
+ * which no longer explains the number shown.
+ */
+function counterRulingNotePatch(
+  session: DocumentSnapshot,
+  change: ShipCounterBatchRequest,
+  delta: number,
+): Record<string, unknown> {
+  const key = counterRulingNoteKey(change.counter, change.counter === 'resource' ? change.resourceId : undefined);
+  const path = `shipCounterRulingNotes.${change.shipId}.${key}`;
+  if (change.publicNote !== undefined && delta !== 0) {
+    return { [path]: {
+      counter: change.counter,
+      ...(change.counter === 'resource' ? { resourceId: change.resourceId } : {}),
+      change: delta,
+      note: change.publicNote,
+      cycle: sessionTurn(session.get('currentTurn')),
+    } };
+  }
+  const stored = session.get('shipCounterRulingNotes') as unknown;
+  const shipNotes = typeof stored === 'object' && stored !== null
+    ? (stored as Record<string, unknown>)[change.shipId] : undefined;
+  return typeof shipNotes === 'object' && shipNotes !== null && Object.hasOwn(shipNotes, key)
+    ? { [path]: FieldValue.delete() } : {};
+}
+
 export const applyShipCounterSteps = onCall<{
   sessionId: string;
   instanceId: string;
@@ -43999,6 +44033,7 @@ export const applyShipCounterSteps = onCall<{
   counter: string;
   resourceId?: string;
   steps: number[];
+  publicNote?: string;
   requestId?: string;
   expectedRevision: number;
 }>(async (request) => {
@@ -44021,8 +44056,12 @@ export const applyShipCounterSteps = onCall<{
   const fingerprint = vesselActionFingerprint(
     'counter-batch', change.sessionId, identity.requestId, uid, change.instanceId,
     identity.expectedRevision ?? null,
-    { shipId: change.shipId, counter: change.counter, steps: change.steps.join(','), ...(change.counter === 'resource' ? { resourceId: change.resourceId } : {}) },
+    { shipId: change.shipId, counter: change.counter, steps: change.steps.join(','), ...(change.counter === 'resource' ? { resourceId: change.resourceId } : {}),
+      ...(change.publicNote !== undefined ? { publicNote: change.publicNote } : {}) },
   );
+  // #620: the note the facilitator wrote, or the withdrawal of an older one on this counter.
+  const rulingNote = (session: DocumentSnapshot, before: number, after: number): Record<string, unknown> =>
+    counterRulingNotePatch(session, change, after - before);
   let recordedAt: string | undefined;
   return db.runTransaction(async (tx) => {
     const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
@@ -44103,6 +44142,7 @@ export const applyShipCounterSteps = onCall<{
           const result = applyResourceSteps(current, change.steps);
           writes.update(sessionRef, {
             [`shipResources.${change.shipId}.${change.resourceId}`]: result.amount,
+            ...rulingNote(session, current, result.amount),
             ...vesselActionRevisionPatch(change.shipId, revision),
             updatedAt: FieldValue.serverTimestamp(),
           });
@@ -44140,6 +44180,7 @@ export const applyShipCounterSteps = onCall<{
           }
           writes.update(sessionRef, {
             [`shipUnrest.${change.shipId}`]: result.amount,
+            ...rulingNote(session, current, result.amount),
             unrestAlerts: nextAlerts,
             ...shipMutinyTransitionPatch(session, change.shipId,
               current, result.amount, new Date().toISOString()),
@@ -44194,6 +44235,7 @@ export const applyShipCounterSteps = onCall<{
         }
         writes.update(sessionRef, {
           [`shipSurvivors.${change.shipId}`]: result.amount,
+          ...rulingNote(session, population, result.amount),
           [`shipUnrest.${change.shipId}`]: nextUnrest,
           populationAlerts: nextAlerts,
           unrestAlerts: nextUnrestAlerts,

@@ -33,7 +33,7 @@ import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { ConsoleAccessContext } from '@/lib/consoleAccess';
 import { JUMP_FLASH_MS } from '@/lib/jumpDrive';
 import { projectShipState } from '@/lib/shipStateProjection';
-import type { Player, DamageDraw } from '@/types/game';
+import type { Player, DamageDraw, ShipCounterRulingNote } from '@/types/game';
 import DioneVipCards from '@/components/DioneVipCards';
 import CommissarPurgePanel from '@/components/CommissarPurgePanel';
 import DioneMaliadesLaunch from '@/components/DioneMaliadesLaunch';
@@ -219,6 +219,11 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
   const resources = shipState?.resources;
   const population = shipState?.population;
   const unrest = shipState?.unrest ?? 0;
+  // #620 (table parity C4): the facilitator's public note on a counter ruling, for this cycle only.
+  const rulingNotes = ship && session
+    ? Object.values(session.shipCounterRulingNotes?.[ship.id] ?? {}).filter((note) =>
+      note.cycle === session.currentTurn)
+    : [];
   const hasConsoleWorkspace = Boolean(ship && consoleRole && ship.roles.some(role => role.id === consoleRole.id));
   const canClaimConsoleRole = Boolean(
     session && me && mode === 'console' && ship && consoleRole && validRole && roleEnabled &&
@@ -665,6 +670,11 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
                   );
                 })}
               </ul>}
+              {!hideResources && RESOURCE_DEFINITIONS.map((resource) => {
+                const note = rulingNotes.find((entry) =>
+                  entry.counter === 'resource' && entry.resourceId === resource.id);
+                return note && <CounterRulingNote key={resource.id} label={resource.label} note={note} />;
+              })}
             </section>
           )}
           <section
@@ -675,6 +685,8 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
             <p className="ship-resources__eyebrow">Census // tracked conditions</p>
             {hideCensus ? <p>Unrest and population // hidden from ship view</p> : <>
               {population !== undefined && <PopulationTrack shipId={ship.id} population={population} />}
+              {rulingNotes.filter((note) => note.counter === 'population').map((note) =>
+                <CounterRulingNote key="population" label="Survivor Population" note={note} />)}
               <div className="ship-census__counter" aria-label={`Civil Unrest: ${unrest}`}>
                 <span className="resource-label">
                   <ResourceIcon id="unrest" label="Civil Unrest" />
@@ -687,6 +699,8 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
                   </div>
                 ) : <strong>{unrest} / 7</strong>}
               </div>
+              {rulingNotes.filter((note) => note.counter === 'unrest').map((note) =>
+                <CounterRulingNote key="unrest" label="Civil Unrest" note={note} />)}
             </>}
           </section>
         </div>
@@ -852,5 +866,15 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
       )}
     </main>
     </ConsoleAccessContext.Provider>
+  );
+}
+
+/** #620: the facilitator's own words for the crew, beside the counter they ruled on. */
+function CounterRulingNote({ label, note }: { readonly label: string; readonly note: ShipCounterRulingNote }) {
+  const change = note.change > 0 ? `+${note.change}` : `−${Math.abs(note.change)}`;
+  return (
+    <p className="ship-counter-ruling" role="note" aria-label={`Facilitator ruling on ${label}`}>
+      Facilitator: {label} {change} — {note.note}
+    </p>
   );
 }

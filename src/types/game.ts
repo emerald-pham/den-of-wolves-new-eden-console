@@ -1,4 +1,6 @@
 import type { AwayMissionPublicState } from '../lib/awayMissionLifecycleService';
+import type { ShipCounterRulingNote, ShipCounterRulingNotes } from '../../functions/src/counterRulingNotes';
+export type { ShipCounterRulingNote, ShipCounterRulingNotes };
 import type { MaliadesOperationalView } from '../../functions/src/maliadesOperationalView';
 /**
  * Shared shapes for the companion console.
@@ -1783,6 +1785,11 @@ export interface GameSession {
   readonly retainedShuttles?: Readonly<Record<string, RetainedShuttleEntry>>;
   /** #630: craft lost with destroyed ships, from the GM-only session document. */
   readonly lostShuttles?: Readonly<Record<string, LostShuttleEntry>>;
+  /**
+   * #620 (table parity C4): the facilitator's public note on a counter ruling, by ship and counter
+   * key (resource id, 'unrest' or 'population'). A member reads only its own part's ships.
+   */
+  readonly shipCounterRulingNotes?: ShipCounterRulingNotes;
   /**
    * Facilitator-only deal-preview flag: mission opportunities with a pending
    * Boa reclamation choice. It never names the chosen task, and member

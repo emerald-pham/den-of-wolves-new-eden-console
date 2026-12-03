@@ -2,6 +2,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { WOLF_ROLE_IDS } from './wolfAssignment';
 import { ROLE_IDS, recommendedRoleIds } from './roleConfiguration';
 import { RESOURCE_IDS, type ResourceId } from './resources';
+import { COUNTER_RULING_NOTE_MAX_LENGTH } from './counterRulingNotes';
 import { isStarSystemCoordinate } from './navigation';
 import {
   normalizeSessionConfiguration,
@@ -2460,12 +2461,14 @@ export type ShipCounterBatchRequest = {
   readonly counter: 'resource';
   readonly resourceId: ResourceId;
   readonly steps: readonly ShipCounterStep[];
+  readonly publicNote?: string;
 } | {
   readonly sessionId: string;
   readonly instanceId: string;
   readonly shipId: string;
   readonly counter: 'unrest' | 'population';
   readonly steps: readonly ShipCounterStep[];
+  readonly publicNote?: string;
 };
 
 /** Validates a small, ordered command run from the GM counter controls. */
@@ -2476,6 +2479,7 @@ export function requireShipCounterBatchRequest(data: {
   counter?: unknown;
   resourceId?: unknown;
   steps?: unknown;
+  publicNote?: unknown;
 }): ShipCounterBatchRequest {
   const rawCounter = requiredText(data.counter, 'counter', 16);
   if (!(['resource', 'unrest', 'population'] as readonly string[]).includes(rawCounter)) {
@@ -2486,11 +2490,19 @@ export function requireShipCounterBatchRequest(data: {
     data.steps.some((step) => step !== -1 && step !== 1)) {
     throw new HttpsError('invalid-argument', 'steps must contain one to twelve -1 or 1 values.');
   }
+  // #620: an optional public note the facilitator writes for the ruled ship's crew.
+  const publicNote = data.publicNote === undefined ? undefined
+    : typeof data.publicNote === 'string' ? data.publicNote.trim() : '';
+  if (publicNote !== undefined && (publicNote.length === 0 || publicNote.length > COUNTER_RULING_NOTE_MAX_LENGTH)) {
+    throw new HttpsError('invalid-argument',
+      `publicNote must be 1 to ${COUNTER_RULING_NOTE_MAX_LENGTH} characters of text.`);
+  }
   const base = {
     sessionId: requiredId(data.sessionId, 'sessionId'),
     instanceId: requiredId(data.instanceId, 'instanceId'),
     shipId: requiredId(data.shipId, 'shipId'),
     steps: [...data.steps] as ShipCounterStep[],
+    ...(publicNote !== undefined ? { publicNote } : {}),
   };
   if (counter === 'resource') {
     const resourceId = requiredId(data.resourceId, 'resourceId');
