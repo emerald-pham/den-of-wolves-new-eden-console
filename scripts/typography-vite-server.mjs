@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+/**
+ * Start a Vite dev server for one typography reference root, loading Vite
+ * from `repositoryRoot` and the root's own vite.config.ts. Returns the
+ * server, its URL, its private cache directory and the resolved config paths.
+ */
+export async function startTypographyViteServer({ root, repositoryRoot = root, plugins = [] }) {
+  const requireFromRoot = createRequire(resolve(repositoryRoot, 'package.json'));
+  const viteEntry = requireFromRoot.resolve('vite');
+  const { createServer } = await import(pathToFileURL(viteEntry).href);
+  const cacheDir = await mkdtemp(join(await realpath(tmpdir()), 'pc04-typography-vite-'));
+  let server;
+  try {
+    server = await createServer({
+      root,
+      configFile: resolve(root, 'vite.config.ts'),
+      cacheDir,
+      plugins,
+      server: { host: '127.0.0.1', port: 0, strictPort: false },
+      logLevel: 'silent',
+    });
+    const resolvedRoot = await realpath(root);
+    const expectedConfigFile = resolve(resolvedRoot, 'vite.config.ts');
+    const actualConfigRoot = await realpath(server.config.root);
+    const actualConfigFile = await realpath(server.config.configFile);
+    assert.equal(
+      actualConfigRoot,
+      resolvedRoot,
+      `Vite resolved ${server.config.root} instead of the requested reference root ${resolvedRoot}`,
+    );
+    assert.equal(
+      actualConfigFile,
+      expectedConfigFile,
+      `Vite resolved ${server.config.configFile} instead of the root-owned config ${expectedConfigFile}`,
+    );
+    await server.listen();
+    const address = server.httpServer?.address();
+    assert.ok(address && typeof address !== 'string', `Vite did not open for ${root}`);
+    return {
+      server,
+      url: `http://127.0.0.1:${address.port}`,
+      cacheDir,
+      resolvedConfig: { root: actualConfigRoot, configFile: actualConfigFile },
+    };
+  } catch (error) {
+    await server?.close();
+    await rm(cacheDir, { recursive: true, force: true });
+    throw error;
+  }
+}
