@@ -3,6 +3,7 @@ import { ORIGIN_GALACTIC_COORDINATE, SHIPS } from '@/data/ships';
 import { activeFleetShipIds } from '@/data/roles';
 import type { GameSession } from '@/types/game';
 import { moveShipToLocation } from '@/lib/sessionService';
+import { pursuitChangeReceipt, systemCount } from '@/lib/pursuitReceipt';
 import Starmap, { type StarmapFleetMarker } from './Starmap';
 
 interface Props {
@@ -125,6 +126,9 @@ export default function GmStarmapModule({ session }: Props) {
               ? coordinates[0]
               : `LOCATION CONFLICT // ${coordinates.join(' // ')}`;
             const pursuit = session.pursuitGroups?.[groupId];
+            // #620: a receipt shows only while it still explains the score on the card.
+            const receiptCandidate = session.pursuitPartReceipts?.[groupId];
+            const receipt = receiptCandidate && receiptCandidate.scoreAfter === pursuit ? receiptCandidate : undefined;
             return <section
               className="gm-starmap__group cic-frame"
               role="region"
@@ -137,7 +141,9 @@ export default function GmStarmapModule({ session }: Props) {
                 <div><dt>Ships</dt><dd>{markers.map((marker) => marker.label.toUpperCase()).join(' // ')}</dd></div>
                 <div><dt>Current location</dt><dd>{location}</dd></div>
                 <div><dt>Wolf pursuit</dt><dd>{pursuit === undefined ? 'Pursuit unavailable' : `${pursuit} / 10`}</dd></div>
+                {receipt && <div><dt>Pursuit distance</dt><dd>{systemCount(receipt.distanceAfter)} from 0000</dd></div>}
               </dl>
+              {receipt && <p className="gm-starmap__group-receipt">{pursuitChangeReceipt(receipt, 'this')}</p>}
             </section>;
           })}
         </div>

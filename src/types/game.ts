@@ -1864,6 +1864,8 @@ export interface GameSession {
   readonly shipJumpTransitions?: ShipJumpTransitions;
   /** Server-owned pursuit value per initial fleet group. */
   readonly pursuitGroups?: Readonly<Record<string, number>>;
+  /** #620: each part's last pursuit recalculation, from the facilitator's projection only. */
+  readonly pursuitPartReceipts?: Readonly<Record<string, PursuitGroupChange>>;
   /** Active-GM decision gate for the printed optional pursuit emergency jump. */
   readonly pursuitEmergencyWindow?: PursuitEmergencyWindow;
   /** Facilitator-only decision authority received from the protected organiser projection. */

@@ -2276,7 +2276,7 @@ function organiserSiteProjection(value: unknown): OrganiserSiteProjection | unde
 export type GmDiscoveryProjection = Pick<GameSession,
   'shipGalacticCoordinates' | 'shipNavigationLogs' | 'organiserSites' | 'organiserSystems' |
   'organiserSystemHistory' | 'pursuitDistances' | 'pursuitGroups' | 'shipFleetGroupIds' |
-  'candidatePlanCheckpoint' | 'pursuitEmergencyWindowAuthority'> & {
+  'candidatePlanCheckpoint' | 'pursuitEmergencyWindowAuthority' | 'pursuitPartReceipts'> & {
     /** Current server navigation revision used by authoritative facilitator reads. */
     readonly navigationRevision?: number;
     readonly voyage33Movement?: Voyage33MovementState;
@@ -2327,6 +2327,13 @@ function gmDiscoveryProjection(value: unknown, expectedSessionId: string): GmDis
       return parsedShipId && parsedGroupId ? [[parsedShipId, parsedGroupId]] : [];
     },
   ));
+  // #620: each part's last pursuit recalculation, for the facilitator only.
+  const pursuitPartReceipts = Object.fromEntries(Object.entries(recordValue(raw.pursuitPartReceipts) ?? {}).flatMap(
+    ([groupId, change]) => {
+      const parsed = /^fleet-[1-9][0-9]*$/.test(groupId) ? pursuitChangeValue(change) : undefined;
+      return parsed ? [[groupId, parsed]] : [];
+    },
+  ));
   const navigationRevision = nonNegativeInteger(raw.revision);
   return {
     ...(navigationRevision !== undefined ? { navigationRevision } : {}),
@@ -2346,6 +2353,7 @@ function gmDiscoveryProjection(value: unknown, expectedSessionId: string): GmDis
     ...(emergencyWindowAuthority ? {
       pursuitEmergencyWindowAuthority: emergencyWindowAuthority,
     } : {}),
+    ...(Object.keys(pursuitPartReceipts).length > 0 ? { pursuitPartReceipts } : {}),
     ...(movementState ? { voyage33Movement: movementState } : {}),
     voyage33MovementAuthority,
   };

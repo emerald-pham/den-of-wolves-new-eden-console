@@ -577,6 +577,16 @@
   color: var(--cic-ink);
 }
 
+/* Ticket 620: each part's last pursuit recalculation, read as the same calculation receipt the part sees. */
+.gm-starmap__group-receipt {
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--cic-rule);
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .ship-navigation-workspace {
   display: grid;
   gap: 1rem;

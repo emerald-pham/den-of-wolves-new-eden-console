@@ -2519,10 +2519,12 @@ function gmNavigationProjectionFields(navigation: NavigationState): Record<strin
   // The credited distances (#629) stay in the protected navigation authority.
   const fields = navigationProjectionFields(navigation);
   delete fields.pursuitGroupDistances;
-  // Table parity C1: each part's pursuit receipt reaches only that part's members.
+  // Table parity C1: each part's pursuit receipt reaches only that part's members
+  // under its member name; the facilitator reads every part's receipt (#620).
   delete fields.pursuitGroupChanges;
   return {
     ...fields,
+    pursuitPartReceipts: navigation.pursuitGroupChanges ?? FieldValue.delete(),
     missionExploredCoordinatesByUid:
       navigation.missionExploredCoordinatesByUid ?? FieldValue.delete(),
     scoutedCoordinatesByShip: navigation.scoutedCoordinatesByShip ?? FieldValue.delete(),
@@ -7336,6 +7338,10 @@ export const startGame = onCall<{
           shipFleetGroupIds: Object.fromEntries(initialGroup.vesselIds.map((shipId) => [shipId, initialGroup.id])),
           updatedAt: FieldValue.serverTimestamp(),
         }, { mergeFields: ['pursuitGroups', 'shipFleetGroupIds', 'updatedAt'] });
+        // The facilitator's per-part receipts belong to the scores they were recorded with (#620).
+        writes.set(gmDiscoveryProjectionRef(start.sessionId), {
+          pursuitPartReceipts: FieldValue.delete(),
+        }, { mergeFields: ['pursuitPartReceipts'] });
         for (const player of players.docs) {
           if (!player.exists || isKickedRecord(player)) continue;
           writes.set(playerDiscoveryProjectionRef(start.sessionId, player.id), {
