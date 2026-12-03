@@ -118,7 +118,9 @@ describe('a member held for placement during a split', () => {
     await assertSucceeds(getDoc(doc(as('alpha'), `${split}/fleetGroupEvents/fleet-1/events/ecm-1`)));
   });
 
-  it('cannot read the session root that carries every part\'s ticker stream', async () => {
+  // Not specific to #654: the session root is GM-only for every member. The held
+  // member's ticker is withheld by the member-session callable (memberSessionLateJoiner.test.ts).
+  it('is denied the GM-only session root, like every member', async () => {
     await assertFails(getDoc(doc(as('newcomer'), split)));
   });
 });
