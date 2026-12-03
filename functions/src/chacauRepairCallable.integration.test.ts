@@ -122,6 +122,12 @@ it('atomically repairs Chacau consoles, redacts the actor event, and replays exa
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });
 
+it('advances the vessel action revision of the Refinery 124 host only (#623)', async () => {
+  mock.documents.get('sessions/s1')!.vesselActionRevisions = { 'refinery-124': 4, aegis: 9 };
+  await expect(repairConsolesFromChacau.run(request(command))).resolves.toMatchObject({ status: 'committed' });
+  expect(mock.documents.get('sessions/s1')!.vesselActionRevisions).toEqual({ 'refinery-124': 5, aegis: 9 });
+});
+
 it('rejects a copied role and a command that targets a different actor before any mutation', async () => {
   mock.documents.get('sessions/s1/players/holder')!.assignedRoleId = 'dione-engineer';
   await expect(repairConsolesFromChacau.run(request(command))).rejects.toMatchObject({ code: 'failed-precondition' });

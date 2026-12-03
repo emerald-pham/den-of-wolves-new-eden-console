@@ -207,6 +207,29 @@ it('resolves chosen console damage with four suspicion after ten seconds', async
   });
 });
 
+it('advances the vessel action revision of the sabotaged ship only (#623)', async () => {
+  Object.assign(mock.documents.get('sessions/s1')!, { vesselActionRevisions: { aegis: 9, dione: 4 } });
+  vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  await startWolfConsoleVisit.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'visit-1', expectedCycle: 2,
+    targetUid: 'wolf-uid', targetShipId: 'dione',
+  }));
+  vi.mocked(Date.now).mockReturnValue(1_010_000);
+
+  await expect(resolveWolfConsoleSabotage.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'resolve-1', visitId: 'visit-1',
+    expectedCycle: 2, mode: 'chosen', chosenSystemId: 'reactor',
+  }))).resolves.toMatchObject({ status: 'committed', targetShipId: 'dione' });
+
+  // This fake keeps dotted update paths as literal keys; read them over the stored map.
+  const stored = mock.documents.get('sessions/s1')!;
+  const revisions = { ...(stored.vesselActionRevisions as Fields) };
+  for (const [key, value] of Object.entries(stored)) {
+    if (key.startsWith('vesselActionRevisions.')) revisions[key.slice('vesselActionRevisions.'.length)] = value;
+  }
+  expect(revisions).toEqual({ aegis: 9, dione: 5 });
+});
+
 it('selects a random remaining console on the server and adds two suspicion', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(1_500_000);
   await startWolfConsoleVisit.run(request({

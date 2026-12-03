@@ -27,6 +27,7 @@ import {
   parseAllyRepairLedger,
   resolveAllyRepair,
 } from './allyRepair';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type RecordValue = Record<string, unknown>;
 type AllyRepairReply = Readonly<{
@@ -334,12 +335,12 @@ export const repairConsolesFromAlly = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               [`shipResources.${result.hostShipId}.materials`]: result.materials,
               allyRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'ally-repair',
               envelope: buildAuthoritativeEventEnvelope({

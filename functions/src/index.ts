@@ -11,6 +11,7 @@ import { createTurnInterstitialHandler } from './turnInterstitialCallable';
 import { createUnionCraftStartingHostHandler } from './unionCraftSetupCallable';
 import { requireAttackAwareEmergencyTimerPauseRequest } from './wolfAttackTimerRequest';
 import { captureMaintenanceUndo, restoreMaintenanceUndo, type MaintenanceUndoField } from './maintenanceRollback';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 import { projectMaintenanceEvent } from './maintenanceEvent';
 import { canOperateRole, shipForRole } from './crewAccess';
 import {
@@ -1093,13 +1094,13 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
     if (!delivery) throw new HttpsError('failed-precondition', 'Mission rewards cannot be delivered safely.');
     const plannedDelivery = delivery;
     return () => {
-      tx.update(db.doc(`sessions/${sessionId}`), {
+      tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, {
         [`shipResources.${shipId}`]: plannedDelivery.inventory,
         [`shipSurvivors.${shipId}`]: plannedDelivery.population,
         [`shipMissionMinerals.${shipId}`]: plannedDelivery.minerals,
         ...(boaDelivery ? { 'shuttleCargo.boa': boaDelivery.boaScrapCargo } : {}),
         updatedAt: FieldValue.serverTimestamp(),
-      });
+      }));
       tx.create(receiptRef, {
         missionId, shipId, revision: nextRecord.revision, deltas: plannedDelivery.deltas,
         ...(boaDelivery ? { boaScrapAwarded: boaDelivery.boaScrapAwarded, boaScrapCargo: boaDelivery.boaScrapCargo } : {}),
@@ -3651,6 +3652,14 @@ type StoredCommissarPurgeConsent = Readonly<{
   captainUid: string;
   captainRoleId: string;
   vesselRevision: number;
+  /**
+   * #623: the ship's unrest and survivors when the captain consented. A
+   * consent stored with them holds while both are unchanged, so a resource or
+   * damage write to the ship does not end it; one stored without them (before
+   * this change) stays bound to its vessel revision.
+   */
+  unrest?: number;
+  survivors?: number;
 }>;
 
 type StoredCommissarPurgeLedger = Readonly<{
@@ -3671,13 +3680,49 @@ function commissarPurgeConsents(value: unknown): Record<string, StoredCommissarP
         typeof consent.captainUid !== 'string' || consent.captainUid.length === 0 ||
         typeof consent.captainRoleId !== 'string' || consent.captainRoleId.length === 0 ||
         !Number.isSafeInteger(consent.vesselRevision) || (consent.vesselRevision as number) < 0) return [];
+    const basis = commissarConsentBasis(consent.unrest, consent.survivors);
     return [[shipId, {
       turn: consent.turn as number,
       captainUid: consent.captainUid,
       captainRoleId: consent.captainRoleId,
       vesselRevision: consent.vesselRevision as number,
+      ...basis,
     }]];
   }));
+}
+
+/** Both purge inputs as non-negative safe integers, or neither. */
+function commissarConsentBasis(unrest: unknown, survivors: unknown): { unrest: number; survivors: number } | Record<string, never> {
+  return Number.isSafeInteger(unrest) && (unrest as number) >= 0 &&
+    Number.isSafeInteger(survivors) && (survivors as number) >= 0
+    ? { unrest: unrest as number, survivors: survivors as number } : {};
+}
+
+/** The ship's current purge inputs, in the form a consent stores them (#623). */
+function currentCommissarConsentBasis(session: DocumentSnapshot, shipId: string) {
+  return commissarConsentBasis(
+    shipUnrest(session.get('shipUnrest'))[shipId],
+    populationForShip(shipId, session.get('shipSurvivors')),
+  );
+}
+
+/**
+ * #623: a consent still covers the ship when the unrest and survivors the purge
+ * reads are those the captain consented at. A consent stored before this
+ * change carries neither and stays bound to its vessel revision. Turn and
+ * captain are checked by each caller.
+ */
+function commissarConsentStillHolds(
+  consent: StoredCommissarPurgeConsent,
+  session: DocumentSnapshot,
+  shipId: string,
+  currentRevision: number,
+): boolean {
+  if (consent.unrest === undefined || consent.survivors === undefined) {
+    return consent.vesselRevision === currentRevision;
+  }
+  const current = currentCommissarConsentBasis(session, shipId);
+  return current.unrest === consent.unrest && current.survivors === consent.survivors;
 }
 
 function commissarPurgeLedger(value: unknown): Record<string, StoredCommissarPurgeLedger> {
@@ -8745,11 +8790,11 @@ export const transferShuttleCargoCommand = onCall<{
           writes: [{
             kind: 'update',
             reference: sessionRef,
-            fields: {
+            fields: withVesselStateRevisions(session, {
               [`shipResources.${result.hostShipId}`]: result.shipInventory,
               [`shuttleCargo.${data.shuttleId}`]: result.shuttleInventory,
               updatedAt: FieldValue.serverTimestamp(),
-            },
+            }),
           }],
           audit: {
             revision: auditBinding.revision,
@@ -9057,12 +9102,12 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`maintenanceCycles.${result.hostShipId}`]: result.maintenanceCycle,
               [`serviceShuttleRecharges.${data.shuttleId}`]: result.ledger,
               [`shipResources.${result.hostShipId}`]: result.resources,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'service-shuttle-recharge',
               envelope: buildAuthoritativeEventEnvelope({
@@ -9392,12 +9437,12 @@ export const repairConsolesFromBlacksmith = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               [`shipResources.${result.hostShipId}.materials`]: result.materials,
               blacksmithRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'blacksmith-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -9694,12 +9739,12 @@ export const repairConsolesFromPhilia = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               [`shipResources.${result.hostShipId}.materials`]: result.materials,
               philiaRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'philia-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -9887,12 +9932,12 @@ export const repairConsolesFromMacaw = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               'shipResources.capybara.scrap': result.scrap,
               macawRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'macaw-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -10121,12 +10166,12 @@ export const recycleWithBoa = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipResources.${result.hostShipId}.${result.resourceId}`]: result.resources[result.resourceId],
               'shuttleCargo.boa': result.boaCargo,
               boaRecycling: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'boa-recycling',
               envelope: buildAuthoritativeEventEnvelope({
@@ -10397,12 +10442,12 @@ export const repairConsolesFromChacau = onCall(async request => {
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               [`shipResources.${result.hostShipId}.materials`]: result.materials,
               chacauRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'chacau-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -10745,11 +10790,11 @@ export const upgradeEndeavourFieldTargets = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               ...resourceUpdates,
               ...upgradeUpdates,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: upgradeStateRef, fields: result.state },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'endeavour-field-upgrade',
@@ -20225,10 +20270,10 @@ export const sendScoutTaxiTransfer = onCall(async request => {
           [route.anchorShipId]: { ...inventories![route.anchorShipId]!, fuel: plan.sourceFuel },
           [route.target.shipId]: { ...inventories![route.target.shipId]!, fuel: plan.targetFuel },
         } : undefined;
-        writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}`), fields: {
+        writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}`), fields: withVesselStateRevisions(session, {
           fleetPartitionRevision: partitionNextRevision,
           ...(nextInventories ? { shipResources: nextInventories } : {}), updatedAt: FieldValue.serverTimestamp(),
-        } });
+        }) });
         if (plan.kind === 'players') {
           for (const passengerUid of plan.playerUids) {
             writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}/players/${passengerUid}`),
@@ -30265,7 +30310,7 @@ async function reconcileWolfAttackBoarding(
     });
   }
 
-  tx.update(db.doc(`sessions/${sessionId}`), sessionPatch);
+  tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, sessionPatch));
   if (pStationRepeat?.status === 'repeat') {
     const windowRef = db.doc(`sessions/${sessionId}/wolfAttackWindow/current`);
     const preparationRef = db.doc(`sessions/${sessionId}/wolfAttackPreparation/current`);
@@ -36481,8 +36526,9 @@ export const commitWolfBoardingDefenceChoice = onCall<{
           attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
           targetShipId, securityTeams, currentStep: 'boarding',
         };
-        writes.update(sessionRef, { [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
-          updatedAt: FieldValue.serverTimestamp() });
+        writes.update(sessionRef, withVesselStateRevisions(session, {
+          [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
+          updatedAt: FieldValue.serverTimestamp() }));
         writes.update(stateRef, {
           revision: nextRevision,
           boardingDefenceChoices: {
@@ -38525,7 +38571,7 @@ export const resolveWolfConsoleSabotage = onCall<{
       mode: consequence.mode,
       updatedAt: FieldValue.serverTimestamp(),
     };
-    writes.update(sessionRef, { [`shipDamage.${targetShipId}`]: consequence.state });
+    writes.update(sessionRef, withVesselStateRevisions(session, { [`shipDamage.${targetShipId}`]: consequence.state }));
     writes.update(loyaltyRef, { payload: { ...loyaltyPayload, suspicion: clue.newSuspicion } });
     writes.set(censusRef, {
       type: 'loyalty-census',
@@ -41820,9 +41866,12 @@ async function activeCaptainForShip(
 
 function commissarPurgeProjectionRevision(
   session: DocumentSnapshot,
+  inViewerPart: (shipId: string) => boolean,
   revisions?: Readonly<Record<string, number>>,
 ): number {
-  return Math.max(0, ...activeVesselIdsForSession(session).map((shipId) =>
+  // #623 risk review N4: only the viewer's own part of a split fleet, so another
+  // part's ship writes never show through this member-readable number.
+  return Math.max(0, ...activeVesselIdsForSession(session).filter(inViewerPart).map((shipId) =>
     revisions?.[shipId] ?? vesselActionRevision(session, shipId)));
 }
 
@@ -41835,10 +41884,10 @@ function commissarPurgeAuthorityProjection(
 ): Record<string, unknown> | null {
   if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], player, new Date()) ||
       player.get('replacementStatus') != null) return null;
-  const revision = commissarPurgeProjectionRevision(session, revisions);
   // #649: while the fleet is split, a purge view shows only ships in the viewer's own part.
   const inViewerPart = (shipId: string) =>
     admitFleetPart(fleetParts, { playerUid: player.id }, { shipIds: [shipId] }).admitted;
+  const revision = commissarPurgeProjectionRevision(session, inViewerPart, revisions);
   if (player.get('replacementRoleId') === 'commissar' && player.get('activeConsoleRoleId') === null) {
     return {
       type: 'commissar-purge-authority',
@@ -41850,6 +41899,7 @@ function commissarPurgeAuthorityProjection(
           turn: consent.turn,
           captainRoleId: consent.captainRoleId,
           vesselRevision: consent.vesselRevision,
+          ...commissarConsentBasis(consent.unrest, consent.survivors),
         }])),
       ledger: Object.fromEntries(Object.entries(state.ledger).filter(([shipId]) => inViewerPart(shipId))),
     };
@@ -41867,7 +41917,7 @@ function commissarPurgeAuthorityProjection(
   const currentRevision = revisions?.[shipId] ?? vesselActionRevision(session, shipId);
   const currentConsent = consent?.captainUid === player.id &&
     consent.captainRoleId === roleId && consent.turn === currentTurn &&
-    consent.vesselRevision === currentRevision ? consent : undefined;
+    commissarConsentStillHolds(consent, session, shipId, currentRevision) ? consent : undefined;
   return {
     type: 'commissar-purge-authority',
     sessionId: session.id,
@@ -41879,6 +41929,8 @@ function commissarPurgeAuthorityProjection(
       consented: true,
       consentTurn: currentConsent.turn,
       consentVesselRevision: currentConsent.vesselRevision,
+      ...(currentConsent.unrest !== undefined && currentConsent.survivors !== undefined
+        ? { consentUnrest: currentConsent.unrest, consentSurvivors: currentConsent.survivors } : {}),
     } : { consented: false }),
     usedThisTurn: state.ledger[shipId]?.turn === currentTurn,
   };
@@ -42694,13 +42746,17 @@ export const consentCommissarPurge = onCall<{
         const existing = consents[consent.shipId];
         const alreadyConsented = existing?.turn === sessionTurn(session.get('currentTurn')) &&
           existing.captainUid === uid &&
-          existing.captainRoleId === captainRoleId && existing.vesselRevision === currentRevision;
+          existing.captainRoleId === captainRoleId &&
+          existing.unrest !== undefined && commissarConsentStillHolds(existing, session, consent.shipId, currentRevision) &&
+          // #623 R-N1: a repeat consent re-records the live revision, which a 0.5.92 Commissar tab still compares.
+          existing.vesselRevision === currentRevision;
         if (!alreadyConsented) {
           consents[consent.shipId] = {
             turn: sessionTurn(session.get('currentTurn')),
             captainUid: uid,
             captainRoleId,
             vesselRevision: currentRevision,
+            ...currentCommissarConsentBasis(session, consent.shipId),
           };
           writes.set(commissarPurgeStateRef(consent.sessionId), {
             type: 'commissar-purge-state',
@@ -42797,8 +42853,9 @@ export const applyCommissarPurge = onCall<{
         if (!storedConsent || storedConsent.turn !== currentTurn ||
             storedConsent.captainUid !== captain.uid ||
             storedConsent.captainRoleId !== captain.roleId ||
-            storedConsent.vesselRevision !== currentRevision) {
-          throw commandError('failed-precondition', 'The current captain must consent at this vessel revision.', 'conflict');
+            !commissarConsentStillHolds(storedConsent, session, purge.shipId, currentRevision)) {
+          throw commandError('failed-precondition',
+            'The current captain must consent at this ship\'s current unrest and survivors.', 'conflict');
         }
 
         const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
@@ -46893,11 +46950,11 @@ export const runSmallShipMaintenance = onCall<{
             data.requestId, 'small-ship-maintenance', result.state.hostShipId ?? undefined),
         };
         const writes = recordCommandWrites();
-        writes.update(sessionRef, {
+        writes.update(sessionRef, withVesselStateRevisions(session, {
           [`smallShipStates.${id}`]: result.state,
           [`shipResources.${state.hostShipId}`]: result.hostResources,
           updatedAt: FieldValue.serverTimestamp(),
-        });
+        }));
         if (result.state.population !== state.population) {
           writePressLogEvent(writes, data.sessionId, buildSurvivorChangePressLogEntry({
             sourceId: `small-ship-maintenance:${data.requestId}`,
@@ -47223,11 +47280,11 @@ export const runVoyage33Maintenance = onCall<{
             result.state.cycle.revision, parsed.requestId, 'voyage-33-maintenance', result.state.hostShipId ?? undefined),
         };
         const writes = recordCommandWrites();
-        writes.update(sessionRef, {
+        writes.update(sessionRef, withVesselStateRevisions(session, {
           voyage33Maintenance: result.state,
           [`shipResources.${hostShipId}`]: result.hostResources,
           updatedAt: FieldValue.serverTimestamp(),
-        });
+        }));
         if (result.state.population !== state.population) {
           writePressLogEvent(writes, parsed.sessionId, buildSurvivorChangePressLogEntry({
             sourceId: `voyage-33-maintenance:${parsed.requestId}`,
@@ -47519,12 +47576,12 @@ export const runVulcanAdditionalLabour = onCall<{
             data.requestId, 'vulcan-additional-labour', vulcan().hostShipId ?? undefined),
         };
         const writes = recordCommandWrites();
-        writes.update(sessionRef, {
+        writes.update(sessionRef, withVesselStateRevisions(session, {
           [`smallShipStates.vulcan.cycle`]: result.sourceCycle,
           [`maintenanceCycles.${data.targetShipId}`]: result.targetCycle,
           [`shipResources.${data.targetShipId}`]: result.targetResources,
           updatedAt: FieldValue.serverTimestamp(),
-        });
+        }));
         writes.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'maintenance',
           envelope: buildAuthoritativeEventEnvelope({
@@ -48166,7 +48223,10 @@ export const runMaintenance = onCall<{
           data.requestId, 'maintenance'),
       };
       writes.set(undoRef, { turn: currentTurn, entries });
-      writes.update(ref, { ...patch, ...terminalPatch, updatedAt: FieldValue.serverTimestamp() });
+      // The revision advance stays outside the captured undo patch: a rollback
+      // advances it again instead of restoring it (#623).
+      writes.update(ref, withVesselStateRevisions(snapshot,
+        { ...patch, ...terminalPatch, updatedAt: FieldValue.serverTimestamp() }));
       if (result.population !== population) {
         writePressLogEvent(writes, data.sessionId, buildSurvivorChangePressLogEntry({
           sourceId: `maintenance:${data.requestId}`,
@@ -50566,7 +50626,9 @@ export const rollbackMaintenance = onCall<{
             change.expectedRevision + 1, change.requestId, 'maintenance-rollback'),
         };
         const writes = recordCommandWrites();
-        writes.update(ref, { ...Object.fromEntries(Object.entries(patch).map(([field, value]) => [field, value === undefined ? FieldValue.delete() : value])), updatedAt: FieldValue.serverTimestamp() });
+        // A restore advances the ship's action revision again: a change and its
+        // rollback never return to a revision a dismantling consent observed (#623).
+        writes.update(ref, withVesselStateRevisions(session, { ...Object.fromEntries(Object.entries(patch).map(([field, value]) => [field, value === undefined ? FieldValue.delete() : value])), updatedAt: FieldValue.serverTimestamp() }));
         writes.set(undoRef, { turn: undo.get('turn'), entries: entries.slice(0, -1) });
         writes.set(db.doc(`sessions/${change.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'maintenance-rollback',

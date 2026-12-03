@@ -24,6 +24,7 @@ import {
   type MaliadesMediumChoice,
 } from './maliadesState';
 import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type RecordValue = Record<string, unknown>;
 
@@ -338,11 +339,11 @@ export const repairMaliades = onCall(CALLABLE_RUNTIME_OPTIONS, async request => 
           reply: result,
           writes: [
             {
-              kind: 'update', reference: sessionRef, fields: {
+              kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
                 maliadesState: next.state,
                 [`shipResources.${expectedHostShipId}.materials`]: next.materialsRemaining,
                 updatedAt: FieldValue.serverTimestamp(),
-              },
+              }),
             },
             {
               kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({

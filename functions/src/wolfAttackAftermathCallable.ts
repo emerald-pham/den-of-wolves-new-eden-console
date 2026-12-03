@@ -28,6 +28,7 @@ import {
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import type { CommandFingerprint, CommandReceiptDisposition } from './commandIdempotency';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type RecordValue = Record<string, unknown>;
 type WolfAttackAftermathAction = 'doctor' | 'warrior-salvage' | 'collect-scrap';
@@ -597,7 +598,7 @@ export const resolveWolfAttackAftermath = onCall<{
               { targetShipId: privateResult.targetShipId, shuttleId: privateResult.shuttleId, scrapGained: 1 }) };
 
         return { kind: 'commit', reply, writes: [
-          { kind: 'update', reference: sessionRef, fields: sessionPatch },
+          { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, sessionPatch) },
           { kind: 'update', reference: stateRef, fields: nextState },
           { kind: 'set', reference: audienceRef, fields: publicView },
         ] };

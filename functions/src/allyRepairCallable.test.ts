@@ -375,3 +375,9 @@ it('backfills a Ally repair receipt committed without its facilitator detail onc
   await expect(repairConsolesFromAlly.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+it('advances the vessel action revision of the Ally host only (#623)', async () => {
+  (mock.documents.get('sessions/s1') as Fields).vesselActionRevisions = { shepherd: 4, icebreaker: 9 };
+  await expect(repairConsolesFromAlly.run(request(command))).resolves.toMatchObject({ status: 'committed' });
+  expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ shepherd: 5, icebreaker: 9 });
+});

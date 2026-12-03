@@ -153,6 +153,12 @@ it.each([
 });
 
 // #647: a scout taxi carried the Recycler and Boa to AEGIS's part; Capybara stayed behind.
+it('advances the vessel action revision of the Aegis host only (#623)', async () => {
+  mock.documents.get('sessions/s1')!.vesselActionRevisions = { aegis: 4, capybara: 9 };
+  await expect(recycleWithBoa.run(request(command))).resolves.toMatchObject({ status: 'committed' });
+  expect(mock.documents.get('sessions/s1')!.vesselActionRevisions).toEqual({ aegis: 5, capybara: 9 });
+});
+
 it('refuses Boa recycling from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
   mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
   put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['capybara'], memberUids: [] });
