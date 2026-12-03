@@ -1,4 +1,4 @@
-import { turnPhaseState } from './turnZero';
+import { turnPhaseState, type TurnPhase } from './turnZero';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -27,18 +27,29 @@ export function wolfAttackSparesVessels(
 /**
  * The phase ships outside the attacked part of a split fleet read (#651). The
  * declaration restricted the session's one airspace; while that open-airspace
- * window is still live and unpaused, the spared part keeps its lifted airspace.
- * Every other phase is returned unchanged.
+ * window is still live and unpaused, the spared part keeps its lifted
+ * airspace. Undefined when the vessels are not spared or the phase is not that
+ * restriction.
  */
+export function sparedPartTurnPhase(
+  rawPhase: unknown,
+  attack: unknown,
+  vesselIds: readonly string[],
+  now: number,
+): TurnPhase | undefined {
+  const phase = turnPhaseState(rawPhase);
+  if (!phase || phase.airspace.state !== 'restricted' || phase.timerPause ||
+      now < Date.parse(phase.teamPhaseEndsAt) || now >= Date.parse(phase.openAirspaceEndsAt) ||
+      !wolfAttackSparesVessels(attack, phase.turn, vesselIds)) return undefined;
+  return { ...phase, airspace: { ...phase.airspace, state: 'lifted' } };
+}
+
+/** The stored phase, or the spared part's lifted phase when it applies (#651). */
 export function turnPhaseForSparedPart(
   rawPhase: unknown,
   attack: unknown,
   vesselIds: readonly string[],
   now: number,
 ): unknown {
-  const phase = turnPhaseState(rawPhase);
-  if (!phase || phase.airspace.state !== 'restricted' || phase.timerPause ||
-      now < Date.parse(phase.teamPhaseEndsAt) || now >= Date.parse(phase.openAirspaceEndsAt) ||
-      !wolfAttackSparesVessels(attack, phase.turn, vesselIds)) return rawPhase;
-  return { ...(rawPhase as Record<string, unknown>), airspace: { ...phase.airspace, state: 'lifted' } };
+  return sparedPartTurnPhase(rawPhase, attack, vesselIds, now) ?? rawPhase;
 }

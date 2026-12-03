@@ -738,7 +738,7 @@ import {
   wolfAttackDeclarationRevision,
   pStationRepeatPlanForFinalization,
 } from './wolfAttackDeclaration';
-import { turnPhaseForSparedPart } from './wolfAttackSparedPart';
+import { sparedPartTurnPhase, turnPhaseForSparedPart } from './wolfAttackSparedPart';
 import {
   WOLF_ATTACK_STEPS,
   lockWolfRangeActions,
@@ -10756,10 +10756,11 @@ export const requestShuttleDeparture = onCall<{
     `sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`,
   );
   const transitChainRef = db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${data.shuttleId}`);
+  const attackRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   const requestedAt = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [session, actor, departure, transitChainSnapshot] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(departureRef), tx.get(transitChainRef),
+    const [session, actor, departure, transitChainSnapshot, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(departureRef), tx.get(transitChainRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const groupId = actor.get('fleetGroupId');
@@ -10775,11 +10776,20 @@ export const requestShuttleDeparture = onCall<{
       departure.exists ? { [data.shuttleId]: departure.data() } : undefined,
     );
     const storedMovement = departure.exists ? departure.data() : undefined;
-    const phase = turnPhaseState(session.get('turnPhase'));
+    // A departure between two ships outside the attacked part of a split
+    // fleet keeps their open airspace during a Wolf attack (#651).
+    const origin = shuttleDockedShipIds(rawDockings, data.shuttleId);
+    const departureVessels = origin.length === 1 ? [...origin, data.destinationShipId] : [];
+    const now = Date.now();
+    const sparedPhase = (state: unknown) =>
+      sparedPartTurnPhase(session.get('turnPhase'), state, departureVessels, now);
+    const phase = sparedPhase(attack.exists ? attack.data() : undefined) ??
+      turnPhaseState(session.get('turnPhase'));
     const currentCycle = session.get('currentTurn');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'requestShuttleDeparture',
+        wolfAttackHoldSpares: (state) => sparedPhase(state) !== undefined,
         actor: shuttleHolderActor(uid, actor, control, data.shuttleId),
         authorize: () => requireShuttleHolderSettled(actor, session, data.shuttleId),
         denialWording: {
@@ -10869,7 +10879,7 @@ export const requestShuttleDeparture = onCall<{
             phase: phase!,
             existing: departures![data.shuttleId],
             requestedAt,
-            now: Date.now(),
+            now,
           });
         } catch (cause) {
           throw commandError(
