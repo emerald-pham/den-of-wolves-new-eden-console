@@ -417,6 +417,10 @@ export function finishCoordinationEntry(filePath: string, options: {
   readonly 'preserve-ref'?: string;
   readonly preservedRefSha?: string;
   readonly release?: ReleaseState;
+  /** The checkout finishing the entry; defaults to process.cwd(). */
+  readonly cwd?: string;
+  /** The lane tip, when a removed lane's branch ref is gone too. */
+  readonly 'branch-sha'?: string;
 }): Promise<CoordinationEntry>;
 
 export function pruneDeadReservations(state: CoordinationState, isAlive?: (pid: number) => boolean): CoordinationState;
