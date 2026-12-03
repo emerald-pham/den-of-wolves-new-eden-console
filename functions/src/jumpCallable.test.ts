@@ -377,6 +377,10 @@ beforeEach(() => {
     if (path === 'sessions/s1/missionStartSnapshots') return {
       docs: mock.startedOpportunityIds.map(id => ({ exists: true, id })),
     };
+    if (path.startsWith('sessions/s1/missionStartSnapshots/')) {
+      const id = path.split('/').at(-1)!;
+      return { exists: mock.startedOpportunityIds.includes(id), id, data: () => undefined, get: () => undefined };
+    }
     const shuttleDepartureMatch = path.match(/^sessions\/s1\/shuttleDepartures\/([^/]+)$/);
     if (shuttleDepartureMatch) {
       const fields = mock.shuttleDepartures[shuttleDepartureMatch[1]!];
@@ -1029,6 +1033,41 @@ it('creates one group-scoped mission opportunity on first arrival and exposes it
       sourceTransitionId: 'navigation-mission-first-arrival', sourceCycle: 1,
     }),
   );
+});
+
+// #620 risk review 7 (coordinator ruling): a merged lineage gets exactly what an
+// unsplit fleet would, so a site any part of its lineage started opens no second
+// arrival (J and K: none in a cycle the lineage already attempted it).
+describe('a merged fleet arriving where its lineage already played (#620, D7-S2)', () => {
+  it('opens no arrival at a site a part absorbed into the group already started', async () => {
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, mergedGroupIds: ['fleet-2'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-1413'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'lineage-played-arrival', destination: '1413',
+    }))).resolves.not.toHaveProperty('missionOpportunityId');
+    expect(mock.set.mock.calls.some(([path]) =>
+      String(path).startsWith('sessions/s1/missionOpportunities/'))).toBe(false);
+  });
+
+  it('opens no Unstable Star arrival in a cycle an absorbed part already attempted it', async () => {
+    mock.currentTurn = 2;
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, mergedGroupIds: ['fleet-2'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-8378-cycle-2'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'lineage-played-star', destination: '8378',
+    }))).resolves.not.toHaveProperty('missionOpportunityId');
+    expect(mock.set.mock.calls.some(([path]) =>
+      String(path).startsWith('sessions/s1/missionOpportunities/'))).toBe(false);
+  });
+
+  it('opens an Unstable Star arrival when the absorbed part attempted it only in an earlier cycle', async () => {
+    mock.currentTurn = 2;
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, mergedGroupIds: ['fleet-2'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-8378-cycle-1'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'lineage-earlier-star', destination: '8378',
+    }))).resolves.toMatchObject({ missionOpportunityId: 'arrival-fleet-1-A-8378-cycle-2' });
+  });
 });
 
 it('commits one mission, attack, and discovery when Firestore retries an arrival transaction', async () => {
