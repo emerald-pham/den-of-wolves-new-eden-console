@@ -45,6 +45,13 @@ function shipLabel(shipId: string): string {
   return shipId.replaceAll('-', ' ').toUpperCase();
 }
 
+/** Table parity C3: "contact-2" reads as "Wolf contact 2", the name the attack results use. */
+function contactLabel(contactId: string): string {
+  const number = /^contact-([1-9]\d*)$/.exec(contactId)?.[1];
+  return number ? `Wolf contact ${number}` : contactId;
+}
+
+
 export function WolfRangeActionPanelView({
   view,
   onUseActions,
@@ -170,14 +177,16 @@ export function WolfRangeActionPanelView({
       ) : (
         <>
           <p className="wolf-range-action__notice">Dice are already locked by the server. Targets never cause another roll.</p>
+          <p className="wolf-range-action__notice">Each Wolf contact is one Wolf ship, named by the fleet ship it is attacking.</p>
+          <p className="wolf-range-action__notice">Wolf ship types and the damage each has taken are not shown on this console yet.</p>
           {view.range === 'short-range' && view.contacts.some(({ requiredCoverageDamage }) => requiredCoverageDamage !== undefined) && (
             <div className="wolf-range-action__coverage" role="status" aria-label="Short Range fighter coverage">
               {view.contacts.filter(({ available, requiredCoverageDamage }) => available &&
                 typeof requiredCoverageDamage === 'number' && requiredCoverageDamage > 0).map((contact) => (
-                <p key={contact.contactId}>Cover first — {contact.requiredCoverageDamage} damage remains on {contact.contactId}.</p>
+                <p key={contact.contactId}>Cover first — {contact.requiredCoverageDamage} damage remains on {contactLabel(contact.contactId)}.</p>
               ))}
               {view.contacts.filter(({ available, requiredCoverageDamage }) => available && requiredCoverageDamage === 0).map((contact) => (
-                <p key={contact.contactId}>{contact.contactId} — Fighter Wing already covered.</p>
+                <p key={contact.contactId}>{contactLabel(contact.contactId)} — Fighter Wing already covered.</p>
               ))}
               {view.contacts.some(({ available, requiredCoverageDamage }) => available && requiredCoverageDamage === null) && (
                 <p>Other ships are available after all fighter wings are covered.</p>
@@ -223,7 +232,7 @@ export function WolfRangeActionPanelView({
                         <option value="">Choose a live contact</option>
                         {availableContacts.map((contact) => (
                           <option key={contact.contactId} value={contact.contactId}>
-                            {contact.contactId} — {shipLabel(contact.targetShipId)}
+                            {contactLabel(contact.contactId)} — attacking {shipLabel(contact.targetShipId)}
                           </option>
                         ))}
                       </select>

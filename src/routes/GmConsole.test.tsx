@@ -4397,6 +4397,83 @@ it('#635 lets the facilitator release a range held for a former Battle Sheet ope
   expect(await within(hold).findByText('Range released // its locked dice resolved with no targets.')).toBeVisible();
 });
 
+// #635 (batch C risk review 3, R3-N2): with AEGIS destroyed nobody can take the
+// Battle Sheet aboard it, so the hold must not promise that someone still can.
+it('#635 says nobody can assign the locked dice once AEGIS is destroyed', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1,
+    shipDamage: { aegis: { damagedSystemIds: [], destroyed: true } } } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'long-range', status: 'targets-required', actors: [], actionCount: 1, selectedActionCount: 1,
+          reason: 'lock-holder-not-operator' } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Range release' });
+  expect(hold).toHaveTextContent('AEGIS is destroyed, so nobody can take the Battle Sheet aboard it ' +
+    'to assign these locked dice.');
+  expect(hold).not.toHaveTextContent(/can still assign/i);
+  expect(within(hold).getByRole('button', { name: 'Release range' })).toBeEnabled();
+});
+
+// #635 (batch C risk review 3, R3-S1): a seated Battle Sheet operator who is
+// offline or away keeps the choice of targets, so Release range stays closed.
+// The facilitator sees who holds the dice, that they are absent, and the way
+// forward: kick reaches only a connected player, so an offline player who has
+// left needs a replacement role, which frees the seat and opens the release.
+it('#635 names the absent operator holding locked dice and the replacement role that opens the release', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'xo-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+      assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer', connected: false,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+    }] as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'long-range', status: 'targets-required', actors: [{ uid: 'xo-1', connected: false }],
+          actionCount: 1, selectedActionCount: 1, reason: 'lock-holder-away' } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Range held for an absent operator' });
+  expect(hold).toHaveTextContent('Mira, the Executive Officer, holds these locked dice and is offline.');
+  expect(hold).toHaveTextContent('Release range stays closed while they hold the seat, because the choice of ' +
+    'targets is still theirs. When they return to the Battle Sheet, they assign the dice.');
+  expect(hold).toHaveTextContent('If they have left the game, record them removed in Facilitator replacement ' +
+    'roles, then assign them a replacement role. That frees the seat and opens Release range here.');
+  expect(hold).toHaveTextContent('Kick works only on a connected player.');
+  expect(within(hold).queryByRole('button', { name: 'Release range' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Range release' })).toBeNull();
+  expect(screen.getByRole('region', { name: 'Facilitator replacement roles' })).toBeVisible();
+});
+
 // #630: craft lost with a destroyed ship are recorded only on the GM-only
 // session document; the facilitator sees which craft and which ship.
 it('#630 lists the craft lost with destroyed ships for the facilitator', async () => {

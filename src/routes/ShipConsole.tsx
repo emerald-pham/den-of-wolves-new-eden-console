@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import LostCraftNotice from '@/components/LostCraftNotice';
 import { useConsoleStationEntry } from '@/lib/useConsoleStationEntry';
 import { createPortal } from 'react-dom';
 import { Link, Navigate, useParams } from 'react-router-dom';
@@ -553,6 +554,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
                   : 'Final cycle complete // Endgame evaluation in progress. Gameplay controls are frozen.'}
           </p>
         )}
+        {!observer && <LostCraftNotice lostShuttles={session?.lostShuttles} />}
         <ShipSpecifications shipId={ship.id} shipName={ship.name} population={hideCensus ? undefined : population} />
         {!observer && (consoleRole || replacementVipHost || replacementCommissar) && (
           <RoleAssignment value={replacementVipHost
@@ -714,6 +716,10 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           {...(fleetGroupId && session.playerDiscovery?.groupId === fleetGroupId &&
             session.playerDiscovery.pursuitValue !== undefined
             ? { pursuitValue: session.playerDiscovery.pursuitValue }
+            : {})}
+          {...(fleetGroupId && session.playerDiscovery?.groupId === fleetGroupId &&
+            session.playerDiscovery.pursuitChange !== undefined
+            ? { pursuitChange: session.playerDiscovery.pursuitChange }
             : {})}
           {...(session.playerDiscovery?.pursuitDistance !== undefined
             ? { pursuitDistance: session.playerDiscovery.pursuitDistance }

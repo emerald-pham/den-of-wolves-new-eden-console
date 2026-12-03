@@ -80,8 +80,27 @@ function canonicalRange(value: unknown): WolfAttackMemberResult['range'] | undef
   return value === 'boarding' ? 'boarding' : undefined;
 }
 
+/** Table parity C3: the contact reference of AEGIS hits a facilitator release left unassigned. */
+export const WOLF_RANGE_RELEASE_CONTACT_REFERENCE = 'No Battle Sheet operator';
+
+/** Table parity C3: the member-visible effect of a range release, naming only the AEGIS's own hit count. */
+export function wolfRangeReleaseEffect(hits: number): string {
+  return `${hits} locked AEGIS ${hits === 1 ? 'hit' : 'hits'} unassigned`;
+}
+
+function releasedAegisHitsResult(value: Record<string, unknown>): boolean {
+  const range = canonicalRange(value.range);
+  const hits = typeof value.effect === 'string' ? /^([1-9]\d{0,2}) locked AEGIS hits? unassigned$/.exec(value.effect) : null;
+  return (value.sourceId === 'aegis-missile-launchers' || value.sourceId === 'aegis-point-defence-lasers') &&
+    range !== undefined && range !== 'boarding' && value.targetId === null && value.bearing === null &&
+    value.contactReference === WOLF_RANGE_RELEASE_CONTACT_REFERENCE && hits !== null &&
+    value.effect === wolfRangeReleaseEffect(Number(hits[1])) &&
+    record(value.outcome) && Object.keys(value.outcome).length === 1 && value.outcome.damage === 0;
+}
+
 /** A committed support miss or unused hit has no target to publish. */
 function targetlessSupportResult(value: Record<string, unknown>): boolean {
+  if (releasedAegisHitsResult(value)) return true;
   const label = value.sourceId === 'highwall' ? 'Highwall Cannon'
     : value.sourceId === 'gorgoneion-missile-array' ? 'Gorgoneion Missile Array'
       : value.sourceId === 'boa' ? 'Boa Scrap Strike' : undefined;

@@ -2812,3 +2812,58 @@ it('names New Eden Station in the frozen console status after the Station ending
     .toBeInTheDocument();
   expect(screen.queryByText(/Final cycle complete/)).not.toBeInTheDocument();
 });
+
+// Table parity C2 (#630): a craft nobody held, lost with a destroyed ship of the
+// reader's part, says so on the console instead of silently leaving the bay.
+it('tells the crew which craft were lost with a destroyed ship of their part, and why', async () => {
+  const session = useSessionStore.getState().session;
+  const me = useSessionStore.getState().me;
+  if (!session || !me) throw new Error('Expected the test identity.');
+  useSessionStore.getState().setSession({
+    ...session, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['icebreaker-engineer'], activeVesselIds: ['icebreaker', 'dione'],
+    shipDamage: { icebreaker: { damagedSystemIds: [], destroyed: false },
+      dione: { damagedSystemIds: [], destroyed: true } },
+    shuttleDockings: [],
+    lostShuttles: { 'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione',
+      lostAt: '2026-09-21T12:00:00.000Z' } },
+  });
+  useSessionStore.getState().setMe({
+    ...me, assignedRoleId: 'icebreaker-engineer', seatId: 'icebreaker-engineer', activeConsoleRoleId: null,
+  });
+  useSessionStore.getState().setConnection('live');
+
+  render(<MemoryRouter initialEntries={['/ships/icebreaker/roles/icebreaker-engineer']}>
+    <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+  </MemoryRouter>);
+
+  const notice = await screen.findByRole('region', { name: 'Craft lost with destroyed ships' });
+  expect(within(notice).getByRole('listitem')).toHaveTextContent(
+    'Lost with the Dione: SNN Press Shuttle. Nobody held it, and no ship left in your part of the fleet ' +
+    'could take it aboard, so it left play with the ship.');
+});
+
+// Table parity C1: the ship console passes the part's own pursuit receipt to the tracker.
+it('shows the part\'s own last pursuit change beside the pursuit tracker', () => {
+  const activeSession = useSessionStore.getState().session;
+  const me = useSessionStore.getState().me;
+  if (!activeSession || !me) throw new Error('Expected the test session.');
+  useSessionStore.getState().setMe({ ...me, fleetGroupId: 'fleet-1' });
+  useSessionStore.getState().setSession({
+    ...activeSession, currentTurn: 4,
+    shipGalacticCoordinates: { aegis: '1413' },
+    playerDiscovery: {
+      groupId: 'fleet-1', shipId: 'aegis', currentCoordinate: '1413', knownCoordinates: ['0000', '1413'],
+      knownSystems: { 'system-01': '0000' }, pursuitDistance: 1, pursuitValue: 3, navigationLogs: [], revision: 1,
+      pursuitChange: { cause: 'jump', scoreBefore: 4, scoreAfter: 3, distanceBefore: 0, distanceAfter: 1, cycleRise: 0 },
+    },
+  });
+
+  render(<MemoryRouter initialEntries={['/ships/aegis']}>
+    <Routes><Route path="/ships/:shipId" element={<ShipConsole />} /></Routes>
+  </MemoryRouter>);
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(within(tracker).getByRole('note', { name: 'Last pursuit change' }))
+    .toHaveTextContent('Last change // ship movement: 4 → 3.');
+});

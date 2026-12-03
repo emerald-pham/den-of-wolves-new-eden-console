@@ -174,3 +174,29 @@ it('reads a split-fleet member own Joint Engineering Union seat beside the seats
   expect(onError).not.toHaveBeenCalled();
   stop();
 });
+
+// Table parity C2 (#630): the server names the craft lost with a destroyed ship
+// of the reader's own part; the client's second projection must keep that list.
+it('keeps the craft lost with the reader part’s destroyed ship through the client projection', async () => {
+  listeners.length = 0;
+  const lostShuttles = { 'snn-press-shuttle': {
+    shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione', lostAt: '2026-12-02T10:00:00.000Z' } };
+  const call = vi.fn().mockResolvedValue({ data: {
+    type: 'current-member-session', sessionId: 'split-lost', actorUid: 'u1', groupId: 'fleet-1',
+    connectionGeneration: 1, assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral',
+    session: { name: 'Table', joinCode: '4008', phase: 'active', currentTurn: 2, playerCount: 8,
+      activeRoleIds: recommendedRoleIds(8), ownerUid: 'gm', createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z', fleetPartitionRevision: 1,
+      activeVesselIds: ['aegis', 'dione', 'shepherd'], lostShuttles,
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis'], craftIds: [] },
+      shuttleDockings: [], shuttleVisitLog: [] },
+  } });
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  const onSession = vi.fn();
+  const stop = subscribeSessionState('split-lost', 'u1', { sessionReadAudience: 'member',
+    onSession, onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn() });
+  await vi.waitFor(() => expect(onSession).toHaveBeenCalled());
+
+  expect(onSession.mock.lastCall![0].lostShuttles).toEqual(lostShuttles);
+  stop();
+});

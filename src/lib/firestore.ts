@@ -35,6 +35,7 @@ import {
   type ActionAuditResolutionSource,
 } from '../../functions/src/actionAudit';
 import type {
+  PursuitGroupChange,
   CommissarPurgeAuthority,
   CandidateReveal,
   CandidatePlanCheckpoint,
@@ -1682,7 +1683,7 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
     const rangeStatuses = ['pending', 'targets-required', 'committed', 'passed', 'unavailable', 'auto-passed'];
     const rangeReasons = ['automatic-progress-pending', 'no-configured-executive-officer', 'no-configured-admiral',
       'no-current-executive-officer', 'no-current-admiral', 'malformed-current-range', 'aegis-in-other-part',
-      'lock-holder-not-operator'];
+      'lock-holder-not-operator', 'lock-holder-away'];
     if (!range || !rangeActors || !ranges.includes(String(range.range)) || !rangeStatuses.includes(String(range.status)) ||
         (range.actionCount !== undefined && (!Number.isSafeInteger(range.actionCount) || (range.actionCount as number) < 0)) ||
         (range.selectedActionCount !== undefined && (!Number.isSafeInteger(range.selectedActionCount) ||
@@ -2200,6 +2201,7 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
     : { [shipId ?? 'unknown']: raw.navigationLogs });
   const ownHistory = systemHistoryForShip(raw?.systemHistory);
   const projectedPursuitValue = nonNegativeInteger(raw?.pursuitValue);
+  const pursuitChange = pursuitChangeValue(raw?.pursuitChange);
   const candidateReveals = raw?.candidateReveals === undefined
     ? undefined
     : candidateRevealValues(raw.candidateReveals);
@@ -2216,10 +2218,36 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
     ...(projectedPursuitValue !== undefined && projectedPursuitValue <= 10
       ? { pursuitValue: projectedPursuitValue }
       : {}),
+    ...(pursuitChange && pursuitChange.scoreAfter === projectedPursuitValue ? { pursuitChange } : {}),
     navigationLogs: shipId ? logs[shipId] ?? [] : [],
     ...(ownHistory ? { systemHistory: ownHistory } : {}),
     ...(candidateReveals !== undefined ? { candidateReveals } : {}),
     revision,
+  };
+}
+
+/** Table parity C1: the own part's pursuit receipt; anything malformed shows no receipt. */
+function pursuitChangeValue(value: unknown): PursuitGroupChange | undefined {
+  const raw = recordValue(value);
+  if (!raw) return undefined;
+  const allowed = new Set(['cause', 'scoreBefore', 'scoreAfter', 'distanceBefore', 'distanceAfter', 'cycleRise',
+    'hold', 'shipLeftPlay', 'levelFivePlanet']);
+  const score = (field: unknown) => Number.isSafeInteger(field) && (field as number) >= 0 && (field as number) <= 10;
+  const distance = (field: unknown) => Number.isSafeInteger(field) && (field as number) >= 0 && (field as number) <= 99;
+  if (Object.keys(raw).some((key) => !allowed.has(key)) ||
+      (raw.cause !== 'cycle' && raw.cause !== 'jump' && raw.cause !== 'split') ||
+      !score(raw.scoreBefore) || !score(raw.scoreAfter) || !distance(raw.distanceBefore) ||
+      !distance(raw.distanceAfter) || (raw.cycleRise !== 0 && raw.cycleRise !== 2) ||
+      (raw.hold !== undefined && raw.hold !== 'ion-nebula' && raw.hold !== 'no-ship-in-play') ||
+      (raw.shipLeftPlay !== undefined && raw.shipLeftPlay !== true) ||
+      (raw.levelFivePlanet !== undefined && raw.levelFivePlanet !== true)) return undefined;
+  return {
+    cause: raw.cause, scoreBefore: raw.scoreBefore as number, scoreAfter: raw.scoreAfter as number,
+    distanceBefore: raw.distanceBefore as number, distanceAfter: raw.distanceAfter as number,
+    cycleRise: raw.cycleRise as 0 | 2,
+    ...(raw.hold !== undefined ? { hold: raw.hold } : {}),
+    ...(raw.shipLeftPlay === true ? { shipLeftPlay: true as const } : {}),
+    ...(raw.levelFivePlanet === true ? { levelFivePlanet: true as const } : {}),
   };
 }
 
@@ -3737,6 +3765,10 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     // scope carries no split marker, and the Press scope names no vessels, so
     // the second projection cannot rebuild it.
     if (session.broadcastAudience) projected.broadcastAudience = session.broadcastAudience;
+    // Table parity C2: the server kept only the craft lost with this reader's own part's ships.
+    if (session.lostShuttles && Object.keys(session.lostShuttles).length > 0) {
+      projected.lostShuttles = session.lostShuttles;
+    }
     // The server already bound this independent craft to the current Press
     // actor. Keep its validated docking/history through the second local
     // projection without giving Press any vessel operational maps.

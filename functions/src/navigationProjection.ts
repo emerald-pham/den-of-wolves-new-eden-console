@@ -34,8 +34,30 @@ export interface NavigationState {
    * distance, in play or not, which is what every score credited before #629.
    */
   readonly pursuitGroupDistances?: Readonly<Record<string, number>>;
+  /**
+   * Table parity C1: each group's last pursuit recalculation, as a calculation
+   * receipt. Server-only; a member's discovery projection carries its own part's.
+   */
+  readonly pursuitGroupChanges?: Readonly<Record<string, PursuitGroupChange>>;
   /** Ephemeral server map from host ship to the active committed craft carried there. */
   readonly missionCommittedCraftIdsByHostShip?: Readonly<Record<string, readonly string[]>>;
+}
+
+/**
+ * Table parity C1: one recalculation of a group's pursuit score (Player's Guide, Pursuit Track): +2 at a cycle
+ * start, and the change in the group's distance from 0000. `shipLeftPlay` marks a distance that fell because a
+ * ship that counted toward it left play (the #629 refund); `hold` marks a cycle start that kept the score.
+ */
+export interface PursuitGroupChange {
+  readonly cause: 'cycle' | 'jump' | 'split';
+  readonly scoreBefore: number;
+  readonly scoreAfter: number;
+  readonly distanceBefore: number;
+  readonly distanceAfter: number;
+  readonly cycleRise: 0 | 2;
+  readonly hold?: 'ion-nebula' | 'no-ship-in-play';
+  readonly shipLeftPlay?: true;
+  readonly levelFivePlanet?: true;
 }
 
 export interface PursuitFleetGroup {
@@ -53,6 +75,8 @@ export interface PlayerDiscoveryProjection {
   readonly knownSystems: Readonly<Record<string, string>>;
   readonly pursuitDistance: number;
   readonly pursuitValue?: number;
+  /** Table parity C1: the reader's own part's last pursuit recalculation, never another part's. */
+  readonly pursuitChange?: PursuitGroupChange;
   readonly navigationLogs: readonly NavigationLogEntry[];
   readonly systemHistory?: SystemHistoryForShip;
   readonly candidateReveals?: readonly CandidateReveal[];
@@ -155,6 +179,7 @@ export function navigationState(
   const normalizedHistory = systemHistory(raw.systemHistory, activeVesselIds, shipNavigationLogs);
   const candidatePlanCheckpoint = parseCandidatePlanCheckpoint(raw.candidatePlanCheckpoint);
   const credited = pursuitGroupDistances(raw.pursuitGroupDistances);
+  const changes = pursuitGroupChanges(raw.pursuitGroupChanges);
   return {
     // Keep a malformed current fix for the movement authority to reject with
     // its integrity guard; player projections sanitize it to the origin below.
@@ -169,7 +194,28 @@ export function navigationState(
     ...(candidatePlanCheckpoint ? { candidatePlanCheckpoint } : {}),
     pursuitGroups: pursuitGroups(raw, legacyPursuitGroups),
     ...(credited ? { pursuitGroupDistances: credited } : {}),
+    ...(changes ? { pursuitGroupChanges: changes } : {}),
   };
+}
+
+/** Parse the pursuit receipts tolerantly (table parity C1): a malformed entry is left out and shows no receipt. */
+function pursuitGroupChanges(value: unknown): Readonly<Record<string, PursuitGroupChange>> | undefined {
+  if (!isRecord(value)) return undefined;
+  const score = (field: unknown) => typeof field === 'number' && Number.isSafeInteger(field) && field >= 0 && field <= 10;
+  const distance = (field: unknown) => typeof field === 'number' && Number.isSafeInteger(field) && field >= 0 && field <= 99;
+  const allowed = new Set(['cause', 'scoreBefore', 'scoreAfter', 'distanceBefore', 'distanceAfter', 'cycleRise',
+    'hold', 'shipLeftPlay', 'levelFivePlanet']);
+  const result: Record<string, PursuitGroupChange> = {};
+  for (const [groupId, raw] of Object.entries(value)) {
+    if (!/^fleet-[1-9][0-9]*$/.test(groupId) || !isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) ||
+        !['cycle', 'jump', 'split'].includes(String(raw.cause)) || !score(raw.scoreBefore) || !score(raw.scoreAfter) ||
+        !distance(raw.distanceBefore) || !distance(raw.distanceAfter) || (raw.cycleRise !== 0 && raw.cycleRise !== 2) ||
+        (raw.hold !== undefined && raw.hold !== 'ion-nebula' && raw.hold !== 'no-ship-in-play') ||
+        (raw.shipLeftPlay !== undefined && raw.shipLeftPlay !== true) ||
+        (raw.levelFivePlanet !== undefined && raw.levelFivePlanet !== true)) continue;
+    result[groupId] = raw as unknown as PursuitGroupChange;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 /**
@@ -211,24 +257,34 @@ export function advancePursuitForCycle(
   }
   const pursuitGroups: Record<string, number> = {};
   const pursuitGroupDistances: Record<string, number> = { ...navigation.pursuitGroupDistances };
+  const pursuitGroupChanges: Record<string, PursuitGroupChange> = { ...navigation.pursuitGroupChanges };
   for (const [groupId, value] of Object.entries(navigation.pursuitGroups)) {
     const group = groupsById.get(groupId);
     if (!group) throw new Error(`Pursuit group ${groupId} has no fleet-group authority.`);
     const inIonNebula = group.vesselIds.every((shipId) =>
       ionNebulaCoordinates.has(navigation.shipGalacticCoordinates[shipId] ?? ''));
     const distance = inPlayDistance(navigation.shipGalacticCoordinates, group.vesselIds, leftPlay);
+    const credited = creditedDistance(navigation, group);
     if (inIonNebula || leftPlayGroupIds.has(groupId) || distance === undefined) {
       pursuitGroups[groupId] = value;
+      pursuitGroupChanges[groupId] = { cause: 'cycle', scoreBefore: value, scoreAfter: value,
+        distanceBefore: credited, distanceAfter: credited, cycleRise: 0,
+        hold: inIonNebula ? 'ion-nebula' : 'no-ship-in-play' };
       continue;
     }
     // The start of each turn recalculates (#629): +2, and a ship that left play
     // since the last recalculation no longer counts toward the distance.
     pursuitGroups[groupId] = Math.max(0, Math.min(10,
-      value + 2 + creditedDistance(navigation, group) - distance));
+      value + 2 + credited - distance));
     pursuitGroupDistances[groupId] = distance;
+    // Ships do not move between recalculations, so a shorter distance here is a ship that left play.
+    pursuitGroupChanges[groupId] = { cause: 'cycle', scoreBefore: value, scoreAfter: pursuitGroups[groupId]!,
+      distanceBefore: credited, distanceAfter: distance, cycleRise: 2,
+      ...(distance < credited ? { shipLeftPlay: true as const } : {}) };
   }
   return { ...navigation, pursuitGroups,
-    ...(Object.keys(pursuitGroupDistances).length > 0 ? { pursuitGroupDistances } : {}) };
+    ...(Object.keys(pursuitGroupDistances).length > 0 ? { pursuitGroupDistances } : {}),
+    ...(Object.keys(pursuitGroupChanges).length > 0 ? { pursuitGroupChanges } : {}) };
 }
 
 /**
@@ -341,17 +397,23 @@ export function rebaseSplitPursuit(
   const sourceDistance = creditedDistance(navigation, source);
   const pursuitGroups = { ...navigation.pursuitGroups };
   const pursuitGroupDistances: Record<string, number> = { ...navigation.pursuitGroupDistances };
+  const pursuitGroupChanges: Record<string, PursuitGroupChange> = { ...navigation.pursuitGroupChanges };
+  delete pursuitGroupChanges[source.id];
   for (const part of parts) {
     const partDistance = inPlayDistance(navigation.shipGalacticCoordinates, part.vesselIds, leftPlay);
     if (partDistance === undefined) {
       pursuitGroups[part.id] = sourceValue;
       pursuitGroupDistances[part.id] = sourceDistance;
+      pursuitGroupChanges[part.id] = { cause: 'split', scoreBefore: sourceValue, scoreAfter: sourceValue,
+        distanceBefore: sourceDistance, distanceAfter: sourceDistance, cycleRise: 0, hold: 'no-ship-in-play' };
       continue;
     }
     pursuitGroups[part.id] = Math.max(0, Math.min(10, sourceValue + sourceDistance - partDistance));
     pursuitGroupDistances[part.id] = partDistance;
+    pursuitGroupChanges[part.id] = { cause: 'split', scoreBefore: sourceValue, scoreAfter: pursuitGroups[part.id]!,
+      distanceBefore: sourceDistance, distanceAfter: partDistance, cycleRise: 0 };
   }
-  return { ...navigation, pursuitGroups, pursuitGroupDistances };
+  return { ...navigation, pursuitGroups, pursuitGroupDistances, pursuitGroupChanges };
 }
 
 /**
@@ -399,6 +461,7 @@ export function adjustPursuitForMovement(
   const withMovingShipAt = (coordinate: string) => ({ ...navigation.shipGalacticCoordinates, [shipId]: coordinate });
   let before: number;
   let after: number;
+  let inPlayBefore: number | undefined;
   try {
     // The score credits the distance at the group's last recalculation; a ship
     // that left play since then no longer counts (#629). The moving ship was in
@@ -406,6 +469,8 @@ export function adjustPursuitForMovement(
     before = creditedDistance(navigation, group, withMovingShipAt(origin));
     after = inPlayDistance(withMovingShipAt(destination), group.vesselIds,
       (vesselId) => vesselId !== shipId && leftPlay(vesselId))!;
+    inPlayBefore = inPlayDistance(withMovingShipAt(origin), group.vesselIds,
+      (vesselId) => vesselId !== shipId && leftPlay(vesselId));
   } catch {
     throw new Error('A movement pursuit fleet-group position is an unprinted coordinate.');
   }
@@ -413,8 +478,8 @@ export function adjustPursuitForMovement(
   // The Level 5 Planet's jump "does not reduce the Pursuit Track": arriving
   // there withholds a reduction but still applies a rise, so a round trip
   // through it never lowers pursuit (b2fix4 finding 4).
-  const change = organiserSitesForChart(chart)[destination]?.code === 'G'
-    ? Math.max(0, distanceChange) : distanceChange;
+  const levelFivePlanet = organiserSitesForChart(chart)[destination]?.code === 'G' && distanceChange < 0;
+  const change = levelFivePlanet ? 0 : distanceChange;
   const pursuitGroups = {
     ...navigation.pursuitGroups,
     [group.id]: Math.max(0, Math.min(10, current + change)),
@@ -422,7 +487,13 @@ export function adjustPursuitForMovement(
   // The Level 5 Planet and the clamps change only the score; the group now
   // credits its current distance, as the per-jump model always measured from it.
   return { ...navigation, pursuitGroups,
-    pursuitGroupDistances: { ...navigation.pursuitGroupDistances, [group.id]: after } };
+    pursuitGroupDistances: { ...navigation.pursuitGroupDistances, [group.id]: after },
+    pursuitGroupChanges: { ...navigation.pursuitGroupChanges, [group.id]: {
+      cause: 'jump', scoreBefore: current, scoreAfter: pursuitGroups[group.id]!,
+      distanceBefore: before, distanceAfter: after, cycleRise: 0,
+      ...(inPlayBefore !== undefined && inPlayBefore < before ? { shipLeftPlay: true as const } : {}),
+      ...(levelFivePlanet ? { levelFivePlanet: true as const } : {}),
+    } } };
 }
 
 export function knownCoordinates(
@@ -481,6 +552,12 @@ function awaitsPlacement(player: Pick<DocumentSnapshot, 'get'>, navigation: Navi
     typeof player.get('seatId') !== 'string' && typeof player.get('activeConsoleRoleId') !== 'string';
 }
 
+/** Table parity C1: only the reader's own part's receipt, and only while it matches the current score. */
+function ownPursuitChange(navigation: NavigationState, groupId: string): { pursuitChange?: PursuitGroupChange } {
+  const change = groupId ? navigation.pursuitGroupChanges?.[groupId] : undefined;
+  return change && navigation.pursuitGroups[groupId] === change.scoreAfter ? { pursuitChange: { ...change } } : {};
+}
+
 export function playerDiscoveryProjection(
   player: Pick<DocumentSnapshot, 'get'>,
   navigation: NavigationState,
@@ -526,6 +603,7 @@ export function playerDiscoveryProjection(
       ...(navigation.pursuitGroups[groupId] !== undefined
         ? { pursuitValue: navigation.pursuitGroups[groupId] }
         : {}),
+      ...ownPursuitChange(navigation, groupId),
       navigationLogs: [],
       ...(candidateReveals !== undefined ? { candidateReveals: [...candidateReveals] } : {}),
       ...(committedCraftIds !== undefined ? { missionCommittedCraftIds: committedCraftIds } : {}),
@@ -553,6 +631,7 @@ export function playerDiscoveryProjection(
     ...(navigation.pursuitGroups[groupId] !== undefined
       ? { pursuitValue: navigation.pursuitGroups[groupId] }
       : {}),
+    ...ownPursuitChange(navigation, groupId),
     navigationLogs: entries,
     ...(ownHistory ? { systemHistory: ownHistory } : {}),
     ...(candidateReveals !== undefined ? { candidateReveals: [...candidateReveals] } : {}),
