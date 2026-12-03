@@ -413,8 +413,16 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       await serviceInterruptions(`before advancing cycle ${cycle}`);
       // #646: the advance waits while a fleet group has ships in more than one system (here, after a lone
       // emergency jump). The facilitator confirms the separated fleet groups, then advances.
-      const firstAdvance = await call('gm', 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
-      if (firstAdvance.status !== 200 && /a fleet group has ships in more than one system/.test(firstAdvance.error?.message ?? '')) {
+      // #629/#655: confirming the split re-bases each part on its own distance, which can bring the part left
+      // behind to pursuit 10. That opens the facilitator's emergency decision for that part (b2fix4 finding 5),
+      // and while the fleet is split the open decision pauses the whole fleet's advance ("paused for the whole
+      // fleet while the facilitator makes a ruling"). So the facilitator rules before advancing, as at a cycle
+      // start: this scenario offers the emergency jump and the part's furthest crewed ship takes it. Each ship's
+      // emergency jump is once per game, so the hold, rule and jump loop is bounded by the ships in play.
+      let firstAdvance = await call('gm', 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
+      for (let holds = 0; firstAdvance.status !== 200 &&
+          /a fleet group has ships in more than one system/.test(firstAdvance.error?.message ?? ''); holds += 1) {
+        assert.ok(holds < SHIPS.length, `The separated-group hold keeps returning at cycle ${cycle}.`);
         const partitionRequest = { requestId: randomUUID(), expectedNavigationRevision: (await navigation()).revision };
         const partition = await gmAccepted('confirmFleetPartition', partitionRequest);
         assert.deepEqual(await gmAccepted('confirmFleetPartition', partitionRequest), partition, 'An exact partition retry replays.');
@@ -422,6 +430,19 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
           ({ id: doc.id, vesselIds: doc.get('vesselIds') }));
         (evidence.checks.fleetPartitions ??= []).push({ cycle, hold: firstAdvance.error.message, partition, groups });
         record('facilitator confirmed the separated fleet groups (#646)', { cycle, groups });
+        const afterPartition = await sessionData();
+        if (afterPartition.phase !== 'active') return afterPartition;
+        if (afterPartition.pursuitEmergencyWindow) {
+          const paused = await call('gm', 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
+          assert.match(paused.error?.message ?? '', /paused for the whole fleet while the facilitator makes a ruling/,
+            'The split part\'s open emergency decision pauses the whole fleet\'s advance (#655).');
+          (evidence.checks.partitionEmergencyRulings ??= []).push({ cycle, pausedAdvance: paused.error.message,
+            window: afterPartition.pursuitEmergencyWindow });
+          record('the confirmed split opened a pursuit emergency decision (#629/#655)', { cycle,
+            pausedAdvance: paused.error.message });
+          await resolvePursuitEmergency(cycle);
+        }
+        firstAdvance = await call('gm', 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
       }
       if (firstAdvance.status === 200) assert.notEqual(firstAdvance.result?.status, 'stale', 'gm advanceTurn returned stale authority');
       const result = firstAdvance.status === 200 ? firstAdvance.result
