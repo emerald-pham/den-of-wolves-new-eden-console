@@ -168,7 +168,14 @@ it('brings the automatic airspace copy up to date in every part, not only the co
     : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, entry]) =>
       [key, key === 'text' && entry === atc.text ? 'AIRSPACE CONTROL // OLD WORDING' : stale(entry)]))
     : value;
-  mock.session.fleetTicker = stale(mock.session.fleetTicker);
+  // Fleet-2 hears only the airspace status, so it stays that part's current entry.
+  const ticker = publishFleetTicker('s1', repartitionFleetTicker(publishFleetTicker('s1', emptyFleetTickerState(), atc, now), {
+    groups: [{ id: 'fleet-1', sourceGroupIds: ['fleet-1'] }, { id: 'fleet-2', sourceGroupIds: ['fleet-1'] }],
+    pressGroupId: 'fleet-1', aegisGroupId: 'fleet-1', salt: 'salt-for-test',
+  }, now), { source: 'press', priority: 50, text: 'SNN // HOME REPORT', tone: 'normal', gap: 'long',
+    sourceId: 'd-home', audienceGroupId: 'fleet-1' }, now);
+  mock.session.pressDispatch = { dispatches: [{ id: 'd-home', text: 'SNN // HOME REPORT' }], revision: 4 };
+  mock.session.fleetTicker = stale(JSON.parse(JSON.stringify(ticker)));
   expect(JSON.stringify(fleetTickerAudienceView(mock.session.fleetTicker, 'fleet-2'))).toContain('OLD WORDING');
 
   await publishPressDispatch.run(request({ text: 'Convoy sighted', expectedRevision: 4 }));
@@ -176,5 +183,5 @@ it('brings the automatic airspace copy up to date in every part, not only the co
   const update = sessionUpdate()!;
   const otherPart = fleetTickerAudienceView(update.fleetTicker, 'fleet-2');
   expect(JSON.stringify(otherPart)).not.toContain('OLD WORDING');
-  expect([otherPart.current, ...otherPart.queued].map((entry) => entry?.text)).toContain(atc.text);
+  expect(otherPart.current?.text).toBe(atc.text);
 });
