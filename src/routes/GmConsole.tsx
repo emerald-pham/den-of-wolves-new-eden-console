@@ -3113,8 +3113,11 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <section className="gm-event-alert gm-event-alert--critical" aria-label="Range release">
                   <p>Range held // {wolfAttackState.decisionSummary.range.range.replace('-range', ' range')}</p>
                   <p>Nobody holds the AEGIS Battle Sheet in this attack now, so nobody can assign these locked dice yet.</p>
-                  <p>If an Executive Officer, or with none seated the Admiral, takes it aboard AEGIS, they can still
-                    assign them. Release range resolves the locked dice with no targets, and the attack continues.</p>
+                  {session?.shipDamage?.aegis?.destroyed === true
+                    ? <p>AEGIS is destroyed, so nobody can take the Battle Sheet aboard it to assign these locked dice.
+                      Release range resolves them with no targets, and the attack continues.</p>
+                    : <p>If an Executive Officer, or with none seated the Admiral, takes it aboard AEGIS, they can still
+                      assign them. Release range resolves the locked dice with no targets, and the attack continues.</p>}
                   <div className="gm-turn-control__actions">
                     <button className="cic-action-button" type="button"
                       disabled={wolfRangeReleaseMutation || !local || connection !== 'live'}
@@ -3128,6 +3131,29 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   {wolfRangeReleaseMessage && <p role="status">{wolfRangeReleaseMessage}</p>}
                 </section>
               )}
+              {wolfAttackState?.status === 'declared' &&
+                wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
+                wolfAttackState.decisionSummary.range.reason === 'lock-holder-away' && (() => {
+                const summary = wolfAttackState.decisionSummary;
+                const operator = summary.battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer';
+                const holders = summary.range?.actors ?? [];
+                const names = holders.map((holder) => {
+                  const displayName = allPlayers.find((player) => player.uid === holder.uid)?.displayName;
+                  return displayName ? normalizeDisplayName(displayName) : 'Assigned player';
+                });
+                const offline = holders.length > 0 && holders.every((holder) => !holder.connected);
+                return <section className="gm-event-alert gm-event-alert--critical"
+                  aria-label="Range held for an absent operator">
+                  <p>Range held // {summary.range?.range.replace('-range', ' range')}</p>
+                  <p>{names.length > 0 ? `${names.join(' and ')}, the ${operator},` : `The seated ${operator}`} holds
+                    these locked dice and is {offline ? 'offline' : 'away from the Battle Sheet'}.</p>
+                  <p>Release range stays closed while they hold the seat, because the choice of targets is still
+                    theirs. When they return to the Battle Sheet, they assign the dice.</p>
+                  <p>If they have left the game, record them removed in Facilitator replacement roles, then assign
+                    them a replacement role. That frees the seat and opens Release range here.</p>
+                  <p>Kick works only on a connected player.</p>
+                </section>;
+              })()}
               {wolfAttackState?.currentStep === 'targeting' && (
                 <WolfAttackRecoveryControl available={wolfStageAdvanceAvailable} busy={wolfStageAdvanceMutation}
                   reason={wolfRecoveryReason} confirmed={wolfRecoveryConfirmed}

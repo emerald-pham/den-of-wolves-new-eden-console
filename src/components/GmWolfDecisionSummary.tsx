@@ -43,6 +43,8 @@ const REASON = {
   'malformed-combat-roster': 'The Wolf combat roster is malformed // review the attack record',
   'lock-holder-not-operator': 'Nobody holds the Battle Sheet to assign these locked dice // ' +
     'Release range resolves the locked dice with no targets',
+  'lock-holder-away': 'The seated operator holding these locked dice is away or offline // ' +
+    'A replacement role frees their seat for Release range',
 } as const;
 
 const RANGE = { 'long-range': 'Long Range', 'medium-range': 'Medium Range', 'short-range': 'Short Range' } as const;

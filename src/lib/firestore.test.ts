@@ -6098,6 +6098,12 @@ it('delivers a summary naming a range held for a former Battle Sheet operator (#
       reason: 'lock-holder-not-operator' } };
   callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state, decisionSummary: summary }) });
   expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+
+  // R3-S1: a seated operator who is away or offline still holds the dice, and the summary names them.
+  const away = { ...summary, range: { ...summary.range, actors: [{ uid: 'xo-1', connected: false }],
+    reason: 'lock-holder-away' } };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state, decisionSummary: away }) });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: away }));
 });
 
 // While the fleet is split, the member projection names the reader's part (ticket 644).

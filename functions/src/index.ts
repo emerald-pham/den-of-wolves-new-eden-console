@@ -29323,17 +29323,24 @@ function wolfAttackDecisionSummary(
     // release only while nobody is entitled to operate the Battle Sheet; a
     // seated operator away from the console (Release role) can still return
     // and assign them (R2-S1), and otherwise its current operator does.
-    const lockHolderGone = isRecord(rawDecision) && rawDecision.status === 'locked' &&
-      typeof rawDecision.actorUid === 'string' && executiveOfficers.length === 0 &&
-      currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state).length === 0;
+    const locked = isRecord(rawDecision) && rawDecision.status === 'locked' && typeof rawDecision.actorUid === 'string';
+    const entitledOperators = locked && executiveOfficers.length === 0
+      ? currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state) : [];
+    const lockHolderGone = locked && executiveOfficers.length === 0 && entitledOperators.length === 0;
+    // R3-S1: a seated operator who is offline or away from the console holds the
+    // release closed, so the facilitator is told who they are and that they are absent.
+    const lockHolderAway = locked && !executiveOfficers.some((player) => isActiveSessionMember(player)) &&
+      (executiveOfficers.length > 0 || entitledOperators.length > 0);
     range = {
-      range: currentStep, status, actors: executiveOfficers.map(actor),
+      range: currentStep, status,
+      actors: (executiveOfficers.length === 0 && lockHolderAway ? entitledOperators : executiveOfficers).map(actor),
       ...(actionCount === undefined ? {} : { actionCount }),
       ...(selectedActionCount === undefined ? {} : { selectedActionCount }),
       ...(status === 'pending' && actionCount === 0 ? { reason: 'automatic-progress-pending' } : {}),
       ...(status === 'pending' && actionCount !== undefined && actionCount > 0 && executiveOfficers.length === 0
         ? { reason: executiveOfficerRoleConfigured ? noCurrentOperator : noConfiguredOperator } : {}),
       ...(lockHolderGone ? { reason: 'lock-holder-not-operator' } : {}),
+      ...(lockHolderAway ? { reason: 'lock-holder-away' } : {}),
     };
   }
 

@@ -80,7 +80,6 @@ function canonicalRange(value: unknown): WolfAttackMemberResult['range'] | undef
   return value === 'boarding' ? 'boarding' : undefined;
 }
 
-/** A committed support miss or unused hit has no target to publish. */
 /** Table parity C3: the contact reference of AEGIS hits a facilitator release left unassigned. */
 export const WOLF_RANGE_RELEASE_CONTACT_REFERENCE = 'No Battle Sheet operator';
 
@@ -99,6 +98,7 @@ function releasedAegisHitsResult(value: Record<string, unknown>): boolean {
     record(value.outcome) && Object.keys(value.outcome).length === 1 && value.outcome.damage === 0;
 }
 
+/** A committed support miss or unused hit has no target to publish. */
 function targetlessSupportResult(value: Record<string, unknown>): boolean {
   if (releasedAegisHitsResult(value)) return true;
   const label = value.sourceId === 'highwall' ? 'Highwall Cannon'
