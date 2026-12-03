@@ -2475,7 +2475,8 @@ async function railKeyboardProblems(engine, engineName) {
   await withConsolePage({...admiral, ready: '.pursuit-tracker'}, DESKTOP, async (page) => {
     const rail = page.locator('.ship-console__instruments').first();
     const overflow = await rail.evaluate((element) => element.scrollHeight - element.clientHeight);
-    if (overflow <= 1) return;
+    // Risk review 7 N4: a rail that stops overflowing would let this gate pass without a key press.
+    if (overflow <= 1) { problems.push(`${engineName}: the fixture rail no longer overflows (${overflow}px), so the gate checks nothing`); return; }
     let reached = false;
     for (let press = 0; press < 150 && !reached; press += 1) {
       await page.keyboard.press(engineName === 'webkit' ? 'Alt+Tab' : 'Tab');
