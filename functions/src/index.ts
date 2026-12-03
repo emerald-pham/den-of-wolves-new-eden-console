@@ -68,6 +68,7 @@ import {
   publicPursuitEmergencyWindow,
   pursuitEmergencyWindowAuthority,
   pursuitEmergencyWindowMarker,
+  pursuitEmergencyPausedPartShipIds,
   requirePursuitEmergencyWindowAbsent,
   type PursuitEmergencyWindowAuthority,
   type PursuitEmergencyWindowMarker,
@@ -863,6 +864,7 @@ import {
   FLEET_TICKER_PRIORITIES,
   fleetTickerAudienceHasSource,
   fleetTickerHasLiveSource,
+  mapFleetTickerStreams,
   publishFleetTicker,
   publishFleetTickerToStreams,
   recoverActivePressMessages,
@@ -1393,10 +1395,27 @@ export const selectCandidateEdition = onCall((request) => candidateCallables.sel
 export const getBoardingSecurityTeamLocations = onCall((request) =>
   getBoardingSecurityTeamLocationsCallable(request));
 
+/**
+ * #654: the active ship a small craft (or Voyage 33-0) is docked at, read from
+ * the same session snapshot as the command; a core ship or a craft without an
+ * active host has none.
+ */
+function pressLogCraftHostShipId(session: DocumentSnapshot): (vesselId: string) => string | undefined {
+  const active = activeVesselIdsForSession(session);
+  return vesselId => {
+    if (active.includes(vesselId)) return undefined;
+    const craftId = smallShipId(vesselId);
+    const host = vesselId === VOYAGE_33_ID
+      ? parseVoyage33MaintenanceState(session.get('voyage33Maintenance'))?.hostShipId
+      : craftId ? storedSmallShipState(session, craftId)?.hostShipId : undefined;
+    return typeof host === 'string' && active.includes(host) ? host : undefined;
+  };
+}
+
 /** Persist server-authoritative source events to the Press-only intake. */
-function writePressLogEvent(tx: DomainWriter, sessionId: string, event: PressLogEvent): void {
+function writePressLogEvent(tx: DomainWriter, sessionId: string, event: PressLogEvent, session: DocumentSnapshot): void {
   tx.set(db.doc(`sessions/${sessionId}/pressLog/${pressLogDocumentId(event)}`), {
-    ...event, audienceShipId: pressLogAudienceShipId(event),
+    ...event, audienceShipId: pressLogAudienceShipId(event, pressLogCraftHostShipId(session)),
   });
 }
 
@@ -1552,20 +1571,27 @@ function fleetTickerForMutation(
     : phase?.turn === turn ? `airspace:${turn}:${tickerAirspaceState(phase, now)}` : undefined;
   const currentState = currentSourceId
     ? reconcileFleetTicker(retireAirspaceFleetTicker(recovered, now, currentSourceId), now) : recovered;
+  // Every stream, each part of a split fleet included, takes the current copy (#645).
   let changed = false;
-  const updateCopy = (entry: FleetTickerMessage): FleetTickerMessage => {
-    if (entry.source !== 'automatic') return entry;
-    const text = entry.sourceId === TURN_ZERO_ATC_SOURCE_ID ? FLEET_TICKER_COPY.turnZero
-      : /^airspace:[1-9]\d*:restricted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceClosed
-      : /^airspace:[1-9]\d*:lifted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceOpen
-      : entry.text;
-    if (text === entry.text) return entry;
+  const updated = mapFleetTickerStreams(currentState, (stream) => {
+    let streamChanged = false;
+    const updateCopy = (entry: FleetTickerMessage): FleetTickerMessage => {
+      if (entry.source !== 'automatic') return entry;
+      const text = entry.sourceId === TURN_ZERO_ATC_SOURCE_ID ? FLEET_TICKER_COPY.turnZero
+        : /^airspace:[1-9]\d*:restricted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceClosed
+        : /^airspace:[1-9]\d*:lifted$/.test(entry.sourceId ?? '') ? FLEET_TICKER_COPY.airspaceOpen
+        : entry.text;
+      if (text === entry.text) return entry;
+      streamChanged = true;
+      return { ...entry, text };
+    };
+    const current = stream.current ? updateCopy(stream.current) : null;
+    const queued = stream.queued.map(updateCopy);
+    if (!streamChanged) return stream;
     changed = true;
-    return { ...entry, text };
-  };
-  const current = currentState.current ? updateCopy(currentState.current) : null;
-  const queued = currentState.queued.map(updateCopy);
-  return changed ? { ...currentState, current, queued, revision: currentState.revision + 1 } : currentState;
+    return { ...stream, current, queued, revision: stream.revision + 1 };
+  });
+  return changed ? updated : currentState;
 }
 
 /**
@@ -4709,6 +4735,21 @@ function pursuitEmergencyWindowState(
   return authority;
 }
 
+/** The session-root field naming the part a pursuit emergency window pauses while the fleet is split (#655). */
+function pursuitEmergencyPausedPartPatch(
+  window: PursuitEmergencyWindow | undefined,
+  fleetGroups: readonly FleetGroupRecord[],
+  session: DocumentSnapshot,
+): { pursuitEmergencyPausedShipIds: string[] | FieldValue } {
+  const shipIds = pursuitEmergencyPausedPartShipIds(window, fleetGroups, activeVesselIdsForSession(session));
+  return { pursuitEmergencyPausedShipIds: shipIds ? [...shipIds] : FieldValue.delete() };
+}
+
+/** Clears the paused-part field with the root pursuit emergency marker (#655). */
+function clearPursuitEmergencyPausedPart(): { pursuitEmergencyPausedShipIds: FieldValue } {
+  return { pursuitEmergencyPausedShipIds: FieldValue.delete() };
+}
+
 function pursuitEmergencyGroupIds(
   navigation: NavigationState,
   fleetGroups: readonly FleetGroupRecord[],
@@ -5131,7 +5172,7 @@ function advanceTurnInTransaction(
       turnState: FieldValue.delete(),
       turnStartAnnouncement: FieldValue.delete(),
       pendingTeamAnnouncements: FieldValue.delete(),
-      pursuitEmergencyWindow: FieldValue.delete(),
+      pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart(),
       ...(expiredTurnResources
         ? {
           maintenanceCycles: expiredTurnResources.maintenanceCycles,
@@ -5171,6 +5212,7 @@ function advanceTurnInTransaction(
     turnPhase,
     ...(pendingEmergencyWindow ? {
       phase: 'active', pursuitEmergencyWindow: publicPursuitEmergencyWindow(pendingEmergencyWindow),
+      ...pursuitEmergencyPausedPartPatch(pendingEmergencyWindow, pursuitAuthority?.fleetGroups ?? [], session),
     } : {}),
     ...(turnState ? { turnState } : {}),
     fleetTicker,
@@ -10540,7 +10582,7 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
           sourcePopulationAfter: result.sourcePopulation,
           destinationPopulationBefore: result.destinationPopulation - result.amount,
           destinationPopulationAfter: result.destinationPopulation,
-        }));
+        }), session);
         writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'shuttle-survivor-evacuation',
           envelope: buildAuthoritativeEventEnvelope({
@@ -13235,7 +13277,15 @@ export const assignReplacementRole = onCall<{
     if (eligibility.get('eligible') !== true) throw noLiveEligibility();
         // #647: a replacement role's ship (a small craft's host) is in the player's own part of a split fleet.
         // #646: a late joiner who has never held a role has no part yet; it is placed with its ship below.
-        const lateJoiner = typeof target.get('assignedRoleId') !== 'string' && target.get('replacementRoleId') == null;
+        // A role that ended leaves its trace: a re-role still awaited after a death or mutiny, a berth in
+        // a group, or a past replacement assignment, which an explicit departure does not clear.
+        const lateJoiner = role.vesselId !== undefined && hasFleetPartition(authority.session) &&
+          typeof target.get('assignedRoleId') !== 'string' &&
+          target.get('replacementRoleId') == null && target.get('replacementStatus') == null &&
+          !(fleetGroupSnapshots.docs ?? []).some(snapshot =>
+            fleetGroupRecord(snapshot.data())?.memberShipIds?.[assignment.targetUid] !== undefined) &&
+          (await tx.get(db.collection(`sessions/${assignment.sessionId}/replacementAssignments`)
+            .where('targetUid', '==', assignment.targetUid).limit(1))).empty;
         if (role.vesselId !== undefined && !lateJoiner) {
           const craft = smallShipId(role.vesselId);
           const roleShip = craft ? storedSmallShipState(authority.session, craft)?.hostShipId ?? role.vesselId : role.vesselId;
@@ -18913,7 +18963,7 @@ export const relayPdfColonelNews = onCall(async request => {
         if (data.handToPress) {
           writePressLogEvent(writes, data.sessionId, buildPdfNewsRelayPressLogEntry({
             sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
-          }));
+          }), session);
         }
         writes.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
           actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
@@ -21624,6 +21674,7 @@ export const moveShipToLocation = onCall<{
           ),
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+          ...clearPursuitEmergencyPausedPart(),
         } : {};
         writeWolfArrivalPressureForMovement(
           writes,
@@ -21664,6 +21715,7 @@ export const moveShipToLocation = onCall<{
           voyage33Movement: FieldValue.delete(),
           ...(movementDecision.window ? {
             pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
+            ...pursuitEmergencyPausedPartPatch(movementDecision.window, pursuitFleetGroups, session),
           } : {}),
           ...terminalWindowPatch,
           ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
@@ -21850,7 +21902,7 @@ async function jumpDamageConsequences(input: {
       recordedAt: occurredAt,
       fromPopulation: beforePopulation,
       toPopulation: nextPopulation,
-    }));
+    }), session);
   }
 
   const newlyDestroyed = !previousDamage.destroyed && nextDamage.destroyed;
@@ -22281,6 +22333,7 @@ export const jumpShip = onCall<{
               ),
               turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
               turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+          ...clearPursuitEmergencyPausedPart(),
             } : {};
             writeWolfArrivalPressureForMovement(
               writes, arrivalPressureRead, change.sessionId, emergencyGroups, nextNavigation, change.shipId,
@@ -22314,8 +22367,9 @@ export const jumpShip = onCall<{
               ...(emergencyDecision.window && !emergencyDamageTerminal ? {
                 phase: 'active',
                 pursuitEmergencyWindow: publicPursuitEmergencyWindow(emergencyDecision.window),
+                ...pursuitEmergencyPausedPartPatch(emergencyDecision.window, emergencyGroups, session),
               } : emergencyDecision.cleared || emergencyDamageTerminal
-                ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+                ? { pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart() } : {}),
               ...terminalWindowPatch,
               ...vesselActionRevisionPatch(change.shipId, revision), updatedAt: FieldValue.serverTimestamp(),
             });
@@ -22604,6 +22658,7 @@ export const jumpShip = onCall<{
           ),
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+          ...clearPursuitEmergencyPausedPart(),
         } : {};
         // Every read above, the mission opportunity's included, precedes this first write.
         supersedeEarlierFailure(identity.requestId);
@@ -22651,7 +22706,9 @@ export const jumpShip = onCall<{
           voyage33Movement: FieldValue.delete(),
           ...(movementDecision.window ? {
             pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
-          } : movementDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+            ...pursuitEmergencyPausedPartPatch(movementDecision.window, pursuitFleetGroups, session),
+          } : movementDecision.cleared
+            ? { pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart() } : {}),
           ...terminalWindowPatch,
           ...vesselActionRevisionPatch(change.shipId, revision),
           updatedAt: FieldValue.serverTimestamp(),
@@ -23439,6 +23496,7 @@ export const adjudicateFailedJump = onCall<{
           ),
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+          ...clearPursuitEmergencyPausedPart(),
         } : {};
         writeWolfArrivalPressureForMovement(
           writes, arrivalPressureRead, change.sessionId, pursuitFleetGroups, nextNavigation, shipId,
@@ -23483,7 +23541,9 @@ export const adjudicateFailedJump = onCall<{
           ...(movementDecision.window && !damageTerminal ? {
             phase: 'active',
             pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
-          } : movementDecision.cleared || damageTerminal ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+            ...pursuitEmergencyPausedPartPatch(movementDecision.window, pursuitFleetGroups, sessionAfterDamage),
+          } : movementDecision.cleared || damageTerminal
+            ? { pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart() } : {}),
           ...terminalWindowPatch,
           ...vesselActionRevisionPatch(shipId, revision),
           updatedAt: FieldValue.serverTimestamp(),
@@ -23864,7 +23924,8 @@ export const advanceTurn = onCall<{
               throw commandError('failed-precondition', 'No valid current server phase is available for the emergency decision.', 'invalid-phase');
             }
             writes.update(sessionRef, {
-              pursuitEmergencyWindow: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp(),
+              pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart(),
+              updatedAt: FieldValue.serverTimestamp(),
             });
             clearWindow();
             return committed({ currentTurn: existingEmergencyWindow.cycle, turnPhase: activePhase });
@@ -23884,7 +23945,7 @@ export const advanceTurn = onCall<{
               ),
               turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
               turnStartAnnouncement: FieldValue.delete(),
-              pursuitEmergencyWindow: FieldValue.delete(),
+              pursuitEmergencyWindow: FieldValue.delete(), ...clearPursuitEmergencyPausedPart(),
               updatedAt: FieldValue.serverTimestamp(),
             });
             clearWindow();
@@ -23904,6 +23965,7 @@ export const advanceTurn = onCall<{
           const publicOfferedWindow = publicPursuitEmergencyWindow(offeredWindow);
           writes.update(sessionRef, {
             pursuitEmergencyWindow: publicOfferedWindow,
+            ...pursuitEmergencyPausedPartPatch(offeredWindow, authority.fleetGroups, session),
             updatedAt: FieldValue.serverTimestamp(),
           });
           const protectedWindow = { pursuitEmergencyWindow: offeredWindow };
@@ -28705,7 +28767,10 @@ function wolfAttackDecisionSummary(
   const executiveOfficers = currentWolfAegisBattleSheetOperators(players, fleetGroupSnapshots, battleSheetOperator, state);
   const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
   const noConfiguredOperator = battleSheetOperator === 'admiral' ? 'no-configured-admiral' : 'no-configured-executive-officer';
-  const noCurrentOperator = battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
+  // #655: an AEGIS in the other part of a split fleet is named as such, not as a missing operator.
+  const aegisInOtherPart = !wolfAttackDefends(state, 'aegis');
+  const noCurrentOperator = aegisInOtherPart ? 'aegis-in-other-part'
+    : battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
   const actorForUid = (uid: unknown): WolfAttackDecisionActorProjection | undefined =>
     typeof uid === 'string' ? (() => {
       const player = players.find((candidate) => candidate.id === uid);
@@ -28773,7 +28838,9 @@ function wolfAttackDecisionSummary(
     // The targeting completion records a reason only for a missing Executive
     // Officer, so an `unavailable` record without one was uncharged, and a
     // `damaged` record names the damage state (#627).
-    const recordedReason = current?.reason === 'no-configured-executive-officer' ||
+    const recordedReason = (current?.reason === 'no-current-executive-officer' ||
+      current?.reason === 'no-current-admiral') && aegisInOtherPart ? noCurrentOperator
+      : current?.reason === 'no-configured-executive-officer' ||
       current?.reason === 'no-current-executive-officer' || current?.reason === 'no-configured-admiral' ||
       current?.reason === 'no-current-admiral' ? current.reason : undefined;
     const status = recorded === 'redirected' || recorded === 'passed' ? recorded : 'unavailable';
@@ -29541,7 +29608,7 @@ async function reconcileWolfAttackBoarding(
       sourceId: `wolf-attack:${attackId}:${result.target}`,
       cause: 'ship-damage', vesselId: result.target, cycle: turn as number,
       recordedAt: committedAt, fromPopulation: previousPopulation, toPopulation: result.population,
-    }));
+    }), session);
   }
 
   for (const { death, eligibility, seat } of deathAuthorities) {
@@ -41995,7 +42062,7 @@ export const applyCommissarPurge = onCall<{
           populationAfter: populationResult.amount,
           unrestBefore: unrest,
           unrestAfter: unrestResult.amount,
-        }));
+        }), session);
         return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
@@ -43010,7 +43077,7 @@ export const addShipDamage = onCall<{
             recordedAt: stableOccurredAt!,
             fromPopulation: currentPopulation,
             toPopulation: nextPopulation,
-          }));
+          }), session);
         }
         writes.set(db.doc(`sessions/${change.sessionId}/damageDraws/${eventId}`), {
           type: 'ship-damage',
@@ -43222,7 +43289,7 @@ export const adjustShipPopulation = onCall<{
             recordedAt: recordedAt!,
             fromPopulation: population,
             toPopulation: result.amount,
-          }));
+          }), session);
         }
         const reply = {
           ...result,
@@ -43467,7 +43534,7 @@ export const applyShipCounterSteps = onCall<{
             recordedAt: recordedAt!,
             fromPopulation: population,
             toPopulation: result.amount,
-          }));
+          }), session);
         }
         const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
           revision, identity.requestId, 'counter-batch') };
@@ -45871,7 +45938,7 @@ export const runSmallShipMaintenance = onCall<{
             recordedAt: serverTime,
             fromPopulation: state.population,
             toPopulation: result.state.population,
-          }));
+          }), session);
         }
         writes.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'maintenance',
@@ -46201,7 +46268,7 @@ export const runVoyage33Maintenance = onCall<{
             recordedAt: serverTime,
             fromPopulation: state.population,
             toPopulation: result.state.population,
-          }));
+          }), session);
         }
         writes.set(db.doc(`sessions/${parsed.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'maintenance',
@@ -46631,6 +46698,9 @@ async function requireMaintenanceRoleAuthority(
         allowMutinyResolution,
       );
     }
+  } else {
+    // #647: these roles skip the ship-crew console check above, so the part check is their own.
+    await requireConsoleShipInFleetPart(tx, sessionId, snapshot, uid, shipId);
   }
   if (consoleRoleId && player.get('role') !== 'gm') {
     if (replacementVipHost) {
@@ -47115,7 +47185,7 @@ export const runMaintenance = onCall<{
           recordedAt: serverTime,
           fromPopulation: population,
           toPopulation: result.population,
-        }));
+        }), snapshot);
       }
       if (environmentalHazard && environmentalHistoryAuthority) {
         const nextNavigation = {
@@ -48032,7 +48102,7 @@ export const recordPresidentActionCommand = onCall<{
       text: data.text,
       cycle: sessionTurn(session.get('currentTurn')),
       recordedAt: serverTime,
-    }));
+    }), session);
     writes.set(
       eventRef,
       buildPrivacySafeEventRecord({

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve as resolvePath, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { exportedFunctionNamesAt } from './deployment-targets.mjs';
 
 const execFileAsync = promisify(execFile);
 export const PUBLIC_FUNCTIONS = Object.freeze([
@@ -264,7 +265,7 @@ export async function verifyBuiltSiteGate({
   });
 }
 
-async function verifyFunctions({ functionNames, projectId, region, runCommand }) {
+async function verifyFunctions({ functionNames, exportedFunctionNames, projectId, region, runCommand }) {
   const listOutput = await runCommand('gcloud', [
     'functions', 'list', '--v2', `--project=${projectId}`, `--regions=${region}`, '--format=json',
   ]);
@@ -274,6 +275,13 @@ async function verifyFunctions({ functionNames, projectId, region, runCommand })
   }
 
   const byName = new Map(functions.map((record) => [functionName(record), record]));
+  // #639 (absorbing #558): a Function deleted by a failed release and then
+  // restored in source is never named again, so check every export against
+  // this same listing rather than reading production a second time.
+  if (exportedFunctionNames !== undefined) {
+    const missing = [...new Set(exportedFunctionNames)].filter((name) => !byName.has(name)).sort();
+    if (missing.length) throw new Error(`Exported Functions missing from production: ${missing.join(', ')}.`);
+  }
   for (const record of functions) {
     if (record?.state !== 'ACTIVE') {
       throw new Error(`Function ${functionName(record) || '<unknown>'} is ${String(record?.state)}.`);
@@ -422,6 +430,7 @@ export async function verifyDeployment({
   hostingUrl = `https://${projectId}.web.app`,
   region = 'us-central1',
   functionNames = '',
+  exportedFunctionNames,
   previousFunctionRevisions,
   expectedSitePasswordHash,
   fetchImpl = globalThis.fetch,
@@ -438,7 +447,7 @@ export async function verifyDeployment({
     result.hosting = true;
   }
   if (selectedTargets.includes('functions')) {
-    await verifyFunctions({ functionNames, projectId, region, runCommand });
+    await verifyFunctions({ functionNames, exportedFunctionNames, projectId, region, runCommand });
     await verifySelectedFunctionRevisions({ functionNames, previousRevisions: previousFunctionRevisions, projectId, region, runCommand });
     result.functions = true;
   }
@@ -503,6 +512,9 @@ if (process.argv[1] && process.argv[1].endsWith('/verify-deployment.mjs')) {
     hostingUrl: options['hosting-url'] || undefined,
     region: options.region || undefined,
     functionNames: options['function-names'] || '',
+    // The checkout Deploy runs from is the commit it deploys.
+    exportedFunctionNames: targetList(options.targets).includes('functions')
+      ? exportedFunctionNamesAt('HEAD') : undefined,
     previousFunctionRevisions,
     expectedSitePasswordHash,
   }).then(() => {

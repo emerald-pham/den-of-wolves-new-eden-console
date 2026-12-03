@@ -126,7 +126,10 @@ link. No gameplay or emulator run was made.
    knowledge, so a cross-part replacement stays refused, and their replacement is always in their
    own group. A player with no assigned or replacement role has no part yet (`fleet-1` is only a
    holding place), so the #647 check skips them and they are placed with their ship. Without
-   that exemption, a late joiner could never be given a role outside `fleet-1`.
+   that exemption, a late joiner could never be given a role outside `fleet-1`. A role that ended
+   still counts as history (risk review S1): a re-role awaited after a death or mutiny
+   (`replacementStatus`), a berth in any group (`memberShipIds`), or an earlier
+   `replacementAssignments` record for the player, which an explicit departure does not clear.
 
 ### Unresolved acceptance
 

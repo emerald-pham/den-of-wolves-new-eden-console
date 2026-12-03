@@ -12,13 +12,16 @@ const mock = vi.hoisted(() => ({
   players: [] as Array<{ id: string; fields: Record<string, unknown> }>,
   secrets: new Map<string, Record<string, unknown>>(),
   receipts: new Map<string, Record<string, unknown>>(),
+  assignments: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({
   getFirestore: () => ({
     doc: (path: string) => ({ path, id: path.split('/').at(-1) }),
-    collection: (path: string) => ({ path }),
+    collection: (path: string) => ({ path,
+      where: (field: string, op: string, value: unknown) => ({ path, field, op, value,
+        limit: (count: number) => ({ path, field, op, value, count }) }) }),
     runTransaction: (callback: (tx: unknown) => unknown) => callback({
       get: mock.get, update: mock.update, set: mock.set, delete: vi.fn(),
     }),
@@ -49,6 +52,7 @@ beforeEach(() => {
   mock.set.mockReset();
   mock.secrets.clear();
   mock.receipts.clear();
+  mock.assignments = [];
   mock.session = {
     phase: 'active', currentTurn: 2, setupRevision: 4,
     configurationLocked: true, expansion: 'base',
@@ -84,6 +88,12 @@ beforeEach(() => {
     }
     if (ref.path === 'sessions/s1/replacementEligibility/player-1') {
       return snapshot(mock.eligibility, ref.path, true);
+    }
+    if (ref.path === 'sessions/s1/replacementAssignments') {
+      const query = ref as { path: string; field?: string; value?: unknown };
+      const docs = mock.assignments.filter(entry => query.field === undefined || entry[query.field] === query.value)
+        .map((fields, index) => snapshot(fields, `sessions/s1/replacementAssignments/a-${index}`));
+      return { empty: docs.length === 0, size: docs.length, docs };
     }
     if (ref.path.startsWith('sessions/s1/commandReceipts/')) {
       const fields = mock.receipts.get(ref.path);
@@ -607,6 +617,62 @@ it.each([
     expect(mock.set.mock.calls.find(([ref]) => ref.path === 'sessions/s1/playerDiscoveries/player-1')?.[1])
       .toMatchObject({ groupId: toGroupId });
   });
+
+// Only a joiner who was never placed crosses to its ship's part. A player whose
+// role ended (a death or mutiny awaiting a re-role, or an explicit departure)
+// keeps its part's knowledge, so a re-role into another part is refused (#647).
+function separatedFleet(groups: Array<Record<string, unknown>>) {
+  mock.session = {
+    ...mock.session, fleetPartitionRevision: 3,
+    activeRoleIds: ['admiral', 'dione-captain'], activeVesselIds: ['aegis', 'dione'],
+    shipGalacticCoordinates: { aegis: '1413', dione: '5143' }, shipNavigationLogs: {},
+  };
+  const defaultGet = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (ref: { path: string }) => ref.path === 'sessions/s1/fleetGroups'
+    ? { exists: true, docs: groups.map(group => snapshot(group, `sessions/s1/fleetGroups/${String(group.id)}`)) }
+    : defaultGet(ref));
+  mock.eligibility = { eligible: true, reason: 'dead', revision: 1 };
+}
+const formerJoinerInPartTwo = { assignedRoleId: null, replacementRoleId: null, activeConsoleRoleId: null,
+  seatId: null, fleetGroupId: 'fleet-2' };
+
+it.each([
+  ['died awaiting a re-role', { replacementStatus: 'awaiting-re-role' }, {}, false],
+  ['left after holding a replacement role', { replacementStatus: null }, {}, true],
+  ['left after holding a berth in its part', { replacementStatus: null }, { 'player-1': 'dione' }, false],
+] as const)('refuses a player who %s a role in another part of the split fleet (#647)',
+  async (_label, status, memberShipIds, heldReplacement) => {
+    Object.assign(mock.target, formerJoinerInPartTwo, status);
+    if (heldReplacement) mock.assignments = [{ targetUid: 'player-1', replacementRoleId: 'vip-host' }];
+    separatedFleet([
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm-1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['player-1'], memberShipIds },
+    ]);
+
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'former-joiner-across-split',
+      targetUid: 'player-1', replacementRoleId: 'comms-officer', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+it('re-roles a former late joiner who died within its own part of the split fleet (#647)', async () => {
+  Object.assign(mock.target, formerJoinerInPartTwo, { replacementStatus: 'awaiting-re-role' });
+  mock.assignments = [{ targetUid: 'player-1', replacementRoleId: 'gorgoneion-captain' }];
+  separatedFleet([
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm-1'] },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['player-1'], memberShipIds: { 'player-1': 'dione' } },
+  ]);
+
+  await expect(assignReplacementRole.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'former-joiner-within-part',
+    targetUid: 'player-1', replacementRoleId: 'vip-host', expectedRevision: 1, expectedSetupRevision: 4,
+  }))).resolves.toMatchObject({ status: 'committed' });
+  expect(mock.update).toHaveBeenCalledWith(
+    expect.objectContaining({ path: 'sessions/s1/players/player-1' }),
+    expect.objectContaining({ replacementRoleId: 'vip-host' }),
+  );
+});
 
 it('keeps a replacement inside the same separated group without moving anyone (#646)', async () => {
   mock.session = {

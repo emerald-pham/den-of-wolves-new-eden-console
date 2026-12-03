@@ -62,7 +62,9 @@ Slice 2 of the [fleet split inventory](inventory.md#recommended-slices). Branch
 `buildFighter`, `setFighterWingCount`, `exchangeAegisFighterWings`, `setShipConsoleLock`,
 `setFleetRedAlert`, `unlockPressAirspace`, `publishAdmiralDirectiveCommand`,
 `recordPresidentActionCommand`, `updatePoliticalCapital`, `executeCandidateAction`,
-`readCandidateWorkspace` and `selectCandidateEdition`. The facilitator-only
+`readCandidateWorkspace` and `selectCandidateEdition`. The maintenance commands' Joint
+Engineering and Dione VIP Host branches skip the ship-crew choke point, so
+`requireMaintenanceRoleAuthority` checks their ship's part directly (risk review S2). The facilitator-only
 `adjustShip*`, `addShipDamage`, `repairAllShipDamage` and `moveShipToLocation` reach a
 choke point only through the GM path, which is exempt. No new callable or trigger was
 added.

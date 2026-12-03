@@ -119,3 +119,17 @@ it('claims no limited reach while the stored ticker has not yet been split for t
   const { session } = await read(request('press'));
   expect(session).not.toHaveProperty('broadcastAudience');
 });
+
+it('gives a member its own part stream, never the combined one, while the group count and ticker disagree', async () => {
+  // Groups and ticker are written in one transaction; if they ever disagree,
+  // only a facilitator may read the combined stream (#645 N1).
+  delete records['sessions/s1/fleetGroups/fleet-1'];
+  records['sessions/s1/fleetGroups/fleet-2'] = { id: 'fleet-2', vesselIds: ['aegis', 'dione', 'shepherd'],
+    memberUids: ['crew'] };
+  const { session } = await read(request('crew'));
+  const wire = JSON.stringify(session.fleetTicker);
+
+  expect(wire).not.toContain('CONVOY SIGHTED');
+  expect(wire).not.toContain('RED ALERT');
+  expect((session.fleetTicker as { current: { text: string } }).current.text).toBe('AIRSPACE CONTROL // AIRSPACE OPEN');
+});

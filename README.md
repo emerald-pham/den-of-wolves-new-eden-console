@@ -223,7 +223,9 @@ until the release finishes: stop calling a callable one release before removing
 it. If a Deploy run fails after its log shows `Deleting deployed Functions gone
 from source`, re-run it, or dispatch a manual full deployment, before reverting
 that removal. A later release does not re-create a Function whose source never
-changed across its range.
+changed across its range, but every release that deploys Functions now fails
+its verification, naming each Function source exports that production lacks.
+It reads this from the production listing verification already makes.
 
 The [deployment setup handoff](docs/ci-deploy-setup.md) owns Workload Identity
 Federation and repository variables. GitHub Actions uses short-lived
@@ -232,6 +234,39 @@ session for the project in `.firebaserc`, and the clean-checkout procedure
 under [When Actions minutes run out](#when-actions-minutes-run-out); never run
 `npm run deploy` from a working checkout, whose `.env.local` may point the build
 at the emulators.
+
+### Deploy order
+
+Every release deploys Firestore rules and indexes first, then its named
+Functions in batches, then Hosting. Neither order is safe for every rules
+change, so the order fixes one and rules are written to suit it:
+
+- **Rules accept both shapes.** A key the new Functions start writing to a
+  member-readable document must already be allowed, so widen the rules' key
+  allowlist in the same release; it lands before any new Function writes. Rules
+  must also accept every document the old Functions write, and wrote before the
+  release: do not require a field that only the new Functions write unless
+  denying the old shape is the intended fail-closed reading. Otherwise treat a
+  missing field as the old shape, as `audienceGroupId` and `audienceShipIds` do.
+- **Narrowed member reads break open tabs.** A release that narrows what members
+  may read, as #649 does for split-fleet records, denies the old client's
+  queries. Pages opened before the release fail those reads until they reload,
+  whatever the order. Because Hosting lands last, pages loaded while the
+  Functions deploy also run the old client and fail them too. That is the
+  trade chosen: the other order denies every member, old client or new, each
+  document that carries a newly allowed key until the rules land. When players
+  may be connected, ship narrowed client queries one release before the rules
+  that require them.
+- **Client parsers stay exact.** Many projection parsers, in
+  `src/lib/firestore.ts` and the `src/lib/*Service.ts` readers, reject keys they
+  do not know. A tab opened before a release that adds such a key rejects that
+  document until it reloads. Tolerating unknown keys would change every one of
+  those parsers, so they stay exact; a newer-server reload prompt is the
+  smaller remedy if this proves to matter.
+
+A failed rules deployment stops the release before any Function or Hosting
+changes. A failed Function batch leaves the new rules live with mixed
+Functions, which the both-shapes rule makes safe; re-run the release.
 
 ### Merging a pull request
 

@@ -14,7 +14,7 @@ import { parseMaliadesState } from './maliadesState';
 import { maliadesOperationalView } from './maliadesOperationalView';
 import { publicShipActionClosures } from './shipActionClosures';
 import {
-  combinedFleetTicker, fleetTickerAudienceHasSource, fleetTickerAudienceView, fleetTickerState,
+  combinedFleetTicker, emptyFleetTickerState, fleetTickerAudienceHasSource, fleetTickerAudienceView, fleetTickerState,
 } from './fleetTickerState';
 
 export interface MemberSessionScope {
@@ -27,6 +27,10 @@ export interface MemberSessionScope {
   readonly fleetSplit?: boolean;
   /** Every vessel in the reader's fleet group, including for Press, whose vessel scope is empty. */
   readonly fleetGroupVesselIds?: readonly string[];
+  /** The parts the reader's group absorbed when parts rejoined; their alarms concern it too. */
+  readonly fleetGroupLineageIds?: readonly string[];
+  /** #654: a mid-split joiner held for placement, who belongs to no part yet. */
+  readonly awaitingPlacement?: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -209,12 +213,14 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   const currentMemberIsPresident = result.currentMemberIsPresident === true;
   // #648: on a split fleet the DRADIS contact and the pursuit emergency marker
   // reach only their parts. With no part recorded every member sees them.
+  // A part absorbed by a rejoin is now the reader's own (#645).
   if (scope.groupId !== 'gm') {
-    if (root.dradisContactGroupId !== undefined && root.dradisContactGroupId !== scope.groupId) {
+    const lineage = new Set([scope.groupId, ...(scope.fleetGroupLineageIds ?? [])]);
+    if (root.dradisContactGroupId !== undefined && !lineage.has(String(root.dradisContactGroupId))) {
       delete result.dradisContactTriggeredAt;
     }
     if (root.pursuitEmergencyGroupIds !== undefined && (!Array.isArray(root.pursuitEmergencyGroupIds) ||
-        !root.pursuitEmergencyGroupIds.includes(scope.groupId))) delete result.pursuitEmergencyWindow;
+        !root.pursuitEmergencyGroupIds.some(id => lineage.has(String(id))))) delete result.pursuitEmergencyWindow;
   }
   result.pressClaimed = root.pressClaimed === true || typeof root.pressHolderUid === 'string';
   for (const key of MEMBER_VESSEL_MAP_FIELDS) result[key] = selectedMap(root[key], ships);
@@ -274,13 +280,33 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
       (ships.has(String(record(entry).shipId)) || pressCraft.has(String(record(entry).shuttleId))));
   result.confettiUsedShipIds = (Array.isArray(root.confettiUsedShipIds) ? root.confettiUsedShipIds : [])
     .filter(id => ships.has(String(id)) || craft.has(String(id)));
-  if (scope.groupId !== 'gm') projectBroadcastAudience(root, scope, result);
-  if (scope.groupId !== 'gm' && scope.fleetSplit === true) projectSplitFleetRecords(root, scope, result);
-  else if (root.fleetTicker !== undefined && fleetTickerState(root.fleetTicker).split !== undefined) {
-    result.fleetTicker = combinedFleetTicker(root.fleetTicker);
+  if (scope.groupId !== 'gm' && scope.awaitingPlacement === true) projectAwaitingPlacement(root, result);
+  else {
+    if (scope.groupId !== 'gm') projectBroadcastAudience(root, scope, result);
+    if (scope.groupId !== 'gm' && scope.fleetSplit === true) projectSplitFleetRecords(root, scope, result);
+    else if (scope.groupId === 'gm' && root.fleetTicker !== undefined &&
+        fleetTickerState(root.fleetTicker).split !== undefined) {
+      // Only a facilitator hears every part; a member keeps its own part's stream above.
+      result.fleetTicker = combinedFleetTicker(root.fleetTicker);
+    }
   }
   result.memberSessionScope = { groupId: scope.groupId, vesselIds: [...ships], craftIds: [...craft] };
   return result;
+}
+
+/**
+ * #654: a member who joined mid-split with no role waits in a holding area.
+ * The initial group only keeps them on the server (#646), so they hear no
+ * part's ticker, dispatches, warning, announcement, election or alarms, and
+ * their broadcasts reach no ship, until a role places them with their ship.
+ */
+function projectAwaitingPlacement(root: Record<string, unknown>, result: Record<string, unknown>): void {
+  result.broadcastAudience = { vesselIds: [] };
+  if (root.fleetTicker !== undefined) result.fleetTicker = emptyFleetTickerState();
+  if (root.pressDispatch !== undefined) result.pressDispatch = { dispatches: [], revision: 0 };
+  for (const key of ['fleetRedAlert', 'turnStartAnnouncement', 'presidentialElection', 'presidentialOffices',
+    'currentMemberBallotSubmitted', 'currentMemberIsPresident', 'dradisContactTriggeredAt',
+    'pursuitEmergencyWindow'] as const) delete result[key];
 }
 
 /**

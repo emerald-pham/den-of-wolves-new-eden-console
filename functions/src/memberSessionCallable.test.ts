@@ -221,3 +221,26 @@ it('projects a DRADIS contact only to the part it was triggered for (#648)', asy
   records['sessions/s1']!.dradisContactGroupId = 'fleet-2';
   expect((await read(request())).session).toHaveProperty('dradisContactTriggeredAt');
 });
+
+// #645 N5: once the parts rejoin, a marker that names a part the survivor
+// absorbed still concerns the reunited fleet, so its members see it.
+it('keeps a DRADIS contact and pursuit marker named for an absorbed part visible after a rejoin', async () => {
+  projectSession.mockImplementation((source, sessionId) => {
+    const publicFields = { ...source.data() as Record<string, unknown> };
+    delete publicFields.dradisContactGroupId;
+    return { ...publicFields, id: sessionId };
+  });
+  const marker = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2,
+    openedAt: '2026-10-02T12:00:00.000Z' };
+  Object.assign(records['sessions/s1']!, { dradisContactTriggeredAt: '2026-10-02T12:00:00.000Z',
+    dradisContactGroupId: 'fleet-1', pursuitEmergencyWindow: marker });
+  records['sessions/s1/serverState/navigation'] = {
+    pursuitEmergencyWindow: { ...marker, navigationRevision: 3, groupIds: ['fleet-1'] } };
+  delete records['sessions/s1/fleetGroups/fleet-1'];
+  records['sessions/s1/fleetGroups/fleet-2'] = { id: 'fleet-2', vesselIds: ['aegis', 'shepherd'], memberUids: ['u1'],
+    mergedGroupIds: ['fleet-1'] };
+
+  const { session } = await read(request());
+  expect(session).toHaveProperty('dradisContactTriggeredAt');
+  expect(session.pursuitEmergencyWindow).toEqual(marker);
+});

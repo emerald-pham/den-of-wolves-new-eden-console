@@ -208,13 +208,17 @@ export function buildPdfNewsRelayPressLogEntry(input: EventEnvelopeInput & Reado
  * whose survivors changed, the evacuation's source, the purged ship, the
  * President's Dione and the P.D.F. Colonel's Refinery 124. The rules let the
  * Press read an entry only while its audience ship is in the Press Officer's
- * part, or while that part holds the whole fleet.
+ * part, or while that part holds the whole fleet. A small craft is in no part,
+ * so its entry names the ship it is docked at when written (#654); a craft
+ * with no host keeps its own id, which no part holds while the fleet is split.
  */
-export function pressLogAudienceShipId(event: PressLogEvent): string {
+export function pressLogAudienceShipId(event: PressLogEvent,
+  craftHostShipId: (vesselId: string) => string | undefined = () => undefined): string {
+  const ship = (vesselId: string) => craftHostShipId(vesselId) ?? vesselId;
   switch (event.type) {
-    case 'survivor-change': return event.vesselId;
-    case 'survivor-transfer': return event.sourceShipId;
-    case 'commissar-purge': return event.shipId;
+    case 'survivor-change': return ship(event.vesselId);
+    case 'survivor-transfer': return ship(event.sourceShipId);
+    case 'commissar-purge': return ship(event.shipId);
     case 'president-action': return 'dione';
     case 'pdf-news-relay': return 'refinery-124';
   }

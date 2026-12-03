@@ -1461,6 +1461,15 @@ function firebaseJsonFromSources(before, after, cwd, sourceAtRevision) {
   return { beforeFirebase: parse(before), afterFirebase: parse(after) };
 }
 
+/**
+ * Every Function the entrypoint exports at a revision, sorted: the set an
+ * owner's manual full deployment names, and the set post-deploy verification
+ * expects to find in production (#639).
+ */
+export function exportedFunctionNamesAt(revision, { cwd = process.cwd(), sourceAtRevision = null } = {}) {
+  return [...analyzeFunctionsAt(revision, functionsSourceReader(cwd, sourceAtRevision)).functions.keys()].sort();
+}
+
 export function deploymentSelector(options = {}) {
   return deploymentPlan(options).deployOnly;
 }

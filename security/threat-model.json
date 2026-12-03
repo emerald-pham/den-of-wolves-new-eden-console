@@ -359,7 +359,7 @@
         {
           "file": "firestore.rules",
           "contains": [
-            "allow get: if isMember(sessionId);",
+            "allow get, list: if isMember(sessionId);",
             "allow list: if false;",
             "allow create, update, delete: if false;"
           ]

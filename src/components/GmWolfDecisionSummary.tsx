@@ -27,6 +27,7 @@ const REASON = {
   'no-configured-admiral': 'No Admiral configured',
   'admiral-disconnected': 'The Admiral must reconnect',
   'no-current-admiral': 'No Admiral at the current AEGIS command post',
+  'aegis-in-other-part': 'AEGIS is in the other part of the fleet',
   'waiting-for-commander': 'Waiting for the Wolf Commander',
   'no-targets': 'No eligible targets', uncharged: 'Command and Control is uncharged',
   damaged: 'Command and Control is damaged', 'damage-unknown': 'Command and Control damage is awaiting a server refresh',
