@@ -74,8 +74,9 @@ describe('a regrouped fleet keeps one opportunity per printed mission system (#6
   };
   /** The stored opportunity re-keyed to another group, without its session binding. */
   const movedTo = (record: ReturnType<typeof arrival>, groupId: string, id: string) => {
-    const { sessionId: _sessionId, ...opportunity } = record.value;
-    return { ...opportunity, id, groupId };
+    const opportunity: Record<string, unknown> = { ...record.value, id, groupId };
+    delete opportunity.sessionId;
+    return opportunity;
   };
   const regrouped: readonly FleetGroupRecord[] = [
     { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: [] },
