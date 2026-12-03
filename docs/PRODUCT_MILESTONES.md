@@ -1564,5 +1564,7 @@ record (S9) and follow-ups are in the
 Risk reviews 1 to 5 closed with approval (review 1 after a fix round), and
 the release risk review 6 approved the merged head `3b0e4785f`; its S14
 Capybara reruns are in the record. The independent typography review is
-pending on this candidate. Exact-commit CI, deployment and gameplay on the live site are
-not yet verified.
+pending on this candidate. The full Base game ended at the Cycle 6 pursuit
+limit in both runs instead of reaching the debrief; the record holds the
+diagnosis. Exact-commit CI, deployment and gameplay on the live site are not
+yet verified.

@@ -275,6 +275,10 @@ live Reactor tests in `ancientStationReactorCallable.test.ts`.
   during maintenance.
 - C5: a runner step that scouts a destination and plays a positive base
   Capybara jump.
+- Owner rules question from S9: one part of a split fleet that is caught at
+  pursuit 10 ends the whole game as a failure. The Base game runner either
+  needs the owner's ruling reflected in the server, or must accept a
+  `pursuit-limit` ending as a valid outcome.
 - Risk review 6: N25, the three PC10.1 runners use project IDs without the
   `demo-` prefix (`dow-new-eden-pc10-*-test`); N26, the PC10.1 CI step has
   never run on GitHub, and an npm or emulator download outage would block
@@ -284,7 +288,22 @@ live Reactor tests in `ancientStationReactorCallable.test.ts`.
 
 ## Release validation
 
-The CI `verify` mirror runs on the metadata head; its results follow in the final documentation commit.
+Every `run` step of the CI `verify` job ran locally on the metadata head
+`3ac09d274` (Node 22.12.0, clean tree), and each exited 0:
+
+- unit 4609/4609, Functions 6406/6406, rules 218/218 and lint with 0 errors;
+- the build, the Functions build and artifact, deployment-target and threat
+  model checks, the prompt tracker, `coordination:docs` and copy consistency;
+- the PC10.1 emulator step (#625): 1/1, 1/1 and 3/3;
+- the browser checks: typography, the ticker (normal and reduced motion), PT2
+  consumers 12/12, cycle briefing, site access, console notices, the Red Alert
+  proof and Station reselect;
+- large text 63/63 with none skipped; 6 WebKit cases ran (WebKit 2336);
+- render performance, bundle size, the CI fingerprint (unchanged, since no npm
+  script changed) and `git diff --check`.
+
+`pr-closing-keywords` passed on the commit range. These are local results, not
+GitHub CI.
 
 ### Native proofs (S9)
 
@@ -299,6 +318,8 @@ files it does not analyse and 6 client files.
 commits after it change only the version, the changelog and documentation.
 Clean trees, Node 22.12.0, at most two runners at a time: emulator row 5 in the
 release worktree and row 7 in a second detached worktree at the same commit.
+The two reruns ran on row 5 at the metadata head `3ac09d274`, which changes no
+code.
 Runners that write evidence record `sourceCommit` `3b0e4785f…` and
 `worktreeClean: true`. The Demo and the maintenance matrix ran inside an outer
 `emulators:exec`, PC09 with its own Vite on its row, and the live ticker with
@@ -321,7 +342,32 @@ WebKit 2336.
 | test-pc07-maintenance-matrix | pass, 12/12 printed paths |
 | test-pc06-demo | pass |
 | test-ticker-live-short-landscape | 3/3 |
-| Base game, Capybara (default and `PC10_8_CAPYBARA_STAYS=1`, S14), Capybara isolation, Capybara sparse, Base sparse, PC10.5 Station, PC09 authenticated recovery | running on row 7; results follow in the final documentation commit |
+| test-pc10-8-capybara, default shape (S14) | run 1 failed (session `iLQqYBM8GfCt7GcSR5QL`): combat destroyed Refinery-124 in attack 1 and the server correctly refused its crew's cargo transfer ("Flee the destroyed ship…"), the known runner fragility; rerun on `3ac09d274` passed, debrief in Cycle 6 (session `LLyXXMYfWx2TGPHbWV8b`) |
+| test-pc10-8-capybara, `PC10_8_CAPYBARA_STAYS=1` (S14) | pass, debrief in Cycle 6 (session `7l163pCm0s3FdLOHyKaR`) |
+| test-pc10-8-capybara-isolation | pass |
+| test-pc10-8-capybara-sparse | pass (session `AiSOGbLNmaDOL7hgK8Wc`) |
+| test-pc10-7-base-sparse | pass |
+| test-pc10-5-station | pass |
+| test-pc09-authenticated-recovery | pass (session `cPSyvkHKqMZjAtBjPQfy`) |
+| test-pc10-7-base-game | **not passed**: both runs ended at the Cycle 6 pursuit limit instead of the debrief (see below) |
+
+**The full Base game.** Run 1 on `3b0e4785f` (session
+`XWz0hJHNqKTXwnp4kVxM`) and run 2 on `3ac09d274` (session
+`JIoUxHPeim9EqrOQteeK`) both failed the same assertion, "Advancing the final
+cycle enters the debrief", with the phase at `failure`. In Cycle 6 the
+fleet-wide pursuit reached 10 and each confirmed split opened another pursuit
+emergency (#629/#655). Every confirmed split re-bases each part's pursuit from
+its distance (`rebaseSplitPursuit`, #629), so the ships left behind stay at
+10. Once a part at 10 has no eligible crewed ship, because its emergency jumps
+are used or it is destroyed, the facilitator can only decline, and the server
+ends the game for the whole fleet (`pursuit-limit`). No batch B commit changes
+pursuit, partition or movement code. The same runner reached the debrief once
+on main (0.5.92 record, session `UzagbpB2VW3M2JOMbt7P`). So this is the
+shipped rule meeting a runner that assumes every game reaches the debrief, not
+a batch B regression, and it is not counted as a pass. Batch B's debrief
+changes were reached by both Capybara shapes. The owner rules question is in
+the follow-ups. A third unseeded run was not attempted, because it could only
+add a lucky sample.
 
 **Not-analysed writes (26), waived with a reason.** Every one sits in
 `functions/src` code that the runners reach through callables, triggers or
@@ -352,5 +398,16 @@ mirror below.
 
 ## Proof gaps
 
-- Exact-commit CI, the deployment and gameplay on the live site are not yet verified.
-- The remaining gaps follow in the final documentation commit.
+- Exact-commit CI on GitHub, the deployment and gameplay on the live site are
+  not verified; every result above is local.
+- The full Base game did not reach the debrief on this candidate (two runs,
+  both at the Cycle 6 pursuit limit; see S9).
+- The PC10.1 CI step has never run on GitHub (N26), and its three runners use
+  project IDs without the `demo-` prefix (N25).
+- No runner plays a positive base Capybara jump (C5).
+- The Base runner assumes every game reaches the debrief, and the Capybara
+  runner can fail when combat destroys a ship that it then asks to act. Both
+  runner gaps are recorded, not repaired, here.
+- The independent typography review of the built candidate is pending.
+- Native runs are unseeded: each pass is one sample, not proof of every dice
+  path.
