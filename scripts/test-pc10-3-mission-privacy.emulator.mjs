@@ -176,8 +176,10 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       const claimed = await denial(commitAwayMissionLifecycleCommand.run({ ...aliceRequest, auth: call('bob', {}).auth }));
       assert.equal(claimed.code, 'permission-denied');
       assert.doesNotMatch(claimed.text, /A♥|♥|cardId/);
-      // Events are member-readable and carry no card identity.
-      const events = await assertSucceeds(getDocs(clientCollection(client('eve'), `sessions/${id}/events`)));
+      // Since #649 the event log is the facilitator's: members are denied it, and even the
+      // facilitator's copy carries no card identity.
+      await assertFails(getDocs(clientCollection(client('eve'), `sessions/${id}/events`)));
+      const events = await assertSucceeds(getDocs(clientCollection(client('gm'), `sessions/${id}/events`)));
       assert.ok(events.size > 0);
       for (const event of events.docs) assert.doesNotMatch(JSON.stringify(event.data()), /A♥|4♥|10♦|cardId/);
     } finally { await db.recursiveDelete(mission.session); }
@@ -219,7 +221,8 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         assert.doesNotMatch(JSON.stringify(hand.data()), /secretD6|difficulty|criticalThreshold/);
       }
       for (const uid of ['alice', 'gm', 'eve']) await assertFails(getDoc(clientDoc(client(uid), missionRef.path)));
-      const events = await assertSucceeds(getDocs(clientCollection(client('eve'), `sessions/${id}/events`)));
+      await assertFails(getDocs(clientCollection(client('eve'), `sessions/${id}/events`)));
+      const events = await assertSucceeds(getDocs(clientCollection(client('gm'), `sessions/${id}/events`)));
       for (const event of events.docs) assert.doesNotMatch(JSON.stringify(event.data()), leak);
 
       for (const wrong of ['bob', 'eve', 'gm']) {
@@ -315,7 +318,8 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       }
       for (const uid of ['alice', 'bob', 'gm']) await assertFails(getDoc(clientDoc(client(uid), missionRef.path)));
       await assertFails(getDoc(clientDoc(client('eve'), pointerPath('alice'))));
-      const events = await assertSucceeds(getDocs(clientCollection(client('eve'), `sessions/${id}/events`)));
+      await assertFails(getDocs(clientCollection(client('eve'), `sessions/${id}/events`)));
+      const events = await assertSucceeds(getDocs(clientCollection(client('gm'), `sessions/${id}/events`)));
       for (const event of events.docs) assert.doesNotMatch(JSON.stringify(event.data()), hidden);
       const denied = await denial(commitAwayMissionLifecycleCommand.run({ ...finalChoice, auth: call('bob', {}).auth }));
       assert.equal(denied.code, 'permission-denied');

@@ -771,6 +771,18 @@ function isStaleAuthorityReply(command: PendingCommand, result: unknown): result
     (reply.entity !== 'seat' || typeof reply.seatId === 'string');
 }
 
+/**
+ * A stale reply describes the session and identity that sent the request. Once
+ * another session or uid is shown, its notice would describe a request the
+ * player can no longer see, so it is not recorded (#502).
+ */
+function stillShowsRequestIdentity(command: PendingCommand, requestUid: string | undefined): boolean {
+  const sessionId = (command.payload as { readonly sessionId?: unknown }).sessionId;
+  const current = useSessionStore.getState();
+  return typeof sessionId === 'string' && current.session?.id === sessionId &&
+    requestUid !== undefined && sessionAuthorityUid(current) === requestUid;
+}
+
 function recordStaleAuthorityReply(): void {
   useSessionStore.getState().setCommunicationError({
     kind: 'stale-revision',
@@ -1272,12 +1284,13 @@ async function sendOrQueue(
       ? undefined
       : commandAuthorityCheckpoint(command, store);
     const claimContext = gmClaimApplyContext(command, store);
+    const requestUid = sessionAuthorityUid(store);
     await ensureSignedIn();
     const sent = useSessionStore.getState().session;
     const result = await executeCommand(command);
     onResult?.(result);
     if (isStaleAuthorityReply(command, result)) {
-      recordStaleAuthorityReply();
+      if (stillShowsRequestIdentity(command, requestUid)) recordStaleAuthorityReply();
       return 'stale';
     }
     applyCommandResult(command, result, sent, checkpoint, false, claimContext);
