@@ -557,10 +557,14 @@ they read.
   runner found", "Not analysed" or "Client files not analysed" needs the same
   rerun or waiver.
 - **Release.** Before starting candidate CI, the owner runs it against
-  `origin/main` on the reconciled candidate and records, in the release record,
-  each listed runner, and each runner a not-analysed entry can reach, with its
-  rerun result (session or run id) or its waiver and reason. A runner rerun on an earlier candidate counts only if no later
-  change it is listed for landed after that run.
+  `origin/main` on the reconciled candidate. The release record gives a rerun
+  result (session or run id) or a waiver and reason for each listed runner,
+  each proof under "Emulator proofs with no runner found", and each runner an
+  entry under "Not analysed — must rerun or waive", "Not analysed" or "Client
+  files not analysed" can reach. A runner the change can reach through a blind
+  spot the guide lists needs the same record. A runner rerun on an earlier
+  candidate counts only if no later change it is listed for, or reached
+  through a not-analysed entry of, landed after that run.
 
 Implementers put the list in their evidence file; the owner decides reruns.
 

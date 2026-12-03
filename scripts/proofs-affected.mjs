@@ -4,9 +4,10 @@
 // break any other one silently (#628 stalled the sparse Base proof's attack).
 // This module maps a change to the runners that call a changed callable or
 // read a changed projection, so the risk review and the release checklist can
-// rerun or waive each one. It prefers listing too many runners to missing one,
-// and prints the changed files and writes it cannot trace instead of dropping
-// them. Its remaining blind spots are listed in docs/agents/proof-tooling.md.
+// rerun or waive each one. It prefers listing too many runners to missing one.
+// It prints the changed files it cannot analyse and the writes it recognises
+// but cannot trace; the write shapes it still cannot see, which it neither
+// traces nor prints, are listed in docs/agents/proof-tooling.md.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';

@@ -80,13 +80,18 @@ they reach, relatively or through `@/`. A runner is listed when:
   to any call that is not a read (`get`, `where` and similar), or named by the
   `reference` of a write plan (`{ kind: 'update', reference, fields }`);
   variables, reference helpers such as `navigationStateRef` and path-string
-  helpers such as `db.doc(choicePath(id))` are followed (a helper built from
-  another, a string constant, and a literal fallback such as
-  `` input.path ?? `sessions/…` `` count too), and a changed declaration also
-  writes what the helpers it calls write, in any module, transitively. Code that only
-  reads a path does not mark it changed. `sessions`, `players`, `current` and
-  `serverState` are too common to name a projection and are left out; the
-  `serverState` document id (`navigation`, `pdfEscortWing`) is kept.
+  helpers such as `db.doc(choicePath(id))` are followed. So are a helper built
+  from another, a string constant, a reference helper called by bare name with
+  its path as an argument (`doc(db, inboxPath(id))`), a helper that names one
+  segment inside a template (`` `sessions/${id}/${recordsCollection(kind)}` ``),
+  a local function or `map` that returns references, and each side of a
+  fallback (`??`, `||`, `?:`) that resolves. A fallback with one side that
+  resolves to nothing, such as `` input.receiptPath ?? `sessions/…` ``, is
+  traced through the other side and also printed below. A changed declaration
+  also writes what the helpers it calls write, in any module, transitively.
+  Code that only reads a path does not mark it changed. `sessions`, `players`,
+  `current` and `serverState` are too common to name a projection and are left
+  out; the `serverState` document id (`navigation`, `pdfEscortWing`) is kept.
 - **loads M**: it imports or requires a changed Functions module directly, from
   source or as compiled `functions/lib/M.js`.
 - **changed F**: the runner, a proof file it owns, or a module either imports
@@ -95,17 +100,26 @@ they reach, relatively or through `@/`. A runner is listed when:
   `firebase.json` or the Functions package or TypeScript configuration changed.
 
 The analysis prefers listing too many runners to missing one: a name that only
-collides with a local variable still counts. What it cannot trace it prints,
-and each of those needs a rerun or a waiver by hand. When nothing is traced but
-something is printed here, the runner list reads "none traced" and points to it:
+collides with a local variable still counts. A write it recognises but cannot
+trace, and a changed file it cannot analyse, it prints under the headings
+below, and each of those needs a rerun or a waiver by hand. The blind spots
+after them are neither traced nor printed. When nothing is traced but
+something is printed, the runner list reads "none traced" and points to it:
 
-- **Not analysed — must rerun or waive**: a changed declaration that writes a
-  `.doc()` or `.collection()` reference whose path the tool cannot resolve
-  (such as `db.doc(p.deck)`), named with its declaration and file; and a
-  changed scheduler or trigger export (`onSchedule`, `onDocumentWritten`,
-  `onTaskDispatched` and similar, directly or through the factory it calls)
-  that writes a `sessions` or `players` document, which no runner calls by
-  name and whose segments name no projection.
+- **Not analysed — must rerun or waive**: each entry names the changed
+  declaration and its file.
+  - A write whose reference resolves to nothing: a `.doc()` or `.collection()`
+    path such as `db.doc(p.deck)`; a snapshot's `seat.ref`; a reference
+    parameter or list element (`tx.update(holder, …)`, `ref.set(…)`); or a
+    bare-name helper whose return and arguments name no path
+    (`doc(db, input.path)`).
+  - A write whose path is only partly resolved: one side of a fallback resolves
+    to nothing, as `input.receiptPath` does in `commandReceipt`. Its callers
+    name their own receipt collections, which the tool does not follow.
+  - A changed scheduler or trigger export (`onSchedule`, `onDocumentWritten`,
+    `onTaskDispatched` and similar, directly or through up to three factories)
+    that writes a `sessions` or `players` document, which no runner calls by
+    name and whose segments name no projection.
 
 - **Emulator proofs with no runner found**: an `*.emulator.*` proof file that
   is not a runner and that no wrapper's Vitest `include` names.
@@ -116,11 +130,28 @@ something is printed here, the runner list reads "none traced" and points to it:
   names) against them. A server change that changes a callable prints the same
   browser-member reminder.
 
-A callable whose name a runner builds at run time is not matched, and a
-reference built inside a callback handed to another function (such as
-`(path) => db.doc(path)`) is not seen as a write. An unlisted runner is
-therefore not waived: if the change can reach it, rerun it or record
-a waiver with a reason like any listed one.
+Blind spots, which the command neither traces nor prints:
+
+- A callable whose name a runner builds at run time is not matched.
+- A reference built inside a callback handed to another function (such as
+  `(path) => db.doc(path)`) is not seen as a write.
+- An unresolved reference is printed only in a write's reference position: the
+  first argument of a writer named `tx`, `txn`, `transaction`, `batch`,
+  `writeBatch`, `bulkWriter`, `writer` or `writes`, or typed `Transaction`,
+  `WriteBatch`, `BulkWriter` or `DomainWriter`; or, as the receiver or first
+  argument of `set`, `update`, `create`, `delete` or `add`, a reference that is
+  `x.ref`, named `ref`, `…Ref` or `…Reference`, or typed `DocumentReference` or
+  `CollectionReference`. A write outside those names and types, such as
+  `w.set(target, …)`, is dropped when it does not resolve.
+- A path whose only literal segments are `sessions`, `players`, `current` or
+  `serverState`, with the collection named by a parameter or property
+  (`` `sessions/${id}/${kind}/${x}` ``), counts as a structural write. It is
+  printed only for a scheduler or trigger.
+- A scheduler or trigger built through more than three factories is treated as
+  a callable.
+
+An unlisted runner is therefore not waived: if the change can reach it, rerun
+it or record a waiver with a reason like any listed one.
 
 Rerun every listed runner on the candidate, or waive it with a reason (for
 example, its only reason is a path segment the change writes in a document the
