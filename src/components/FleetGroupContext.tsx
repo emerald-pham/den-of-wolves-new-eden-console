@@ -1,10 +1,13 @@
 import { findVessel } from '@/data/ships';
+import { fleetPartHeading } from '@/lib/fleetPartName';
 
 interface Props {
   readonly groupId: string;
   readonly currentCoordinate: string;
   readonly vesselIds?: readonly string[] | undefined;
   readonly pursuitValue?: number | undefined;
+  /** The ships of the reader's part while the fleet is split; absent for the whole fleet. */
+  readonly partShipIds?: readonly string[] | undefined;
 }
 
 function vesselLabel(vesselId: string): string {
@@ -20,6 +23,7 @@ export default function FleetGroupContext({
   currentCoordinate,
   vesselIds,
   pursuitValue,
+  partShipIds,
 }: Props) {
   const roster = vesselIds?.length
     ? vesselIds.map(vesselLabel).join(' // ')
@@ -36,7 +40,7 @@ export default function FleetGroupContext({
   >
     <header>
       <p className="cic-overline">GROUP-LOCAL NAVIGATION</p>
-      <h3>{groupId.toUpperCase()}</h3>
+      <h3>{fleetPartHeading(partShipIds)}</h3>
     </header>
     <dl>
       <div><dt>Current location</dt><dd>{currentCoordinate}</dd></div>

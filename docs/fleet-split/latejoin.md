@@ -35,6 +35,7 @@ replacement role, seat or console, they belong to no part:
 | Fleet plot | `readFleetGroupNavigation` | Refused, like group notes |
 | Deep Nebula workspace and die faces | `getNebulaJumpWorkspace` | Refused, like the fleet plot |
 | Debrief candidate results (rolls with die faces, losses, path), live and after closure | `getCurrentMemberSession` (`readerDebrief`) | No group: the candidate's code only, with no part's results |
+| Candidate workspace (New Eden candidate reveals and progress) | `readCandidateWorkspace` (and every candidate command through its shared `authority`) | Refused, like group notes |
 
 The discovery writer reads "split" as more than one pursuit score (one per part). The rules
 predicate is `readerAwaitsPlacement`. It matches the server's

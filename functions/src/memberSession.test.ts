@@ -318,4 +318,36 @@ describe('split fleet alarms', () => {
     expect(memberSessionProjection(paused, scope('fleet-2'))).toHaveProperty('pursuitEmergencyWindow');
     expect(memberSessionProjection(split, scope('fleet-1'))).not.toHaveProperty('pursuitEmergencyGroupIds');
   });
+
+  // 655-A-parity: the whole fleet is paused, so the other part is told play is
+  // held for a ruling elsewhere, as a boolean only. Communication between parts
+  // is restricted (Facilitator's Guide, "Other adjudications"), so it never
+  // learns which ships are paused, their part or their score.
+  it('tells the other part only that play is paused for a ruling elsewhere', () => {
+    const split = { ...root, pursuitEmergencyWindow: marker, pursuitEmergencyGroupIds: ['fleet-1'],
+      pursuitEmergencyPausedShipIds: ['aegis'] };
+    const other = memberSessionProjection(split, scope('fleet-2'));
+    expect(other.fleetPausedForRulingElsewhere).toBe(true);
+    expect(other).not.toHaveProperty('pursuitEmergencyWindow');
+    expect(other).not.toHaveProperty('pursuitEmergencyPausedShipIds');
+    expect(other).not.toHaveProperty('pursuitEmergencyGroupIds');
+
+    const paused = memberSessionProjection(split, scope('fleet-1'));
+    expect(paused).toHaveProperty('pursuitEmergencyWindow');
+    expect(paused).not.toHaveProperty('fleetPausedForRulingElsewhere');
+    expect(paused).not.toHaveProperty('pursuitEmergencyPausedShipIds');
+
+    expect(memberSessionProjection(root, scope('fleet-2'))).not.toHaveProperty('fleetPausedForRulingElsewhere');
+    expect(memberSessionProjection(split, { groupId: 'gm', vesselIds: ['aegis', 'shepherd'] }))
+      .not.toHaveProperty('fleetPausedForRulingElsewhere');
+  });
+
+  it('tells a member held for placement that play is paused, without the paused part', () => {
+    const split = { ...root, pursuitEmergencyWindow: marker, pursuitEmergencyGroupIds: ['fleet-1'] };
+    const held = memberSessionProjection(split, { groupId: 'fleet-1', vesselIds: [], awaitingPlacement: true });
+    expect(held.fleetPausedForRulingElsewhere).toBe(true);
+    expect(held).not.toHaveProperty('pursuitEmergencyWindow');
+    expect(memberSessionProjection(root, { groupId: 'fleet-1', vesselIds: [], awaitingPlacement: true }))
+      .not.toHaveProperty('fleetPausedForRulingElsewhere');
+  });
 });
