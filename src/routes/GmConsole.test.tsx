@@ -19,6 +19,7 @@ import { createCommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import type { FacilitatorFeedListeners } from '@/lib/facilitatorFeed';
+import { readSessionDraft, writeSessionDraft } from '@/lib/sessionDraftStorage';
 import GmConsole from './GmConsole';
 
 const ORGANISER_SYSTEMS = Object.fromEntries(LEGACY_SYSTEMS.map((system, index) => [
@@ -1016,6 +1017,72 @@ it('records a durable facilitator rule call for a selected player', async () => 
     audience: 'gm-only',
   });
   expect(await within(panel).findByRole('status')).toHaveTextContent(/rule call applied/i);
+});
+
+// #620 (from #616): an expired queued facilitator text command returns its text
+// to the facilitator's own form; nothing is sent until the facilitator sends it again.
+const facilitatorDraft = (scope: string) => ({ kind: 'facilitator-text-draft', sessionId: 's1', uid: 'u1', scope });
+
+it('refills the census note form from an expired queued census note, without sending it (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({ revision: 7, entries: [{ uid: 'u2', kind: 'wolf-agent', suspicion: 10 }] });
+  writeSessionDraft(facilitatorDraft('census-note:u2'), { note: 'Watch the transfer window' });
+  streamInstances([local]);
+  renderConsole();
+
+  const census = await screen.findByRole('region', { name: 'Private loyalty census' });
+  await waitFor(() => expect(within(census).getByLabelText('Facilitator note for u2')).toHaveValue('Watch the transfer window'));
+  expect(readSessionDraft(facilitatorDraft('census-note:u2'), (value) => value)).toBeNull();
+  expect(setFacilitatorCensusNote).not.toHaveBeenCalled();
+});
+
+it('refills the rule call form from an expired queued rule call, without sending it (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  writeSessionDraft(facilitatorDraft('rule-call'), { ambiguity: 'Does docking happen first?',
+    source: 'Facilitator reference', decision: 'Use the printed docking state.', audience: 'selected-player',
+    recipientUid: 'u2' });
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Facilitator rule call' });
+  await waitFor(() => expect(within(panel).getByLabelText('Decision')).toHaveValue('Use the printed docking state.'));
+  expect(within(panel).getByLabelText('Question or ambiguity')).toHaveValue('Does docking happen first?');
+  expect(within(panel).getByLabelText('Source or reference')).toHaveValue('Facilitator reference');
+  expect(within(panel).getByLabelText('Audience')).toHaveValue('selected-player');
+  expect(readSessionDraft(facilitatorDraft('rule-call'), (value) => value)).toBeNull();
+  expect(authorFacilitatorRuleCall).not.toHaveBeenCalled();
+});
+
+it('refills the Wolf Cult intelligence form from an expired queued delivery, without sending it (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({ revision: 7, entries: [
+    { uid: 'u2', kind: 'wolf-cult', suspicion: 15 }, { uid: 'u3', kind: 'wolf-agent', suspicion: 0 },
+  ] });
+  writeSessionDraft(facilitatorDraft('wolf-cult-intelligence'), { fortressCoordinate: '4454',
+    suppliesCoordinate: '1964', agentUid: 'u3', codeWord: 'NIGHTFALL' });
+  streamInstances([local]);
+  renderConsole();
+
+  const delivery = await screen.findByRole('region', { name: /Wolf Cult intelligence delivery/i });
+  await waitFor(() => expect(within(delivery).getByLabelText('Code word')).toHaveValue('NIGHTFALL'));
+  expect(within(delivery).getByLabelText('Active Wolf fortress coordinate')).toHaveValue('4454');
+  expect(within(delivery).getByLabelText('Abandoned supplies coordinate')).toHaveValue('1964');
+  expect(readSessionDraft(facilitatorDraft('wolf-cult-intelligence'), (value) => value)).toBeNull();
+  expect(deliverWolfCultIntelligence).not.toHaveBeenCalled();
+});
+
+it('refills the Arbour vision form from an expired queued call, without sending it (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({ revision: 7, entries: [{ uid: 'u2', kind: 'universal-arbour', suspicion: 10 }] });
+  writeSessionDraft(facilitatorDraft('arbour-vision'), { targetUid: 'u2', kind: 'danger', text: 'There is danger at the relay.' });
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Universal Arbour facilitator call' });
+  await waitFor(() => expect(within(panel).getByLabelText('Facilitator call')).toHaveValue('There is danger at the relay.'));
+  expect(within(panel).getByLabelText('Call type')).toHaveValue('danger');
+  expect(readSessionDraft(facilitatorDraft('arbour-vision'), (value) => value)).toBeNull();
+  expect(authorUniversalArbourVision).not.toHaveBeenCalled();
 });
 
 it('records only the Cycle 6 candidate plan presence marker', async () => {
