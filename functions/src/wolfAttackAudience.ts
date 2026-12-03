@@ -1,3 +1,5 @@
+import { wolfShipForId, type WolfShipDestructionEffect, type WolfShipId } from './wolfShipCatalog';
+
 export const WOLF_ATTACK_MEMBER_VIEW_TYPE = 'wolf-attack-member-view' as const;
 export const WOLF_ATTACK_MEMBER_VIEW_VERSION = 1 as const;
 
@@ -16,6 +18,42 @@ export interface WolfAttackMemberResult {
   readonly effect: string;
   readonly outcome: Readonly<Record<string, number | boolean | string | null>>;
   readonly serverTime: string;
+}
+
+/** What destroying a contact does at the current range, as printed on its Wolf ship card. */
+export interface WolfAttackContactRangeEffect {
+  readonly canBeDamaged: boolean;
+  readonly ifDestroyed: WolfShipDestructionEffect;
+}
+
+/**
+ * #659 E5 / table parity C3-L: one Wolf ship card on the battle table. Published to
+ * the attacked part from declaration (once targets exist) while the attack is declared.
+ */
+export interface WolfAttackMemberContact {
+  readonly contactId: string;
+  readonly wolfShipId: WolfShipId;
+  readonly targetShipId: string;
+  readonly damageCapacity: number;
+  readonly damageLeft: number;
+  readonly destroyed: boolean;
+  /** Only during a range step. */
+  readonly rangeEffect?: WolfAttackContactRangeEffect;
+}
+
+/** #659 C3-L: the faces of one locked range action, rolled in the open at the table. */
+export interface WolfAttackMemberLockedRoll {
+  readonly actionId: string;
+  readonly sourceId: string;
+  /** Empty for fixed-damage actions, which roll no dice. */
+  readonly faces: readonly number[];
+  readonly hits: number;
+  readonly damagePerHit: number;
+}
+
+export interface WolfAttackMemberLockedRange {
+  readonly range: 'long' | 'medium' | 'short';
+  readonly dice: readonly WolfAttackMemberLockedRoll[];
 }
 
 export interface WolfAttackMemberView {
@@ -43,6 +81,10 @@ export interface WolfAttackMemberView {
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
   readonly results: readonly WolfAttackMemberResult[];
+  /** #659: the Wolf ship cards, while declared and once targets exist. */
+  readonly contacts?: readonly WolfAttackMemberContact[];
+  /** #659: the faces of each range locked so far, while declared; never before a lock. */
+  readonly lockedDice?: readonly WolfAttackMemberLockedRange[];
 }
 
 export type WolfAttackBattleSheetOperator = 'executive-officer' | 'admiral';
@@ -143,6 +185,140 @@ function resultProjection(value: unknown): WolfAttackMemberResult | undefined {
   };
 }
 
+const COMBAT_RANGES = ['long-range', 'medium-range', 'short-range'] as const;
+const MAX_CONTACTS = 40;
+const MAX_LOCKED_DICE = 24;
+
+function catalogRange(step: WolfAttackPublicStep): 'long' | 'medium' | 'short' | undefined {
+  const range = publicRange(step);
+  return range === null ? undefined : range;
+}
+
+function contactRangeEffect(shipId: WolfShipId, step: WolfAttackPublicStep): WolfAttackContactRangeEffect | undefined {
+  const range = catalogRange(step);
+  const rule = range ? wolfShipForId(shipId)?.ranges[range] : undefined;
+  return rule ? { canBeDamaged: rule.canBeDamaged, ifDestroyed: { ...rule.ifDestroyed } } : undefined;
+}
+
+/**
+ * The cards in roster order (the same "Wolf contact N" numbering the range choices
+ * and results use), from the persisted roster or, before any range commits, the
+ * committed targeting receipt. Pending private choices (a Commander dial) are not
+ * in the persisted roster, so they are not published. Anything malformed publishes
+ * nothing rather than guessing.
+ */
+function projectContacts(state: Record<string, unknown>, step: WolfAttackPublicStep): WolfAttackMemberContact[] | undefined {
+  if (state.status !== 'declared') return undefined;
+  const receipt = state.calculationReceipt;
+  if (!record(receipt) || receipt.step !== 'targeting' || !record(receipt.targeting) ||
+      !Array.isArray(receipt.targeting.rolls)) return undefined;
+  const rolls = receipt.targeting.rolls;
+  const carried = state.pStationCarriedDamage;
+  let ships: unknown[];
+  if (Array.isArray(state.combatRoster)) ships = state.combatRoster;
+  else if (carried === undefined || (Array.isArray(carried) && carried.length === rolls.length)) {
+    ships = rolls.map((roll, index) => record(roll) ? {
+      shipId: roll.shipId, target: roll.target,
+      damageTaken: Array.isArray(carried) ? carried[index] : 0, destroyed: false,
+    } : undefined);
+  } else return undefined;
+  if (ships.length < 1 || ships.length > MAX_CONTACTS || ships.length !== rolls.length) return undefined;
+  const contacts: WolfAttackMemberContact[] = [];
+  for (const [index, ship] of ships.entries()) {
+    if (!record(ship) || typeof ship.shipId !== 'string' || typeof ship.target !== 'string' ||
+        ship.target.length < 1 || ship.target.length > 64 || typeof ship.destroyed !== 'boolean' ||
+        !Number.isSafeInteger(ship.damageTaken) || (ship.damageTaken as number) < 0) return undefined;
+    const card = wolfShipForId(ship.shipId);
+    if (!card) return undefined;
+    const effect = contactRangeEffect(card.id, step);
+    contacts.push({
+      contactId: `contact-${index + 1}`,
+      wolfShipId: card.id,
+      targetShipId: ship.target,
+      damageCapacity: card.damageCapacity,
+      damageLeft: ship.destroyed ? 0 : Math.max(0, card.damageCapacity - (ship.damageTaken as number)),
+      destroyed: ship.destroyed,
+      ...(effect ? { rangeEffect: effect } : {}),
+    });
+  }
+  return contacts;
+}
+
+function lockedRoll(value: unknown, range: string): WolfAttackMemberLockedRoll | undefined {
+  if (!record(value) || value.range !== range || typeof value.actionId !== 'string' ||
+      value.actionId.length < 1 || value.actionId.length > 128 || typeof value.sourceId !== 'string' ||
+      value.sourceId.length < 1 || value.sourceId.length > 128 || !Array.isArray(value.rolls) ||
+      value.rolls.length > 24 || value.rolls.some((face) => !Number.isSafeInteger(face) || face < 1 || face > 6) ||
+      !Number.isSafeInteger(value.successes) || (value.successes as number) < 0 ||
+      !Number.isSafeInteger(value.damagePerHit) || (value.damagePerHit as number) < 1) return undefined;
+  return {
+    actionId: value.actionId, sourceId: value.sourceId, faces: [...value.rolls as number[]],
+    hits: value.successes as number, damagePerHit: value.damagePerHit as number,
+  };
+}
+
+/** Faces only for ranges whose use/pass choice the server has locked; nothing before. */
+function projectLockedDice(state: Record<string, unknown>): WolfAttackMemberLockedRange[] | undefined {
+  if (state.status !== 'declared' || !record(state.rangeDecisions)) return undefined;
+  const locked: WolfAttackMemberLockedRange[] = [];
+  for (const range of COMBAT_RANGES) {
+    const decision = state.rangeDecisions[range];
+    if (decision === undefined) continue;
+    if (!record(decision) || (decision.status !== 'locked' && decision.status !== 'committed') ||
+        !record(decision.lock) || decision.lock.range !== range || !Array.isArray(decision.lock.dice) ||
+        decision.lock.dice.length > MAX_LOCKED_DICE) return undefined;
+    const dice = decision.lock.dice.map((entry) => lockedRoll(entry, range));
+    if (dice.some((entry) => entry === undefined)) return undefined;
+    locked.push({ range: range.replace('-range', '') as WolfAttackMemberLockedRange['range'],
+      dice: dice as WolfAttackMemberLockedRoll[] });
+  }
+  return locked.length > 0 ? locked : undefined;
+}
+
+function validContacts(value: unknown, step: WolfAttackPublicStep): boolean {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_CONTACTS) return false;
+  return value.every((raw, index) => {
+    if (!record(raw) || typeof raw.wolfShipId !== 'string') return false;
+    const card = wolfShipForId(raw.wolfShipId);
+    if (!card) return false;
+    const effect = contactRangeEffect(card.id, step);
+    const keys = ['contactId', 'wolfShipId', 'targetShipId', 'damageCapacity', 'damageLeft', 'destroyed',
+      ...(effect ? ['rangeEffect'] : [])];
+    return Object.keys(raw).length === keys.length && keys.every((key) => Object.hasOwn(raw, key)) &&
+      raw.contactId === `contact-${index + 1}` && typeof raw.targetShipId === 'string' &&
+      raw.targetShipId.length >= 1 && raw.targetShipId.length <= 64 &&
+      raw.damageCapacity === card.damageCapacity && typeof raw.destroyed === 'boolean' &&
+      Number.isSafeInteger(raw.damageLeft) && (raw.damageLeft as number) >= 0 &&
+      (raw.damageLeft as number) <= card.damageCapacity && (!raw.destroyed || raw.damageLeft === 0) &&
+      (!effect || sameEffect(raw.rangeEffect, effect));
+  });
+}
+
+function sameEffect(value: unknown, expected: WolfAttackContactRangeEffect): boolean {
+  if (!record(value) || Object.keys(value).length !== 2 || value.canBeDamaged !== expected.canBeDamaged ||
+      !record(value.ifDestroyed)) return false;
+  const actual = value.ifDestroyed;
+  const wanted = expected.ifDestroyed as unknown as Record<string, unknown>;
+  return Object.keys(actual).length === Object.keys(wanted).length &&
+    Object.entries(wanted).every(([key, field]) => actual[key] === field);
+}
+
+function validLockedDice(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length < 1 || value.length > COMBAT_RANGES.length) return false;
+  const ranges = value.map((entry) => record(entry) ? entry.range : undefined);
+  return new Set(ranges).size === ranges.length && value.every((raw) => {
+    if (!record(raw) || Object.keys(raw).length !== 2 ||
+        (raw.range !== 'long' && raw.range !== 'medium' && raw.range !== 'short') ||
+        !Array.isArray(raw.dice) || raw.dice.length > MAX_LOCKED_DICE) return false;
+    return raw.dice.every((entry) => {
+      if (!record(entry) || Object.keys(entry).length !== 5 || !Array.isArray(entry.faces)) return false;
+      const safe = lockedRoll({ actionId: entry.actionId, sourceId: entry.sourceId, rolls: entry.faces,
+        successes: entry.hits, damagePerHit: entry.damagePerHit, range: 'x' }, 'x');
+      return safe !== undefined;
+    });
+  });
+}
+
 function publicRange(step: WolfAttackPublicStep): WolfAttackPublicRange {
   if (step === 'long-range') return 'long';
   if (step === 'medium-range') return 'medium';
@@ -180,6 +356,8 @@ export function projectWolfAttackMemberView(input: Readonly<{
   if (projectedResults.some(result => result === undefined)) {
     throw new Error('A committed Wolf attack audience result is malformed.');
   }
+  const contacts = projectContacts(state, state.currentStep as WolfAttackPublicStep);
+  const lockedDice = projectLockedDice(state);
   let remainingThreatCount: number | undefined;
   let returningThreatCount: number | undefined;
   if (state.status === 'resolved' && record(state.calculationReceipt)) {
@@ -218,6 +396,8 @@ export function projectWolfAttackMemberView(input: Readonly<{
     ...(remainingThreatCount === undefined ? {} : { remainingThreatCount, returningThreatCount }),
     redaction: REDACTED_FIELDS,
     results: Object.freeze(projectedResults as WolfAttackMemberResult[]),
+    ...(contacts ? { contacts } : {}),
+    ...(lockedDice ? { lockedDice } : {}),
   });
 }
 
@@ -228,6 +408,7 @@ export function isWolfAttackMemberView(value: unknown): value is WolfAttackMembe
     'type', 'schemaVersion', 'sessionId', 'attackId', 'turn', 'revision', 'status', 'phase',
     'currentStep', 'range', 'deadlineAt', 'serverTime', 'visibility', 'remainingThreatCount',
     'returningThreatCount', 'battleSheetOperator', 'audienceGroupId', 'redaction', 'results',
+    'contacts', 'lockedDice',
   ]);
   const hasRemainingThreatCount = Object.hasOwn(value, 'remainingThreatCount');
   const hasReturningThreatCount = Object.hasOwn(value, 'returningThreatCount');
@@ -242,6 +423,9 @@ export function isWolfAttackMemberView(value: unknown): value is WolfAttackMembe
     value.range === publicRange(value.currentStep as WolfAttackPublicStep) &&
     validInstant(value.deadlineAt) && validInstant(value.serverTime) && value.visibility === 'members' &&
     (!Object.hasOwn(value, 'audienceGroupId') || audienceGroupId(value.audienceGroupId)) &&
+    (!Object.hasOwn(value, 'contacts') ||
+      (value.status === 'declared' && validContacts(value.contacts, value.currentStep as WolfAttackPublicStep))) &&
+    (!Object.hasOwn(value, 'lockedDice') || (value.status === 'declared' && validLockedDice(value.lockedDice))) &&
     (!Object.hasOwn(value, 'battleSheetOperator') ||
       (value.status === 'declared' && battleSheetOperator(value.battleSheetOperator))) &&
     hasRemainingThreatCount === hasReturningThreatCount &&
