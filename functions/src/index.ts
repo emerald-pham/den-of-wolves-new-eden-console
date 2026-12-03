@@ -45250,9 +45250,25 @@ export const requestScout = onCall<{
       tx.get(wolfAttackStateDoc(sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    // Session gates refused a retry too, so they stay before the receipt.
-    if (session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Scouting requests require active gameplay.', 'invalid-phase');
+    // #660: the session gates run in the envelope's authorize step, after the
+    // caller is admitted, so a non-member learns nothing about the session's
+    // phase, and before the receipt, so a retry is refused too.
+    let rosters: ReturnType<typeof strictScoutRosters> | undefined;
+    try {
+      rosters = strictScoutRosters(session);
+    } catch {
+      rosters = undefined;
+    }
+    // Holding the printed scout entitlement is this action's console.
+    let entitlement: ScoutEntitlement | undefined;
+    if (rosters) {
+      try {
+        entitlement = requireScoutEntitlement({
+          requestedEntitlementId: entitlementId, ...scoutActorFields(actor), ...rosters,
+        });
+      } catch {
+        entitlement = undefined;
+      }
     }
     // The entitlement's anchor and receiving ships keep their open airspace while
     // a Wolf attack holds another part of a split fleet (#651); none is known
@@ -45270,47 +45286,58 @@ export const requestScout = onCall<{
         return [];
       }
     };
-    requireActionPhase(session, 'scouting', 'player', turnPhaseForShips(session, wolfAttack, scoutShipIds()));
-    const cycle = session.get('currentTurn');
-    const turnPhase = session.get('turnPhase');
-    if (!Number.isSafeInteger(cycle) || (cycle as number) < 1 || !isRecord(turnPhase) ||
-        turnPhase.turn !== cycle) {
-      throw commandError('failed-precondition', 'The current scouting cycle is unavailable.', 'invalid-phase');
-    }
-    const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
-    const fleetParts = await readFleetParts(tx, sessionId, session);
-    const cadenceRef = scoutCadenceRef(sessionId, cycle as number, entitlementId);
-    const cadenceSnapshot = await tx.get(cadenceRef);
-    let cadence: ReturnType<typeof parseScoutCadence>;
-    try {
-      cadence = parseScoutCadence(
-        cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
-        sessionId, entitlementId, cycle as number,
-      );
-    } catch {
-      throw commandError('failed-precondition', 'The current scout cadence is unavailable or malformed.', 'malformed-input');
-    }
-    // Holding the printed scout entitlement is this action's console.
-    let entitlement: ScoutEntitlement | undefined;
-    try {
-      entitlement = requireScoutEntitlement({
-        requestedEntitlementId: entitlementId, ...scoutActorFields(actor), activeRoleIds, activeVesselIds,
-      });
-    } catch {
-      entitlement = undefined;
-    }
+    type ScoutGates = Readonly<{
+      cycle: number;
+      activeRoleIds: readonly string[];
+      activeVesselIds: readonly string[];
+      cadenceRef: DocumentReference;
+      cadenceSnapshot: DocumentSnapshot;
+      cadence: ReturnType<typeof parseScoutCadence>;
+    }>;
+    let gates: ScoutGates | undefined;
+    // The session gates, in the order they always ran; the cadence is read here.
+    const readScoutGates = async (): Promise<ScoutGates> => {
+      if (session.get('phase') !== 'active') {
+        throw commandError('failed-precondition', 'Scouting requests require active gameplay.', 'invalid-phase');
+      }
+      requireActionPhase(session, 'scouting', 'player', turnPhaseForShips(session, wolfAttack, scoutShipIds()));
+      const cycle = session.get('currentTurn');
+      const turnPhase = session.get('turnPhase');
+      if (!Number.isSafeInteger(cycle) || (cycle as number) < 1 || !isRecord(turnPhase) ||
+          turnPhase.turn !== cycle) {
+        throw commandError('failed-precondition', 'The current scouting cycle is unavailable.', 'invalid-phase');
+      }
+      const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
+      const cadenceRef = scoutCadenceRef(sessionId, cycle as number, entitlementId);
+      const cadenceSnapshot = await tx.get(cadenceRef);
+      let cadence: ReturnType<typeof parseScoutCadence>;
+      try {
+        cadence = parseScoutCadence(
+          cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
+          sessionId, entitlementId, cycle as number,
+        );
+      } catch {
+        throw commandError('failed-precondition', 'The current scout cadence is unavailable or malformed.', 'malformed-input');
+      }
+      return { cycle: cycle as number, activeRoleIds, activeVesselIds, cadenceRef, cadenceSnapshot, cadence };
+    };
     const fingerprint: CommandFingerprint = {
       action: 'request-scout', sessionId, requestId, actorUid: uid,
       instanceId: null, expectedRevision: null,
-      payload: { entitlementId, targetCoordinate, cycle: cycle as number },
+      // The authorize step checks this cycle before the receipt compares it.
+      payload: { entitlementId, targetCoordinate, cycle: session.get('currentTurn') as number },
     };
     const connected = 'Only a connected player may request scouting.';
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'requestScout',
-        actor: { uid, player: actor, consoleHolderUid: entitlement ? uid : undefined, now: new Date() },
-        authorize: () => {
+        // With no readable roster the entitlement is unknown, so a member is
+        // refused by the roster gate in authorize, as before (#660).
+        actor: { uid, player: actor, consoleHolderUid: entitlement || !rosters ? uid : undefined, now: new Date() },
+        authorize: async () => {
           requirePlayerReplacementSettled(actor);
+          gates = await readScoutGates();
+          const fleetParts = await readFleetParts(tx, sessionId, session);
           // #647: a scout entitlement's console works only from its anchor ship's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [entitlement!.anchorShipId] },
             FLEET_PART_CONSOLE_REFUSAL);
@@ -45344,6 +45371,7 @@ export const requestScout = onCall<{
       receiptWrite: 'create',
       step: (): CommandStepResult<ScoutRequestReply> => {
         const held = entitlement!;
+        const { cycle, activeRoleIds, activeVesselIds, cadenceRef, cadenceSnapshot, cadence } = gates!;
         const rawCoordinates = navigation.exists ? navigation.get('shipGalacticCoordinates') : undefined;
         if (!isRecord(rawCoordinates) || Object.keys(rawCoordinates).length !== activeVesselIds.length ||
             activeVesselIds.some((shipId) =>
@@ -45357,7 +45385,7 @@ export const requestScout = onCall<{
         let scan: AuthorizedScoutScan;
         try {
           scan = authorizeCurrentScoutScan({
-            entitlementId, cycle: cycle as number, targetCoordinate, ...scoutActorFields(actor),
+            entitlementId, cycle, targetCoordinate, ...scoutActorFields(actor),
             activeRoleIds, activeVesselIds,
             shipGalacticCoordinates: rawCoordinates, cadence,
             maintenanceCycles: session.get('maintenanceCycles'),
@@ -45368,7 +45396,7 @@ export const requestScout = onCall<{
         }
         const committed: ScoutRequestReply = {
           status: 'requested', resolution: 'pending', requestId, sessionId,
-          cycle: cycle as number, entitlementId: held.id, source: held.source,
+          cycle, entitlementId: held.id, source: held.source,
           ownerRoleId: held.ownerRoleId, anchorShipId: held.anchorShipId,
           receivingShipId,
           targetCoordinate,
@@ -45389,6 +45417,7 @@ export const requestScout = onCall<{
     });
     if (outcome !== 'replayed') return reply;
     const held = entitlement!;
+    const { cycle, cadence } = gates!;
     if (reply.sessionId !== sessionId || reply.requestId !== requestId ||
         reply.cycle !== cycle || reply.entitlementId !== held.id ||
         reply.source !== held.source || reply.ownerRoleId !== held.ownerRoleId ||
