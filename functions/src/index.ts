@@ -4293,13 +4293,18 @@ function nextConnectionGeneration(player: DocumentSnapshot): number {
   return (current as number) + 1;
 }
 
+/** Where the facilitator repairs an unreadable escape record (#620). */
+const ESCAPE_RECORD_REPAIR_REMEDY =
+  'A facilitator can fix it with Repair escape record in the GM console\'s Assign replacement role panel.';
+
 function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeState | undefined {
   const raw = player.get('escapeState');
   const parsed = parsePlayerEscapeState(raw);
   if (raw !== undefined && raw !== null && !parsed) {
+    // Review 8 N5 (#620): the refusal names the facilitator's repair, the only remedy.
     throw commandError(
       'failed-precondition',
-      'This player escape state is malformed; refresh the live session before trying again.',
+      `This crew member's escape record cannot be read. ${ESCAPE_RECORD_REPAIR_REMEDY}`,
       'malformed-input',
     );
   }
@@ -7787,8 +7792,8 @@ function requireCrewEscapeRecordsReadable(players: readonly DocumentSnapshot[], 
     const name = cleanName(player.get('displayName'), 'A crew member', 40);
     throw commandError(
       'failed-precondition',
-      `${name}'s escape record is malformed, so ${shipName} cannot be lost with them aboard. ` +
-        'It must be repaired before this can be tried again; nothing was rolled.',
+      `${name}'s escape record cannot be read, so ${shipName} cannot be lost with them aboard. ` +
+        `${ESCAPE_RECORD_REPAIR_REMEDY.slice(0, -1)}; nothing was rolled.`,
       'conflict',
     );
   }
@@ -22783,6 +22788,9 @@ export const jumpShip = onCall<{
           if (change.failureRequestId && !sameFailure) {
             throw commandError('failed-precondition', 'The failed jump changed; refresh before using emergency drive.', 'conflict');
           }
+          // Review 8 N4 (#620, after #630): the emergency damage could destroy the
+          // ship, so every refusal a loss would raise comes before any card is drawn.
+          requireShipDestructionReady(session, players.docs ?? [], change.shipId);
           try {
             const emergency = resolveEmergencyJump({
               shipId: change.shipId, origin: currentCoordinate, destination,
@@ -30727,7 +30735,8 @@ export const refreshWolfAttackDecisionSummaryOnPlayerChange = onDocumentWritten(
     if (!after) return;
     const relevant = [
       'connected', 'kickedAt', 'replacementRoleId', 'replacementStatus', 'activeConsoleRoleId',
-      'assignedRoleId', 'seatId', 'fleetGroupId',
+      // Review 8 N3 (#620): an unreadable escape record can hold an attack; its repair wakes it.
+      'assignedRoleId', 'seatId', 'fleetGroupId', 'escapeState',
     ] as const;
     if (before && relevant.every((key) => JSON.stringify(before[key]) === JSON.stringify(after[key]))) return;
     const sessionId = event.params.sessionId;
