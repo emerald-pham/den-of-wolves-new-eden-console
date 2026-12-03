@@ -807,7 +807,7 @@ export interface WolfAttackMemberView {
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
   readonly results: readonly WolfAttackMemberResult[];
-  /** #659 E5: the Wolf ship cards, published to the attacked part while declared, once targets exist. */
+  /** #659 E5: the Wolf ship cards, published to the attacked part while declared; targetless before Targeting (N5). */
   readonly contacts?: readonly WolfAttackMemberContact[];
   /** #659 C3-L: the faces of each range locked so far, while declared; never before a lock. */
   readonly lockedDice?: readonly WolfAttackMemberLockedRange[];
@@ -821,7 +821,8 @@ export type WolfAttackContactDestructionEffect =
 export interface WolfAttackMemberContact {
   readonly contactId: string;
   readonly wolfShipId: string;
-  readonly targetShipId: string;
+  /** Absent on every card before Targeting, while the Force Field is chosen (batch D N5). */
+  readonly targetShipId?: string;
   readonly damageCapacity: number;
   readonly damageLeft: number;
   readonly destroyed: boolean;

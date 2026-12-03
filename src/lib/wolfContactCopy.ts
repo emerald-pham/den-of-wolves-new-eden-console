@@ -79,10 +79,11 @@ export function contactDamageText(contact: WolfAttackMemberContact): string {
   return contact.destroyed ? 'destroyed' : `${contact.damageLeft} of ${contact.damageCapacity} damage left`;
 }
 
-/** E5: one line naming the card, its target and its damage left. */
+/** E5: one line naming the card, its target (or when it gets one, N5) and its damage left. */
 export function contactSummaryText(contact: WolfAttackMemberContact): string {
-  return `${contactLabel(contact.contactId)} — ${wolfShipLabel(contact.wolfShipId)} — attacking ` +
-    `${fleetShipLabel(contact.targetShipId)} — ${contactDamageText(contact)}`;
+  const target = contact.targetShipId === undefined
+    ? 'target set at Targeting' : `attacking ${fleetShipLabel(contact.targetShipId)}`;
+  return `${contactLabel(contact.contactId)} — ${wolfShipLabel(contact.wolfShipId)} — ${target} — ${contactDamageText(contact)}`;
 }
 
 /** E5: what destroying this card does at the current range. */
@@ -93,7 +94,8 @@ export function contactEffectText(contact: WolfAttackMemberContact, range: strin
     return `Cannot take damage at ${rangeTitle(range)}.`;
   }
   return effect.ifDestroyed.kind === 'target-damage'
-    ? `If destroyed at ${rangeTitle(range)}: ${effect.ifDestroyed.amount} damage to ${fleetShipLabel(contact.targetShipId)}.`
+    ? `If destroyed at ${rangeTitle(range)}: ${effect.ifDestroyed.amount} damage to ` +
+      `${contact.targetShipId === undefined ? 'its target' : fleetShipLabel(contact.targetShipId)}.`
     : `If destroyed at ${rangeTitle(range)}: no effect.`;
 }
 

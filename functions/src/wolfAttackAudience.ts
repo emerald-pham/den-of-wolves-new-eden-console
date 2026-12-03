@@ -28,12 +28,16 @@ export interface WolfAttackContactRangeEffect {
 
 /**
  * #659 E5 / table parity C3-L: one Wolf ship card on the battle table. Published to
- * the attacked part from declaration (once targets exist) while the attack is declared.
+ * the attacked part from declaration while the attack is declared.
  */
 export interface WolfAttackMemberContact {
   readonly contactId: string;
   readonly wolfShipId: WolfShipId;
-  readonly targetShipId: string;
+  /**
+   * Absent on every card during the pre-target Force Field stage, before any
+   * target exists (batch D risk review 3, N5); present on every card after.
+   */
+  readonly targetShipId?: string;
   readonly damageCapacity: number;
   readonly damageLeft: number;
   readonly destroyed: boolean;
@@ -81,7 +85,7 @@ export interface WolfAttackMemberView {
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
   readonly results: readonly WolfAttackMemberResult[];
-  /** #659: the Wolf ship cards, while declared and once targets exist. */
+  /** #659: the Wolf ship cards, while declared; without targets before Targeting (N5). */
   readonly contacts?: readonly WolfAttackMemberContact[];
   /** #659: the faces of each range locked so far, while declared; never before a lock. */
   readonly lockedDice?: readonly WolfAttackMemberLockedRange[];
@@ -228,6 +232,9 @@ function pendingCommanderDial(state: Record<string, unknown>, step: WolfAttackPu
 function projectContacts(state: Record<string, unknown>, step: WolfAttackPublicStep): WolfAttackMemberContact[] | undefined {
   if (state.status !== 'declared') return undefined;
   const receipt = state.calculationReceipt;
+  if (record(receipt) && receipt.step === 'pre-target-force-field' && step === 'targeting') {
+    return projectPreTargetContacts(state, receipt);
+  }
   if (!record(receipt) || receipt.step !== 'targeting' || !record(receipt.targeting) ||
       !Array.isArray(receipt.targeting.rolls)) return undefined;
   const rolls = receipt.targeting.rolls;
@@ -261,6 +268,35 @@ function projectContacts(state: Record<string, unknown>, step: WolfAttackPublicS
       damageLeft: ship.destroyed ? 0 : Math.max(0, card.damageCapacity - (ship.damageTaken as number)),
       destroyed: ship.destroyed,
       ...(effect ? { rangeEffect: effect } : {}),
+    });
+  }
+  return contacts;
+}
+
+/**
+ * Batch D risk review 3, N5: the facilitator lays the Wolf cards out before the
+ * attack is announced (Facilitator's Guide, prep), but targets are rolled only at
+ * Targeting, after the Gorgoneion's Force Field choice. So the cards show here in
+ * roster order with their damage left and no target. Only each card's type
+ * crosses; the composition counts, pursuit record and target ring stay private.
+ */
+function projectPreTargetContacts(state: Record<string, unknown>, receipt: Record<string, unknown>):
+  WolfAttackMemberContact[] | undefined {
+  const shipIds = record(receipt.composition) ? receipt.composition.shipIds : undefined;
+  if (!Array.isArray(shipIds) || shipIds.length < 1 || shipIds.length > MAX_CONTACTS) return undefined;
+  const carried = state.pStationCarriedDamage;
+  if (carried !== undefined && (!Array.isArray(carried) || carried.length !== shipIds.length)) return undefined;
+  const contacts: WolfAttackMemberContact[] = [];
+  for (const [index, shipId] of shipIds.entries()) {
+    const card = typeof shipId === 'string' ? wolfShipForId(shipId) : undefined;
+    const damageTaken = Array.isArray(carried) ? carried[index] : 0;
+    if (!card || !Number.isSafeInteger(damageTaken) || (damageTaken as number) < 0) return undefined;
+    contacts.push({
+      contactId: `contact-${index + 1}`,
+      wolfShipId: card.id,
+      damageCapacity: card.damageCapacity,
+      damageLeft: Math.max(0, card.damageCapacity - (damageTaken as number)),
+      destroyed: false,
     });
   }
   return contacts;
@@ -315,16 +351,20 @@ function projectLockedDice(state: Record<string, unknown>): WolfAttackMemberLock
 
 function validContacts(value: unknown, step: WolfAttackPublicStep): boolean {
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_CONTACTS) return false;
+  // N5: targetless cards only before Targeting, and then every card is targetless.
+  const targeted = record(value[0]) && Object.hasOwn(value[0], 'targetShipId');
+  if (!targeted && step !== 'targeting') return false;
   return value.every((raw, index) => {
     if (!record(raw) || typeof raw.wolfShipId !== 'string') return false;
     const card = wolfShipForId(raw.wolfShipId);
     if (!card) return false;
     const effect = contactRangeEffect(card.id, step);
-    const keys = ['contactId', 'wolfShipId', 'targetShipId', 'damageCapacity', 'damageLeft', 'destroyed',
-      ...(effect ? ['rangeEffect'] : [])];
+    const keys = ['contactId', 'wolfShipId', ...(targeted ? ['targetShipId'] : []), 'damageCapacity', 'damageLeft',
+      'destroyed', ...(effect ? ['rangeEffect'] : [])];
     return Object.keys(raw).length === keys.length && keys.every((key) => Object.hasOwn(raw, key)) &&
-      raw.contactId === `contact-${index + 1}` && typeof raw.targetShipId === 'string' &&
-      raw.targetShipId.length >= 1 && raw.targetShipId.length <= 64 &&
+      raw.contactId === `contact-${index + 1}` &&
+      (!targeted || (typeof raw.targetShipId === 'string' &&
+        raw.targetShipId.length >= 1 && raw.targetShipId.length <= 64)) &&
       raw.damageCapacity === card.damageCapacity && typeof raw.destroyed === 'boolean' &&
       Number.isSafeInteger(raw.damageLeft) && (raw.damageLeft as number) >= 0 &&
       (raw.damageLeft as number) <= card.damageCapacity && (!raw.destroyed || raw.damageLeft === 0) &&
