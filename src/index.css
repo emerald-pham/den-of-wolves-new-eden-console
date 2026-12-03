@@ -4143,6 +4143,8 @@ body {
 
 /* The Deep Nebula panel teaches a mechanic: its labels are System reference labels (0.75rem). */
 .nebula-jump-panel .ship-resources__eyebrow { font-size: 0.75rem; }
+/* Its rules, note and result lines are prose: spaced as the loss lede and debrief are (ticket 617). */
+.nebula-jump-panel :is(p:not(.ship-resources__eyebrow), li) { line-height: 1.5; }
 /* Ticket 617: on a 320px phone at 200% text, SF Mono drew "preparation," and "Hummingbird,"
    5.2px past the paragraph, so the panel gives its side insets to the text. At default text
    every identity panel is wider than 14rem, so this applies only to enlarged text. */
