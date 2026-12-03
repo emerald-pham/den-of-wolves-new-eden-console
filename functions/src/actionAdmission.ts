@@ -1504,7 +1504,9 @@ export const ACTION_ADMISSION = {
       'bypass it.',
     handlerAuthorization: 'Before the receipt: a non-facilitator needs a configured active role aboard ' +
       'the named ship that its replacement still allows, with no pending replacement (a mutinous ship ' +
-      'may still jump); a GM needs the scoped GM ship console write grant for that ship.',
+      'may still jump); a GM needs the scoped GM ship console write grant for that ship. The single-player ' +
+      'Demo refusal then runs in authorize, after the declared actor and crew authority and before the ' +
+      'receipt, so a Demo replay is refused too (#481).',
   },
   jumpSmallShip: {
     // The split-out jump module receives the caller's authority as the
@@ -1659,6 +1661,8 @@ export const ACTION_ADMISSION = {
       'revision returns a stale envelope without mutating.',
     openQuestion: 'Unlike jumpShip and setShipConsoleLock, the GM path here does not require the ' +
       'scoped gm ship console write grant.',
+    handlerAuthorization: 'The single-player Demo refusal runs in authorize, after the declared actor and ' +
+      'before the receipt, so a Demo replay is refused too (#481).',
   },
   openPrivateMissionDiscards: {
     actor: [['active-player', 'verified-facilitator']],
