@@ -1208,12 +1208,15 @@ it('gives a facilitator counter-ruling note only to the ruled ship\'s part', asy
   const roles = [...recommendedRoleIds(18)];
   const vessels = activeVesselIdsForRoles(roles);
   const aegisNote = { counter: 'unrest', change: 1, note: 'Shore leave was cancelled.', cycle: 2 };
+  // #620 review-2 S1: a population ruling is stored as its survivor change.
+  const dionePopulationNote = { counter: 'population', change: -5000, note: 'The infirmary was overrun.', cycle: 2 };
   const fields = { name: 'Table one', joinCode: '482109', phase: 'active', currentTurn: 2,
     playerCount: 18, chartId: 'A', expansion: 'base', turnLimit: 8,
     activeRoleIds: roles, activeVesselIds: vessels, shuttleDockings: [],
     shipCounterRulingNotes: {
       aegis: { unrest: aegisNote },
-      dione: { fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak.', cycle: 2 } },
+      dione: { fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak.', cycle: 2 },
+        population: dionePopulationNote },
       shepherd: { unrest: { counter: 'unrest', change: 1, note: '', cycle: 2 } },
     },
   };
@@ -1237,7 +1240,8 @@ it('gives a facilitator counter-ruling note only to the ruled ship\'s part', asy
 
   expect((await readAs('fleet-2', 'admiral')).shipCounterRulingNotes).toEqual({ aegis: { unrest: aegisNote } });
   expect((await readAs('fleet-1', 'shepherd-captain')).shipCounterRulingNotes).toEqual({
-    dione: { fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak.', cycle: 2 } },
+    dione: { fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak.', cycle: 2 },
+      population: dionePopulationNote },
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();

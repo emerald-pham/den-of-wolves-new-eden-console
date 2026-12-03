@@ -206,6 +206,8 @@ it('keeps the craft lost with the reader part’s destroyed ship through the cli
 it('keeps the reader part\'s counter-ruling notes through the client projection', async () => {
   listeners.length = 0;
   const aegisNote = { counter: 'unrest', change: 1, note: 'Shore leave was cancelled.', cycle: 2 };
+  // #620 review-2 S1: a population ruling is stored as its survivor change.
+  const aegisPopulationNote = { counter: 'population', change: -500, note: 'The infirmary was overrun.', cycle: 2 };
   const call = vi.fn().mockResolvedValue({ data: {
     type: 'current-member-session', sessionId: 'split-notes', actorUid: 'u1', groupId: 'fleet-1',
     connectionGeneration: 1, assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral',
@@ -214,7 +216,8 @@ it('keeps the reader part\'s counter-ruling notes through the client projection'
       updatedAt: '2026-01-01T00:00:00.000Z', fleetPartitionRevision: 1,
       activeVesselIds: ['aegis', 'dione', 'shepherd'],
       shipCounterRulingNotes: {
-        aegis: { unrest: aegisNote, fuel: { counter: 'resource', resourceId: 'fuel', change: 0, note: 'x', cycle: 2 } },
+        aegis: { unrest: aegisNote, population: aegisPopulationNote,
+          fuel: { counter: 'resource', resourceId: 'fuel', change: 0, note: 'x', cycle: 2 } },
         dione: { unrest: { counter: 'unrest', change: 1, note: 'Another part.', cycle: 2 } },
       },
       memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis'], craftIds: [] },
@@ -226,6 +229,8 @@ it('keeps the reader part\'s counter-ruling notes through the client projection'
     onSession, onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn() });
   await vi.waitFor(() => expect(onSession).toHaveBeenCalled());
 
-  expect(onSession.mock.lastCall![0].shipCounterRulingNotes).toEqual({ aegis: { unrest: aegisNote } });
+  expect(onSession.mock.lastCall![0].shipCounterRulingNotes).toEqual({
+    aegis: { unrest: aegisNote, population: aegisPopulationNote },
+  });
   stop();
 });

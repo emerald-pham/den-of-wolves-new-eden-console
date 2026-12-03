@@ -706,6 +706,30 @@ it('reads the facilitator\'s public note beside the counter it rules on, for thi
   expect(within(census).queryByRole('note')).not.toBeInTheDocument();
 });
 
+// #620 review-2 S1: a population ruling is stored as the survivors it moved, so the crew reads
+// that figure in the same grouped form as the survivor track, not a bare step count.
+it('reads a facilitator population note as the survivors the ruling moved', () => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...session,
+    currentTurn: 3,
+    shipSurvivors: { capybara: 18_500 },
+    shipCounterRulingNotes: { capybara: {
+      population: { counter: 'population', change: -1500, note: 'The infirmary was overrun.', cycle: 3 },
+    } },
+  });
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara/roles/capybara-captain']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  expect(within(screen.getByRole('region', { name: 'Capybara census' }))
+    .getByRole('note', { name: 'Facilitator ruling on Survivor Population' }))
+    .toHaveTextContent('Facilitator: Survivor Population −1,500 survivors — The infirmary was overrun.');
+});
+
 // Table parity E1 (#659): at unrest 8 the server refuses every ship action as a
 // mutiny, so the census must say so and name the way out, never "nominal".
 it('breaks the unrest dial into a mutiny notice when the authoritative value is above seven', () => {

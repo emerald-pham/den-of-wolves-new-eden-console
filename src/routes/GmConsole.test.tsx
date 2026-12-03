@@ -2609,6 +2609,73 @@ it('sends a written crew note with the next counter ruling on that ship, then cl
   await waitFor(() => expect(note).toHaveValue(''));
 });
 
+// #620 review-2 S1/N1/N2: the facilitator's field clears only once the crew really has the
+// note. A ruling that moved nothing stores no note, and a refused send stores nothing, so the
+// typed note stays for the next ruling instead of vanishing unsent.
+async function sendDioneFuelRulingWithNote(): Promise<HTMLElement> {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) useSessionStore.getState().setSession({
+    ...activeSession,
+    shipResources: { ...INITIAL_SHIP_RESOURCES, dione: { ...INITIAL_SHIP_RESOURCES.dione!, fuel: 6 } },
+  });
+  renderConsole();
+  const fleet = await screen.findByRole('region', { name: /fleet resource controls/i });
+  const dione = within(fleet).getByRole('group', { name: 'Dione resource controls' });
+  fireEvent.click(within(fleet).getByRole('button', { name: /ship numbers write mode/i }));
+  const note = within(dione).getByRole('textbox', { name: 'Public note for the Dione crew (optional)' });
+  fireEvent.change(note, { target: { value: 'A coolant leak vented the reserve.' } });
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(within(dione).getByRole('button', { name: /decrease strytium fuel/i }));
+    await act(async () => { vi.advanceTimersByTime(250); });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(applyShipCounterSteps).toHaveBeenCalledWith(
+    'dione', { counter: 'resource', resourceId: 'fuel' }, [-1], 'A coolant leak vented the reserve.',
+  );
+  return note;
+}
+
+it('keeps the written crew note when the ruling sent with it moved nothing (#620)', async () => {
+  vi.mocked(applyShipCounterSteps).mockImplementationOnce(async () => ({
+    amount: 6, alertRaised: false, revision: 1, idempotencyKey: 'k', auditId: 'a', actorUid: 'u1',
+    actorRoleId: null, vesselId: 'dione', turn: 1, phase: 'active',
+  }) as never);
+  const note = await sendDioneFuelRulingWithNote();
+  await waitFor(() => expect(note).toHaveValue('A coolant leak vented the reserve.'));
+});
+
+it('keeps the written crew note when the ruling is refused before it is sent (#620)', async () => {
+  vi.mocked(applyShipCounterSteps).mockImplementationOnce(async () => {
+    throw new Error('An active GM instance is required.');
+  });
+  const note = await sendDioneFuelRulingWithNote();
+  await waitFor(() => expect(note).toHaveValue('A coolant leak vented the reserve.'));
+});
+
+it('shows the facilitator the note each crew is reading this cycle (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 3,
+    shipCounterRulingNotes: { dione: {
+      population: { counter: 'population', change: -5000, note: 'The infirmary was overrun.', cycle: 3 },
+      unrest: { counter: 'unrest', change: 1, note: 'An old grievance.', cycle: 2 },
+    } },
+  });
+  renderConsole();
+  const fleet = await screen.findByRole('region', { name: /fleet resource controls/i });
+  const dione = within(fleet).getByRole('group', { name: 'Dione resource controls' });
+  expect(within(dione).getByRole('note', { name: 'What the Dione crew reads' }))
+    .toHaveTextContent('Survivor Population −5,000 survivors — The infirmary was overrun.');
+  expect(within(dione).queryByText(/An old grievance/)).not.toBeInTheDocument();
+});
+
 it('keeps stale GM counter steps for an explicit retry against the refreshed value', async () => {
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);
