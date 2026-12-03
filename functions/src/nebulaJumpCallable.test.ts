@@ -714,7 +714,8 @@ describe('A Nebula ending freezes the explained debrief (E1 consumer)', () => {
     const member = sessionDebriefProjection(committed.debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'dione'] });
     expect(member).toMatchObject({ candidate: { code: 'O', groups: [{
       requirements: [{ id: 'O-requirements', status: 'met' }],
-      rolls: [{ id: 'aegis', result: 'failure' }, { id: 'dione', result: 'success' }],
+      rolls: [{ id: 'aegis', result: 'failure' }, { id: 'dione', result: 'success' },
+        { id: 'aegis-die', face: 2, result: 'failure' }, { id: 'dione-die', face: 6, result: 'success' }],
       losses: [{ shipId: 'aegis', reason: 'lost-in-nebula' }],
       path: [
         { action: 'nebula-jump', result: 'lost', shipId: 'aegis', fuelSpent: 6 },
@@ -992,7 +993,8 @@ describe('A mixed-route ending explains every route and names the first arrival 
     const fleet1 = sessionDebriefProjection(session().debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'dione'] });
     expect(fleet1).toMatchObject({ candidate: { groups: [{
       requirements: [{ id: 'O-requirements', status: 'met' }],
-      rolls: [{ id: 'aegis', result: 'success' }, { id: 'dione', result: 'success' }],
+      rolls: [{ id: 'aegis', result: 'success' }, { id: 'dione', result: 'success' },
+        { id: 'aegis-die', face: 6, result: 'success' }, { id: 'dione-die', face: 6, result: 'success' }],
       path: [{ action: 'nebula-jump', result: 'reached', shipId: 'aegis', fuelSpent: 6 },
         { action: 'nebula-jump', result: 'reached', shipId: 'dione', fuelSpent: 8 }] }] } });
     expect(JSON.stringify(fleet1)).not.toMatch(/icebreaker/);

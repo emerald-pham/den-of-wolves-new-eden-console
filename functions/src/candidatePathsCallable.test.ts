@@ -981,7 +981,7 @@ describe('A mixed-route Ring ending explains every route and names the first arr
     expect(session).toMatchObject({ phase: 'debrief', gameOutcome: { result: 'success', candidateCode: 'O', cycle: 6 } });
     expect(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['gemini'] }))
       .toMatchObject({ candidate: { code: 'O', groups: [{ requirements: [{ id: 'O-requirements', status: 'met' }],
-        rolls: [{ id: 'gemini', result: 'success' }],
+        rolls: [{ id: 'gemini', result: 'success' }, { id: 'gemini-die', face: 5, result: 'success' }],
         path: [{ action: 'nebula-jump', result: 'reached', shipId: 'gemini', fuelSpent: 3 }] }] } });
     expect(sessionDebriefProjection(session.debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'shepherd'] }))
       .toMatchObject({ candidate: { groups: [{ requirements: [{ id: 'N-requirements', status: 'met' }],

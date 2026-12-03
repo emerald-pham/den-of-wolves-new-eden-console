@@ -1405,7 +1405,8 @@ it('shows the crew its open Nebula die and its result when damage settles the fl
   expect(terminal).toMatchObject({ phase: 'debrief' });
   const { sessionDebriefProjection } = await import('./sessionDebrief');
   const crew = sessionDebriefProjection(terminal.debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['dione'] });
-  expect(crew).toMatchObject({ candidate: { code: 'O', groups: [{ rolls: [{ id: 'dione', result: 'success' }],
+  expect(crew).toMatchObject({ candidate: { code: 'O', groups: [{ rolls: [{ id: 'dione', result: 'success' },
+    { id: 'dione-die', face: 4, result: 'success' }],
     path: [{ action: 'nebula-jump', result: 'reached', shipId: 'dione', fuelSpent: 8 }] }] } });
   // 613-A-parity: the DIONE's crew rolled its die in the open, so its debrief keeps the face.
   expect(crew).toMatchObject({ candidate: { groups: [{
