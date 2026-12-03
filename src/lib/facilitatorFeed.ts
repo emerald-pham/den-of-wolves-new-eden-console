@@ -75,11 +75,9 @@ export interface FacilitatorAuthority {
  *   authority facts. The crisis listeners (crisis state, approaching-vessel response, zealotry response,
  *   civil-unrest resolution and arrest posse calculation) wait until the live manifest lists this instance.
  * live: the manifest verified this instance and the crisis listeners are open.
- * revoked: the manifest dropped this instance, or the manifest or crisis link failed. The manifest and crisis
- *   listeners stopped; the instances, both rosters, replacement eligibility, approaching-vessel response,
- *   crisis, zealotry response, civil-unrest resolution and arrest calculation were cleared; and the store went
- *   offline for GM recovery. The other listeners stay open until the caller disconnects, which it must do
- *   when the authority facts change.
+ * revoked: the manifest dropped this instance, or the manifest or crisis link failed. Every listener stopped,
+ *   every facilitator slice was cleared, and the store went offline for GM recovery (#502). The caller still
+ *   disconnects when the authority facts change.
  */
 export type FacilitatorFeedStatus = 'idle' | 'verifying' | 'live' | 'revoked';
 
@@ -133,16 +131,22 @@ export interface FacilitatorFeed {
   observe(listener: () => void): () => void;
   /**
    * Opens the facilitator listeners for these authority facts; the returned function closes them and clears
-   * every private slice except events, damageDraws, wolfAttackWindow, instances, connectedPlayers and
-   * approachingVesselResponse. A feed supports one connection at a time: disconnect before connecting again.
+   * every facilitator slice. A feed supports one connection at a time: disconnect before connecting again.
    */
   connect(authority: FacilitatorAuthority, reactions?: FacilitatorFeedReactions): () => void;
   /** Follows one arrest case; the returned function stops and clears it. */
   watchArrestCase(sessionId: string, targetUid: string): () => void;
+  /**
+   * Applies a command reply. `authorityKey` is mutationAuthorityKey() read when the request left; the reply is
+   * dropped unless the feed is still connected under that same authority (#502).
+   */
   update<K extends FacilitatorFeedProjection>(
     key: K,
     next: (current: FacilitatorFeedState[K]) => FacilitatorFeedState[K],
+    authorityKey: string | null,
   ): void;
+  /** Empties one projection, whatever authority filled it. */
+  clear(key: FacilitatorFeedProjection): void;
   /** The authority key a facilitator command must hold now. */
   mutationAuthorityKey(): string | null;
   /**
@@ -174,6 +178,25 @@ const INITIAL_STATE: FacilitatorFeedState = {
   arrestCase: null,
 };
 
+/** Every facilitator projection with nothing in it: what loss of authority leaves behind (#502). */
+const EMPTY_PROJECTIONS = {
+  instances: INITIAL_STATE.instances,
+  connectedPlayers: INITIAL_STATE.connectedPlayers,
+  allPlayers: INITIAL_STATE.allPlayers,
+  replacementEligibility: INITIAL_STATE.replacementEligibility,
+  events: INITIAL_STATE.events,
+  damageDraws: INITIAL_STATE.damageDraws,
+  wolfAttackWindow: INITIAL_STATE.wolfAttackWindow,
+  wolfAttackPreparation: INITIAL_STATE.wolfAttackPreparation,
+  wolfAttackState: INITIAL_STATE.wolfAttackState,
+  wolfAssignment: INITIAL_STATE.wolfAssignment,
+  wolfActionReceipt: INITIAL_STATE.wolfActionReceipt,
+  wolfSuspicionHistory: INITIAL_STATE.wolfSuspicionHistory,
+  wolfClueDisclosure: INITIAL_STATE.wolfClueDisclosure,
+  approachingVesselResponse: INITIAL_STATE.approachingVesselResponse,
+  arrestCase: INITIAL_STATE.arrestCase,
+} as const satisfies Omit<Pick<FacilitatorFeedState, FacilitatorFeedProjection>, 'arrestPosseCalculation'>;
+
 export function createFacilitatorFeed(
   loadListeners: LoadFacilitatorFeedListeners = loadFirestoreFacilitatorFeedListeners,
 ): FacilitatorFeed {
@@ -193,6 +216,18 @@ export function createFacilitatorFeed(
     arrestPosseCalculation: null,
     arrestPosseCalculationGeneration: state.arrestPosseCalculationGeneration + 1,
   });
+  /** Clears every facilitator projection, in the feed and in the session store. */
+  const clearEveryProjection = (patch: Partial<FacilitatorFeedState>): void => {
+    set({ ...EMPTY_PROJECTIONS, ...patch });
+    const store = useSessionStore.getState();
+    store.setGmWolfCultIntelligence(null);
+    store.setGmArbourVision(null);
+    store.setGmFacilitatorRuleCall(null);
+    store.setGmCrisisState(null);
+    store.setGmZealotryResponse(null);
+    store.setGmCivilUnrestResolution(null);
+    clearArrestPosseCalculation();
+  };
 
   function connect(authority: FacilitatorAuthority, reactions: FacilitatorFeedReactions = {}): () => void {
     const { sessionId, instanceId: localInstanceId } = authority;
@@ -236,6 +271,8 @@ export function createFacilitatorFeed(
       ) return null;
       return `${sessionId}:${currentUid}:${localInstanceId}:${generation}`;
     };
+    /** A listener may still write: this connection is open and its authority was not revoked. */
+    const delivering = (): boolean => active && !authorityInvalidated && authorityGeneration === generation;
     const verifiedAuthorityKey = (): string | null => {
       const currentKey = currentAuthorityKey();
       return currentKey && currentKey === verifiedKey ? currentKey : null;
@@ -256,21 +293,11 @@ export function createFacilitatorFeed(
       stopArrestPosseCalculation = () => undefined;
       stopInstances();
       stopInstances = () => undefined;
-      set({
-        status: 'revoked',
-        instances: [],
-        connectedPlayers: [],
-        allPlayers: [],
-        replacementEligibility: [],
-        loading: false,
-        approachingVesselResponse: null,
-      });
+      unsubscribe();
+      unsubscribe = () => undefined;
+      clearEveryProjection({ status: 'revoked', loading: false });
       reactions.authorityReset?.();
       const store = useSessionStore.getState();
-      store.setGmCrisisState(null);
-      store.setGmZealotryResponse(null);
-      store.setGmCivilUnrestResolution(null);
-      clearArrestPosseCalculation();
       reactions.civilUnrestDraft?.(null);
       if (
         store.session?.id === sessionId &&
@@ -453,6 +480,7 @@ export function createFacilitatorFeed(
       const stopWolfAttackWindow = subscribeGmWolfAttackWindow(
         sessionId,
         (next) => {
+          if (!delivering()) return;
           const current = state.wolfAttackWindow;
           set({ wolfAttackWindow: current && next && next.revision < current.revision ? current : next });
         },
@@ -460,6 +488,7 @@ export function createFacilitatorFeed(
       const stopWolfAttackPreparation = subscribeGmWolfAttackPreparation(
         sessionId,
         (next) => {
+          if (!delivering()) return;
           const current = state.wolfAttackPreparation;
           set({ wolfAttackPreparation: current && next && next.revision < current.revision ? current : next });
         },
@@ -475,38 +504,40 @@ export function createFacilitatorFeed(
       );
       const stopWolfAssignment = subscribeGmWolfAssignment(
         sessionId,
-        (wolfAssignment) => set({ wolfAssignment }),
+        (wolfAssignment) => { if (delivering()) set({ wolfAssignment }); },
       );
       const stopWolfActionReceipt = subscribeGmWolfActionReceipt(
         sessionId,
-        (wolfActionReceipt) => set({ wolfActionReceipt }),
+        (wolfActionReceipt) => { if (delivering()) set({ wolfActionReceipt }); },
       );
       const stopWolfSuspicionHistory = subscribeGmWolfSuspicionHistory(
         sessionId,
-        (wolfSuspicionHistory) => set({ wolfSuspicionHistory }),
+        (wolfSuspicionHistory) => { if (delivering()) set({ wolfSuspicionHistory }); },
       );
       const stopWolfClueDisclosure = subscribeGmWolfClueDisclosure(
         sessionId,
-        (wolfClueDisclosure) => set({ wolfClueDisclosure }),
+        (wolfClueDisclosure) => { if (delivering()) set({ wolfClueDisclosure }); },
       );
       const stopWolfCultIntelligence = subscribeGmWolfCultIntelligence(
         sessionId,
         (next) => {
-          if (!active) return;
+          if (!delivering()) return;
           useSessionStore.getState().setGmWolfCultIntelligence(next);
         },
       );
       const stopArbourVision = subscribeGmArbourVision(sessionId, (next) => {
+        if (!delivering()) return;
         reactions.arbourVisionDelivered?.();
         useSessionStore.getState().setGmArbourVision(next);
       });
       const stopFacilitatorRuleCall = subscribeGmFacilitatorRuleCall(sessionId, (next) => {
+        if (!delivering()) return;
         reactions.ruleCallDelivered?.();
         useSessionStore.getState().setGmFacilitatorRuleCall(next);
       });
       const stopEvents = subscribeSessionEvents(
         sessionId,
-        (events) => set({ events }),
+        (events) => { if (delivering()) set({ events }); },
         () => useSessionStore.getState().setCommunicationError({
           code: 'gm-event-log-link',
           message: 'The live GM event log could not be refreshed.',
@@ -514,7 +545,7 @@ export function createFacilitatorFeed(
       );
       const stopDamageDraws = subscribeDamageDraws(
         sessionId,
-        (damageDraws) => set({ damageDraws }),
+        (damageDraws) => { if (delivering()) set({ damageDraws }); },
         () => useSessionStore.getState().setCommunicationError({
           code: 'gm-damage-log-link',
           message: 'The damage draw log could not be refreshed.',
@@ -522,7 +553,7 @@ export function createFacilitatorFeed(
       );
       const stopPlayers = subscribeConnectedPlayers(
         sessionId,
-        (connectedPlayers) => set({ connectedPlayers }),
+        (connectedPlayers) => { if (delivering()) set({ connectedPlayers }); },
         () => useSessionStore.getState().setCommunicationError({
           code: 'gm-player-roster-link',
           message: 'The connected player roster could not be refreshed.',
@@ -530,7 +561,7 @@ export function createFacilitatorFeed(
       );
       const stopAllPlayers = subscribeSessionPlayers(
         sessionId,
-        (allPlayers) => set({ allPlayers }),
+        (allPlayers) => { if (delivering()) set({ allPlayers }); },
         () => useSessionStore.getState().setCommunicationError({
           code: 'gm-replacement-roster-link',
           message: 'The replacement roster could not be refreshed.',
@@ -538,7 +569,7 @@ export function createFacilitatorFeed(
       );
       const stopReplacementEligibility = subscribeReplacementEligibility(
         sessionId,
-        (replacementEligibility) => set({ replacementEligibility }),
+        (replacementEligibility) => { if (delivering()) set({ replacementEligibility }); },
         () => useSessionStore.getState().setCommunicationError({
           code: 'gm-replacement-eligibility-link',
           message: 'Current replacement eligibility could not be refreshed.',
@@ -579,28 +610,20 @@ export function createFacilitatorFeed(
       stopZealotryResponse();
       stopCivilUnrestResolution();
       stopArrestPosseCalculation();
-      set({
-        status: 'idle',
-        wolfAssignment: null,
-        wolfActionReceipt: null,
-        wolfSuspicionHistory: [],
-        wolfClueDisclosure: null,
-        wolfAttackPreparation: null,
-        wolfAttackState: null,
-        allPlayers: [],
-        replacementEligibility: [],
-      });
-      const store = useSessionStore.getState();
-      store.setGmWolfCultIntelligence(null);
-      store.setGmArbourVision(null);
-      store.setGmFacilitatorRuleCall(null);
-      store.setGmCrisisState(null);
-      store.setGmZealotryResponse(null);
-      store.setGmCivilUnrestResolution(null);
-      clearArrestPosseCalculation();
+      clearEveryProjection({ status: 'idle', loading: true });
       reactions.civilUnrestDraft?.(null);
       reactions.authorityReset?.();
     };
+  }
+
+  function mutationAuthorityKey(): string | null {
+    const current = useSessionStore.getState();
+    if (
+      current.me?.role !== 'gm' || !current.session?.id ||
+      !current.gmInstance || current.gmInstance.sessionId !== current.session.id ||
+      current.gmInstance.uid !== current.me.uid
+    ) return null;
+    return `${current.session.id}:${current.me.uid}:${current.gmInstance.id}:${authorityGeneration}`;
   }
 
   function watchArrestCase(sessionId: string, targetUid: string): () => void {
@@ -629,18 +652,16 @@ export function createFacilitatorFeed(
     },
     connect,
     watchArrestCase,
-    update(key, next) {
+    update(key, next, authorityKey) {
+      if (state.status === 'idle' || state.status === 'revoked' ||
+          authorityKey === null || authorityKey !== mutationAuthorityKey()) return;
       set({ [key]: next(state[key]) });
     },
-    mutationAuthorityKey() {
-      const current = useSessionStore.getState();
-      if (
-        current.me?.role !== 'gm' || !current.session?.id ||
-        !current.gmInstance || current.gmInstance.sessionId !== current.session.id ||
-        current.gmInstance.uid !== current.me.uid
-      ) return null;
-      return `${current.session.id}:${current.me.uid}:${current.gmInstance.id}:${authorityGeneration}`;
+    clear(key) {
+      if (key === 'arrestPosseCalculation') clearArrestPosseCalculation();
+      else set({ [key]: EMPTY_PROJECTIONS[key] });
     },
+    mutationAuthorityKey,
     lastVerifiedAuthorityKey: () => verifiedKey,
   };
 }

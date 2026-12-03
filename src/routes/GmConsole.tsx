@@ -1083,7 +1083,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   useEffect(() => {
     const targetUid = arrestPosseCalculation?.targetUid;
     if (!isGm || !sessionId || !targetUid || !arrestPosseAuthorityVerified) {
-      facilitatorFeed.update('arrestCase', () => null);
+      facilitatorFeed.clear('arrestCase');
       return;
     }
     return facilitatorFeed.watchArrestCase(sessionId, targetUid);
@@ -1662,10 +1662,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   }
 
   async function kick(instance: GmInstance): Promise<void> {
+    const authorityKey = facilitatorFeed.mutationAuthorityKey();
     try {
       const disposition = await kickGmInstance(instance.id);
       if (disposition !== 'queued') {
-        facilitatorFeed.update('instances', (current) => current.filter((item) => item.id !== instance.id));
+        facilitatorFeed.update('instances', (current) => current.filter((item) => item.id !== instance.id),
+          authorityKey);
       }
     } catch {
       // The shared interception notice reports the server rejection.
@@ -1673,10 +1675,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   }
 
   async function kickPlayerFromRoster(player: Player): Promise<void> {
+    const authorityKey = facilitatorFeed.mutationAuthorityKey();
     try {
       const disposition = await kickPlayer(player.uid);
       if (disposition !== 'queued') {
-        facilitatorFeed.update('connectedPlayers', (current) => current.filter((item) => item.uid !== player.uid));
+        facilitatorFeed.update('connectedPlayers', (current) => current.filter((item) => item.uid !== player.uid),
+          authorityKey);
       }
     } catch {
       // The shared interception notice reports the server rejection.
@@ -2162,11 +2166,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   ): Promise<void> {
     if (wolfWindowMutation || !session || !local) return;
     setWolfWindowMutation(status);
+    const authorityKey = facilitatorFeed.mutationAuthorityKey();
     try {
       const next = threat
         ? await setWolfAttackWindow(status, wolfWindowRevision, threat)
         : await setWolfAttackWindow(status, wolfWindowRevision);
-      facilitatorFeed.update('wolfAttackWindow', () => next);
+      facilitatorFeed.update('wolfAttackWindow', () => next, authorityKey);
     } catch {
       // The shared interception notice reports the server rejection.
     } finally {
@@ -2177,6 +2182,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   async function saveWolfAttackPreparation(): Promise<void> {
     if (wolfPreparationMutation || !session || !local || wolfPreparationShipIds.length === 0) return;
     setWolfPreparationMutation(true);
+    const authorityKey = facilitatorFeed.mutationAuthorityKey();
     try {
       const next = await stageWolfAttackPreparation({
         turn: currentTurn,
@@ -2187,7 +2193,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
           wolfPreparationModifiers[id] ? [id] : []),
         notes: wolfPreparationNotes,
       }, wolfPreparationRevision);
-      facilitatorFeed.update('wolfAttackPreparation', () => next);
+      facilitatorFeed.update('wolfAttackPreparation', () => next, authorityKey);
     } catch {
       // The shared interception notice reports the server rejection.
     } finally {
@@ -2260,10 +2266,11 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     expectedRevision: number,
   ): Promise<ArrestPosseCalculation | null> {
     const generation = facilitatorFeed.getState().arrestPosseCalculationGeneration;
+    const authorityKey = facilitatorFeed.mutationAuthorityKey();
     const next = await calculateArrestPosse(targetUid, defenders, adjustment, expectedRevision);
     if (facilitatorFeed.getState().arrestPosseCalculationGeneration !== generation) return null;
     facilitatorFeed.update('arrestPosseCalculation', (current) =>
-      current && next.revision < current.revision ? current : next);
+      current && next.revision < current.revision ? current : next, authorityKey);
     return next;
   }
 
@@ -2273,6 +2280,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     expectedCycle: number,
     expectedRevision: number,
   ) {
+    const authorityKey = facilitatorFeed.mutationAuthorityKey();
     const result = await resolveArrestPosse(targetUid, presentPlayerUids, expectedCycle, expectedRevision);
     facilitatorFeed.update('arrestCase', (current) => current && current.revision > result.revision ? current : {
       type: 'arrest-case', sessionId: result.sessionId, targetUid: result.targetUid,
@@ -2281,7 +2289,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       requiredPlayers: result.requiredPlayers, presentPlayers: result.presentPlayers,
       ...(result.deadlineCycle === undefined ? {} : { deadlineCycle: result.deadlineCycle }),
       requestId: result.requestId,
-    });
+    }, authorityKey);
     return result;
   }
 
@@ -2296,6 +2304,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         session.setupRevision < 0) {
       throw new ClientGuardError('Reconnect to load the current setup revision before ruling on this case.');
     }
+    const authorityKey = facilitatorFeed.mutationAuthorityKey();
     const result = await resolveArrestCaseDisposition({
       targetUid, disposition, expectedCycle, expectedRevision,
       expectedSetupRevision: session.setupRevision, ...(ruling === undefined ? {} : { ruling }),
@@ -2311,7 +2320,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       deadlineCycle: result.deadlineCycle,
       ...(result.ruling === undefined ? {} : { ruling: result.ruling }),
       requestId: result.requestId,
-    });
+    }, authorityKey);
     return result;
   }
 
