@@ -859,7 +859,8 @@ it('#611 holds a boarding whose destroyed ship carries a craft with a forged cus
   expect(held.resolutionBlocker).toMatchObject({
     revision: held.revision, turn: 1, step: 'boarding',
     message: expect.stringMatching(/SNN Press Shuttle/),
-    remedy: expect.stringMatching(/Hand off control/),
+    // #624: no Press Officer is seated, so a handoff is refused; the facilitator's reclaim is the remedy.
+    remedy: expect.stringMatching(/Reclaim control/),
   });
   expect((fields(sessionPath).shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: false });
 });
@@ -1189,6 +1190,7 @@ it('lets the facilitator clear a hold on a craft whose printed owner is unseated
       shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'commander-1',
       holderUid: 'commander-1', revision: 2 } },
   });
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
   entropy.randomInt.mockImplementation((_min: number, upperBound?: number) => (upperBound ?? 1) - 1);
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding' } });

@@ -3926,7 +3926,8 @@ describe('#630 a damage adjudication refuses before any die is drawn', () => {
     };
 
     await expect(adjudicate()).rejects.toThrow(
-      /SNN Press Shuttle custody record does not match.*In the Coordination Phase, have the facilitator use Hand off control/);
+      // #624: no Press Officer is seated, so the remedy is the facilitator's reclaim, not a handoff.
+      /SNN Press Shuttle custody record does not match.*In the Coordination Phase, have the facilitator use Reclaim control/);
     expect(mock.randomInt).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
