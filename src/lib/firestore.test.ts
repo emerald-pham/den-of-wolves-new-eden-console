@@ -6029,6 +6029,34 @@ it('delivers a summary that places AEGIS in the other part of a split fleet (#65
   expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
 });
 
+// #635: a range whose locked dice belong to a former Battle Sheet operator waits on the facilitator.
+it('delivers a summary naming a range held for a former Battle Sheet operator (#635)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['dione', 'icebreaker', 'quellon'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'long-range', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-split', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const summary = { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+    commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+    range: { range: 'long-range', status: 'targets-required', actors: [], actionCount: 1, selectedActionCount: 1,
+      reason: 'lock-holder-not-operator' } };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state, decisionSummary: summary }) });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+});
+
 // While the fleet is split, the member projection names the reader's part (ticket 644).
 it('hydrates the ships a split fleet part reaches, and nothing for a whole fleet or malformed value', () => {
   expect(sessionFrom('split', { ...sessionData(12), broadcastAudience: { vesselIds: ['aegis', 'dione'] } })

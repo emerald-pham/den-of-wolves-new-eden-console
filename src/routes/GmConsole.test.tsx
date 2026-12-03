@@ -52,6 +52,7 @@ vi.mock('@/lib/sessionService', () => ({
   declareWolfAttack: vi.fn(),
   advanceWolfAttackToLongRange: vi.fn(),
   recheckWolfAttackHold: vi.fn(),
+  releaseWolfRangeLock: vi.fn(),
   commitWolfBoardingSpecialChoice: vi.fn(),
   getWolfBoardingSpecialChoice: vi.fn(),
   getWolfAmnestyView: vi.fn(async () => ({ type: 'wolf-amnesty-view',
@@ -95,7 +96,7 @@ vi.mock('@/lib/vipHostService', () => ({
 
 const { kickGmInstance, kickPlayer, assignRole, releaseRole, setReplacementEligibility, assignReplacementRole, setCapybaraEnabled, setDioneEnabled, setPressEnabled, setDebriefMode, setGmControlsLocked,
   replayTurnStartAnnouncement, advanceTurn, startGame, extendAirspaceWindow, setWolfAttackWindow, getWolfAttackThreatWindowOptions, stageWolfAttackPreparation, declareWolfAttack, startWolfConsoleVisit, resolveWolfConsoleSabotage, setEmergencyTimerPaused, calculateArrestPosse,
-  advanceWolfAttackToLongRange, recheckWolfAttackHold,
+  advanceWolfAttackToLongRange, recheckWolfAttackHold, releaseWolfRangeLock,
   confirmSetup, setFacilitatorResponsibility, setFacilitatorCensusNote, deliverWolfCultIntelligence, authorUniversalArbourVision, authorFacilitatorRuleCall, setCandidatePlanCheckpoint, transitionCrisis, setDiseaseQuarantine, admitVoyage33, recordZealotryResponse, recordCivilUnrestResolution, applyShipCounterSteps, scavengeDestroyedShipStores, triggerDradisContact,
   setFighterWingCount } =
   await import('@/lib/sessionService');
@@ -4357,6 +4358,36 @@ it('#624 lets the facilitator re-check a held Wolf attack at the revision it sho
   await user.click(within(hold).getByRole('button', { name: 'Re-check attack' }));
   await waitFor(() => expect(recheckWolfAttackHold).toHaveBeenCalledWith(4));
   expect(await within(hold).findByText('Hold released // the attack continues.')).toBeVisible();
+});
+
+// #635: the facilitator releases a range whose locked dice belong to a former Battle Sheet operator.
+it('#635 lets the facilitator release a range held for a former Battle Sheet operator at the turn and revision it shows', async () => {
+  const user = userEvent.setup();
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(releaseWolfRangeLock).mockResolvedValue({ status: 'committed', currentStep: 'medium-range' } as never);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'long-range', status: 'targets-required', actors: [], actionCount: 1, selectedActionCount: 1,
+          reason: 'lock-holder-not-operator' } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Range release' });
+  await user.click(within(hold).getByRole('button', { name: 'Release range' }));
+  await waitFor(() => expect(releaseWolfRangeLock).toHaveBeenCalledWith('long-range', 1, 7));
+  expect(await within(hold).findByText('Range released // its locked dice resolved with no targets.')).toBeVisible();
 });
 
 // #630: craft lost with a destroyed ship are recorded only on the GM-only
