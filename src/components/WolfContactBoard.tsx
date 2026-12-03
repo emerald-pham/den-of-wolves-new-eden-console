@@ -1,15 +1,19 @@
 import type { WolfAttackMemberContact, WolfAttackMemberLockedRange } from '@/types/game';
-import { contactEffectText, contactSummaryText, lockedRollText, rangeTitle } from '@/lib/wolfContactCopy';
+import {
+  COMMANDER_DIAL_PENDING_NOTE, contactEffectText, contactSummaryText, lockedRollText, rangeTitle,
+} from '@/lib/wolfContactCopy';
 import './WolfContactBoard.css';
 
 /**
  * #659 E5 / table parity C3-L: the Wolf ship cards on the battle table, as the
  * server publishes them to the attacked part.
  */
-export function WolfContactList({ contacts, range }: Readonly<{
+export function WolfContactList({ contacts, range, dialPendingContactIds }: Readonly<{
   contacts: readonly WolfAttackMemberContact[];
   /** The current range step, when there is one. */
   range: string | null;
+  /** D4-3: contacts with a pending Commander dial, on an operator's panel only. */
+  dialPendingContactIds?: ReadonlySet<string>;
 }>) {
   return (
     <ul className="wolf-contact-board" aria-label="Wolf contacts">
@@ -19,6 +23,8 @@ export function WolfContactList({ contacts, range }: Readonly<{
           <li key={contact.contactId} data-destroyed={String(contact.destroyed)}>
             <span>{contactSummaryText(contact)}</span>
             {effect && <span className="wolf-contact-board__effect">{effect}</span>}
+            {dialPendingContactIds?.has(contact.contactId) &&
+              <span className="wolf-contact-board__effect">{COMMANDER_DIAL_PENDING_NOTE}</span>}
           </li>
         );
       })}

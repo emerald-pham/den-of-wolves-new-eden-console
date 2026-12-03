@@ -92,6 +92,12 @@ export function contactSummaryText(contact: WolfAttackMemberContact): string {
   return `${contactLabel(contact.contactId)} — ${wolfShipLabel(contact.wolfShipId)} — ${target} — ${contactDamageText(contact)}`;
 }
 
+/**
+ * Batch D risk review 4, D4-3: the attacked part's cards keep a dialled contact's
+ * committed target until the range commits (N1); an operator's panel says why.
+ */
+export const COMMANDER_DIAL_PENDING_NOTE = 'Commander dial pending: the new target shows when this range commits.';
+
 /** E5: what destroying this card does at the current range. */
 export function contactEffectText(contact: WolfAttackMemberContact, range: string): string | null {
   const effect = contact.rangeEffect;
