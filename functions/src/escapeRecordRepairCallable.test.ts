@@ -178,6 +178,20 @@ describe('a readable record a re-roled crew member does not hold (#620 review 8 
     expect(mock.documents.get(target)?.escapeRepair).toMatchObject({ outcome: 'cleared', replaced: JSON.stringify(stuck) });
   });
 
+  // Re-review 2 N13: the restore branch. The leftover record names the first ship;
+  // the replacement role's ship was lost too, so the crew member returns to that
+  // ship's escape choice under the repair's own event, keeping nothing of the old one.
+  it('returns them to the escape choice for the replacement role\'s ship when that ship was lost too', async () => {
+    Object.assign(mock.documents.get('sessions/s1')!, { shipDamage: {
+      dione: { damagedSystemIds: [], destroyed: true }, quellon: { damagedSystemIds: [], destroyed: true } } });
+    reRoled('doctor', { ...stuck, status: 'fled', revision: 4, fleeRequestId: 'flee-7' });
+    const restored = { status: 'pending', shipId: 'quellon', destructionEventId: 'facilitator-repair-repair-1', revision: 1 };
+    await expect(repairCrewEscapeRecord.run(request(repair()))).resolves.toMatchObject({
+      status: 'committed', outcome: 'restored', escapeState: restored });
+    expect(mock.documents.get(target)?.escapeState).toEqual(restored);
+    expect(mock.documents.get(target)?.escapeRepair).toMatchObject({ outcome: 'restored', shipId: 'quellon' });
+  });
+
   it('leaves a re-roled player\'s record for their replacement role\'s lost ship alone', async () => {
     Object.assign(mock.documents.get('sessions/s1')!, { shipDamage: {
       dione: { damagedSystemIds: [], destroyed: true }, quellon: { damagedSystemIds: [], destroyed: true } } });

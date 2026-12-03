@@ -4897,6 +4897,18 @@ describe('#620 review 8: the escape record repair preview and record', () => {
       name: "ARE YOU SURE? // Clear Reporter's escape record: no lost ship is still theirs" })).toBeVisible();
   });
 
+  it('previews the return to the replacement role\'s lost ship for a leftover first-ship record (N13)', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain', replacementRoleId: 'doctor', replacementStatus: null,
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-12', revision: 1 } },
+    { dione: destroyed, quellon: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
+    expect(within(panel).getByRole('button', {
+      name: 'ARE YOU SURE? // Return Reporter to the escape choice for the Quellon' })).toBeVisible();
+  });
+
   it('offers no repair for a re-roled player\'s record for their replacement role\'s lost ship (N11)', async () => {
     const user = userEvent.setup();
     showPlayer({ assignedRoleId: 'dione-captain', replacementRoleId: 'doctor', replacementStatus: null,
