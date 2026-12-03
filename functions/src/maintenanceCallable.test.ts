@@ -1322,6 +1322,77 @@ it('tells the facilitator a riot destruction\'s custody fix is made in the Coord
   expect(maintenance.session.shipDamage).toMatchObject({ aegis: { destroyed: false } });
 });
 
+// #630 (absorbing #632): the riot drew its dice before it checked whether the
+// ship could be destroyed, so a refusal revealed a destroying result and the
+// retry rolled again. Everything that could refuse is now checked before any
+// die is drawn, whatever the die would be.
+function riotReadinessFixture(): RaceMaintenance {
+  const maintenance: RaceMaintenance = {
+    session: {
+      phase: 'active', currentTurn: 1,
+      activeVesselIds: ['aegis', 'dione'],
+      activeRoleIds: ['admiral', 'wing-commander'],
+      maintenanceCycles: { aegis: { step: 4, revision: 4, results: {}, charges: [], refuelled: [] } },
+      shipDamage: { aegis: { damagedSystemIds: [], destroyed: false }, dione: { damagedSystemIds: [], destroyed: false } },
+      shipResources: { aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 } },
+      shipUnrest: { aegis: 7 }, shipSurvivors: { aegis: 2500 },
+      shuttleDockings: [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }],
+      shuttleControl: { starlight: {
+        shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'wing', revision: 1,
+      } },
+      shuttleVisitLog: [
+        { id: 'initial-starlight', shuttleId: 'starlight', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' },
+      ],
+      retainedShuttles: {}, shuttleCargo: {}, shuttleFuelled: {},
+      unrestAlerts: {}, populationAlerts: {}, capybaraEnabled: true, dioneEnabled: true,
+    } as Record<string, unknown>,
+    receipts: {}, undo: {}, events: {}, damageDraws: {},
+  };
+  mock.race = { attempts: 0, ready: Promise.resolve(), release: () => undefined, version: 0, maintenance };
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['player-1', 'wing'] }];
+  mock.discoveryPlayers = [{
+    id: 'player-1',
+    fields: { role: 'player', connected: true, assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', seatId: 'admiral' },
+  }, {
+    id: 'wing',
+    fields: { role: 'player', connected: true, assignedRoleId: 'wing-commander', displayName: 'Starbuck',
+      activeConsoleRoleId: 'wing-commander', seatId: 'wing-commander' },
+  }];
+  return maintenance;
+}
+
+it('#630 refuses a riot over a broken craft custody record before any die is drawn', async () => {
+  const maintenance = riotReadinessFixture();
+  // A holder uid with no player record fails closed. The AEGIS has its whole
+  // deck left, so this riot could not even destroy it.
+  (maintenance.session.shuttleControl as Record<string, Record<string, unknown>>).starlight!.holderUid = 'ghost';
+  const before = structuredClone(maintenance.session);
+
+  await expect(runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-custody-before-roll',
+  }))).rejects.toThrow(/Starlight custody record does not match.*In the Coordination Phase, have the facilitator use Hand off control/);
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(maintenance.session).toEqual(before);
+  expect(maintenance.receipts).toEqual({});
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('#630 refuses a riot before any die when a crew member\'s escape record is malformed, naming them', async () => {
+  const maintenance = riotReadinessFixture();
+  mock.discoveryPlayers[0]!.fields = { ...mock.discoveryPlayers[0]!.fields, displayName: 'Adama',
+    escapeState: { status: 'pending' } };
+  const before = structuredClone(maintenance.session);
+
+  await expect(runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-escape-before-roll',
+  }))).rejects.toThrow(/Adama.*escape record/);
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(maintenance.session).toEqual(before);
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('holds an exhausted Capybara riot draw without maintenance or audit writes', async () => {
   mock.grantShip = 'capybara';
   const damage = { damagedSystemIds: [
