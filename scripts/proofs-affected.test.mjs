@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { affectedRunners, analyseChange } from './proofs-affected.mjs';
+import { affectedRunners, analyseChange, formatReport } from './proofs-affected.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const SPARSE_BASE = 'scripts/test-pc10-7-base-sparse.emulator.mjs';
@@ -170,4 +170,170 @@ test('npm run proofs:affected -- <base> prints the report for the change since t
   const output = execFileSync('npm', ['run', '--silent', 'proofs:affected', '--', 'HEAD'], { cwd: root, encoding: 'utf8' });
   assert.match(output, /^Native proofs affected since HEAD \(merge base [0-9a-f]{12}, working tree included\):/);
   assert.match(output, /Rerun each listed runner, or waive it with a reason/);
+});
+
+// Emulator proofs that run through a wrapper: the wrapper starts Vitest with a
+// config whose `include` names the proof bodies, which reach callables
+// through `.ts` harnesses and the client modules under `src/`.
+const editLine = (path, line, before, after) => [
+  `diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`,
+  `@@ -${line} +${line} @@`, `-${before}`, `+${after}`, '',
+].join('\n');
+
+async function wrappedProofRepository(extra = {}) {
+  return fixtureRepository({
+    'functions/src/index.ts': [
+      'export const joinSession = onCall(async () => {',
+      '  return 1;',
+      '});',
+      'export const resumeSession = onCall(async () => {',
+      '  return 2;',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-wrapped.emulator.mjs': "const command = ['npx', 'vitest', 'run', '--config', 'scripts/wrapped.vitest.config.mjs'];\n",
+    'scripts/wrapped.vitest.config.mjs': "export default { test: { include: ['tests/reconnect/**/*.emulator.test.ts'] } };\n",
+    'tests/reconnect/seat.emulator.test.ts': "import { join } from './harness';\nawait join();\n",
+    'tests/reconnect/harness.ts': "export const join = () => call('joinSession', {});\n",
+    'tests/reconnect/resume.emulator.test.ts': "import { resume } from '@/lib/resume';\nawait resume();\n",
+    'src/lib/resume.ts': "export const resume = () => httpsCallable(functions, 'resumeSession')({});\n",
+    'scripts/test-unrelated.emulator.mjs': "await call('someOtherCallable', {});\n",
+    ...extra,
+  });
+}
+
+test('a wrapper runner is listed when a proof body its Vitest config includes calls a changed callable through a .ts harness', async () => {
+  const repository = await wrappedProofRepository();
+  const diff = editLine('functions/src/index.ts', 2, '  return 0;', '  return 1;');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.runners, [{ runner: 'scripts/test-wrapped.emulator.mjs', reasons: ['calls joinSession'] }]);
+});
+
+test('a wrapper runner is listed when a proof body reaches a changed callable through a client module it imports', async () => {
+  const repository = await wrappedProofRepository();
+  const diff = editLine('functions/src/index.ts', 5, '  return 0;', '  return 2;');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.runners, [{ runner: 'scripts/test-wrapped.emulator.mjs', reasons: ['calls resumeSession'] }]);
+});
+
+test('a companion emulator proof is a runner, listed when the rules change', async () => {
+  const repository = await wrappedProofRepository({
+    'firestore.rules': "rules_version = '2';\n",
+    'companion/boundary.emulator.mjs': "await getDocs(collection(db, 'castingWorkspaces'));\n",
+  });
+  const diff = editLine('firestore.rules', 1, "rules_version = '1';", "rules_version = '2';");
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.ok(result.runners.some(({ runner }) => runner === 'companion/boundary.emulator.mjs'), JSON.stringify(result.runners));
+});
+
+test('an emulator proof no runner includes is reported as not analysed and must be rerun, never silently dropped', async () => {
+  const repository = await wrappedProofRepository({
+    'tests/orphan/lost.emulator.test.ts': "await call('joinSession', {});\n",
+  });
+  const diff = editLine('functions/src/index.ts', 2, '  return 0;', '  return 1;');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.uncreditedProofs, ['tests/orphan/lost.emulator.test.ts']);
+  const report = formatReport({ base: 'base', mergeBase: '0'.repeat(40), result });
+  assert.match(report, /no runner found.*rerun each by hand[^\n]*\n {2}tests\/orphan\/lost\.emulator\.test\.ts/is);
+});
+
+test('a row edit still lists the proofs whose cases enumerate the whole keyed table', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/admission.ts': [
+      'export const ADMISSION = {',
+      '  claimSeat: {',
+      "    actor: ['member'],",
+      '  },',
+      '  joinSession: {',
+      "    actor: ['anyone'],",
+      '  },',
+      '};',
+      '',
+    ].join('\n'),
+    'functions/src/index.ts': [
+      "import { ADMISSION } from './admission';",
+      'export const claimSeat = onCall(async () => ADMISSION.claimSeat);',
+      'export const joinSession = onCall(async () => ADMISSION.joinSession);',
+      '',
+    ].join('\n'),
+    'functions/src/testing/receiptCases.ts': [
+      "import { ADMISSION } from '../admission';",
+      'export const receiptCases = () => Object.keys(ADMISSION).map((name) => ({ name }));',
+      '',
+    ].join('\n'),
+    'functions/src/receipt.emulator.test.ts': "import { receiptCases } from './testing/receiptCases';\nfor (const each of receiptCases()) run(each);\n",
+    'scripts/test-receipt.emulator.mjs': "const command = ['npx', 'vitest', 'run', '--config', 'scripts/receipt-emulator.vitest.config.mjs'];\n",
+    'scripts/receipt-emulator.vitest.config.mjs': "export default { test: { include: ['functions/src/**/*.emulator.test.ts'] } };\n",
+  });
+  const diff = editLine('functions/src/admission.ts', 3, "    actor: ['anyone'],", "    actor: ['member'],");
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.deepEqual(result.callables, ['claimSeat'], 'row precision keeps joinSession out');
+  assert.deepEqual(result.runners.map(({ runner }) => runner), [
+    'functions/src/receipt.emulator.test.ts',
+    'scripts/test-receipt.emulator.mjs',
+  ]);
+});
+
+test('a projection the changed code writes through a returned write plan is changed', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/index.ts': [
+      'export const releaseSeat = onCall(async (sessionId: string, seatId: string) => {',
+      '  const seatRef = db.doc(`sessions/${sessionId}/seats/${seatId}`);',
+      '  return runCommand({',
+      '    plan: async () => ({',
+      "      writes: [{ kind: 'update', reference: seatRef, fields: { status: 'open' } }],",
+      '    }),',
+      '  });',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-seats.emulator.mjs': "await db.doc(`sessions/${id}/seats/${seat}`).get();\n",
+    'scripts/test-reads-other.emulator.mjs': "await db.doc(`sessions/${id}/fleetGroups/one`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 5,
+    "      writes: [{ kind: 'update', reference: seatRef, fields: {} }],",
+    "      writes: [{ kind: 'update', reference: seatRef, fields: { status: 'open' } }],");
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.ok(result.projections.includes('seats'), JSON.stringify(result.projections));
+  assert.deepEqual(result.runners, [{ runner: 'scripts/test-reads-seats.emulator.mjs', reasons: ['reads seats'] }]);
+});
+
+test('a projection a helper in another module writes is changed when its caller changes', async () => {
+  const repository = await fixtureRepository({
+    'functions/src/audit.ts': [
+      'export async function recordAudit(tx: Tx, sessionId: string) {',
+      '  tx.set(db.doc(`sessions/${sessionId}/auditTrail/latest`), { at: 1 });',
+      '}',
+      '',
+    ].join('\n'),
+    'functions/src/index.ts': [
+      "import { recordAudit } from './audit';",
+      'export const kickPlayer = onCall(async (tx: Tx, sessionId: string) => {',
+      '  await recordAudit(tx, sessionId);',
+      '});',
+      '',
+    ].join('\n'),
+    'scripts/test-reads-audit.emulator.mjs': "await db.doc(`sessions/${id}/auditTrail/latest`).get();\n",
+  });
+  const diff = editLine('functions/src/index.ts', 3, '  await recordAudit(tx, "x");', '  await recordAudit(tx, sessionId);');
+  const result = await analyseChange({ root: repository, diff, readOld: async () => null });
+  assert.ok(result.projections.includes('auditTrail'), JSON.stringify(result.projections));
+  assert.ok(result.runners.some(({ runner, reasons }) => runner === 'scripts/test-reads-audit.emulator.mjs' && reasons.includes('reads auditTrail')),
+    JSON.stringify(result.runners));
+});
+
+const reportFor = (result) => formatReport({ base: 'base', mergeBase: '0'.repeat(40), result: {
+  callables: [], projections: [], modules: [], runners: [], unanalysed: [], uncreditedProofs: [], ...result,
+} });
+
+test('the report asks for a browser-member judgement only for client files and server changes, not for harness files', () => {
+  const harnessOnly = reportFor({ unanalysed: ['scripts/emulator-resource-registry.mjs'] });
+  assert.match(harnessOnly, /Not analysed \(1\)[^\n]*\n {2}scripts\/emulator-resource-registry\.mjs/);
+  assert.doesNotMatch(harnessOnly, /browser-member/i);
+
+  const serverOnly = reportFor({ callables: ['joinSession'] });
+  assert.match(serverOnly, /browser-member/i);
+
+  const client = reportFor({ unanalysed: ['src/App.tsx'] });
+  assert.match(client, /browser-member[^\n]*\n {2}src\/App\.tsx/i);
 });

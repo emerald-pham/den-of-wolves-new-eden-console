@@ -104,9 +104,14 @@ discarded truthfully. When a lane's worktree has already been removed and its
 branch landed through an integration branch, run
 `npm run coordination:finish -- --id <entry-id>` from any checkout of this
 repository: it records the entry as landed once `main` contains the lane's
-branch (its local or `origin/` ref, or `--branch-sha <sha>` when both are
-gone), without re-running the lane's check plan, and refuses while the lane
-worktree still exists or `main` lacks the branch.
+branch (its local or `origin/` ref, or `--branch-sha <sha>` only when both are
+gone). It does not re-run the lane's check plan, but it requires what a normal
+landed finish requires: a passing `coordination:validate` result recorded at
+that exact commit and, when the profile derived from the lane's own diff or
+its recorded profile needs one, the exact-head security review receipt below.
+It refuses while the lane worktree still exists, while `main` lacks the
+branch, when either requirement is missing, or when it cannot derive the
+lane's profile (no recorded `startBranchSha`, or a diff it cannot read).
 
 The runtime threat-model manifest and its validator are a narrow security-
 governance exception. A registered change to `security/threat-model.json` or
@@ -115,7 +120,8 @@ with a free-form review note. `coordination:validate` requires a JSON receipt
 whose `kind` is `independent-security-review`, reviewer is `gpt-6.1-sol` at
 `xhigh`, outcome is `approved`, and `commitSha` is the exact candidate HEAD;
 the receipt also carries a non-empty summary and ISO `reviewedAt` timestamp.
-`coordination:finish` checks that same receipt against the landed commit. CI
+`coordination:finish` checks that same receipt against the landed commit,
+including for a removed lane finished from another checkout. CI
 validates the manifest and mappings, but does not manufacture this review
 receipt. Coordination remains optional for ordinary work.
 
@@ -195,19 +201,35 @@ in that worktree before its next emulator start.
 ### Emulators in cloud sessions
 
 The full local stack (`npm run emulators`: Auth, Functions, Firestore,
-Hosting and the UI) starts on a developer Mac, and CI runs the PC10.1 native
-proofs on GitHub's Ubuntu runner whenever Functions change. It is not proven
+Hosting and the UI) starts on a developer Mac. CI runs only the three
+Firestore-only PC10.1 native proofs (`npm run test:pc10-1:emulator`) on
+GitHub's Ubuntu runner, and only when Functions change. The stack is not proven
 in a Claude Code cloud session: there `npm run emulators` has failed with
 `Unable to parse JSON ... 'upstream r...'`, most likely a network-proxy reply
 where firebase-tools expected a download or API response, so agents could
 start only the Firestore emulator. Until a cloud
 environment proves the stack, the supported path is:
 
-1. In a cloud session, run the Firestore-only native proofs, such as
-   `scripts/test-pc10-*.emulator.mjs`; they start their own Firestore emulator
-   and call the compiled callables in process.
-2. For anything that needs the Functions or Auth emulator, run it locally on
-   a configured row, or push and let CI's native-proof step run it.
+1. In a cloud session, run only the Firestore-only native proofs: the runners
+   that pass `--only firestore` to `emulators:exec`, start their own Firestore
+   emulator and call the compiled callables in process. They are
+   `scripts/test-command-receipt`, `test-pc06-fleet-groups`,
+   `test-pc06-gorgoneion-support`, `test-pc06-jump-system`,
+   `test-pc06-maintenance-refuel`, `test-pc06-mission-transaction`,
+   `test-pc06-scout-taxi`, `test-pc06-starlight-refuel`,
+   `test-pc06-voyage-host-sync`, `test-pc06-voyage-maintenance`,
+   `test-pc10-1-candidate-discovery`, `test-pc10-1-explorer-discovery`,
+   `test-pc10-1-fieldwork-reload-reconnect`, `test-pc10-1-scientist-proof`,
+   `test-pc10-2-attack-scrap`, `test-pc10-2-boa-reclamation`,
+   `test-pc10-2-wing-mission`, `test-pc10-3-mission-privacy`,
+   `test-pc10-6-nebula` and `test-pc10-scientist-fieldwork` (each
+   `.emulator.mjs`). Other `scripts/test-pc10-*` runners are not
+   Firestore-only: `test-pc10-3-projection-reconnect` and
+   `test-pc10-3-stale-actions` start Auth and Functions, and the runners built
+   on `pc10-3-reconnect-harness.mjs` start the app's full local stack.
+2. Run anything that needs the Functions or Auth emulator locally on a
+   configured row. CI does not cover it: its native-proof step runs only
+   `npm run test:pc10-1:emulator`, so pushing proves nothing about the others.
 3. To try the full stack in a cloud environment, cache the emulator binaries
    in its setup script and allow the hosts the failing request names, then
    record the result here.

@@ -1,10 +1,11 @@
 // Lists the native proof runners a change can affect (#657).
 //
-// Native emulator proofs are not run by CI, so a server change can break one
-// silently (#628 stalled the sparse Base proof's attack). This module maps a
-// change to the runners that call a changed callable or read a changed
-// projection, so the risk review and the release checklist can rerun or waive
-// each one. It prefers listing too many runners to missing one.
+// CI runs only the three PC10.1 native emulator proofs, so a server change can
+// break any other one silently (#628 stalled the sparse Base proof's attack).
+// This module maps a change to the runners that call a changed callable or
+// read a changed projection, so the risk review and the release checklist can
+// rerun or waive each one. It prefers listing too many runners to missing one,
+// and prints what it cannot trace instead of dropping it.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -13,13 +14,24 @@ import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
-/** Native proof runners: the emulator proof scripts and the Functions emulator tests. */
+/**
+ * Native proof runners: the emulator proof scripts, the Functions emulator
+ * tests and the companion's `node --test` emulator proofs.
+ */
 export const RUNNER_PATTERNS = [
   /^scripts\/(?:.+\/)?test-[^/]+\.emulator\.mjs$/,
   /^functions\/src\/(?:.+\/)?[^/]+\.emulator\.test\.ts$/,
+  /^companion\/(?:.+\/)?[^/]+\.emulator\.mjs$/,
 ];
 
 export const isRunner = (path) => RUNNER_PATTERNS.some((pattern) => pattern.test(path));
+
+/**
+ * Every emulator proof file, runner or not. A proof that is not itself a
+ * runner (such as `tests/reconnect/*.emulator.test.ts`) runs through a
+ * wrapper runner whose Vitest config includes it, and is credited to it.
+ */
+export const PROOF_FILE_PATTERN = /(?:^|\/)[^/]+\.emulator(?:\.test)?\.(?:ts|tsx|mjs|js|cjs)$/;
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const tokenPattern = (name) => new RegExp(`(?<![A-Za-z0-9_$])${escape(name)}(?![A-Za-z0-9_$])`);
@@ -42,28 +54,34 @@ export function pathSegments(source) {
   return segments;
 }
 
-const LOCAL_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
+const LOCAL_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]((?:\.{1,2}|@)\/[^'"]+)['"]/g;
 
 /**
- * The repository paths a module may name with a relative import or require.
- * Compiled Functions (`functions/lib/x.js`) map back to their source
- * (`functions/src/x.ts`).
+ * The repository paths a module may name with a relative import or require,
+ * or with the `@/` alias for `src/`. Compiled Functions
+ * (`functions/lib/x.js`) map back to their source (`functions/src/x.ts`).
  */
 function importTargets(path, source) {
   const targets = [];
   for (const [, specifier] of source.matchAll(LOCAL_IMPORT)) {
-    const target = posix.normalize(posix.join(posix.dirname(path), specifier));
+    const target = specifier.startsWith('@/')
+      ? posix.normalize(`src/${specifier.slice(2)}`)
+      : posix.normalize(posix.join(posix.dirname(path), specifier));
     const compiled = /^functions\/lib\/(.+)\.js$/.exec(target);
     if (compiled) targets.push(`functions/src/${compiled[1]}.ts`);
-    targets.push(target, `${target}.ts`, `${target}.mjs`, `${target}.js`);
+    targets.push(target, `${target}.ts`, `${target}.tsx`, `${target}.mjs`, `${target}.js`, `${target}/index.ts`,
+      target.replace(/\.js$/, '.ts'));
   }
   return targets;
 }
 
-/** The runner and every local module it imports, transitively, that `sources` holds. */
-function closure(runner, sources) {
+/**
+ * The runner, the proof bodies credited to it, and every local module they
+ * import, transitively, that `sources` holds.
+ */
+function closure(runner, sources, bodies = []) {
   const seen = new Set();
-  const pending = [runner];
+  const pending = [runner, ...bodies];
   while (pending.length > 0) {
     const path = pending.pop();
     if (seen.has(path) || sources[path] === undefined) continue;
@@ -91,17 +109,18 @@ function closure(runner, sources) {
  *   changedFiles?: Iterable<string>, modules?: Iterable<string>,
  *   sources: Record<string, string> }} input
  *   `sources` maps repository paths to text for every runner and the local
- *   modules they import.
+ *   modules they import. `bodies` maps a wrapper runner to the proof files
+ *   its Vitest config includes, which count as part of it.
  * @returns {{ runner: string, reasons: string[] }[]} sorted by runner path.
  */
-export function affectedRunners({ callables = [], projections = [], changedFiles = [], modules = [], sources }) {
+export function affectedRunners({ callables = [], projections = [], changedFiles = [], modules = [], sources, bodies = {} }) {
   const changed = new Set(changedFiles);
   const affectedModules = new Set(modules);
   const names = [...new Set(callables)].map((name) => [name, tokenPattern(name)]);
   const documents = [...new Set(projections)];
   const result = [];
   for (const runner of Object.keys(sources).filter(isRunner).sort()) {
-    const files = closure(runner, sources);
+    const files = closure(runner, sources, bodies[runner]);
     const reasons = files.filter((file) => changed.has(file)).sort().map((file) => `changed ${file}`);
     const loaded = new Set(files.flatMap((file) => importTargets(file, sources[file])));
     for (const module of [...affectedModules].sort()) if (loaded.has(module)) reasons.push(`loads ${module}`);
@@ -289,16 +308,23 @@ function describeReference(node, source, bound, depth = 0) {
 
 /**
  * The Firestore references a statement may write: references given to
- * `set`/`update`/`create`/`delete`/`add`, or passed to any call that does not
- * only read them (such as a helper that writes an audit). Variables are
- * followed to the reference they hold. Reads (`tx.get(ref)`) are left out, so
- * code that only reads a projection does not mark it changed.
+ * `set`/`update`/`create`/`delete`/`add`, passed to any call that does not
+ * only read them (such as a helper that writes an audit), or named by the
+ * `reference` of a write plan. Variables are followed to the reference they
+ * hold. Reads (`tx.get(ref)`) are left out, so code that only reads a
+ * projection does not mark it changed.
  */
 function writtenReferences(statement, source) {
   const bound = new Map();
   const written = [];
   const visit = (node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) bound.set(node.name.text, node.initializer);
+    // A write plan (`{ kind: 'update', reference: seatRef, fields }`) names
+    // the document a later executor writes.
+    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === 'reference') {
+      written.push(node.initializer);
+    }
+    if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'reference') written.push(node.name);
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
       bound.set(node.left.text, node.right);
     }
@@ -317,6 +343,17 @@ function writtenReferences(statement, source) {
     for (const helper of found.helpers) writes.helpers.add(helper);
   }
   return writes;
+}
+
+/** The names a statement calls directly (`recordAudit(tx, id)`), for helper writes. */
+function calledNames(statement) {
+  const names = new Set();
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) names.add(node.expression.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(statement);
+  return names;
 }
 
 /** The literal path segments of references a function returns, for reference helpers. */
@@ -399,6 +436,7 @@ export function analyseModule(path, text, resolveSpecifier) {
     }
     entry.refs = identifiers(statement);
     entry.writes = writtenReferences(statement, source);
+    entry.calls = calledNames(statement);
     entry.returnsRef = returnedReferences(statement, source);
     const exported = hasModifier(statement, ts.SyntaxKind.ExportKeyword);
     const isDefault = hasModifier(statement, ts.SyntaxKind.DefaultKeyword);
@@ -539,30 +577,92 @@ function firestoreSegments(text) {
   return segments;
 }
 
-/** The runners and the local scripts they import, as `affectedRunners` expects. */
+/** Every emulator proof file in the repository, outside dependencies and build output. */
+async function listProofFiles(root) {
+  const found = [];
+  const walk = async (relative) => {
+    let entries;
+    try {
+      entries = await readdir(join(root, relative), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = relative ? posix.join(relative, entry.name) : entry.name;
+      if (entry.name === 'node_modules' || entry.name.startsWith('.') || ['dist', 'coverage', 'functions/lib'].includes(path)) continue;
+      if (entry.isDirectory()) await walk(path);
+      else if (PROOF_FILE_PATTERN.test(path)) found.push(path);
+    }
+  };
+  await walk('');
+  return found.sort();
+}
+
+const globPattern = (glob) => new RegExp(`^${glob.split(/(\*\*\/|\*)/).map((part) => (
+  part === '**/' ? '(?:.+/)?' : part === '*' ? '[^/]*' : escape(part))).join('')}$`);
+
+/**
+ * The proof files a wrapper runner runs through a Vitest config it names, from
+ * the config's literal `include` globs.
+ */
+async function wrapperBodies(root, runner, text, proofFiles) {
+  const bodies = new Set();
+  for (const [, config] of text.matchAll(/['"`]([\w./-]*vitest[\w.-]*\.config\.[mc]?[jt]s)['"`]/g)) {
+    for (const path of [posix.normalize(config), posix.normalize(posix.join(posix.dirname(runner), config))]) {
+      let configText;
+      try {
+        configText = await readFile(join(root, path), 'utf8');
+      } catch {
+        continue;
+      }
+      for (const [, list] of configText.matchAll(/\binclude\s*:\s*\[([^\]]*)\]/g)) {
+        for (const [, single, double] of list.matchAll(/'([^']+)'|"([^"]+)"/g)) {
+          const pattern = globPattern(single ?? double);
+          for (const file of proofFiles) if (pattern.test(file)) bodies.add(file);
+        }
+      }
+      break;
+    }
+  }
+  return [...bodies].sort();
+}
+
+/**
+ * The runners, the proof bodies credited to wrapper runners, every local
+ * module they import (scripts, `.ts` harnesses and the `src/` client modules
+ * they reach), and the proof files no runner runs, as `affectedRunners`
+ * expects.
+ */
 async function loadRunnerSources(root) {
-  const runners = [
-    ...await listFiles(root, 'scripts', isRunner),
-    ...await listFiles(root, 'functions/src', isRunner),
-  ];
+  const proofFiles = await listProofFiles(root);
+  const runners = proofFiles.filter(isRunner);
   const sources = {};
+  const bodies = {};
   const pending = [...runners];
-  while (pending.length > 0) {
-    const path = pending.pop();
-    if (sources[path] !== undefined) continue;
+  const load = async (path) => {
+    if (sources[path] !== undefined) return;
     let text;
     try {
       text = await readFile(join(root, path), 'utf8');
     } catch {
-      continue;
+      return;
     }
     sources[path] = text;
     for (const target of importTargets(path, text)) {
       if (target.startsWith('functions/')) continue; // Functions modules are matched through `modules`.
-      if (/\.(?:mjs|js|cjs)$/.test(target) && existsSync(join(root, target))) pending.push(target);
+      if (/\.(?:mjs|js|cjs|ts|tsx)$/.test(target) && existsSync(join(root, target))) pending.push(target);
     }
+  };
+  for (const runner of runners) {
+    await load(runner);
+    const credited = await wrapperBodies(root, runner, sources[runner] ?? '', proofFiles);
+    if (credited.length > 0) bodies[runner] = credited;
+    pending.push(...credited);
   }
-  return sources;
+  while (pending.length > 0) await load(pending.pop());
+  const creditedFiles = new Set(Object.values(bodies).flat());
+  const uncreditedProofs = proofFiles.filter((path) => !isRunner(path) && !creditedFiles.has(path));
+  return { sources, bodies, uncreditedProofs };
 }
 
 /**
@@ -581,14 +681,17 @@ export async function analyseChange({ root, diff, readOld }) {
   const index = modules.get(FUNCTIONS_INDEX);
   const callableNames = new Set(index ? index.exports.keys() : []);
   const rowCallables = new Set();
+  const rowTables = new Set();
 
   // A change confined to rows of a table keyed by callable name (such as
-  // ACTION_ADMISSION) changes those callables, not every reader of the table.
-  // A row keyed by anything else changes the whole table.
+  // ACTION_ADMISSION) changes those callables, not every reader that looks a
+  // row up by name. Code that enumerates the whole table is still changed
+  // (see below). A row keyed by anything else changes the whole table.
   const seedStatement = (path, entry, ranges) => {
     const keys = ranges ? changedRows(entry, ranges) : undefined;
     if (keys && keys.size > 0 && [...keys].every((key) => callableNames.has(key))) {
       for (const key of keys) rowCallables.add(key);
+      for (const name of entry.names) rowTables.add(`${path}#${name}`);
       return;
     }
     seedNames(path, entry.names);
@@ -635,6 +738,34 @@ export async function analyseChange({ root, diff, readOld }) {
     }
   }
 
+  // Code that enumerates a table whose rows changed (`Object.keys(TABLE)`,
+  // `Object.values`, `Object.entries`, `for (… in TABLE)`) runs every row, so
+  // it is changed, as the command-receipt cases built from every
+  // ACTION_ADMISSION row are.
+  if (rowTables.size > 0) {
+    for (const module of modules.values()) {
+      const locals = [];
+      for (const key of rowTables) {
+        const [path, name] = key.split('#');
+        if (module.path === path) locals.push(name);
+        for (const [local, imported] of module.imports) {
+          if (imported.name === '*') {
+            if (imported.from === path) locals.push(`${local}.${name}`);
+          } else if (resolveExport(modules, imported.from, imported.name).includes(key)) {
+            locals.push(local);
+          }
+        }
+      }
+      if (locals.length === 0) continue;
+      const enumerates = locals.map((local) => new RegExp(
+        `\\b(?:Object\\.(?:keys|values|entries)|Reflect\\.ownKeys)\\(\\s*${escape(local)}(?![A-Za-z0-9_$])`
+        + `|\\bin\\s+${escape(local)}(?![A-Za-z0-9_$.])`));
+      for (const entry of module.statements) {
+        if (enumerates.some((pattern) => pattern.test(entry.text))) seedNames(module.path, entry.names);
+      }
+    }
+  }
+
   const affected = new Set();
   const pending = [...seeds];
   while (pending.length > 0) {
@@ -671,10 +802,30 @@ export async function analyseChange({ root, diff, readOld }) {
     }
     return segments;
   };
+  // The declarations a name in `module` resolves to, in it or through imports.
+  const declarationsOf = (module, name) => {
+    const imported = module.imports.get(name);
+    const keys = imported && imported.name !== '*' ? resolveExport(modules, imported.from, imported.name)
+      : module.names.has(name) ? [`${module.path}#${name}`] : [];
+    return keys.flatMap((key) => {
+      const [path, local] = key.split('#');
+      const owner = modules.get(path);
+      const declaration = owner?.statements.find((other) => other.names.includes(local));
+      return declaration ? [{ module: owner, entry: declaration }] : [];
+    });
+  };
+  // A changed declaration also writes what the helpers it calls write, in its
+  // module or another, transitively.
+  const visitedWriters = new Set();
   const addWrites = (module, entry) => {
-    if (!entry.writes) return;
+    if (!entry.writes || visitedWriters.has(entry)) return;
+    visitedWriters.add(entry);
     for (const segment of entry.writes.segments) projections.add(segment);
-    if (module) for (const helper of entry.writes.helpers) for (const segment of helperSegments(module, helper)) projections.add(segment);
+    if (!module) return;
+    for (const helper of entry.writes.helpers) for (const segment of helperSegments(module, helper)) projections.add(segment);
+    for (const name of entry.calls ?? []) {
+      for (const callee of declarationsOf(module, name)) addWrites(callee.module, callee.entry);
+    }
   };
   for (const module of modules.values()) {
     for (const entry of module.statements) {
@@ -684,7 +835,7 @@ export async function analyseChange({ root, diff, readOld }) {
   for (const { path, entry } of oldStatements) addWrites(modules.get(path), entry);
   for (const segment of STRUCTURAL_SEGMENTS) projections.delete(segment);
 
-  const sources = await loadRunnerSources(root);
+  const { sources, bodies, uncreditedProofs } = await loadRunnerSources(root);
   const changedFiles = [...new Set(files.flatMap(({ oldPath, newPath }) => [oldPath, newPath]).filter(Boolean))].sort();
   const runners = affectedRunners({
     callables: [...callables].sort(),
@@ -692,6 +843,7 @@ export async function analyseChange({ root, diff, readOld }) {
     changedFiles,
     modules: affectedModules,
     sources,
+    bodies,
   });
 
   const everyRunner = changedFiles.filter((path) => EVERY_RUNNER_FILES.has(path));
@@ -714,6 +866,7 @@ export async function analyseChange({ root, diff, readOld }) {
     modules: affectedModules,
     runners,
     unanalysed,
+    uncreditedProofs,
   };
 }
 
@@ -738,9 +891,21 @@ export function formatReport({ base, mergeBase, result }) {
   lines.push('', `Changed callables (${result.callables.length}): ${result.callables.join(', ') || 'none'}`);
   lines.push(`Changed projection path segments (${result.projections.length}): ${result.projections.join(', ') || 'none'}`);
   lines.push(`Affected Functions modules (${result.modules.length}): ${result.modules.join(', ') || 'none'}`);
-  if (result.unanalysed.length > 0) {
-    lines.push('', `Not analysed (${result.unanalysed.length}); judge browser-member runners against these by hand:`);
-    for (const path of result.unanalysed) lines.push(`  ${path}`);
+  if (result.uncreditedProofs?.length > 0) {
+    lines.push('', `Emulator proofs with no runner found (${result.uncreditedProofs.length}); not analysed, so rerun each by hand:`);
+    for (const path of result.uncreditedProofs) lines.push(`  ${path}`);
+  }
+  const client = result.unanalysed.filter((path) => path.startsWith('src/'));
+  const other = result.unanalysed.filter((path) => !path.startsWith('src/'));
+  if (other.length > 0) {
+    lines.push('', `Not analysed (${other.length}); the tool cannot trace these to runners, so judge the runners they can affect by hand:`);
+    for (const path of other) lines.push(`  ${path}`);
+  }
+  if (client.length > 0) {
+    lines.push('', `Client files not analysed (${client.length}); judge browser-member runners against these by hand:`);
+    for (const path of client) lines.push(`  ${path}`);
+  } else if (result.callables.length > 0) {
+    lines.push('', 'Browser-member runners call changed callables through the client, which runners never name: judge them by hand.');
   }
   lines.push('', 'Rerun each listed runner, or waive it with a reason in the review or release record.');
   return lines.join('\n');

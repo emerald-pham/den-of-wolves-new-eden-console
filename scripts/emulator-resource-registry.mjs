@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import {
   link,
   mkdir,
@@ -618,11 +618,27 @@ export function pruneDeadReservations(state, isAlive = processIsAlive) {
 }
 
 /**
+ * A worktree counts as gone only when `lstat` reports ENOENT. Any other error
+ * (EACCES, an unmounted volume, I/O) keeps its row, with a warning, so a live
+ * worktree's row is never handed to another.
+ */
+export function worktreeMayExist(worktree) {
+  try {
+    lstatSync(worktree);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    console.warn(`Keeping the emulator row of ${worktree}: cannot tell whether it exists (${error?.code ?? error}).`);
+    return true;
+  }
+}
+
+/**
  * A configured row is owned by its worktree, not by a coordination entry or a
  * live process: a starter may hold it before either exists. Unrelated registry
  * writes retire a row only once its worktree is gone and nothing reserves it.
  */
-export function pruneOrphanedConfigurations(state, worktreeExists = existsSync) {
+export function pruneOrphanedConfigurations(state, worktreeExists = worktreeMayExist) {
   const reserved = new Set((state.reservations ?? []).map((reservation) => reservation.worktree));
   return { ...state, configurations: (state.configurations ?? []).filter((configuration) => reserved.has(configuration.worktree) || worktreeExists(configuration.worktree)) };
 }
@@ -631,7 +647,7 @@ export function pruneOrphanedConfigurations(state, worktreeExists = existsSync) 
  * Drop, in place, every configured row whose worktree directory is gone and
  * that no live process reserves; `onPrune` receives `{ slot, worktree }` for each.
  */
-function pruneRemovedWorktreeRows(state, onPrune = () => {}, worktreeExists = existsSync) {
+function pruneRemovedWorktreeRows(state, onPrune = () => {}, worktreeExists = worktreeMayExist) {
   const kept = pruneOrphanedConfigurations(state, worktreeExists).configurations;
   for (const configuration of state.configurations ?? []) {
     if (!kept.includes(configuration)) onPrune({ slot: configuration.slot, worktree: configuration.worktree });
@@ -946,17 +962,32 @@ export async function releaseConfiguredEmulatorSlot(configuration, filePath = co
  * such as a finished lane kept on disk. Refuses while any live process from
  * that worktree still holds an emulator reservation. Returns the rows removed.
  */
+function realpathOrSelf(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * Release the rows registered to `worktree`, matched by real path so a
+ * symlinked or differently spelled path names the same checkout. Each
+ * released row reports the worktree path the registry recorded for it.
+ */
 export async function releaseWorktreeConfiguration({ filePath = coordinationFilePath(), worktree = process.cwd() } = {}) {
   return withCoordinationLock(filePath, async () => {
     const state = pruneDeadReservations(await readStateUnlocked(filePath));
-    const running = (state.reservations ?? []).filter((reservation) => reservation.worktree === worktree);
+    const target = realpathOrSelf(worktree);
+    const sameWorktree = (path) => path === worktree || realpathOrSelf(path) === target;
+    const running = (state.reservations ?? []).filter((reservation) => sameWorktree(reservation.worktree));
     if (running.length) {
       throw new Error(`Cannot release the emulator row of ${worktree}: ${running.map((reservation) => `${reservation.kind} on slot ${reservation.slot}`).join(', ')} still running. Stop it first.`);
     }
-    const released = (state.configurations ?? []).filter((configuration) => configuration.worktree === worktree);
-    state.configurations = (state.configurations ?? []).filter((configuration) => configuration.worktree !== worktree);
+    const released = (state.configurations ?? []).filter((configuration) => sameWorktree(configuration.worktree));
+    state.configurations = (state.configurations ?? []).filter((configuration) => !sameWorktree(configuration.worktree));
     await writeStateUnlocked(filePath, state);
-    return released.map(({ slot }) => ({ slot, worktree }));
+    return released.map(({ slot, worktree: owner }) => ({ slot, worktree: owner }));
   });
 }
 
@@ -1452,23 +1483,90 @@ export async function validateCoordinationEntry(filePath, options = {}) {
 }
 
 async function laneBranchSha(entry, options, cwd) {
-  const supplied = text(options['branch-sha']);
-  const candidates = supplied ? [supplied] : [`refs/heads/${entry.branchName}`, `refs/remotes/origin/${entry.branchName}`];
-  for (const candidate of candidates) {
+  const resolveCommit = async (candidate) => {
     try {
       return await runGit(['rev-parse', '--verify', `${candidate}^{commit}`], cwd);
-    } catch { /* Try the next ref. */ }
+    } catch {
+      return null;
+    }
+  };
+  let refSha = null;
+  for (const candidate of [`refs/heads/${entry.branchName}`, `refs/remotes/origin/${entry.branchName}`]) {
+    refSha = await resolveCommit(candidate);
+    if (refSha) break;
   }
+  const supplied = text(options['branch-sha']);
+  if (supplied) {
+    // --branch-sha stands in for the lane's refs only once both are gone.
+    const suppliedSha = await resolveCommit(supplied);
+    if (!suppliedSha) throw new Error(`Cannot finish coordination entry ${entry.id} as landed: --branch-sha ${supplied} is not a commit here.`);
+    if (refSha && suppliedSha !== refSha) {
+      throw new Error(`Cannot finish coordination entry ${entry.id} as landed: --branch-sha ${suppliedSha} differs from ${entry.branchName} (${refSha}), which still exists; omit --branch-sha.`);
+    }
+    return suppliedSha;
+  }
+  if (refSha) return refSha;
   const validated = text(entry.validation?.commitSha);
   if (validated) return validated;
   throw new Error(`Cannot finish coordination entry ${entry.id} as landed: branch ${entry.branchName} is gone; pass --branch-sha <sha>.`);
 }
 
 /**
+ * Derive the removed lane's validation profile from its own diff
+ * (`startBranchSha...branchSha`), as `readReleaseState` does for a live
+ * checkout. Refuse when the diff cannot be read: without it this checkout
+ * cannot tell whether the lane needed an exact-head security review.
+ */
+async function removedLaneValidationProfile(entry, branchSha, cwd) {
+  const start = text(entry.startBranchSha);
+  const cannotDerive = (reason) => new Error(
+    `Cannot finish coordination entry ${entry.id} as landed: cannot derive its validation profile (${reason}), ` +
+    'so this checkout cannot confirm the checks and review receipt it needs.',
+  );
+  if (!start) throw cannotDerive('it records no startBranchSha');
+  let output;
+  try {
+    output = await runGit(['diff', '--name-only', `${start}...${branchSha}`], cwd);
+  } catch {
+    throw cannotDerive(`the diff ${start}...${branchSha} cannot be read here`);
+  }
+  const changedFiles = output.split('\n').map(normalizePath).filter(Boolean);
+  return deriveValidationProfile({ changedFiles, repositoryDirectory: cwd });
+}
+
+/**
+ * Hold a removed lane to what a normal landed finish requires: a passing
+ * validation at the landed commit and, when its derived or recorded profile
+ * needs one, the exact-head independent security review receipt.
+ */
+async function requireRemovedLaneValidation(entry, branchSha, cwd) {
+  const profile = await removedLaneValidationProfile(entry, branchSha, cwd);
+  if (entry.validation?.passed !== true || entry.validation.commitSha !== branchSha) {
+    throw new Error(
+      `Cannot finish coordination entry ${entry.id} as landed: it has no passing validation (coordination:validate) recorded at ${branchSha}, ` +
+      'and its worktree is gone. Validate that commit from a checkout of the lane branch, then finish.',
+    );
+  }
+  const requiresExactSecurityReview =
+    profile.reviewReceiptKind === 'exact-head-independent-security-review' ||
+    entry.validation.profile?.reviewReceiptKind === 'exact-head-independent-security-review';
+  if (!requiresExactSecurityReview) return;
+  try {
+    parseIndependentSecurityReviewReceipt(entry.validation.review, branchSha);
+  } catch (error) {
+    throw new Error(
+      `Cannot finish coordination entry ${entry.id} as landed: its changes need the exact-head independent security review receipt for ${branchSha}, ` +
+      `and none valid is recorded. ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/**
  * Record a lane whose worktree has been removed as landed, from any checkout
  * of the same repository, once main contains its branch (for example through
- * an integration branch). Its checks ran where it was merged, so this does
- * not re-run the lane's validation plan.
+ * an integration branch). It does not re-run the lane's validation plan, but
+ * it requires the same recorded validation and review receipt a normal
+ * landed finish does.
  */
 async function finishRemovedLaneAsLanded(entry, options, cwd) {
   const outcome = text(options.outcome, 'landed');
@@ -1482,6 +1580,7 @@ async function finishRemovedLaneAsLanded(entry, options, cwd) {
   if (!(await gitIsAncestor(branchSha, main.sha, cwd))) {
     throw new Error(`Cannot finish coordination entry ${entry.id} as landed: ${main.ref} (${main.sha}) does not contain ${entry.branchName} (${branchSha}).`);
   }
+  await requireRemovedLaneValidation(entry, branchSha, cwd);
   entry.status = 'complete'; entry.outcome = 'landed'; entry.completedAt = isoNow();
   if (text(options.result)) entry.result = text(options.result);
   entry.finalBranchName = entry.branchName; entry.finalBranchSha = branchSha; entry.mainSha = main.sha;
@@ -1497,7 +1596,7 @@ export async function finishCoordinationEntry(filePath, options = {}) {
     if (entry.status !== 'active') throw new Error(`Coordination entry ${entry.id} is already ${text(entry.status, 'historical')}.`);
     const cwd = options.cwd ?? process.cwd();
     if (entry.worktree !== cwd) {
-      if (existsSync(entry.worktree)) throw new Error(`Cannot finish coordination entry ${entry.id} from ${cwd}; it belongs to ${entry.worktree}, which still exists. Finish it from that checkout.`);
+      if (worktreeMayExist(entry.worktree)) throw new Error(`Cannot finish coordination entry ${entry.id} from ${cwd}; it belongs to ${entry.worktree}, which still exists (or cannot be checked). Finish it from that checkout.`);
       const landed = await finishRemovedLaneAsLanded(entry, options, cwd);
       await writeStateUnlocked(filePath, state);
       return landed;

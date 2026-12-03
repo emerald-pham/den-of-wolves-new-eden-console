@@ -39,9 +39,13 @@ check), so a port missing an export its component now imports fails locally.
 
 ## Native proofs a change affects
 
-CI does not run the native emulator proofs, so a server change can break one
-without any signal (#628 stalled the sparse Base proof's attack). List the
-runners a change can affect:
+CI runs only three native emulator proofs, the Firestore-only PC10.1 runners
+in `npm run test:pc10-1:emulator` (`test-pc10-scientist-fieldwork`,
+`test-pc10-1-candidate-discovery` and `test-pc10-1-fieldwork-reload-reconnect`),
+and only when the change touches Functions. Every other native proof runs only
+when someone runs it locally, so a server change can break one without any
+signal (#628 stalled the sparse Base proof's attack). List the runners a change
+can affect:
 
 ```bash
 npm run proofs:affected -- origin/main   # or the branch the change lands on
@@ -51,9 +55,14 @@ npm run proofs:affected -- origin/main --json
 It compares the working tree with the merge base of `<base>` and `HEAD`
 (untracked files are not included) and prints each affected runner with its
 reasons, then the changed callables, projection path segments and Functions
-modules. A runner is `scripts/**/test-*.emulator.mjs` or
-`functions/src/**/*.emulator.test.ts`; the local scripts it imports (such as
-`pc10-3-reconnect-harness.mjs`) count as part of it. A runner is listed when:
+modules. A runner is `scripts/**/test-*.emulator.mjs`,
+`functions/src/**/*.emulator.test.ts` or `companion/**/*.emulator.mjs`. A
+wrapper runner that starts Vitest with a config (such as
+`test-pc10-3-projection-reconnect` with its `tests/reconnect/**/*.emulator.test.ts`)
+owns the proof files the config's literal `include` names. The local modules
+the runner and those proof files import count as part of it: scripts (such as
+`pc10-3-reconnect-harness.mjs`), `.ts` harnesses and the `src/` client modules
+they reach, relatively or through `@/`. A runner is listed when:
 
 - **calls X**: it names a changed callable `X` as a whole word. Runners drive
   callables by name (`S.accepted(role, 'getWolfRangeActionChoice', …)`,
@@ -61,26 +70,44 @@ modules. A runner is `scripts/**/test-*.emulator.mjs` or
   an edited top-level declaration in `functions/src` reaches its export in
   `functions/src/index.ts` through the declarations that use it, in any module
   and through imports. An edit confined to rows of a table keyed by callable
-  name, such as `ACTION_ADMISSION`, changes only those rows' callables.
+  name, such as `ACTION_ADMISSION`, changes only those rows' callables, plus
+  any code that enumerates the whole table (`Object.keys(ACTION_ADMISSION)`,
+  `Object.values`, `Object.entries`, `for … in`), such as the command-receipt
+  cases.
 - **reads S**: a string or template literal in it names Firestore path segment
   `S`, and a changed declaration may write a path with that segment. A write is
-  a reference given to `set`, `update`, `create`, `delete` or `add`, or passed
-  to any call that is not a read (`get`, `where` and similar); variables and
-  reference helpers such as `navigationStateRef` are followed. Code that only
+  a reference given to `set`, `update`, `create`, `delete` or `add`, passed
+  to any call that is not a read (`get`, `where` and similar), or named by the
+  `reference` of a write plan (`{ kind: 'update', reference, fields }`);
+  variables and reference helpers such as `navigationStateRef` are followed,
+  and a changed declaration also writes what the helpers it calls write, in
+  any module, transitively. Code that only
   reads a path does not mark it changed. `sessions`, `players`, `current` and
   `serverState` are too common to name a projection and are left out; the
   `serverState` document id (`navigation`, `pdfEscortWing`) is kept.
 - **loads M**: it imports or requires a changed Functions module directly, from
   source or as compiled `functions/lib/M.js`.
-- **changed F**: the runner or a script it imports changed.
+- **changed F**: the runner, a proof file it owns, or a module either imports
+  changed.
 - **every runner**: `firestore.rules`, `firestore.indexes.json`,
   `firebase.json` or the Functions package or TypeScript configuration changed.
 
 The analysis prefers listing too many runners to missing one: a name that only
-collides with a local variable still counts. It does not analyse client code,
-so changed `src/` files are printed under "Not analysed"; judge runners with
-browser members (the Vite app calls callables the runner never names) against
-them by hand. A callable whose name a runner builds at run time is not matched.
+collides with a local variable still counts. What it cannot trace it prints,
+and each of those needs a rerun or a waiver by hand, never a silent zero:
+
+- **Emulator proofs with no runner found**: an `*.emulator.*` proof file that
+  is not a runner and that no wrapper's Vitest `include` names.
+- **Not analysed**: a changed file outside the Functions graph and every
+  runner's imports, such as a harness or configuration script.
+- **Client files not analysed**: changed `src/` files no runner imports. Judge
+  runners with browser members (the Vite app calls callables the runner never
+  names) against them. A server change that changes a callable prints the same
+  browser-member reminder.
+
+A callable whose name a runner builds at run time is not matched. An unlisted
+runner is therefore not waived: if the change can reach it, rerun it or record
+a waiver with a reason like any listed one.
 
 Rerun every listed runner on the candidate, or waive it with a reason (for
 example, its only reason is a path segment the change writes in a document the
