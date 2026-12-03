@@ -1178,6 +1178,15 @@ against the enlarged root, media queries do not): the facilitator console's
 identity panel (`gm-console`, under 15rem), the fleet transmission overlay
 (under 16rem) and a fleet card (under 11rem) reflow only at enlarged text on
 phones. The transmission takes no input, so every slide fits the screen there.
+Inside `gm-console`, text that carries a player's name (Wolf choice actors,
+election candidates and voters, mission participants) stops at 4–4.8vw, where a
+17-letter surname such as FEATHERSTONEHAUGH still fits a line on a 320px phone,
+and a select whose chosen text cannot fit one line there (mutiny recovery,
+mission start) draws its own arrow and wraps at spaces, as the election selects
+do. Fleet-group notes, outside that panel, stop at 6vw on phones. The Deep
+Nebula panel gives its side insets to its text when the identity panel is
+narrower than 14rem. Loss and escape readouts are amber 0.75rem labels over cyan
+values at the lede's 0.8rem, never larger than the paragraph that explains them.
 The expanded DRADIS moves its orientation label below Close DRADIS under 20rem,
 which also covers a 320px phone at default text.
 The endgame debrief applies the same rule to its dialog gutters, its route and
