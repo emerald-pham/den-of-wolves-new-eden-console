@@ -2446,6 +2446,19 @@ body {
   line-height: 1.45;
 }
 
+/* #620 review-2 N1: the ruling notes this ship's crew reads now, as the server stored them. */
+.gm-fleet-resource-ship__crew-reads {
+  display: grid;
+  gap: 0.2rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--cic-rule);
+}
+
+.gm-fleet-resource-ship__note .gm-fleet-resource-ship__crew-reads p {
+  color: var(--cic-ink);
+  overflow-wrap: anywhere;
+}
+
 .gm-fleet-resource-ship__scavenge {
   display: grid;
   gap: 0.6rem;

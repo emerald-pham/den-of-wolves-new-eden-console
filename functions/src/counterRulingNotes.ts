@@ -1,9 +1,11 @@
 import { RESOURCE_IDS, type ResourceId } from './resources';
+import { SHIP_POPULATION_TRACKS } from './shipPopulation';
 
 /**
  * #620 (table parity C4): a facilitator's public note on one counter ruling, kept beside that
  * ship's counter. The note is the facilitator's own text for the crew; nothing in it is derived
  * from the command, so a ruling that carries Wolf sabotage reads only as the facilitator framed it.
+ * `change` is the counter's own unit: dial steps for unrest and resources, survivors for population.
  */
 export type ShipCounterRulingNote = {
   readonly counter: 'unrest' | 'population';
@@ -22,6 +24,14 @@ export type ShipCounterRulingNotes = Readonly<Record<string, Readonly<Record<str
 
 export const COUNTER_RULING_NOTE_MAX_LENGTH = 240;
 
+/** A resource or unrest ruling moves its dial by at most one 12-step batch. */
+const DIAL_NOTE_MAX_CHANGE = 12;
+/**
+ * #620 review-2 S1: a population ruling is stored as the survivors it moved, so its bound is the
+ * largest printed survivor track (the Dione's 100,000), not the dial bound.
+ */
+const POPULATION_NOTE_MAX_CHANGE = Math.max(...Object.values(SHIP_POPULATION_TRACKS).map((track) => track.steps[0] ?? 0));
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
@@ -35,7 +45,8 @@ export function counterRulingNoteKey(counter: string, resourceId?: string): stri
 function parseNote(key: string, value: unknown): ShipCounterRulingNote | undefined {
   const raw = record(value);
   if (!raw || Object.keys(raw).some((field) => !['counter', 'resourceId', 'change', 'note', 'cycle'].includes(field)) ||
-      !Number.isSafeInteger(raw.change) || raw.change === 0 || Math.abs(raw.change as number) > 12 ||
+      !Number.isSafeInteger(raw.change) || raw.change === 0 ||
+      Math.abs(raw.change as number) > (raw.counter === 'population' ? POPULATION_NOTE_MAX_CHANGE : DIAL_NOTE_MAX_CHANGE) ||
       typeof raw.note !== 'string' || raw.note.trim() !== raw.note || raw.note.length === 0 ||
       raw.note.length > COUNTER_RULING_NOTE_MAX_LENGTH ||
       !Number.isSafeInteger(raw.cycle) || (raw.cycle as number) < 0) return undefined;

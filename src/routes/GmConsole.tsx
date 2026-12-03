@@ -38,6 +38,7 @@ import { normalizeDisplayName } from '@/lib/displayName';
 import { nextGmClockUpdate } from '@/lib/gmClock';
 import { sessionSnapshotAuthorityFor, sessionSnapshotAuthorityVersion } from '@/lib/sessionSnapshotAuthority';
 import { RESOURCE_DEFINITIONS, resourcesForShip, type ResourceId } from '@/data/resources';
+import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
 import { AEGIS_FIGHTER_WING_CAPACITY, FIGHTER_WING_IDS } from '@/data/aegisConsoles';
 import { consoleSabotageTargetsForShip } from '@/data/consoleSabotageTargets';
 import { SHIPS, SMALL_SHIPS } from '@/data/ships';
@@ -1552,12 +1553,21 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     const typedNote = queued.publicNote === undefined ? crewNotesRef.current[shipId]?.trim() : undefined;
     const sending: StagedCounter = { ...queued, sending: true, ...(typedNote ? { publicNote: typedNote } : {}) };
     if (typedNote) setCrewNote(shipId, '');
+    // #620 review-2 S1/N1/N2: the field stays clear only once the crew really has the note. The
+    // server stores a note only with a committed ruling that moved the counter, so a refused or
+    // zero-change send puts the typed note back, unless the facilitator typed anew. A stale reply
+    // keeps the note on the staged steps, which a retry sends.
+    const restoreUnpublishedNote = (): void => {
+      if (typedNote && !crewNotesRef.current[shipId]?.trim()) setCrewNote(shipId, typedNote);
+    };
     removeDetachedCounterDraft(submittedOwner, key);
     replaceStagedCounters({ ...stagedCountersRef.current, [key]: sending });
     void (async () => {
       try {
         const result = await sendStagedCounter(sending);
-        if (!result && typedNote && !crewNotesRef.current[shipId]) setCrewNote(shipId, typedNote);
+        if (!result || (result.status !== 'stale' && result.amount === sending.baseAmount)) {
+          restoreUnpublishedNote();
+        }
         if (result?.alertRaised) {
           setThresholdHolds((holds) => ({ ...holds, [key]: sending.target }));
         }
@@ -1594,6 +1604,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
           }
         }
       } catch {
+        restoreUnpublishedNote();
         if (sending.stale) {
           const latest = useSessionStore.getState();
           const currentAmount = latest.session
@@ -3794,6 +3805,30 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       <p id={`${ship.id}-crew-note-hint`}>
                         Sent with this ship&apos;s next counter change; its part reads it this cycle. Keep sabotage hidden.
                       </p>
+                      {(() => {
+                        // #620 review-2 N1: what this ship's crew reads now, as stored by the server.
+                        const crewReads = Object.values(session?.shipCounterRulingNotes?.[ship.id] ?? {})
+                          .filter((entry) => entry.cycle === session?.currentTurn);
+                        return crewReads.length > 0 && (
+                          <div
+                            className="gm-fleet-resource-ship__crew-reads"
+                            role="note"
+                            aria-label={`What the ${ship.name} crew reads`}
+                          >
+                            <p>Crew reads this cycle:</p>
+                            {crewReads.map((entry) => {
+                              const target: CounterTarget = entry.counter === 'resource'
+                                ? { counter: 'resource', shipId: ship.id, resourceId: entry.resourceId }
+                                : { counter: entry.counter, shipId: ship.id };
+                              return (
+                                <p key={counterKey(target)}>
+                                  {counterTargetLabel(target)} {counterRulingChangeText(entry)} — {entry.note}
+                                </p>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
                     <h4 className="gm-fleet-resource-ship__category">Resource stores</h4>
                     <ul>
