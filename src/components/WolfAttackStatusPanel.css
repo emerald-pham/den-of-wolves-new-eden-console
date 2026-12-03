@@ -111,7 +111,7 @@
   }
 }
 
-/* #659: headings for the Wolf ship cards and the locked AEGIS dice. */
+/* Issue 659: headings for the Wolf ship cards and the locked AEGIS dice. */
 .wolf-attack-status__subhead {
   margin: 0;
   color: var(--cic-amber);
