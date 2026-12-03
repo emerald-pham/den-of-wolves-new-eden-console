@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import {
   link,
   mkdir,
@@ -1581,7 +1581,7 @@ export async function finishCoordinationEntry(filePath, options = {}) {
     if (entry.status !== 'active') throw new Error(`Coordination entry ${entry.id} is already ${text(entry.status, 'historical')}.`);
     const cwd = options.cwd ?? process.cwd();
     if (entry.worktree !== cwd) {
-      if (existsSync(entry.worktree)) throw new Error(`Cannot finish coordination entry ${entry.id} from ${cwd}; it belongs to ${entry.worktree}, which still exists. Finish it from that checkout.`);
+      if (worktreeMayExist(entry.worktree)) throw new Error(`Cannot finish coordination entry ${entry.id} from ${cwd}; it belongs to ${entry.worktree}, which still exists (or cannot be checked). Finish it from that checkout.`);
       const landed = await finishRemovedLaneAsLanded(entry, options, cwd);
       await writeStateUnlocked(filePath, state);
       return landed;
