@@ -397,6 +397,23 @@
     grid-template-columns: 1fr;
     gap: 0.7rem;
   }
+
+  /* Ticket 617: on a phone at 200% text the transmission stays inside the screen. Its
+     column never grows past the phone, its gutters stop at their default-text size, the
+     sequence (TRANSMISSION 01 / 04) wraps at its spaces, and each slide's display text
+     stops where its longest word (CYCLE, SURVIVORS, OBJECTIVE, AUTHORIZED) still fits a
+     320px phone in SF Mono. Each vw value is at least the rem size at 320px, so default
+     text is unchanged. */
+  .intrusion {
+    grid-template-columns: minmax(0, 1fr);
+    padding: min(1.5rem, 24px);
+  }
+  .turn-start-announcement__console { padding: clamp(min(1rem, 16px), 3vw, min(2rem, 32px)); }
+  .turn-start-announcement__sequence { white-space: normal; }
+  .turn-start-announcement__turn { font-size: clamp(min(2.5rem, 20vw), 9vw, 7rem); }
+  .turn-start-announcement__population,
+  .turn-start-announcement__survive { font-size: clamp(min(2.25rem, 12vw), 8vw, 6.2rem); }
+  .turn-start-announcement__message { font-size: clamp(min(1.15rem, 11vw), 3.4vw, 2.65rem); }
 }
 
 @keyframes cic-transmission {
