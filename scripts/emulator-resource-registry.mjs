@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import {
   link,
   mkdir,
@@ -962,17 +962,32 @@ export async function releaseConfiguredEmulatorSlot(configuration, filePath = co
  * such as a finished lane kept on disk. Refuses while any live process from
  * that worktree still holds an emulator reservation. Returns the rows removed.
  */
+function realpathOrSelf(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * Release the rows registered to `worktree`, matched by real path so a
+ * symlinked or differently spelled path names the same checkout. Each
+ * released row reports the worktree path the registry recorded for it.
+ */
 export async function releaseWorktreeConfiguration({ filePath = coordinationFilePath(), worktree = process.cwd() } = {}) {
   return withCoordinationLock(filePath, async () => {
     const state = pruneDeadReservations(await readStateUnlocked(filePath));
-    const running = (state.reservations ?? []).filter((reservation) => reservation.worktree === worktree);
+    const target = realpathOrSelf(worktree);
+    const sameWorktree = (path) => path === worktree || realpathOrSelf(path) === target;
+    const running = (state.reservations ?? []).filter((reservation) => sameWorktree(reservation.worktree));
     if (running.length) {
       throw new Error(`Cannot release the emulator row of ${worktree}: ${running.map((reservation) => `${reservation.kind} on slot ${reservation.slot}`).join(', ')} still running. Stop it first.`);
     }
-    const released = (state.configurations ?? []).filter((configuration) => configuration.worktree === worktree);
-    state.configurations = (state.configurations ?? []).filter((configuration) => configuration.worktree !== worktree);
+    const released = (state.configurations ?? []).filter((configuration) => sameWorktree(configuration.worktree));
+    state.configurations = (state.configurations ?? []).filter((configuration) => !sameWorktree(configuration.worktree));
     await writeStateUnlocked(filePath, state);
-    return released.map(({ slot }) => ({ slot, worktree }));
+    return released.map(({ slot, worktree: owner }) => ({ slot, worktree: owner }));
   });
 }
 

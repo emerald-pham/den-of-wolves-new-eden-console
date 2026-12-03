@@ -140,7 +140,9 @@ export async function configureEmulatorSlot({
 /**
  * Release the row `worktree` (by default this checkout) holds and remove that
  * worktree's generated local configuration, which would otherwise name a row
- * it no longer owns. Refuses while emulators started from it still run.
+ * it no longer owns. Files are removed only for a row actually released, so a
+ * path with no row keeps its files. Refuses while emulators started from it
+ * still run.
  */
 export async function releaseEmulatorRow({
   repositoryDirectory = defaultRepositoryDirectory,
@@ -148,8 +150,10 @@ export async function releaseEmulatorRow({
   coordinationPath = coordinationFilePath(),
 } = {}) {
   const released = await releaseWorktreeConfiguration({ filePath: coordinationPath, worktree });
-  for (const name of ['firebase.local.json', '.env.emulators.local']) {
-    await unlink(resolve(worktree, name)).catch((error) => { if (error?.code !== 'ENOENT') throw error; });
+  for (const owner of new Set(released.map((row) => row.worktree))) {
+    for (const name of ['firebase.local.json', '.env.emulators.local']) {
+      await unlink(resolve(owner, name)).catch((error) => { if (error?.code !== 'ENOENT') throw error; });
+    }
   }
   return released;
 }
