@@ -132,10 +132,13 @@ export default function PursuitTracker({
         </p>
       )}
       {hasAuthoritativeValue && emergencyWindow === undefined && pursuitScore < MAX_PURSUIT && !holding && (
-        <p className="pursuit-tracker__basis">
+        <p className="pursuit-tracker__basis" role="note" aria-label="How the pursuit track moves">
           Rises 2 each cycle and drops 1 for each system between your furthest ship and the start system
           {pursuitSiteRule === 'no-reduction' ? ', but a jump into this system does not reduce it' : ''}.
           {' '}Without jump progress it reaches 10 in {failureCountdownLabel}.
+          {/* Table parity E3 (#659): what the score brings and what 10 means. */}
+          {' '}The higher it is, the more Wolf ships join each attack. At {MAX_PURSUIT} the Wolves surround this
+          {' '}part of the fleet and the game ends in failure unless the facilitator offers an emergency jump.
         </p>
       )}
 
