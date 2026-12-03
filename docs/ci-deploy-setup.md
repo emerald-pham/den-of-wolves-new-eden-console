@@ -264,7 +264,11 @@ still complete.
   run fails after its log shows `Deleting deployed Functions gone from source`,
   re-run it or dispatch a manual full deployment before reverting that removal:
   a later release does not re-create a Function whose source did not change
-  across its range.
+  across its range. Verification of the next release that deploys Functions
+  fails and names each exported Function production lacks.
+- Every release deploys Firestore rules first, then Functions, then Hosting.
+  The README's [deploy order](../README.md#deploy-order) says how rules must be
+  written for that order and what a release that narrows member reads costs.
 - Documentation-only pushes are intentionally excluded from CI and deployment;
   use `workflow_dispatch` if the workflow itself needs to be verified without a
   product change.
