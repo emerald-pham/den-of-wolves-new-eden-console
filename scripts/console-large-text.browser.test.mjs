@@ -2672,3 +2672,34 @@ test('in WebKit at 1440x900 with 200% text, the keyboard reaches and scrolls the
     const problems = await railKeyboardProblems(webkitBrowser, 'webkit');
     assert.deepEqual(problems, [], problems.join('\n'));
   });
+
+// #617 (typography review 4, older issues): at 200% text the ship role list scrolled 589px
+// sideways at 1024x600 and 232px at 1440x900, in both engines. Media queries still evaluate at
+// the 16px default, so the desktop two-column panel kept rem-sized column minimums that no
+// longer fit. Checked in the real app shell: fixed header, ticker and ship DRADIS.
+const SHIP_ROLE_LIST = {name: 'ship-role-list', route: '/ships/aegis/roles', state: preparedSession('admiral'),
+  ready: '.role-select__grid .role-card'};
+const SHIP_ROLE_LIST_VIEWPORTS = [{width: 1024, height: 600}, DESKTOP];
+
+async function shipRoleListScrollProblems(engine, engineName) {
+  const problems = [];
+  for (const viewport of SHIP_ROLE_LIST_VIEWPORTS) {
+    await withConsolePage(SHIP_ROLE_LIST, viewport, async (page) => {
+      await page.screenshot({path: `${EVIDENCE}/ship-role-list-${engineName}-${viewport.width}x${viewport.height}-root32.png`});
+      const {scroll, reaching} = await measurePageScroll(page);
+      if (scroll > 0) problems.push(`${engineName} ${viewport.width}x${viewport.height}: scrolls ${scroll}px sideways (${reaching.slice(0, 4).join('; ')})`);
+    }, {rootFontSize: '32px', engine});
+  }
+  return problems;
+}
+
+test('at 1024x600 and 1440x900 with 200% text, the ship role list does not scroll sideways (#617)', async () => {
+  const problems = await shipRoleListScrollProblems(browser, 'chromium');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+test('in WebKit at 1024x600 and 1440x900 with 200% text, the ship role list does not scroll sideways (#617)',
+  {skip: webkitBrowser ? false : 'WebKit is not installed'}, async () => {
+    const problems = await shipRoleListScrollProblems(webkitBrowser, 'webkit');
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
