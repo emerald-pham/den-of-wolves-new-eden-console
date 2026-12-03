@@ -39,11 +39,15 @@ function navigationRetryDelay(error: unknown, attempt: number): number | undefin
  * fleet groups. The Recycler's chosen task is not shown here.
  */
 function retiredArrivalNotice(arrival: FleetPartitionRetiredArrival): string {
+  // An every-cycle site is closed for this cycle only; a started mission credits the part that started it.
+  const thisCycle = /-cycle-\d+$/.test(arrival.keptOpportunityId) ? ' this cycle' : '';
+  const startedBy = /^arrival-(fleet-[1-9][0-9]*)-/.exec(arrival.keptOpportunityId)?.[1] ?? arrival.groupId;
   const reason = arrival.reason === 'group-holds-arrival'
-    ? `fleet group ${arrival.groupId} already holds an arrival there, so the regrouped fleet keeps one away mission at this system.`
-    : `fleet group ${arrival.groupId} already started this system’s away mission, so no second one is dealt.`;
+    ? `fleet group ${arrival.groupId} already holds an arrival there, so the regrouped fleet keeps one away mission at this system${thisCycle}.`
+    : `fleet group ${startedBy} already started this system’s away mission, so no second one is dealt${thisCycle}.`;
   const pick = arrival.boaPick === 'carried' ? ' The Boa Recycler’s pending Boa choice moved to the kept arrival.'
-    : arrival.boaPick === 'cleared' ? ' The Boa Recycler’s pending Boa choice was cleared, and the Recycler is told why.' : '';
+    : arrival.boaPick === 'cleared' ? ' The Boa Recycler’s pending Boa choice was cleared; the Recycler is told why only ' +
+      `while Boa is with fleet group ${arrival.groupId} at this system.` : '';
   return `Fleet group ${arrival.fromGroupId} away mission arrival at ${arrival.coordinate} (${arrival.siteName}), ` +
     `from the ${arrival.sourceShipId.toUpperCase()}, was retired: ${reason}${pick}`;
 }
