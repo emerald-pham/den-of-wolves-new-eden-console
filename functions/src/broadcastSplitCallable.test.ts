@@ -161,3 +161,20 @@ it('keeps a part\'s broadcasts out of the event stream every member can list', a
 
   expect(tickerEvents()).toEqual([]);
 });
+
+it('brings the automatic airspace copy up to date in every part, not only the combined stream', async () => {
+  // A deploy that rewords automatic copy may land while the fleet is split (#645 N4).
+  const stale = (value: unknown): unknown => Array.isArray(value) ? value.map(stale)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, entry]) =>
+      [key, key === 'text' && entry === atc.text ? 'AIRSPACE CONTROL // OLD WORDING' : stale(entry)]))
+    : value;
+  mock.session.fleetTicker = stale(mock.session.fleetTicker);
+  expect(JSON.stringify(fleetTickerAudienceView(mock.session.fleetTicker, 'fleet-2'))).toContain('OLD WORDING');
+
+  await publishPressDispatch.run(request({ text: 'Convoy sighted', expectedRevision: 4 }));
+
+  const update = sessionUpdate()!;
+  const otherPart = fleetTickerAudienceView(update.fleetTicker, 'fleet-2');
+  expect(JSON.stringify(otherPart)).not.toContain('OLD WORDING');
+  expect([otherPart.current, ...otherPart.queued].map((entry) => entry?.text)).toContain(atc.text);
+});
