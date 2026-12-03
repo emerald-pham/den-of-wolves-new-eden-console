@@ -15,6 +15,17 @@ function groupOrdinal(id: string): number {
   return Number(id.slice('fleet-'.length));
 }
 
+/** Receipts of groups no rejoin touched; a rejoined group's receipt described a part that no longer exists. */
+function keptChanges(
+  changes: NavigationState['pursuitGroupChanges'],
+  rejoins: readonly FleetGroupRejoinAudit[],
+): NavigationState['pursuitGroupChanges'] {
+  if (!changes) return undefined;
+  const touched = new Set(rejoins.flatMap((rejoin) => [rejoin.survivingGroupId, ...rejoin.absorbedGroupIds]));
+  const kept = Object.fromEntries(Object.entries(changes).filter(([groupId]) => !touched.has(groupId)));
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
 function unique(values: readonly string[]): readonly string[] {
   return [...new Set(values)];
 }
@@ -92,8 +103,10 @@ export function planFleetGroupRejoins(
     rejoins.push({ coordinate, survivingGroupId: survivor.id, absorbedGroupIds, pursuitBefore: before, pursuitAfter });
   }
   return {
+    // Table parity C1: a rejoined group's receipts described the parts' separate scores; keep only an untouched group's.
     navigation: { ...navigation, pursuitGroups,
-      pursuitGroupDistances: Object.keys(pursuitGroupDistances).length > 0 ? pursuitGroupDistances : undefined },
+      pursuitGroupDistances: Object.keys(pursuitGroupDistances).length > 0 ? pursuitGroupDistances : undefined,
+      pursuitGroupChanges: keptChanges(navigation.pursuitGroupChanges, rejoins) },
     groups: nextGroups.sort((a, b) => groupOrdinal(a.id) - groupOrdinal(b.id)),
     rejoins,
   };
