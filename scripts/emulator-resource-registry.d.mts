@@ -417,9 +417,14 @@ export function finishCoordinationEntry(filePath: string, options: {
   readonly 'preserve-ref'?: string;
   readonly preservedRefSha?: string;
   readonly release?: ReleaseState;
+  /** The checkout finishing the entry; defaults to process.cwd(). */
+  readonly cwd?: string;
+  /** The lane tip, when a removed lane's branch ref is gone too. */
+  readonly 'branch-sha'?: string;
 }): Promise<CoordinationEntry>;
 
 export function pruneDeadReservations(state: CoordinationState, isAlive?: (pid: number) => boolean): CoordinationState;
+export function worktreeMayExist(worktree: string): boolean;
 export function pruneOrphanedConfigurations(state: CoordinationState, worktreeExists?: (worktree: string) => boolean): CoordinationState;
 export function chooseAvailableEmulatorSlot(options: {
   readonly preferredSlot?: number;
@@ -446,11 +451,21 @@ export function reserveAvailableConfiguredEmulatorSlot(options: {
   readonly portCheck?: (port: number) => Promise<boolean>;
   readonly unusableSlots?: Readonly<Record<number, string>>;
   readonly onSkip?: (skipped: SkippedEmulatorSlot) => void;
+  readonly onPrune?: (pruned: PrunedEmulatorRow) => void;
 }): Promise<ConfiguredEmulatorSlot>;
 export interface SkippedEmulatorSlot {
   readonly slot: number;
   readonly reason: string;
 }
+/** A configured row dropped because its worktree no longer exists, or released on request. */
+export interface PrunedEmulatorRow {
+  readonly slot: number;
+  readonly worktree: string;
+}
+export function releaseWorktreeConfiguration(options?: {
+  readonly filePath?: string;
+  readonly worktree?: string;
+}): Promise<readonly PrunedEmulatorRow[]>;
 export function releaseConfiguredEmulatorSlot(configuration: ConfiguredEmulatorSlot, filePath?: string): Promise<void>;
 export function reserveEmulatorSlot(options: {
   readonly filePath?: string;

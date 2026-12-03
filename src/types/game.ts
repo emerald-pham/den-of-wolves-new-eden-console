@@ -1744,6 +1744,12 @@ export interface GameSession {
   readonly currentMemberIsPresident?: boolean;
   /** Actor-scoped receipt status; never includes the actor's selected candidates. */
   readonly currentMemberBallotSubmitted?: boolean;
+  /**
+   * Actor-scoped: the die face the reader's own ship rolled in the open when it
+   * was lost in the Deep Nebula, and the printed rules edition (613-A-parity).
+   * Never the hidden scouting bonus, earlier losses or total.
+   */
+  readonly currentMemberNebulaLoss?: MemberNebulaLoss;
   /** GM-controlled presentation state for the shared end-of-session finale. */
   readonly debriefMode?: {
     readonly active: boolean;
@@ -2469,6 +2475,13 @@ export interface Seat {
 export type PlayerRole = 'player' | 'gm' | 'observer';
 
 export type ShipActionClosureReason = 'reached-new-eden' | 'lost-in-nebula' | 'reactor-given-to-station';
+
+/** The face that lost the reader's ship in the Deep Nebula, under the printed Home or Deluxe rules. */
+export interface MemberNebulaLoss {
+  readonly shipId: string;
+  readonly face: number;
+  readonly edition: 'home' | 'deluxe';
+}
 
 /** Why a ship takes no further fleet action, and from which cycle. */
 export interface ShipActionClosure {

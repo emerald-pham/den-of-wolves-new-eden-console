@@ -23273,8 +23273,9 @@ function parseStoredNebulaJumps(snapshot: DocumentSnapshot): NebulaJumpState {
 
 /**
  * A fleet group's Deep Nebula workspace. Members of the group read each of its
- * ships' committed outcome and paid fuel; only a live facilitator instance
- * also reads the private scouting modifier, earlier losses and calculations.
+ * ships' committed outcome, open die face and paid fuel (613-A-parity: each
+ * ship rolls in the open); only a live facilitator instance also reads the
+ * private scouting modifier, earlier losses and calculations.
  */
 export const getNebulaJumpWorkspace = onCall<{
   sessionId?: unknown; instanceId?: unknown; groupId?: unknown;
@@ -23312,6 +23313,10 @@ export const getNebulaJumpWorkspace = onCall<{
     if (!group || (!facilitator && !group.memberUids.includes(uid))) {
       throw new HttpsError('permission-denied', 'Deep Nebula results stay within the current fleet group.');
     }
+    // #654: a member held for placement mid-split belongs to no part, so reads no part's Nebula results.
+    if (!facilitator && isUnplacedSplitJoiner(player.data(), groups.docs.length > 1)) {
+      throw new HttpsError('permission-denied', 'Deep Nebula results open once the facilitator gives you a role in your part of the fleet.');
+    }
     const cycle = sessionTurn(session.get('currentTurn'));
     const coordinate = nebulaCoordinateForSession(session);
     const activeVesselIds = activeVesselIdsForSession(session);
@@ -23330,7 +23335,7 @@ export const getNebulaJumpWorkspace = onCall<{
       const attempt = state.attempts[shipId];
       if (attempt) {
         return { shipId, status: attempt.outcome, canAttempt: false, blocker: 'Original result retained.',
-          result: { outcome: attempt.outcome, fuelSpent: attempt.fuelSpent, cycle: attempt.cycle } };
+          result: { outcome: attempt.outcome, face: attempt.die, fuelSpent: attempt.fuelSpent, cycle: attempt.cycle } };
       }
       const readiness = nebulaShipReadiness(session, coordinates, shipId, coordinate);
       const blocker = readiness.blocker ?? (open ? undefined : 'Long jumps open during Coordination Phase.');
@@ -23407,7 +23412,8 @@ function isNebulaJumpReply(value: unknown): value is Record<string, unknown> {
 /**
  * One ship's Deep Nebula long jump. The server rolls one die and adds the
  * private scouting modifier and earlier losses at this Nebula; the crew sees
- * only the committed outcome and the fuel it paid.
+ * the committed outcome, its open die face and the fuel it paid, never the
+ * modifier or the total (613-A-parity).
  */
 export const attemptNebulaJump = onCall<{
   sessionId?: unknown; shipId?: unknown; requestId?: unknown; expectedRevision?: unknown; instanceId?: unknown;
@@ -23475,7 +23481,7 @@ export const attemptNebulaJump = onCall<{
           // its committed result again, with no roll, loss or fuel payment.
           return { kind: 'no-op', reply: {
             status: 'recovered' as const, sessionId, requestId, shipId, outcome: original.outcome,
-            fuelSpent: original.fuelSpent, remainingFuel: original.remainingFuel, cycle: original.cycle,
+            face: original.die, fuelSpent: original.fuelSpent, remainingFuel: original.remainingFuel, cycle: original.cycle,
             summary: 'Original Deep Nebula result retained. This ship cannot attempt the long jump again.',
             ...vesselActionEnvelope(session, player, uid, shipId, currentRevision, requestId, 'nebula-jump'),
           } };
@@ -23617,6 +23623,8 @@ export const attemptNebulaJump = onCall<{
         const reply = {
           ...(gameOutcome ? { gameOutcome } : {}),
           status: 'committed' as const, sessionId, requestId, shipId, outcome: roll.outcome,
+          // 613-A-parity: the die is rolled in the open at the table; the bonus and total are not.
+          face: die,
           fuelSpent: readiness.fuelCost, remainingFuel, cycle,
           summary: roll.outcome === 'reached'
             ? 'Long jump committed. The ship reached New Eden within the Deep Nebula.'

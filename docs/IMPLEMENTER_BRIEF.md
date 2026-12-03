@@ -64,6 +64,11 @@ Before handing back, run `git fetch origin && git merge origin/<base>`, resolve
 conflicts, rerun the checks the merge affected and push. Checks are done when
 the pushed branch contains `origin/<base>` and each check you ran has a result.
 
+When the change touches `functions/`, Firestore rules or configuration, or a
+proof runner, run `npm run proofs:affected -- origin/<base>` after that merge
+and put its list in the evidence file; the coordinator reruns or waives each
+runner ([native proofs a change affects](AGENT_EXECUTION_POLICY.md#native-proofs-a-change-affects)).
+
 ## Handback
 
 The handback has two parts. Uncapped reports once pushed a coordinator into

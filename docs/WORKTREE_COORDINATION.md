@@ -100,7 +100,22 @@ polling loop. Optional goals belong in chat or the normal session record; no
 immutable goal artifact, digest comparison, one-shot provenance chain, or
 exact-SHA ancestry ritual is required. Close an entry with
 `coordination:finish` when one was opened, recording landed, preserved, or
-discarded truthfully.
+discarded truthfully. When a lane's worktree has already been removed and its
+branch landed through an integration branch, run
+`npm run coordination:finish -- --id <entry-id>` from any checkout of this
+repository: it records the entry as landed once `main` contains the lane's
+branch (its local or `origin/` ref, or `--branch-sha <sha>` only when both are
+gone). It does not re-run the lane's check plan, but it requires what a normal
+landed finish requires: a passing `coordination:validate` result recorded at
+that exact commit and, when the profile derived from the lane's own diff or
+its recorded profile needs one, the exact-head security review receipt below.
+It refuses while the lane worktree still exists, while `main` lacks the
+branch, when the local and `origin/` refs both exist and differ (delete or
+update the stale one), when either requirement is missing, or when it cannot
+derive the lane's profile (no recorded `startBranchSha`, or a diff it cannot
+read). Finish before the remote branch is deleted: once origin's ref is pruned,
+a lone local ref is trusted even when it is stale, and the entry records that
+stale commit.
 
 The runtime threat-model manifest and its validator are a narrow security-
 governance exception. A registered change to `security/threat-model.json` or
@@ -109,7 +124,8 @@ with a free-form review note. `coordination:validate` requires a JSON receipt
 whose `kind` is `independent-security-review`, reviewer is `gpt-6.1-sol` at
 `xhigh`, outcome is `approved`, and `commitSha` is the exact candidate HEAD;
 the receipt also carries a non-empty summary and ISO `reviewedAt` timestamp.
-`coordination:finish` checks that same receipt against the landed commit. CI
+`coordination:finish` checks that same receipt against the landed commit,
+including for a removed lane finished from another checkout. CI
 validates the manifest and mappings, but does not manufacture this review
 receipt. Coordination remains optional for ordinary work.
 
@@ -136,8 +152,19 @@ that blocked it, for example `Skipped emulator slot 1: port 5174 is already
 listening.` Row 6 is never chosen automatically: Node `fetch` refuses its
 Functions port 5061 and Hosting port 5060. Do not scan first and select later, mix rows, or release a
 reservation owned by another worktree. A configured row stays unavailable while
-its owner is active even if no process is listening: unrelated coordination
-updates retire a configured row only after its worktree directory is gone. A
+its worktree exists, even if no process is listening. Every configure run,
+`auto` or an explicit slot, first prunes each row whose worktree directory is
+gone and prints `Pruned emulator slot N: its worktree … no longer exists.`
+Rerunning configure in a worktree that already holds a row regenerates that
+row's files: an explicit slot keeps the row, and `auto` keeps it too while its
+ports are free. To give back the row of a worktree that still exists, such as
+a finished lane kept on disk, run
+`npm run emulators:configure -- release`, or
+`npm run emulators:configure -- release --worktree <path>` for another
+finished checkout. Release refuses while emulators started from that worktree
+are still running, and removes that worktree's generated
+`firebase.local.json` and `.env.emulators.local`. Never release the row of a
+worktree whose owner is still working. A
 failed configure step returns only the row it created, restores the worktree's
 displaced row when that slot is still free, and restores only the local files
 it replaced. For a specific free row,
@@ -174,6 +201,42 @@ Before a manually selected row, verify every port with
 A `firebase.local.json` written before the Eventarc and Cloud Tasks columns
 existed has neither port; rerun `npm run emulators:configure -- <your slot>`
 in that worktree before its next emulator start.
+
+### Emulators in cloud sessions
+
+The full local stack (`npm run emulators`: Auth, Functions, Firestore,
+Hosting and the UI) starts on a developer Mac. CI runs only the three
+Firestore-only PC10.1 native proofs (`npm run test:pc10-1:emulator`) on
+GitHub's Ubuntu runner, and only when Functions change. The stack is not proven
+in a Claude Code cloud session: there `npm run emulators` has failed with
+`Unable to parse JSON ... 'upstream r...'`, most likely a network-proxy reply
+where firebase-tools expected a download or API response, so agents could
+start only the Firestore emulator. Until a cloud
+environment proves the stack, the supported path is:
+
+1. In a cloud session, run only the Firestore-only native proofs: the runners
+   that pass `--only firestore` to `emulators:exec`, start their own Firestore
+   emulator and call the compiled callables in process. They are
+   `scripts/test-command-receipt`, `test-pc06-fleet-groups`,
+   `test-pc06-gorgoneion-support`, `test-pc06-jump-system`,
+   `test-pc06-maintenance-refuel`, `test-pc06-mission-transaction`,
+   `test-pc06-scout-taxi`, `test-pc06-starlight-refuel`,
+   `test-pc06-voyage-host-sync`, `test-pc06-voyage-maintenance`,
+   `test-pc10-1-candidate-discovery`, `test-pc10-1-explorer-discovery`,
+   `test-pc10-1-fieldwork-reload-reconnect`, `test-pc10-1-scientist-proof`,
+   `test-pc10-2-attack-scrap`, `test-pc10-2-boa-reclamation`,
+   `test-pc10-2-wing-mission`, `test-pc10-3-mission-privacy`,
+   `test-pc10-6-nebula` and `test-pc10-scientist-fieldwork` (each
+   `.emulator.mjs`). Other `scripts/test-pc10-*` runners are not
+   Firestore-only: `test-pc10-3-projection-reconnect` and
+   `test-pc10-3-stale-actions` start Auth and Functions, and the runners built
+   on `pc10-3-reconnect-harness.mjs` start the app's full local stack.
+2. Run anything that needs the Functions or Auth emulator locally on a
+   configured row. CI does not cover it: its native-proof step runs only
+   `npm run test:pc10-1:emulator`, so pushing proves nothing about the others.
+3. To try the full stack in a cloud environment, cache the emulator binaries
+   in its setup script and allow the hosts the failing request names, then
+   record the result here.
 
 ## Validate and land
 

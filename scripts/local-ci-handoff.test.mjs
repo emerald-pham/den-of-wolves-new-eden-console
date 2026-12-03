@@ -275,6 +275,7 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
       'Lint',
       'Functions tests',
       'Build functions',
+      'PC10.1 native emulator proofs',
       'Verify Functions runtime artifact',
     ]);
   });

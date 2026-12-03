@@ -4,7 +4,7 @@ import { ENDEAVOUR_RESEARCH_TRACKS, endeavourResearchTrack,
 export type CandidateCode = 'N' | 'O' | 'P';
 export type CandidateEdition = 'home' | 'deluxe';
 export type CandidateActionName = 'contribute-materials' | 'contribute-research' |
-  'commit-engineering-shuttle' | 'ring-passage' | 'sabotage-ring' | 'nebula-jump' | 'contribute-reactor';
+  'commit-engineering-shuttle' | 'ring-passage' | 'sabotage-ring' | 'nebula-jump';
 export interface CandidateAction {
   sessionId: string; requestId: string; expectedRevision: number; expectedGroupId: string;
   code: CandidateCode; coordinate: string; action: CandidateActionName; instanceId?: string;
@@ -62,7 +62,7 @@ const fail = (message: string): never => { throw new Error(message); };
 const ACTION_FIELDS: Record<CandidateActionName, string[]> = {
   'contribute-materials': ['shipId', 'amount'], 'contribute-research': ['trackIds'],
   'commit-engineering-shuttle': ['shuttleId'], 'ring-passage': ['shipId'],
-  'sabotage-ring': [], 'nebula-jump': ['shipId'], 'contribute-reactor': ['shipId'],
+  'sabotage-ring': [], 'nebula-jump': ['shipId'],
 };
 const REPLY_FIELDS = ['type', 'status', 'sessionId', 'requestId', 'revision', 'code', 'action',
   'summary', 'outcome', 'fuelSpent', 'remainingFuel'];
@@ -81,7 +81,7 @@ export function parseCandidateAction(raw: unknown): CandidateAction {
       typeof raw.expectedGroupId !== 'string' || !/^fleet-[1-9]\d*$/.test(raw.expectedGroupId) ||
       typeof raw.coordinate !== 'string' || !/^\d{4}$/.test(raw.coordinate) ||
       (raw.instanceId !== undefined && !id(raw.instanceId)) ||
-      raw.code !== (action === 'nebula-jump' ? 'O' : action === 'contribute-reactor' ? 'P' : 'N') ||
+      raw.code !== (action === 'nebula-jump' ? 'O' : 'N') ||
       ('shipId' in raw && !id(raw.shipId)) || ('shuttleId' in raw && !id(raw.shuttleId)) ||
       ('amount' in raw && (!counter(raw.amount) || raw.amount < 1 || raw.amount > 15)) ||
       ('trackIds' in raw && (!Array.isArray(raw.trackIds) || raw.trackIds.length < 1 || raw.trackIds.length > 5 ||
@@ -164,7 +164,7 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
   const ringMaterialsRequired = edition === 'deluxe' ? 15 : 10;
   const site = structuredClone(priorSite);
   const shipPatches: CandidateResolution['shipPatches'] = {};
-  const sourceId = command.code === 'P' ? `base-v1.1-candidate-${command.code}` : `${edition}-v1.1-candidate-${command.code}`;
+  const sourceId = `${edition}-v1.1-candidate-${command.code}`;
   const calculation: Record<string, unknown> = { source: sourceId, cycle: a.cycle };
   let summary = ''; let outcome: CandidateActionReply['outcome']; let fuelSpent: number | undefined; let remainingFuel: number | undefined;
   let groupOutcome: CandidateGroupOutcome | undefined;
@@ -209,12 +209,10 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
     summary = edition === 'home'
       ? 'Ring sabotaged from the far side. Wolf pursuit through the Ring is blocked; recorded ships remain behind.'
       : 'Ring sabotaged from the far side after a paid crossing. Ships that did not cross remain behind.';
-  } else if (command.action === 'nebula-jump') {
-    return fail('The Deep Nebula uses its own long-jump path.');
   } else {
-    // The Ancient Space Station (P) keeps its own Reactor path (contributeAncientStationReactor); the
-    // candidate path's copy was unreachable and is deleted (srvfix3 finding 5).
-    return fail('The Ancient Space Station takes Reactors on its own Reactor path.');
+    // The Deep Nebula (O) has its own long-jump path (attemptNebulaJump). The Ancient Space Station (P)
+    // takes Reactors only on its own path (contributeAncientStationReactor), so no candidate action names it.
+    return fail('The Deep Nebula uses its own long-jump path.');
   }
   if (site.code === 'N' && !site.repairedAt && site.materials === ringMaterialsRequired && site.researchIds.length === 5 && site.shuttleId) {
     site.repairedAt = a.now; summary += ' Ancient Jump Ring repaired; each ship may choose a five-fuel passage.';

@@ -1,4 +1,4 @@
-import type { ConfiguredEmulatorSlot, SkippedEmulatorSlot } from './emulator-resource-registry.mjs';
+import type { ConfiguredEmulatorSlot, PrunedEmulatorRow, SkippedEmulatorSlot } from './emulator-resource-registry.mjs';
 
 export function configureEmulatorSlot(options?: {
   readonly slot?: number | undefined;
@@ -12,4 +12,11 @@ export function configureEmulatorSlot(options?: {
   readonly localEnvironmentPath: string;
   readonly coordinationPath: string;
   readonly skipped: readonly SkippedEmulatorSlot[];
+  readonly pruned: readonly PrunedEmulatorRow[];
 }>;
+
+export function releaseEmulatorRow(options?: {
+  readonly repositoryDirectory?: string;
+  readonly worktree?: string;
+  readonly coordinationPath?: string;
+}): Promise<readonly PrunedEmulatorRow[]>;

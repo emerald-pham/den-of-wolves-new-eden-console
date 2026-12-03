@@ -14,13 +14,20 @@ import {
 import {
   coordinationFilePath,
   releaseConfiguredEmulatorSlot,
+  releaseWorktreeConfiguration,
   reserveAvailableConfiguredEmulatorSlot,
 } from './emulator-resource-registry.mjs';
 
 const defaultRepositoryDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function usage() {
-  return `usage: npm run emulators:configure -- <slot 0-${EMULATOR_SLOT_COUNT - 1}|auto>`;
+  return `usage: npm run emulators:configure -- <slot 0-${EMULATOR_SLOT_COUNT - 1}|auto|release [--worktree <path>]>`;
+}
+
+function parseReleaseTarget(args) {
+  if (args.length === 1) return undefined;
+  if (args.length === 3 && args[1] === '--worktree' && args[2]) return resolve(args[2]);
+  throw new Error(usage());
 }
 
 function parseSlot(args) {
@@ -77,6 +84,7 @@ export async function configureEmulatorSlot({
   const localFirebaseConfigPath = resolve(repositoryDirectory, 'firebase.local.json');
   const localEnvironmentPath = resolve(repositoryDirectory, '.env.emulators.local');
   const skipped = [];
+  const pruned = [];
   const configuration = await reserveAvailableConfiguredEmulatorSlot({
     filePath: coordinationPath,
     preferredSlot: slot,
@@ -91,6 +99,7 @@ export async function configureEmulatorSlot({
     ...(portCheck ? { portCheck } : {}),
     unusableSlots: slot === undefined ? UNUSABLE_EMULATOR_SLOTS : {},
     onSkip: (row) => skipped.push(row),
+    onPrune: (row) => pruned.push(row),
   });
   const selectedSlot = configuration.slot;
   const writes = [];
@@ -125,14 +134,44 @@ export async function configureEmulatorSlot({
     throw error;
   }
 
-  return { configuration, localFirebaseConfigPath, localEnvironmentPath, coordinationPath, skipped };
+  return { configuration, localFirebaseConfigPath, localEnvironmentPath, coordinationPath, skipped, pruned };
+}
+
+/**
+ * Release the row `worktree` (by default this checkout) holds and remove that
+ * worktree's generated local configuration, which would otherwise name a row
+ * it no longer owns. Files are removed only for a row actually released, so a
+ * path with no row keeps its files. Refuses while emulators started from it
+ * still run.
+ */
+export async function releaseEmulatorRow({
+  repositoryDirectory = defaultRepositoryDirectory,
+  worktree = repositoryDirectory,
+  coordinationPath = coordinationFilePath(),
+} = {}) {
+  const released = await releaseWorktreeConfiguration({ filePath: coordinationPath, worktree });
+  for (const owner of new Set(released.map((row) => row.worktree))) {
+    for (const name of ['firebase.local.json', '.env.emulators.local']) {
+      await unlink(resolve(owner, name)).catch((error) => { if (error?.code !== 'ENOENT') throw error; });
+    }
+  }
+  return released;
 }
 
 async function main() {
-  const slot = parseSlot(process.argv.slice(2));
-  const { configuration, localFirebaseConfigPath, localEnvironmentPath, coordinationPath, skipped } =
+  const args = process.argv.slice(2);
+  if (args[0] === 'release') {
+    const worktree = parseReleaseTarget(args);
+    const released = await releaseEmulatorRow(worktree ? { worktree } : {});
+    if (!released.length) console.log(`No emulator row was registered to ${worktree ?? defaultRepositoryDirectory}.`);
+    for (const row of released) console.log(`Released emulator slot ${row.slot} from ${row.worktree}.`);
+    return;
+  }
+  const slot = parseSlot(args);
+  const { configuration, localFirebaseConfigPath, localEnvironmentPath, coordinationPath, skipped, pruned } =
     await configureEmulatorSlot({ slot });
 
+  for (const row of pruned) console.log(`Pruned emulator slot ${row.slot}: its worktree ${row.worktree} no longer exists.`);
   for (const row of skipped) console.log(`Skipped emulator slot ${row.slot}: ${row.reason}.`);
   console.log(`Configured emulator slot ${configuration.slot}.`);
   console.log(`  Firebase: ${localFirebaseConfigPath}`);

@@ -165,7 +165,7 @@ import { turnPhaseState, turnStateForPhaseContext } from './turnPhase';
 import { parseMaintenanceEvent } from './maintenanceEvent';
 import { useSessionStore } from '@/store/useSessionStore';
 import { parseMaintenanceCycle } from './shipStateProjection';
-import { parseShipActionClosures } from './shipActionClosures';
+import { parseMemberNebulaLoss, parseShipActionClosures } from './shipActionClosures';
 import { entityId, parseEntityId } from '@/types/identifiers';
 import {
   acceptServerSessionAuthority,
@@ -3454,6 +3454,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     : undefined;
   const dradisContactTriggeredAt = data.dradisContactTriggeredAt;
   const announcement = turnStartAnnouncement(data.turnStartAnnouncement);
+  const nebulaLoss = parseMemberNebulaLoss(data.currentMemberNebulaLoss);
   const phaseClock = turnPhaseState(data.turnPhase);
   const playerCount = Number.isSafeInteger(data.playerCount) && data.playerCount >= 8 && data.playerCount <= 20
     ? data.playerCount as number
@@ -3697,6 +3698,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
       ? { currentMemberIsPresident: data.currentMemberIsPresident } : {}),
     ...(typeof data.currentMemberBallotSubmitted === 'boolean'
       ? { currentMemberBallotSubmitted: data.currentMemberBallotSubmitted } : {}),
+    ...(nebulaLoss ? { currentMemberNebulaLoss: nebulaLoss } : {}),
     ...(resolvedCrisisOutcome ? { resolvedCrisisOutcome } : {}),
     debriefMode: debriefMode(data.debriefMode),
     pressDispatch: normalizePressDispatch(data.pressDispatch),
@@ -3768,6 +3770,9 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     // scope carries no split marker, and the Press scope names no vessels, so
     // the second projection cannot rebuild it.
     if (session.broadcastAudience) projected.broadcastAudience = session.broadcastAudience;
+    // 613-A-parity: the server attached this reader's own lost ship's open die
+    // face after its projection; the local projection has no copy to rebuild it.
+    if (session.currentMemberNebulaLoss) projected.currentMemberNebulaLoss = session.currentMemberNebulaLoss;
     // Table parity C2: the server kept only the craft lost with this reader's own part's ships.
     if (session.lostShuttles && Object.keys(session.lostShuttles).length > 0) {
       projected.lostShuttles = session.lostShuttles;

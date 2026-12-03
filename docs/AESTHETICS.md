@@ -181,6 +181,30 @@ and complete content at `320x844`, `390x844` where applicable, `1440x900`, and
 facilitator rulings remain clearly labeled decisions rather than fake
 automation.
 
+#### Table parity
+
+The console replaces the physical board entirely: its tracks, cards, tokens and
+the facilitator's bookkeeping. It facilitates the printed game; it does not add
+rules or hide them. A player reading only the screen, and above all the text
+beside each control, can understand the game: what the control does under the
+rules, what it costs, and why it is available or refused right now. Whatever is
+open at the physical
+table, such as a public track, a die rolled in the open or an announced result,
+is visible to every player who could see it there, with its calculation
+receipt. Whatever the printed game keeps secret, such as loyalty cards, Wolf
+identities, hidden rolls and facilitator-only knowledge, stays secret. Before
+making a value GM-only, server-only or facilitator-only, cite the rule that
+keeps it from the players at the table. When the rules are silent, record the
+choice as an assumption and prefer what a facilitator at the table would show.
+A mismatch with the table in either direction is a defect. Automation replaces
+bookkeeping, not choices: a decision a player or facilitator makes at the table
+stays theirs in the console.
+
+Visible is not enough: a mechanic a player should know about is clear where
+that player acts. Say in plain words what happened, why, and what it changes. A
+bare number with no cause, a state with no explanation, or a result shown only
+in a log, on another screen or to the GM, counts as hidden.
+
 ### Installed app icon
 
 The installed New Eden Console uses a static DRADIS ball for its browser

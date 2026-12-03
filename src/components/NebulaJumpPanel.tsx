@@ -4,7 +4,8 @@ import { findConsoleRole } from '@/data/roles';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
-  nebulaJumpAction, nebulaJumpWorkspaceRead, type NebulaJumpReply, type NebulaWorkspace, type NebulaWorkspaceShip,
+  nebulaJumpAction, nebulaJumpWorkspaceRead, type NebulaEdition, type NebulaJumpReply, type NebulaOutcome,
+  type NebulaWorkspace, type NebulaWorkspaceShip,
 } from '@/lib/nebulaJumpService';
 
 const VISIBLE_PHASES = new Set(['active', 'success', 'failure', 'debrief']);
@@ -13,31 +14,50 @@ function shipName(shipId: string): string {
   return shipId.replace(/-/g, ' ').toUpperCase();
 }
 
-function resultLine(ship: NebulaWorkspaceShip): string {
+const THRESHOLDS: Readonly<Record<NebulaEdition, number>> = { home: 9, deluxe: 8 };
+
+/**
+ * What an open die did (613-A-parity). It names the hidden bonus without its
+ * value: at the table only the facilitator knows the scouting total.
+ */
+function rollExplanation(outcome: NebulaOutcome, edition: NebulaEdition): string {
+  const added = edition === 'home' ? 'the hidden Nebula preparation and earlier losses' : 'the hidden Nebula preparation';
+  const threshold = THRESHOLDS[edition];
+  return outcome === 'reached'
+    ? ` The die plus ${added} made ${threshold} or more.`
+    : ` The die plus ${added} fell short of ${threshold}.`;
+}
+
+function outcomeLine(
+  name: string, outcome: NebulaOutcome, face: number | undefined, fuelSpent: number, edition: NebulaEdition,
+  cycle?: number,
+): string {
+  const when = cycle === undefined ? '' : ` in Cycle ${cycle}`;
+  const result = outcome === 'reached' ? `reached New Eden${when}` : `was lost in the Deep Nebula${when}`;
+  if (face === undefined) return `${name} ${result} // ${fuelSpent} fuel spent.`;
+  return `${name} rolled ${face} and ${result} // ${fuelSpent} fuel spent.${rollExplanation(outcome, edition)}`;
+}
+
+function resultLine(ship: NebulaWorkspaceShip, edition: NebulaEdition): string {
   const name = shipName(ship.shipId);
-  if (ship.result?.outcome === 'reached') {
-    return `${name} reached New Eden in Cycle ${ship.result.cycle} // ${ship.result.fuelSpent} fuel spent.`;
-  }
-  if (ship.result?.outcome === 'lost') {
-    return `${name} was lost in the Deep Nebula in Cycle ${ship.result.cycle} // ${ship.result.fuelSpent} fuel spent.`;
+  if (ship.result) {
+    return outcomeLine(name, ship.result.outcome, ship.result.face, ship.result.fuelSpent, edition, ship.result.cycle);
   }
   if (ship.status === 'destroyed') return `${name} // lost or destroyed.`;
   return `${name} // awaiting long jump.`;
 }
 
-function replyLine(reply: NebulaJumpReply): string {
-  const name = shipName(reply.shipId);
-  return reply.outcome === 'reached'
-    ? `${name} reached New Eden // ${reply.fuelSpent ?? 0} fuel spent.`
-    : `${name} was lost in the Deep Nebula // ${reply.fuelSpent ?? 0} fuel spent.`;
+function replyLine(reply: NebulaJumpReply, edition: NebulaEdition): string {
+  return outcomeLine(shipName(reply.shipId), reply.outcome ?? 'lost', reply.face, reply.fuelSpent ?? 0, edition);
 }
 
 type Pending = Readonly<{ shipId: string; revision: number }>;
 
 /**
  * The crew's Deep Nebula long jump. It shows each fleet-group ship's committed
- * outcome and paid fuel; the server's die and the private modifiers never
- * reach this console.
+ * outcome, the die face it rolled in the open and its paid fuel
+ * (613-A-parity); the private scouting bonus, earlier-loss count and total
+ * never reach this console.
  */
 export default function NebulaJumpPanel() {
   const commands = useCommandClient();
@@ -54,6 +74,7 @@ export default function NebulaJumpPanel() {
   const [error, setError] = useState('');
   const [retry, setRetry] = useState<Pending>();
   const [busy, setBusy] = useState(false);
+  const edition: NebulaEdition = workspace?.edition ?? 'home';
 
   const reload = useCallback(async () => {
     const outcome = await commands.read(nebulaJumpWorkspaceRead());
@@ -80,30 +101,41 @@ export default function NebulaJumpPanel() {
       setRetry(undefined);
       setMessage(outcome.reply.status === 'stale'
         ? 'This ship changed before the long jump. Review its current state, then choose again.'
-        : replyLine(outcome.reply));
+        : replyLine(outcome.reply, edition));
       await reload();
     } catch (cause) {
       setError(caughtErrorMessage(cause));
     } finally {
       setBusy(false);
     }
-  }, [commands, reload]);
+  }, [commands, reload, edition]);
 
   if (!visible) return null;
   const coordinate = workspace?.coordinate;
 
   return (
-    <section className="candidate-reveal-panel cic-frame" aria-label="Deep Nebula long jump">
+    <section className="candidate-reveal-panel nebula-jump-panel cic-frame" aria-label="Deep Nebula long jump">
       <p className="ship-resources__eyebrow">O // Deep Nebula{coordinate ? ` // ${coordinate}` : ''}</p>
       <p>Each ship makes one long jump into the Deep Nebula. Its committed result is final.</p>
       {workspace && <p>{workspace.edition === 'deluxe'
-        ? 'Deluxe rules // one die plus the fleet\u2019s Nebula preparation reaches New Eden on 8 or more. Earlier losses add nothing.'
-        : 'Home rules // one die plus the fleet\u2019s Nebula preparation reaches New Eden on 9 or more. Each ship already lost here adds 1.'}</p>}
+        ? 'Deluxe rules // each ship rolls one die in the open. The die plus the fleet\u2019s Nebula preparation must make 8 or more to reach New Eden; earlier losses add nothing. Otherwise the ship and its people are lost.'
+        : 'Home rules // each ship rolls one die in the open. The die plus the fleet\u2019s Nebula preparation, plus 1 for each ship already lost here, must make 9 or more to reach New Eden. Otherwise the ship and its people are lost.'}</p>}
+      {workspace && (
+        <aside role="note" aria-labelledby="nebula-preparation-heading">
+          <p id="nebula-preparation-heading" className="ship-resources__eyebrow">Nebula preparation</p>
+          <p>
+            Each scouting mission flown into this nebula adds 1 to every ship’s roll here.
+            {' '}A mission costs a scout’s scan for that cycle: the Starlight, Hummingbird, Endeavour or Comms Officer.
+            {' '}The facilitator keeps the fleet’s bonus hidden until you jump, because a Wolf agent could lie about scanning.
+            {' '}Scout enough and every ship gets through.
+          </p>
+        </aside>
+      )}
       {workspace && (
         <ul>
           {workspace.ships.map((ship) => (
             <li key={ship.shipId}>
-              <span>{resultLine(ship)}</span>
+              <span>{resultLine(ship, edition)}</span>
               {ship.shipId === ownShipId && !ship.result && ship.blocker && <span> {ship.blocker}</span>}
               {ship.shipId === ownShipId && ship.canAttempt && ship.revision !== undefined && !retry && (
                 <button

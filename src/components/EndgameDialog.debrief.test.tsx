@@ -69,6 +69,25 @@ it('#600 names the Deep Nebula route for a Nebula debrief', () => {
   expect(dialog).not.toHaveTextContent('CANDIDATE // O');
 });
 
+// 613-A-parity: each ship's Deep Nebula die is rolled in the open, so a crew's
+// debrief explains the face it reads; the scouting bonus stays unexplained by number.
+it('explains what each open Deep Nebula die did in the crew\'s debrief', () => {
+  useSessionStore.getState().setSession({ id: 's1', phase: 'debrief', debriefSnapshot: {
+    ...candidateDebrief,
+    outcome: { ...candidateDebrief.outcome, candidateCode: 'O' },
+    candidate: { code: 'O', groups: [{ requirements: [], losses: [], humanCalls: [],
+      rolls: [{ id: 'aegis', result: 'success' }, { id: 'aegis-die', face: 5, result: 'success' }],
+      path: [{ action: 'nebula-jump', result: 'reached', shipId: 'aegis', fuelSpent: 4 }] }] },
+  } } as never);
+  render(<main><EndgameDialog /></main>);
+
+  const rolls = within(screen.getByRole('region', { name: 'Deep Nebula route' })).getByRole('region', { name: 'Server rolls' });
+  expect(rolls).toHaveTextContent('Aegis die — success // face 5');
+  expect(rolls).toHaveTextContent('Each ship rolled one die in the open. The die plus the fleet\u2019s hidden Nebula preparation ' +
+    '(1 for each scouting mission flown into the nebula), and under Home rules 1 for each ship already lost there, ' +
+    'decided whether it reached New Eden.');
+});
+
 it('E1.1 shows a result without inventing a route when the reader has no entitled candidate detail', () => {
   const { candidate: _candidate, ...publicOnly } = candidateDebrief;
   void _candidate;

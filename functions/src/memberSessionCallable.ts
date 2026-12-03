@@ -5,6 +5,8 @@ import { navigationStateDocumentPath } from './navigationProjection';
 import { isPursuitEmergencyWindowAuthority } from './pursuitEmergencyWindow';
 import { sessionDebriefProjection } from './sessionDebrief';
 import { fleetGroupRecord } from './fleetGroups';
+import { NEBULA_EDITION_RULES, parseNebulaJumpState, type NebulaEdition } from './nebulaJump';
+import { parseShipActionClosure } from './shipActionClosures';
 
 function wire(value: unknown): unknown {
   if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {
@@ -15,24 +17,37 @@ function wire(value: unknown): unknown {
   return value;
 }
 
+interface DebriefReaderScope {
+  readonly groupId: string;
+  readonly vesselIds: readonly string[];
+  readonly debriefAudit?: boolean;
+  readonly awaitingPlacement?: boolean;
+}
+
 /**
  * The immutable debrief, audience-filtered on the server to the reader's own
- * group and vessels. Only the original GM's closed-history read is an audit;
- * a live GM reads the facilitator record directly under its own rules.
+ * group and vessels, with its own group's open die faces (613-A-parity). A
+ * GM's read is the facilitator audit (every group's faces): live, in any phase
+ * whose session holds a `debriefSnapshot`, for a connected GM (#613), or the
+ * original GM's closed-history read. The caller checks the GM role in the same transaction.
  */
-function readerDebrief(session: DocumentSnapshot,
-  scope: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly debriefAudit?: boolean }) {
-  return sessionDebriefProjection(session.get('debriefSnapshot'), {
+function readerDebrief(session: DocumentSnapshot, scope: DebriefReaderScope) {
+  const debrief = sessionDebriefProjection(session.get('debriefSnapshot'), {
     groupId: scope.groupId, vesselIds: scope.vesselIds, ...(scope.debriefAudit === true ? { gm: true } : {}),
   });
+  // #654: a member held for placement belongs to no part, so reads none of the
+  // holding group's candidate results: no requirements, rolls, losses or path.
+  if (!debrief || scope.awaitingPlacement !== true || !debrief.candidate) return debrief;
+  return { ...debrief, candidate: { ...(debrief.candidate as Record<string, unknown>), groups: [] } };
 }
 
 /** Attach the debrief for the same vessels the projection entitled (its own group's ships and small craft). */
-function withReaderDebrief(session: DocumentSnapshot, projected: Record<string, unknown>, groupId: string) {
+function withReaderDebrief(session: DocumentSnapshot, projected: Record<string, unknown>, groupId: string,
+  debriefAudit: boolean, awaitingPlacement: boolean) {
   const projectedScope = projected.memberSessionScope as { readonly vesselIds?: unknown } | undefined;
   const vesselIds = Array.isArray(projectedScope?.vesselIds)
     ? projectedScope.vesselIds.filter((id): id is string => typeof id === 'string') : [];
-  const debriefSnapshot = readerDebrief(session, { groupId, vesselIds });
+  const debriefSnapshot = readerDebrief(session, { groupId, vesselIds, debriefAudit, awaitingPlacement });
   return debriefSnapshot ? { ...projected, debriefSnapshot } : projected;
 }
 
@@ -41,8 +56,7 @@ function withReaderDebrief(session: DocumentSnapshot, projected: Record<string, 
  * and the reader's audience-filtered debrief. No operational, private or join
  * state survives closure into this read.
  */
-function closedHistorySession(session: DocumentSnapshot, sessionId: string,
-  scope: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly debriefAudit?: boolean }) {
+function closedHistorySession(session: DocumentSnapshot, sessionId: string, scope: DebriefReaderScope) {
   const projected = memberSessionProjection({ id: sessionId, gameOutcome: session.get('gameOutcome') }, scope);
   const debriefSnapshot = readerDebrief(session, scope);
   const integer = (key: string) => Number.isSafeInteger(session.get(key)) ? { [key]: session.get(key) as number } : {};
@@ -58,6 +72,37 @@ function closedHistorySession(session: DocumentSnapshot, sessionId: string,
     ...(projected.gameOutcome !== undefined ? { gameOutcome: projected.gameOutcome } : {}),
     ...(debriefSnapshot ? { debriefSnapshot } : {}),
   }) as Record<string, unknown>;
+}
+
+/**
+ * The ship a crew member is leaving after it was lost in the Deep Nebula, when
+ * that ship is still one of the reader's own vessels: the loss screen then
+ * shows the face the crew rolled in the open (613-A-parity).
+ */
+function nebulaLossShipId(session: DocumentSnapshot, actor: DocumentSnapshot,
+  vesselIds: readonly string[]): string | undefined {
+  const escape = actor.get('escapeState') as { readonly shipId?: unknown } | undefined;
+  const shipId = typeof escape?.shipId === 'string' ? escape.shipId : undefined;
+  if (actor.get('role') !== 'player' || !shipId || !vesselIds.includes(shipId)) return undefined;
+  const closures = session.get('shipActionClosures') as Record<string, unknown> | undefined;
+  return parseShipActionClosure(closures?.[shipId])?.reason === 'lost-in-nebula' ? shipId : undefined;
+}
+
+/**
+ * The lost ship's open die face and the printed rules edition it was rolled
+ * under. The scouting bonus, earlier losses and total stay on the server. A
+ * malformed attempt record shows no face rather than failing the member read.
+ */
+function memberNebulaLoss(stored: DocumentSnapshot, shipId: string) {
+  let attempt;
+  try {
+    attempt = parseNebulaJumpState(stored.exists ? stored.data() : undefined).attempts[shipId];
+  } catch {
+    return undefined;
+  }
+  const edition = (Object.keys(NEBULA_EDITION_RULES) as NebulaEdition[])
+    .find(key => NEBULA_EDITION_RULES[key].threshold === attempt?.threshold);
+  return attempt?.outcome === 'lost' && edition ? { shipId, face: attempt.die, edition } : undefined;
 }
 
 /** Whether the fleet is split, and the reader's whole group and its lineage, read with the same snapshot. */
@@ -120,6 +165,12 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
       } catch {
         throw new HttpsError('permission-denied', 'Current fleet membership is unavailable.');
       }
+      // #649/#654: a mid-split joiner with no role waits in a holding area and
+      // belongs to no part: no ships, no part's broadcasts and no part's records,
+      // live or after the session closes.
+      const awaitingPlacement = scope.groupId !== 'gm' && session.get('fleetPartitionRevision') !== undefined &&
+        isUnplacedSplitJoiner(actor.data(), groups.docs.length > 1);
+      if (awaitingPlacement) scope = { ...scope, vesselIds: [], awaitingPlacement: true };
       if (closedHistory) {
         return {
           type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
@@ -129,11 +180,6 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         };
       }
       if (!Array.isArray(scope.vesselIds)) throw new HttpsError('failed-precondition', 'Session roster is unavailable.');
-      // #649/#654: a mid-split joiner with no role waits in a holding area and
-      // belongs to no part: no ships, no part's broadcasts and no part's records.
-      const awaitingPlacement = scope.groupId !== 'gm' && session.get('fleetPartitionRevision') !== undefined &&
-        isUnplacedSplitJoiner(actor.data(), groups.docs.length > 1);
-      if (awaitingPlacement) scope = { ...scope, vesselIds: [], awaitingPlacement: true };
       const craftIds = scope.vesselIds.length === 0 ? [] : departures.docs.flatMap(departure =>
         departure.get('fleetGroupId') === scope.groupId &&
         ['requested', 'in-transit'].includes(String(departure.get('status')))
@@ -148,20 +194,25 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         pursuitEmergencyGroupIds = isPursuitEmergencyWindowAuthority(authority) ? [...authority.groupIds]
           : groups.docs.length > 1 ? [] : undefined;
       }
+      const lostShipId = nebulaLossShipId(session, actor, scope.vesselIds);
+      const nebulaLoss = lostShipId
+        ? memberNebulaLoss(await tx.get(db.doc(`sessions/${sessionId}/serverState/nebulaJumps`)), lostShipId)
+        : undefined;
       const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid'),
         ...(session.get('dradisContactGroupId') !== undefined
           ? { dradisContactGroupId: session.get('dradisContactGroupId') } : {}),
         ...(pursuitEmergencyGroupIds ? { pursuitEmergencyGroupIds } : {}) };
+      const projected = withReaderDebrief(session, wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
+        presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
+        ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId),
+        ...(awaitingPlacement ? { fleetGroupVesselIds: [] } : {}) })) as Record<string, unknown>,
+      scope.groupId, actor.get('role') === 'gm', awaitingPlacement);
       return {
         type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
         connectionGeneration: actor.get('connectionGeneration') ?? 1,
         assignedRoleId: actor.get('assignedRoleId') ?? null,
         activeConsoleRoleId: actor.get('activeConsoleRoleId') ?? null,
-        session: withReaderDebrief(session, wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
-          presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
-          ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId),
-          ...(awaitingPlacement ? { fleetGroupVesselIds: [] } : {}) })) as Record<string, unknown>,
-        scope.groupId),
+        session: nebulaLoss ? { ...projected, currentMemberNebulaLoss: nebulaLoss } : projected,
       };
     }, { readOnly: true });
   };

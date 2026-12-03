@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import {
   link,
   mkdir,
@@ -618,13 +618,44 @@ export function pruneDeadReservations(state, isAlive = processIsAlive) {
 }
 
 /**
+ * A worktree counts as gone only when `lstat` reports ENOENT. Any other error
+ * (EACCES, I/O) keeps its row, with a warning. A path on an ejected or
+ * unmounted volume reports ENOENT on macOS and Linux, so that row is pruned
+ * and may be handed to another checkout; after a remount both name the same
+ * ports, and the second emulator start fails on the busy port.
+ */
+export function worktreeMayExist(worktree) {
+  try {
+    lstatSync(worktree);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    console.warn(`Keeping the emulator row of ${worktree}: cannot tell whether it exists (${error?.code ?? error}).`);
+    return true;
+  }
+}
+
+/**
  * A configured row is owned by its worktree, not by a coordination entry or a
  * live process: a starter may hold it before either exists. Unrelated registry
  * writes retire a row only once its worktree is gone and nothing reserves it.
  */
-export function pruneOrphanedConfigurations(state, worktreeExists = existsSync) {
+export function pruneOrphanedConfigurations(state, worktreeExists = worktreeMayExist) {
   const reserved = new Set((state.reservations ?? []).map((reservation) => reservation.worktree));
   return { ...state, configurations: (state.configurations ?? []).filter((configuration) => reserved.has(configuration.worktree) || worktreeExists(configuration.worktree)) };
+}
+
+/**
+ * Drop, in place, every configured row whose worktree directory is gone and
+ * that no live process reserves; `onPrune` receives `{ slot, worktree }` for each.
+ */
+function pruneRemovedWorktreeRows(state, onPrune = () => {}, worktreeExists = worktreeMayExist) {
+  const kept = pruneOrphanedConfigurations(state, worktreeExists).configurations;
+  for (const configuration of state.configurations ?? []) {
+    if (!kept.includes(configuration)) onPrune({ slot: configuration.slot, worktree: configuration.worktree });
+  }
+  state.configurations = kept;
+  return state;
 }
 
 export async function readCoordinationState(filePath = coordinationFilePath()) {
@@ -828,7 +859,8 @@ function coordinationReservations(state) {
 function reservationBlocksSlot(reservation, request) {
   if (reservation.slot !== request.slot) return false;
   if (reservation.worktree !== request.worktree) return true;
-  if (reservation.kind === 'configuration' && request.kind === 'configuration') return true;
+  // A worktree's own configured row never blocks it: configuring replaces
+  // that row, and its own launches run inside it.
   if (reservation.kind === 'configuration') return false;
   if (reservation.kind === 'vite' || request.kind === 'vite') return reservation.kind === request.kind;
   return true;
@@ -882,10 +914,14 @@ function occupiedPortsReason(ports) {
  * `unusableSlots` maps a row to the reason it is never chosen; `onSkip`
  * receives `{ slot, reason }` for each unusable or listening row passed over.
  */
-export async function reserveAvailableConfiguredEmulatorSlot({ filePath = coordinationFilePath(), preferredSlot, worktree = process.cwd(), availableSlots = Array.from({ length: EMULATOR_SLOT_COUNT }, (_, slot) => slot), portsForSlot = (slot) => [...Object.values(emulatorPortsForSlot(slot)), vitePortForSlot(slot)], portCheck = isPortFree, unusableSlots = {}, onSkip = () => {} }) {
+export async function reserveAvailableConfiguredEmulatorSlot({ filePath = coordinationFilePath(), preferredSlot, worktree = process.cwd(), availableSlots = Array.from({ length: EMULATOR_SLOT_COUNT }, (_, slot) => slot), portsForSlot = (slot) => [...Object.values(emulatorPortsForSlot(slot)), vitePortForSlot(slot)], portCheck = isPortFree, unusableSlots = {}, onSkip = () => {}, onPrune }) {
   return withCoordinationLock(filePath, async () => {
-    const state = pruneDeadReservations(await readStateUnlocked(filePath));
-    for (const slot of [preferredSlot, ...availableSlots].filter((candidate, index, all) => Number.isInteger(candidate) && all.indexOf(candidate) === index)) {
+    const state = pruneRemovedWorktreeRows(pruneDeadReservations(await readStateUnlocked(filePath)), onPrune);
+    // Without a preferred row, a worktree keeps the row it already owns.
+    const ownedSlot = preferredSlot === undefined
+      ? (state.configurations ?? []).find((candidate) => candidate.worktree === worktree && availableSlots.includes(candidate.slot))?.slot
+      : undefined;
+    for (const slot of [preferredSlot, ownedSlot, ...availableSlots].filter((candidate, index, all) => Number.isInteger(candidate) && all.indexOf(candidate) === index)) {
       if (coordinationReservations(state).some((reservation) => reservationBlocksSlot(reservation, { slot, worktree, kind: 'configuration' }))) continue;
       if (Object.hasOwn(unusableSlots, slot)) {
         onSkip({ slot, reason: unusableSlots[slot] });
@@ -920,6 +956,40 @@ export async function releaseConfiguredEmulatorSlot(configuration, filePath = co
       && !coordinationReservations(state).some((candidate) => candidate.slot === displaced.slot && candidate.worktree !== displaced.worktree)
     ) state.configurations.push(displaced);
     await writeStateUnlocked(filePath, state);
+  });
+}
+
+/**
+ * Release, on request, the configured row of a worktree that still exists,
+ * such as a finished lane kept on disk. Refuses while any live process from
+ * that worktree still holds an emulator reservation. Returns the rows removed.
+ */
+function realpathOrSelf(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * Release the rows registered to `worktree`, matched by real path so a
+ * symlinked or differently spelled path names the same checkout. Each
+ * released row reports the worktree path the registry recorded for it.
+ */
+export async function releaseWorktreeConfiguration({ filePath = coordinationFilePath(), worktree = process.cwd() } = {}) {
+  return withCoordinationLock(filePath, async () => {
+    const state = pruneDeadReservations(await readStateUnlocked(filePath));
+    const target = realpathOrSelf(worktree);
+    const sameWorktree = (path) => path === worktree || realpathOrSelf(path) === target;
+    const running = (state.reservations ?? []).filter((reservation) => sameWorktree(reservation.worktree));
+    if (running.length) {
+      throw new Error(`Cannot release the emulator row of ${worktree}: ${running.map((reservation) => `${reservation.kind} on slot ${reservation.slot}`).join(', ')} still running. Stop it first.`);
+    }
+    const released = (state.configurations ?? []).filter((configuration) => sameWorktree(configuration.worktree));
+    state.configurations = (state.configurations ?? []).filter((configuration) => !sameWorktree(configuration.worktree));
+    await writeStateUnlocked(filePath, state);
+    return released.map(({ slot, worktree: owner }) => ({ slot, worktree: owner }));
   });
 }
 
@@ -1414,13 +1484,130 @@ export async function validateCoordinationEntry(filePath, options = {}) {
   return recordValidation(validation);
 }
 
+async function laneBranchSha(entry, options, cwd) {
+  const resolveCommit = async (candidate) => {
+    try {
+      return await runGit(['rev-parse', '--verify', `${candidate}^{commit}`], cwd);
+    } catch {
+      return null;
+    }
+  };
+  const localSha = await resolveCommit(`refs/heads/${entry.branchName}`);
+  const originSha = await resolveCommit(`refs/remotes/origin/${entry.branchName}`);
+  // A removed worktree leaves its local ref behind; when origin's ref has moved
+  // on, the two disagree about the commit that landed, and neither is taken.
+  if (localSha && originSha && localSha !== originSha) {
+    throw new Error(`Cannot finish coordination entry ${entry.id} as landed: ${entry.branchName} (${localSha}) differs from `
+      + `origin/${entry.branchName} (${originSha}); delete or update the stale ref so one commit names what landed.`);
+  }
+  const refSha = localSha ?? originSha;
+  const supplied = text(options['branch-sha']);
+  if (supplied) {
+    // --branch-sha stands in for the lane's refs only once both are gone.
+    const suppliedSha = await resolveCommit(supplied);
+    if (!suppliedSha) throw new Error(`Cannot finish coordination entry ${entry.id} as landed: --branch-sha ${supplied} is not a commit here.`);
+    if (refSha && suppliedSha !== refSha) {
+      throw new Error(`Cannot finish coordination entry ${entry.id} as landed: --branch-sha ${suppliedSha} differs from ${entry.branchName} (${refSha}), which still exists; omit --branch-sha.`);
+    }
+    return suppliedSha;
+  }
+  if (refSha) return refSha;
+  // The validated commit is not taken as the landed one: later commits may
+  // have landed after it, and the record, profile and receipt would then name
+  // the earlier commit.
+  throw new Error(`Cannot finish coordination entry ${entry.id} as landed: branch ${entry.branchName} is gone; pass --branch-sha <sha> with the commit that landed.`);
+}
+
+/**
+ * Derive the removed lane's validation profile from its own diff
+ * (`startBranchSha...branchSha`), as `readReleaseState` does for a live
+ * checkout. Refuse when the diff cannot be read: without it this checkout
+ * cannot tell whether the lane needed an exact-head security review.
+ */
+async function removedLaneValidationProfile(entry, branchSha, cwd) {
+  const start = text(entry.startBranchSha);
+  const cannotDerive = (reason) => new Error(
+    `Cannot finish coordination entry ${entry.id} as landed: cannot derive its validation profile (${reason}), ` +
+    'so this checkout cannot confirm the checks and review receipt it needs.',
+  );
+  if (!start) throw cannotDerive('it records no startBranchSha');
+  let output;
+  try {
+    output = await runGit(['diff', '--name-only', `${start}...${branchSha}`], cwd);
+  } catch {
+    throw cannotDerive(`the diff ${start}...${branchSha} cannot be read here`);
+  }
+  const changedFiles = output.split('\n').map(normalizePath).filter(Boolean);
+  return deriveValidationProfile({ changedFiles, repositoryDirectory: cwd });
+}
+
+/**
+ * Hold a removed lane to what a normal landed finish requires: a passing
+ * validation at the landed commit and, when its derived or recorded profile
+ * needs one, the exact-head independent security review receipt.
+ */
+async function requireRemovedLaneValidation(entry, branchSha, cwd) {
+  const profile = await removedLaneValidationProfile(entry, branchSha, cwd);
+  if (entry.validation?.passed !== true || entry.validation.commitSha !== branchSha) {
+    throw new Error(
+      `Cannot finish coordination entry ${entry.id} as landed: it has no passing validation (coordination:validate) recorded at ${branchSha}, ` +
+      'and its worktree is gone. Validate that commit from a checkout of the lane branch, then finish.',
+    );
+  }
+  const requiresExactSecurityReview =
+    profile.reviewReceiptKind === 'exact-head-independent-security-review' ||
+    entry.validation.profile?.reviewReceiptKind === 'exact-head-independent-security-review';
+  if (!requiresExactSecurityReview) return;
+  try {
+    parseIndependentSecurityReviewReceipt(entry.validation.review, branchSha);
+  } catch (error) {
+    throw new Error(
+      `Cannot finish coordination entry ${entry.id} as landed: its changes need the exact-head independent security review receipt for ${branchSha}, ` +
+      `and none valid is recorded. ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/**
+ * Record a lane whose worktree has been removed as landed, from any checkout
+ * of the same repository, once main contains its branch (for example through
+ * an integration branch). It does not re-run the lane's validation plan, but
+ * it requires the same recorded validation and review receipt a normal
+ * landed finish does.
+ */
+async function finishRemovedLaneAsLanded(entry, options, cwd) {
+  const outcome = text(options.outcome, 'landed');
+  if (outcome !== 'landed') throw new Error(`Cannot finish coordination entry ${entry.id} as ${outcome}: its worktree ${entry.worktree} is gone, so only a landed branch can be recorded from another checkout.`);
+  if (entry.repositoryIdentity) {
+    const identity = resolve(await runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd));
+    if (identity !== entry.repositoryIdentity) throw new Error(`Cannot finish coordination entry ${entry.id} from ${cwd}: it belongs to repository ${entry.repositoryIdentity}.`);
+  }
+  const branchSha = await laneBranchSha(entry, options, cwd);
+  const main = await readMainRef(cwd);
+  if (!(await gitIsAncestor(branchSha, main.sha, cwd))) {
+    throw new Error(`Cannot finish coordination entry ${entry.id} as landed: ${main.ref} (${main.sha}) does not contain ${entry.branchName} (${branchSha}).`);
+  }
+  await requireRemovedLaneValidation(entry, branchSha, cwd);
+  entry.status = 'complete'; entry.outcome = 'landed'; entry.completedAt = isoNow();
+  if (text(options.result)) entry.result = text(options.result);
+  entry.finalBranchName = entry.branchName; entry.finalBranchSha = branchSha; entry.mainSha = main.sha;
+  entry.landedFromCheckout = { checkout: cwd, mainRef: main.ref };
+  return entry;
+}
+
 export async function finishCoordinationEntry(filePath, options = {}) {
   if (!options.id) throw new Error('coordination finish requires --id <entry-id>.');
   return withCoordinationLock(filePath, async () => {
     const state = await readStateUnlocked(filePath); const entry = state.entries.find((candidate) => candidate.id === options.id);
     if (!entry) throw new Error(`No coordination entry found for ${options.id}.`);
     if (entry.status !== 'active') throw new Error(`Coordination entry ${entry.id} is already ${text(entry.status, 'historical')}.`);
-    if (entry.worktree !== process.cwd()) throw new Error(`Cannot finish coordination entry ${entry.id} from ${process.cwd()}; it belongs to ${entry.worktree}.`);
+    const cwd = options.cwd ?? process.cwd();
+    if (entry.worktree !== cwd) {
+      if (worktreeMayExist(entry.worktree)) throw new Error(`Cannot finish coordination entry ${entry.id} from ${cwd}; it belongs to ${entry.worktree}, which still exists (or cannot be checked). Finish it from that checkout.`);
+      const landed = await finishRemovedLaneAsLanded(entry, options, cwd);
+      await writeStateUnlocked(filePath, state);
+      return landed;
+    }
     const outcome = text(options.outcome, 'landed'); if (!['landed', 'preserved', 'discarded'].includes(outcome)) throw new Error('coordination finish outcome must be landed, preserved, or discarded.');
     const release = options.release ?? await readReleaseState({ cwd: process.cwd(), startBranchSha: entry.startBranchSha, validation: entry.validation });
     if (outcome === 'landed') {

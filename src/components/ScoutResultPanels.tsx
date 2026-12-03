@@ -90,7 +90,8 @@ export function ScoutResultPanel({ report, result = null, note = null, loading =
           ? <p className="scout-result-panel__note">Discovery note saved for this station.</p>
           : <p className="scout-result-panel__note">Checking the saved discovery note…</p>}
         {matchingResult.systemFact.code === 'O' && <p className="scout-result-panel__hint">
-          Deep Nebula scouting recorded. The facilitator keeps the jump benefit private.
+          Deep Nebula scouting recorded. It adds 1 to the fleet’s Nebula preparation: every ship’s
+          long-jump roll into this nebula. The facilitator keeps the bonus hidden until you jump.
         </p>}
       </div>}
     </section>
