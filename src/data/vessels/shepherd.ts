@@ -1,9 +1,10 @@
 import rosal from '@/assets/flags/rosal.png';
+import { SHIP_NAMES } from '../shipNames';
 import { defineShip } from './templates';
 
 export default defineShip({
   id: 'shepherd',
-  name: 'Shepherd',
+  name: SHIP_NAMES.shepherd,
   vesselType: 'Supply vessel',
   nation: 'Rosal',
   nationShort: 'ROSAL',

@@ -1,10 +1,11 @@
 import { AEGIS_ROLE_CONSOLES } from '../aegisConsoles';
 import icn from '@/assets/flags/icn.png';
+import { SHIP_NAMES } from '../shipNames';
 import { defineShip } from './templates';
 
 export default defineShip({
   id: 'aegis',
-  name: 'AEGIS',
+  name: SHIP_NAMES.aegis,
   vesselType: 'Battleship / carrier',
   nation: 'Interstellar Council Service Navy',
   nationShort: 'ICN',

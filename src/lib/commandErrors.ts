@@ -1,4 +1,4 @@
-import { SHIPS } from '@/data/ships';
+import { shipDisplayName } from '@/data/shipNames';
 /**
  * Stable client-facing classification for callable command failures.
  *
@@ -183,7 +183,7 @@ function pursuitEmergencyPauseMessage(cause: unknown): string | undefined {
   if (rawCode(cause) !== 'failed-precondition' || value?.reason !== 'pursuit-emergency-window') return undefined;
   const ids = (value as { readonly pausedShipIds?: unknown }).pausedShipIds;
   const names = Array.isArray(ids) && ids.length > 0
-    ? ids.map(id => typeof id === 'string' ? SHIPS.find(ship => ship.id === id)?.name : undefined)
+    ? ids.map(id => typeof id === 'string' ? shipDisplayName(id) : undefined)
     : undefined;
   if (!names || names.some(name => name === undefined)) return `${PURSUIT_EMERGENCY_PAUSE}.`;
   const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
