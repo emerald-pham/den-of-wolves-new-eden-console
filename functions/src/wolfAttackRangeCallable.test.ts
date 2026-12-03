@@ -68,6 +68,7 @@ import {
   getWolfEscortRangeActionChoice,
   commitWolfEscortRangeActionChoice,
   getAegisEnrichedWarheadChoice,
+  getAegisCommandAndControl,
   commitAegisEnrichedWarheadChoice,
   assignWolfRangeTargets,
   getAegisFighterWingLaunch,
@@ -3862,6 +3863,66 @@ it('refuses any other AEGIS role the Battle Sheet when the Admiral operates it (
     expectedTurn: 1, expectedRevision: 4, choice: 'pass' }, 'wc-1'))).rejects.toMatchObject({ code: 'permission-denied' });
   expect(testState.update).not.toHaveBeenCalled();
 });
+
+// #660 risk review 1, S3: a caller who is not an active player hears one fixed
+// Battle Sheet refusal, so it cannot learn whether an Executive Officer is
+// seated; a member off the console still hears which console operates it now.
+const battleSheetCallables = [
+  ['getAegisCommandAndControl', () => getAegisCommandAndControl, { sessionId: 's1' }],
+  ['applyAegisCommandAndControl', () => applyAegisCommandAndControl, { sessionId: 's1', requestId: 'sheet-cnc',
+    expectedTurn: 1, expectedRevision: 4, rosterIndex: 0 }],
+  ['passAegisCommandAndControl', () => passAegisCommandAndControl, { sessionId: 's1', requestId: 'sheet-cnc-pass',
+    expectedTurn: 1, expectedRevision: 4 }],
+  ['getAegisEnrichedWarheadChoice', () => getAegisEnrichedWarheadChoice, { sessionId: 's1' }],
+  ['commitAegisEnrichedWarheadChoice', () => commitAegisEnrichedWarheadChoice, { sessionId: 's1',
+    requestId: 'sheet-enrich', expectedTurn: 1, expectedRevision: 4, choice: 'pass' }],
+  ['getWolfRangeActionChoice', () => getWolfRangeActionChoice, { sessionId: 's1' }],
+  ['commitWolfRangeActionChoice', () => commitWolfRangeActionChoice, { sessionId: 's1', requestId: 'sheet-range',
+    expectedTurn: 1, expectedRevision: 4, range: 'long-range', actionIds: [] }],
+  ['assignWolfRangeTargets', () => assignWolfRangeTargets, { sessionId: 's1', requestId: 'sheet-assign',
+    expectedTurn: 1, expectedRevision: 4, range: 'long-range',
+    assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }] }],
+  ['commitWolfBoardingSpecialChoice', () => commitWolfBoardingSpecialChoice, { sessionId: 's1',
+    requestId: 'sheet-reroll', expectedTurn: 1, expectedRevision: 4,
+    choice: { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: [] } }],
+] as const;
+
+const battleSheetOutsiders = [
+  ['a caller with no player record', 'stranger', undefined],
+  ['a kicked former member', 'former-member', { uid: 'former-member', role: 'player', connected: true,
+    assignedRoleId: 'quartermaster', fleetGroupId: 'fleet-1', kickedAt: '2026-10-02T11:00:00.000Z' }],
+  ['a disconnected member', 'away-member', { uid: 'away-member', role: 'player', connected: false,
+    assignedRoleId: 'quartermaster', fleetGroupId: 'fleet-1' }],
+] as const;
+
+it.each(battleSheetCallables.flatMap(([name, handler, data]) =>
+  battleSheetOutsiders.map(([who, uid, record]) => [name, who, handler, data, uid, record] as const)))(
+  '%s refuses %s with one refusal whether or not an Executive Officer is seated (#660)',
+  async (name, _who, handler, data, uid, record) => {
+    if (record) put(`sessions/s1/players/${uid}`, record);
+    const refusalWithExecutiveOfficer = await handler().run(request(data, uid)).then(() => undefined, (error: Error & { code: string }) =>
+      ({ code: error.code, message: error.message }));
+    admiralOperatesBattleSheet();
+    const refusalWithAdmiral = await handler().run(request(data, uid)).then(() => undefined, (error: Error & { code: string }) =>
+      ({ code: error.code, message: error.message }));
+    expect(refusalWithExecutiveOfficer).toEqual({ code: 'permission-denied',
+      message: name === 'commitWolfBoardingSpecialChoice' && !record ? 'Join the session first.'
+        : 'The active AEGIS Battle Sheet console is required.' });
+    expect(refusalWithAdmiral).toEqual(refusalWithExecutiveOfficer);
+    expect(testState.update).not.toHaveBeenCalled();
+  });
+
+it.each(battleSheetCallables.filter(([name]) => name !== 'commitWolfBoardingSpecialChoice'))(
+  '%s still tells a member off the console which console operates the Battle Sheet now (#660)',
+  async (_name, handler, data) => {
+    seatAegisPlayer('wc-1', 'wing-commander');
+    await expect(handler().run(request(data, 'wc-1'))).rejects.toMatchObject({ code: 'permission-denied',
+      message: 'The active AEGIS Executive Officer console is required.' });
+    admiralOperatesBattleSheet();
+    await expect(handler().run(request(data, 'wc-1'))).rejects.toMatchObject({ code: 'permission-denied',
+      message: 'The active AEGIS Admiral console is required while no Executive Officer is seated.' });
+    expect(testState.update).not.toHaveBeenCalled();
+  });
 
 it('hands the Battle Sheet to the Admiral once the Executive Officer seat is vacated mid-attack (#628)', async () => {
   seatAegisPlayer('admiral-1', 'admiral');
