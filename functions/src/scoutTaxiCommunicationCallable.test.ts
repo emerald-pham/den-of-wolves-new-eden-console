@@ -205,6 +205,26 @@ it('atomically taxis fuel only between current groups and reconciles an exact re
   expect(committedWrites).toBeGreaterThan(0);
 });
 
+it('taxis fuel between ships a Wolf attack spares, and holds a taxi into the attacked part (#651)', async () => {
+  Object.assign(mock.documents.get('sessions/s1')!, { fleetPartitionRevision: 1, maintenanceCycles: {
+    quellon: { turn: 3, step: 7, revision: 1, results: {}, charges: [], refuelled: ['hummingbird'] },
+  }, shuttleFuelled: { hummingbird: true }, shipResources: {
+    quellon: { ore: 0, fuel: 4, food: 10, water: 8, materials: 12 },
+    shepherd: { ore: 0, fuel: 1, food: 10, water: 8, materials: 12 },
+  } });
+  Object.assign(mock.documents.get('sessions/s1/serverState/navigation')!, { shipGalacticCoordinates: {
+    aegis: '0000', quellon: '0000', shepherd: '5143',
+  } });
+  declareSplitAttack(['shepherd']);
+  await expect(calls.sendScoutTaxiTransfer.run(request({ ...transferData, requestId: 'held-taxi' })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.writes).not.toHaveBeenCalled();
+
+  declareSplitAttack(['aegis']);
+  await expect(calls.sendScoutTaxiTransfer.run(request(transferData)))
+    .resolves.toMatchObject({ status: 'committed', kind: 'fuel', targetShipId: 'shepherd', units: 2 });
+});
+
 it.each([
   ['wrong actor', transferData, 'wing'],
   ['stale navigation', { ...transferData, expectedNavigationRevision: 1 }, 'explorer'],
@@ -381,6 +401,29 @@ it('delivers one separate courier note and consumes exactly one shared scouting 
   await expect(calls.readFleetGroupMessages.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }))).rejects.toMatchObject({ code: 'permission-denied' });
   await expect(calls.sendFleetGroupMessage.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1', requestId: 'ordinary-cross', text: 'Forbidden' })))
     .rejects.toMatchObject({ code: 'permission-denied' });
+});
+
+// #651: a Wolf attack on one part of a split fleet restricts the one session
+// airspace; scout taxi work between spared ships keeps their open airspace.
+function declareSplitAttack(targetGroupVesselIds: unknown): void {
+  (mock.documents.get('sessions/s1')!.turnPhase as Fields).airspace =
+    { state: 'restricted', tickerActive: true, pressAccess: false };
+  put('sessions/s1/wolfAttackState/current', {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 3, airspaceLocked: true,
+    targetGroupId: 'fleet-9', targetGroupVesselIds,
+  });
+}
+
+it('delivers a courier between ships a Wolf attack spares, and holds one that touches the attacked part (#651)', async () => {
+  for (const [requestId, part] of [['held-target', ['aegis']], ['held-source', ['quellon']]] as const) {
+    declareSplitAttack(part);
+    await expect(calls.sendScoutTaxiCourier.run(request({ ...data, requestId })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/Coordination Phase/) });
+    expect(mock.writes).not.toHaveBeenCalled();
+  }
+
+  declareSplitAttack(['dione']);
+  await expect(calls.sendScoutTaxiCourier.run(request())).resolves.toMatchObject({ status: 'committed', targetShipId: 'aegis' });
 });
 
 it('replays the exact courier once without consuming capacity or adding notes again', async () => {

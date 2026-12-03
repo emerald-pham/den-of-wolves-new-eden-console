@@ -302,3 +302,48 @@ authority, projection or rules need a failing test first and an independent risk
   its commands; the member alarm itself still reaches only the paused part (#648).
 - **Not changed.** The pause still applies to every command it covered before; no
   command is newly admitted.
+
+## A Wolf attack on one part: the other part keeps playing (#651)
+
+- **Mechanism.** Declaring an attack restricts the session's one airspace, so
+  Coordination actions read the airspace as closed for every part. While the fleet is
+  split, a pure fail-closed rule now gives the ships outside the attacked part
+  (`targetGroupVesselIds`) their open airspace back (`functions/src/wolfAttackSparedPart.ts`).
+  It applies only when all of these hold:
+  - the attack is declared and locked, and belongs to the current cycle;
+  - its part is well formed, and every ship the action reaches is outside that part;
+  - the open-airspace window is live and not paused.
+
+  In every other case the stored phase applies, and any hold stays fleet-wide.
+- **Admitted in the spared part.** Every command below is checked against the ships it
+  reaches: the shuttle's dock plus its destination or targets, or the players' part.
+  - Shuttle movement: departure, transit, retarget and arrival.
+  - Transfer-phase work: cargo, shuttle control, service recharge, the Blacksmith,
+    Philia, Macaw and Chacau repairs, Boa recycling, the Endeavour upgrade, evacuation,
+    Vulcan labour and VIP cards.
+  - Scouting-phase work: scout requests, the Hummingbird harvest roll and allocation,
+    and the scout taxi courier and transfer.
+- **Still refused.**
+  - Any of those commands that reaches a ship in the attacked part. A courier or taxi
+    into the attacked part waits, and a retarget never points into it.
+- **Kept fleet-wide, and why.**
+  - Ship moves and jumps (`moveShipToLocation`, `jumpShip`, `jumpSmallShip`,
+    `attemptNebulaJump`, `adjudicateFailedJump`) and `confirmFleetPartition`. There is
+    one navigation record and one partition. The attack was declared against the target
+    part's navigation revision and pursuit, and a jump or partition change by the other
+    part can merge it with the attacked part or regroup it, which moves the very part the
+    attack holds. The rules give no answer for a jump mid-attack, so it waits.
+  - `advanceTurn` and the clock actions (`beginOpenAirspacePhase`,
+    `extendAirspaceWindow`, and the emergency pause, which an attack admits only as a
+    reasoned facilitator intervention). They drive the one cycle clock that the attack is
+    bound to, and advancing would end the attack's cycle for both parts.
+- **Closure parking.** While an attack owns the airspace, the ordinary deadline task parks
+  nothing. A spared shuttle still in transit when the window closes mid-attack stays in
+  transit; its arrival waits, because the spared airspace ends with the window. When
+  resolution reopens the airspace, the session write schedules a due closure task, and
+  that task parks it at the original deadline (`airspaceClosureTaskHandlers.test.ts`).
+  `advanceTurn` repeats the same parking as a catch-up.
+- **Pre-existing, not changed.** A restricted airspace reads as Team Phase
+  (`phaseFromTurnPhase`), so during any Wolf attack, split or not, Team-phase actions
+  such as maintenance are admitted in every part. This predates the fleet split and is
+  outside #651.
