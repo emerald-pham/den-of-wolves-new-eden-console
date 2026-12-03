@@ -702,6 +702,9 @@ const data = { sessionId: 's1', shipId: 'aegis', requestId: 'maintenance-base', 
 
 function setEnvironmentalHistoryAuthority() {
   mock.activeVesselIds = ['aegis'];
+  // An AEGIS-only fleet carries an explicit (empty) craft manifest, as a live
+  // session does; the role defaults would place craft on ships outside it.
+  mock.shuttleDockings = [];
   mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] }];
   mock.discoveryPlayers = [{
     id: 'u1',
