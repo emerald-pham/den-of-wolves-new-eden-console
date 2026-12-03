@@ -377,3 +377,17 @@ Recorded here and not filed:
   production behaviour is proven only by this release's deployment.
 - Exact-commit CI, deployment and gameplay on the live site are not yet
   verified.
+
+## Deployment verified
+
+Recorded by Z1A (#129) on 2026-12-03; the proof gaps above are the
+pre-release record and stay as written.
+
+- PR #661 merged at head `56512a342` as `ebc952b99` on 2026-12-03 at 10:31
+  UTC, after `verify`, `closing-keywords` and `deploy-targets` passed on that
+  head.
+- Deploy run 47087000747 on `ebc952b99` succeeded, deploying rules, then
+  Functions, then Hosting, and the live `build-version.json` reported
+  `0.5.91`. Gameplay on the live site was not played.
+- Closed with this evidence: #639, #644, #646, #647, #648, #649, #651, #654,
+  #655 and #656. No prompt status changed; the catalog reads 715/751.

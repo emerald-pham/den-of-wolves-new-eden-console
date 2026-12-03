@@ -64,6 +64,34 @@ export function parseShuttleControl(value: unknown): ShuttleControlState | null 
   return parsed;
 }
 
+export interface ShuttleRoleSwap {
+  readonly roleId: string;
+  readonly fromUid: string;
+  readonly toUid: string;
+}
+
+/**
+ * #630 mutiny custody: a captain swap hands each swapped role, with the craft
+ * printed to it, to another player. Each such craft now belongs to the role's
+ * new holder; one the former role holder kept goes with the role, and one
+ * handed to someone else stays with that player. Returns only the changed
+ * entries, each with its revision advanced.
+ */
+export function shuttleControlAfterRoleSwaps(
+  state: ShuttleControlState,
+  swaps: readonly ShuttleRoleSwap[],
+): ShuttleControlState {
+  const changed: Record<string, ShuttleControlEntry> = {};
+  for (const entry of Object.values(state)) {
+    const swap = swaps.find(({ roleId }) => roleId === entry.ownerRoleId);
+    if (!swap) continue;
+    const holderUid = entry.holderUid === swap.fromUid ? swap.toUid : entry.holderUid;
+    if (entry.ownerUid === swap.toUid && entry.holderUid === holderUid) continue;
+    changed[entry.shuttleId] = { ...entry, ownerUid: swap.toUid, holderUid, revision: entry.revision + 1 };
+  }
+  return changed;
+}
+
 export function transferShuttleControl(
   state: ShuttleControlState,
   command: Readonly<{

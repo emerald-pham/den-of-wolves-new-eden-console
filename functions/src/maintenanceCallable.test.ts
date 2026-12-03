@@ -1274,6 +1274,165 @@ it('#611 a riot that destroys the AEGIS parks the craft its departed holder left
   }));
 });
 
+// #630 mutiny custody: a 0.5.91 mutiny recovery swapped the Admiral and the
+// Executive Officer but left the Pallas custody naming the former Executive
+// Officer, who now holds the Admiral role. The swap moved the whole role,
+// Pallas included, so the riot must not be refused over that record.
+function aegisAfterRecordedMutinySwap(staleOwnerUid: string): RaceMaintenance {
+  const exhaustedAegis = [
+    'fighter-bay-alpha', 'fighter-bay-bravo', 'command-and-control',
+    'missile-launchers', 'point-defence-lasers', 'armoured-hull-i',
+    'armoured-hull-ii', 'storage', 'jump-drive', 'reactor',
+    'construction-bay', 'shuttle-bay-zeta', 'shuttle-bay-omega',
+  ];
+  const maintenance: RaceMaintenance = {
+    session: {
+      phase: 'active', currentTurn: 5,
+      activeVesselIds: ['aegis', 'dione'],
+      activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'],
+      maintenanceCycles: { aegis: { step: 4, revision: 4, results: {}, charges: [], refuelled: [] } },
+      shipDamage: { aegis: { damagedSystemIds: exhaustedAegis, destroyed: false },
+        dione: { damagedSystemIds: [], destroyed: false } },
+      shipResources: { aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 } },
+      shipUnrest: { aegis: 5 }, shipSurvivors: { aegis: 2500 },
+      shipMutinies: { aegis: { status: 'resolved', revision: 2, triggerUnrest: 8, triggeredAt: 'cycle-5',
+        reduction: 2, recoveryRequestId: 'mutiny-aegis', recoveredAt: 'cycle-5' } },
+      shipCommandCaptains: { aegis: 'former-xo' },
+      shuttleDockings: [{ shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' }],
+      shuttleControl: { pallas: {
+        shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: staleOwnerUid,
+        holderUid: staleOwnerUid, revision: 0,
+      } },
+      shuttleVisitLog: [
+        { id: 'initial-pallas', shuttleId: 'pallas', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' },
+      ],
+      retainedShuttles: {}, shuttleCargo: {}, shuttleFuelled: {},
+      unrestAlerts: {}, populationAlerts: {}, capybaraEnabled: true, dioneEnabled: true,
+    } as Record<string, unknown>,
+    receipts: {}, undo: {}, events: {}, damageDraws: {},
+  };
+  mock.race = { attempts: 0, ready: Promise.resolve(), release: () => undefined, version: 0, maintenance };
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'],
+    memberUids: ['former-xo', 'former-admiral', 'wing'] }];
+  mock.discoveryPlayers = [{
+    id: 'former-xo',
+    fields: { role: 'player', connected: true, assignedRoleId: 'admiral',
+      activeConsoleRoleId: 'admiral', seatId: 'admiral' },
+  }, {
+    id: 'former-admiral',
+    fields: { role: 'player', connected: true, assignedRoleId: 'executive-officer',
+      activeConsoleRoleId: 'executive-officer', seatId: 'executive-officer' },
+  }, {
+    id: 'wing',
+    fields: { role: 'player', connected: true, assignedRoleId: 'wing-commander',
+      activeConsoleRoleId: 'wing-commander', seatId: 'wing-commander' },
+  }];
+  return maintenance;
+}
+
+it('#630 lets a riot destroy the AEGIS after a mutiny swap left the Pallas custody naming the former Executive Officer', async () => {
+  const maintenance = aegisAfterRecordedMutinySwap('former-xo');
+  mock.randomInt.mockImplementation((_min: number, max?: number) => max === 7 ? 1 : 0);
+
+  await expect(runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-after-mutiny-swap',
+  }))).resolves.toMatchObject({ status: 'committed', action: 'riot' });
+
+  expect(maintenance.session.shipDamage).toMatchObject({ aegis: { destroyed: true } });
+  // The role swap carried the Pallas to the new Executive Officer, who escapes with it.
+  expect(maintenance.session.retainedShuttles).toEqual({
+    pallas: expect.objectContaining({ status: 'retained', ownerRoleId: 'executive-officer',
+      holderUid: 'former-admiral', destroyedHostShipId: 'aegis' }),
+  });
+  expect((maintenance.session.shuttleControl as Record<string, Record<string, unknown>>).pallas)
+    .toMatchObject({ ownerUid: 'former-admiral', holderUid: 'former-admiral' });
+});
+
+it('#630 still refuses a riot before any die when the Pallas custody names a player outside the recorded mutiny swap', async () => {
+  const maintenance = aegisAfterRecordedMutinySwap('wing');
+  const before = structuredClone(maintenance.session);
+
+  await expect(runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-unrelated-owner',
+  }))).rejects.toThrow(/Pallas custody record does not match.*facilitator use Hand off control/);
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(maintenance.session).toEqual(before);
+});
+
+// R5-N2: the recorded-swap reading needs each part of a real captain swap. A
+// ship with no resolved mutiny, a command captain who does not hold the captain
+// role, or a stale owner whose role belongs to another ship is not that swap.
+it.each([
+  ['no resolved mutiny is recorded for the ship', (maintenance: RaceMaintenance) => {
+    maintenance.session.shipMutinies = {};
+  }],
+  ['the recorded captain does not hold the captain role', (maintenance: RaceMaintenance) => {
+    // An acting appointment: the former Executive Officer commands as Wing Commander.
+    maintenance.session.shipCommandCaptains = { aegis: 'former-xo' };
+    mock.discoveryPlayers = mock.discoveryPlayers.map((player) => player.id === 'former-xo'
+      ? { ...player, fields: { ...player.fields, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander', seatId: 'wing-commander' } }
+      : player.id === 'wing'
+        ? { ...player, fields: { ...player.fields, assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', seatId: 'admiral' } }
+        : player);
+  }],
+  ['the craft\'s printed role is on another ship', (maintenance: RaceMaintenance) => {
+    maintenance.session.activeRoleIds = ['admiral', 'executive-officer', 'wing-commander', 'dione-engineer'];
+    maintenance.session.shuttleDockings = [{ shuttleId: 'philia', shipId: 'aegis', dockedAt: 'SESSION START' }];
+    maintenance.session.shuttleVisitLog = [
+      { id: 'initial-philia', shuttleId: 'philia', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' },
+    ];
+    maintenance.session.shuttleControl = { philia: {
+      shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'former-xo', holderUid: 'former-xo', revision: 0,
+    } };
+    mock.discoveryPlayers = [...mock.discoveryPlayers, { id: 'dione-eng',
+      fields: { role: 'player', connected: true, assignedRoleId: 'dione-engineer',
+        activeConsoleRoleId: 'dione-engineer', seatId: 'dione-engineer' } }];
+  }],
+] as const)('#630 refuses a riot before any die when %s', async (_case, vary) => {
+  const maintenance = aegisAfterRecordedMutinySwap('former-xo');
+  vary(maintenance);
+  const before = structuredClone(maintenance.session);
+
+  await expect(runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-not-a-recorded-swap',
+  }))).rejects.toThrow(/custody record does not match/);
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(maintenance.session).toEqual(before);
+});
+
+// R5-B2: the recorded-swap reading applies only to craft aboard the ship being
+// destroyed. A craft its holder kept from an earlier loss stays as its two
+// records say, so they cannot fall out of step.
+it('#630 leaves a retained craft with a stale owner untouched when the riot destroys another ship', async () => {
+  const maintenance = aegisAfterRecordedMutinySwap('former-xo');
+  const retainedPallas = { status: 'retained', shuttleId: 'pallas', ownerRoleId: 'executive-officer',
+    holderUid: 'former-xo', destroyedHostShipId: 'dione', controlRevision: 0, retainedAt: '2026-12-03T09:00:00.000Z' };
+  const stalePallas = { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'former-xo',
+    holderUid: 'former-xo', revision: 0 };
+  Object.assign(maintenance.session, {
+    shipDamage: { ...(maintenance.session.shipDamage as Record<string, unknown>),
+      dione: { damagedSystemIds: [], destroyed: true } },
+    shuttleDockings: [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }],
+    shuttleVisitLog: [
+      { id: 'initial-starlight', shuttleId: 'starlight', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' },
+    ],
+    shuttleControl: {
+      pallas: stalePallas,
+      starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'wing', revision: 1 },
+    },
+    retainedShuttles: { pallas: retainedPallas },
+  });
+  mock.randomInt.mockImplementation((_min: number, max?: number) => max === 7 ? 1 : 0);
+
+  await expect(runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-retained-stale-owner',
+  }))).resolves.toMatchObject({ status: 'committed', action: 'riot' });
+
+  expect(maintenance.session.shipDamage).toMatchObject({ aegis: { destroyed: true } });
+  expect((maintenance.session.shuttleControl as Record<string, unknown>).pallas).toEqual(stalePallas);
+  expect((maintenance.session.retainedShuttles as Record<string, unknown>).pallas).toEqual(retainedPallas);
+});
+
 // b2fix4 finding 7: a riot runs in Team Phase, where the facilitator's handoff
 // is refused unless a Wolf attack hold stands, so the refusal names the phase
 // in which its remedy is available.

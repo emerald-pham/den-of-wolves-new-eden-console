@@ -294,7 +294,15 @@ export default function ShuttleControl({ control }: Props) {
   const [evacuationAmount, setEvacuationAmount] = useState(0);
   const [repairSystemIds, setRepairSystemIds] = useState<string[]>([]);
   const [repairRecovery, setRepairRecovery] = useState<BlacksmithRepairRecovery | null>(null);
-  const canTransfer = me.role === 'gm' || me.uid === control.ownerUid;
+  // R5-S1: the server authorizes a player's transfer by the printed role they
+  // hold now, so a custody owner left stale by a role swap is not offered it and
+  // the role's current holder is. That role is the assigned one, or an active
+  // Press Officer console, as the server reads it (R5R-N2).
+  const myRoleId = me.assignedRoleId || (me.activeConsoleRoleId === 'press-officer' ? 'press-officer' : null);
+  const holdsPrintedRole = me.role === 'player' && myRoleId === control.ownerRoleId;
+  const staleCustodyOwner = me.uid === control.ownerUid && myRoleId !== null && myRoleId !== control.ownerRoleId;
+  const canTransfer = me.role === 'gm' || holdsPrintedRole || (me.uid === control.ownerUid && !staleCustodyOwner);
+  const reclaimOwnerUid = holdsPrintedRole ? me.uid : control.ownerUid;
   const canRequestDeparture = me.role === 'player' && me.uid === control.holderUid;
   const transit = departure?.status === 'in-transit' ? departure : null;
   const renderAuthority = captureSessionAuthority(session.id, me.uid);
@@ -1110,7 +1118,7 @@ export default function ShuttleControl({ control }: Props) {
       <div className="console-workspace__actions">
         <button className="cic-action-button shuttle-control__touch-target" type="button" disabled={busy || !targetUid}
           onClick={() => void submit('handoff')}>Hand off control</button>
-        {(control.holderUid !== control.ownerUid || ownerRoleUnseated) && <button className="cic-action-button shuttle-control__touch-target" type="button" disabled={busy}
+        {(control.holderUid !== reclaimOwnerUid || ownerRoleUnseated) &&<button className="cic-action-button shuttle-control__touch-target" type="button" disabled={busy}
           onClick={() => void submit('reclaim')}>Reclaim control</button>}
       </div>
     </>}

@@ -253,6 +253,8 @@ export async function parkAtOrdinaryAirspaceDeadline(
       consumedShuttleIds,
       // A ship whose fleet actions are closed takes no parked shuttle; a malformed closure fails closed.
       closedHostShipIds: vessels.filter((shipId) => shipOutOfPlay(session.get('shipActionClosures'), shipId)),
+      // #662: a craft whose holder fled a destroyed ship stays retained.
+      retention: { entries: session.get('retainedShuttles'), control: session.get('shuttleControl') },
     });
   } catch (cause) {
     throw new Error(
@@ -269,7 +271,8 @@ export async function parkAtOrdinaryAirspaceDeadline(
         event.parkedShuttleCount !== closureDockedVisitCount(parking.visitLog, currentTurn, closedAt) ||
         parking.clearedTransitIds.length > 0 ||
         !shuttleDockingsAreParked(parking.dockings, vessels) ||
-        !shuttleDockingsMatchRoleOwnedCraft(roles, parking.dockings, consumedShuttleIds)) {
+        !shuttleDockingsMatchRoleOwnedCraft(roles, parking.dockings,
+          [...consumedShuttleIds, ...parking.retainedShuttleIds])) {
       throw new Error('The existing airspace-closure projection conflicts with live transit authority.');
     }
     return;

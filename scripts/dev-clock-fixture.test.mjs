@@ -49,8 +49,6 @@ const EXEMPT = new Map([
   ['scripts/dev-clock-fixture.test.mjs', 'this contract'],
   ['scripts/test-pc10-1-fieldwork-reload-reconnect.emulator.mjs',
     'seeds a new session document that has no turn entity'],
-  ['scripts/test-pc10-8-capybara.emulator.mjs',
-    'fixed inline by ee6b9e8c9 on integration/batch-b-20261203; drop this entry once that branch is merged here'],
 ]);
 
 function sourceFiles(directory) {

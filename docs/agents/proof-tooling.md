@@ -32,6 +32,19 @@ under its existing unit-risk profile, including the exact-main verification path
 The smoke exercises DOM selection with inert service ports and blocked network;
 it does not establish authenticated gameplay, layout or deployment behavior.
 
+Before a long Base, Capybara or Station rehearsal, also run the PC10 consumer
+regressions (PT2). The source preflight already includes the Capybara
+population-alert binding and the Station source reinspection contracts:
+
+```bash
+npm run test:pc10-base-proofs           # Base source contracts
+npm run test:pc10-base-proofs:browser   # Base, population-alert and endgame Continue mounted checks
+```
+
+CI runs the first beside the preflight and the second under the unit-risk
+profile. A failure stops the affected long run until it is repaired. These are
+source and mounted consumer checks, not native gameplay proof.
+
 A browser harness `scripts/NAME.browser.test.mjs` keeps its esbuild options and
 inert ports in `scripts/NAME.proof-bundle.mjs`. The unit suite bundles every one
 of them without a browser (`node scripts/proof-port-bundles.mjs` runs the same
