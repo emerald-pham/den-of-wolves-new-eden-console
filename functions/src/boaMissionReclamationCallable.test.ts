@@ -14,6 +14,7 @@ const mock = vi.hoisted(() => {
   const get = vi.fn(async (target: { path: string }) => {
     if (target.path.endsWith('/missionOpportunities') ||
         target.path.endsWith('/boaMissionReclamationChoices') ||
+        target.path.endsWith('/boaMissionReclamationClearedChoices') ||
         // A fleet-group collection read answers with every stored group (#647).
         target.path.endsWith('/fleetGroups')) {
       const prefix = `${target.path}/`;
@@ -229,6 +230,24 @@ describe('Boa mission reclamation callables', () => {
     seedDealtMissionStart();
     await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
       lapsedChoices: [{ missionOpportunityId: ARRIVAL, taskOpportunityId: 'L-1', reason: 'location-changed' }],
+    });
+  });
+
+  // #620: a fleet regroup retired the arrival the Recycler had picked a task on, and
+  // its pick could not carry over to the arrival the site keeps.
+  it('tells the Recycler this cycle that a regroup cleared their pick, and why', async () => {
+    const clearance = (opportunityId: string, fields: Fields = {}) => put(
+      `sessions/s1/boaMissionReclamationClearedChoices/${opportunityId}`, {
+        type: 'boa-mission-reclamation-cleared-choice', sessionId: SESSION, opportunityId, keptOpportunityId: ARRIVAL,
+        actorUid: ACTOR, opportunityTaskId: 'L-2', chart: 'A', coordinate: '5143', siteCode: 'L',
+        reason: 'kept-arrival-has-choice', clearedCycle: 2, clearedByRequestId: 'regroup-1', clearedAt: 'server-time',
+        ...fields });
+    clearance('arrival-fleet-2-A-5143');
+    clearance('arrival-fleet-3-A-5143', { clearedCycle: 1 });
+    clearance('arrival-fleet-4-A-5143', { actorUid: 'someone-else' });
+    await expect(callables.readBoaMissionReclamationWorkspace(request({ sessionId: SESSION }))).resolves.toMatchObject({
+      clearedChoices: [{ missionOpportunityId: 'arrival-fleet-2-A-5143', siteName: 'Active Wolf Outpost',
+        coordinate: '5143', taskOpportunityId: 'L-2', reason: 'kept-arrival-has-choice' }],
     });
   });
 
