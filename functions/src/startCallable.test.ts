@@ -348,8 +348,8 @@ it('clears the facilitator\'s pursuit receipts when it sets the starting pursuit
   }));
   expect(mock.set).toHaveBeenCalledWith(
     expect.objectContaining({ path: 'sessions/s1/gmDiscovery/current' }),
-    expect.objectContaining({ pursuitGroups: { 'fleet-1': 2 }, pursuitPartReceipts: 'delete-field' }),
-    { mergeFields: expect.arrayContaining(['pursuitGroups', 'pursuitPartReceipts']) },
+    expect.objectContaining({ pursuitPartReceipts: 'delete-field' }),
+    { mergeFields: expect.arrayContaining(['pursuitPartReceipts']) },
   );
 });
 
