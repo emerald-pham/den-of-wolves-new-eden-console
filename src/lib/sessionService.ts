@@ -1472,10 +1472,12 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
         ? undefined
         : commandAuthorityCheckpoint(command, store);
       const claimContext = gmClaimApplyContext(command, useSessionStore.getState());
+      const requestUid = sessionAuthorityUid(useSessionStore.getState());
       const sent = useSessionStore.getState().session;
       const result = await executeCommand(command);
-      if (isStaleAuthorityReply(command, result)) reportQueuedCommandProblem(recordStaleAuthorityReply);
-      else applyCommandResult(command, result, sent, checkpoint, true, claimContext);
+      if (isStaleAuthorityReply(command, result)) {
+        if (stillShowsRequestIdentity(command, requestUid)) reportQueuedCommandProblem(recordStaleAuthorityReply);
+      } else applyCommandResult(command, result, sent, checkpoint, true, claimContext);
       store.removeCommand(command.id);
     } catch (cause) {
       if (isTransientCommandError(cause)) return false;
