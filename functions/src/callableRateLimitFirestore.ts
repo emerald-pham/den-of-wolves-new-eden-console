@@ -7,6 +7,9 @@ import {
   type ExpensiveCallableName,
 } from './callableRateLimit';
 
+/** Clock skew accepted between function instances writing one member's marker (#623 D5-5). */
+const RATE_LIMIT_CLOCK_SKEW_TOLERANCE_MS = 1_000;
+
 /**
  * Record one authorized member request in a private per-session, per-UID bucket.
  * Call only after the callable has established the actor's session membership.
@@ -18,8 +21,12 @@ export async function enforceExpensiveCallableRateLimit(
     sessionId: string;
     uid: string;
   }>,
-  nowMs = Date.now(),
+  now: number | (() => number) = Date.now,
 ): Promise<void> {
+  // #623 D5-5: read the clock on every transaction attempt. A retried attempt
+  // that reused the first attempt's clock read a window a competing request
+  // had just started and refused it as an invalid marker.
+  const clock = typeof now === 'number' ? () => now : now;
   const policy = CALLABLE_RATE_LIMIT_POLICIES[identity.callableName];
   const markerRef = firestore.doc(
     `sessions/${identity.sessionId}/serverState/callableRateLimit-${callableRateLimitDocumentId(identity)}`,
@@ -32,7 +39,8 @@ export async function enforceExpensiveCallableRateLimit(
       marker.exists ? marker.data() : undefined,
       identity,
       policy,
-      nowMs,
+      clock(),
+      { futureToleranceMs: RATE_LIMIT_CLOCK_SKEW_TOLERANCE_MS },
     );
     if (!decision.allowed) {
       rejection = decision;
