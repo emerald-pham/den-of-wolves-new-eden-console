@@ -2072,7 +2072,7 @@ describe('GM instance commands', () => {
   ])('records a replayed stale seat reply\'s notice only while $shown is shown (#502)', async ({ sessionId, uid, notice }) => {
     useSessionStore.getState().enqueueCommand({
       id: 'command-stale-seat', kind: 'claimSeat',
-      payload: { sessionId: 's1', seatId: 'admiral', expectedRevision: 4, requestId: 'claim-replay-stale' },
+      payload: { sessionId: 's1', seatId: 'admiral', expectedSetupRevision: 4, requestId: 'claim-replay-stale' },
       createdAt: new Date().toISOString(),
       queuedWithServerAuthority: true,
     });
