@@ -566,6 +566,34 @@ it('refuses a transfer whose request id is a destruction\'s unheld-craft record 
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+// #651: a Wolf attack on one part of a split fleet restricts the one session
+// airspace; the transfer-phase gate reads the spared part's open airspace.
+function declareSplitAttack(targetGroupVesselIds: unknown): void {
+  const now = Date.now();
+  mock.documents.get('sessions/s1')!.turnPhase = {
+    turn: 2, teamPhaseEndsAt: new Date(now - 60_000).toISOString(),
+    openAirspaceEndsAt: new Date(now + 600_000).toISOString(),
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  };
+  put('sessions/s1/wolfAttackState/current', {
+    type: 'wolf-attack-state', status: 'declared', attackId: 'attack-1', turn: 2, airspaceLocked: true,
+    targetGroupId: 'fleet-9', targetGroupVesselIds,
+  });
+}
+
+it('hands a shuttle off in the part of a split fleet a Wolf attack spares, and not in the attacked part (#651)', async () => {
+  declareSplitAttack(['dione']);
+  await expect(transferShuttleControlCommand.run(request({ ...command, requestId: 'spared-part' })))
+    .resolves.toMatchObject({ status: 'committed', holderUid: 'crew' });
+
+  mock.update.mockClear(); mock.set.mockClear();
+  declareSplitAttack(['aegis']);
+  await expect(transferShuttleControlCommand.run(request({
+    sessionId: 's1', requestId: 'held-part', shuttleId: 'starlight', action: 'reclaim', expectedRevision: 1,
+  }))).rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/Coordination Phase/) });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 // #647: while the fleet is split, a craft and its new holder stay in one part.
 // AEGIS is in fleet-1 and Icebreaker in fleet-2.
 function splitFleet(fleet1: readonly string[], fleet2: readonly string[], berths: Fields = {}): void {
