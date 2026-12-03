@@ -137,7 +137,7 @@ export function partitionPendingMissionOpportunities(
   const playedByLineage: { fromId: string; retiredInto: string }[] = [];
   /** A started mission of an absorbed part of this group that holds the arrival's site. */
   const lineageStart = (group: FleetGroupRecord, opportunity: MissionOpportunityEligibility) =>
-    lineageMissionStartIds(opportunity, group.mergedGroupIds ?? [], currentCycle)
+    lineageMissionStartIds(opportunity, group, currentCycle)
       .find(startedId => startedIds.has(startedId));
   for (const { id, value } of records) {
     // A committed start owns its original identity, roster and private audience.
@@ -358,17 +358,26 @@ export function laterCycleMissionOpportunityIds(
  */
 export function lineageMissionStartIds(
   opportunity: Pick<MissionOpportunityEligibility, 'groupId' | 'chart' | 'coordinate' | 'siteCode' | 'sourceCycle'>,
-  lineageGroupIds: readonly string[],
+  group: Pick<FleetGroupRecord, 'mergedGroupIds' | 'inheritedMissionStartIds'>,
   currentCycle: number,
 ): readonly string[] {
-  const parts = lineageGroupIds.filter(groupId => groupId !== opportunity.groupId);
-  if (!isCycleRepeatableMission(opportunity.siteCode)) {
-    return parts.map(groupId => `arrival-${groupId}-${opportunity.chart}-${opportunity.coordinate}`);
-  }
+  const parts = (group.mergedGroupIds ?? []).filter(groupId => groupId !== opportunity.groupId);
+  const repeatable = isCycleRepeatableMission(opportunity.siteCode);
   const cycles = Array.from({ length: Math.max(0, currentCycle - opportunity.sourceCycle + 1) },
     (_, index) => opportunity.sourceCycle + index);
-  return parts.flatMap(groupId => cycles.map(cycle =>
-    `arrival-${groupId}-${opportunity.chart}-${opportunity.coordinate}-cycle-${cycle}`));
+  const site = repeatable
+    ? new RegExp(`^arrival-fleet-[1-9][0-9]*-${opportunity.chart}-${opportunity.coordinate}-cycle-([0-9]+)$`)
+    : new RegExp(`^arrival-fleet-[1-9][0-9]*-${opportunity.chart}-${opportunity.coordinate}$`);
+  // #620 (D7R-N1): starts the fleet had made before this part split off hold the site the same way.
+  const inherited = (group.inheritedMissionStartIds ?? []).filter((startId) => {
+    const match = site.exec(startId);
+    return match !== null && (!repeatable || cycles.includes(Number(match[1])));
+  });
+  const lineage = repeatable
+    ? parts.flatMap(groupId => cycles.map(cycle =>
+      `arrival-${groupId}-${opportunity.chart}-${opportunity.coordinate}-cycle-${cycle}`))
+    : parts.map(groupId => `arrival-${groupId}-${opportunity.chart}-${opportunity.coordinate}`);
+  return [...new Set([...lineage, ...inherited])];
 }
 
 /** The documents a dealable opportunity must lack: its start receipt and its lifecycle instance. */

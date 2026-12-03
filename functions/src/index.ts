@@ -3085,7 +3085,7 @@ async function missionOpportunityForMovement(
   // #620 (risk review 7): a merged fleet gets exactly what an unsplit fleet would, so a site a
   // part of its lineage already started (J and K: this cycle) opens no second arrival.
   const lineageStarts = await Promise.all(
-    lineageMissionStartIds(opportunity, group.mergedGroupIds ?? [], cycle).map((id) =>
+    lineageMissionStartIds(opportunity, group, cycle).map((id) =>
       tx.get(db.doc(`sessions/${sessionId}/missionStartSnapshots/${id}`))));
   if (lineageStarts.some((start) => start.exists)) return undefined;
   const legacyOpportunity = legacyCycleRepeatableMissionOpportunity(opportunity);
@@ -12177,7 +12177,7 @@ export const dealPrivateInitialCards = onCall<{
         // #620 (risk review 7): a merged fleet gets exactly what an unsplit fleet would, so a start
         // by any part in this group's lineage holds the site (J and K: from this arrival's cycle on).
         const lineageStarts = await Promise.all(
-          lineageMissionStartIds(opportunity, opportunityGroup.mergedGroupIds ?? [], dealCycle).map((id) =>
+          lineageMissionStartIds(opportunity, opportunityGroup, dealCycle).map((id) =>
             tx.get(db.doc(`sessions/${command.sessionId}/missionStartSnapshots/${id}`))));
         if (lineageStarts.some((start) => start.exists)) {
           throw commandError(
@@ -20503,7 +20503,10 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           return { uid: player.id, groupId: player.get('fleetGroupId') as string, shipId };
         });
         let plan: ReturnType<typeof planFleetPartition>;
-        try { plan = planFleetPartition(navigation, groups, members, activeVesselIds, shipLeftPlayForSession(session)); }
+        try {
+          plan = planFleetPartition(navigation, groups, members, activeVesselIds, shipLeftPlayForSession(session),
+            new Set(missionStarts.docs.map(record => record.id)));
+        }
         catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Fleet partition authority is malformed.', 'conflict'); }
         let missionMigrations: ReturnType<typeof partitionPendingMissionOpportunities>;
         let retirements: ReturnType<typeof missionRetirements>;

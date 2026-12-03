@@ -202,6 +202,16 @@ function groupLineage(group: BoaMissionReclamationCallableSnapshot): readonly st
   return Array.isArray(lineage) ? lineage.filter((id): id is string => typeof id === 'string' && GROUP_ID.test(id)) : [];
 }
 
+/**
+ * The mission history a fleet group's lineage holds for the deal (#620): its absorbed parts and
+ * the starts inherited when it split off. Inherited history is never a communication audience.
+ */
+function groupMissionHistory(group: BoaMissionReclamationCallableSnapshot) {
+  const inherited = group.get('inheritedMissionStartIds');
+  return { mergedGroupIds: groupLineage(group), inheritedMissionStartIds: Array.isArray(inherited)
+    ? inherited.filter((id): id is string => typeof id === 'string') : [] };
+}
+
 function requireBoaActor(
   session: BoaMissionReclamationCallableSnapshot,
   actor: BoaMissionReclamationCallableSnapshot,
@@ -359,7 +369,7 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
           (await Promise.all([
             ...missionStartDocumentPaths(sessionId, opportunity.id),
             // #620 (D7-S2): a start by a part in this group's lineage holds the site, as at the deal.
-            ...lineageMissionStartIds(opportunity, groupLineage(context.group), context.cycle).map((id) =>
+            ...lineageMissionStartIds(opportunity, groupMissionHistory(context.group), context.cycle).map((id) =>
               missionStartDocumentPaths(sessionId, id)[0]),
           ].map(async (path) =>
             requireDocument(await transaction.get(dependencies.db.doc(path)), 'The mission-start record'))))
@@ -552,7 +562,7 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
               fail('failed-precondition', 'A later visit to this location supersedes that opportunity. Refresh the Boa workspace.');
             }
             // #620 (D7-S2): the deal refuses a site a part in this group's lineage already started.
-            const lineageStarts = await Promise.all(lineageMissionStartIds(opportunity, groupLineage(current.group), current.cycle)
+            const lineageStarts = await Promise.all(lineageMissionStartIds(opportunity, groupMissionHistory(current.group), current.cycle)
               .map(async (id) => requireDocument(await transaction.get(
                 dependencies.db.doc(missionStartDocumentPaths(command.sessionId, id)[0]),
               ), 'The mission-start receipt')));
