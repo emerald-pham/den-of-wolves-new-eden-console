@@ -20184,9 +20184,12 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
             lockedNavigationChart(session), plan.groups, true, {
               sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs,
             });
+          // Vacate first: a retired duplicate leaves no document, and a moved arrival may take a vacated identity.
           for (const migration of missionMigrations) {
-            writeMissionOpportunity(writes, data.sessionId, migration.opportunity);
             writes.delete(db.doc(missionOpportunityDocumentPath(data.sessionId, migration.fromId)));
+          }
+          for (const migration of missionMigrations) {
+            if ('opportunity' in migration) writeMissionOpportunity(writes, data.sessionId, migration.opportunity);
           }
           for (const change of shuttleAudienceChanges) {
             writes.update(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${change.shuttleId}`), { fleetGroupId: change.toGroupId });

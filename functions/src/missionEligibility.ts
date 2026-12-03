@@ -97,7 +97,23 @@ export function missionOpportunityDocumentPath(sessionId: string, opportunityId:
   return `sessions/${sessionId}/missionOpportunities/${opportunityId}`;
 }
 
-/** Unstarted arrivals follow their source vessel when its physical fleet separates. */
+/**
+ * What a fleet partition does to one unstarted arrival: it moves to its source
+ * vessel's new group, or it is retired because that group already holds the
+ * same printed mission opportunity.
+ */
+export type PendingMissionPartition =
+  | { readonly fromId: string; readonly opportunity: MissionOpportunityEligibility }
+  | { readonly fromId: string; readonly retiredInto: string };
+
+/**
+ * Unstarted arrivals follow their source vessel when its physical fleet
+ * separates or rejoins. A group holds one opportunity per printed mission
+ * system (per cycle for J and K), so an arrival whose new group already holds
+ * that identity, started or not, is retired and the group's record is kept.
+ * When several moving arrivals reach one free identity, the earliest source
+ * cycle, then the lowest id, moves and the rest retire.
+ */
 export function partitionPendingMissionOpportunities(
   sessionId: string,
   chart: ChartId,
@@ -106,9 +122,8 @@ export function partitionPendingMissionOpportunities(
   startedIds: ReadonlySet<string>,
   groups: readonly FleetGroupRecord[],
   coordinates: Readonly<Record<string, string>>,
-): readonly { readonly fromId: string; readonly opportunity: MissionOpportunityEligibility }[] {
-  const occupiedIds = new Set(records.map(({ id }) => id));
-  const migrations: { fromId: string; opportunity: MissionOpportunityEligibility }[] = [];
+): readonly PendingMissionPartition[] {
+  const moving: { fromId: string; opportunity: MissionOpportunityEligibility }[] = [];
   for (const { id, value } of records) {
     // A committed start owns its original identity, roster and private audience.
     if (startedIds.has(id)) continue;
@@ -137,11 +152,20 @@ export function partitionPendingMissionOpportunities(
     const groupId = sourceGroups[0]!.id;
     if (groupId === opportunity.groupId) continue;
     const nextId = `arrival-${groupId}-${chart}-${opportunity.coordinate}${suffix}`;
-    if (occupiedIds.has(nextId)) throw new Error('Pending mission arrival conflicts with another recorded opportunity.');
-    occupiedIds.add(nextId);
-    migrations.push({ fromId: id, opportunity: { ...opportunity, id: nextId, groupId } });
+    moving.push({ fromId: id, opportunity: { ...opportunity, id: nextId, groupId } });
   }
-  return migrations;
+  // A moving arrival vacates its identity; every other record and every start keeps its own.
+  const vacatedIds = new Set(moving.map(({ fromId }) => fromId));
+  const heldIds = new Set([...records.map(({ id }) => id).filter(id => !vacatedIds.has(id)), ...startedIds]);
+  const ordered = [...moving].sort((left, right) =>
+    left.opportunity.sourceCycle - right.opportunity.sourceCycle ||
+    (left.fromId < right.fromId ? -1 : left.fromId > right.fromId ? 1 : 0));
+  return ordered.map((migration): PendingMissionPartition => {
+    const nextId = migration.opportunity.id;
+    if (heldIds.has(nextId)) return { fromId: migration.fromId, retiredInto: nextId };
+    heldIds.add(nextId);
+    return migration;
+  });
 }
 
 /**
