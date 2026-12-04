@@ -468,3 +468,23 @@ it('starts one resume at the next tick when a heartbeat held through a silent ou
     outage.random.mockRestore();
   }
 }, 30_000);
+
+it('starts one resume at the next tick when the listeners turn live again after a silent outage', async () => {
+  const outage = await silentOutage('bf1-live-snapshot');
+  try {
+    // The listeners hear from the server before any heartbeat does.
+    outage.server.reachable = true;
+    const liveAt = Date.now();
+    act(() => {
+      outage.handlers()?.onSessionFreshness?.(true);
+      outage.handlers()?.onPlayer?.({ ...returningScientist, sessionId: 'bf1-live-snapshot' });
+      outage.handlers()?.onPlayerFreshness?.(true);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+
+    expect(outage.resumeStarts).toHaveLength(4);
+    expect(outage.resumeStarts[3]! - liveAt).toBeLessThanOrEqual(2_000);
+  } finally {
+    outage.random.mockRestore();
+  }
+}, 30_000);
