@@ -88,3 +88,14 @@ it('keeps preparation help to the three printed requirements without hidden bonu
   expect(within(help).getAllByRole('listitem')).toHaveLength(3);
   expect(help).not.toHaveTextContent(/\b\d{4}\b|accrued|lost ship|bonus is|Wolf (count|location|agent)|chart [ABC]/i);
 });
+
+// #645 R2-S2: an ended role no longer serves a part, so a stale candidate projection is not shown to
+// them and the cycle-6 plan prompt, addressed to the fleet's crews, is not either.
+it.each([
+  ['the Wolf Commander', { replacementRoleId: 'wolf-commander' as const, replacementStatus: null }],
+  ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' as const }],
+])('shows no candidate or cycle-6 plan prompt to a member who is %s', (_state, fields) => {
+  const { container } = render(<CandidateRevealPanel session={{ ...session, currentTurn: 6 }}
+    player={{ ...player, ...fields }} sessionSnapshotFreshness="server" />);
+  expect(container).toBeEmptyDOMElement();
+});

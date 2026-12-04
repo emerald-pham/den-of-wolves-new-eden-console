@@ -4,6 +4,7 @@ import { castingCallableTransport as auditedOnCall } from './castingCallableTran
 import { holdTurnAdvancePhase } from './turnInterstitial';
 import { counterRulingNoteKey, parseShipCounterRulingNotes } from './counterRulingNotes';
 import { isUnplacedSplitJoiner, parsedMemberSessionDetails } from './memberSession';
+import { hasEndedRole } from './endedRole';
 import { commitTerminal, safeGameOutcome, type CandidateDebriefInput } from './sessionDebrief';
 import { createSessionDebriefCommands } from './sessionDebriefCallable';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
@@ -6944,11 +6945,17 @@ function normalizedResponsibilities(instance: Pick<DocumentSnapshot, 'get'>): Fa
   return legacy === 'main' || legacy === 'assistant' ? [legacy] : [];
 }
 
-function responsibilityCoverage(instances: readonly DocumentSnapshot[]) {
-  return {
-    main: instances.filter((instance) => normalizedResponsibilities(instance).includes('main')).map((instance) => instance.id),
-    assistant: instances.filter((instance) => normalizedResponsibilities(instance).includes('assistant')).map((instance) => instance.id),
-  };
+/**
+ * Which live instances hold each lane, in the instances' order. It takes the ids as plain strings,
+ * never from a spread copy of a snapshot, which keeps no Admin SDK `id` (#672).
+ */
+function responsibilityCoverage(
+  instanceIds: readonly string[],
+  lanesByInstance: ReadonlyMap<string, readonly FacilitatorResponsibility[]>,
+) {
+  const holders = (lane: FacilitatorResponsibility) =>
+    instanceIds.filter((instanceId) => lanesByInstance.get(instanceId)?.includes(lane) ?? false);
+  return { main: holders('main'), assistant: holders('assistant') };
 }
 
 export const setFacilitatorResponsibility = onCall<{
@@ -7109,20 +7116,12 @@ export const setFacilitatorResponsibility = onCall<{
         });
 
         const nextRevision = responsibility.expectedSetupRevision + 1;
-        const nextInstances = liveInstances.map((candidate) => ({
-          ...candidate,
-          get: (field: string) => field === 'responsibilities'
-            ? nextByInstance.get(candidate.id) ?? []
-            : field === 'responsibility'
-              ? (nextByInstance.get(candidate.id)?.[0] ?? null)
-              : candidate.get(field),
-        } as DocumentSnapshot));
         const committed = {
           status: 'committed' as const,
           requestId: responsibility.requestId,
           setupRevision: nextRevision,
           responsibilities: nextByInstance.get(instance.id) ?? [],
-          coverage: responsibilityCoverage(nextInstances),
+          coverage: responsibilityCoverage(liveInstances.map((candidate) => candidate.id), nextByInstance),
         };
         writes.push(
           { kind: 'update', reference: sessionRef, fields: {
@@ -14062,7 +14061,8 @@ export const assignReplacementRole = onCall<{
         writePlayerDiscoveryProjection(
           writes, playerDiscoveryProjectionRef(assignment.sessionId, assignment.targetUid),
           { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId
-            : placedGroupId(assignment.targetUid, field, target.get(field)) },
+            : field === 'replacementStatus' ? null
+              : placedGroupId(assignment.targetUid, field, target.get(field)) },
           navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
           targetGroup?.memberShipIds?.[assignment.targetUid], sessionPursuitChart(authority.session),
         );
@@ -19782,7 +19782,11 @@ export const shareKnownSystemDetails = onCall(async request => {
     const groups = movementPursuitFleetGroups(activeVesselIds, groupSnapshots, players);
     const groupId = actor.get('fleetGroupId');
     const group = groups.find(candidate => candidate.id === groupId && candidate.memberUids.includes(uid));
-    const senderShipId = group?.memberShipIds?.[uid] ?? playerShipId(actor);
+    // #645 R2-S2: the sender is the ship their own projection names. A berth names it only while the
+    // member's current role has a ship, so an ended role's kept berth sends nothing.
+    const senderRoleShipId = playerShipId(actor);
+    const senderShipId = senderRoleShipId === undefined ? undefined
+      : group?.memberShipIds?.[uid] ?? senderRoleShipId;
     const currentNavigationRevision = storedNavigation.get('revision');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
@@ -19974,6 +19978,12 @@ export const readFleetGroupNavigation = onCall(async request => {
     }
     const group = groups.find(candidate => candidate.id === groupId);
     if (!group) throw commandError('failed-precondition', 'Current fleet navigation is unavailable.', 'conflict');
+    // #645 R2-S2: an ended role no longer serves the part, so it reads none of its ships, shuttles or wings.
+    if (!gmView && hasEndedRole(actor.data() ?? {})) {
+      return { groupId: group.id, navigationRevision: data.expectedNavigationRevision,
+        fleetPartitionRevision: partitionRevision as number, sampledAt: new Date().toISOString(),
+        ships: [], transits: [], dockedShuttles: [], dockedFighterWings: [] };
+    }
     const coordinates = navigationSnapshot.get('shipGalacticCoordinates');
     const ships = group.vesselIds.map(shipId => {
       const coordinate = isRecord(coordinates) ? coordinates[shipId] : undefined;
@@ -23767,6 +23777,10 @@ export const getNebulaJumpWorkspace = onCall<{
     // #654: a member held for placement mid-split belongs to no part, so reads no part's Nebula results.
     if (!facilitator && isUnplacedSplitJoiner(player.data(), groups.docs.length > 1)) {
       throw new HttpsError('permission-denied', 'Deep Nebula results open once the facilitator gives you a role in your part of the fleet.');
+    }
+    // #645 M1: an ended role no longer serves the part, so reads none of its Nebula results.
+    if (!facilitator && hasEndedRole(player.data() ?? {})) {
+      throw new HttpsError('permission-denied', 'Deep Nebula results are only for roles that serve a ship.');
     }
     const cycle = sessionTurn(session.get('currentTurn'));
     const coordinate = nebulaCoordinateForSession(session);

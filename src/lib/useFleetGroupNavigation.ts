@@ -4,6 +4,7 @@ import {readFleetGroupNavigation} from './fleetGroupService';
 import {CommandFailure} from './commandClient';
 import {captureSessionAuthority,isCurrentSessionAuthority} from './sessionMutationAuthority';
 import type {LocalDradisNavigation} from '@/components/localDradisContacts';
+import {hasEndedRole} from '../../functions/src/endedRole';
 const SAMPLE_INTERVAL_MS=5000;
 /**
  * A session-document update asks for a fresh sample no sooner than this after the previous
@@ -20,8 +21,10 @@ export function useFleetGroupNavigation(enabled:boolean,gmViewerShipId?:string):
  const connection=useSessionStore(s=>s.connection),freshness=useSessionStore(s=>s.sessionSnapshotFreshness);
  const instance=useSessionStore(s=>s.gmInstance);
  const gm=me?.role==='gm';
+ // #645 S3: the server gives an ended role an empty plot that never becomes a sample, so it is not asked for.
+ const ended=!gm&&!!me&&hasEndedRole({replacementStatus:me.replacementStatus,replacementRoleId:me.replacementRoleId});
  const fresh=enabled&&connection==='live'&&freshness==='server'&&session?.phase==='active'&&me?.sessionId===session.id&&
-  Boolean(me?.uid)&& (gm?Boolean(gmViewerShipId&&instance?.uid===me?.uid&&instance.sessionId===session.id):Boolean(me?.fleetGroupId));
+  Boolean(me?.uid)&& (gm?Boolean(gmViewerShipId&&instance?.uid===me?.uid&&instance.sessionId===session.id):Boolean(me?.fleetGroupId)&&!ended);
  const identity=fresh?JSON.stringify([session?.id,me?.uid,me?.fleetGroupId,me?.role,gmViewerShipId,instance?.id,
   session?.currentTurn,session?.playerDiscovery?.revision,session?.fleetPartitionRevision]):'';
  // A change this reader can see may move a contact: sample again, keeping the same-audience plot meanwhile.
