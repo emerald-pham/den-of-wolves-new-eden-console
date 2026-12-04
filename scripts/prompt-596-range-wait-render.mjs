@@ -236,6 +236,22 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   const tableAction = (f, driver, reopen) => driver.command(f.byRole('quellon-explorer'), 'refreshPresence',
     { activeConsoleRoleId: reopen ? 'quellon-explorer' : null });
 
+  /** Table actions (the Quellon Explorer releasing, then reopening, their console) until the summary shows the operator offline. */
+  const summaryShowsOffline = async (f, driver, who) => {
+    const offline = (s) => s?.decisionSummary?.range?.actors?.length > 0 &&
+      s.decisionSummary.range.actors.every((holder) => !holder.connected);
+    let reopen = false;
+    for (const deadline = Date.now() + 120_000; Date.now() < deadline;) {
+      await tableAction(f, driver, reopen); reopen = !reopen;
+      await delay(5_000);
+      if (offline((await driver.stateRef.get()).data())) {
+        if (reopen) await tableAction(f, driver, true);
+        return;
+      }
+    }
+    throw new Error(`the facilitator summary never showed the ${who} offline`);
+  };
+
   /** The compiled production presence sweep, once (the emulator fires no schedule). */
   const presenceSweep = (f) => JSON.parse(execFileSync('node', ['scripts/pc10-3-expire-stale-players.mjs', f.sessionId],
     { cwd: repository, encoding: 'utf8', env: process.env }).trim().split('\n').at(-1)).handler;
@@ -285,9 +301,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
       webkit: await openFacilitator('webkit', aJoin, 'gm-a-webkit') };
     await attackToLongRange(a, aDriver, admiral);
     await loseLink(a, admiralA, admiral);
-    await tableAction(a, aDriver, false);
-    await aDriver.until((s) => s?.decisionSummary?.range?.actors?.length > 0 &&
-      s.decisionSummary.range.actors.every((holder) => !holder.connected), 'the facilitator summary shows the Admiral offline');
+    await summaryShowsOffline(a, aDriver, 'Admiral');
     evidence.checks.admiralBeforeSweep = { seat: (await a.db.doc(`sessions/${a.sessionId}/seats/admiral`).get()).data()?.status,
       currentStep: (await aDriver.stateRef.get()).get('currentStep') };
     for (const engine of ['chromium', 'webkit']) {
@@ -369,9 +383,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
       webkit: await openFacilitator('webkit', bJoin, 'gm-b-webkit') };
     await attackToLongRange(b, bDriver, eo);
     await loseLink(b, eoB, eo);
-    await tableAction(b, bDriver, false);
-    await bDriver.until((s) => s?.decisionSummary?.range?.actors?.length > 0 &&
-      s.decisionSummary.range.actors.every((holder) => !holder.connected), 'the facilitator summary shows the EO offline');
+    await summaryShowsOffline(b, bDriver, 'EO');
     for (const engine of ['chromium', 'webkit']) {
       await sweep(bGm[engine].page, { engine, view: 'gm-eo-offline-wait', selector: WAIT });
     }
