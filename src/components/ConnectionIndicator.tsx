@@ -1,6 +1,8 @@
 import type { ConnectionStatus } from '@/store/useSessionStore';
 
-type IndicatorStatus = ConnectionStatus | 'awaiting-cic';
+// `reconnecting`: a live view is being resumed (a return to the tab). It was
+// live a moment ago and is not yet confirmed again (#666).
+type IndicatorStatus = ConnectionStatus | 'awaiting-cic' | 'reconnecting';
 
 /**
  * The status light in the header.
@@ -16,6 +18,7 @@ const LABELS: Record<IndicatorStatus, string> = {
   yellow: 'CONNECTED',
   green: 'In session',
   'awaiting-cic': 'CONNECTED // AWAITING CIC AUTHENTICATION',
+  reconnecting: 'Reconnecting',
 };
 
 const TITLES: Record<IndicatorStatus, string> = {
@@ -23,6 +26,7 @@ const TITLES: Record<IndicatorStatus, string> = {
   yellow: 'Fleet link connected // no active session',
   green: 'Fleet link connected // session active',
   'awaiting-cic': 'Fleet link connected // awaiting CIC authentication',
+  reconnecting: 'Reconnecting to the current session',
 };
 
 export default function ConnectionIndicator({
