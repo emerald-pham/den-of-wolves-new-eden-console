@@ -1,0 +1,263 @@
+# Release 0.5.95 execution record
+
+Integration branch `integration/release-0595-20261204` at `a9a8efa0c`, built on
+`main` at the live 0.5.94 release (`eb5a19fe4`). The release branch
+`release/0.5.95-fixes` is cut from `a9a8efa0c` and adds the version, the
+changelog entry, the Z1A tracker snapshot and this record; see
+[Release metadata](#release-metadata). GitHub issues remain the authority for
+each ticket's definition and state; this record holds the evidence that does
+not fit an issue comment.
+
+Deployment verified: 0.5.94, Deploy run 47316476143, live build-version 0.5.94 at 2026-12-04T11:10:02Z.
+
+The lane handbacks, the independent risk review files and the native run logs
+are session working files outside the repository; their findings and repairs
+are summarised here. Evidence is local (callable and domain tests with
+Firestore doubles, the rules emulator, Auth, Functions and Firestore emulator
+runs, unit and UI tests and headless rendered checks) unless stated otherwise.
+Exact-commit CI, deployment and live-site gameplay are not part of this record.
+
+## What players get
+
+- **A private brief arrives live (#670).** A player who joins in the lobby,
+  before casting, sees their private role brief as soon as it is dealt, and a
+  replacement Wolf Commander their targeting dice, without reloading. Before,
+  the brief listener was bound once at join and never rebound to the new
+  assignment.
+- **The Press Officer's start brief (#671).** The player holding the Press
+  console can open the `press-officer` brief dealt at the start of the game
+  from their Roles screen, live at the start. A rules branch lets only the
+  server-recorded Press holder read that brief, and the client helper names
+  it.
+- **No offline flicker on resume (#666 follow-up).** Returning to the console
+  or reloading it no longer flips the view offline and unmounts the fleet
+  panel. A resume's connection generation is no longer treated as an actor
+  change, a restarted listener inherits the actor an earlier listener
+  confirmed (only to skip a withdrawal, never to raise freshness), and the
+  player's own brief refusal and the setup-receipt refusal no longer count as
+  listener errors.
+- **The airspace waits for a Wolf attack (#530).** A console no longer asks to
+  open the airspace while a declared Wolf attack holds it, including after a
+  null, cached or reconnect snapshot of the attack view and when a newer
+  restricted broadcast follows the declaration (`TurnPhaseCoordinator`).
+- **Long-lived consoles see the next attack (#596, part).** The attack member
+  view is ordered by (cycle, revision), so a console open from one Wolf attack
+  to the next shows the new attack from its first step.
+- **Fleet-group berths stay valid (#645, part).** A kick of a role holder, a
+  setup narrowing of the vessel list and a casting recast now keep every
+  stored berth inside the record's members and vessels, so the other crews'
+  ships keep working, new players can join after a player-count change, and a
+  recast player starts on their new role's ship.
+- **Large text and the held-briefing sign-in (#617 and #666 polish).** At 200%
+  text on small phones, ship cards, starmap notes, Jump Drive help and ruling
+  notes keep whole words; pursuit 10 reads in `--cic-danger-text` in both
+  destination lists; two stacked notices start below the header. The held
+  briefing's GM sign-in matches Settings, says plainly when a password is not
+  accepted, clears the field, and keeps focus and the transmission in view.
+- **Not player-facing:**
+  - #668: the member change cursor digests only the caller part's own sites.
+  - #669 phase 1: readers accept per-part candidate revisions
+    (`partRevisions`); the write gate `CANDIDATE_PART_REVISION_WRITES` is
+    `false`, so nothing changes until phase 2.
+  - #660: `jumpShip` reads the emergency window's real parts, and the shared
+    gate fails closed only on an unreadable paused list (legacy data only).
+  - #530 runner repairs and the PC09 positive proof; the Z1A tracker snapshot
+    (#129).
+
+**Not in 0.5.95:** `ticket/645-start-projection` (CB-O1 and CB-O2), which
+targets 0.5.96, and #669 phase 2 (the gate flip).
+
+## Release metadata
+
+| Commit | What |
+|---|---|
+| `0f3ce9170` | `package.json` and root lockfile 0.5.94 → 0.5.95 |
+| `bdd14d8f9` | the Z1A tracker snapshot from the 0.5.94 closeout (`tracker-z1a-snapshot.patch`, applied cleanly; `generate-prompt-views --check` current, 751 prompts) |
+| `fc915070d` | `src/changelog.ts`: the 0.5.95 entry (8 lines); the 0.5.94 entry is frozen under its version, and its held-briefing line now says the facilitator keeps the clear control "even after their device's GM access lapses, and can sign in to GM access again from the held screen" (polish lane n12). Copy consistency passed; the progress, header and changelog display tests passed 70/70 |
+| this record | `docs/RELEASE_0_5_95_EXECUTION_RECORD.md` |
+| same commit | `docs/PRODUCT_MILESTONES.md` "Release 0.5.95 candidate — 2026-12-04" |
+| none | CI fingerprint: `npm run ci:fingerprint` matches `4fbfd681…`; no `package.json` script changed, and the version bump is excluded by design |
+
+Progress: 738 done, 5 partial, 0 active, 8 missing, 0 blocked of 751
+(98.27%), from `docs/implementation-prompts.json` after the Z1A snapshot. The
+0.5.94 closeout's single prompt-tracker update closed 23 prompts (P215b, P223b,
+P541–P549, P563–P566, P584, P585, P593, P619, P641, P642, P647, P649) with
+verified GitHub readback. No catalog-count test needed a change: the
+implementation progress, `AppHeader` and `prompt-tracker` consumer tests read
+the catalog or historical entries, and passed on the snapshot (68/68 for the
+consumers).
+
+No changelog line for #668, #669 phase 1 (invisible while the gate is off) or
+#660 (legacy data only).
+
+## Lanes and last approved heads
+
+| Ticket | What changed | Last approved head |
+|---|---|---|
+| #668 | Member cursor digests only the caller part's sites | `c41f9f603` (re-check APPROVED `c1a2405d3`) |
+| #669 phase 1 | `partRevisions` reader support; write gate off | `91ce73110` (re-check APPROVED) |
+| #670 | Lobby-joined player gets the private brief live | `b2378a9af` (round 2 APPROVED); round 3 `21647f7cc` test-only |
+| polish (#617/#666) | Large text, the held-briefing GM sign-in, n14 follow | `fbc30b6d3` (typography re-check signed off) |
+| #660 | jumpShip reads the window's real parts; shared gate fails closed on an unreadable paused list | `668c81747` (APPROVED); round 3 `456010832` test and comment only |
+| #671 | Press holder reads the Press Officer brief | `749bc1498` (APPROVED); round 3 `5301a9e5e` test-only |
+| #530 | Airspace hold while a Wolf attack holds it; runner repairs; PC09 positive proof | `bbd168c3a` (APPROVED); round 2 `8a7ff5be9` test-only |
+| #596 (part) | Attack member view ordered by (cycle, revision) | `47d2b9a06` (APPROVED) |
+| #645 (part) | Kick, setup narrowing and casting recast keep berths valid | `c5457ef14` kick and vessel (round 2 APPROVED); `227dd1c1c` casting (APPROVED), then `cf19f3f3e` test-only |
+| #666 (follow-up) | No live→offline blip on resume | `7bc0f3b80` (round 2 re-check APPROVED) |
+
+## Independent risk reviews
+
+| Review | Head | Verdict | Outcome |
+|---|---|---|---|
+| #668 member cursor | `b14a4722e` | APPROVED; S1, N1–N4 | Re-check APPROVED `c1a2405d3`: S1 (one member view of a site), N1, N2 resolved; N4 the Ring runner passed natively; new optional notes N5, N6. Corrections for this record: the base differential failed 159 of 600 pairs (not 3); parts whose only own records are P or O records also get a one-time cursor change; `proofs:affected` listed 48 runners |
+| #669 part revision | `6c28d5497` | APPROVED; S1 (mixed old/new callables stall split-fleet Ring work and allow an ABA match), S2 (three surviving mutations), N1–N5 | Re-check APPROVED `91ce73110`: S1 resolved by shipping phase 1 with writes off (the build behaves as the base; 0.5.94↔0.5.95 windows behave as 0.5.94); S2 pins kill M11, M5 and M8; new notes R1 (file the gate-on follow-up before #669 closes) and R2 (optional pin) |
+| #670 brief listener | `e8a394f2f` | APPROVED; S1 (no test for the restart safeguards), S2 (test-first account), N1–N5 | Round 2 APPROVED `b2378a9af` (the N1 race fix in `src/lib/firestore.ts`), with S3 to land as a test; N6: N1 is not test-first (below); N7 accepted; N8 pinned in round 3 |
+| #671 Press holder brief | `749bc1498` | APPROVED; S1 (member-feed start signal untested), S2 (a Press claimed after the start is never dealt a brief: tracking), N1–N3, O1–O3 | Round 3 `5301a9e5e` adds the S1 member-feed tests (mutation KM3 killed) and the O2 helper table test; test-only, so no re-review needed per the review. S2 stays on #671 |
+| #660 split refusal | `668c81747` | APPROVED; S1 (AC2 record), S2 (pre-existing kick corrupts a berth: became #645), S3 (one jumpShip test), N1–N4, O1–O3 | Round 3 `456010832`: S1 residual recorded in the code comment; S3 test kills M4, M5 and M9; O1 rows added. N1–N3 left for a later lane |
+| #645 kick berth | `e06e51969` | APPROVED; S1 (emptied-map branch untested), S2 (berth on a ship that left the roster), S3 (already-corrupted records: owner scan), N1, N2, O1, O2 | Round 2 APPROVED `c5457ef14`: S1, S2, N1, N2 closed, O1 taken; S3 is the owner action below; R2-O1 became the casting fix |
+| #645 casting berth | `227dd1c1c` | APPROVED; CB-S1, CB-S2 (test only), CB-N1–N3, CB-O1, CB-O2 | `cf19f3f3e` (test-only) adds CB-S1 and CB-S2 (F5, F10, F3, F8 killed) and `324d0d004` takes CB-N1 and CB-N2. CB-O1 and CB-O2 are `ticket/645-start-projection`, for 0.5.96 |
+| #666 offline blip | `d61fd830c` | APPROVED; S1, S2 (tests), S3 (the quiet first refusal removed #670 N7's heal), N1–N5 | Round 2 re-check **APPROVED `7bc0f3b80`**, no must-fix and no should-fix: S1, S2 resolved by tests; S3 red `dd268236b` then fix `1e6d4ee72`; N1 red `63af846bc` then fix `fb940f59d`; N3 comments corrected. A residual load-time 20 ms drop remains (pre-existing, follow-up) |
+| #530 airspace hold | `bbd168c3a` | APPROVED; S1, S2 (tests), S3 (pre-existing attack-view fence: became the #596 fix), N1–N3, O1, O2 | Round 2 `c1918b1f0` adds S1, S2 and N1 tests built with the server's ticker reducers (M7, M1, M3 killed); merged as `8a7ff5be9`. O1 (a server-authored airspace hold flag) is a candidate ticket |
+| #596 attack-view revision | `47d2b9a06` | APPROVED; no must-fix or should-fix; two nits and one handback correction | — |
+| Typography, polish lane | `8a3136c68` | Not signed off: mn6 blocker (release focus off-screen on `/console`) | Re-check at `6b292262b` signed off (mn6, mn5, n13 closed; new nit n14); re-check at `fbc30b6d3` signed off, n14 closed |
+| Release security review (`origin/main..` release head) | pending | pending | Launched by the coordinator on the release head |
+| Release typography review (built candidate against live 0.5.94) | pending | pending | Launched by the coordinator on the release head |
+
+The polish lane changes CSS, `TurnStartAnnouncement` and focus handling, not
+shared session state, callables, rules or deployment, so it needs no risk
+review; its independent typography reviews cover it. The release security
+review covers every delta after each lane's last approved head, including the
+integration merge resolutions (`src/lib/firestore.ts` took auto-merges from
+#670, #671, #596 and #666), and the release metadata. The coordinator turns
+on auto-merge only after both release reviews sign off on the exact head.
+
+## Deploy window and rollback
+
+1. **Prefer deploying between games,** as in 0.5.94 F2.
+2. **#669 phase 1.** It ships with writes off
+   (`CANDIDATE_PART_REVISION_WRITES = false`), so the build behaves as 0.5.94
+   in every deploy and rollback window. Phase 2 flips the gate in a later
+   release, deployed only after 0.5.95 is live everywhere; the rollback floor
+   then becomes 0.5.95 (review R1: the gate-on follow-up must carry that
+   prerequisite and floor).
+3. **#668.** A one-time cursor change at deploy (and again at a rollback) for
+   members whose part has candidate records, including parts whose only own
+   records are P or O records. Each affected panel re-reads once and DRADIS
+   samples once early. Nothing is stored or refused.
+4. **#671.**
+   - New rules with old clients: no visible change.
+   - New client with old rules: at most one extra quiet refused listen.
+5. **#645 (owner action).** Sessions already corrupted are **not** repaired by
+   this deploy. Since 0.5.64, kicking a role holder could leave a fleet-group
+   record unreadable, which blocks joins, resumes, kicks, setup, start, cycle
+   advance and movement in that session. The owner scans
+   `sessions/*/fleetGroups/*` read-only, looking for:
+   - berth keys (`memberShipIds`) not in `memberUids`;
+   - berth ships not in `vesselIds`.
+
+   Remove any stray key by hand (console or Admin SDK; facilitators cannot do
+   it from the app). The parser stays strict on purpose: berths are authority
+   inputs, and a lenient parse would let a stray entry pass the plan builders'
+   check and be written again.
+6. **#645 casting.** Sessions already started before the deploy keep their
+   stored berths; the fix applies to games started after it.
+7. **#666, #670, #530, #596 and the polish.** Client only. A tab on 0.5.94
+   keeps the 0.5.94 behaviour until it reloads; nothing breaks across the
+   window.
+8. **#660.** Functions only, legacy data only.
+
+## Tests added, changed, skipped or deleted, and why
+
+Every functional change has a failing test committed before its code, with the
+failure observed, except where stated below; the handbacks list each red
+result. **No test was skipped or deleted.**
+
+**Test history caveats (recorded, not rewritten):**
+
+- **#670 N1 was not test-first.** The first draft of the N1 test went red for
+  the wrong reason at 06:18:36 (`8aabba459`: while `replacementStatus` is
+  `awaiting-re-role` the draft kept the same key and never restarted). The fix
+  was written at 06:18:55, and the first meaningful red came at 06:19:38 with
+  the fix stashed. `af8cc7c34` is a regression test independently confirmed
+  red for the right reason on its own commit (review N6).
+- **Base-versus-fixed, not test-first:**
+  - #645 casting CB-S1 (`cf19f3f3e`): written after the fix; it kills F10, F3
+    and F8.
+  - #645 O1 (`f56e7ad12`): passes on the fix; on base `index.ts` it fails at
+    the berth check, and a temporary variant shows `advanceTurn` refused as
+    malformed. #645 kick S1 (`27052998e`) likewise proves the fix's
+    emptied-map branch after the fact (fails under B2, B3, B6 and on base).
+  - The #670 S1, S3 and N8 characterization tests (`fccade7f0`, `48044cd33`,
+    `a0103beef`): written after the implementation; mutations M1, M7, M3, M2,
+    M6, R3 and M9 are each killed.
+  - The review-added pins: #530 round 2 (M7, M1, M3), #666 round 2 S1 and S2
+    (`4292f5f86`, `842985e8d`; each fails under its mutant), #660 S3 (M4, M5,
+    M9), #671 S1 (KM3), #669 S2 (M11, M5, M8), #645 CB-S2 (F5). A test added
+    at review is credited only with its mutation kill; none is called
+    test-first.
+- **Corrected own unmerged assertions, each with a reason in the commit body:**
+  - #660 `ec0ad3a4c`: corrects the lane's own unmerged assertion from
+    `3234c1695` (a split fleet with no list gives the whole-fleet lines); the
+    review found it legitimate: it changes which behaviour is pinned, not how
+    strictly.
+  - #645 `803e0d472`: relaxes the lane's own unpushed "field absent" assertion
+    to "absent or empty", because the test harness's `FieldValue` mock has no
+    `delete` and an empty stored map parses as no berths; made before the fix
+    commit.
+  - #645 `324d0d004`: CB-N1 and CB-N2; the narrowing check no longer pins p2's
+    interim berth, and the comment says the projection names the ship after
+    the next publication.
+- **#666 `d61fd830c`:** a type-only fix for `exactOptionalPropertyTypes`
+  (TS2412 in `npm run build`), with no behaviour change and no separate test.
+
+**Added, by ticket (summary):** #668 the one-site-view differential and
+admission tests; #669 the part revision callable, model and emulator split
+tests plus the S2 pins; #670 the lobby and replacement brief listener tests,
+the N1 regression, S1/S3/N8 characterizations and the rules test; #671 the
+rules test (allowed path and 13 denials), the App and listener tests, the
+member-feed tests and the `pressHolderBrief` helper table; #666 the member
+reconnect freshness and brief refusal files, the composition guard `694ffa329`
+and the round 2 tests; #530 four red-first `TurnPhaseCoordinator.attackLock`
+tests and the round 2 pins; #596 the attack-view ordering test; #660 the
+jumpShip and shared-gate cases; #645 the kick, vessel, narrowing and casting
+cases in `gmSessionCallable.test.ts` and `sessionComposition.test.ts`; the
+polish lane's real-shell large-text and held-briefing gates and unit tests,
+each red before its fix.
+
+**Existing tests changed:** none outside the corrections above. Runner scripts
+repaired by #530 (PC08 composed attack, PC09 aftermath branches, PC08 DRADIS
+shuttle airspace, PC09 composed attack, PC11 launch patterns, PC09 crisis
+election, the PC08 boarding fixture pin `a2b27fdba`, the PC09 positive proof's
+waits) are proof tooling, described in the #530 handback; the PC09 ordinary
+return rebuild proof pinned to an absent runtime is retired (`d1200d7ea`).
+
+## Follow-ups
+
+- #669 phase 2, the gate flip, with the 0.5.95 prerequisite and rollback floor
+  (review R1).
+- #645 start projection and re-role (CB-O1, CB-O2), `ticket/645-start-projection`,
+  for 0.5.96.
+- #671 S2: a Press claimed after the start is never dealt a brief.
+- #660: the owner's ruling on the residual legacy no-list line; N1–N3.
+- #666: the remaining load-time 20 ms drop on a page with no earlier listener;
+  the tab-return window; the facilitator's release not reaching a player in
+  tab-return mode within 6 s (observed at base and head alike).
+- #530 O1: a server-authored airspace hold flag instead of ticker evidence.
+- #668 N5, N6 (optional test hardening).
+
+## Release validation
+
+Pending: the CI mirror, P637 render performance, the browser gates and the S9
+native record run on the release head and are recorded here before landing.
+
+## Proof gaps
+
+- **Local only.** Exact-commit GitHub CI, the deployment and live-site gameplay
+  are not verified here.
+- **#666.** The fix is proven in the real shell with headless Chromium on
+  emulators; a physical phone was not used.
+- **#670 N7.** A first listen can still be left dead if a cast lands before
+  its refusal arrives; accepted, because the first refusal arrives within
+  milliseconds of the lobby listen.
+- **#645.** Live sessions corrupted before the deploy are untouched until the
+  owner's scan.

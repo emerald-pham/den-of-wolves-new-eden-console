@@ -1830,3 +1830,39 @@ including the unseeded Base game and Capybara in both shapes; two runners
 were repaired for #623's revisions and #666's inert hold, and twelve are
 waived with reasons (six fail the same way on 0.5.93 main). Exact-commit CI, deployment and gameplay on the
 live site are not yet verified.
+
+### Release 0.5.95 candidate — 2026-12-04
+
+Version 0.5.95 is built as one integration branch
+(`integration/release-0595-20261204`) on the live 0.5.94 release. It ships:
+
+- A player who joins before casting gets their private brief, and a
+  replacement Wolf Commander their targeting dice, live without reloading
+  (#670).
+- The Press holder can open the Press Officer brief dealt at the start, from
+  Roles, through a rules branch for the server-recorded holder only (#671).
+- No live→offline flicker or panel jump when a console resumes or reloads
+  (#666 follow-up).
+- Consoles no longer ask to open the airspace while a Wolf attack holds it
+  (#530), and a console open across two attacks sees the second from its
+  first step (#596, part).
+- A kick, a setup narrowing or a casting recast keeps fleet-group berths
+  valid (#645, part); records corrupted before the deploy need the owner's
+  read-only scan and hand repair.
+- Large text and small phones, and the held-briefing GM sign-in (#617 and
+  #666 polish).
+- Not player-facing: the member cursor digests only the caller part's sites
+  (#668); per-part candidate revision readers with the write gate off (#669
+  phase 1); `jumpShip` reads the window's real parts (#660).
+
+The catalog reads 738/751 (98.27%) after the Z1A 23-prompt tracker batch from
+the 0.5.94 closeout (#129).
+
+Every lane's independent risk review approved, most after a test-only or
+bounded fix round; #670 N1 is recorded as not test-first, and the
+review-added tests are credited only with their mutation kills. Per-lane
+heads, the reviews, the deploy and rollback notes (including the #669 phase 2
+floor and the #645 owner scan), the test history and the native
+rerun-or-waiver record are in the
+[0.5.95 execution record](RELEASE_0_5_95_EXECUTION_RECORD.md). Exact-commit
+CI, deployment and gameplay on the live site are not yet verified.
