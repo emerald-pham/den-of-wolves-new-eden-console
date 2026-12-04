@@ -431,6 +431,12 @@ interface SessionState {
   lastRoute: string | null;
   connection: 'idle' | 'connecting' | 'live' | 'offline';
   sessionSnapshotFreshness: 'unknown' | 'cache' | 'server';
+  /**
+   * The current `connecting` attempt began on a live, server-fresh view (a
+   * return to the tab). The view is still unverified until the attempt
+   * settles; read it through `selectResumingLiveView` (#666).
+   */
+  resumingLiveView: boolean;
   /** A fresh server-backed GM movement projection has been accepted for this identity. */
   voyage33MovementProjectionFresh: boolean;
   /** A local-storage snapshot was restored before this browser revalidated it. */
@@ -478,7 +484,10 @@ interface SessionState {
   markQueuedCommandNotCompleted: (queuedAt?: string) => boolean;
   setMode: (mode: ConsoleMode | null) => void;
   setLastRoute: (lastRoute: string | null) => void;
-  setConnection: (connection: SessionState['connection']) => void;
+  setConnection: (
+    connection: SessionState['connection'],
+    options?: { readonly resumingLiveView?: boolean },
+  ) => void;
   setSessionSnapshotFreshness: (freshness: SessionState['sessionSnapshotFreshness']) => void;
   setVoyage33MovementProjectionFresh: (fresh: boolean) => void;
   setVoyage33MovementProjection: (movement: Voyage33MovementState | undefined, fresh: boolean) => void;
@@ -521,6 +530,7 @@ const initial = {
   lastRoute: null,
   connection: 'idle',
   sessionSnapshotFreshness: 'unknown',
+  resumingLiveView: false,
   voyage33MovementProjectionFresh: false,
   persistedSessionSnapshot: false,
   identityHydrationRevision: 0,
@@ -528,7 +538,7 @@ const initial = {
   SessionState,
   'session' | 'seats' | 'me' | 'gmInstance' | 'gmRecoveryPending' | 'gmRecoveryMemberRevision' | 'gmAccessAuthenticatedAt' | 'turnStartReplay' | 'pendingCommands' |
   'privateLoyalty' | 'roleBrief' | 'roleBriefLoading' | 'awayMissionHandPointer' | 'awayMissionHand' | 'awayMissionHandPointers' | 'awayMissionHands' | 'gmAwayMissionHandPointers' | 'gmLoyaltyCensus' | 'wolfCultIntelligence' | 'gmWolfCultIntelligence' | 'arbourVision' | 'gmArbourVision' | 'facilitatorRuleCall' | 'gmFacilitatorRuleCall' | 'gmCrisisState' | 'gmZealotryResponse' | 'gmCivilUnrestResolution' | 'gmSetupReceipt' | 'commissarPurgeAuthority' | 'communicationError' | 'mode' | 'lastRoute' | 'connection' |
-  'sessionSnapshotFreshness' | 'voyage33MovementProjectionFresh' |
+  'sessionSnapshotFreshness' | 'resumingLiveView' | 'voyage33MovementProjectionFresh' |
   'persistedSessionSnapshot' | 'identityHydrationRevision'
 >;
 
@@ -712,10 +722,13 @@ export const useSessionStore = create<SessionState>()(
       },
       setMode: (mode) => set({ mode }),
       setLastRoute: (lastRoute) => { if (get().lastRoute !== lastRoute) set({ lastRoute }); },
-      setConnection: (connection) => {
+      setConnection: (connection, options) => {
         if (get().connection === connection) return;
         set((state) => ({
           connection,
+          // Only a `connecting` attempt can be the resume of a live view; any
+          // other connection ends it.
+          resumingLiveView: connection === 'connecting' && options?.resumingLiveView === true,
           ...(connection === 'live' ? {} : {
             session: clearVoyageMovement(state.session),
             voyage33MovementProjectionFresh: false,
@@ -843,6 +856,16 @@ export const useSessionStore = create<SessionState>()(
 export const selectHasLiveServerSnapshot = (
   state: Pick<SessionState, 'connection' | 'sessionSnapshotFreshness'>,
 ): boolean => state.connection === 'live' && state.sessionSnapshotFreshness === 'server';
+
+/**
+ * A reconnect that began on a live, server-fresh view is still in flight. The
+ * view is unverified (it is not `selectHasLiveServerSnapshot`), but it was
+ * live a moment ago, so it may stay on screen, held, and marked reconnecting
+ * rather than offline (#666).
+ */
+export const selectResumingLiveView = (
+  state: Pick<SessionState, 'connection' | 'resumingLiveView' | 'session'>,
+): boolean => state.resumingLiveView && state.connection === 'connecting' && state.session !== null;
 
 export const selectIsGm = (state: SessionState): boolean =>
   state.me?.role === 'gm' && state.gmInstance !== null &&
