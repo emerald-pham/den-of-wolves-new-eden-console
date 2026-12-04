@@ -2506,6 +2506,58 @@ it('listens again when a restarted brief listen is refused after a newer assignm
   }
 });
 
+// Characterization tests added at the #670 round-2 review (S3): a restarted
+// listen refused under the assignment that is still current must not listen
+// again, or every such player would loop through refused listens.
+it('opens no further listen when a GM device\'s restarted brief listen is refused', () => {
+  const { all, latest, player, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(vi.fn(), onError);
+    // A GM never has a brief: the first listen is refused before the first
+    // player snapshot, which then restarts it once.
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    player({ role: 'gm' });
+    const listens = all(briefPath).length;
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+
+    expect(all(briefPath).length).toBe(listens);
+    expect(onError).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+it('opens no further listen when a player awaiting re-role has their restarted brief listen refused', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(vi.fn(), onError);
+    player({ assignedRoleId: null });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    player({ assignedRoleId: 'shepherd-scientist' });
+    latest(briefPath)?.next(brief('shepherd-scientist', 'Scientist'));
+    // The re-role withdraws the brief; the refusal is for the Scientist
+    // listen, so one listen opens for the awaiting assignment.
+    player({ assignedRoleId: 'shepherd-scientist', replacementStatus: 'awaiting-re-role' });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    const listens = all(briefPath).length;
+    // That listen is refused under the assignment that is still current.
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+
+    expect(all(briefPath).length).toBe(listens);
+    expect(onError).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
 it('hydrates a reciprocal Friend role without exposing the partner UID to unrelated projections', () => {
   const { callbacks } = captureSessionListener();
   const onPrivateLoyalty = vi.fn();
