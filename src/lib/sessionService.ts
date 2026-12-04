@@ -1,4 +1,4 @@
-import { ClientGuardError } from './clientGuardError';
+import { ClientGuardError, OUTDATED_PRIVATE_VIEW_MESSAGE } from './clientGuardError';
 import { ensureSignedIn } from './anonymousSignIn';
 import type { AegisEnrichedWarheadView, AegisEnrichedWarheadResult } from '@/types/game';
 import { captainConsentBasis, commissarConsentBasis, commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
@@ -7133,7 +7133,7 @@ export async function getWolfAmnestyView(): Promise<WolfAmnestyView> {
       throw new ClientGuardError('The server returned an invalid private amnesty view.');
     }
     if (!authorityCheckpointIsCurrent(checkpoint)) {
-      throw new ClientGuardError('The session or player authority changed before this private view arrived.');
+      throw new ClientGuardError(OUTDATED_PRIVATE_VIEW_MESSAGE);
     }
     return view;
   } catch (cause) {
