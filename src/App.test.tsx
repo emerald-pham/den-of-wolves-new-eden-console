@@ -2803,6 +2803,26 @@ describe('App', () => {
     expect(fade?.contains(screen.getByRole('button', { name: /settings/i }))).toBe(false);
   });
 
+  // #645 review T3: the App tells its console DRADIS when the member's role has ended, so the Wolf
+  // Commander's console says why it shows no ship positions instead of a bare unavailable fix.
+  it('tells the Wolf Commander\'s console DRADIS why it shows no ship positions', async () => {
+    const wolfCommander: Player = {
+      ...player, role: 'player', fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', seatId: null,
+      activeConsoleRoleId: null, replacementRoleId: 'wolf-commander', replacementStatus: null,
+    };
+    window.location.hash = '#/replacement/wolf-commander';
+    useSessionStore.getState().setIdentity({ ...session, phase: 'active' }, wolfCommander);
+    useSessionStore.getState().setMode('console');
+    useSessionStore.getState().setLastRoute('/replacement/wolf-commander');
+
+    const { container } = render(<App />);
+
+    // Compact, the reason is in its short form (review F5).
+    expect(await screen.findByText('No positions. Your role serves no ship.')).toBeInTheDocument();
+    expect(screen.queryByText('DRADIS // LOCAL FIX UNAVAILABLE')).not.toBeInTheDocument();
+    expect(container.querySelector('.ship-plot')).toHaveAttribute('data-aboard', 'true');
+  });
+
   it('shrinks the tactical display after joining a ship and zooms it with explicit controls', async () => {
     const user = userEvent.setup();
     window.location.hash = '#/ships/capybara';

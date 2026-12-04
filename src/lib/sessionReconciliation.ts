@@ -17,6 +17,7 @@ import { findConsoleRole } from '@/data/roles';
 import { findShip } from '@/data/ships';
 import { replacementRoleFor } from '@/data/replacementRoles';
 import { stripGmNavigationProjection } from '@/lib/navigationPrivacy';
+import { hasEndedRole } from '../../functions/src/endedRole';
 import type { GmDiscoveryProjection } from '@/lib/firestore';
 import type {
   CurrentGroupCandidateRevealProjection,
@@ -139,6 +140,38 @@ function effectivePlayerShip(player: Player | null | undefined): Player['shipPre
   }
   const assignedShipId = findConsoleRole(player.assignedRoleId ?? undefined)?.shipId;
   return assignedShipId ? findShip(assignedShipId)?.id : undefined;
+}
+
+/** The vessel the member's current role serves, by catalog, whether or not it is a resource ship. */
+function roleVesselId(player: Player): string | undefined {
+  if (player.replacementRoleId) return replacementRoleFor(player.replacementRoleId)?.vesselId;
+  return findConsoleRole(player.assignedRoleId ?? undefined)?.shipId;
+}
+
+/**
+ * #645 SP-O2: the ship whose navigation the member is shown. The server names the ship the member is
+ * aboard (their berth) while their role still serves a ship: their own, the host a scout taxi carried
+ * them to, or the host their craft is docked with. The client shows the ship it names when it is the
+ * role's own ship, or a ship of the projection's own part when the projection is for the member's own
+ * part. An ended role is shown no ship's navigation (645-R2-S2).
+ */
+function projectedShipShown(me: Player, projection: PlayerDiscoveryProjection): string | undefined {
+  const shipId = projection.shipId;
+  if (!shipId || hasEndedRole({ replacementStatus: me.replacementStatus, replacementRoleId: me.replacementRoleId })) {
+    return undefined;
+  }
+  if (shipId === effectivePlayerShip(me)) return shipId;
+  return roleVesselId(me) !== undefined && projection.groupId === me.fleetGroupId &&
+    projection.fleetGroupVesselIds?.includes(shipId) === true && findShip(shipId) ? shipId : undefined;
+}
+
+/**
+ * #645 review F1: whether the member's discovery projection names a ship other than their role's own,
+ * the host a scout taxi carried them to or their craft is docked with. A visitor is shown the host's
+ * navigation (645-SP-O2) but operates nothing of the host ship.
+ */
+export function projectionNamesVisitedShip(me: Player, projection: PlayerDiscoveryProjection | undefined): boolean {
+  return projection?.shipId !== undefined && projection.shipId !== effectivePlayerShip(me);
 }
 
 function pursuitEmergencyAuthorityMatches(session: GameSession): boolean {
@@ -341,12 +374,11 @@ function applyPendingPlayerDiscovery(draft: Draft): void {
   // when the live discovery arrives. Keep an entitled reveal waiting so the
   // header that reaches the active phase shows it (#590).
   draft.pendingPlayerDiscovery = requiresCandidateAuthority && current.phase !== 'active' ? projection : undefined;
-  const entitledShipId = effectivePlayerShip(me);
-  if (!entitledShipId || projection.shipId !== entitledShipId) {
+  const shipId = projectedShipShown(me, projection);
+  if (!shipId) {
     draft.session = withGroupCandidates;
     return;
   }
-  const shipId = projection.shipId;
   draft.session = {
     ...withGroupCandidates,
     playerDiscovery: projection,
