@@ -29,30 +29,39 @@ const lobbyJoiner: Player = { uid: 'u1', sessionId: 's1', displayName: 'Crew', r
   assignedRoleId: null, activeConsoleRoleId: null, fleetGroupId: 'fleet-1', joinedAt: T0 } as Player;
 
 const failures = new Map<string, (error: { code: string }) => void>();
+const nexts = new Map<string, (snapshot: unknown) => void>();
+const opened: string[] = [];
 let stop: (() => void) | undefined;
 let dispose: (() => void) | undefined;
 
 beforeEach(() => {
-  failures.clear();
+  failures.clear(); nexts.clear(); opened.length = 0;
   vi.mocked(doc).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
   vi.mocked(collection).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
   vi.mocked(query).mockImplementation(((source: { path?: string }) => ({ path: source?.path })) as never);
   vi.mocked(onSnapshot).mockImplementation(((reference: { path?: string }, _options: unknown,
-    _next: unknown, error?: (error: { code: string }) => void) => {
+    next: (snapshot: unknown) => void, error?: (error: { code: string }) => void) => {
+    if (reference?.path) { opened.push(reference.path); nexts.set(reference.path, next); }
     if (reference?.path && error) failures.set(reference.path, error);
     return vi.fn();
   }) as never);
   vi.mocked(httpsCallable).mockReturnValue((() => new Promise(() => undefined)) as never);
+  start('member', lobbyJoiner);
+});
+
+/** One App session listener into the real store, as the given audience. */
+function start(audience: 'member' | 'gm', me: Player) {
+  stop?.(); dispose?.();
   useSessionStore.getState().reset();
-  useSessionStore.setState({ session: header, me: lobbyJoiner, connection: 'live', sessionSnapshotFreshness: 'server' });
+  useSessionStore.setState({ session: header, me, connection: 'live', sessionSnapshotFreshness: 'server' });
   const listener = createSessionListener({
-    sessionId: 's1', playerUid: 'u1', gmInstanceId: undefined, listenerAuthorityKey: playerAuthorityKey(lobbyJoiner),
+    sessionId: 's1', playerUid: 'u1', gmInstanceId: undefined, listenerAuthorityKey: playerAuthorityKey(me),
     isCurrent: () => true, pendingStationRelease: { current: null }, currentPath: { current: '/console' },
   });
   dispose = () => listener.dispose();
-  stop = subscribeSessionState('s1', 'u1', { sessionReadAudience: 'member',
+  stop = subscribeSessionState('s1', 'u1', { sessionReadAudience: audience,
     ...listener.handlers(() => () => undefined) });
-});
+}
 afterEach(() => {
   stop?.(); dispose?.(); stop = undefined; dispose = undefined;
   useSessionStore.getState().reset();
@@ -76,4 +85,35 @@ it('still takes the view offline when the player document itself is refused', ()
   failures.get('sessions/s1/players/u1')!({ code: 'permission-denied' });
 
   expect(useSessionStore.getState()).toMatchObject({ connection: 'offline', sessionSnapshotFreshness: 'cache' });
+});
+
+// #666 review S2: only the explicit expected refusal is quiet. Every other
+// listener failure still reaches the store as a lost connection.
+const view = () => {
+  const { connection, sessionSnapshotFreshness } = useSessionStore.getState();
+  return { connection, sessionSnapshotFreshness };
+};
+
+it('still takes the view offline when a listener error reaches the session listener', () => {
+  failures.get('sessions/s1/roleBriefs/u1')!({ code: 'internal' });
+
+  expect(view()).toEqual({ connection: 'offline', sessionSnapshotFreshness: 'cache' });
+});
+
+it('still takes the view offline when the facilitator\'s session document listener fails', () => {
+  // This listener hands Firestore's error object straight to the shared error
+  // callback; an object is not the expected-refusal marker.
+  start('gm', { ...lobbyJoiner, role: 'gm' } as Player);
+  failures.get('sessions/s1')!({ code: 'permission-denied' });
+
+  expect(view()).toEqual({ connection: 'offline', sessionSnapshotFreshness: 'cache' });
+});
+
+it.each([
+  ['setup receipt query', 'sessions/s1/secrets'],
+  ['own brief listener', 'sessions/s1/roleBriefs/u1'],
+])('still takes the view offline when the %s fails without a refusal', (_listener, path) => {
+  failures.get(path)!({ code: 'unavailable' });
+
+  expect(view()).toEqual({ connection: 'offline', sessionSnapshotFreshness: 'cache' });
 });
