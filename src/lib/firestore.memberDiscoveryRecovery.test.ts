@@ -149,3 +149,46 @@ it('requires a new discovery projection after the actor group changes away and b
   publish('playerDiscoveries/eo', { ...discovery, revision: 4 });
   expect(feed.visible()).toMatchObject({ revision: 4 });
 });
+
+// #666 read-stall review S2: a failed member read is a listener error, and the App withdraws the group's
+// candidate names on it "until the server re-sends them". When only the read failed (a stalled read, a
+// brief blip) the discovery listener stays connected and the discovery document does not change, so
+// nothing re-sent them: the names stayed hidden after the next read had brought the view back live.
+it('re-sends the group candidate names after a failed member read recovers on the next read', async () => {
+  const reply = { data: { type: 'current-member-session', sessionId: 'recovery', actorUid: 'eo', groupId: 'fleet-1',
+    connectionGeneration: 2, assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer',
+    session: { name: 'Recovery', joinCode: 'ABCD', ownerUid: 'gm', phase: 'active', currentTurn: 1,
+      createdAt: '2026-10-04T12:00:00.000Z', updatedAt: '2026-10-04T12:01:00.000Z',
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis'], craftIds: [] }, shuttleDockings: [], shuttleVisitLog: [] } } };
+  let failNextRead = false;
+  const call = vi.fn(() => {
+    if (!failNextRead) return Promise.resolve(reply);
+    failNextRead = false;
+    return Promise.reject(Object.assign(new Error('unavailable'), { code: 'functions/unavailable' }));
+  });
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  let shown: PlayerDiscoveryProjection | null | undefined;
+  let fresh = false;
+  const onError = vi.fn(() => { shown = undefined; });
+  stop = subscribeSessionState('recovery', 'eo', { sessionReadAudience: 'member', onSession: vi.fn(),
+    onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError,
+    onPlayerDiscovery: next => { if (fresh) shown = next; },
+    onSessionFreshness: next => { fresh = next; if (!next) shown = undefined; } });
+  const named = { ...discovery, candidateReveals: [{ code: 'N', title: 'New Eden candidate // Kepler Verge' }] };
+  publish('players/eo', actor);
+  publish('playerDiscoveries/eo', named);
+  await vi.waitFor(() => expect(shown).toMatchObject({ candidateReveals: [{ code: 'N' }] }));
+
+  // A presence heartbeat asks for a read, which fails: the device goes offline and the names are withdrawn.
+  failNextRead = true;
+  publish('players/eo', actor);
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+  expect(shown).toBeUndefined();
+
+  // The next heartbeat's read succeeds. The discovery document did not change.
+  const reads = call.mock.calls.length;
+  publish('players/eo', actor);
+  await vi.waitFor(() => expect(call.mock.calls.length).toBeGreaterThan(reads));
+  await vi.waitFor(() => expect(fresh).toBe(true));
+  expect(shown).toMatchObject({ candidateReveals: [{ code: 'N', title: 'New Eden candidate // Kepler Verge' }] });
+});
