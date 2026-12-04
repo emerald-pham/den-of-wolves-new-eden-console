@@ -135,6 +135,19 @@ export default function FleetGroupWorkspace() {
     sample(0);
     return () => { current = false; if (retry) clearTimeout(retry); };
   }, [actions, navigationKey, readsNavigation, navigationRefresh]);
+  // The remount used to re-read the notes and the plot on every return to the
+  // tab. Once a held panel's resume is confirmed, read them again in place,
+  // keeping what is shown until the replies land (#666).
+  const heldBefore = useRef(false);
+  useEffect(() => {
+    if (held) { heldBefore.current = true; return; }
+    if (!ready) { if (!shown) heldBefore.current = false; return; }
+    if (!heldBefore.current) return;
+    heldBefore.current = false;
+    void actions.read().then(reply => { if (activeKey.current === key) setLoaded({ key, notes: reply.messages }); })
+      .catch(() => undefined);
+    if (readsNavigation) setNavigationRefresh(value => value + 1);
+  }, [actions, held, key, readsNavigation, ready, shown]);
   useEffect(() => { setDraft(''); }, [audience]);
   if (!shown) return null;
   const notes = loaded?.key === key ? loaded.notes : [];
