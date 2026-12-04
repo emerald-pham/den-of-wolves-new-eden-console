@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
 const evidence=process.env.PC07_RENDER_EVIDENCE_DIR??'/tmp/pc07-briefing-recovery-layout';
-const mock=`window.pc07BriefingLayout = true; export async function clearTurnAdvanceInterstitial(){throw new Error('The CIC connection could not confirm the clearance. Reconnect and retry this same briefing.');}`;
+const mock=`window.pc07BriefingLayout = true; export async function clearTurnAdvanceInterstitial(){return {kind:'error',error:{kind:'unavailable',code:'unavailable',message:'The CIC connection could not confirm the clearance. Reconnect and retry this same briefing.'}};}`;
 test('held briefing and recovery messages remain readable without covering the transmission',async()=>{
  const server=await createServer({server:{host:'127.0.0.1',port:0},logLevel:'silent',plugins:[{name:'pc07-briefing-recovery-layout',enforce:'pre',
   resolveId(id){return id==='@/lib/turnInterstitialService'||/\/src\/lib\/turnInterstitialService(?:\.ts)?$/.test(id)?'\0pc07-layout-clear':null;},
