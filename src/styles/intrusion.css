@@ -492,8 +492,9 @@
   inset: 0;
   z-index: 31;
   display: grid;
-  /* The panel row never outgrows the screen: an opened GM access sign-in scrolls inside the panel. */
-  grid-template-rows: minmax(0, 1fr) minmax(0, auto);
+  /* The panel row never outgrows the screen: an opened GM access sign-in scrolls inside the panel,
+     and the held transmission keeps a visible row (issue 666, N12). */
+  grid-template-rows: minmax(min(6rem, 25dvh), 1fr) minmax(0, auto);
   gap: 0.5rem;
   /* Paint the blue envelope to the physical edges; inset content, not its ground. */
   padding: 0;
@@ -527,6 +528,22 @@
   overscroll-behavior: contain;
   pointer-events: auto;
 }
+/* The panel scrolls its own content, so its corner brackets are painted on the panel itself, where
+   they stay on its corners, not on a pseudo-element that scrolls away with the content (issue 666, N12). */
+.turn-interstitial-layout :is(.turn-interstitial-clear, .turn-interstitial-notice).cic-frame {
+  background:
+    linear-gradient(var(--cic-amber) 0 0) 0 0 / var(--cic-bracket) 2px no-repeat,
+    linear-gradient(var(--cic-amber) 0 0) 0 0 / 2px var(--cic-bracket) no-repeat,
+    linear-gradient(var(--cic-amber) 0 0) 100% 0 / var(--cic-bracket) 2px no-repeat,
+    linear-gradient(var(--cic-amber) 0 0) 100% 0 / 2px var(--cic-bracket) no-repeat,
+    linear-gradient(var(--cic-amber) 0 0) 0 100% / var(--cic-bracket) 2px no-repeat,
+    linear-gradient(var(--cic-amber) 0 0) 0 100% / 2px var(--cic-bracket) no-repeat,
+    linear-gradient(var(--cic-amber) 0 0) 100% 100% / var(--cic-bracket) 2px no-repeat,
+    linear-gradient(var(--cic-amber) 0 0) 100% 100% / 2px var(--cic-bracket) no-repeat,
+    linear-gradient(var(--cic-amber-deep), transparent 120px),
+    var(--cic-panel);
+}
+.turn-interstitial-layout :is(.turn-interstitial-clear, .turn-interstitial-notice).cic-frame::before { content: none; }
 :is(.turn-interstitial-clear, .turn-interstitial-notice) {
   position: fixed;
   z-index: 31;
