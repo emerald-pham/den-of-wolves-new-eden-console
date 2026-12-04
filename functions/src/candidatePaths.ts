@@ -45,8 +45,45 @@ export interface CandidateSiteState {
   liberatedSourceId?: string; activatedAt?: string; sabotagedAt?: string;
   completed?: CandidateGroupOutcome;
 }
+/**
+ * #669, risk review 669 S1: the one switch for writing per-part candidate
+ * revisions, and a two-phase rollout.
+ *
+ * 0.5.95 ships it OFF. Every 0.5.95 callable reads and checks a
+ * `partRevisions` record if one exists, but nothing writes one, so 0.5.95
+ * behaves exactly as the base, and a mix of 0.5.94 and 0.5.95 instances in a
+ * deploy or rollback window computes the same number from the same state.
+ *
+ * The follow-up release after 0.5.95 (0.5.96 or later, once 0.5.95 is live
+ * everywhere) turns it ON. From that release on, roll back no further than
+ * 0.5.95: a build before 0.5.95 checks the session-wide revision directly and
+ * would disagree with the per-part reads (S1).
+ *
+ * Tests turn it on only through `createCandidateCallables`' `partRevisionWrites`.
+ */
+export const CANDIDATE_PART_REVISION_WRITES = false;
+
+/**
+ * #669: each part of a split fleet keeps its own candidate revision, so a
+ * member reads, and is checked against, a number only its own part's candidate
+ * work moves. The session-wide `revision` still advances on every commit, so a
+ * build that does not write this record reads the session-wide revision.
+ */
+export interface CandidatePartRevisions {
+  /**
+   * The session-wide revision this record was written at. Any other value
+   * means a build that does not write part revisions committed since, so every
+   * part reads the session-wide revision until the next writing commit
+   * restarts the record.
+   */
+  asOfRevision: number;
+  /** The revision of a part with no entry: the session-wide revision when the record began. */
+  base: number;
+  parts: Record<string, number>;
+}
 export interface CandidateState {
   revision: number; sites: Record<string, CandidateSiteState>; edition?: CandidateEdition;
+  partRevisions?: CandidatePartRevisions;
 }
 export interface CandidateResolution {
   state: CandidateState; reply: CandidateActionReply;
@@ -90,14 +127,9 @@ export function parseCandidateAction(raw: unknown): CandidateAction {
   return { ...raw } as unknown as CandidateAction;
 }
 
-export function parseCandidateState(raw: unknown): CandidateState {
-  if (raw === undefined) return { revision: 0, edition: 'home', sites: {} };
-  if (!isRecord(raw) || !counter(raw.revision) || !isRecord(raw.sites) ||
-      (raw.edition !== undefined && !isCandidateEdition(raw.edition))) return fail('Candidate authority is malformed.');
-  const edition = isCandidateEdition(raw.edition) ? raw.edition : 'home';
-  const materialRequirement = edition === 'deluxe' ? 15 : 10;
-  for (const [key, value] of Object.entries(raw.sites)) {
-    if (!isRecord(value) || typeof value.coordinate !== 'string' || !/^\d{4}$/.test(value.coordinate) ||
+/** One stored site as `parseCandidateState` accepts it. */
+function isCandidateSiteRecord(key: string, value: unknown, materialRequirement: number): value is CandidateSiteState {
+  return !(!isRecord(value) || typeof value.coordinate !== 'string' || !/^\d{4}$/.test(value.coordinate) ||
         (key !== value.coordinate && key !== `${value.groupId}:${value.coordinate}`) ||
         !['N', 'O', 'P'].includes(String(value.code)) || !/^fleet-[1-9]\d*$/.test(String(value.groupId)) ||
         !counter(value.materials) || value.materials > materialRequirement || !Array.isArray(value.researchIds) ||
@@ -112,9 +144,67 @@ export function parseCandidateState(raw: unknown): CandidateState {
           (reply.fuelSpent !== undefined && !counter(reply.fuelSpent)) ||
           (reply.remainingFuel !== undefined && !counter(reply.remainingFuel)) ||
           reply.status !== 'committed' || !counter(reply.revision) || !id(reply.requestId) ||
-          !['crossed', 'reached', 'lost'].includes(String(reply.outcome)))) return fail('Candidate site authority is malformed.');
+          !['crossed', 'reached', 'lost'].includes(String(reply.outcome))));
+}
+
+/**
+ * #668: one stored site, checked exactly as `parseCandidateState` checks each
+ * site, or undefined when it is malformed. The member cursor reads its own
+ * part's sites with this, so another part's records are never parsed for it.
+ */
+export function parseCandidateSite(key: string, value: unknown, edition: CandidateEdition): CandidateSiteState | undefined {
+  return isCandidateSiteRecord(key, value, edition === 'deluxe' ? 15 : 10) ? structuredClone(value) : undefined;
+}
+
+function isPartRevisions(value: unknown): value is CandidatePartRevisions {
+  return isRecord(value) && Object.keys(value).length === 3 && counter(value.asOfRevision) && counter(value.base) &&
+    isRecord(value.parts) && Object.entries(value.parts).every(([groupId, revision]) =>
+      /^fleet-[1-9]\d*$/.test(groupId) && counter(revision));
+}
+
+export function parseCandidateState(raw: unknown): CandidateState {
+  if (raw === undefined) return { revision: 0, edition: 'home', sites: {} };
+  if (!isRecord(raw) || !counter(raw.revision) || !isRecord(raw.sites) ||
+      (raw.edition !== undefined && !isCandidateEdition(raw.edition)) ||
+      (raw.partRevisions !== undefined && !isPartRevisions(raw.partRevisions))) return fail('Candidate authority is malformed.');
+  const edition = isCandidateEdition(raw.edition) ? raw.edition : 'home';
+  const materialRequirement = edition === 'deluxe' ? 15 : 10;
+  for (const [key, value] of Object.entries(raw.sites)) {
+    if (!isCandidateSiteRecord(key, value, materialRequirement)) return fail('Candidate site authority is malformed.');
   }
   return { ...structuredClone(raw), edition } as unknown as CandidateState;
+}
+
+/**
+ * #669: the candidate revision of one part of the fleet. With no current
+ * record (none written yet, or a build that does not write one committed
+ * since), every part reads the session-wide revision. With one, a part reads a
+ * number only its own commits move; a part with no entry (one that has not
+ * committed since the record began, such as a new part after a split or merge)
+ * reads `base`, which can be below the session-wide revision. An edition
+ * change leaves the record behind, so every part then reads the session-wide
+ * revision. It never moves backwards.
+ */
+export function candidatePartRevision(state: CandidateState, groupId: string): number {
+  const record = state.partRevisions;
+  if (!record || record.asOfRevision !== state.revision) return state.revision;
+  return record.parts[groupId] ?? record.base;
+}
+
+/**
+ * #669: one part's commit advances the session-wide revision. With per-part
+ * writes on it also advances that part's own revision and no other part's;
+ * with them off (0.5.95) it does exactly what the base does, and a record left
+ * by a writing build stays behind, so every part reads the session-wide revision.
+ */
+export function advanceCandidatePartRevision(state: CandidateState, groupId: string,
+  partRevisionWrites = CANDIDATE_PART_REVISION_WRITES): CandidateState {
+  if (!partRevisionWrites) return { ...state, revision: state.revision + 1 };
+  const record = state.partRevisions;
+  const current = record?.asOfRevision === state.revision ? record : undefined;
+  const revision = state.revision + 1;
+  return { ...state, revision, partRevisions: { asOfRevision: revision, base: current?.base ?? state.revision,
+    parts: { ...current?.parts, [groupId]: candidatePartRevision(state, groupId) + 1 } } };
 }
 
 function siteFor(a: CandidateAuthority, state: CandidateState, code: CandidateCode, coordinate: string): CandidateSiteState {
@@ -145,7 +235,7 @@ function outcomeFor(a: CandidateAuthority, site: CandidateSiteState, command: Ca
  * long-jump path (`attemptNebulaJump`), so a candidate `nebula-jump` is refused.
  */
 export function resolveCandidateAction(a: CandidateAuthority, original: CandidateState,
-  command: CandidateAction): CandidateResolution {
+  command: CandidateAction, partRevisionWrites = CANDIDATE_PART_REVISION_WRITES): CandidateResolution {
   if (command.sessionId !== a.sessionId || command.expectedGroupId !== a.groupId) return fail('Current fleet group authority changed.');
   if (!a.discovered.some(site => site.code === command.code && site.coordinate === command.coordinate)) return fail('An entitled candidate discovery is required.');
   const priorSite = siteFor(a, original, command.code, command.coordinate);
@@ -158,7 +248,7 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
   }
   if (a.phase !== 'active' || !a.coordination) return fail('New candidate actions require an active Coordination Phase.');
   if (priorSite.completed) return fail('This candidate outcome is already committed.');
-  if (original.revision !== command.expectedRevision) return fail('Candidate revision changed; refresh the live record.');
+  if (candidatePartRevision(original, a.groupId) !== command.expectedRevision) return fail('Candidate revision changed; refresh the live record.');
   const state = structuredClone(original);
   const edition = original.edition ?? 'home';
   const ringMaterialsRequired = edition === 'deluxe' ? 15 : 10;
@@ -217,17 +307,40 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
   if (site.code === 'N' && !site.repairedAt && site.materials === ringMaterialsRequired && site.researchIds.length === 5 && site.shuttleId) {
     site.repairedAt = a.now; summary += ' Ancient Jump Ring repaired; each ship may choose a five-fuel passage.';
   }
-  state.revision += 1;
+  const committed = advanceCandidatePartRevision(state, a.groupId, partRevisionWrites);
   const reply: CandidateActionReply = { type: 'candidate-action-result', status: 'committed',
-    sessionId: a.sessionId, requestId: command.requestId, revision: state.revision,
+    sessionId: a.sessionId, requestId: command.requestId, revision: candidatePartRevision(committed, a.groupId),
     code: command.code, action: command.action, summary,
     ...(outcome ? { outcome } : {}), ...(fuelSpent === undefined ? {} : { fuelSpent, remainingFuel }) };
   if (command.action === 'ring-passage') site.ships[command.shipId!] = reply;
   if (groupOutcome) site.completed = groupOutcome;
-  const siteKey = state.sites[command.coordinate] && state.sites[command.coordinate]?.groupId !== a.groupId
+  const siteKey = committed.sites[command.coordinate] && committed.sites[command.coordinate]?.groupId !== a.groupId
     ? `${a.groupId}:${command.coordinate}` : command.coordinate;
-  state.sites[siteKey] = site;
-  return { state, reply, shipPatches, calculation, ...(groupOutcome ? { groupOutcome } : {}) };
+  committed.sites[siteKey] = site;
+  return { state: committed, reply, shipPatches, calculation, ...(groupOutcome ? { groupOutcome } : {}) };
+}
+
+/**
+ * #668: everything a member's workspace shows from one stored site: counts,
+ * flags and the results of the part's own ships. `candidateWorkspace` reads a
+ * site only through this view (except the research holder's remaining choices,
+ * which change only with the count, and the facilitator's sabotage control), and
+ * the member change cursor digests exactly this view, so the two cannot drift:
+ * a value the workspace shows from a site moves the cursor, and nothing else
+ * from the site enters it.
+ */
+export function memberCandidateSiteView(site: CandidateSiteState, vesselIds: readonly string[]) {
+  return {
+    materials: site.materials, researchCount: site.researchIds.length,
+    shuttleCommitted: !!site.shuttleId, repaired: !!site.repairedAt,
+    chargeCapacity: Object.values(site.reactors).reduce((sum, capacity) => sum + capacity, 0),
+    reactorShipIds: Object.keys(site.reactors),
+    activated: !!site.activatedAt, sabotaged: !!site.sabotagedAt, completed: !!site.completed,
+    shipResults: Object.fromEntries(vesselIds.flatMap(shipId => {
+      const result = site.ships[shipId];
+      return result ? [[shipId, { outcome: result.outcome, summary: result.summary, fuelSpent: result.fuelSpent }]] : [];
+    })) as Record<string, { outcome?: CandidateActionReply['outcome']; summary: string; fuelSpent?: number }>,
+  };
 }
 
 /** Member-safe operational view: private calculations and unrevealed coordinates are absent. */
@@ -241,40 +354,43 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
     return edition === 'home' ? view.crossedBoxes >= 4 : view.complete;
   };
   return { type: 'candidate-workspace' as const, sessionId: a.sessionId, groupId: a.groupId,
-    cycle: a.cycle, revision: state.revision, edition, editionLocked,
+    // #669: this part's own revision; another part's commits never move it.
+    cycle: a.cycle, revision: candidatePartRevision(state, a.groupId), edition, editionLocked,
     // The Deep Nebula is shown by its own long-jump panel, never as a candidate path.
     paths: a.discovered.filter(({ code }) => code !== 'O').map(({ code, coordinate }) => {
       const site = siteFor(a, state, code, coordinate);
+      const view = memberCandidateSiteView(site, a.vesselIds);
       const blockers: string[] = [];
       if (a.phase !== 'active') blockers.push('Gameplay is complete. Original results remain available.');
       if (!a.coordination) blockers.push('Candidate actions open during Coordination Phase.');
-      if (code === 'N' && !site.repairedAt) {
-        if (site.materials < ringMaterialsRequired) blockers.push(`Contribute ${ringMaterialsRequired - site.materials} materials.`);
-        if (site.researchIds.length < 5) blockers.push(edition === 'home'
+      if (code === 'N' && !view.repaired) {
+        if (view.materials < ringMaterialsRequired) blockers.push(`Contribute ${ringMaterialsRequired - view.materials} materials.`);
+        if (view.researchCount < 5) blockers.push(edition === 'home'
           ? 'Commit five distinct research tracks with at least four crosses.'
           : 'Commit five distinct fully completed Endeavour technologies.');
-        if (!site.shuttleId) blockers.push('Commit one available Engineering Shuttle.');
+        if (!view.shuttleCommitted) blockers.push('Commit one available Engineering Shuttle.');
       }
       const ships = a.vesselIds.map(shipId => {
-        const ship = a.ships[shipId]; const result = site.ships[shipId];
+        const ship = a.ships[shipId]; const result = view.shipResults[shipId];
         const atCandidate = !!ship?.atCandidate && (ship.coordinate === undefined || ship.coordinate === coordinate);
         return { shipId, result: result?.outcome ?? (ship?.destroyed ? 'lost' : 'awaiting-choice'),
           ...(result ? { summary: result.summary, fuelSpent: result.fuelSpent } : {}),
           fuelCost: code === 'N' ? 5 : 0,
           reactorCapacity: code === 'P' ? ship?.reactorCapacity ?? 0 : 0,
-          canAct: !site.completed && !result && !ship?.destroyed && a.phase === 'active' && a.coordination &&
+          canAct: !view.completed && !result && !ship?.destroyed && a.phase === 'active' && a.coordination &&
             (a.actor.gm || a.actor.shipIds.includes(shipId)) && atCandidate,
           blocker: result ? 'Original result retained.' : ship?.destroyed ? 'Lost or destroyed ship.' :
             !atCandidate ? 'Ship must arrive at this candidate.' : code === 'N' && (ship?.fuel ?? 0) < 5 ? 'Five fuel required.' : '',
         };
       });
       return { code, coordinate, title: code === 'N' ? 'Ancient Jump Ring' :
-        site.activatedAt ? 'New Eden Station' : 'Ancient Space Station', blockers, ships,
-        nextActor: site.completed ? 'Outcome committed.' : code === 'N' ? site.repairedAt ?
+        view.activated ? 'New Eden Station' : 'Ancient Space Station', blockers, ships,
+        nextActor: view.completed ? 'Outcome committed.' : code === 'N' ? view.repaired ?
           'Each ship chooses passage; the GM may choose opposite-side sabotage.' :
           'Ship crews, Endeavour Scientist and an Engineering Shuttle holder.' : 'Battle crews resolve the required Station attack.',
-        materials: site.materials, materialsRequired: ringMaterialsRequired, researchCount: site.researchIds.length,
-        researchRequired: 5, shuttleCommitted: !!site.shuttleId, repaired: !!site.repairedAt,
+        materials: view.materials, materialsRequired: ringMaterialsRequired, researchCount: view.researchCount,
+        researchRequired: 5, shuttleCommitted: view.shuttleCommitted, repaired: view.repaired,
+        // The research holder's own remaining choices: tracks are only appended, so these change with the count.
         researchChoices: code === 'N' && (a.actor.research || a.actor.gm) ? Object.entries(a.research)
           .filter(([track]) => researchEligible(track) && !site.researchIds.includes(track))
           .map(([track]) => ({ id: track, name: ENDEAVOUR_RESEARCH_TRACKS[track as keyof typeof ENDEAVOUR_RESEARCH_TRACKS].name })) : [],
@@ -282,10 +398,10 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
           (a.actor.gm || a.actor.shuttleIds.includes(craft.id))) : [],
         // The candidate path never builds a Station (P) site; this wire field stays until clients stop reading it.
         liberated: false,
-        chargeCapacity: Object.values(site.reactors).reduce((sum, capacity) => sum + capacity, 0),
-        requiredCapacity: 18, reactorShipIds: Object.keys(site.reactors),
-        activated: !!site.activatedAt, sabotaged: !!site.sabotagedAt, completed: !!site.completed,
-        canSabotage: a.actor.gm && !!site.repairedAt && !site.completed &&
+        chargeCapacity: view.chargeCapacity, requiredCapacity: 18, reactorShipIds: view.reactorShipIds,
+        activated: view.activated, sabotaged: view.sabotaged, completed: view.completed,
+        // The facilitator's control reads every crossing; a member's is always false.
+        canSabotage: a.actor.gm && view.repaired && !view.completed &&
           Object.values(site.ships).some(result => result.outcome === 'crossed'),
       };
     }) };
