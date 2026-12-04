@@ -168,10 +168,31 @@ try {
   // #596 (596-A1): each range reads the Battle Sheet operator as targeting does, so with the Admiral's
   // console released every charged AEGIS range is unavailable and the attack goes on with no facilitator step.
   await until(state => state?.currentStep === 'boarding' || state?.status === 'resolved', 'automatic ranges and boarding');
+  let admiralReturned = false;
   for (let i = 0; i < 150 && (await stateRef.get()).get('status') !== 'resolved'; i++) {
     const state = (await stateRef.get()).data();
     const pending = state.decisionSummary?.boarding?.targets?.find(choice => choice.status === 'pending' && !state.boardingDefenceChoices?.[choice.targetShipId]);
-    if (!pending) { await new Promise(resolve => setTimeout(resolve, 250)); continue; }
+    if (!pending) {
+      // R2: the AEGIS boarding reroll still waits for the seated Admiral off the console (596-A1 covers
+      // the ranges only). As at the table, the Admiral comes back to the Battle Sheet and passes it.
+      if (!admiralReturned && state.decisionSummary?.boarding?.status === 'resolved' &&
+          state.boardingLockedDefence?.some(entry => entry.target === 'aegis')) {
+        const view = await command(admiral, 'getWolfBoardingSpecialChoice');
+        if (view.choice === undefined && view.reason === 'automatic-progress-pending') {
+          await new Promise(resolve => setTimeout(resolve, 250)); continue;
+        }
+        admiralReturned = true;
+        await command(admiral, 'refreshPresence', { activeConsoleRoleId: 'admiral' });
+        const reroll = await command(admiral, 'getWolfBoardingSpecialChoice');
+        assert.equal(reroll.choice?.kind, 'reroll', 'The returning Admiral is offered the AEGIS boarding reroll.');
+        assert.equal(reroll.choice?.source, 'aegis', 'The returning Admiral is offered the AEGIS boarding reroll.');
+        await command(admiral, 'commitWolfBoardingSpecialChoice', { requestId: randomUUID(), expectedTurn: 2,
+          expectedRevision: reroll.revision, choice: { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: [] } });
+        checks.returningAdmiralPassesAegisBoardingReroll = true;
+        continue;
+      }
+      await new Promise(resolve => setTimeout(resolve, 250)); continue;
+    }
     const actor = f.players.find(actor => pending.actors.some(candidate => candidate.uid === actor.localId));
     assert.ok(actor, 'A current printed crew owns boarding.');
     const choice = await command(actor, 'getWolfBoardingDefenceChoice');
