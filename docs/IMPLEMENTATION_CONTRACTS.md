@@ -112,9 +112,11 @@ assignment or loyalty from the ordinary player rules.
 
 A Press claimed after the start (#671) is dealt the same generic Press Officer
 brief the start deals, in the claim's own server transaction and through the
-start's brief writer. This covers a late joiner once placed, an uncast player,
-a re-claim after a release or departure, and a claim after the GM turns the
-Press off and on. A claimant who already holds a Press Officer brief keeps it,
+start's brief writer. This covers a late joiner (in a split fleet, once the
+facilitator places them), an uncast player,
+a re-claim after a release or departure, a takeover from a holder whose
+connection lapsed, and a claim after the GM turns the Press off and on. The
+brief goes to the claimant, never to the previously recorded holder. A claimant who already holds a Press Officer brief keeps it,
 and a claim before the start deals nothing, because the start deals it. A late
 claimant is dealt no loyalty: they keep whatever loyalty they already hold, so
 the Wolf balance set at the start does not change mid-game. Releasing the Press
