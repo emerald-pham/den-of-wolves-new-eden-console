@@ -29,6 +29,12 @@ type TurnStartTransmission = {
   readonly formalOnly?: boolean;
 };
 
+/** As claimGmInstance refuses: a member seated or cast at a core station plays it, not the facilitator. */
+function holdsCoreStation(me: { readonly seatId?: string | null; readonly assignedRoleId?: string | null } | null): boolean {
+  return [me?.seatId, me?.assignedRoleId].some((station) =>
+    typeof station === 'string' && station.trim().length > 0 && station !== 'press-officer');
+}
+
 function currentAnnouncement(session: GameSession | null | undefined): TurnStartTransmission | null {
   const announcement = session?.turnStartAnnouncement;
   if (
@@ -202,7 +208,8 @@ export default function TurnStartAnnouncement() {
   const canClearBriefing = useSessionStore((state) => state.me?.sessionId === state.session?.id &&
     !state.gmRecoveryPending && (
       (selectIsGm(state) && state.gmInstance?.uid === state.me?.uid) ||
-      (state.gmInstance === null && (state.me?.role === 'gm' || selectGmAccessAuthenticated(state)))
+      (state.gmInstance === null && (state.me?.role === 'gm' ||
+        (selectGmAccessAuthenticated(state) && !holdsCoreStation(state.me))))
     ));
   const snapshotFresh = useSessionStore((state) => state.sessionSnapshotFreshness === 'server');
   const [clearing, setClearing] = useState(false);
