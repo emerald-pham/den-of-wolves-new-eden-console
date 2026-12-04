@@ -42,7 +42,7 @@ function isLiveDialogFocus(element: Element | null): boolean {
 
 /** Give focus to the routed screen's heading, as a landmark, when nothing else can take it. */
 function focusConsoleLandmark(): void {
-  const landmark = [...document.querySelectorAll<HTMLElement>('main h1, main h2, main')]
+  const landmark = [...document.querySelectorAll<HTMLElement>('main h1, main h2'), ...document.querySelectorAll<HTMLElement>('main')]
     .find((element) => isLiveFocus(element));
   if (!landmark) return;
   if (!landmark.hasAttribute('tabindex')) landmark.setAttribute('tabindex', '-1');
