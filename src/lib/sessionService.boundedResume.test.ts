@@ -139,4 +139,11 @@ it('a disconnect after an abandoned resume carries the generation the player sna
   ];
   expect(leaving).toHaveLength(1);
   expect(leaving[0]).toMatchObject({ sessionId: 's1', connectionGeneration: 3 });
+
+  // Held, it is delivered by the next reconnect, which has no session to resume and flushes the outbox.
+  await connectAutomatically();
+  const sent = transport.calls.filter(({ callable }) => callable === 'disconnectFromSession');
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.payload).toMatchObject({ sessionId: 's1', connectionGeneration: 3 });
+  expect(useSessionStore.getState().pendingCommands).toHaveLength(0);
 });
