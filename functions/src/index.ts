@@ -28813,6 +28813,22 @@ function currentWolfAegisBattleSheetOperators(
   });
 }
 
+/**
+ * #596 (596-A2): players bound to the operator role who are offline while the
+ * server holds their seat open, which the presence sweep does only once a
+ * holder's lease lapsed. A missing seat record names no one.
+ */
+function wolfLapsedSeatHolderUids(
+  seat: DocumentSnapshot,
+  players: readonly DocumentSnapshot[],
+  roleId: AegisBattleSheetOperatorRoleId,
+): ReadonlySet<string> {
+  if (!seat.exists) return new Set();
+  return new Set(players.filter((player) => !isActiveSessionMember(player) &&
+    boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === roleId &&
+    !(seat.get('status') === 'claimed' && seat.get('holderUid') === player.id)).map((player) => player.id));
+}
+
 type WolfFighterLaunchChoiceStatus = WolfFighterLaunchChoiceRecord['status'];
 
 const WOLF_FIGHTER_LAUNCH_SOURCE_IDS: readonly WolfFighterLaunchChoiceSourceId[] = [
@@ -29734,6 +29750,7 @@ function wolfAttackDecisionSummary(
   players: readonly DocumentSnapshot[],
   fleetGroupSnapshots: readonly DocumentSnapshot[],
   battleSheetOperator: AegisBattleSheetOperatorRoleId,
+  lapsedOperatorUids: ReadonlySet<string> = new Set(),
 ): Record<string, unknown> | undefined {
   const turn = state.get('turn');
   if (!Number.isSafeInteger(turn) || (turn as number) < 1) return undefined;
@@ -29904,13 +29921,17 @@ function wolfAttackDecisionSummary(
     // release closed, so the facilitator is told who they are and that they are absent.
     const lockHolderAway = locked && !executiveOfficers.some((player) => isActiveSessionMember(player)) &&
       (executiveOfficers.length > 0 || entitledOperators.length > 0);
+    // #596 (596-A2): the range does not wait on an operator whose seat the
+    // server opened after their lease lapsed; locked dice keep the 635-A2 rule.
+    const rangeOperators = locked ? executiveOfficers
+      : executiveOfficers.filter((player) => !lapsedOperatorUids.has(player.id));
     range = {
       range: currentStep, status,
-      actors: (executiveOfficers.length === 0 && lockHolderAway ? entitledOperators : executiveOfficers).map(actor),
+      actors: (rangeOperators.length === 0 && lockHolderAway ? entitledOperators : rangeOperators).map(actor),
       ...(actionCount === undefined ? {} : { actionCount }),
       ...(selectedActionCount === undefined ? {} : { selectedActionCount }),
       ...(status === 'pending' && actionCount === 0 ? { reason: 'automatic-progress-pending' } : {}),
-      ...(status === 'pending' && actionCount !== undefined && actionCount > 0 && executiveOfficers.length === 0
+      ...(status === 'pending' && actionCount !== undefined && actionCount > 0 && rangeOperators.length === 0
         ? { reason: executiveOfficerRoleConfigured ? noCurrentOperator : noConfiguredOperator } : {}),
       ...(lockHolderGone ? { reason: 'lock-holder-not-operator' } : {}),
       ...(lockHolderAway ? { reason: 'lock-holder-away' } : {}),
@@ -30815,7 +30836,15 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     if (!session.exists || !state.exists || state.get('status') !== 'declared' ||
         state.get('airspaceLocked') !== true) return;
     const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
-    const decisionSummary = wolfAttackDecisionSummary(session, state, players.docs, fleetGroups.docs, battleSheetOperator);
+    // #596 (596-A2): the presence sweep opens a seat only once its holder's
+    // lease lapsed. A Battle Sheet operator who is offline with their seat
+    // opened is not waited for; a drop inside the lease keeps the seat.
+    const lapsedOperatorUids = isWolfCombatRange(state.get('currentStep'))
+      ? wolfLapsedSeatHolderUids(await tx.get(db.doc(`sessions/${sessionId}/seats/${battleSheetOperator}`)),
+        players.docs, battleSheetOperator)
+      : new Set<string>();
+    const decisionSummary = wolfAttackDecisionSummary(session, state, players.docs, fleetGroups.docs, battleSheetOperator,
+      lapsedOperatorUids);
     const summaryChanged = decisionSummary && JSON.stringify(state.get('decisionSummary')) !== JSON.stringify(decisionSummary);
     // Boarding can still read the current casualty alert audience. Defer this
     // projection write until those reads finish, preserving Firestore ordering.
@@ -31024,11 +31053,14 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     // does. An entitled operator holds the range only with the console open:
     // Release role is their own step away from the sheet, while a dropped
     // connection or a hidden tab keeps the console, and with it the choice.
-    const entitledOperators = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
+    const allEntitledOperators = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
       ? currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state) : [];
+    // #596 (596-A2): an operator whose seat the server opened after their lease lapsed is absent.
+    const entitledOperators = allEntitledOperators.filter((player) => !lapsedOperatorUids.has(player.id));
     const hasCurrentExecutiveOfficer = entitledOperators
       .some((player) => player.get('activeConsoleRoleId') === battleSheetOperator);
-    const operatorLeftConsole = !hasCurrentExecutiveOfficer && entitledOperators.length > 0;
+    const operatorLapsed = !hasCurrentExecutiveOfficer && entitledOperators.length < allEntitledOperators.length;
+    const operatorLeftConsole = !hasCurrentExecutiveOfficer && !operatorLapsed && entitledOperators.length > 0;
     const fixedTargets = rangeBundles.actionTargets;
     const needsExecutiveAssignments = inputs.actions.length > 0 || rangeBundles.actions.some(({ actionId }) => !fixedTargets[actionId]);
     if (hasCurrentExecutiveOfficer && needsExecutiveAssignments) return;
@@ -31067,7 +31099,10 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
         status: 'committed', range: step, sourceId: 'aegis-weapons', targetId: 'aegis', bearing: null,
         contactReference: 'AEGIS weapons',
         effect: `AEGIS ${step === 'long-range' ? 'Long' : step === 'medium-range' ? 'Medium' : 'Short'} Range weapons ` +
-          (operatorLeftConsole
+          (operatorLapsed
+            ? `unavailable; the ${battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer'} lost their fleet ` +
+              'link before choosing them'
+            : operatorLeftConsole
             ? `unavailable; the ${battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer'} left the AEGIS ` +
               'console before choosing them'
             : battleSheetOperator === 'admiral'
