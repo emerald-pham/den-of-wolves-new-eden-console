@@ -147,3 +147,35 @@ it('a disconnect after an abandoned resume carries the generation the player sna
   expect(sent[0]?.payload).toMatchObject({ sessionId: 's1', connectionGeneration: 3 });
   expect(useSessionStore.getState().pendingCommands).toHaveLength(0);
 });
+
+// #666 bounded-resume review N1 (mutant C3): only a view the listeners returned live during this attempt is
+// kept live by a failure. An attempt that fails before it starts its resume (here the browser is offline) has
+// no such evidence, so a live view it began from is marked offline, as before.
+it('marks a live view offline when the attempt fails before its resume starts', async () => {
+  const onLine = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+  try {
+    const { seen } = startTabReturn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen.settled).toBe(true);
+    expect(useSessionStore.getState().connection).toBe('offline');
+    expect(transport.calls.filter(({ callable }) => callable === 'resumeSession')).toHaveLength(0);
+  } finally {
+    onLine.mockRestore();
+  }
+});
+
+// #666 bounded-resume review N2 (mutant R4): an attempt whose resume was answered, even by a reply older than
+// the view already holds, is not an unresolved resume. Only failed or unanswered attempts keep the retry going.
+it('reports neither accepted nor unresolved for an answered resume whose reply is older than the view', async () => {
+  const first = startTabReturn();
+  await vi.advanceTimersByTimeAsync(0);
+  answer({ session: memberSession('2026-12-04T12:05:00.000Z'), player: crew });
+  await first.attempt;
+  expect(first.seen).toMatchObject({ accepted: 1, unresolved: 0 });
+
+  const second = startTabReturn();
+  await vi.advanceTimersByTimeAsync(0);
+  answer({ session: memberSession('2026-12-04T12:01:00.000Z'), player: crew });
+  await second.attempt;
+  expect(second.seen).toMatchObject({ accepted: 0, unresolved: 0 });
+});
