@@ -125,3 +125,33 @@ it('gives the clear control to a member device logged in to GM access before it 
   await act(async () => fireEvent.click(clear));
   expect(clears()).toHaveLength(1);
 });
+
+// #666 review 10 N2: the GM-access branch shows the control only to a device with no local GM claim,
+// no pending recovery, unexpired access, and a member record for this session.
+it.each([
+  ['a claim held by another uid', () => useSessionStore.getState().setGmInstance({id:'gm-instance',sessionId:'s1',uid:'foreign',name:'GM',claimedAt:'',deviceLabel:'test'})],
+  ['a claim for another session', () => useSessionStore.getState().setGmInstance({id:'gm-instance',sessionId:'other',uid:'fresh',name:'GM',claimedAt:'',deviceLabel:'test'})],
+  ['a GM recovery pending', () => useSessionStore.getState().setGmRecoveryPending(true)],
+  ['expired GM access', () => useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now() - 7 * 24 * 60 * 60 * 1000 - 1)],
+  ['a member record for another session', () => useSessionStore.getState().setMe({...useSessionStore.getState().me!, sessionId:'other'})],
+] as const)('keeps the clear control from a GM-access device with %s', (_case, arrange) => {
+  useSessionStore.getState().setMe({...useSessionStore.getState().me!,role:'player',uid:'fresh'});
+  useSessionStore.getState().setGmInstance(null);
+  useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now() - 60_000);
+  arrange();
+  render(<TurnStartAnnouncement />);
+  expect(screen.queryByRole('button',{name:'Clear cycle briefing // resume clock'})).not.toBeInTheDocument();
+});
+
+// #666 review 10 N1: claimGmInstance refuses a member seated or cast in a core station, so a
+// GM-access device seated at the table is a player there, not the facilitator.
+it.each([
+  ['seated at a core station', {seatId:'admiral'}],
+  ['cast to a core station', {assignedRoleId:'admiral'}],
+] as const)('keeps the clear control from a GM-access member %s', (_case, station) => {
+  useSessionStore.getState().setMe({...useSessionStore.getState().me!,role:'player',uid:'fresh',...station});
+  useSessionStore.getState().setGmInstance(null);
+  useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now() - 60_000);
+  render(<TurnStartAnnouncement />);
+  expect(screen.queryByRole('button',{name:'Clear cycle briefing // resume clock'})).not.toBeInTheDocument();
+});
