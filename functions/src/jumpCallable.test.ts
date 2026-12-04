@@ -5493,6 +5493,20 @@ describe('every ship of a caught part can take its own emergency jump in one off
       expect(outcomes[2]).toMatchObject({ type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 1 });
     });
 
+    it('records the held ship in the protected window only, never in the facilitator\'s projection', async () => {
+      caughtPart();
+      mock.grantedShipId = 'dione';
+      await jumpShip.run(vesselRequest({
+        ...data, shipId: 'dione', requestId: 'dione-to-level-five', destination: '6964', emergency: true,
+      }));
+      expect(protectedNavigation()?.pursuitEmergencyWindow).toMatchObject({
+        status: 'offered', groupIds: ['fleet-1'], heldAtLimitShipIds: ['dione'] });
+      const gmView = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/gmDiscovery/current')?.[1] as
+        { pursuitEmergencyWindow?: Record<string, unknown> } | undefined;
+      expect(gmView?.pursuitEmergencyWindow).toBeDefined();
+      expect(gmView?.pursuitEmergencyWindow).not.toHaveProperty('heldAtLimitShipIds');
+    });
+
     it('order P3: the Dione goes to the Level 5 Planet first, then the AEGIS and the Icebreaker seven systems out', async () => {
       const outcomes = await playEmergencyJumps([['dione', '6964'], ['aegis', '1836'], ['icebreaker', '1836']]);
       expect(outcomes.slice(0, 2)).toEqual([undefined, undefined]);
