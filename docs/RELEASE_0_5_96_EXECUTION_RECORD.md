@@ -99,7 +99,8 @@ regression.
 | `6e8b02374` | `src/changelog.ts`: the 0.5.96 entry (12 lines and the progress line, built from the lanes' latest proposed lines and the brief's required lines); the 0.5.95 entry is frozen under its version. Copy consistency passed; the progress, header and changelog display tests passed 71/71, and the other changelog readers 35/35 and 8/8 |
 | `2a6fa10a0` | CI fingerprint `13ae98da…`: the #617 lane's `19caf467c` changed the `test:console-text:browser` npm script, which the fingerprint covers; the local CI handoff contract failed 56 of 84 until it was recorded, then passed 84/84 |
 | `c072f65a4` | the P.D.F. relay line: the record never worked since it was added on 2026-11-05, so the line says it no longer reads as unavailable rather than that it works again |
-| this commit | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.96 candidate — 2026-12-04" |
+| `37eeb62ad` | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.96 candidate — 2026-12-04" |
+| this commit | render baseline v27 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
 
 No test pins the current build or the newest changelog line, so no test
 changed. Progress: 738 done, 5 partial, 0 active, 8 missing, 0 blocked of 751
@@ -360,6 +361,20 @@ follow-up ticket.
   live large-text proof is intermittent at 320 px; `console-notices` and
   `station-reselect` can still leak a Vite folder on a failed start.
 - The `StationLossChooserLinks` fixture race (above).
+
+## Render baseline v27
+
+The P637 landing gzip ceiling rises from 497,937 (v26) to 500,060 bytes. The
+release head `37eeb62ad`, built with `VITE_CASTING_ENABLED=1`, measures
+498,087 gzip bytes locally (498,090 on the earlier build at `6e8b02374`;
+1,833,733 raw, 34 chunks, largest 342,729). That is 150 bytes over v26 before
+the CI host's gap, and the CI host gzips about 473 bytes larger (v25), so CI
+would measure about 498,560. The ceiling is the local figure plus 473 plus the
+usual 1,500-byte margin. The growth since 0.5.95 (495,964 locally) is the
+lanes' own landing-graph client code and the new changelog lines. The raw
+ceiling (16,725 bytes clear) and every timing budget are unchanged; see
+`docs/RENDER_PERFORMANCE_BASELINES.md`. If CI still fails on gzip,
+recalibrate on the CI-host figure from the failing assertion, plus 1,500.
 
 ## Proof gaps
 
