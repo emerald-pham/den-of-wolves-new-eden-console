@@ -1237,3 +1237,47 @@ describe('The release that turns per-part writes on, mixed with 0.5.95 in one de
     await expect(contributeAs(handlers, 'fleet-2', 'b-old-view-again', bOld)).rejects.toMatchObject({ message: STALE });
   });
 });
+
+// #669 phase 2: the release after 0.5.95 is live everywhere turns the server's
+// per-part write gate on. These run the deployed callables (`handlers`, built
+// as index.ts builds them, with no test-only override), so they pin the value
+// the release ships, not a value a test forces.
+describe('The deployed candidate callables keep each part\'s revision its own in a split fleet (#669 phase 2)', () => {
+  it('leaves part B\'s revision and pending request untouched by part A\'s commit, and still refuses A\'s stale request', async () => {
+    seedSplitRing();
+    expect([await readPart(handlers, 'fleet-1'), await readPart(handlers, 'fleet-2')]).toEqual([3, 3]);
+
+    await expect(contributeAs(handlers, 'fleet-1', 'a-live', 3)).resolves.toMatchObject({ status: 'committed', revision: 4 });
+
+    // Part B never sees part A's Ring work counted, and its request from before A's commit still commits.
+    expect(await readPart(handlers, 'fleet-2')).toBe(3);
+    await expect(contributeAs(handlers, 'fleet-2', 'b-live', 3))
+      .resolves.toMatchObject({ status: 'committed', revision: 4, summary: '1/10 Ring materials committed.' });
+    expect([await readPart(handlers, 'fleet-1'), await readPart(handlers, 'fleet-2')]).toEqual([4, 4]);
+    // Within one part a stale request is still refused, and changes nothing.
+    const before = structuredClone([...documents.entries()]);
+    await expect(contributeAs(handlers, 'fleet-1', 'a-live-stale', 3)).rejects.toMatchObject({ code: 'failed-precondition', message: STALE });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  // Review R2 (M6): the facilitator's private calculation record carries the part's own revision.
+  it('gives the facilitator each part\'s calculation record at that part\'s own revision', async () => {
+    seedSplitRing();
+    await contributeAs(handlers, 'fleet-1', 'a-audited', 3);
+    await contributeAs(handlers, 'fleet-2', 'b-audited', 3);
+
+    const gmView = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-2', instanceId: 'instance1' }, 'gm'));
+
+    expect(gmView.privateCalculations).toEqual([expect.objectContaining({ requestId: 'b-audited', groupId: 'fleet-2', revision: 4 })]);
+  });
+
+  // Review R2 (M3e): the edition admission checks the facilitator against the part's own revision.
+  it('confirms the unchanged N/O edition against the part\'s own revision after another part\'s Ring work', async () => {
+    seedSplitRing();
+    await contributeAs(handlers, 'fleet-1', 'a-before-confirm', 3);
+
+    await expect(handlers.selectEdition(request({ sessionId: 's1', requestId: 'edition-confirm-b', expectedRevision: 3,
+      expectedGroupId: 'fleet-2', instanceId: 'instance1', edition: 'home' }, 'gm')))
+      .resolves.toMatchObject({ status: 'committed', revision: 3, summary: 'N/O rules edition remains Home.' });
+  });
+});
