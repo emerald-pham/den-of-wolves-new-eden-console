@@ -3499,7 +3499,8 @@ function navigationWithMissionCraftCommitments(
 }
 
 function withoutHeldAtLimit(window: PursuitEmergencyWindow): PursuitEmergencyWindow {
-  const { heldAtLimitShipIds: _held, ...projected } = window;
+  const projected = { ...window };
+  delete projected.heldAtLimitShipIds;
   return projected;
 }
 
