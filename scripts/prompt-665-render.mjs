@@ -12,10 +12,11 @@ import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 
 const ROOT = process.cwd();
 const OUTPUT_DIR = resolve(process.env.PROMPT_665_EVIDENCE_DIR ?? '/tmp/prompt-665-render');
+const ENGINE = process.env.PROMPT_665_ENGINE === 'webkit' ? 'webkit' : 'chromium';
 const VIEWPORTS = [
   { name: 'narrow-phone', width: 320, height: 740 },
   { name: 'phone', width: 390, height: 844 },
@@ -206,15 +207,17 @@ async function main() {
   const failures = [];
   try {
     await waitForHttp(appUrl);
-    browser = await chromium.launch({ headless: true, args: ['--font-render-hinting=none'] });
+    // Review 9: the rendered check runs in both engines, chosen by PROMPT_665_ENGINE (chromium or webkit).
+    browser = ENGINE === 'webkit' ? await webkit.launch({ headless: true })
+      : await chromium.launch({ headless: true, args: ['--font-render-hinting=none'] });
     for (const viewport of VIEWPORTS) {
       for (const text of TEXT_SIZES) {
-        const label = `${viewport.name} ${viewport.width}x${viewport.height} ${text.name}`;
+        const label = `${ENGINE} ${viewport.name} ${viewport.width}x${viewport.height} ${text.name}`;
         for (const [name, make] of [['facilitator', facilitatorView], ['ship', shipView]]) {
           const view = make();
           const { context, page, pageErrors } = await openView(browser, appUrl, viewport, text, view);
           try {
-            const record = { view: name, viewport: viewport.name, text: text.name };
+            const record = { engine: ENGINE, view: name, viewport: viewport.name, text: text.name };
             if (name === 'facilitator') {
               const list = 'section[aria-label="Pursuit emergency decision"] [aria-label="Shepherd emergency destinations"]';
               await page.locator(list).waitFor({ state: 'visible', timeout: 5_000 }).catch(() => undefined);
@@ -222,6 +225,11 @@ async function main() {
               expectRows(rows, `${label} facilitator`);
               const aegisListed = await page.locator('[aria-label="AEGIS emergency destinations"]').count();
               if (aegisListed !== 0) throw new Error(`${label} facilitator: the AEGIS, no longer at 10, is listed.`);
+              // Review 9 N5: no one is at a Shepherd console, so the facilitator is told how to resolve it.
+              const shepherd = await page.locator('[aria-label="Shepherd at pursuit 10"]').textContent();
+              if (!shepherd?.includes('No crew aboard // take its console or end the pursuit-limit run.')) {
+                throw new Error(`${label} facilitator: the crewless Shepherd is not called out: ${shepherd}`);
+              }
               await page.locator(list).scrollIntoViewIfNeeded();
               record.problems = await layoutProblems(page, 'section[aria-label="Pursuit emergency decision"]');
             } else {
@@ -231,16 +239,21 @@ async function main() {
               const list = '.console-workspace .jump-drive [aria-label="Pursuit after an emergency jump"]';
               const rows = await destinationRows(page, list);
               expectRows(rows, `${label} ship`);
+              // Review 9 N7: the crew's own list qualifies unexplored systems without naming any.
+              const guidance = await page.locator(list).textContent();
+              if (!guidance?.includes('Unexplored systems show the usual reduction.')) {
+                throw new Error(`${label} ship: the unexplored-system qualifier is missing.`);
+              }
               await page.locator(list).scrollIntoViewIfNeeded();
               record.problems = await layoutProblems(page, '.console-workspace .jump-drive');
             }
             if (record.problems.length > 0) throw new Error(`${label} ${name}: ${record.problems.join('; ')}`);
             if (pageErrors.length > 0) throw new Error(`${label} ${name}: page errors ${pageErrors.join(' | ')}`);
-            await page.screenshot({ path: resolve(OUTPUT_DIR, `${name}-${viewport.name}-${text.name}.png`) });
+            await page.screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-${name}-${viewport.name}-${text.name}.png`) });
             evidence.push(record);
             console.log(`passed: ${label} ${name}`);
           } catch (error) {
-            await page.screenshot({ path: resolve(OUTPUT_DIR, `failed-${name}-${viewport.name}-${text.name}.png`) })
+            await page.screenshot({ path: resolve(OUTPUT_DIR, `failed-${ENGINE}-${name}-${viewport.name}-${text.name}.png`) })
               .catch(() => undefined);
             failures.push(error instanceof Error ? error.message : String(error));
             console.error(`FAILED: ${error instanceof Error ? error.message : String(error)}`);
@@ -250,7 +263,7 @@ async function main() {
         }
       }
     }
-    writeFileSync(resolve(OUTPUT_DIR, 'evidence.json'), `${JSON.stringify({ evidence, failures }, null, 2)}\n`);
+    writeFileSync(resolve(OUTPUT_DIR, `evidence-${ENGINE}.json`), `${JSON.stringify({ evidence, failures }, null, 2)}\n`);
   } finally {
     await browser?.close();
     vite.kill('SIGTERM');
