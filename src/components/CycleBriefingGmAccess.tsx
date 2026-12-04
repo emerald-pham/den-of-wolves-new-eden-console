@@ -1,4 +1,4 @@
-import { lazy, Suspense, useId, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react';
 import { loginGmAccess } from '@/lib/sessionService';
 import { normalizeCommandError } from '@/lib/commandErrors';
 import { selectGmAccessAuthenticated, useSessionStore } from '@/store/useSessionStore';
@@ -22,6 +22,13 @@ export default function CycleBriefingGmAccess({stationHeld = false}: {readonly s
   const [error, setError] = useState('');
   const panelId = useId();
   const inputId = useId();
+  const stationLine = useRef<HTMLParagraphElement>(null);
+  const showStationLine = authorized && stationHeld;
+  // The line replaces the form the reader was in: keep focus on the hold, not the page body.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (showStationLine && (!active || active === document.body)) stationLine.current?.focus();
+  }, [showStationLine]);
   function clearPassword(): void {
     if (passwordField.current) passwordField.current.value = '';
     setHasPassword(false);
@@ -42,8 +49,8 @@ export default function CycleBriefingGmAccess({stationHeld = false}: {readonly s
   }
   // A device seated or cast at a core station plays it, so GM access never gives it the clear
   // control (#666 N10): say so instead of leaving the sign-in looking as if nothing happened.
-  if (authorized && stationHeld) return <div className="turn-interstitial-gm-access">
-    <p role="status">
+  if (showStationLine) return <div className="turn-interstitial-gm-access">
+    <p ref={stationLine} tabIndex={-1} role="status">
       GM access authorized. This device holds a station, so it cannot clear the briefing: clear it from a facilitator device.
     </p>
   </div>;
