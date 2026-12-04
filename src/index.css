@@ -3030,10 +3030,12 @@ body {
   pointer-events: none;
 }
 
-/* With two notices stacked, both stay inside the viewport (#550 wins over the
-   half-screen cap): the region may reach the top inset again. */
+/* With two notices stacked, the region may pass half the screen so both stay
+   inside the viewport at default text (#550 wins over the half-screen cap), but
+   it still leaves the station chooser 5rem above it at any text size; on a
+   screen too short for that it may still take half (ticket 617). */
 .cic-notice-region:has(> * + *) {
-  max-height: calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom)));
+  max-height: max(50dvh, calc(100dvh - max(1rem, env(safe-area-inset-bottom)) - 5rem));
 }
 
 .cic-notice-region:empty { display: none; }
