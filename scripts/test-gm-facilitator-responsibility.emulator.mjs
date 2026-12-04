@@ -259,8 +259,13 @@ if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) 
         await instances.screenshot({ path });
         evidence.screenshots.push(path);
       }
-      assert.deepEqual(facilitator.errors, [], `${engine}: no page errors.`);
-      evidence.engines[engine] = { layout, httpStatuses: responses.map((entry) => entry.httpStatus) };
+      // WebKit reports a recycled Firestore listen long-poll to the emulator's other port as a page error.
+      // That is transport noise, kept in the evidence; any other page error fails the run.
+      const listenChannelNoise = (message) => engine === 'webkit' &&
+        /\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message);
+      assert.deepEqual(facilitator.errors.filter((message) => !listenChannelNoise(message)), [], `${engine}: no page errors.`);
+      evidence.engines[engine] = { layout, httpStatuses: responses.map((entry) => entry.httpStatus),
+        listenChannelNoise: facilitator.errors.filter(listenChannelNoise).length };
       await facilitator.close();
       facilitator = undefined;
       await browser.close();
