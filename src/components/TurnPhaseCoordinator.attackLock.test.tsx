@@ -2,7 +2,10 @@ import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import TurnPhaseCoordinator from './TurnPhaseCoordinator';
 import { useSessionStore } from '@/store/useSessionStore';
-import type { WolfAttackMemberView } from '@/types/game';
+import type { FleetTickerState, WolfAttackMemberView } from '@/types/game';
+import {
+  emptyFleetTickerState, FLEET_TICKER_PRIORITIES, publishFleetTicker,
+} from '../../functions/src/fleetTickerState';
 
 const transport = vi.hoisted(() => ({
   begin: vi.fn(), subscribe: vi.fn(), receive: undefined as undefined | ((view: WolfAttackMemberView | null) => void),
@@ -199,4 +202,65 @@ it('keeps holding when a newer restricted airspace entry follows the declaration
     ...session.fleetTicker!, nextSequence: 5, queued: [restricted] } }); });
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   expect(transport.begin).toHaveBeenCalledTimes(1);
+});
+
+// #530 review: the ticker the server really produces. Each airspace publish retires the current
+// airspace entry into `draining` (functions/src/fleetTickerState.ts), so once a newer restricted
+// broadcast follows a declaration, the declaration is draining and the restricted entry is current.
+// These fixtures are built with the server's own reducers, in the order its callables apply them.
+const atc = (sourceId: string, text = 'AIRSPACE CLOSED') => ({
+  source: 'automatic' as const, priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1, text,
+  tone: 'normal' as const, gap: 'long' as const, sourceId,
+});
+
+function declaredThenReRestricted() {
+  const lifted = publishFleetTicker('s1', emptyFleetTickerState(), atc('airspace:2:lifted', 'AIRSPACE OPEN'),
+    '2026-09-06T12:00:01.000Z');
+  const declared = publishFleetTicker('s1', lifted, atc('wolf-attack:2'), '2026-09-06T12:00:02.000Z');
+  return publishFleetTicker('s1', declared, atc('airspace:2:restricted'), '2026-09-06T12:00:03.000Z');
+}
+
+async function openThenReRestrictWith(fleetTicker: FleetTickerState) {
+  render(<TurnPhaseCoordinator />);
+  await act(async () => { await Promise.resolve(); await vi.advanceTimersByTimeAsync(1_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(1);
+  const session = useSessionStore.getState().session;
+  if (!session?.turnPhase) throw new Error('Expected the restricted session.');
+  const opened = { ...session.turnPhase, airspace: { ...session.turnPhase.airspace, state: 'lifted' as const } };
+  await act(async () => { useSessionStore.getState().setSession({ ...session, turnPhase: opened }); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  await act(async () => { useSessionStore.getState().setSession({ ...session, fleetTicker, turnPhase: { ...opened,
+    airspace: { ...opened.airspace, state: 'restricted' as const } } }); });
+}
+
+it('keeps holding when the server has drained the declaration behind a newer restricted broadcast', async () => {
+  const ticker = declaredThenReRestricted();
+  expect(ticker.current?.sourceId).toBe('airspace:2:restricted');
+  expect(ticker.draining.map(entry => entry.sourceId)).toContain('wolf-attack:2');
+  await openThenReRestrictWith(ticker);
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(1);
+});
+
+it('asks to open the airspace again once a lift follows the drained declaration', async () => {
+  const ticker = publishFleetTicker('s1', declaredThenReRestricted(),
+    atc('wolf-attack-airspace-reopened:2', 'AIRSPACE OPEN'), '2026-09-06T12:00:04.000Z');
+  expect(ticker.current?.sourceId).toBe('wolf-attack-airspace-reopened:2');
+  expect(ticker.draining.map(entry => entry.sourceId)).toContain('wolf-attack:2');
+  await openThenReRestrictWith(ticker);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(2);
+  expect(transport.begin).toHaveBeenLastCalledWith(2);
+});
+
+it('does not read a Press dispatch that carries a declaration-shaped source as a declaration', async () => {
+  const ticker = publishFleetTicker('s1', emptyFleetTickerState(), {
+    source: 'press', priority: FLEET_TICKER_PRIORITIES.press, text: 'WOLVES SIGHTED NEAR THE FLEET',
+    tone: 'normal', gap: 'standard', sourceId: 'wolf-attack:2',
+  }, '2026-09-06T12:00:02.000Z');
+  expect(ticker.current).toMatchObject({ source: 'press', sourceId: 'wolf-attack:2' });
+  await openThenReRestrictWith(ticker);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(2);
+  expect(transport.begin).toHaveBeenLastCalledWith(2);
 });
