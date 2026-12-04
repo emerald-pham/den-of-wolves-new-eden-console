@@ -164,13 +164,18 @@ it('reads the facilitator amnesty record again, without an alert, when a read co
 });
 
 it('stops re-reading after three outdated facilitator reads and says the record did not load', async () => {
-  setGm();
-  mocks.get.mockRejectedValue(new ClientGuardError(OUTDATED_READ));
-  render(<GmWolfAmnestyPanel />);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    setGm();
+    mocks.get.mockRejectedValue(new ClientGuardError(OUTDATED_READ));
+    render(<GmWolfAmnestyPanel />);
 
-  expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(OUTDATED_READ);
-  expect(mocks.get).toHaveBeenCalledTimes(3);
-  await new Promise((resolve) => setTimeout(resolve, 1200));
-  expect(mocks.get).toHaveBeenCalledTimes(3);
-  expect(screen.getByRole('button', { name: 'Refresh amnesty record' })).toBeEnabled();
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(OUTDATED_READ);
+    expect(mocks.get).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.get).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('button', { name: 'Refresh amnesty record' })).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
