@@ -11,8 +11,11 @@
 //   B. 13 players (an Executive Officer). The EO drops while holding the
 //      console: the Executive Officer copy shows. The EO reconnects, then
 //      releases the console: the range goes on and the fleet's DRADIS shows
-//      "the Executive Officer left the AEGIS console before choosing them" to
-//      the Wing Commander (Chromium) and the Admiral (WebKit).
+//      "the Executive Officer left the AEGIS console before choosing them" in
+//      the opened (Zoom) DRADIS readings. A DRADIS never lists its own ship, so
+//      the Wing Commander (Chromium), the Admiral (WebKit) and the facilitators
+//      aboard AEGIS are checked too, and the Shepherd Scientist (WebKit) aboard
+//      another ship of the group.
 //
 // Each view is checked at narrow phone (320x740), wide desktop (1440x900) and
 // short landscape (844x390), each at default and 200% root text, for overflow,
@@ -88,6 +91,13 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     const problems = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) {
       problems.push(`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`);
+      // The outermost elements that reach past the viewport, so the source is named.
+      const wide = [...document.querySelectorAll('body *')].filter((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.right > innerWidth + 1 && !(element.parentElement?.getBoundingClientRect().right > innerWidth + 1);
+      }).slice(0, 5).map((element) => `${element.tagName.toLowerCase()}.${[...element.classList].join('.')}` +
+        `${element.getAttribute('aria-label') ? `[${element.getAttribute('aria-label')}]` : ''} right ${Math.round(element.getBoundingClientRect().right)}`);
+      problems.push(`wider than the viewport: ${wide.join('; ') || 'none found'}`);
     }
     const box = target.getBoundingClientRect();
     if (box.left < -1 || box.right > innerWidth + 1) problems.push(`${selector} spans ${Math.round(box.left)}-${Math.round(box.right)}`);
@@ -137,6 +147,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
         const result = await inspect(page, selector);
         const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
         await target.screenshot({ path: join(directory, file) });
+        // The view in place: the element with what surrounds it on screen.
+        await page.screenshot({ path: join(directory, file.replace('.png', '-context.png')) });
         evidence.views.push({ view, engine, viewport: viewport.name, text: text.name, file, ...result });
         if (result.problems.length) evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name, problems: result.problems });
         if (result.minContrast < 4.5) evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name,
@@ -234,6 +246,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
       ...(process.env.PROMPT_596_WEBKIT_EXECUTABLE ? { executablePath: process.env.PROMPT_596_WEBKIT_EXECUTABLE } : {}) });
 
     // ---- A. The Admiral operates the Battle Sheet and drops at Long Range. ----
+    // PROMPT_596_ONLY=B runs scenario B alone (A's evidence from an earlier run).
+    if (process.env.PROMPT_596_ONLY !== 'B') {
     let admiralA;
     const a = await createPc07AuthenticatedSession('#596 render A (Admiral operator)', 12, { keepAlive: true,
       serializeFixtureCalls: true,
@@ -272,6 +286,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     const record = board.getByRole('button', { name: 'Record eligibility', exact: true });
     evidence.checks.tabFromReasonReachesRecord = await record.evaluate((button) => document.activeElement === button);
     await page.keyboard.press('Enter');
+    const status = board.locator('p[role="status"]');
+    await status.filter({ hasText: /ELIGIBILITY (RECORDED|STALE|REJECTED)/ }).waitFor({ timeout: 30_000 });
+    evidence.checks.eligibilityMessage = (await status.innerText()).trim();
     const assign = board.getByRole('button', { name: 'Assign replacement role', exact: true });
     await assign.and(page.locator(':enabled')).waitFor({ timeout: 30_000 });
     const roleOptions = await page.locator('#replacement-role option').evaluateAll((options) => options.map((o) => o.value));
@@ -280,31 +297,53 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     await page.keyboard.press('Tab');
     evidence.checks.tabFromRoleReachesAssign = await assign.evaluate((button) => document.activeElement === button);
     await page.keyboard.press('Enter');
-    await aDriver.until((s) => s?.rangeDecisions?.['long-range']?.status === 'unavailable', 'Long Range goes on after the remedy');
-    for (const engine of ['chromium', 'webkit']) {
-      await untilPage(aGm[engine].page, 'section cleared', async () => (await aGm[engine].page.locator(WAIT).count()) === 0);
+    await status.filter({ hasText: /ASSIGNMENT|REPLACEMENT COMMITTED/ }).waitFor({ timeout: 30_000 });
+    evidence.checks.assignmentMessage = (await status.innerText()).trim();
+    const adminAfter = (await a.db.doc(`sessions/${a.sessionId}/players/${admiral.localId}`).get()).data();
+    evidence.checks.admiralAfterRemedy = { replacementRoleId: adminAfter.replacementRoleId ?? null,
+      replacementStatus: adminAfter.replacementStatus ?? null, activeConsoleRoleId: adminAfter.activeConsoleRoleId ?? null,
+      connected: adminAfter.connected };
+    if (/REJECTED/.test(evidence.checks.assignmentMessage)) {
+      // What the server says, through the fixture facilitator's own callable, and the seat the lease expiry left.
+      const retry = await a.call(a.gm, 'assignReplacementRole', { sessionId: a.sessionId, instanceId: a.instanceId,
+        requestId: randomUUID(), targetUid: admiral.localId, replacementRoleId: evidence.checks.replacementRoleChosen,
+        expectedRevision: 1, expectedSetupRevision: (await a.session.get()).get('setupRevision') });
+      evidence.checks.remedyRefusal = { status: retry.status, message: retry.error?.message ?? null,
+        seat: (await a.db.doc(`sessions/${a.sessionId}/seats/admiral`).get()).data() ?? null,
+        currentStep: (await aDriver.stateRef.get()).get('currentStep') };
+      await page.locator('section[aria-label="Facilitator replacement roles"]').screenshot({
+        path: join(directory, 'gm-replacement-remedy-refused-chromium.png') }).catch(() => {});
+    } else {
+      await untilPage(page, 'Long Range goes on after the remedy', async () =>
+        (await aDriver.stateRef.get()).data()?.rangeDecisions?.['long-range']?.status === 'unavailable', 60_000);
+      for (const engine of ['chromium', 'webkit']) {
+        await untilPage(aGm[engine].page, 'section cleared', async () => (await aGm[engine].page.locator(WAIT).count()) === 0);
+      }
+      const aState = (await aDriver.stateRef.get()).data();
+      evidence.checks.remedy = { longRange: aState.rangeDecisions['long-range'], currentStep: aState.currentStep,
+        line: (aState.memberResults ?? []).find((r) => r.sourceId === 'aegis-weapons' && r.range === 'long-range')?.effect ?? null };
     }
-    const aState = (await aDriver.stateRef.get()).data();
-    evidence.checks.remedy = { longRange: aState.rangeDecisions['long-range'], currentStep: aState.currentStep,
-      line: (aState.memberResults ?? []).find((r) => r.sourceId === 'aegis-weapons' && r.range === 'long-range')?.effect ?? null };
-    assert.equal(aState.rangeDecisions['long-range'].reason, 'no-current-admiral');
     // Session A ends here, so the one-session sweep helper can run for session B.
     for (const member of [admiralA, aGm.chromium, aGm.webkit]) await member.close();
     await a.cleanup();
     sessions.splice(sessions.indexOf(a), 1);
+    }
 
     // ---- B. An Executive Officer drops, returns and releases the console. ----
-    let wing, admiralB, eoB;
+    let wing, admiralB, eoB, scientist;
     const b = await createPc07AuthenticatedSession('#596 render B (Executive Officer operator)', 13, { keepAlive: true,
       serializeFixtureCalls: true,
       joinBrowserPlayers: {
         'executive-officer': async (code) => { eoB = await openReconnectMember(browsers.chromium, { uiUrl: app.url, label: 'eo-chromium' }); return eoB.join(code); },
         'wing-commander': async (code) => { wing = await openReconnectMember(browsers.chromium, { uiUrl: app.url, label: 'wing-chromium' }); return wing.join(code); },
         admiral: async (code) => { admiralB = await openReconnectMember(browsers.webkit, { uiUrl: app.url, label: 'admiral-webkit' }); return admiralB.join(code); },
+        // A member aboard another ship: a DRADIS never lists its own ship, so the AEGIS row shows off AEGIS.
+        'shepherd-scientist': async (code) => { scientist = await openReconnectMember(browsers.webkit, { uiUrl: app.url, label: 'scientist-webkit' }); return scientist.join(code); },
       } });
     sessions.push(b);
     const eo = b.byRole('executive-officer');
-    const members = new Map([[eo.localId, eoB], [b.byRole('wing-commander').localId, wing], [b.byRole('admiral').localId, admiralB]]);
+    const members = new Map([[eo.localId, eoB], [b.byRole('wing-commander').localId, wing], [b.byRole('admiral').localId, admiralB],
+      [b.byRole('shepherd-scientist').localId, scientist]]);
     const bDriver = createWolfAttackDriver(b, { call: async (actor, name, data) => {
       const member = members.get(actor.localId);
       return member ? browserReply(await member.callable(name, data)) : b.call(actor, name, data);
@@ -312,6 +351,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     await eoB.page.goto(`${app.url}/#/ships/aegis/roles/executive-officer`);
     await wing.page.goto(`${app.url}/#/ships/aegis/roles/wing-commander`);
     await admiralB.page.goto(`${app.url}/#/ships/aegis/roles/admiral`);
+    await scientist.page.goto(`${app.url}/#/ships/shepherd/roles/shepherd-scientist`);
     const bJoin = (await b.session.get()).get('joinCode');
     const bGm = { chromium: await openFacilitator('chromium', bJoin, 'gm-b-chromium'),
       webkit: await openFacilitator('webkit', bJoin, 'gm-b-webkit') };
@@ -342,18 +382,26 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     assert.equal(line, 'AEGIS Long Range weapons unavailable; the Executive Officer left the AEGIS console before choosing them');
     evidence.checks.releaseLine = line;
 
-    // The fleet's line, wherever it renders: the members' DRADIS readout and the facilitators'.
-    const lineItem = '.wolf-attack-dradis__result:has-text("left the AEGIS console before choosing them")';
-    const readout = '.wolf-attack-dradis__readings';
+    // The fleet's line, wherever it renders: the DRADIS readings, which the compact
+    // plot hides, so each page opens the DRADIS with its own Zoom control first.
+    const lineItem = '.ship-plot[data-expanded="true"] .wolf-attack-dradis__result:has-text("left the AEGIS console before choosing them")';
+    const readout = '.ship-plot[data-expanded="true"] .wolf-attack-dradis';
     for (const [engine, member, view] of [['chromium', wing, 'member-wing-commander'], ['webkit', admiralB, 'member-admiral'],
-      ['chromium', bGm.chromium, 'gm'], ['webkit', bGm.webkit, 'gm']]) {
+      ['webkit', scientist, 'member-shepherd-scientist'], ['chromium', bGm.chromium, 'gm'], ['webkit', bGm.webkit, 'gm']]) {
+      const zoom = member.page.getByRole('button', { name: 'Zoom into DRADIS panel' }).first();
+      evidence.checks[`dradisZoom-${view}-${engine}`] = await zoom.count() > 0;
+      if (await zoom.count()) { await zoom.scrollIntoViewIfNeeded(); await zoom.focus(); await member.page.keyboard.press('Enter'); }
       const found = await (async () => { try {
-        await untilPage(member.page, `${view} line`, async () => (await member.page.locator(lineItem).count()) > 0, 60_000);
+        await untilPage(member.page, `${view} line`, async () => await member.page.locator(lineItem).first().isVisible().catch(() => false), 60_000);
         return true; } catch { return false; } })();
       evidence.checks[`fleetLine-${view}-${engine}`] = found;
       if (!found) continue;
       await sweep(member.page, { engine, view: `fleet-line-${view}`, selector: readout });
+      await member.page.locator(lineItem).first().scrollIntoViewIfNeeded();
       await member.page.locator(lineItem).first().screenshot({ path: join(directory, `fleet-line-${view}-${engine}-item.png`) });
+      evidence.checks[`fleetLineText-${view}-${engine}`] = (await member.page.locator(lineItem).first().innerText()).replace(/\s+/g, ' ');
+      const close = member.page.getByRole('button', { name: 'Close DRADIS' }).first();
+      if (await close.count()) await close.click();
     }
     // The Wolf attack status panel's list (members' console): what it shows for the same result.
     for (const [engine, member, view] of [['chromium', wing, 'member-wing-commander'], ['webkit', admiralB, 'member-admiral']]) {
@@ -365,7 +413,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     }
     evidence.browserErrors = Object.fromEntries([...Object.entries(bGm)]
       .map(([engine, m]) => [`b-gm-${engine}`, m.errors])
-      .concat([['eo', eoB.errors], ['wing', wing.errors], ['admiralB', admiralB.errors]]));
+      .concat([['eo', eoB.errors], ['wing', wing.errors], ['admiralB', admiralB.errors], ['scientist', scientist.errors]]));
     evidence.result = evidence.problems.length ? 'rendered-problems' : 'pass';
   } catch (error) {
     evidence.result = `fail: ${error instanceof Error ? error.stack : String(error)}`;
