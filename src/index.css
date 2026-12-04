@@ -3018,8 +3018,9 @@ body {
   right: max(1rem, env(safe-area-inset-right));
   bottom: max(1rem, env(safe-area-inset-bottom));
   width: min(28rem, calc(100vw - max(1rem, env(safe-area-inset-left)) - max(1rem, env(safe-area-inset-right))));
-  /* At most half the screen, so the station chooser it clears always keeps the
-     other half, even at 200% text on a phone or in short landscape (ticket 617). */
+  /* One notice takes at most half the screen, so the station chooser it clears
+     keeps the other half, even at 200% text on a phone or in short landscape
+     (ticket 617). */
   max-height: min(calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))), 50dvh);
   display: flex;
   flex-direction: column;
@@ -3027,6 +3028,12 @@ body {
   overflow-y: auto;
   overscroll-behavior: contain;
   pointer-events: none;
+}
+
+/* With two notices stacked, both stay inside the viewport (#550 wins over the
+   half-screen cap): the region may reach the top inset again. */
+.cic-notice-region:has(> * + *) {
+  max-height: calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom)));
 }
 
 .cic-notice-region:empty { display: none; }
