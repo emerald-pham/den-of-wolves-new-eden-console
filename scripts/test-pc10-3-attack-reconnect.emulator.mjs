@@ -306,6 +306,15 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
         'The public audience carries none of the EO\'s private dice state.');
       const audienceFields = JSON.parse(peerAudience.body).fields ?? {};
       const lockedRanges = (audienceFields.lockedDice?.arrayValue?.values ?? []).map(entry => entry.mapValue?.fields ?? {});
+      // Risk review 9 N8: only the locked Long range is exposed at this point, and each of its dice
+      // carries exactly the five public fields of a locked roll.
+      assert.deepEqual(lockedRanges.map(entry => entry.range?.stringValue), ['long'],
+        'After the Long Range lock, only the Long range appears among the locked faces.');
+      for (const die of lockedRanges.flatMap(entry => entry.dice?.arrayValue?.values ?? [])) {
+        assert.deepEqual(Object.keys(die.mapValue?.fields ?? {}).sort(),
+          ['actionId', 'damagePerHit', 'faces', 'hits', 'sourceId'],
+          'Each locked die carries only its public roll fields.');
+      }
       const lockedLong = lockedRanges.find(entry => entry.range?.stringValue === 'long');
       const lockedLongActions = (lockedLong?.dice?.arrayValue?.values ?? [])
         .map(die => die.mapValue?.fields?.actionId?.stringValue);
