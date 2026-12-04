@@ -1061,15 +1061,18 @@ describe('#623 candidate paths advance the changed ship\'s action revision', () 
 // never makes B's in-flight request stale. Within one part a stale request is
 // still refused, and an unsplit fleet keeps the one revision it always had.
 describe('A split fleet keeps each part\'s candidate revision its own (#669)', () => {
-  /** fleet-1 (Aegis, Shepherd) and fleet-2 (Gemini) have each found the Ring; earlier work left revision 3. */
+  /** fleet-1 (Aegis, Shepherd) and fleet-2 (Dione) have each found the Ring; earlier work left revision 3. */
   function seedSplitRing() {
-    addSecondFleetGroup();
     const session = documents.get('sessions/s1')!;
-    put('sessions/s1', { ...session, activeRoleIds: ['admiral', 'shepherd-captain', 'gemini-captain'],
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['pilot', 'gm'] });
+    put('sessions/s1/players/pilot', { role: 'player', connected: true, assignedRoleId: 'dione-captain',
+      seatId: 'dione-captain', fleetGroupId: 'fleet-2' });
+    put('sessions/s1', { ...session, activeVesselIds: ['aegis', 'shepherd', 'dione'],
+      activeRoleIds: ['admiral', 'shepherd-captain', 'dione-captain'],
       shipResources: { ...(session.shipResources as Fields),
-        gemini: { ore: 0, fuel: 20, materials: 10, food: 10, water: 10, securityTeams: 1 } },
-      shipSurvivors: { ...(session.shipSurvivors as Fields), gemini: 5000 } });
-    discoverRing(['aegis', 'gemini']);
+        dione: { ore: 0, fuel: 20, materials: 10, food: 10, water: 10, securityTeams: 1 } },
+      shipSurvivors: { ...(session.shipSurvivors as Fields), dione: 5000 } });
+    discoverRing(['aegis', 'dione']);
     put('sessions/s1/serverState/candidates', { revision: 3, edition: 'home', sites: {} });
   }
   const partAction = (groupId: string, requestId: string, expectedRevision: number, shipId: string) =>
@@ -1086,7 +1089,7 @@ describe('A split fleet keeps each part\'s candidate revision its own (#669)', (
       .resolves.toMatchObject({ status: 'committed' });
 
     expect(await partRevision('fleet-2', 'pilot')).toBe(bRead);
-    const bCommit = await handlers.execute(request(partAction('fleet-2', 'b-materials', bRead, 'gemini'), 'pilot'));
+    const bCommit = await handlers.execute(request(partAction('fleet-2', 'b-materials', bRead, 'dione'), 'pilot'));
     expect(bCommit).toMatchObject({ status: 'committed', summary: '1/10 Ring materials committed.' });
     expect(await partRevision('fleet-2', 'pilot')).toBe(bCommit.revision);
     // A request part A read before its own commit is still refused as stale, and changes nothing.
@@ -1104,7 +1107,7 @@ describe('A split fleet keeps each part\'s candidate revision its own (#669)', (
     await expect(handlers.selectEdition(request({ sessionId: 's1', requestId: 'edition-split', expectedRevision: aRead,
       expectedGroupId: 'fleet-1', instanceId: 'instance1', edition: 'deluxe' }, 'gm'))).resolves.toMatchObject({ status: 'committed' });
 
-    await expect(handlers.execute(request(partAction('fleet-2', 'b-before-edition', bRead, 'gemini'), 'pilot')))
+    await expect(handlers.execute(request(partAction('fleet-2', 'b-before-edition', bRead, 'dione'), 'pilot')))
       .rejects.toMatchObject({ message: 'Candidate revision changed; refresh the live record.' });
     await expect(handlers.execute(request(partAction('fleet-1', 'a-before-edition', aRead, 'aegis'))))
       .rejects.toMatchObject({ message: 'Candidate revision changed; refresh the live record.' });
