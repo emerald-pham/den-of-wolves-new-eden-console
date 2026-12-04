@@ -185,7 +185,7 @@ export default function ShipPlot({
     ? (expanded ? 'No ship positions. Your role no longer serves a ship.' : 'No positions. Your role serves no ship.')
     : viewerOutsidePlot
       ? (expanded ? `Local fix unavailable. The ${viewerName} is not in your part of the fleet.`
-        : `No local fix. The ${viewerName} is not in your part.`)
+        : `No local fix. The ${viewerName} is not in your part of the fleet.`)
       : undefined;
   const viewerOrigin = fleetOriginFor(effectiveViewerId);
   const jumpInProgress = jumpTransitionId === jumpTransition?.id;
