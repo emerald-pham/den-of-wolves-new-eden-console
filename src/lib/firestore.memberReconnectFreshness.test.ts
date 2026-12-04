@@ -91,6 +91,22 @@ it('keeps a live member session live when the App restarts its listener for the 
   expect(after.freshness).not.toContain('offline');
 });
 
+it('keeps the session live when the restarted listener\'s first member read lands before its player snapshot', async () => {
+  const before = listen('restart-read-first');
+  publishActor('restart-read-first', crew);
+  await vi.waitFor(() => expect(before.freshness.at(-1)).toBe('live'));
+  stops.shift()!();
+
+  // The restarted listener reads the member session at once; in the real
+  // shell that read often answers before Firestore delivers the player.
+  const after = listen('restart-read-first');
+  await vi.waitFor(() => expect(after.onSession).toHaveBeenCalled());
+  publishActor('restart-read-first', { ...crew, connectionGeneration: 2 });
+  await vi.waitFor(() => expect(after.onSession).toHaveBeenCalledTimes(2));
+
+  expect(after.freshness).not.toContain('offline');
+});
+
 it('still withdraws freshness when the restarted listener reads a player whose station changed', async () => {
   const before = listen('restart-new-station');
   publishActor('restart-new-station', crew);
