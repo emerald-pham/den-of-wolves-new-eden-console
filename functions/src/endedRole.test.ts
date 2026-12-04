@@ -1,0 +1,26 @@
+import { describe, expect, it } from 'vitest';
+import { hasEndedRole } from './endedRole';
+
+// #645 R2-S2: an ended role no longer serves a part of the fleet. It is a member awaiting a re-role,
+// or one whose current role has no vessel (today only the Wolf Commander). "No ship" alone is the
+// wrong line: a roleless member of a whole fleet, the Press holder or a joint engineer still serves.
+describe('an ended role', () => {
+  it.each([
+    ['dead and awaiting a re-role', { assignedRoleId: 'dione-captain', replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+    ['the Wolf Commander', { assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null }],
+    ['holding a replacement role the catalog does not know', { replacementRoleId: 'retired-role' }],
+  ])('is a member who is %s', (_state, player) => {
+    expect(hasEndedRole(player)).toBe(true);
+  });
+
+  it.each([
+    ['ordinary crew', { assignedRoleId: 'quellon-explorer', replacementRoleId: null, replacementStatus: null }],
+    ['re-roled into a ship role', { assignedRoleId: 'dione-captain', replacementRoleId: 'doctor', replacementStatus: null }],
+    ['re-roled to captain an extra ship', { assignedRoleId: 'dione-captain', replacementRoleId: 'gorgoneion-captain' }],
+    ['roleless in a whole fleet', { assignedRoleId: null }],
+    ['the Press holder', { activeConsoleRoleId: 'press-officer' }],
+    ['a joint engineer', { assignedRoleId: 'joint-engineering-quellon-refinery' }],
+  ])('is not a member who is %s', (_state, player) => {
+    expect(hasEndedRole(player)).toBe(false);
+  });
+});
