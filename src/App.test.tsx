@@ -113,6 +113,7 @@ const {
   createSession,
   disconnectFromSession,
   joinSession,
+  loginGmAccess,
   logoutGmAccess,
   reconcileGmAuthority,
   refreshPresence,
@@ -2941,5 +2942,178 @@ describe('App', () => {
     expect(screen.queryByRole('dialog', { name: /session settings/i })).not.toBeInTheDocument();
 
     await act(async () => finishDisconnect());
+  });
+});
+
+// #666 review 10 B1 and S1: the held cycle briefing covers Settings and GM join. A facilitator
+// device that has lost (or never had) GM access must be able to sign in from the held screen,
+// and keyboard and screen-reader users must not reach the hidden console under the hold.
+describe('App held cycle briefing', () => {
+  const pausedAt = '2026-10-03T01:00:00.000Z';
+  const held: GameSession = {
+    id: 's1', name: 'Table one', joinCode: '4821', phase: 'active', ownerUid: 'u1', currentTurn: 1,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    turnStartAnnouncement: { turn: 1, survivorPopulation: 242542 },
+    turnPhase: { turn: 1, teamPhaseEndsAt: '2026-10-03T01:10:00.000Z', openAirspaceEndsAt: '2026-10-03T01:25:00.000Z',
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+      timerPause: { reason: 'turn-interstitial', window: 'restricted', remainingMs: 600000, pausedAt } },
+  } as GameSession;
+  const facilitator: Player = { uid: 'u1', sessionId: 's1', displayName: 'GM', role: 'gm', seatId: null,
+    joinedAt: '2026-01-01T00:00:00.000Z' };
+  const claim: GmInstance = { id: 'gm-1', sessionId: 's1', uid: 'u1', name: 'GM', deviceLabel: 'phone',
+    claimedAt: '2026-01-01T00:00:00.000Z' } as GmInstance;
+  const clearControl = () => screen.queryByRole('button', { name: 'Clear cycle briefing // resume clock' });
+
+  beforeEach(() => {
+    window.location.hash = '#/console';
+    useSessionStore.getState().reset();
+    localStorage.clear();
+    localStorage.setItem(MOTION_SAFETY_STORAGE_KEY, JSON.stringify({ acknowledgedAt: Date.now(), choice: 'reduce' }));
+    acknowledgeSessionWaiver(localStorage, Date.now());
+    vi.mocked(subscribeSessionState).mockReset().mockReturnValue(vi.fn());
+    vi.mocked(loginGmAccess).mockReset().mockImplementation(async () => {
+      useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now());
+      return 'applied';
+    });
+    vi.mocked(logoutGmAccess).mockReset().mockImplementation(async () => {
+      // The server deletes the claim and demotes the member; the device's recovery then drops its claim.
+      const store = useSessionStore.getState();
+      store.setGmInstance(null);
+      store.setMe({ ...store.me!, role: 'player' });
+      return 'applied';
+    });
+  });
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  function live(session: GameSession, me: Player, gmInstance: GmInstance | null): void {
+    const store = useSessionStore.getState();
+    store.setIdentity(session, me);
+    store.setGmInstance(gmInstance);
+    store.setMode('console');
+    store.setLastRoute('/console');
+    store.setConnection('live');
+    store.setSessionSnapshotFreshness('server');
+  }
+
+  async function signInFromHold(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    await user.click(within(hold).getByRole('button', { name: 'Facilitator GM access' }));
+    await user.type(within(hold).getByLabelText('GM access password'), 'local-test-only');
+    await user.click(within(hold).getByRole('button', { name: 'Authorize GM access' }));
+  }
+
+  it('lets a facilitator whose GM access expired under the hold sign in again and clear it', async () => {
+    const user = userEvent.setup();
+    live(held, facilitator, claim);
+    useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now());
+    render(<App />);
+    expect(clearControl()).toBeEnabled();
+
+    // The seven-day window lapses while held: App logs GM access out.
+    act(() => useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now() - GM_ACCESS_TIMEOUT_MS - 1));
+    await waitFor(() => expect(logoutGmAccess).toHaveBeenCalled());
+    await waitFor(() => expect(clearControl()).not.toBeInTheDocument());
+
+    await signInFromHold(user);
+    expect(loginGmAccess).toHaveBeenCalledWith('local-test-only');
+    await waitFor(() => expect(clearControl()).toBeEnabled());
+    expect(clearControl()).toHaveFocus();
+  });
+
+  it('lets a facilitator who joined before signing in to GM access sign in from the hold', async () => {
+    const user = userEvent.setup();
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    expect(clearControl()).not.toBeInTheDocument();
+
+    await signInFromHold(user);
+    await waitFor(() => expect(clearControl()).toBeEnabled());
+  });
+
+  it('keeps the hidden console and header out of keyboard and screen-reader reach while held', async () => {
+    live(held, { ...facilitator, role: 'player' }, null);
+    const { container } = render(<App />);
+    const header = container.querySelector('.app-header');
+    const content = container.querySelector('.screen-fade');
+    expect(header).toHaveAttribute('inert');
+    expect(content).toHaveAttribute('inert');
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(hold.closest('[inert]')).toBeNull();
+    expect(hold.contains(document.activeElement)).toBe(true);
+
+    const resumed = { ...held.turnPhase! };
+    delete resumed.timerPause;
+    act(() => useSessionStore.getState().setSession({ ...held, turnPhase: resumed }));
+    expect(header).not.toHaveAttribute('inert');
+    expect(content).not.toHaveAttribute('inert');
+  });
+
+  // #666 S4, N6 and N7 (review 10 re-review).
+  function released(): GameSession {
+    const turnPhase = { ...held.turnPhase! };
+    delete turnPhase.timerPause;
+    return { ...held, turnPhase };
+  }
+
+  it('moves focus from a dialog left open in the console into a new hold, and leaves Tab to the hold', async () => {
+    const user = userEvent.setup();
+    live(released(), { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: /settings/i }));
+    const settings = screen.getByRole('dialog', { name: /session settings/i });
+    expect(settings.contains(document.activeElement)).toBe(true);
+
+    act(() => useSessionStore.getState().setSession(held));
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(settings.closest('[inert]')).not.toBeNull();
+    await waitFor(() => expect(hold.contains(document.activeElement)).toBe(true));
+    // The invisible Settings dialog no longer swallows Tab.
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'Tab' })).toBe(true);
+    expect(hold.contains(document.activeElement)).toBe(true);
+  });
+
+  it('keeps a corner notice raised under the hold out of keyboard reach until release', () => {
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    act(() => useSessionStore.getState().setCommunicationError({ code: 'WCI-PERMISSION-DENIED', message: 'Refused.' }));
+    const region = document.body.querySelector(':scope > .cic-notice-region');
+    expect(region).not.toBeNull();
+    expect(region).toHaveAttribute('inert');
+
+    act(() => useSessionStore.getState().setSession(released()));
+    expect(region).not.toHaveAttribute('inert');
+  });
+
+  it('returns focus to the hold when the code of conduct closes over it', async () => {
+    vi.useFakeTimers();
+    localStorage.removeItem(SESSION_WAIVER_STORAGE_KEY);
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    const waiver = screen.getByRole('dialog', { name: /code of conduct/i });
+    for (const checkbox of within(waiver).getAllByRole('checkbox')) fireEvent.click(checkbox);
+    act(() => vi.advanceTimersByTime(10_000));
+    const acknowledge = within(waiver).getByRole('button', { name: 'Acknowledge regulations and continue' });
+    act(() => acknowledge.focus());
+    fireEvent.click(acknowledge);
+    expect(screen.queryByRole('dialog', { name: /code of conduct/i })).not.toBeInTheDocument();
+    await act(async () => { await Promise.resolve(); });
+
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(hold.contains(document.activeElement)).toBe(true);
+  });
+
+  it('returns focus to the console after release instead of leaving it on the page body', async () => {
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(hold.contains(document.activeElement)).toBe(true);
+
+    act(() => useSessionStore.getState().setSession(released()));
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(document.activeElement?.closest('[inert]')).toBeNull();
+    expect(document.activeElement?.closest('main')).not.toBeNull();
+    // The routed screen's heading is the landmark, not the whole main region.
+    expect(document.activeElement?.matches('h1, h2')).toBe(true);
   });
 });

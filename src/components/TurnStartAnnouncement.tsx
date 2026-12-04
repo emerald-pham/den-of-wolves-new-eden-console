@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Intrusion from './Intrusion';
 import { useMotionPreference } from '@/lib/motionPreference';
 import { phaseForSession } from '@/lib/turnPhase';
-import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
+import { selectGmAccessAuthenticated, selectIsGm, useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
 import { DradisAirspaceTimer } from './TurnPhaseTimer';
 import LiveChangeRegion from './LiveChangeRegion';
 import { clearTurnAdvanceInterstitial, type ClearCycleBriefingRequest } from '@/lib/turnInterstitialService';
 import { useCommandClient } from '@/lib/commandClientContext';
-import CycleBriefingClearanceView from './CycleBriefingClearanceView';
+import CycleBriefingClearanceView, { CycleBriefingHoldNotice } from './CycleBriefingClearanceView';
 import { TeamStartFormalAnnouncementsView } from './TeamStartFormalAnnouncementsView';
 
 export const TURN_START_SLIDE_MS = 2_400;
@@ -28,6 +28,32 @@ type TurnStartTransmission = {
   readonly formalAnnouncements: NonNullable<GameSession['turnStartAnnouncement']>['formalAnnouncements'];
   readonly formalOnly?: boolean;
 };
+
+/** A focused element outside the page body and outside inert content. */
+function isLiveFocus(element: Element | null): boolean {
+  return Boolean(element && element !== document.body && element !== document.documentElement &&
+    element.isConnected && !element.closest('[inert]'));
+}
+
+/** Focus inside a dialog that is still usable above the hold, such as the code of conduct. */
+function isLiveDialogFocus(element: Element | null): boolean {
+  return isLiveFocus(element) && Boolean(element?.closest('[role="dialog"], [role="alertdialog"]'));
+}
+
+/** Give focus to the routed screen's heading, as a landmark, when nothing else can take it. */
+function focusConsoleLandmark(): void {
+  const landmark = [...document.querySelectorAll<HTMLElement>('main h1, main h2'), ...document.querySelectorAll<HTMLElement>('main')]
+    .find((element) => isLiveFocus(element));
+  if (!landmark) return;
+  if (!landmark.hasAttribute('tabindex')) landmark.setAttribute('tabindex', '-1');
+  landmark.focus({preventScroll: true});
+}
+
+/** As claimGmInstance refuses: a member seated or cast at a core station plays it, not the facilitator. */
+function holdsCoreStation(me: { readonly seatId?: string | null; readonly assignedRoleId?: string | null } | null): boolean {
+  return [me?.seatId, me?.assignedRoleId].some((station) =>
+    typeof station === 'string' && station.trim().length > 0 && station !== 'press-officer');
+}
 
 function currentAnnouncement(session: GameSession | null | undefined): TurnStartTransmission | null {
   const announcement = session?.turnStartAnnouncement;
@@ -196,13 +222,22 @@ function FleetTransmission({
 export default function TurnStartAnnouncement() {
   const session = useSessionStore((state) => state.session);
   const connection = useSessionStore((state) => state.connection);
-  const canClearBriefing = useSessionStore((state) => selectIsGm(state) &&
-    state.me?.sessionId === state.session?.id && state.gmInstance?.uid === state.me?.uid &&
-    !state.gmRecoveryPending);
+  // The clear callable admits any active member; this device shows it to the facilitator: its
+  // current GM claim, or, with no local claim (a failed recovery, or a fresh device the held
+  // overlay keeps from GM join), a facilitator member or a device logged in to GM access.
+  const canClearBriefing = useSessionStore((state) => state.me?.sessionId === state.session?.id &&
+    !state.gmRecoveryPending && (
+      (selectIsGm(state) && state.gmInstance?.uid === state.me?.uid) ||
+      (state.gmInstance === null && (state.me?.role === 'gm' ||
+        (selectGmAccessAuthenticated(state) && !holdsCoreStation(state.me))))
+    ));
   const snapshotFresh = useSessionStore((state) => state.sessionSnapshotFreshness === 'server');
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState('');
   const clearButton = useRef<HTMLButtonElement>(null);
+  const holdNotice = useRef<HTMLElement>(null);
+  const holdLayout = useRef<HTMLDivElement>(null);
+  const focusBeforeHold = useRef<Element | null>(null);
   const clearRequest = useRef<{identity: string; request: ClearCycleBriefingRequest} | null>(null);
   const commands = useCommandClient();
   const localReplay = useSessionStore((state) => state.turnStartReplay);
@@ -275,10 +310,40 @@ export default function TurnStartAnnouncement() {
   useEffect(() => {
     setClearError('');
     setClearing(false);
-    if (!holdIdentity) { clearRequest.current = null; return; }
-    const previousFocus = document.activeElement;
-    clearButton.current?.focus();
-    return () => { if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus(); };
+    if (!holdIdentity) clearRequest.current = null;
+  }, [holdIdentity]);
+  // Focus the hold's control, or its notice, unless focus already sits on the hold or on a live
+  // dialog above it; when that dialog closes, focus comes back to the hold. A dialog left open
+  // in the console is inert under the hold and does not keep focus. A control that appears later
+  // in the same hold (after GM access sign-in) takes focus.
+  useEffect(() => {
+    if (!holdIdentity) return;
+    const layout = holdLayout.current;
+    const active = document.activeElement;
+    if (!focusBeforeHold.current && !(active && layout?.contains(active))) focusBeforeHold.current = active ?? document.body;
+    const focusHold = () => (canClearBriefing ? clearButton.current : holdNotice.current)?.focus();
+    if (!isLiveDialogFocus(active)) {
+      if (!(active && layout?.contains(active))) focusHold();
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      const current = document.activeElement;
+      if (current && layout?.contains(current)) { observer.disconnect(); return; }
+      if (isLiveDialogFocus(current) || isLiveFocus(current)) return;
+      observer.disconnect();
+      focusHold();
+    });
+    observer.observe(document.body, {childList: true, subtree: true});
+    return () => observer.disconnect();
+  }, [holdIdentity, canClearBriefing]);
+  // After release, focus returns to where it was before the hold, or to the console's heading.
+  useEffect(() => {
+    if (holdIdentity) return;
+    const before = focusBeforeHold.current;
+    focusBeforeHold.current = null;
+    if (!before || isLiveFocus(document.activeElement)) return;
+    if (before instanceof HTMLElement && before.isConnected && isLiveFocus(before)) { before.focus(); return; }
+    focusConsoleLandmark();
   }, [holdIdentity]);
   async function clearBriefing(): Promise<void> {
     if (!canClearBriefing || !snapshotFresh || !session || !heldAt || connection !== 'live' || clearing) return;
@@ -310,9 +375,10 @@ export default function TurnStartAnnouncement() {
         politeness="assertive"
         announceInitial
       />
-      <div className={heldAt ? 'turn-interstitial-layout' : undefined}>
+      <div ref={holdLayout} className={heldAt ? 'turn-interstitial-layout' : undefined}>
       {heldAt && canClearBriefing && <CycleBriefingClearanceView online={connection === 'live' && snapshotFresh} clearing={clearing}
         error={clearError} buttonRef={clearButton} onClear={() => void clearBriefing()} />}
+      {heldAt && !canClearBriefing && <CycleBriefingHoldNotice noticeRef={holdNotice} />}
       {activeTransmission && (
         <FleetTransmission
           key={transmissionKey!}

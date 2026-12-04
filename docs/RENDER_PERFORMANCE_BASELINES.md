@@ -11,7 +11,7 @@ The versioned budgets live in
 | Surface | Budget |
 | --- | ---: |
 | Complete application JavaScript, raw | 1,850,458 bytes |
-| Complete application JavaScript, gzip | 491,219 bytes |
+| Complete application JavaScript, gzip | 494,632 bytes |
 | Largest JavaScript chunk | 512,000 bytes |
 | Landing startup, p95 of five cold contexts | 2,500 ms |
 | Role Select startup from a cached session, p95 of five cold contexts | 2,500 ms |
@@ -380,3 +380,17 @@ emitted CSS identical to main. The limit sat inside the range a single revision
 produces across the runner pool, so it could fail a correct commit. A future
 calibration should either pin the runner hardware or gate on a statistic that
 does not depend on it.
+
+Baseline version 24 raises only the landing gzip JavaScript ceiling, from
+491,219 to 494,632 bytes, for the batch D (0.5.94) player-facing copy and
+code. The 0.5.94 release candidate `2c94fa3d7` measured 493,132 gzip bytes,
+1,913 over version 23, and the #617 notice repair head on
+`ticket/617-notice-cap` measured 493,130 gzip bytes and 1,820,258 raw bytes
+across 34 landing chunks. The new ceiling is 1,500 bytes above the higher of
+the two. The growth is new code in the landing graph, such as the Jump Drive
+console changes and the escape-record repair notice on the eagerly loaded
+escape route; batch D adds no static import of a lazily loaded module. The raw
+ceiling still holds, 30,200 bytes clear, and stays at 1,850,458 bytes. The
+largest chunk, startup, render-update and mobile-frame budgets are unchanged.
+These are local Node 22.12 Chromium measurements, not CI-host or production
+telemetry.

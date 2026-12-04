@@ -21,9 +21,14 @@ export interface UseDialogFocusOptions {
   readonly dialogKey?: string | number | boolean | null;
 }
 
+/** Inert content (the console under a held cycle briefing) is out of focus and keyboard reach. */
+function isInert(element: Element): boolean {
+  return element.closest('[inert]') !== null;
+}
+
 function isFocusable(element: HTMLElement | null | undefined): element is HTMLElement {
   return Boolean(element && element !== document.body && element !== document.documentElement &&
-    element.isConnected && !element.hasAttribute('disabled'));
+    element.isConnected && !element.hasAttribute('disabled') && !isInert(element));
 }
 
 function restoreFocus(target: HTMLElement | null, fallback: HTMLElement | null | undefined): void {
@@ -35,10 +40,10 @@ function restoreFocus(target: HTMLElement | null, fallback: HTMLElement | null |
     fallback.focus();
     return;
   }
-  const pageControl = document.querySelector<HTMLElement>(
+  const pageControl = [...document.querySelectorAll<HTMLElement>(
     'main button:not([disabled]), main a[href], main [tabindex]:not([tabindex="-1"])',
-  );
-  if (isFocusable(pageControl)) pageControl.focus();
+  )].find(isFocusable);
+  pageControl?.focus();
 }
 
 /**
@@ -104,8 +109,10 @@ export function useDialogFocus({
     const getFocusable = (): HTMLElement[] => [
       ...dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
     ];
+    // An inert modal is hidden under a held briefing: it is never topmost, so it neither
+    // claims Tab and Escape nor pulls focus back from the hold or a live dialog.
     const isTopmost = (): boolean => {
-      const modals = [...document.querySelectorAll<HTMLElement>(MODAL_SELECTOR)];
+      const modals = [...document.querySelectorAll<HTMLElement>(MODAL_SELECTOR)].filter((modal) => !isInert(modal));
       return modals.at(-1) === dialog;
     };
     const focusFirst = (): void => {

@@ -1,5 +1,5 @@
-import { StrictMode, useRef, useState } from 'react';
-import { render, screen } from '@testing-library/react';
+import { StrictMode, useLayoutEffect, useRef, useState } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it } from 'vitest';
 import { useDialogFocus } from './useDialogFocus';
@@ -159,4 +159,75 @@ it('falls back to the first page control when the opener disappears', async () =
 
   expect(screen.queryByRole('dialog', { name: 'Outer' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Fallback' })).toHaveFocus();
+});
+
+// #666 S4: a held cycle briefing makes the console inert while a dialog in it may still be open.
+// That dialog is invisible under the hold; it must neither claim the keyboard nor pull focus back,
+// and a live dialog earlier in the page stays the active one.
+function InertContainerFixture({ held }: { readonly held: boolean }) {
+  const liveRef = useRef<HTMLElement>(null);
+  const hiddenRef = useRef<HTMLElement>(null);
+  const container = useRef<HTMLDivElement>(null);
+  const [liveOpen, setLiveOpen] = useState(false);
+  useDialogFocus({ open: true, dialogRef: hiddenRef });
+  useDialogFocus({ open: liveOpen, dialogRef: liveRef, onEscape: () => setLiveOpen(false) });
+  useLayoutEffect(() => {
+    if (!held) return;
+    const element = container.current!;
+    element.setAttribute('inert', '');
+    return () => element.removeAttribute('inert');
+  }, [held]);
+  return <main>
+    <section aria-label="Hold">
+      <button type="button">Hold control</button>
+      <button type="button" onClick={() => setLiveOpen(true)}>Open live dialog</button>
+    </section>
+    {liveOpen && <section ref={liveRef} role="dialog" aria-modal="true" aria-label="Live above the hold">
+      <button type="button">Live first</button>
+      <button type="button">Live last</button>
+    </section>}
+    <div ref={container}>
+      <section ref={hiddenRef} role="dialog" aria-modal="true" aria-label="Settings under the hold">
+        <button type="button">Hidden close</button>
+      </section>
+    </div>
+  </main>;
+}
+
+it('ignores a modal inside an inert container for focus and the keyboard', async () => {
+  const { rerender } = render(<InertContainerFixture held={false} />);
+  expect(screen.getByRole('button', { name: 'Hidden close' })).toHaveFocus();
+
+  rerender(<InertContainerFixture held />);
+  const holdControl = screen.getByRole('button', { name: 'Hold control' });
+  act(() => holdControl.focus());
+  expect(holdControl).toHaveFocus();
+  // The inert modal does not swallow Tab: the browser moves focus on through the hold.
+  expect(fireEvent.keyDown(holdControl, { key: 'Tab' })).toBe(true);
+  expect(fireEvent.keyDown(holdControl, { key: 'Escape' })).toBe(true);
+  expect(holdControl).toHaveFocus();
+});
+
+it('keeps a live dialog active when a later modal in the page is inert', async () => {
+  const user = userEvent.setup();
+  render(<InertContainerFixture held />);
+  act(() => screen.getByRole('button', { name: 'Hold control' }).focus());
+  await user.click(screen.getByRole('button', { name: 'Open live dialog' }));
+  expect(screen.getByRole('button', { name: 'Live first' })).toHaveFocus();
+  await user.tab();
+  expect(screen.getByRole('button', { name: 'Live last' })).toHaveFocus();
+  await user.tab();
+  expect(screen.getByRole('button', { name: 'Live first' })).toHaveFocus();
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog', { name: 'Live above the hold' })).not.toBeInTheDocument();
+});
+
+it('does not restore focus to an opener that has become inert', async () => {
+  const user = userEvent.setup();
+  render(<RemovedDialogFixture />);
+  const opener = screen.getByRole('button', { name: 'Open temporary' });
+  await user.click(opener);
+  act(() => opener.parentElement!.setAttribute('inert', ''));
+  await user.click(screen.getByRole('button', { name: 'Close temporary' }));
+  expect(opener).not.toHaveFocus();
 });
