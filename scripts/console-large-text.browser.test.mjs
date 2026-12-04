@@ -4991,3 +4991,31 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617: the dialogs' enlarged-text fixes leave default text alone: at the default text size on
+// 320 and 390 px phones every dialog also keeps whole words inside the phone, in both engines.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at the default text size on 320 and 390 px phones, every dialog keeps whole words inside the phone (#617)`,
+    async () => {
+      const failures = [];
+      const engine = engineName === 'chromium' ? browser : webkitBrowser;
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const target of DIALOGS) {
+          await withConsolePage({...target, ready: target.open ? 'main' : target.dialog}, viewport, async (page) => {
+            if (target.open) {
+              await target.open(page);
+              await page.locator(target.dialog).first().waitFor({state: 'visible', timeout: 15_000});
+            }
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+            const problems = await dialogProblems(page, target.dialog);
+            if (problems.length > 0) failures.push(`${target.name} ${viewport.width}px:\n  ${problems.join('\n  ')}`);
+          }, {rootFontSize: '16px', withoutChoices: target.withoutChoices, engine});
+        }
+        await withHarnessPanel('focus-dialog', viewport, '.focus-dialog h2', async (page) => {
+          const problems = await dialogProblems(page, '.focus-dialog');
+          if (problems.length > 0) failures.push(`focus-dialog ${viewport.width}px:\n  ${problems.join('\n  ')}`);
+        }, {rootFontSize: '16px', engine});
+      }
+      assert.deepEqual(failures, [], `Dialogs at the default text size on phones:\n${failures.join('\n')}`);
+    });
+}
