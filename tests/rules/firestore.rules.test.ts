@@ -1202,30 +1202,29 @@ describe('session header', () => {
     }
   });
 
-  // #645 SP-O1: the rules give an ended role (here the Wolf Commander, or dead and awaiting a re-role)
-  // its own projection and no one else's, so the server must publish no fleet ship's navigation to it.
+  // #645 R2-N1 and R2-S2: an ended role (the Wolf Commander, or dead and awaiting a re-role) no longer
+  // serves a part, so the rules withhold its candidates: a projection that names any is unreadable,
+  // while the projection the server publishes to them, which omits candidates, stays readable.
   it.each([
     ['the Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }],
     ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
-  ])('lets a member who is %s read only their own discovery projection', async (_state, fields) => {
+  ])('withholds the New Eden candidates from a member who is %s', async (_state, fields) => {
+    const own = doc(as('alice'), `${SESSION}/playerDiscoveries/alice`);
     await env.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), { phase: 'active', chartSelectionLocked: true });
       await updateDoc(doc(db, `${SESSION}/players/alice`), { ...fields, activeConsoleRoleId: null, seatId: null });
       await setDoc(doc(db, `${SESSION}/playerDiscoveries/alice`), {
         groupId: 'fleet-1', fleetGroupVesselIds: ['aegis'], knownCoordinates: ['0000'], navigationLogs: [],
-        pursuitDistance: 0, revision: 3,
-      });
-      await setDoc(doc(db, `${SESSION}/playerDiscoveries/bob`), {
-        groupId: 'fleet-1', shipId: 'aegis', currentCoordinate: '1413', knownCoordinates: ['0000', '1413'],
-        navigationLogs: [], revision: 3,
+        pursuitDistance: 0, pursuitValue: 3, candidateReveals: [{ code: 'N', title: 'Ancient Jump Ring' }], revision: 3,
       });
     });
+    await assertFails(getDoc(own));
 
-    const own = await assertSucceeds(getDoc(doc(as('alice'), `${SESSION}/playerDiscoveries/alice`)));
-    expect(own.data()).not.toHaveProperty('shipId');
-    await assertFails(getDoc(doc(as('alice'), `${SESSION}/playerDiscoveries/bob`)));
-    await assertFails(getDocs(collection(as('alice'), `${SESSION}/playerDiscoveries`)));
-    await assertFails(setDoc(doc(as('alice'), `${SESSION}/playerDiscoveries/alice`), { shipId: 'aegis' }));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), `${SESSION}/playerDiscoveries/alice`), { candidateReveals: deleteField() });
+    });
+    expect((await assertSucceeds(getDoc(own))).data()).toMatchObject({ groupId: 'fleet-1', pursuitValue: 3 });
   });
 
   it('isolates player discovery projection reads and reserves organiser lookup for GMs', async () => {
