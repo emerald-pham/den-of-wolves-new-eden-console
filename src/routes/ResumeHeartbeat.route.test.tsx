@@ -335,12 +335,12 @@ async function silentOutage(id: string, { heldHeartbeats = false } = {}) {
   useSessionStore.getState().setIdentity(own, ownMember);
   const accept = stationLossServer.handlers.resumeSession!;
   const resumeStarts: number[] = [];
-  const server = { reachable: false, resume: 'accept' as 'accept' | 'refuse' };
+  const server = { reachable: false, resume: 'accept' as 'accept' | 'refuse' | 'hang' };
   // While the server is unreachable a resume hangs (the client stops waiting at
   // 15 s) and a heartbeat fails without a reply.
   stationLossServer.handlers.resumeSession = (data) => {
     resumeStarts.push(Date.now());
-    if (!server.reachable) return new Promise(() => undefined);
+    if (!server.reachable || server.resume === 'hang') return new Promise(() => undefined);
     if (server.resume === 'refuse') throw reconnectFirst();
     setTimeout(() => {
       handlers?.onSessionFreshness?.(true);
@@ -484,6 +484,30 @@ it('starts one resume at the next tick when the listeners turn live again after 
 
     expect(outage.resumeStarts).toHaveLength(4);
     expect(outage.resumeStarts[3]! - liveAt).toBeLessThanOrEqual(2_000);
+  } finally {
+    outage.random.mockRestore();
+  }
+}, 30_000);
+
+it('keeps the backed-off pace after the resume started by the first answer also goes unanswered', async () => {
+  const outage = await silentOutage('bf1-streak-kept');
+  try {
+    // The server answers heartbeats again but still does not answer resumes.
+    outage.server.reachable = true;
+    outage.server.resume = 'hang';
+    stationLossServer.handlers.refreshPresence = (data) => ({ sessionId: data.sessionId });
+    for (let second = 1; second <= 12 && outage.resumeStarts.length < 4; second += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    }
+    expect(outage.resumeStarts).toHaveLength(4);
+    for (let second = 1; second <= 80; second += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    }
+
+    // One resume for the answer; the streak is kept, so the next waits the 64 s step.
+    expect(outage.resumeStarts).toHaveLength(5);
+    expect(outage.resumeStarts[4]! - outage.resumeStarts[3]!).toBeGreaterThanOrEqual(64_000);
+    expect(outage.resumeStarts[4]! - outage.resumeStarts[3]!).toBeLessThan(66_000);
   } finally {
     outage.random.mockRestore();
   }
