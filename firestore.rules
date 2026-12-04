@@ -841,8 +841,12 @@ service cloud.firestore {
       // The server is the only writer; connected members may read one exact
       // route only while their live group pointer matches its audience.
       match /shuttleDepartures/{shuttleId} {
+        // #645 S2: an ended role no longer serves the part, so reads none of its shuttle routes.
         allow get: if isGm(sessionId)
           || (isMember(sessionId)
+            && !playerHasEndedRole(get(
+              /databases/$(database)/documents/sessions/$(sessionId)/players/$(uid())
+            ).data)
             && resource.data.status in ['requested', 'in-transit']
             && resource.data.shuttleId == shuttleId
             && resource.data.fleetGroupId is string
