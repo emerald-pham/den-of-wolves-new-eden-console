@@ -44,6 +44,8 @@
   --cic-dradis-white: #ffffff;
 
   --cic-rule: #5c3312;
+  /* A text field's edge: at least 3:1 against the panels, unlike --cic-amber-dim and --cic-rule (issue 666, N11). */
+  --cic-field-rule: color-mix(in srgb, var(--cic-amber) 70%, var(--cic-void));
   /* Apple platforms carry none of SFMono-Regular, Consolas or Liberation Mono:
      ui-monospace (SF Mono in Safari) and Menlo keep them off Courier. */
   --cic-mono: ui-monospace, Menlo, "SFMono-Regular", Consolas, "Liberation Mono", monospace;

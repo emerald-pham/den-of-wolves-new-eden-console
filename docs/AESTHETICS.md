@@ -228,7 +228,7 @@ charts that imply real data, and flashing.
 | Role | Tokens | Used for |
 |---|---|---|
 | Ground | `--cic-void`, `--cic-panel` | canvas and surfaces |
-| Structure | `--cic-amber`, `--cic-amber-glow`, `--cic-amber-dim`, `--cic-rule` | frames, rules, captions, labels, the edges of things |
+| Structure | `--cic-amber`, `--cic-amber-glow`, `--cic-amber-dim`, `--cic-rule`, `--cic-field-rule` | frames, rules, captions, labels, the edges of things; a text field's border uses `--cic-field-rule`, which keeps 3:1 on the panels, and its focus is a square 2px `--cic-amber` outline |
 | Instrumentation | `--cic-cyan`, `--cic-cyan-hot`, `--cic-cyan-dim` | anything reading a measurement back to you |
 | Type | `--cic-ink`, `--cic-muted` | primary and secondary text |
 | Threat | `--cic-hostile`, `--cic-ember`, `--cic-blood`, `--cic-scream`, `--cic-danger`, `--cic-danger-text` | only when something hostile is happening; small red text uses `--cic-danger-text`, which keeps 4.5:1 on the panels |

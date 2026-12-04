@@ -2994,13 +2994,15 @@ body {
 .settings-dialog__gm-access-form input {
   width: 100%;
   min-height: 44px;
-  border: 1px solid var(--cic-rule);
+  border: 1px solid var(--cic-field-rule);
   border-radius: var(--cic-radius);
   background: var(--cic-void);
   color: var(--cic-ink);
   padding: 0.7rem;
   font: 0.8rem/1.2 var(--cic-mono);
 }
+
+.settings-dialog__gm-access-form input:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: 2px; }
 
 .settings-dialog__gm-access-button {
   margin-top: 0.25rem;
