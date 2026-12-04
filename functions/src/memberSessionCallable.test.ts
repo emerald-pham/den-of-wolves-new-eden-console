@@ -462,7 +462,7 @@ describe('#645 N6 an ended role\'s header names no in-flight craft of its former
     const after = (await read(request())).session;
     expect(after.shuttleControl ?? {}).toEqual({});
     expect(after.shuttleCargo ?? {}).toEqual({});
-    expect(after.memberSessionScope.craftIds).toEqual([]);
+    expect((after.memberSessionScope as { craftIds?: unknown }).craftIds).toEqual([]);
     expect(after.memberSessionCursor).toBe(before.memberSessionCursor);
   });
 
