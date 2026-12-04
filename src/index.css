@@ -5757,6 +5757,11 @@ body {
     min-height: 7.5rem;
   }
 
+  /* Phone cap: "Shepherd / Icebreaker Engineer" keeps the column inside a 320 px screen at 200% text (issue 666). */
+  .role-card__name {
+    font-size: min(1.35rem, 7vw);
+  }
+
   .ship-role-select {
     align-content: start;
     padding-top: calc(
