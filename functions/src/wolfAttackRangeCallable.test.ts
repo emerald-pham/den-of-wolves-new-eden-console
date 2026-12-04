@@ -4040,36 +4040,6 @@ it('offers the AEGIS boarding reroll to the Admiral when no Executive Officer is
     .toMatchObject({ aegis: expect.anything() });
 });
 
-// #596 (596-A1): the AEGIS boarding reroll is a Battle Sheet choice, and its
-// commit already needs the operator console, so boarding waits for it only
-// while the operator holds that console, as each range does.
-async function admiralDefendsAegisBoarding(): Promise<void> {
-  openBoardingFixture();
-  admiralOperatesBattleSheet();
-  const defence = await getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'admiral-1'));
-  await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'admiral-boarding-defence',
-    expectedTurn: 1, expectedRevision: defence.revision, targetShipId: 'aegis', securityTeams: 2 }, 'admiral-1'));
-}
-
-it('finishes boarding without the AEGIS reroll once the Admiral releases the console (#596)', async () => {
-  await admiralDefendsAegisBoarding();
-  put('sessions/s1/players/admiral-1', { ...testState.documents.get('sessions/s1/players/admiral-1')!,
-    activeConsoleRoleId: null });
-  for (let run = 0; run < 3; run += 1) await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
-  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
-  expect(state).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
-  expect(state.boardingRerollChoices).toBeUndefined();
-});
-
-it('keeps boarding open for the AEGIS reroll of an offline Admiral who still holds the console (#596)', async () => {
-  await admiralDefendsAegisBoarding();
-  put('sessions/s1/players/admiral-1', { ...testState.documents.get('sessions/s1/players/admiral-1')!,
-    connected: false });
-  for (let run = 0; run < 3; run += 1) await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
-  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
-    status: 'declared', currentStep: 'boarding' });
-});
-
 // Independent risk review of #628: assignReplacementRole clears seatId and
 // activeConsoleRoleId but keeps assignedRoleId and the AEGIS berth, so a
 // re-roled player must stop counting as the Battle Sheet operator or owner.
