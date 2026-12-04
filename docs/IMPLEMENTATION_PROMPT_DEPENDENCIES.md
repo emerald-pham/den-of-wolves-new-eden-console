@@ -330,7 +330,7 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 214 | NEW | done | 211 | none | none | none | none | none | none | none | E-AUDIT-214;E-214-WOLF-DETECTOR-ALLOWANCE;E-PC09-FINAL-20261005 | M3;M5 | Build and use the Wolf Agent Detector. |
 | 215 | NEW | done | 166 | none | none | none | none | none | none | none | E-AUDIT-215;E-FLEET-CAPTAIN-WORKSPACES-VERIFIED | M3;M5 | Complete the Shepherd Captain workspace. |
 | 215a | NEW | done | 166;204;361 | none | none | none | none | none | none | none | E-AUDIT-215A;E-215A-SHEPHERD-ENGINEER-WORKSPACE | M3;M5 | Complete the Shepherd Engineer workspace. |
-| 215b | NEW | partial | 166;204;211;212;213;214;267;321;325;328;391;401;410;422;508 | none | none | none | none | none | none | none | E-AUDIT-215B;E-PC10-TICKETS-215B | M3;M5 | Complete the Scientist workspace. |
+| 215b | NEW | done | 166;204;211;212;213;214;267;321;325;328;391;401;410;422;508 | none | none | none | none | none | none | none | E-AUDIT-215B;E-PC10-TICKETS-215B | M3;M5 | Complete the Scientist workspace. |
 | 216 | PRESERVE | done | 114;161;162 | none | none | none | none | none | none | none | E-AUDIT-216 | M3;M5 | Complete Quellon identity and maintenance lane. |
 | 217 | PRESERVE | done | 115 | none | none | none | none | none | none | none | E-AUDIT-217;E-VESSEL-STORAGE-VERIFIED | M3;M5 | Resolve Quellon Storage. |
 | 218 | PRESERVE | done | 122;125 | none | none | none | none | none | none | none | E-AUDIT-218;E-VESSEL-REACTORS-VERIFIED | M3;M5 | Resolve the Quellon Reactor. |
@@ -340,7 +340,7 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 222 | PRESERVE | done | 177;287-304 | none | none | none | none | none | none | none | E-AUDIT-222;E-PC06-FINAL-20261002 | M3;M5 | Audit the Quellon Jump Drive. |
 | 223 | NEW | done | 166 | none | none | none | none | none | none | none | E-AUDIT-223;E-FLEET-CAPTAIN-WORKSPACES-VERIFIED | M3;M5 | Complete the Quellon Captain workspace. |
 | 223a | NEW | done | 166;216;361 | none | none | none | none | none | none | none | E-AUDIT-223A;E-223A-QUELLON-ENGINEER-WORKSPACE | M3;M5 | Complete the Quellon Engineer workspace. |
-| 223b | NEW | partial | 166;216;269;321;324;328;365;366;367;390;393;401;410;422 | none | none | none | none | none | none | none | E-AUDIT-223B;E-PC10-TICKETS-223B | M3;M5 | Complete the Explorer workspace. |
+| 223b | NEW | done | 166;216;269;321;324;328;365;366;367;390;393;401;410;422 | none | none | none | none | none | none | none | E-AUDIT-223B;E-PC10-TICKETS-223B | M3;M5 | Complete the Explorer workspace. |
 | 224 | PRESERVE | done | 114;161;162 | none | none | none | none | none | none | none | E-AUDIT-224 | M3;M5 | Complete Refinery 124 identity and maintenance lane. |
 | 225 | PRESERVE | done | 115 | none | none | none | none | none | none | none | E-AUDIT-225;E-VESSEL-STORAGE-VERIFIED | M3;M5 | Resolve Refinery 124 Storage. |
 | 226 | PRESERVE | done | 122;125 | none | none | none | none | none | none | none | E-AUDIT-226;E-VESSEL-REACTORS-VERIFIED | M3;M5 | Resolve the Refinery 124 Reactor. |
@@ -696,15 +696,15 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 538 | NEW | done | 537 | none | none | none | none | none | none | none | E-AUDIT-538;E-PC09-ELECTION-CONFLICT-20261004;E-PC09-FINAL-20261005 | M3;M11;M12 | Resolve the election privately. |
 | 539 | NEW | done | 538;101 | none | none | none | none | none | none | none | E-AUDIT-539;E-PC09-FINAL-20261005 | M3;M11;M12 | Announce binding resolutions at Team start. |
 | 540 | PROVE | done | 525;528;531;533;535;538 | none | none | none | none | none | none | none | E-AUDIT-540;E-PC09-FINAL-20261005 | M3;M11;M12 | Run the full crisis scenario. |
-| 541 | NEW | partial | 318;525 | none | none | none | none | none | none | none | E-AUDIT-541;E-541-ARRIVAL-GROUP-REVEAL;E-PC10-TICKETS-541 | M3;M11;M13 | Reveal a New Eden candidate. |
-| 542 | NEW | partial | 541 | none | none | none | none | none | none | none | E-AUDIT-542;E-PC10-TICKETS-542 | M3;M11;M13 | Make candidate discovery retry-safe. |
-| 543 | NEW | partial | 541;319 | none | none | none | none | none | none | none | E-AUDIT-543;E-PC10-TICKETS-543 | M3;M11;M13 | Track candidate plans by Cycle 6. |
-| 544 | NEW | missing | 541 | none | none | none | none | none | none | none | E-AUDIT-544;E-PC10-TICKETS-544 | M3;M11;M13 | Validate Ancient Jump Ring prerequisites. |
-| 545 | NEW | missing | 544;211;361;111 | none | none | none | none | none | none | none | E-AUDIT-545;E-PC10-TICKETS-545 | M3;M11;M13 | Repair the Ancient Jump Ring. |
-| 546 | NEW | missing | 545 | none | none | none | none | none | none | none | E-AUDIT-546;E-PC10-TICKETS-546 | M3;M11;M13 | Prevent duplicate Ring contributions. |
-| 547 | NEW | missing | 545;111 | none | none | none | none | none | none | none | E-AUDIT-547;E-PC10-TICKETS-547 | M3;M11;M13 | Fuel each Ring passage. |
-| 548 | NEW | missing | 546;547 | none | none | none | none | none | none | none | E-AUDIT-548;E-PC10-TICKETS-548 | M3;M11;M13 | Resolve Ring passage. |
-| 549 | NEW | missing | 548;485 | none | none | none | none | none | none | none | E-AUDIT-549;E-PC10-TICKETS-549 | M3;M11;M13 | Record blocked Wolf pursuit through the Ring. |
+| 541 | NEW | done | 318;525 | none | none | none | none | none | none | none | E-AUDIT-541;E-541-ARRIVAL-GROUP-REVEAL;E-PC10-TICKETS-541 | M3;M11;M13 | Reveal a New Eden candidate. |
+| 542 | NEW | done | 541 | none | none | none | none | none | none | none | E-AUDIT-542;E-PC10-TICKETS-542 | M3;M11;M13 | Make candidate discovery retry-safe. |
+| 543 | NEW | done | 541;319 | none | none | none | none | none | none | none | E-AUDIT-543;E-PC10-TICKETS-543 | M3;M11;M13 | Track candidate plans by Cycle 6. |
+| 544 | NEW | done | 541 | none | none | none | none | none | none | none | E-AUDIT-544;E-PC10-TICKETS-544 | M3;M11;M13 | Validate Ancient Jump Ring prerequisites. |
+| 545 | NEW | done | 544;211;361;111 | none | none | none | none | none | none | none | E-AUDIT-545;E-PC10-TICKETS-545 | M3;M11;M13 | Repair the Ancient Jump Ring. |
+| 546 | NEW | done | 545 | none | none | none | none | none | none | none | E-AUDIT-546;E-PC10-TICKETS-546 | M3;M11;M13 | Prevent duplicate Ring contributions. |
+| 547 | NEW | done | 545;111 | none | none | none | none | none | none | none | E-AUDIT-547;E-PC10-TICKETS-547 | M3;M11;M13 | Fuel each Ring passage. |
+| 548 | NEW | done | 546;547 | none | none | none | none | none | none | none | E-AUDIT-548;E-PC10-TICKETS-548 | M3;M11;M13 | Resolve Ring passage. |
+| 549 | NEW | done | 548;485 | none | none | none | none | none | none | none | E-AUDIT-549;E-PC10-TICKETS-549 | M3;M11;M13 | Record blocked Wolf pursuit through the Ring. |
 | 550 | NEW | done | 328;332 | none | none | none | none | none | none | none | E-AUDIT-550;E-PC10-TICKETS-550 | M3;M11;M13 | Accumulate Deep Nebula scouting. |
 | 551 | NEW | done | 550;287-304 | none | none | none | none | none | none | none | E-AUDIT-551;E-PC10-TICKETS-551 | M3;M11;M13 | Attempt a Deep Nebula jump. |
 | 552 | NEW | done | 551;140d | none | none | none | none | none | none | none | E-AUDIT-552;E-PC10-TICKETS-552 | M3;M11;M13 | Lose a ship in the Deep Nebula. |
@@ -718,10 +718,10 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 560 | NEW | done | 105 | none | none | none | none | none | none | none | E-AUDIT-560;E-560-TERMINAL-FREEZE | M3;M11;M13 | Freeze play at pursuit failure. |
 | 561 | NEW | done | 560 | none | none | none | none | none | none | none | E-AUDIT-561;E-561-TOTAL-FLEET-LOSS | M3;M11;M13 | Distinguish total fleet loss. |
 | 562 | NEW | done | 561;140e | none | none | none | none | none | none | none | E-AUDIT-562;E-562-SURVIVOR-OUTCOME | M3;M11;M13 | Aggregate real survivor outcomes. |
-| 563 | NEW | missing | 562;541 | none | none | none | none | none | none | none | E-AUDIT-563;E-PC10-TICKETS-563 | M3;M11;M13 | Explain candidate results. |
-| 564 | NEW | missing | 563 | none | none | none | none | none | none | none | E-AUDIT-564;E-PC10-TICKETS-564 | M3;M11;M13 | Enter debrief once. |
-| 565 | NEW | missing | 560;564 | none | none | none | none | none | none | none | E-AUDIT-565;E-PC10-TICKETS-565 | M3;M11;M13 | Close the session authoritatively. |
-| 566 | NEW | missing | 565 | none | none | none | none | none | none | none | E-AUDIT-566;E-PC10-TICKETS-566 | M3;M11;M13 | Read debrief after closure. |
+| 563 | NEW | done | 562;541 | none | none | none | none | none | none | none | E-AUDIT-563;E-PC10-TICKETS-563 | M3;M11;M13 | Explain candidate results. |
+| 564 | NEW | done | 563 | none | none | none | none | none | none | none | E-AUDIT-564;E-PC10-TICKETS-564 | M3;M11;M13 | Enter debrief once. |
+| 565 | NEW | done | 560;564 | none | none | none | none | none | none | none | E-AUDIT-565;E-PC10-TICKETS-565 | M3;M11;M13 | Close the session authoritatively. |
+| 566 | NEW | done | 565 | none | none | none | none | none | none | none | E-AUDIT-566;E-PC10-TICKETS-566 | M3;M11;M13 | Read debrief after closure. |
 | 567 | PROVE | done | 252 | none | none | none | none | none | none | none | E-567-DEPENDENCY;E-567-VERIFIED | M3;M11 | Reverify Capybara mode selection. |
 | 568 | NEW | done | 163;567 | none | none | none | none | none | none | none | E-AUDIT-568;E-568-VERIFIED | M3;M11 | Isolate Scrap reads and writes. |
 | 569 | NEW | done | 567;253 | none | none | none | none | none | none | none | E-AUDIT-569;E-569-CASTING-VERIFIED | M3;M11 | Cast Capybara Captain and Recycler. |
@@ -739,8 +739,8 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 581 | NEW | missing | 573;577;480 | none | none | none | none | none | none | none | E-AUDIT-581;E-PC10-TICKETS-581 | M3;M11 | Create post-damage Scrap pickups. |
 | 582 | NEW | done | 569;006 | none | none | none | none | none | none | none | E-AUDIT-582;E-582-PRIVATE-OBJECTIVES | M3;M11 | Expose Capybara objectives privately. |
 | 583 | DECISION | done | 234a;569 | none | none | none | none | none | none | none | E-AUDIT-583;E-583-CAPYBARA-BALANCE-GUIDANCE | M3;M11 | Apply the Capybara balance dial. |
-| 584 | PROVE | partial | 567;571;577;580 | none | none | none | none | none | none | none | E-AUDIT-584;E-PC10-TICKETS-584 | M3;M11 | Run the Capybara vertical scenario. |
-| 585 | PROVE | partial | 567;584 | none | none | none | none | none | none | none | E-AUDIT-585;E-PC10-TICKETS-585 | M3;M11 | Run the base/expansion isolation scenario. |
+| 584 | PROVE | done | 567;571;577;580 | none | none | none | none | none | none | none | E-AUDIT-584;E-PC10-TICKETS-584 | M3;M11 | Run the Capybara vertical scenario. |
+| 585 | PROVE | done | 567;584 | none | none | none | none | none | none | none | E-AUDIT-585;E-PC10-TICKETS-585 | M3;M11 | Run the base/expansion isolation scenario. |
 | 586 | EXTEND | done | none | none | none | none | none | none | none | none | E-586-VERIFIED | X | Build the roster configuration flow. |
 | 587 | EXTEND | done | none | none | none | none | none | none | none | none | E-587-VERIFIED | X | Present private casting assignments. |
 | 588 | EXTEND | done | none | none | none | none | none | none | none | none | E-588-VERIFIED | X | Present private loyalty assignment. |
@@ -750,7 +750,7 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 590 | EXTEND | done | 589 | none | none | none | none | none | none | none | E-AUDIT-590;E-PC05-FINAL-RELEASE-20260929 | X | Teach the core game loop. |
 | 591 | EXTEND | done | 161;162;114 | none | none | none | none | none | none | none | E-AUDIT-591 | X | Show vessel-specific maintenance help. |
 | 592 | EXTEND | done | 361 | none | none | none | none | none | none | none | E-AUDIT-592;E-592-CRAFT-HELP | X | Show craft-specific help. |
-| 593 | EXTEND | partial | 541 | none | none | none | none | none | none | none | E-AUDIT-593;E-PC10-TICKETS-593 | X | Show candidate preparation help. |
+| 593 | EXTEND | done | 541 | none | none | none | none | none | none | none | E-AUDIT-593;E-PC10-TICKETS-593 | X | Show candidate preparation help. |
 | 594 | EXTEND | done | 168 | none | none | none | none | none | none | none | E-AUDIT-594;E-594-DECISION-ATTRIBUTION | X | Label facilitator decisions. |
 | 595 | PRESERVE | done | none | none | none | none | none | none | none | none | E-595-VERIFIED | X | Display the derived application version. |
 | 596 | PRESERVE | done | none | none | none | none | none | none | none | none | E-596-VERIFIED | X | Display bounded changelog history. |
@@ -781,7 +781,7 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 617 | PRESERVE | done | 012;089;616 | none | none | none | none | none | none | none | E-AUDIT-617;E-617-REPLAY-VERIFIED | X | Reconcile the command outbox. |
 | 618 | EXTEND | partial | 084;085;086;612 | none | none | none | none | none | none | none | E-AUDIT-618;E-618-GM-ROSTER-RECONNECT;E-618-CONNECTED-ROSTER-PRIVACY;E-PC10-TICKETS-618 | X | Reconnect every live projection. |
 | 618a | REPAIR | done | 045;084;085;086 | none | none | none | none | none | none | 048;522;618;633 | E-618A-OWNER;E-618A-DEPENDENCIES;E-618A-VERIFIED | X | Automatically recover the GM manifest after a transient connection failure. |
-| 619 | EXTEND | missing | 542;612 | none | none | none | none | none | none | none | E-AUDIT-619;E-PC10-TICKETS-619 | X | Make candidate retries survive reconnect. |
+| 619 | EXTEND | done | 542;612 | none | none | none | none | none | none | none | E-AUDIT-619;E-PC10-TICKETS-619 | X | Make candidate retries survive reconnect. |
 | 620 | EXTEND | partial | 014;088 | none | none | none | none | none | none | none | E-AUDIT-620;E-PC10-TICKETS-620 | X | Recover from stale revisions. |
 | 621 | EXTEND | done | 433;434;612;398;448;453;457;459;466;470 | none | none | none | none | WOLF-ATTACK | none | none | E-WOLF;E-AUDIT-621;E-PC08-BUG-AUDIT-20261004;E-PC08-AUDIT-FOLLOWON-20261004;E-PC09-FINAL-20261005 | X;M9 | Recover during a Wolf attack. |
 | 622 | EXTEND | done | 401;402;612 | none | none | none | none | none | none | none | E-AUDIT-622;E-PC06-FINAL-20261002 | X | Recover during an away mission. |
@@ -803,15 +803,15 @@ Numeric ranges are inclusive and fail closed: every expanded member must be cano
 | 638 | EXTEND | done | none | none | none | none | none | none | none | none | E-638-CAPACITY | X | Support and exercise the 20-player core target. |
 | 639 | PROVE | done | 636;638 | none | none | none | none | none | none | none | E-AUDIT-639;E-639-CAPACITY | X | Exercise the 60-browser target. |
 | 640 | PROVE | done | 638;639 | none | none | none | none | none | none | none | E-AUDIT-640;E-640-CONCLUSIONS | X | Publish capacity conclusions. |
-| 641 | PROVE | partial | 159;320;422;524;540 | none | none | none | none | none | none | none | E-AUDIT-641;E-PC10-TICKETS-641;E-PC10-RETRO-TICKETS-641 | M13 | Run a complete base-game playthrough. |
-| 642 | PROVE | partial | 584 | none | none | none | none | none | none | none | E-AUDIT-642;E-PC10-TICKETS-642;E-PC10-RETRO-TICKETS-642 | M13 | Run a complete Capybara playthrough. |
+| 641 | PROVE | done | 159;320;422;524;540 | none | none | none | none | none | none | none | E-AUDIT-641;E-PC10-TICKETS-641;E-PC10-RETRO-TICKETS-641 | M13 | Run a complete base-game playthrough. |
+| 642 | PROVE | done | 584 | none | none | none | none | none | none | none | E-AUDIT-642;E-PC10-TICKETS-642;E-PC10-RETRO-TICKETS-642 | M13 | Run a complete Capybara playthrough. |
 | 643 | PROVE | done | 424 | none | none | none | none | none | none | none | E-AUDIT-643;E-PC07-FINAL-20261003 | M13 | Run a complete split-fleet playthrough. |
 | 644 | PROVE | done | 423 | none | none | none | none | none | none | none | E-AUDIT-644;E-PC08-FINAL-20261003 | M13 | Run a complete shuttle-airspace playthrough. |
 | 645 | PROVE | done | 524;484;621 | none | none | none | none | WOLF-ATTACK | none | 492;493 | E-WOLF;E-AUDIT-645;E-PC08-BUG-AUDIT-20261004;E-PC08-AUDIT-FOLLOWON-20261004;E-PC09-FINAL-20261005 | M13;M9 | Run a complete Wolf attack playthrough. |
 | 646 | PROVE | done | 422 | none | none | none | none | none | none | none | E-AUDIT-646;E-PC06-FINAL-20261002 | M13 | Run a complete away-mission playthrough. |
-| 647 | PROVE | missing | 548;559 | none | none | none | none | none | none | none | E-AUDIT-647;E-PC10-TICKETS-647 | M13 | Prove Ancient Jump Ring success. |
+| 647 | PROVE | done | 548;559 | none | none | none | none | none | none | none | E-AUDIT-647;E-PC10-TICKETS-647 | M13 | Prove Ancient Jump Ring success. |
 | 648 | PROVE | done | 554 | none | none | none | none | none | none | none | E-AUDIT-648;E-PC10-TICKETS-648 | M13 | Prove Deep Nebula success and loss. |
-| 649 | PROVE | missing | 559 | none | none | none | none | none | none | none | E-AUDIT-649;E-PC10-TICKETS-649;E-PC10-RETRO-TICKETS-649 | M13 | Prove Ancient Space Station success. |
+| 649 | PROVE | done | 559 | none | none | none | none | none | none | none | E-AUDIT-649;E-PC10-TICKETS-649;E-PC10-RETRO-TICKETS-649 | M13 | Prove Ancient Space Station success. |
 | 650 | PROVE | missing | 560;565;621;622;140c;136;514 | none | none | none | none | none | none | none | E-AUDIT-650;E-PC10-TICKETS-650 | M13 | Prove authoritative terminal failure and recovery paths. |
 | 651 | PROVE | missing | 641-650 | none | none | none | none | none | none | none | E-AUDIT-651;E-PC10-TICKETS-651;E-PC10-RETRO-TICKETS-651;E-PC10-1-BP1-20261017 | M13 | Run the final release-readiness audit. |
 | 652 | EXTEND | done | 106c | none | none | none | none | TICKER-LIFECYCLE | none | none | E-TICKER;E-AUDIT-652 | none | Prevent FleetTicker messages from overlapping. |
