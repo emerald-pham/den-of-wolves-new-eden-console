@@ -7084,6 +7084,13 @@ export const setFacilitatorResponsibility = onCall<{
           liveInstances.map((candidate) => [candidate.id, normalizedResponsibilities(candidate)]),
         );
         const current = nextByInstance.get(instance.id) ?? [];
+        // A lane a live GM holds changes hands only through a holder; a lane no live GM holds may be
+        // picked up by any live GM (#672).
+        const laneHeld = [...nextByInstance.values()].some((lanes) => lanes.includes(responsibility.responsibility));
+        if (!onlyInstance && responsibility.mode !== 'drop' && laneHeld &&
+            !current.includes(responsibility.responsibility)) {
+          throw commandError('permission-denied', 'Only the facilitator holding this lane can share or hand it off.', 'unauthorized');
+        }
         if (onlyInstance) {
           nextByInstance.set(instance.id, ['main', 'assistant']);
         } else if (responsibility.mode === 'drop') {
