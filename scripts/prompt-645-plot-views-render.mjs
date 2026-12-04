@@ -11,6 +11,11 @@
 // N8: the Wolf Commander's console (/replacement/wolf-commander) mounts the console DRADIS with no
 // plot. The DRADIS says why there are no ship positions instead of only "LOCAL FIX UNAVAILABLE".
 //
+// Review F2: the passenger's console reads the plot of the part they stand with. The harness serves
+// that plot (the Shepherd's part) through the client's real command transport, so the console DRADIS
+// is checked with a real sample: its AEGIS is not in that part, so it says it has no local fix and
+// why, instead of calling an empty plot around the AEGIS a local plot.
+//
 // Run: node scripts/prompt-645-plot-views-render.mjs
 // PROMPT_645_ENGINE=webkit runs WebKit instead of Chromium; PROMPT_645_WEBKIT_EXECUTABLE points at an
 // installed WebKit build. PROMPT_645_EVIDENCE_DIR=<dir> sets where screenshots and evidence go.
@@ -36,6 +41,7 @@ const ENGINE = process.env.PROMPT_645_ENGINE === 'webkit' ? 'webkit' : 'chromium
 const ABOARD_COPY = 'You are aboard the Shepherd, so this chart and ship log show the Shepherd. ' +
   'The AEGIS is in another part of the fleet.';
 const DRADIS_COPY = 'No ship positions. Your role no longer serves a ship.';
+const NO_FIX_COPY = 'Local fix unavailable. The AEGIS is not in your part of the fleet.';
 
 async function freePort() {
   const server = createServer();
@@ -76,7 +82,10 @@ const VIEWS = [
   { name: 'taxi-passenger', route: '#/ships/aegis/roles/wing-commander',
     me: member({ fleetGroupId: 'fleet-2', assignedRoleId: 'wing-commander', seatId: 'wing-commander',
       activeConsoleRoleId: 'wing-commander' }),
-    discovery: shepherdBerth },
+    discovery: shepherdBerth,
+    // The plot the server samples for the Shepherd's part.
+    plot: { groupId: 'fleet-2', sampledAt: STAMP, navigationRevision: 4, fleetPartitionRevision: 2,
+      ships: [{ shipId: 'shepherd', fleetGroupId: 'fleet-2', coordinate: '1413' }], transits: [], dockedShuttles: [] } },
   { name: 'wolf-commander', route: '#/replacement/wolf-commander',
     me: member({ fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', seatId: null, activeConsoleRoleId: null,
       replacementRoleId: 'wolf-commander', replacementStatus: null }),
@@ -120,6 +129,18 @@ async function openView(browser, appUrl, viewport, text, view) {
   await page.locator('[data-motion]').first().waitFor({ state: 'visible', timeout: 20_000 });
   await page.evaluate(async (fixture) => {
     const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+    // Serve the part's plot through the client's own transport; every other command goes on as before
+    // (to the aborted network).
+    const { callableCommandTransport } = await import('/src/lib/callableCommandTransport.ts');
+    window.__p645PlotReads = 0;
+    const send = callableCommandTransport.call.bind(callableCommandTransport);
+    callableCommandTransport.call = async (callable, payload) => {
+      if (callable === 'readFleetGroupNavigation' && fixture.plot) {
+        window.__p645PlotReads += 1;
+        return structuredClone(fixture.plot);
+      }
+      return send(callable, payload);
+    };
     const { reconcileSession, initialClientSessionState } = await import('/src/lib/sessionReconciliation.ts');
     // The listener's event order on a returning member's connect, through the real reconciliation.
     let state = initialClientSessionState(fixture.header);
@@ -152,7 +173,7 @@ async function openView(browser, appUrl, viewport, text, view) {
     };
     apply();
     window.__p645Keeper = setInterval(apply, 200);
-  }, { header: header(), me: view.me, discovery: view.discovery });
+  }, { header: header(), me: view.me, discovery: view.discovery, plot: view.plot ?? null });
   await page.evaluate((route) => { window.location.hash = route; }, view.route);
   await page.waitForTimeout(1_200);
   await page.evaluate(() => document.fonts.ready);
@@ -186,14 +207,17 @@ async function checkPassenger(page, label) {
   return { statusText, size };
 }
 
-async function checkWolfCommander(page, label) {
+async function checkDradisReason(page, label, copy) {
   const plot = page.locator('.ship-plot[data-aboard="true"]');
   await plot.waitFor({ state: 'visible', timeout: 15_000 });
-  const status = plot.locator('[role="status"]').filter({ hasText: 'Your role no longer serves a ship' });
+  const status = plot.locator('[role="status"]').filter({ hasText: copy.split('. ')[1].replace(/\.$/, '') });
+  await status.first().waitFor({ state: 'visible', timeout: 5_000 }).catch(() => undefined);
   const count = await status.count();
+  const label_ = (await plot.locator('.ship-plot__label').count()) > 0
+    ? ((await plot.locator('.ship-plot__label').first().textContent()) ?? '').trim() : '';
   const statusText = count > 0 ? (await status.first().innerText()).replace(/\s+/g, ' ').trim() : '';
-  if (statusText.toLowerCase() !== DRADIS_COPY.toLowerCase()) {
-    throw new Error(`${label}: the DRADIS says "${statusText}", not why there are no ship positions.`);
+  if (statusText.toLowerCase() !== copy.toLowerCase()) {
+    throw new Error(`${label}: the DRADIS says "${statusText || label_}", not "${copy}".`);
   }
   const size = await fontSize(status.first());
   if (size < 12) throw new Error(`${label}: the DRADIS reason is ${size}px.`);
@@ -229,6 +253,17 @@ async function checkWolfCommander(page, label) {
   }
   await page.screenshot({ path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-expanded.png`) });
   await close.click();
+  return { statusText, size };
+}
+
+async function checkPassengerDradis(page, label) {
+  const reads = await page.evaluate(() => window.__p645PlotReads);
+  if (!(reads > 0)) throw new Error(`${label}: the console never read the part's plot, so the DRADIS was not checked with one.`);
+  return checkDradisReason(page, label, NO_FIX_COPY);
+}
+
+async function checkWolfCommander(page, label) {
+  const { statusText, size } = await checkDradisReason(page, label, DRADIS_COPY);
   const back = page.getByRole('link', { name: 'Back to fleet' });
   if (!(await back.isVisible())) throw new Error(`${label}: no visible Back to fleet control.`);
   return { statusText, size };
@@ -256,7 +291,8 @@ async function main() {
           const { context, page, pageErrors } = await openView(browser, appUrl, viewport, text, view);
           try {
             const result = view.name === 'taxi-passenger'
-              ? await checkPassenger(page, label) : await checkWolfCommander(page, label);
+              ? { dradis: await checkPassengerDradis(page, label), ...(await checkPassenger(page, label)) }
+              : await checkWolfCommander(page, label);
             const problems = await layoutProblems(page);
             if (problems.length > 0) throw new Error(`${label}: ${problems.join('; ')}`);
             if (pageErrors.length > 0) throw new Error(`${label}: page errors ${pageErrors.join(' | ')}`);
