@@ -699,6 +699,21 @@ describe('presence lease', () => {
       .toEqual(expect.any(mock.Timestamp));
   });
 
+  it('clears a seated Admiral\'s core console on an explicit release and keeps the seat (#596)', async () => {
+    // #596 (596-A1): Release role is how the Battle Sheet operator leaves the sheet, so a waiting range goes on.
+    session({ phase: 'active', activeRoleIds: ['admiral'] });
+    player({ assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral' });
+    put('sessions/s1/seats/admiral', { roleId: 'admiral', status: 'claimed', holderUid: 'u1' });
+
+    await expect(refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: null })))
+      .resolves.toEqual({ sessionId: 's1' });
+
+    expect(read('sessions/s1/players/u1')).toMatchObject({
+      assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: null, connected: true,
+    });
+    expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'claimed', holderUid: 'u1' });
+  });
+
   it('does not let a replaced player reclaim the historical console role', async () => {
     session({ phase: 'active', activeRoleIds: ['admiral'] });
     player({
@@ -2507,6 +2522,22 @@ describe('#623 periodic heartbeats stay out of the contended reconciliation path
     const before = { uid: 'u1', role: 'player', connected: true, assignedRoleId: 'admiral', seatId: 'admiral',
       activeConsoleRoleId: null, fleetGroupId: 'fleet-1', escapeState: { status: 'pending', revision: 'two' } };
     const after = { ...before, escapeState: null };
+    mock.runTransaction.mockClear();
+
+    await (refreshWolfAttackDecisionSummaryOnPlayerChange as unknown as {
+      run: (event: unknown) => Promise<void> }).run({
+      params: { sessionId: 's1', playerUid: 'u1' },
+      data: { before: { data: () => before }, after: { data: () => after } },
+    });
+
+    expect(mock.runTransaction).toHaveBeenCalled();
+  });
+
+  // #596 (596-A1): a range waiting on the Battle Sheet operator goes on when they release the console.
+  it('rechecks the Wolf attack when only a player\'s console changes (#596)', async () => {
+    const before = { uid: 'u1', role: 'player', connected: true, assignedRoleId: 'admiral', seatId: 'admiral',
+      activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1', lastSeenAt: 'earlier' };
+    const after = { ...before, activeConsoleRoleId: null };
     mock.runTransaction.mockClear();
 
     await (refreshWolfAttackDecisionSummaryOnPlayerChange as unknown as {
