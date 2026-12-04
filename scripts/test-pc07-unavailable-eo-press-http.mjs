@@ -12,9 +12,11 @@ await mkdir(uiDirectory, { recursive: true });
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const page = await (await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })).newPage();
 const errors = [];
+// The row's own Vite, as the shared session fixture reads it.
+const appOrigin = process.env.PC07_LOCAL_GM_ORIGIN ?? 'http://127.0.0.1:5174';
 page.on('pageerror', error => errors.push(error.message));
 async function joinPressPlayer(joinCode) {
-  await page.goto('http://127.0.0.1:5174');
+  await page.goto(appOrigin);
   await page.getByRole('button', { name: /^REDUCED MOTION/i }).click();
   await page.getByRole('textbox', { name: 'Session code', exact: true }).fill(joinCode);
   await page.getByRole('button', { name: 'Join a session', exact: true }).click();
@@ -83,7 +85,7 @@ try {
   assert.deepEqual(Object.keys(before.session.shuttleControl), ['snn-press-shuttle']);
   assert.equal(before.session.shuttleDockings.length, 1);
   assert.equal(before.session.shuttleDockings[0].shuttleId, 'snn-press-shuttle');
-  await page.goto('http://127.0.0.1:5174/console');
+  await page.goto(`${appOrigin}/console`);
   await page.getByRole('link', { name: 'Press Officer', exact: true }).click();
   await page.getByRole('region', { name: 'Shuttle control', exact: true }).waitFor();
   await page.waitForTimeout(5500); // Allow an ordinary member poll.
@@ -147,6 +149,21 @@ try {
     targetMode: 'pre-rolled', targetAssignments: [], modifiers: [], notes: '' });
   const declarationRequest = { instanceId, requestId: randomUUID(), expectedRevision: preparation.revision };
   const declaration = await command(gm, 'declareWolfAttack', declarationRequest);
+  // #530 N9: with no Executive Officer seated the Admiral operates the AEGIS Battle Sheet (#628). With
+  // no Wolf Commander configured, targeting waits for that operator's Command and Control choice, a
+  // human step whose transaction records the no-commander completion. It is not a stall: the summary
+  // names the Admiral, and once no one holds the Battle Sheet the server advances on its own.
+  const admiral = f.byRole('admiral');
+  const waiting = await until(state => state?.currentStep === 'targeting' &&
+    state?.decisionSummary?.commandAndControl?.actors?.some(actor => actor.uid === admiral.localId),
+  'targeting that waits for the seated Admiral');
+  assert.equal(waiting.decisionSummary.battleSheetOperator, 'admiral');
+  assert.equal(waiting.decisionSummary.commander.reason, 'no-configured-commander');
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  assert.equal((await stateRef.get()).get('currentStep'), 'targeting', 'Targeting holds for the Admiral\'s choice.');
+  checks.unconfiguredCommanderTargetingWaitsForSeatedBattleSheetOperator = true;
+  // The Admiral leaves the AEGIS console, so no one can operate the Battle Sheet: every range is unavailable.
+  await command(admiral, 'refreshPresence', { activeConsoleRoleId: null });
   await until(state => state?.currentStep === 'boarding' || state?.status === 'resolved', 'automatic ranges and boarding');
   for (let i = 0; i < 150 && (await stateRef.get()).get('status') !== 'resolved'; i++) {
     const state = (await stateRef.get()).data();
