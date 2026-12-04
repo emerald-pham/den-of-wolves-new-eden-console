@@ -31,13 +31,13 @@ function canonical(value: unknown): unknown {
 /**
  * #623: this member's change signal. A digest of exactly the session this
  * reader receives, without the root's write time, plus (risk review 5, D5-1)
- * this reader's own part's candidate sites and the candidate edition, which
- * its candidate panel shows but the session does not carry. It moves only
- * when something the reader can see changes. Writes to another part of a
- * split fleet, or to fields this reader never sees, leave it unchanged; it is
- * computed from nothing outside this reader's own projection and its own
- * part's candidate work, so it cannot reveal another part's state or how
- * often it is written.
+ * this reader's own part's candidate sites, as its workspace shows them (#668),
+ * and the candidate edition, which its candidate panel shows but the session
+ * does not carry. It moves only when something the reader can see changes.
+ * Writes to another part of a split fleet, or to fields this reader never
+ * sees, leave it unchanged; it is computed from nothing outside what this
+ * reader is shown, so it cannot reveal another part's state, how often it is
+ * written, or anything this reader's own workspace hides.
  */
 export function memberSessionCursor(session: Record<string, unknown>, partCandidates?: unknown): string {
   const { updatedAt: _ignored, memberSessionCursor: _previous, ...visible } = session;
@@ -50,23 +50,65 @@ function withMemberSessionCursor(session: Record<string, unknown>, partCandidate
   return { ...session, memberSessionCursor: memberSessionCursor(session, partCandidates) };
 }
 
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+const count = (value: unknown) => (typeof value === 'number' ? value : null);
+
+/**
+ * #668: one site as this part's candidate workspace shows it (`candidateWorkspace`
+ * in candidatePaths.ts): counts and flags, and the results of this part's own
+ * ships. Which research tracks were committed, which Engineering Shuttle was
+ * consumed, request ids, revisions, times and per-ship Reactor splits stay out,
+ * so a member who recomputes the digest learns nothing its workspace hides.
+ */
+function visibleSiteCursorInput(site: Record<string, unknown>, vesselIds: readonly string[]) {
+  const ships = record(site.ships);
+  const reactors = record(site.reactors);
+  return {
+    code: site.code ?? null,
+    materials: count(site.materials),
+    researchCount: Array.isArray(site.researchIds) ? site.researchIds.length : null,
+    shuttleCommitted: !!site.shuttleId, repaired: !!site.repairedAt,
+    activated: !!site.activatedAt, sabotaged: !!site.sabotagedAt, completed: !!site.completed,
+    chargeCapacity: reactors ? Object.values(reactors).reduce<number>(
+      (sum, capacity) => sum + (typeof capacity === 'number' ? capacity : 0), 0) : null,
+    reactorShipIds: reactors ? Object.keys(reactors).sort() : null,
+    ships: ships ? vesselIds.flatMap(shipId => {
+      const result = record(ships[shipId]);
+      return result ? [{ shipId, outcome: result.outcome ?? null, summary: result.summary ?? null,
+        fuelSpent: result.fuelSpent ?? null }] : [];
+    }) : null,
+  };
+}
+
 /**
  * Risk review 5, D5-1: the candidate work this reader's panel shows but the
  * session does not carry. A research contribution (#602) or the edition choice
  * (#606) writes only serverState/candidates, so the cursor digests this part's
  * own sites and the edition. The other part's sites and the session-wide
  * candidate revision stay out, so the cursor still says nothing about the other
- * part. None of this is returned to the reader.
+ * part. #668: each site enters only as the workspace shows it, keyed by its
+ * coordinate the way the workspace finds it (a part-scoped key before a legacy
+ * one). None of this is returned to the reader.
  */
-function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string): unknown {
+function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string,
+  vesselIds: readonly string[]): unknown {
   if (!candidates.exists) return { edition: 'home', sites: [] };
   const raw = candidates.data();
-  const sites = raw && typeof raw.sites === 'object' && raw.sites !== null && !Array.isArray(raw.sites)
-    ? Object.entries(raw.sites as Record<string, unknown>) : undefined;
-  if (!sites) return { unreadable: true };
-  return { edition: raw?.edition ?? 'home', sites: sites
-    .filter(([, site]) => typeof site === 'object' && site !== null && (site as { groupId?: unknown }).groupId === groupId)
-    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)) };
+  const stored = record(raw?.sites);
+  if (!stored) return { unreadable: true };
+  const scopedPrefix = `${groupId}:`;
+  const sites = new Map<string, Record<string, unknown>>();
+  for (const [key, value] of Object.entries(stored)) {
+    const site = record(value);
+    if (!site || site.groupId !== groupId) continue;
+    const scoped = key.startsWith(scopedPrefix);
+    const coordinate = scoped ? key.slice(scopedPrefix.length) : key;
+    if (scoped || !sites.has(coordinate)) sites.set(coordinate, site);
+  }
+  return { edition: raw?.edition ?? 'home', sites: [...sites.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([coordinate, site]) => ({ coordinate, ...visibleSiteCursorInput(site, vesselIds) })) };
 }
 
 interface DebriefReaderScope {
@@ -256,8 +298,10 @@ export function createCurrentMemberSessionReader({ db, projectSession, now = () 
         : undefined;
       // Candidate work commits only while the game is active, and the panel
       // reads its workspace only then; a phase change moves the projection itself.
+      const splitScope = fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId);
       const partCandidates = scope.groupId === 'gm' || awaitingPlacement || session.get('phase') !== 'active' ? undefined
-        : partCandidateCursorInput(await tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)), scope.groupId);
+        : partCandidateCursorInput(await tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)), scope.groupId,
+          splitScope.fleetGroupVesselIds);
       // #623: the root's updatedAt is the latest write anywhere in the session,
       // the other part's included while split, so only the facilitator reads
       // it. A member's read carries the time of this read instead: it says
@@ -273,7 +317,7 @@ export function createCurrentMemberSessionReader({ db, projectSession, now = () 
         ...(pursuitEmergencyGroupIds ? { pursuitEmergencyGroupIds } : {}) };
       const projected = withReaderDebrief(session, wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
         presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
-        ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId),
+        ...splitScope,
         ...(awaitingPlacement ? { fleetGroupVesselIds: [] } : {}) })) as Record<string, unknown>,
       scope.groupId, actor.get('role') === 'gm', awaitingPlacement);
       return {
