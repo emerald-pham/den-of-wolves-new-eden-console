@@ -5423,7 +5423,8 @@ describe('every ship of a caught part can take its own emergency jump in one off
     }))).rejects.toMatchObject({ code: 'failed-precondition',
       message: 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.' });
     expect(mock.update).not.toHaveBeenCalled();
-    expect(mock.set).not.toHaveBeenCalled();
+    // The stale reply is recorded as its request's receipt, as for any vessel action; nothing else is written.
+    expect(mock.set.mock.calls.map(([path]) => path)).toEqual(['sessions/s1/commandReceipts/dione-stale-revision']);
   });
 
   // The rules end the game when pursuit reaches 10 and no emergency jump is taken. Whether one
