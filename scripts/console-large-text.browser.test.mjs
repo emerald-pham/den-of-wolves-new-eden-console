@@ -4650,3 +4650,42 @@ test('the escape-record repair line and the armed Repair button sit apart from t
   }
   assert.deepEqual(problems, [], problems.join('\n'));
 });
+
+// mn4: two stacked notices never cover the header's status readouts or the Settings button while
+// the screen has room below the header (at 200% text on a 390x844 phone they covered both).
+// The #550 check and the two-notice case above keep both notices in view and the chooser clear.
+test('with two stacked notices, the header\'s status readouts and Settings button stay uncovered at default and 200% text (#617)', async () => {
+  const problems = [];
+  const report = [];
+  for (const viewport of [{width: 320, height: 740}, PHONE, {width: 844, height: 390}, DESKTOP]) {
+    for (const rootFontSize of ['16px', '32px']) {
+      const at = `${viewport.width}x${viewport.height} ${rootFontSize}`;
+      await withConsolePage(STATION_LOSS_WITH_AIRSPACE, viewport, async (page) => {
+        await applyLiveState(page, STATION_LOSS_WITH_AIRSPACE.live);
+        await page.evaluate(() => scrollTo(0, 0));
+        await page.screenshot({path: `${EVIDENCE}/two-notices-header-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        const view = await page.evaluate(() => {
+          const header = document.querySelector('.app-header');
+          const region = document.querySelector('.cic-notice-region');
+          const targets = [...header.querySelectorAll('.settings-button, .player-rank, .indicator, .session-readouts > *')]
+            .filter((element) => element.getBoundingClientRect().width > 2);
+          const covered = targets.filter((element) => {
+            const box = element.getBoundingClientRect();
+            if (box.bottom <= 0 || box.top >= innerHeight) return false;
+            const y = Math.min(box.top + box.height / 2, innerHeight - 1);
+            return [box.left + 2, box.left + box.width / 2, box.right - 2]
+              .some((x) => region.contains(document.elementFromPoint(x, y)));
+          }).map((element) => `${element.className || element.tagName} "${(element.getAttribute('aria-label') ?? element.textContent).trim().slice(0, 24)}"`);
+          return {header: Math.round(header.getBoundingClientRect().bottom), region: Math.round(region.getBoundingClientRect().top),
+            notices: region.children.length, targets: targets.length, covered};
+        });
+        report.push(`${at}: header ends ${view.header}px, notices start ${view.region}px`);
+        if (view.notices !== 2) problems.push(`${at}: ${view.notices} notices are shown`);
+        if (view.targets === 0) problems.push(`${at}: the header shows no Settings button or readouts`);
+        if (view.covered.length > 0) problems.push(`${at}: the notices cover ${view.covered.join(', ')}`);
+      }, {rootFontSize});
+    }
+  }
+  console.log(report.join('\n'));
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
