@@ -42,6 +42,7 @@ import { isSessionRoute, restoreSessionRoute } from '@/lib/sessionRoute';
 import { deliberateStationChoicePending, isStationPath, resetDeliberateStationChoice } from '@/lib/stationReselect';
 import { shouldLoadAwayMissionDiscardPanel } from '@/lib/awayMissionVisibility';
 import { createSessionListener, playerAuthorityKey, type PendingStationRelease } from '@/lib/sessionListener';
+import { OUTSTANDING_RESUME_RETRY_MS, outstandingResumeRetryDelayMs } from '@/lib/resumeRetryBackoff';
 
 export { stationRoleFromPath } from '@/lib/sessionListener';
 
@@ -52,7 +53,6 @@ const PRESENCE_HEARTBEAT_INTERVAL_MS = 10_000;
  * this slower pace: ten attempts a minute stays within the server's resume
  * rate limit, unlike the 2 s offline retry.
  */
-const OUTSTANDING_RESUME_RETRY_MS = 6_000;
 const GmConsole = lazy(() => import('@/routes/GmConsole'));
 const RoleBrief = lazy(() => import('@/routes/RoleBrief'));
 const SessionMode = lazy(() => import('@/routes/SessionMode'));
@@ -463,8 +463,13 @@ function AppRuntime() {
     // not the listeners turn the light green, at the slower
     // OUTSTANDING_RESUME_RETRY_MS pace so a rate-limited resume is not
     // hammered; listener flicker alone does not schedule another resume.
+    // Attempts that go unresolved back that pace off to 16, 32, then 64 s,
+    // because an abandoned resume may still be queued on the shared session
+    // document; an accepted resume resets it (#666 bounded-resume review S1).
     let resumeOutstanding = false;
     let lastReconnectAt = 0;
+    let unresolvedStreak = 0;
+    let retryPaceMs = OUTSTANDING_RESUME_RETRY_MS;
     // Closed history is read-only (client review finding 2): no presence
     // renewal, no GM reconcile, and no resume once the server returned it.
     const closedHistory = (state: ReturnType<typeof useSessionStore.getState>) =>
@@ -503,6 +508,9 @@ function AppRuntime() {
       // live: the attempt no longer marks that view offline (#666 S3).
       resumeOutstanding = state.session !== null && !resumeAccepted &&
         (resumeUnresolved || !selectHasLiveServerSnapshot(state));
+      if (resumeAccepted || state.session === null) unresolvedStreak = 0;
+      else if (resumeUnresolved) unresolvedStreak += 1;
+      retryPaceMs = outstandingResumeRetryDelayMs(unresolvedStreak, Math.random());
     };
     const stopVersionMonitor = startVersionUpgradeMonitor({
       reconnect: () => run(reconnect),
@@ -541,7 +549,7 @@ function AppRuntime() {
         // Closed history the server already returned needs no further resume.
         if (closedHistory(state) && state.sessionSnapshotFreshness === 'server') return;
         if ((resumeOutstanding || state.connection !== 'live') &&
-            Date.now() - lastReconnectAt >= OUTSTANDING_RESUME_RETRY_MS) run(reconnect);
+            Date.now() - lastReconnectAt >= retryPaceMs) run(reconnect);
       } else if (state.connection !== 'live') run(reconnect);
     }, CONNECT_RETRY_INTERVAL_MS);
     const reconcileGm = window.setInterval(() => {
