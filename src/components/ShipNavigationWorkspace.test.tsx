@@ -41,3 +41,14 @@ it('keeps showing the console\'s own ship to its crew aboard it', () => {
   expect(screen.getByRole('region', { name: 'AEGIS ship log' })).toBeInTheDocument();
   expect(screen.queryByText(/You are aboard/)).not.toBeInTheDocument();
 });
+
+// Review T2: after the parts rejoin, a former passenger's berth can still be the host while their
+// console's own ship is in the same part again. The console shows its own ship then, not the host.
+it('keeps the console\'s own ship when it is in the projection\'s part, even with the berth on another ship', () => {
+  seed({ ...aboardShepherd, groupId: 'fleet-1', fleetGroupVesselIds: ['aegis', 'shepherd', 'quellon'] });
+  render(<ShipNavigationWorkspace shipId="aegis" shipName="AEGIS" currentCoordinate="0000" />);
+
+  expect(screen.getByRole('region', { name: 'AEGIS ship log' })).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Shepherd ship log' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/You are aboard/)).not.toBeInTheDocument();
+});
