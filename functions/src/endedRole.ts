@@ -14,9 +14,13 @@ export interface EndedRoleFields {
  * Press holder and a joint engineer have not ended a role: a roleless member of a whole fleet keeps
  * the group's data (#654).
  *
+ * Pass the player record's data (`snapshot.data() ?? {}`), never the snapshot itself.
  * The rules mirror this in `playerHasEndedRole` in `firestore.rules`.
  */
-export function hasEndedRole(player: object): boolean {
+export function hasEndedRole(player: Readonly<Record<string, unknown>>): boolean {
+  // #645 N2: a document snapshot carries its fields behind `data()`, so it would read as serving.
+  // The type refuses one, and this refuses one that reaches here through a loose type.
+  if (typeof player.data === 'function') throw new TypeError('Pass the player record\'s data, not its snapshot.');
   const { replacementStatus, replacementRoleId: replacement } = player as EndedRoleFields;
   if (replacementStatus !== undefined && replacementStatus !== null) return true;
   if (replacement === undefined || replacement === null) return false;
