@@ -165,10 +165,8 @@ try {
   // The Admiral leaves the AEGIS console: Command and Control is unavailable and targeting completes.
   await command(admiral, 'refreshPresence', { activeConsoleRoleId: null });
   await until(state => state?.currentStep !== 'targeting', 'targeting completion without the Battle Sheet operator');
-  // #530: a range keeps waiting for a current Battle Sheet operator who is away from the console, as it
-  // does for every entitled source holder; only an absent operator makes the AEGIS weapons unavailable.
-  // The facilitator removes the Admiral from the session, so no one can operate the Battle Sheet.
-  await command(gm, 'kickPlayer', { instanceId, targetUid: admiral.localId, requestId: randomUUID() });
+  // #596 (596-A1): each range reads the Battle Sheet operator as targeting does, so with the Admiral's
+  // console released every charged AEGIS range is unavailable and the attack goes on with no facilitator step.
   await until(state => state?.currentStep === 'boarding' || state?.status === 'resolved', 'automatic ranges and boarding');
   for (let i = 0; i < 150 && (await stateRef.get()).get('status') !== 'resolved'; i++) {
     const state = (await stateRef.get()).data();
@@ -188,6 +186,8 @@ try {
   assert.ok(published, 'Automatic unavailable results must publish a member view.');
   assert.equal(published.status, 'resolved');
   assert.equal(published.results.filter(result => result.effect.includes('unavailable')).length, 3);
+  assert.equal(published.results.filter(result => result.effect.includes('the Admiral left the AEGIS console')).length, 3,
+    'Each unavailable range tells the fleet the Admiral left the console.');
   checks.allUnavailableChargedRangesPublishAndCompleteBoarding = true;
   const finalSession = (await session.get()).data();
   assert.equal(finalState.airspaceLocked, false);
@@ -205,7 +205,7 @@ try {
   checks.normalPressMovementAcceptedAfterUnavailableAttack = true;
   await writeFile(evidencePath, JSON.stringify({ kind: 'normal-authenticated-local-emulator-http-ui-unavailable-eo-and-press',
     sourceCommit: process.env.PC07_SOURCE_COMMIT, checks, actions, ordinaryRoster: 8, independentPress: true,
-    fixtureChanges: ['disposable clock deadlines only'], normalFacilitatorDecisions: ['scoped AEGIS console grant', 'early cycle advancement', 'audited damage correction if required', 'Admiral removed after targeting'],
+    fixtureChanges: ['disposable clock deadlines only'], normalFacilitatorDecisions: ['scoped AEGIS console grant', 'early cycle advancement', 'audited damage correction if required'],
     preparedScene: false, productionGameplay: false, identitiesRetained: false, completedAt: new Date().toISOString() }, null, 2) + '\n');
   console.log('Normal unavailable EO attack and Press UI movement proof passed.');
 } catch (error) {
