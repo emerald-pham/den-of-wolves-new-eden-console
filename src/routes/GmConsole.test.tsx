@@ -4744,6 +4744,90 @@ it.each([
   }
 });
 
+// #596 (596-A1): a range waits for a Battle Sheet operator who still holds the
+// console while offline, so the facilitator is told who the range waits for,
+// why it waits, and how to go on if that player has left the game.
+it.each([
+  ['executive-officer', 'Executive Officer', 'An Admiral seated aboard AEGIS then takes the Battle Sheet; with ' +
+    'none, the range goes on without the AEGIS weapons.'],
+  ['admiral', 'Admiral', 'The range then goes on without the AEGIS weapons.'],
+] as const)('#596 says a range waits for the offline %s and how to go on without them', async (operatorRole, operatorName, remedy) => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: operatorRole,
+      assignedRoleId: operatorRole, activeConsoleRoleId: operatorRole, connected: false,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+    }] as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: operatorRole, commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'long-range', status: 'pending', actors: [{ uid: 'operator-1', connected: false }],
+          actionCount: 1 } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const wait = await screen.findByRole('region', { name: 'Range waiting for an offline operator' });
+  expect(wait).toHaveTextContent('Range waiting // long range');
+  expect(wait).toHaveTextContent(`Mira, the ${operatorName}, holds the AEGIS Battle Sheet and is offline.`);
+  expect(wait).toHaveTextContent('The range waits for them to reconnect, so a dropped connection never costs the ' +
+    'fleet its AEGIS weapons.');
+  expect(wait).toHaveTextContent('If they have left the game, record them removed in Facilitator replacement ' +
+    `roles, then assign them a replacement role. ${remedy}`);
+  expect(screen.getByRole('region', { name: 'Facilitator replacement roles' })).toBeVisible();
+});
+
+// #596: a connected operator choosing at the console, or a range with no AEGIS
+// weapons to choose, is not waiting on the facilitator.
+it.each([
+  ['a connected operator', { status: 'pending', actors: [{ uid: 'operator-1', connected: true }], actionCount: 1 }],
+  ['no AEGIS weapon actions', { status: 'pending', actors: [{ uid: 'operator-1', connected: false }], actionCount: 0,
+    reason: 'automatic-progress-pending' }],
+] as const)('#596 shows no offline-operator wait for %s', async (_label, range) => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'admiral',
+      assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', connected: range.actors[0].connected,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+    }] as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: 'admiral', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'long-range', ...range } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  await screen.findByRole('group', { name: 'Long Range decisions' });
+  expect(screen.queryByRole('region', { name: 'Range waiting for an offline operator' })).toBeNull();
+});
+
 // #630: craft lost with a destroyed ship are recorded only on the GM-only
 // session document; the facilitator sees which craft and which ship.
 it('#630 lists the craft lost with destroyed ships for the facilitator', async () => {
