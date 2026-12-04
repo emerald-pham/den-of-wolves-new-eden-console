@@ -101,6 +101,18 @@ function observeBrowserPage(page, actor) {
       if (body?.error) row.callableError = { status: String(body.error.status ?? ''),
         message: sanitizeDiagnosticText(body.error.message ?? '') };
     }, () => {});
+    // #530: the cycle the page asked about, and the session the page held when the refusal came back.
+    try { row.expectedTurn = request.postDataJSON()?.data?.expectedTurn ?? null; } catch { row.expectedTurn = null; }
+    row.at = new Date().toISOString();
+    page.evaluate(async () => {
+      const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+      const { session, connection } = useSessionStore.getState();
+      const ticker = session?.fleetTicker;
+      return { connection, currentTurn: session?.currentTurn ?? null, turnPhase: session?.turnPhase ?? null,
+        tickerAirspaceEntries: ticker ? [ticker.current, ...ticker.queued, ...ticker.draining]
+          .filter(message => message?.source === 'automatic')
+          .map(message => ({ sequence: message.sequence, sourceId: message.sourceId ?? null })) : null };
+    }).then(state => { row.pageSession = state; }, () => {});
   });
   page.on('requestfailed', request => browserRequestFailures.push({ actor, method: request.method(),
     resourceType: request.resourceType(), endpoint: sanitizeEndpoint(request.url()),
