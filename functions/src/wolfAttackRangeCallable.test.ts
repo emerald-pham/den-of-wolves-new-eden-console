@@ -4309,6 +4309,24 @@ it('releases dice locked by an operator whose seat the server opened after their
   expect(entropy.randomInt).not.toHaveBeenCalled();
 });
 
+// #596 (596-A3, review N6): the Enriched Warheads choice waits on an offline
+// Executive Officer only while the server still holds their seat. Once the
+// presence sweep opened it after the lease lapsed, targeting stops waiting.
+it.each([
+  { seat: 'opened by the server', status: 'open', holderUid: null, expected: { status: 'unavailable', actors: [] } },
+  { seat: 'still held', status: 'claimed', holderUid: 'xo-1',
+    expected: { status: 'pending', actors: [{ uid: 'xo-1', connected: false }] } },
+] as const)('reads the Enriched Warheads choice of an offline EO whose seat is $seat as $expected.status (#596 596-A3)',
+  async ({ status, holderUid, expected }) => {
+    enrichedWarheadFixture();
+    put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, connected: false });
+    put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status, holderUid,
+      ...(status === 'open' ? { claimedAt: null } : {}) });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'targeting',
+      revision: expected.status === 'pending' ? 4 : 5, decisionSummary: { enrichedWarheads: expected } });
+  });
+
 // #638: a Highwall or Boa range choice waits on the shuttle's custody holder
 // only while that holder has no replacement role. A re-roled holder can no
 // longer open the source console, so the support action has no current owner.
