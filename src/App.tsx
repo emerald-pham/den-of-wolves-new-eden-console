@@ -488,15 +488,21 @@ function AppRuntime() {
     const reconnect = async () => {
       lastReconnectAt = Date.now();
       let resumeAccepted = false;
-      await connectAutomatically({ onResumeAccepted: () => {
-        resumeAccepted = true;
-        lastResumeAcceptedAt = Date.now();
-      } });
+      let resumeUnresolved = false;
+      await connectAutomatically({
+        onResumeAccepted: () => {
+          resumeAccepted = true;
+          lastResumeAcceptedAt = Date.now();
+        },
+        onResumeUnresolved: () => { resumeUnresolved = true; },
+      });
       const state = useSessionStore.getState();
       // An accepted resume ends the retry even if a listener reports a cached
-      // snapshot for a moment as its reply lands.
+      // snapshot for a moment as its reply lands. A resume that failed or went
+      // unanswered stays outstanding even while the listeners keep the view
+      // live: the attempt no longer marks that view offline (#666 S3).
       resumeOutstanding = state.session !== null && !resumeAccepted &&
-        !selectHasLiveServerSnapshot(state);
+        (resumeUnresolved || !selectHasLiveServerSnapshot(state));
     };
     const stopVersionMonitor = startVersionUpgradeMonitor({
       reconnect: () => run(reconnect),

@@ -1623,18 +1623,50 @@ export interface ConnectAttemptOptions {
    * moment, but the resume itself is no longer outstanding.
    */
   readonly onResumeAccepted?: () => void;
+  /**
+   * Called when this attempt for a remembered session failed, or its resume
+   * went unanswered for `RESUME_REPLY_WAIT_MS`, so the resume is still
+   * outstanding even if the listeners have already returned the view live
+   * (#666 S3). Only an accepted resume reclaims the seat and releases the
+   * outbox.
+   */
+  readonly onResumeUnresolved?: () => void;
+}
+
+/**
+ * How long a connect attempt waits for its resume reply before it gives up
+ * on it (#666 S3). The SDK's own deadline is 70 s, and while a resume is out
+ * the app starts no other, the outbox waits and a held "Reconnecting" view
+ * stays held. The member feed gives a stalled read the same 15 s.
+ */
+export const RESUME_REPLY_WAIT_MS = 15_000;
+
+/** The resume reply did not arrive within `RESUME_REPLY_WAIT_MS`. */
+class ResumeUnansweredError extends Error {
+  constructor() {
+    super('The server did not answer the resume in time.');
+    this.name = 'ResumeUnansweredError';
+  }
 }
 
 /** App-driven retry triggers honor a server retryAfterSeconds for the same session and Firebase UID. */
-export async function connectAutomatically({ onResumeAccepted }: ConnectAttemptOptions = {}): Promise<void> {
-  if (await connectWithRetryPolicy(true)) onResumeAccepted?.();
+export async function connectAutomatically({
+  onResumeAccepted,
+  onResumeUnresolved,
+}: ConnectAttemptOptions = {}): Promise<void> {
+  const outcome = await connectWithRetryPolicy(true);
+  if (outcome === 'accepted') onResumeAccepted?.();
+  else if (outcome === 'unresolved') onResumeUnresolved?.();
 }
 
-async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<boolean> {
+type ConnectOutcome = 'accepted' | 'unresolved' | 'ended';
+
+async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<ConnectOutcome> {
   const requestGeneration = ++latestConnectAttemptGeneration;
   let attemptedSessionId: string | undefined;
   let attemptedUid: string | undefined;
   let resumeAccepted = false;
+  let markedConnecting = false;
   try {
     if (!window.navigator.onLine) {
       throw new ClientGuardError('Browser is offline.');
@@ -1651,7 +1683,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
       const remainingSeconds = Math.max(1, Math.ceil((hold.retryAtMs - Date.now()) / 1_000));
       store.setConnection('offline');
       setConnectRateLimitWait(remainingSeconds);
-      return false;
+      return 'ended';
     }
     if (store.gmInstance && store.gmInstance.uid === attemptedUid &&
         store.gmInstance.sessionId === store.session?.id) {
@@ -1665,6 +1697,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
     store.setConnection('connecting', {
       resumingLiveView: beforeAttempt.session !== null && selectHasLiveServerSnapshot(beforeAttempt),
     });
+    markedConnecting = true;
     const rememberedSession = store.session;
     if (rememberedSession) {
       // The persisted projection is useful for the first render, but every
@@ -1673,7 +1706,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
       // from inheriting authority from an earlier connection.
       store.setSessionSnapshotFreshness('cache');
       try {
-        const resumed = await resumeRememberedSession(rememberedSession.id);
+        const resumed = await resumeRememberedSessionWithin(rememberedSession.id, RESUME_REPLY_WAIT_MS);
         if (!resumed && useSessionStore.getState().session?.id === rememberedSession.id) {
           throw new ClientGuardError('The server returned a mismatched session identity.');
         }
@@ -1692,7 +1725,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
     }
     if (!await flushPendingCommands()) {
       store.setConnection('offline');
-      return false;
+      return 'ended';
     }
     if (useSessionStore.getState().gmInstance) {
       try {
@@ -1716,16 +1749,20 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
         latest.setConnection('live');
       }
     }
-    return resumeAccepted;
+    return resumeAccepted ? 'accepted' : 'ended';
   } catch (cause) {
-    if (requestGeneration !== latestConnectAttemptGeneration) return false;
+    if (requestGeneration !== latestConnectAttemptGeneration) return 'ended';
     const store = useSessionStore.getState();
-    store.setConnection('offline');
+    // The listeners may have heard from the server and returned the view live
+    // and server-fresh while this resume was out (#666 S3). That view is
+    // current; a resume that failed or went unanswered does not make it
+    // offline. The caller keeps the resume outstanding instead.
+    if (!(markedConnecting && selectHasLiveServerSnapshot(store))) store.setConnection('offline');
     if (
       isRateLimitedCommandError(cause) &&
       rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause)
     ) store.setCommunicationError(interception(cause));
-    return false;
+    return attemptedSessionId === undefined ? 'ended' : 'unresolved';
   }
 }
 
@@ -2592,6 +2629,33 @@ async function resumeRememberedSession(sessionId: string): Promise<'accepted' | 
   );
   const reply = await call({ sessionId });
   return applySession(reply.data, sessionId);
+}
+
+/**
+ * A resume whose reply is awaited for at most `waitMs` (#666 S3). After that
+ * the attempt is abandoned: its late reply is never applied and its late
+ * failure is ignored, so neither can undo a state that is newer by then. The
+ * server may still apply the abandoned resume and advance this player's
+ * connection generation; the player's own snapshot carries that generation to
+ * `me`, where a disconnect reads the generation it is fenced on.
+ */
+async function resumeRememberedSessionWithin(
+  sessionId: string,
+  waitMs: number,
+): Promise<'accepted' | 'stale' | false> {
+  const call = commandCallable<{ sessionId: string }, SessionReply>('resumeSession',
+  );
+  const reply = call({ sessionId });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unanswered = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ResumeUnansweredError()), waitMs);
+  });
+  try {
+    const { data } = await Promise.race([reply, unanswered]);
+    return applySession(data, sessionId);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Confirm the entire setup tuple through one replay-safe authoritative command. */
