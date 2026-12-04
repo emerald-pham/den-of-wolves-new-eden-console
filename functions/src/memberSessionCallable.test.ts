@@ -406,3 +406,91 @@ describe('#623 D5-1 the change cursor follows this part’s candidate work', () 
     expect(session).not.toHaveProperty('candidates');
   });
 });
+
+// #668 (release security review N1): the cursor digested the raw records of
+// this part's candidate sites, including which research tracks the Scientist
+// committed and which Engineering Shuttle was consumed. The workspace shows
+// members only the counts and flags, and the repository is public, so a member
+// could recompute the digest for each few possible inputs and learn what their
+// workspace hides. The cursor now comes only from what the workspace shows.
+describe('#668 the change cursor reveals nothing the member’s workspace hides', () => {
+  const crossed = (requestId: string, revision: number) => ({ type: 'candidate-action-result', status: 'committed',
+    sessionId: 's1', requestId, revision, code: 'N', action: 'ring-passage',
+    summary: 'Ring passage committed. Five fuel spent; the ship reached safety.', outcome: 'crossed',
+    fuelSpent: 5, remainingFuel: 4 });
+  const outcome = (occurredAt: string, sourceId: string) => ({ type: 'candidate-group-outcome', result: 'failure',
+    candidateCode: 'N', groupId: 'fleet-2', cycle: 6, occurredAt, sourceId, successfulShipIds: ['shepherd'],
+    leftBehindShipIds: [] });
+  // A worked Ring and a charged Station in this part, with every hidden field set.
+  const ring = () => ({ code: 'N', coordinate: '6798', groupId: 'fleet-2', materials: 10,
+    researchIds: ['lab-1', 'lab-2', 'lab-3', 'lab-4', 'lab-5'], shuttleId: 'engineering-1',
+    repairedAt: '2026-10-03T01:00:00.000Z',
+    ships: { shepherd: crossed('passage-1', 7) } as Record<string, ReturnType<typeof crossed>>, reactors: {},
+    sabotagedAt: '2026-10-03T01:05:00.000Z', completed: outcome('2026-10-03T01:05:00.000Z', 'sabotage-1') });
+  const station = () => ({ code: 'P', coordinate: '1443', groupId: 'fleet-2', materials: 0, researchIds: [],
+    ships: {}, reactors: { shepherd: 4, aegis: 2 }, liberatedSourceId: 'liberation-1',
+    activatedAt: '2026-10-03T01:02:00.000Z' });
+  type Site = ReturnType<typeof ring> | ReturnType<typeof station> | Record<string, unknown>;
+  const cursorWith = async (sites: Record<string, Site>) => {
+    records['sessions/s1/serverState/candidates'] = { revision: 9, edition: 'home', sites };
+    return (await read(request())).session.memberSessionCursor;
+  };
+  const baseline = () => ({ 'fleet-2:6798': ring(), 'fleet-2:1443': station() });
+
+  it.each<[string, (sites: ReturnType<typeof baseline>) => void]>([
+    ['which research tracks were committed', sites => {
+      sites['fleet-2:6798'].researchIds = ['lab-6', 'lab-7', 'lab-8', 'lab-9', 'lab-10'];
+    }],
+    ['which Engineering Shuttle was consumed', sites => { sites['fleet-2:6798'].shuttleId = 'engineering-2'; }],
+    ['the request and candidate revision behind a crossing', sites => {
+      sites['fleet-2:6798'].ships = { shepherd: crossed('passage-2', 12) };
+    }],
+    ['when the Ring was repaired', sites => { sites['fleet-2:6798'].repairedAt = '2026-10-03T01:01:00.000Z'; }],
+    ['when and by what record the Ring was sabotaged', sites => {
+      sites['fleet-2:6798'].sabotagedAt = '2026-10-03T01:06:00.000Z';
+      sites['fleet-2:6798'].completed = outcome('2026-10-03T01:06:00.000Z', 'sabotage-2');
+    }],
+    ['how the Station charge splits between ships', sites => {
+      sites['fleet-2:1443'].reactors = { shepherd: 3, aegis: 3 };
+    }],
+    ['the Station liberation source and activation time', sites => {
+      sites['fleet-2:1443'].liberatedSourceId = 'liberation-2';
+      sites['fleet-2:1443'].activatedAt = '2026-10-03T01:03:00.000Z';
+    }],
+    ['a recorded result for a ship outside this part', sites => {
+      sites['fleet-2:6798'].ships = { ...sites['fleet-2:6798'].ships, aegis: crossed('passage-3', 8) };
+    }],
+  ])('gives the same cursor when two site records differ only in %s', async (_hidden, change) => {
+    const before = await cursorWith(baseline());
+    const sites = baseline();
+    change(sites);
+    expect(await cursorWith(sites)).toBe(before);
+  });
+
+  const open = () => ({ code: 'N', coordinate: '6798', groupId: 'fleet-2', materials: 4,
+    researchIds: ['lab-1', 'lab-2'], ships: {}, reactors: {} });
+  const charging = () => ({ code: 'P', coordinate: '1443', groupId: 'fleet-2', materials: 0, researchIds: [],
+    ships: {}, reactors: { shepherd: 4 } });
+  const visibleBaseline = (): Record<string, Record<string, unknown>> => ({ 'fleet-2:6798': open(),
+    'fleet-2:1443': charging() });
+
+  it.each<[string, (sites: ReturnType<typeof visibleBaseline>) => void]>([
+    ['Ring materials', sites => { sites['fleet-2:6798']!.materials = 5; }],
+    ['the research count', sites => { sites['fleet-2:6798']!.researchIds = ['lab-1', 'lab-2', 'lab-3']; }],
+    ['a committed Engineering Shuttle', sites => { sites['fleet-2:6798']!.shuttleId = 'engineering-1'; }],
+    ['the Ring repair', sites => { sites['fleet-2:6798']!.repairedAt = '2026-10-03T01:00:00.000Z'; }],
+    ['a ship of this part crossing', sites => { sites['fleet-2:6798']!.ships = { shepherd: crossed('passage-1', 7) }; }],
+    ['a Reactor charge', sites => { sites['fleet-2:1443']!.reactors = { shepherd: 4, aegis: 2 }; }],
+    ['the Station activating', sites => { sites['fleet-2:1443']!.activatedAt = '2026-10-03T01:02:00.000Z'; }],
+    ['the Ring being sabotaged', sites => { sites['fleet-2:6798']!.sabotagedAt = '2026-10-03T01:05:00.000Z'; }],
+    ['the part’s candidate outcome', sites => {
+      sites['fleet-2:6798']!.completed = outcome('2026-10-03T01:05:00.000Z', 'sabotage-1');
+    }],
+    ['a new site this part works', sites => { sites['fleet-2:2111'] = { ...open(), coordinate: '2111' }; }],
+  ])('moves the cursor for a change the member sees: %s', async (_visible, change) => {
+    const before = await cursorWith(visibleBaseline());
+    const sites = visibleBaseline();
+    change(sites);
+    expect(await cursorWith(sites)).not.toBe(before);
+  });
+});
