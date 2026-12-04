@@ -175,7 +175,10 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   the back-off, and an accepted resume resets it. The first answer from the
   server after it could not be reached (a heartbeat reply or refusal, a denied
   listener, or the listeners turning live) starts one resume at the next tick
-  without waiting out that pace, keeping the back-off for the resumes after it.
+  once no attempt is in flight, without waiting out that pace and keeping the
+  back-off for the resumes after it. An answer starts at most one resume per
+  back-off step, so a slow server whose heartbeats only look lost keeps the
+  back-off.
   The server may still apply that call and advance the connection generation;
   the player's own snapshot carries the new generation, which is what a
   disconnect is fenced on.

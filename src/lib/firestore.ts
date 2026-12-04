@@ -4038,9 +4038,12 @@ export interface SessionStateHandlers {
    * connection or membership: the first refusal of the player's own brief,
    * which the rules give when none is dealt to them (#666). Membership loss is
    * signalled by the player document and the member read instead. `denied`
-   * marks any other listener the rules refused (permission-denied or
-   * not-found): the server answered (#666 BF1). Every other failure, such as a
-   * member read that did not answer, comes without an argument.
+   * marks a rules refusal (permission-denied or not-found) of the seats
+   * queries, the session document (full readers) or the player document: the
+   * server answered (#666 BF1). Those are the listeners that pass their error
+   * on; the others report a denial without an argument (the brief listener's
+   * restarted listens report none), as with every other failure, such as a
+   * member read that did not answer.
    */
   readonly onError: (failure?: SessionListenerFailure) => void;
 }
@@ -4111,8 +4114,9 @@ export function subscribeSessionState(
   let startPrivateLoyaltyListener: () => void = () => undefined;
   let unsubscribeAwayMissionHands: Unsubscribe[] = [];
   let awayMissionHandListenerGeneration = 0;
-  // Some listeners pass this directly as their error callback, so only the
-  // explicit marker is forwarded; a Firestore error object is not.
+  // Some listeners pass this directly as their error callback. The explicit
+  // marker is forwarded, and so is a rules denial, as 'denied'; any other
+  // Firestore error object is reported without an argument.
   const onError = (failure?: unknown) => {
     if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
     if (failure === 'expected-refusal') handlers.onError('expected-refusal');
