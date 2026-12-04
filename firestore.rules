@@ -627,7 +627,24 @@ service cloud.firestore {
         && (
           player.assignedRoleId == resource.data.roleId
           || player.replacementRoleId == resource.data.roleId
+          || isCurrentPressHolderBrief(sessionId, player)
         );
+    }
+
+    // Claiming the Press clears assignedRoleId (#671); the server records the
+    // holder in session.pressHolderUid and grants the Press console. Both
+    // server-owned records must name this player for the press-officer brief.
+    function isCurrentPressHolderBrief(sessionId, player) {
+      let session = get(/databases/$(database)/documents/sessions/$(sessionId)).data;
+      return resource.data.roleId == 'press-officer'
+        && player.role == 'player'
+        && player.activeConsoleRoleId == 'press-officer'
+        && (!('assignedRoleId' in player) || player.assignedRoleId == null)
+        && (!('replacementRoleId' in player) || player.replacementRoleId == null)
+        && (!('seatId' in player) || player.seatId == null || player.seatId == 'press-officer')
+        && (!('pressEnabled' in session) || session.pressEnabled != false)
+        && ('pressHolderUid' in session)
+        && session.pressHolderUid == uid();
     }
 
     function isCanonicalArbourProjection(sessionId, visionUid) {
