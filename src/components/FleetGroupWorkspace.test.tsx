@@ -182,7 +182,12 @@ it('keeps the panel, its draft and the focused note field through a resume of a 
   fireEvent.click(send);
   fireEvent.click(screen.getByRole('button', { name: 'Refresh group notes' }));
   expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.read.mock.calls.length).toBe(reads);
 
+  // A note sent while the tab was away arrives with the refresh that follows the reply, in place.
+  mocks.read.mockResolvedValue({ groupId: 'fleet-2', messages: [
+    { id: 'r1', actorUid: 'bob', text: 'Hold here.', sentAt: '2026-09-30T10:00:00Z' },
+    { id: 'r3', actorUid: 'bob', text: 'Jump at the bell.', sentAt: '2026-09-30T10:05:00Z' }] });
   act(() => {
     useSessionStore.getState().setSessionSnapshotFreshness('server');
     useSessionStore.getState().setConnection('live');
@@ -190,8 +195,11 @@ it('keeps the panel, its draft and the focused note field through a resume of a 
   expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBe(panel);
   expect(field).toHaveFocus();
   expect(screen.getByRole('button', { name: 'Send group note' })).not.toHaveAttribute('aria-disabled');
-  await act(async () => { await Promise.resolve(); });
-  expect(mocks.read.mock.calls.length).toBe(reads);
+  expect(await screen.findByText('Jump at the bell.')).toBeVisible();
+  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBe(panel);
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue('Stay together.');
+  expect(mocks.read.mock.calls.length).toBe(reads + 1);
 });
 
 it('takes the panel away when a resume of a live view fails and leaves the view offline', async () => {
