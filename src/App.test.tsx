@@ -3113,5 +3113,7 @@ describe('App held cycle briefing', () => {
     await waitFor(() => expect(document.activeElement).not.toBe(document.body));
     expect(document.activeElement?.closest('[inert]')).toBeNull();
     expect(document.activeElement?.closest('main')).not.toBeNull();
+    // The routed screen's heading is the landmark, not the whole main region.
+    expect(document.activeElement?.matches('h1, h2')).toBe(true);
   });
 });
