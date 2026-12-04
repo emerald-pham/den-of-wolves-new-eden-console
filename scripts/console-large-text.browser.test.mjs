@@ -4954,3 +4954,68 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (from #621): the Icebreaker ship route keeps every word whole on 320 and 390 px phones
+// with 200% text, not only its titles: its maintenance actions (MAINTENANCE), ration and
+// production notes (FACILITATOR'S, MAINTENANCE,) and the pursuit tracker's map depth (START
+// SYSTEM). Its "4 consoles" readout and "Maintenance cycle" heading show in full, nothing is
+// clipped and the page never scrolls sideways. The default text size is checked the same way.
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the Icebreaker ship route keeps every word whole and clips no readout (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(ICEBREAKER_PAGE, viewport, async (page) => {
+            const maintenance = page.locator('.maintenance-systems__cycle').first();
+            if (await maintenance.count() === 0) { problems.push(`${at}: the maintenance cycle is not shown`); return; }
+            await maintenance.scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/icebreaker-words-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            const named = await page.evaluate(() => {
+              const shown = (element) => element && element.scrollWidth <= element.clientWidth + 1 &&
+                element.getBoundingClientRect().right <= innerWidth + 0.5;
+              const consoles = [...document.querySelectorAll('.console-workspace dd')].find((dd) => /^\d+ consoles$/.test(dd.textContent.trim()));
+              const heading = document.querySelector('.maintenance-systems__cycle > h3');
+              return [!shown(consoles) && 'the "4 consoles" readout is not shown in full',
+                !shown(heading) && 'the "Maintenance cycle" heading is not shown in full'].filter(Boolean);
+            });
+            const {scroll} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+            problems.push(...[...named, ...await measureClipping(page),
+              ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, 'main')).map(shownSplit)]
+              .map((problem) => `${at}: ${problem}`));
+          }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617: the dialogs' enlarged-text fixes leave default text alone: at the default text size on
+// 320 and 390 px phones every dialog also keeps whole words inside the phone, in both engines.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at the default text size on 320 and 390 px phones, every dialog keeps whole words inside the phone (#617)`,
+    async () => {
+      const failures = [];
+      const engine = engineName === 'chromium' ? browser : webkitBrowser;
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const target of DIALOGS) {
+          await withConsolePage({...target, ready: target.open ? 'main' : target.dialog}, viewport, async (page) => {
+            if (target.open) {
+              await target.open(page);
+              await page.locator(target.dialog).first().waitFor({state: 'visible', timeout: 15_000});
+            }
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+            const problems = await dialogProblems(page, target.dialog);
+            if (problems.length > 0) failures.push(`${target.name} ${viewport.width}px:\n  ${problems.join('\n  ')}`);
+          }, {rootFontSize: '16px', withoutChoices: target.withoutChoices, engine});
+        }
+        await withHarnessPanel('focus-dialog', viewport, '.focus-dialog h2', async (page) => {
+          const problems = await dialogProblems(page, '.focus-dialog');
+          if (problems.length > 0) failures.push(`focus-dialog ${viewport.width}px:\n  ${problems.join('\n  ')}`);
+        }, {rootFontSize: '16px', engine});
+      }
+      assert.deepEqual(failures, [], `Dialogs at the default text size on phones:\n${failures.join('\n')}`);
+    });
+}

@@ -21168,8 +21168,16 @@ export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
         pursuitGroups: navigation.pursuitGroups,
         updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true });
+      // #669: a split fleet's groups are as this join leaves them, so the members published with them are
+      // too, the joiner included; pairing them with the players read before the join refused every
+      // member's candidate reveals. An unsplit fleet's group snapshot is the one read before the join.
+      const joiningPlayer = player.exists ? player : transactionDocumentSnapshot(uid, `sessions/${sessionId}/players/${uid}`,
+        { role: 'player', connected: true });
+      const projectedPlayers = partitions
+        ? [...playerDocs.filter(doc => doc.id !== uid), projectedPlayerSnapshot(sessionId, joiningPlayer, group.id)]
+        : playerDocs;
       publishDiscoveryProjections(
-        tx, sessionId, playerDocs, navigation, navigationRevision,
+        tx, sessionId, projectedPlayers, navigation, navigationRevision,
         sessionDoc.get('chartId') === 'B' || sessionDoc.get('chartId') === 'C' ? sessionDoc.get('chartId') : 'A',
         fleet.groups, false,
         { sessionSnapshot: sessionDoc, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleet.snapshots },
