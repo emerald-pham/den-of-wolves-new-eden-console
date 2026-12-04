@@ -46,13 +46,28 @@ function liveModalOutside(layout: Element | null): boolean {
     .some((modal) => modal.isConnected && !modal.closest('[inert]') && !layout?.contains(modal));
 }
 
-/** Give focus to the routed screen's heading, as a landmark, when nothing else can take it. */
+/** A heading wholly on screen and not covered by the header or the ticker. */
+function isOnScreen(element: HTMLElement): boolean {
+  const box = element.getBoundingClientRect();
+  if (box.height <= 0 || box.top < 0 || box.bottom > window.innerHeight) return false;
+  const hit = typeof document.elementFromPoint === 'function'
+    ? document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) : element;
+  return Boolean(hit && (hit === element || element.contains(hit)));
+}
+
+/**
+ * Give focus to the routed screen's heading, as a landmark, when nothing else can take it: the
+ * first heading on screen, so the page does not jump; otherwise the first heading, brought into view.
+ */
 function focusConsoleLandmark(): void {
-  const landmark = [...document.querySelectorAll<HTMLElement>('main h1, main h2'), ...document.querySelectorAll<HTMLElement>('main')]
-    .find((element) => isLiveFocus(element));
+  const candidates = [...document.querySelectorAll<HTMLElement>('main h1, main h2'), ...document.querySelectorAll<HTMLElement>('main')]
+    .filter((element) => isLiveFocus(element));
+  const visible = candidates.find((element) => element.matches('h1, h2') && isOnScreen(element));
+  const landmark = visible ?? candidates[0];
   if (!landmark) return;
   if (!landmark.hasAttribute('tabindex')) landmark.setAttribute('tabindex', '-1');
   landmark.focus({preventScroll: true});
+  if (!visible) landmark.scrollIntoView?.({block: 'center'});
 }
 
 /** As claimGmInstance refuses: a member seated or cast at a core station plays it, not the facilitator. */
