@@ -756,8 +756,25 @@ describe('emergency jump destinations in a member projection (#665)', () => {
       player({ fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain' }), scouted, 3, partShips,
       undefined, 'u-dione', undefined, 'A',
     );
-    // Chart A's Level 5 Planet is 6964: the jump does not reduce the part's pursuit of 9.
-    expect(dione.emergencyJumpDestinations).toContainEqual({ coordinate: '6964', pursuitValue: 9 });
+    // Chart A's Level 5 Planet is 6964. Review 9 S1 (literal rule, fail-closed): "This jump does not
+    // reduce the Pursuit Track", so a caught ship's emergency jump there leaves it at 10, not the part's 9.
+    expect(dione.emergencyJumpDestinations).toContainEqual({ coordinate: '6964', pursuitValue: 10 });
+  });
+
+  it('keeps a caught ship at 10 for the known Level 5 Planet even inside the part\'s credited distance (review 9 S1)', () => {
+    // Order P2: the AEGIS and the Icebreaker already jumped seven systems out, so the part is at 3 and
+    // credits 7. The Dione is still at 0000, at 3 + 7 - 0 = 10. The Level 5 Planet (6964) is 4 out,
+    // inside the credit, so the part-level rule would give it 3 + 7 - 4 = 6; the jump reduces nothing.
+    const p2 = recordScoutedCoordinateForShip(navigationState({
+      shipGalacticCoordinates: { aegis: '1836', dione: '0000', icebreaker: '1836' },
+      pursuitGroups: { 'fleet-1': 3 }, pursuitGroupDistances: { 'fleet-1': 7 },
+    }, ['aegis', 'dione', 'icebreaker']), 'dione', '6964');
+    const dione = playerDiscoveryProjection(
+      player({ fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain' }), p2, 3, partShips,
+      undefined, 'u-dione', undefined, 'A',
+    );
+    expect(dione.emergencyJumpDestinations).toContainEqual({ coordinate: '6964', pursuitValue: 10 });
+    expect(dione.emergencyJumpDestinations).toContainEqual({ coordinate: '4753', pursuitValue: 6 });
   });
 
   it('gives no list to a ship that is no longer at pursuit 10, or to a member of another part', () => {

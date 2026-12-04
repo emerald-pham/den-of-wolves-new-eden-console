@@ -5442,6 +5442,64 @@ describe('every ship of a caught part can take its own emergency jump in one off
       phase: 'failure', pursuitEmergencyWindow: 'delete-field' }));
   });
 
+  it('refuses a ship still in the caught system that spent its emergency jump earlier in the game, and admits it otherwise (review 9 N1)', async () => {
+    caughtPart();
+    mock.grantedShipId = 'dione';
+    // The Dione is still at 0000 with the part, so it is at 10 and would be eligible.
+    mock.jumpStates = { dione: { emergencyJumpUsed: true } };
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-spent-earlier', destination: '5143', emergency: true,
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: 'This ship has already used its emergency jump.' });
+    expect(mock.update).not.toHaveBeenCalled();
+
+    mock.jumpStates = {};
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-not-spent', destination: '5143', emergency: true,
+    }))).resolves.toMatchObject({ status: 'jumped', emergency: true, shipId: 'dione' });
+  });
+
+  // Review 9 S1, coordinator ruling (recorded assumption, literal rule, fail-closed): the rules card for
+  // the Level 5 Planet says "This jump does not reduce the Pursuit Track". A caught ship whose emergency
+  // jump lands there stays at 10 for the window, whatever order the part's ships jump in, so the same
+  // choices end the game in failure in either order (no ordinary jump is allowed while the window is open).
+  describe('the Level 5 Planet keeps a caught ship at 10 in every jump order (review 9 S1)', () => {
+    const playEmergencyJumps = async (order: ReadonlyArray<readonly [string, string]>) => {
+      caughtPart();
+      const outcomes: Array<Record<string, unknown> | undefined> = [];
+      for (const [index, [shipId, destination]] of order.entries()) {
+        mock.grantedShipId = shipId;
+        mock.set.mockClear();
+        mock.update.mockClear();
+        const reply = await jumpShip.run(vesselRequest({
+          ...data, shipId, requestId: `order-${order.map(([id]) => id).join('-')}-${index}`, destination, emergency: true,
+        })) as Record<string, unknown>;
+        expect(reply).toMatchObject({ status: 'jumped', emergency: true, shipId, destination });
+        outcomes.push(reply.gameOutcome as Record<string, unknown> | undefined);
+        if (reply.gameOutcome) break;
+        const navigation = protectedNavigation();
+        mock.pursuitGroups = navigation?.pursuitGroups as Record<string, number>;
+        mock.navigationRevision = navigation?.revision as number;
+        mock.pursuitEmergencyWindow = navigation?.pursuitEmergencyWindow as typeof mock.pursuitEmergencyWindow;
+        if (shipId === 'aegis') mock.coordinate = destination;
+        else mock.coordinates = { ...mock.coordinates, [shipId]: destination };
+        mock.jumpStates = { ...mock.jumpStates, [shipId]: { lastJumpTurn: 1, emergencyJumpUsed: true } };
+      }
+      return outcomes;
+    };
+
+    it('order P2: the AEGIS and the Icebreaker go seven systems out first, then the Dione to the Level 5 Planet', async () => {
+      const outcomes = await playEmergencyJumps([['aegis', '1836'], ['icebreaker', '1836'], ['dione', '6964']]);
+      expect(outcomes.slice(0, 2)).toEqual([undefined, undefined]);
+      expect(outcomes[2]).toMatchObject({ type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 1 });
+    });
+
+    it('order P3: the Dione goes to the Level 5 Planet first, then the AEGIS and the Icebreaker seven systems out', async () => {
+      const outcomes = await playEmergencyJumps([['dione', '6964'], ['aegis', '1836'], ['icebreaker', '1836']]);
+      expect(outcomes.slice(0, 2)).toEqual([undefined, undefined]);
+      expect(outcomes[2]).toMatchObject({ type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 1 });
+    });
+  });
+
   it('ends the game in failure when the last eligible ship jumps and a ship that cannot jump is left in the caught system', async () => {
     afterAegisJumped();
     // The Icebreaker spent its emergency jump earlier in the game.
@@ -5479,7 +5537,8 @@ it('gives the facilitator each caught ship\'s emergency destinations after a shi
   expect(gmView?.pursuitEmergencyDestinations?.dione).toHaveLength(21);
   expect(gmView?.pursuitEmergencyDestinations?.dione).toEqual(expect.arrayContaining([
     { coordinate: '5143', pursuitValue: 9 }, { coordinate: '1836', pursuitValue: 3 },
-    // Chart A's Level 5 Planet: the jump does not reduce the part's pursuit.
-    { coordinate: '6964', pursuitValue: 9 },
+    // Chart A's Level 5 Planet: the jump does not reduce the Pursuit Track, so the Dione stays at 10
+    // (review 9 S1, literal rule), not the part's 9.
+    { coordinate: '6964', pursuitValue: 10 },
   ]));
 });
