@@ -4544,3 +4544,24 @@ test('the facilitator\'s emergency window and the Jump Drive list emergency dest
   if (gm && ship && gm.limitLabel !== ship.limitLabel) problems.push(`the pursuit 10 label is ${gm.limitLabel} in the window and ${ship.limitLabel} on the Jump Drive`);
   assert.deepEqual(problems, [], problems.join('\n'));
 });
+
+// n1: on a 320 px phone at 200% text, the Jump Drive's help lines, the ordinary-jump refusal and
+// the emergency-jump line among them, keep whole words (FACILITATOR split there).
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on a 320 px phone with 200% text, the Jump Drive help lines keep whole words while an emergency jump is offered (#617)`,
+    async () => {
+      const problems = [];
+      await withConsolePage(DIONE_EMERGENCY_DESTINATIONS, NARROW_PHONE, async (page) => {
+        await applyLiveState(page, DIONE_EMERGENCY_DESTINATIONS.live);
+        const refused = page.locator('p[aria-label="Ordinary jump refused"]');
+        if (await refused.count() === 0) problems.push('the ordinary-jump refusal is not shown');
+        else {
+          await refused.first().scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/jump-drive-help-${engineName}-320-root32.png`});
+        }
+        const split = unhyphenatedSplits(await measureWordBreaks(page, '.jump-drive__blind-help, .jump-drive__blind-help *', '.jump-drive'));
+        problems.push(...split.map(shownSplit));
+      }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
