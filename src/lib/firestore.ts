@@ -4202,6 +4202,9 @@ export function subscribeSessionState(
   };
   let memberFeedRefresh: () => void = () => undefined;
   let memberActorFingerprint: string | undefined;
+  // Actors this listener accepted a member read for before its first player
+  // snapshot, when there was no actor yet to check the read against.
+  const unverifiedReadFingerprints = new Set<string>();
   let memberActorEpoch = 0;
   let memberActorAvailable: boolean | undefined;
   let memberPlayer: Player | undefined;
@@ -4327,6 +4330,7 @@ export function subscribeSessionState(
             // writer did not advance its timestamp. A changed callable cursor fences it.
             // It began after the last accepted payload, so it is current (#623 S13).
             if (acceptServerSessionAuthority(sessionSnapshotAuthority, session, undefined, false, true, true)) {
+              if (memberActorFingerprint === undefined) unverifiedReadFingerprints.add(fingerprint);
               deliverSession(session);
               startSeats(readerFleetPartShipIds(session),
                 typeof response.assignedRoleId === 'string' ? response.assignedRoleId : null);
@@ -4528,9 +4532,12 @@ export function subscribeSessionState(
             }
             // A listener the App restarted after a resume inherits the actor an
             // earlier listener confirmed, so the session stays live while this
-            // listener's own first read is in flight (#666).
+            // listener's own first read is in flight (#666). It does not if a
+            // read it accepted before this snapshot answered for another actor.
             const inheritsConfirmedActor = memberActorFingerprint === undefined &&
-              sessionSnapshotAuthority.confirmedMemberActor === confirmedActorKey(player);
+              sessionSnapshotAuthority.confirmedMemberActor === confirmedActorKey(player) &&
+              [...unverifiedReadFingerprints].every(read => read === nextFingerprint);
+            unverifiedReadFingerprints.clear();
             memberActorAvailable = true;
             memberSessionConfirmed = false;
             memberActorFingerprint = nextFingerprint;
