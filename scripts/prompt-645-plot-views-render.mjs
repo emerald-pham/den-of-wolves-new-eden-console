@@ -213,6 +213,21 @@ async function checkWolfCommander(page, label) {
     });
     if (!reachable) throw new Error(`${label}: the DRADIS reason covers the Zoom control.`);
   }
+  // Expanded, the reason still shows and keeps clear of Close DRADIS and the coordinate readout.
+  await plot.locator('.ship-plot__toggle').first().click();
+  const close = page.getByRole('button', { name: 'Close DRADIS' });
+  await close.waitFor({ state: 'visible', timeout: 10_000 });
+  const expandedBox = await status.first().boundingBox();
+  if (!expandedBox) throw new Error(`${label}: the DRADIS reason is gone when the DRADIS is expanded.`);
+  const overlaps = (a, b) => !!a && !!b && a.x < b.x + b.width && b.x < a.x + a.width &&
+    a.y < b.y + b.height && b.y < a.y + a.height;
+  for (const [name, other] of [['Close DRADIS', close],
+    ['the coordinate readout', plot.locator('.ship-plot__galactic-coordinate').first()]]) {
+    if (await other.count() > 0 && overlaps(expandedBox, await other.boundingBox())) {
+      throw new Error(`${label}: the expanded DRADIS reason overlaps ${name}.`);
+    }
+  }
+  await close.click();
   const back = page.getByRole('link', { name: 'Back to fleet' });
   if (!(await back.isVisible())) throw new Error(`${label}: no visible Back to fleet control.`);
   return { statusText, size };
