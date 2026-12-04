@@ -7,6 +7,7 @@ import {
 } from './sessionLifecycle';
 import { ROLE_IDS, recommendedRoleIds } from './roleConfiguration';
 import { REPLACEMENT_ROLE_CATALOG } from './replacementRoles';
+import { COMMON_ROLE_RULES } from './roleBriefs';
 
 type StoredDocument = Record<string, unknown>;
 
@@ -1304,6 +1305,109 @@ describe('presence lease', () => {
       dispatches: [{ id: 'dispatch-1', text: 'SNN // Earlier copy' }],
       revision: 3,
     });
+  });
+});
+
+// #671 S2: only startGame dealt a press-officer brief, so a Press claimed
+// after the start (a late joiner, an uncast player, a re-claim after a release
+// or departure, or a claim after the GM turned the Press off and on) left the
+// holder with no brief. The claim now deals the same generic brief the start
+// deals, and no loyalty.
+describe('a Press claimed after the start', () => {
+  const PRESS_BRIEF_PATH = 'sessions/s1/roleBriefs/u1';
+
+  function startedSession(fields: StoredDocument = {}) {
+    const roster = rosterForRole('admiral');
+    session({
+      phase: 'active', currentTurn: 2, pressEnabled: true, pressHolderUid: null,
+      playerCount: roster.length, activeRoleIds: [...roster], setupRevision: 4,
+      expansion: 'base', turnPhase: ACTIVE_TURN_PHASE,
+      ...fields,
+    });
+  }
+
+  it('deals the claimant the Press Officer brief the start deals, and no loyalty', async () => {
+    startedSession();
+    player();
+    mock.setRejectReadsAfterWrite(true);
+
+    await expect(refreshPresence.run(request({
+      sessionId: 's1', activeConsoleRoleId: 'press-officer',
+    }))).resolves.toEqual({ sessionId: 's1' });
+
+    expect(read('sessions/s1')?.pressHolderUid).toBe('u1');
+    expect(read(PRESS_BRIEF_PATH)).toEqual({
+      type: 'role-brief',
+      sessionId: 's1',
+      assignmentUid: 'u1',
+      visibleToUids: ['u1'],
+      roleId: 'press-officer',
+      roleName: 'Press Officer',
+      vesselName: 'SNN Press Shuttle',
+      text: expect.stringContaining('SNN shuttle'),
+      commonRules: COMMON_ROLE_RULES,
+      ownedCraftIds: ['snn-press-shuttle'],
+      setupRevision: 4,
+    });
+    // A player keeps whatever loyalty they hold; none is dealt mid-game.
+    expect(read('sessions/s1/secrets/loyalty-u1')).toBeUndefined();
+    expect(read('sessions/s1/loyaltyCensus/current')).toBeUndefined();
+  });
+
+  it('deals no brief for a Press claimed before the start, which the start deals', async () => {
+    startedSession({ phase: 'lobby', currentTurn: 0, turnPhase: null });
+    player();
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+
+    expect(read('sessions/s1/players/u1')).toMatchObject({ activeConsoleRoleId: 'press-officer' });
+    expect(read(PRESS_BRIEF_PATH)).toBeUndefined();
+  });
+
+  it('keeps the brief already dealt when the holder claims the Press again', async () => {
+    startedSession();
+    player();
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+    expect(read(PRESS_BRIEF_PATH)).toMatchObject({ roleId: 'press-officer', setupRevision: 4 });
+    put(PRESS_BRIEF_PATH, { ...read(PRESS_BRIEF_PATH), text: 'DEALT_ONCE' });
+    put('sessions/s1', { ...read('sessions/s1'), setupRevision: 5 });
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+
+    expect(read(PRESS_BRIEF_PATH)).toMatchObject({
+      roleId: 'press-officer', text: 'DEALT_ONCE', setupRevision: 4,
+    });
+  });
+
+  it('deals each claimant only their own brief, and nothing to a player refused the Press', async () => {
+    startedSession();
+    player();
+    livePlayer('u2');
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+    const holderBrief = read(PRESS_BRIEF_PATH);
+    // The mock stores the server timestamp as a marker; keep the holder's lease live.
+    put('sessions/s1/players/u1', {
+      ...read('sessions/s1/players/u1'), lastSeenAt: mock.Timestamp.fromDate(NOW),
+    });
+
+    // Another player cannot take the Press, or a brief, while it is held.
+    await expect(refreshPresence.run(request({
+      sessionId: 's1', activeConsoleRoleId: 'press-officer',
+    }, 'u2'))).rejects.toMatchObject({ code: 'already-exists' });
+    expect(read('sessions/s1/roleBriefs/u2')).toBeUndefined();
+
+    // Once the holder releases it, the next claimant is dealt their own brief;
+    // the former holder's brief stays theirs alone.
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: null }));
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }, 'u2'));
+
+    expect(read('sessions/s1')?.pressHolderUid).toBe('u2');
+    expect(read('sessions/s1/roleBriefs/u2')).toMatchObject({
+      roleId: 'press-officer', assignmentUid: 'u2', visibleToUids: ['u2'],
+    });
+    expect(read(PRESS_BRIEF_PATH)).toEqual(holderBrief);
+    expect(read('sessions/s1/secrets/loyalty-u2')).toBeUndefined();
   });
 });
 
