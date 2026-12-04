@@ -3358,15 +3358,19 @@ function ensureInitialFleetGroup(
   if (JSON.stringify(group.memberUids) !== JSON.stringify(memberUids)) {
     group = { ...group, memberUids: [...memberUids] };
   }
-  const memberShipIds: Record<string, string> = { ...(group.memberShipIds ?? {}) };
+  // #645: a berth names a member, or the record stops parsing; a removed member's berth goes with it.
+  const memberShipIds: Record<string, string> = Object.fromEntries(Object.entries(group.memberShipIds ?? {})
+    .filter(([memberUid]) => group.memberUids.includes(memberUid)));
   for (const player of players) {
     if (!player.exists || isKickedRecord(player) || !group.memberUids.includes(player.id) ||
         Object.hasOwn(memberShipIds, player.id)) continue;
     const roleShipId = playerShipId(player);
     if (roleShipId && group.vesselIds.includes(roleShipId)) memberShipIds[player.id] = roleShipId;
   }
-  if (Object.keys(memberShipIds).length > 0 && !isDeepStrictEqual(memberShipIds, group.memberShipIds ?? {})) {
-    group = { ...group, memberShipIds };
+  if (!isDeepStrictEqual(memberShipIds, group.memberShipIds ?? {})) {
+    const { memberShipIds: previousShipIds, ...withoutShipIds } = group;
+    void previousShipIds;
+    group = Object.keys(memberShipIds).length > 0 ? { ...withoutShipIds, memberShipIds } : withoutShipIds;
   }
   const changed = !storedGroup.exists || JSON.stringify(parsed) !== JSON.stringify(group);
   if (!storedGroup.exists) {
@@ -3380,7 +3384,9 @@ function ensureInitialFleetGroup(
       id: group.id,
       vesselIds: [...group.vesselIds],
       memberUids: [...group.memberUids],
-      ...(group.memberShipIds ? { memberShipIds: { ...group.memberShipIds } } : {}),
+      // An emptied berth map is stored empty, which reads as no berths.
+      ...(group.memberShipIds ? { memberShipIds: { ...group.memberShipIds } }
+        : parsed?.memberShipIds ? { memberShipIds: {} } : {}),
       updatedAt: FieldValue.serverTimestamp(),
     });
   }
@@ -22035,8 +22041,17 @@ export const kickPlayer = onCall(async (request) => {
         const partitions = await tx.get(db.collection(`sessions/${action.sessionId}/fleetGroups`));
         const groups = movementPursuitFleetGroups(activeVesselIdsForSession(session), partitions, playersSnapshot);
         for (const group of groups) if (group.memberUids.includes(action.targetUid)) {
+          // #645: the kicked member's stored berth goes with its membership, as a scout taxi
+          // moves a passenger's (planFleetTaxiTransfer); a berth naming a non-member would
+          // make the whole record unreadable to every later command that reads the parts.
+          const stored = fleetGroupRecord(partitions.docs.find((doc) => doc.id === group.id)?.data());
+          const storedShipIds = stored?.memberShipIds ?? {};
+          const memberShipIds = Object.fromEntries(Object.entries(storedShipIds)
+            .filter(([memberUid]) => memberUid !== action.targetUid));
           writes.update(db.doc(`sessions/${action.sessionId}/fleetGroups/${group.id}`), {
             memberUids: group.memberUids.filter(memberUid => memberUid !== action.targetUid),
+            ...(Object.hasOwn(storedShipIds, action.targetUid)
+              ? { memberShipIds } : {}),
             updatedAt: FieldValue.serverTimestamp(),
           });
         }
