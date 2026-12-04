@@ -167,8 +167,10 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
     scope.actorUid && root.pressHolderUid === scope.actorUid && root.pressEnabled !== false &&
     parseShuttleControl({ [snnId]: snn })?.[snnId]?.ownerRoleId === 'press-officer' &&
     record(snn).holderUid === scope.actorUid ? [snnId] : []);
+  // #645 S2: an ended role reads no part ship's docking, so none of its visits either; Press craft stay its own.
   const dockings = (Array.isArray(root.shuttleDockings) ? root.shuttleDockings : [])
-    .filter(entry => (ships.has(String(record(entry).shipId)) || pressCraft.has(String(record(entry).shuttleId))) &&
+    .filter(entry => ((scope.endedRole !== true && ships.has(String(record(entry).shipId))) ||
+      pressCraft.has(String(record(entry).shuttleId))) &&
       typeof record(entry).shuttleId === 'string');
   const craft = new Set([...dockings.map(entry => String(record(entry).shuttleId)), ...(scope.craftIds ?? []), ...pressCraft]);
   for (const [id, retained] of Object.entries(record(root.retainedShuttles))) {
@@ -298,7 +300,8 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   result.shuttleDockings = dockings;
   result.shuttleVisitLog = (Array.isArray(root.shuttleVisitLog) ? root.shuttleVisitLog : [])
     .filter(entry => craft.has(String(record(entry).shuttleId)) &&
-      (ships.has(String(record(entry).shipId)) || pressCraft.has(String(record(entry).shuttleId))));
+      ((scope.endedRole !== true && ships.has(String(record(entry).shipId))) ||
+        pressCraft.has(String(record(entry).shuttleId))));
   result.confettiUsedShipIds = (Array.isArray(root.confettiUsedShipIds) ? root.confettiUsedShipIds : [])
     .filter(id => ships.has(String(id)) || craft.has(String(id)));
   if (scope.groupId !== 'gm' && scope.awaitingPlacement === true) projectAwaitingPlacement(root, result);
