@@ -3498,6 +3498,11 @@ function navigationWithMissionCraftCommitments(
     : withoutOldProjection;
 }
 
+function withoutHeldAtLimit(window: PursuitEmergencyWindow): PursuitEmergencyWindow {
+  const { heldAtLimitShipIds: _held, ...projected } = window;
+  return projected;
+}
+
 /**
  * #665: for the facilitator, which holds the labelled chart, each ship in play at pursuit 10
  * and the pursuit each emergency destination would leave it at. Undefined when there is none.
@@ -3545,7 +3550,8 @@ function publishDiscoveryProjections(
   const gmProjection = {
     ...gmNavigationProjectionFields(projectionNavigation),
     ...(facilitatorMissionCommitments !== undefined ? { missionCommittedCraftIds: facilitatorMissionCommitments } : {}),
-    pursuitEmergencyWindow: currentWindow ?? FieldValue.delete(),
+    // The held-at-limit list is server-only; the facilitator's window keeps its six fields.
+    pursuitEmergencyWindow: currentWindow ? withoutHeldAtLimit(currentWindow) : FieldValue.delete(),
     pursuitEmergencyDestinations: facilitatorEmergencyDestinations ?? FieldValue.delete(),
     knownSystems: allDiscoverySystems(),
     pursuitDistances: pursuitDistancesForCoordinates(navigation.shipGalacticCoordinates),
@@ -4973,13 +4979,15 @@ function pursuitEmergencyCaughtShips(
   session: Pick<DocumentSnapshot, 'get'>,
   navigation: NavigationState,
   fleetGroups: readonly FleetGroupRecord[],
-  window: Pick<PursuitEmergencyWindow, 'groupIds'> | undefined,
+  window: Pick<PursuitEmergencyWindow, 'groupIds' | 'heldAtLimitShipIds'> | undefined,
 ): ReadonlyMap<string, string> {
   if (!window) return new Map();
   const leftPlay = shipLeftPlayForSession(session);
+  const held = new Set(window.heldAtLimitShipIds ?? []);
   return new Map(fleetGroups.filter((group) => window.groupIds.includes(group.id)).flatMap((group) =>
     group.vesselIds
-      .filter((shipId) => !leftPlay(shipId) && (shipPursuitValue(navigation, group, shipId) ?? 0) >= 10)
+      .filter((shipId) => !leftPlay(shipId) &&
+        (shipPursuitValue(navigation, group, shipId, held.has(shipId)) ?? 0) >= 10)
       .map((shipId) => [shipId, group.id] as const)));
 }
 
@@ -4988,7 +4996,7 @@ function pursuitEmergencyWindowGroupIds(
   session: Pick<DocumentSnapshot, 'get'>,
   navigation: NavigationState,
   fleetGroups: readonly FleetGroupRecord[],
-  window: Pick<PursuitEmergencyWindow, 'groupIds'> | undefined,
+  window: Pick<PursuitEmergencyWindow, 'groupIds' | 'heldAtLimitShipIds'> | undefined,
 ): string[] {
   return [...new Set([
     ...pursuitEmergencyGroupIds(navigation, fleetGroups),
@@ -5005,7 +5013,7 @@ function pursuitThreatGroupIds(
   session: Pick<DocumentSnapshot, 'get'>,
   navigation: NavigationState,
   fleetGroups: readonly FleetGroupRecord[],
-  window?: Pick<PursuitEmergencyWindow, 'groupIds'>,
+  window?: Pick<PursuitEmergencyWindow, 'groupIds' | 'heldAtLimitShipIds'>,
 ): string[] {
   const closures = session.get('shipActionClosures');
   const damage = shipDamage(session.get('shipDamage'));
@@ -5025,7 +5033,7 @@ function pursuitEmergencyEligibleVessels(
   fleetGroups: readonly FleetGroupRecord[],
   cycle: number,
   emergencyJumpShipId?: string,
-  window?: Pick<PursuitEmergencyWindow, 'groupIds'>,
+  window?: Pick<PursuitEmergencyWindow, 'groupIds' | 'heldAtLimitShipIds'>,
 ): string[] {
   const atRiskGroups = new Set(pursuitEmergencyGroupIds(navigation, fleetGroups));
   // #665: a ship left in the caught system of a part the window names is still at 10.
@@ -5081,6 +5089,8 @@ function pursuitEmergencyDecisionAfterMovement(
       navigationRevision,
       groupIds,
       openedAt: existingWindow?.openedAt ?? occurredAt,
+      ...(existingWindow?.heldAtLimitShipIds?.length
+        ? { heldAtLimitShipIds: [...existingWindow.heldAtLimitShipIds] } : {}),
     },
   };
 }
@@ -22923,7 +22933,8 @@ export const jumpShip = onCall<{
         // #665: while the window names this ship's part, the ship's own pursuit decides, so
         // every ship of a caught part still in the caught system can take its own jump.
         const shipPursuit = currentGroup && emergencyWindow?.groupIds.includes(currentGroup.id)
-          ? shipPursuitValue(currentNavigation, currentGroup, change.shipId) : undefined;
+          ? shipPursuitValue(currentNavigation, currentGroup, change.shipId,
+            emergencyWindow.heldAtLimitShipIds?.includes(change.shipId) === true) : undefined;
         const pursuitEmergencyEligible = (pursuitValue !== undefined && pursuitValue >= 10) ||
           (shipPursuit !== undefined && shipPursuit >= 10);
         if (change.emergency && !change.failureRequestId &&
@@ -23112,9 +23123,16 @@ export const jumpShip = onCall<{
               emergencyGroups, change.shipId, move.destination, chart,
               currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000',
             );
+            // Review 9 S1 (recorded assumption, literal rule): an emergency jump to the Level 5 Planet
+            // does not reduce the Pursuit Track, so the ship stays at 10 until the window resolves.
+            const landedOnLevelFivePlanet = organiserSitesForChart(chart)[move.destination]?.code === 'G';
+            const decisionWindow = emergencyWindow && landedOnLevelFivePlanet
+              ? { ...emergencyWindow, heldAtLimitShipIds: [...new Set([
+                ...(emergencyWindow.heldAtLimitShipIds ?? []), change.shipId])].sort() }
+              : emergencyWindow;
             const emergencyDecision = pursuitEmergencyDecisionAfterMovement(
               session, nextNavigation, emergencyGroups, currentTurn, navigationRevision,
-              now.toISOString(), change.shipId, emergencyWindow,
+              now.toISOString(), change.shipId, decisionWindow,
             );
             // An ending the damage committed is final: no window reopens play over it (srvfix3 finding 3).
             const emergencyDamageTerminal = damageConsequences.gameOutcome !== undefined;

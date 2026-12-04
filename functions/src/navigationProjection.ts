@@ -472,6 +472,7 @@ export function shipPursuitValue(
   navigation: NavigationState,
   group: PursuitFleetGroup,
   shipId: string,
+  heldAtLimit = false,
 ): number | undefined {
   const score = navigation.pursuitGroups[group.id];
   const distance = jumpDistanceBetween(INITIAL_COORDINATE, navigation.shipGalacticCoordinates[shipId] ?? '');
@@ -482,6 +483,9 @@ export function shipPursuitValue(
   } catch {
     return undefined;
   }
+  // Review 9 S1 (recorded assumption, literal rule): a caught ship whose emergency jump landed on the
+  // Level 5 Planet stays at 10 for the window, whatever order the part's ships jumped in.
+  if (heldAtLimit) return 10;
   return Math.max(0, Math.min(10, score + credited - distance));
 }
 
@@ -508,9 +512,11 @@ export function emergencyJumpDestinations(
     const reach = jumpDistanceBetween(origin, coordinate);
     const distance = jumpDistanceBetween(INITIAL_COORDINATE, coordinate);
     if (reach === null || reach === 0 || distance === null) return [];
-    // A jump deeper than the part's credited distance to the Level 5 Planet withholds the reduction.
-    const levelFivePlanet = sites[coordinate]?.code === 'G' && distance > credited && levelFivePlanetKnown(coordinate);
-    return [{ coordinate, pursuitValue: levelFivePlanet ? score : Math.max(0, Math.min(10, score + credited - distance)) }];
+    // Review 9 S1 (recorded assumption, literal rule): "This jump does not reduce the Pursuit Track",
+    // so a caught ship's emergency jump to the Level 5 Planet leaves it at 10, wherever the part's
+    // credited distance stands.
+    const levelFivePlanet = sites[coordinate]?.code === 'G' && levelFivePlanetKnown(coordinate);
+    return [{ coordinate, pursuitValue: levelFivePlanet ? 10 : Math.max(0, Math.min(10, score + credited - distance)) }];
   });
 }
 
