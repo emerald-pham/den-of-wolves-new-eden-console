@@ -4339,3 +4339,574 @@ test('the Deep Nebula panel\'s rules, note and result lines are spaced at least 
   }
   assert.deepEqual(problems, [], problems.join('\n'));
 });
+
+// 0.5.95 polish (#617), from the batch D typography review. mn1: on phones at 200% text, the
+// Wolf ship cards and locked dice under the ship console's Wolf attack status keep whole words
+// (STRIKECARRIER and BATTLESTATION split at 390), as the results list above them does.
+const polishEffect = (amount) => amount === 0 ? {canBeDamaged: true, ifDestroyed: {kind: 'no-effect'}}
+  : {canBeDamaged: true, ifDestroyed: {kind: 'target-damage', amount}};
+const POLISH_SHORT_EFFECT = {'wolf-fighter-wing': polishEffect(1), 'wolf-assault-transport': polishEffect(0),
+  'wolf-cruiser': polishEffect(2), 'wolf-strikecarrier': polishEffect(2),
+  'wolf-battlestation': {canBeDamaged: false, ifDestroyed: {kind: 'cannot-take-damage'}}};
+const POLISH_CONTACTS = [
+  {contactId: 'contact-1', wolfShipId: 'wolf-fighter-wing', targetShipId: 'aegis', damageCapacity: 1, damageLeft: 1, destroyed: false},
+  {contactId: 'contact-2', wolfShipId: 'wolf-cruiser', targetShipId: 'refinery-124', damageCapacity: 3, damageLeft: 2, destroyed: false},
+  {contactId: 'contact-3', wolfShipId: 'wolf-strikecarrier', targetShipId: 'shepherd', damageCapacity: 5, damageLeft: 5, destroyed: false},
+  {contactId: 'contact-4', wolfShipId: 'wolf-assault-transport', targetShipId: 'quellon', damageCapacity: 2, damageLeft: 0, destroyed: true},
+  {contactId: 'contact-5', wolfShipId: 'wolf-battlestation', targetShipId: 'dione', damageCapacity: 6, damageLeft: 6, destroyed: false},
+].map((contact) => ({...contact, rangeEffect: POLISH_SHORT_EFFECT[contact.wolfShipId]}));
+const POLISH_LOCKED_DICE = [
+  {range: 'long', dice: [{actionId: 'gorgoneion-missile-array-long', sourceId: 'gorgoneion-missile-array', faces: [6, 2, 3], hits: 1, damagePerHit: 1}]},
+  {range: 'medium', dice: [
+    {actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers', faces: [6, 2, 5, 1, 4], hits: 2, damagePerHit: 1},
+    {actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers', faces: [3, 4], hits: 1, damagePerHit: 1}]},
+  {range: 'short', dice: [
+    {actionId: 'aegis-alpha-wing-short-0', sourceId: 'aegis-alpha-wing', faces: [2], hits: 0, damagePerHit: 1},
+    {actionId: 'aegis-point-defence-lasers-short', sourceId: 'aegis-point-defence-lasers', faces: [1, 3], hits: 1, damagePerHit: 1}]},
+];
+const ATTACK_CARDS_SHIP = {...ATTACK_RESULT_SHIP, name: 'attack-cards', live: {states: [{match: ['aegisWithOtherPart', 'activeVesselIds'],
+  index: 0, value: {...attackMemberView, currentStep: 'short-range', range: 'short', revision: 16,
+    contacts: POLISH_CONTACTS, lockedDice: POLISH_LOCKED_DICE}}]}};
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones with 200% text, the Wolf ship cards and locked dice keep whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        await withConsolePage(ATTACK_CARDS_SHIP, viewport, async (page) => {
+          await applyLiveState(page, ATTACK_CARDS_SHIP.live);
+          const cards = page.locator('ul[aria-label="Wolf contacts"]');
+          if (await cards.count() === 0) { problems.push(`${viewport.width}px: no Wolf ship cards are shown`); return; }
+          await cards.first().scrollIntoViewIfNeeded();
+          await page.locator('section[aria-label="Wolf attack status"]').screenshot({path: `${EVIDENCE}/attack-cards-${engineName}-${viewport.width}-root32.png`});
+          const split = unhyphenatedSplits(await measureWordBreaks(page, 'li, li *', '.wolf-contact-board'));
+          problems.push(...split.map((entry) => `${viewport.width}px: ${shownSplit(entry)}`));
+        }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// mn2: on the facilitator's starmap, each fleet part's pursuit receipt and read-only group notes
+// keep whole words on phones (FEATHERSTONEHAUGH split at 320 even at default text). The notes
+// read is a callable, so the starmap module receives the reply the callable would give.
+const POLISH_SPLIT_GROUPS = {aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2', quellon: 'fleet-2', 'refinery-124': 'fleet-2'};
+const GM_STARMAP_PARTS = gmState('gm-starmap-parts', ['.gm-starmap__group-grid'], {navigation: {shipFleetGroupIds: POLISH_SPLIT_GROUPS,
+  shipGalacticCoordinates: {aegis: '0412', dione: '0412', shepherd: '1107', quellon: '1107', 'refinery-124': '1107'},
+  pursuitGroups: {'fleet-1': 6, 'fleet-2': 9},
+  pursuitPartReceipts: {'fleet-1': {cause: 'jump', scoreBefore: 8, scoreAfter: 6, distanceBefore: 1, distanceAfter: 3, cycleRise: 0},
+    'fleet-2': {cause: 'cycle', scoreBefore: 7, scoreAfter: 9, distanceBefore: 2, distanceAfter: 2, cycleRise: 2}}}});
+const STARMAP_PART_NOTES = `(() => { const live = window.__liveState; const state = live.store()();
+  const groups = [...document.querySelectorAll('.gm-starmap__group')].map((node) => node.dataset.fleetGroupId);
+  const key = state.session.id + '/' + state.gmInstance?.id + '/' + state.session.fleetPartitionRevision + '/' + groups.join(',') + '/true';
+  const parts = [{groupId: 'fleet-1', shipIds: ['aegis', 'dione'], messages: [{id: 'n1', actorUid: 'p-admiral',
+      text: 'AEGIS holds at the jump point until the Dione finishes refuelling; Featherstonehaugh has the helm.',
+      sentAt: '2026-01-01T00:05:00.000Z'}]},
+    {groupId: 'fleet-2', shipIds: ['shepherd', 'quellon', 'refinery-124'], messages: []}];
+  for (const fiber of live.fibers()) { if (typeof fiber.type !== 'function') continue;
+    const hooks = live.stateHooks(fiber);
+    const at = hooks.findIndex((hook) => String(hook.queue.lastRenderedState).startsWith('Select a plotted ship'));
+    if (at < 0) continue;
+    hooks[at + 1].queue.dispatch({key, parts}); hooks[at + 2].queue.dispatch(''); return true; }
+  return false; })()`;
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones, the facilitator's starmap part receipts and group notes keep whole words at default and 200% text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [PHONE, '32px']]) {
+        await withConsolePage(GM_STARMAP_PARTS, viewport, async (page) => {
+          await applyLiveState(page, GM_STARMAP_PARTS.live);
+          await page.locator('.gm-starmap__group').first().waitFor({state: 'visible', timeout: 10_000});
+          assert.ok(await page.evaluate(STARMAP_PART_NOTES), 'the starmap module took the group notes reply');
+          const notes = page.locator('.gm-starmap__group-notes p');
+          await notes.first().waitFor({state: 'visible', timeout: 10_000});
+          await notes.first().scrollIntoViewIfNeeded();
+          await page.locator('.gm-starmap__group-grid').screenshot({path: `${EVIDENCE}/starmap-parts-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const split = unhyphenatedSplits(await measureWordBreaks(page,
+            '.gm-starmap__group-receipt, .gm-starmap__group-notes p, .gm-starmap__group-notes small', '.gm-starmap__group-grid'));
+          problems.push(...split.map((entry) => `${viewport.width}px ${rootFontSize}: ${shownSplit(entry)}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// mn3: the facilitator's pursuit emergency window marks the destinations an emergency jump
+// would leave at pursuit 10 in red text that reads at least 4.5:1 on its panel (it was 4.40:1).
+const POLISH_DESTINATIONS = [
+  {coordinate: '0113', pursuitValue: 7}, {coordinate: '0214', pursuitValue: 7}, {coordinate: '0412', pursuitValue: 7},
+  {coordinate: '1107', pursuitValue: 8}, {coordinate: '2104', pursuitValue: 8}, {coordinate: '3311', pursuitValue: 9},
+  {coordinate: '0000', pursuitValue: 10},
+];
+const GM_EMERGENCY_WINDOW = gmState('gm-emergency', ['section[aria-label="Pursuit emergency decision"]'], {navigation: {
+  pursuitGroups: {'fleet-1': 10},
+  pursuitEmergencyWindowAuthority: {type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3,
+    openedAt: STAMP, navigationRevision: 4, groupIds: ['fleet-1']},
+  pursuitEmergencyDestinations: {dione: POLISH_DESTINATIONS, 'refinery-124': POLISH_DESTINATIONS.slice(2),
+    shepherd: POLISH_DESTINATIONS.slice(1, 5)},
+  shipJumpStates: {shepherd: {emergencyJumpUsed: true}}}});
+
+// The lowest contrast of each matching label's colour against what is painted under it, read
+// with the label's own text hidden.
+async function labelContrasts(page, selector) {
+  const labels = await page.evaluate((selector) => [...document.querySelectorAll(selector)]
+    .filter((label) => label.getBoundingClientRect().width > 2)
+    .map((label, index) => {
+      label.dataset.contrastProbe = String(index);
+      const box = label.getBoundingClientRect();
+      return {index, text: label.textContent.trim(), color: getComputedStyle(label).color,
+        clip: {x: box.left + scrollX, y: box.top + scrollY, width: Math.max(1, box.width), height: Math.max(1, box.height)}};
+    }), selector);
+  const results = [];
+  for (const label of labels) {
+    const [r, g, b] = label.color.replace(/^color\(srgb/, '').match(/[\d.]+/g).slice(0, 3)
+      .map((value) => Number(value) * (label.color.startsWith('color(srgb') ? 255 : 1));
+    await page.evaluate((index) => { document.querySelector(`[data-contrast-probe="${index}"]`).style.color = 'transparent'; }, label.index);
+    const pixels = decodePng(await page.screenshot({clip: label.clip, fullPage: true}));
+    await page.evaluate((index) => { document.querySelector(`[data-contrast-probe="${index}"]`).style.color = ''; }, label.index);
+    results.push({text: label.text, color: label.color, lowest: Math.min(...pixels.map((pixel) => contrast([r, g, b], pixel)))});
+  }
+  return results;
+}
+
+test('the facilitator\'s pursuit emergency window shows its pursuit 10 destinations in red text that reads at least 4.5:1 (#617)', async () => {
+  const problems = [];
+  let checked = 0;
+  for (const rootFontSize of ['16px', '32px']) {
+    await withConsolePage(GM_EMERGENCY_WINDOW, PHONE, async (page) => {
+      await applyLiveState(page, GM_EMERGENCY_WINDOW.live);
+      const window = page.locator('section[aria-label="Pursuit emergency decision"]');
+      await window.waitFor({state: 'visible', timeout: 10_000});
+      await window.screenshot({path: `${EVIDENCE}/gm-emergency-window-390-root${parseInt(rootFontSize, 10)}.png`});
+      for (const label of await labelContrasts(page, '.emergency-destinations__row[data-at-limit="true"] dt')) {
+        checked += 1;
+        if (label.lowest < MIN_TEXT_CONTRAST) problems.push(`${rootFontSize}: "${label.text}" in ${label.color} reaches ${label.lowest.toFixed(2)}:1`);
+      }
+    }, {rootFontSize});
+  }
+  assert.ok(checked > 0, 'the window shows a pursuit 10 label');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+// n3: the facilitator's emergency window and the Jump Drive list the same destinations in one
+// colour scheme: amber pursuit labels, cyan coordinates, and the pursuit 10 label in red in both.
+const DIONE_EMERGENCY_DESTINATIONS = {...DIONE_EMERGENCY, name: 'dione-emergency-destinations',
+  live: {session: {...DIONE_EMERGENCY.live.session,
+    playerDiscovery: {...EMERGENCY_DISCOVERY, emergencyJumpDestinations: POLISH_DESTINATIONS}}}};
+
+async function destinationColours(page, within) {
+  return page.evaluate((within) => {
+    const token = (name) => {
+      const probe = document.createElement('span');
+      probe.style.color = `var(${name})`;
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    };
+    const list = document.querySelector(`${within} .emergency-destinations`);
+    if (!list) return null;
+    const colour = (selector) => { const element = list.querySelector(selector); return element && getComputedStyle(element).color; };
+    return {amber: token('--cic-amber'), cyan: token('--cic-cyan'),
+      label: colour('.emergency-destinations__row[data-at-limit="false"] dt'),
+      value: colour('.emergency-destinations__row[data-at-limit="false"] dd'),
+      limitLabel: colour('.emergency-destinations__row[data-at-limit="true"] dt'),
+      limitValue: colour('.emergency-destinations__row[data-at-limit="true"] dd')};
+  }, within);
+}
+
+test('the facilitator\'s emergency window and the Jump Drive list emergency destinations in one colour scheme, pursuit 10 in red in both (#617)', async () => {
+  let gm;
+  let ship;
+  await withConsolePage(GM_EMERGENCY_WINDOW, PHONE, async (page) => {
+    await applyLiveState(page, GM_EMERGENCY_WINDOW.live);
+    await page.locator('section[aria-label="Pursuit emergency decision"] .emergency-destinations').first().waitFor({state: 'visible', timeout: 10_000});
+    gm = await destinationColours(page, 'section[aria-label="Pursuit emergency decision"]');
+  }, {rootFontSize: '16px'});
+  await withConsolePage(DIONE_EMERGENCY_DESTINATIONS, PHONE, async (page) => {
+    await applyLiveState(page, DIONE_EMERGENCY_DESTINATIONS.live);
+    const list = page.locator('.jump-drive .emergency-destinations');
+    await list.first().waitFor({state: 'visible', timeout: 10_000});
+    await list.first().scrollIntoViewIfNeeded();
+    await page.locator('.jump-drive__emergency-pursuit').screenshot({path: `${EVIDENCE}/jump-drive-destinations-390-root16.png`});
+    ship = await destinationColours(page, '.jump-drive');
+  }, {rootFontSize: '16px'});
+  const problems = [];
+  for (const [where, colours] of [['emergency window', gm], ['Jump Drive', ship]]) {
+    if (!colours) { problems.push(`the ${where} shows no destination list`); continue; }
+    if (colours.label !== colours.amber) problems.push(`${where}: pursuit labels are ${colours.label}, not amber ${colours.amber}`);
+    if (colours.value !== colours.cyan || colours.limitValue !== colours.cyan) {
+      problems.push(`${where}: coordinates are ${colours.value} and ${colours.limitValue}, not cyan ${colours.cyan}`);
+    }
+    if (!colours.limitLabel || colours.limitLabel === colours.label) problems.push(`${where}: the pursuit 10 label is not marked (${colours.limitLabel})`);
+  }
+  if (gm && ship && gm.limitLabel !== ship.limitLabel) problems.push(`the pursuit 10 label is ${gm.limitLabel} in the window and ${ship.limitLabel} on the Jump Drive`);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+// n1: on a 320 px phone at 200% text, the Jump Drive's help lines, the ordinary-jump refusal and
+// the emergency-jump line among them, keep whole words (FACILITATOR split there).
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on a 320 px phone with 200% text, the Jump Drive help lines keep whole words while an emergency jump is offered (#617)`,
+    async () => {
+      const problems = [];
+      await withConsolePage(DIONE_EMERGENCY_DESTINATIONS, NARROW_PHONE, async (page) => {
+        await applyLiveState(page, DIONE_EMERGENCY_DESTINATIONS.live);
+        const refused = page.locator('p[aria-label="Ordinary jump refused"]');
+        if (await refused.count() === 0) problems.push('the ordinary-jump refusal is not shown');
+        else {
+          await refused.first().scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/jump-drive-help-${engineName}-320-root32.png`});
+        }
+        const split = unhyphenatedSplits(await measureWordBreaks(page, '.jump-drive__blind-help, .jump-drive__blind-help *', '.jump-drive'));
+        problems.push(...split.map(shownSplit));
+      }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// n2: on 320 and 360 px phones at 200% text, the crew's facilitator ruling note keeps
+// "Facilitator:" whole with its colon at Safari's SF Mono width (WebKit put the colon on the next line).
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on 320 and 360 px phones with 200% text, the ship console's ruling note keeps whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, {width: 360, height: 740}]) {
+        await withConsolePage(SHIP_RULING_NOTE, viewport, async (page) => {
+          const note = page.locator('.ship-counter-ruling').first();
+          await note.scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/ruling-note-${engineName}-${viewport.width}-root32.png`});
+          const split = unhyphenatedSplits(await measureWordBreaks(page, '.ship-counter-ruling, .ship-counter-ruling *', 'main'));
+          problems.push(...split.map((entry) => `${viewport.width}px: ${shownSplit(entry)}`));
+        }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// n4: on phones at 200% text, the facilitator's crew-note hint and crew-reads lines are no
+// larger than the note's own label (the hint grew to 28px under a 16px label at 320).
+test('on 320 and 390 px phones with 200% text, the facilitator\'s crew-note hint is no larger than its label (#617)', async () => {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(GM_CREW_NOTE, viewport, async (page) => {
+      const note = page.locator('.gm-fleet-resource-ship__note').first();
+      await note.scrollIntoViewIfNeeded();
+      await note.screenshot({path: `${EVIDENCE}/gm-crew-note-${viewport.width}-root32.png`});
+      problems.push(...(await page.evaluate(() => [...document.querySelectorAll('.gm-fleet-resource-ship__note')].flatMap((block) => {
+        const label = parseFloat(getComputedStyle(block.querySelector('label')).fontSize);
+        return [...block.querySelectorAll('p')].map((line) => ({text: line.textContent.trim().slice(0, 32),
+          size: parseFloat(getComputedStyle(line).fontSize), label}))
+          .filter(({size}) => size > label + 0.05)
+          .map(({text, size}) => `"${text}" is ${size}px under a ${label}px label`);
+      }))).map((problem) => `${viewport.width}px: ${problem}`));
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual([...new Set(problems)], [], [...new Set(problems)].join('\n'));
+});
+
+// n5: the crew's escape-record repair line and the facilitator's armed Repair button each sit
+// apart from the element above them (both ran flush against it).
+const ESCAPE_REPAIRED = (() => {
+  const escape = ESCAPE_PAGES.find(({name}) => name === 'nebula-lost-escape');
+  const state = structuredClone(escape.state);
+  state.me.escapeRepair = {cycle: 3, outcome: 'restored', shipId: 'aegis', replaced: 'unreadable', actorUid: 'gm', recordedAt: STAMP};
+  return {...escape, name: 'escape-repaired', state};
+})();
+const GM_REPAIR_ARMED = gmState('gm-repair', ['section[aria-label="Facilitator replacement roles"]'], {live: {feed: {
+  wolfAttackState: null, allPlayers: [...LONG_NAME_PLAYERS, {uid: 'p-broken', sessionId: 'console-text',
+    displayName: 'Anastasiya Kuznetsova-Lindqvist', role: 'player', seatId: null, assignedRoleId: null,
+    activeConsoleRoleId: null, joinedAt: STAMP, fleetGroupId: 'fleet-1', connected: true, escapeStateMalformed: true}]}}});
+const gapAbove = (locator) => locator.evaluate((element) => {
+  const previous = element.previousElementSibling;
+  return previous ? element.getBoundingClientRect().top - previous.getBoundingClientRect().bottom : null;
+});
+
+test('the escape-record repair line and the armed Repair button sit apart from the text above them (#617)', async () => {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, DESKTOP]) {
+    for (const rootFontSize of ['16px', '32px']) {
+      const at = `${viewport.width}px ${rootFontSize}`;
+      await withConsolePage(ESCAPE_REPAIRED, viewport, async (page) => {
+        const line = page.locator('p[aria-label="Escape record repair"]');
+        if (await line.count() === 0) { problems.push(`${at}: the escape repair line is not shown`); return; }
+        await line.scrollIntoViewIfNeeded();
+        await page.screenshot({path: `${EVIDENCE}/escape-repair-line-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+        const gap = await gapAbove(line);
+        if (gap === null || gap < 6) problems.push(`${at}: the escape repair line sits ${gap}px under the text above it`);
+      }, {rootFontSize});
+      await withConsolePage(GM_REPAIR_ARMED, viewport, async (page) => {
+        await applyLiveState(page, GM_REPAIR_ARMED.live);
+        await page.locator('#replacement-target').selectOption('p-broken');
+        await page.getByRole('button', {name: 'Repair escape record'}).click();
+        const armed = page.getByRole('button', {name: /ARE YOU SURE/});
+        await armed.waitFor({state: 'visible', timeout: 10_000});
+        await page.locator('.gm-escape-repair').screenshot({path: `${EVIDENCE}/gm-repair-armed-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+        const gap = await gapAbove(armed);
+        if (gap === null || gap < 6) problems.push(`${at}: the armed Repair button sits ${gap}px under the hint above it`);
+      }, {rootFontSize});
+    }
+  }
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+// mn4: two stacked notices never cover the header's status readouts or the Settings button while
+// the screen has room below the header (at 200% text on a 390x844 phone they covered both).
+// The #550 check and the two-notice case above keep both notices in view and the chooser clear.
+test('with two stacked notices, the header\'s status readouts and Settings button stay uncovered at default and 200% text (#617)', async () => {
+  const problems = [];
+  const report = [];
+  for (const viewport of [{width: 320, height: 740}, PHONE, {width: 844, height: 390}, DESKTOP]) {
+    for (const rootFontSize of ['16px', '32px']) {
+      const at = `${viewport.width}x${viewport.height} ${rootFontSize}`;
+      await withConsolePage(STATION_LOSS_WITH_AIRSPACE, viewport, async (page) => {
+        await applyLiveState(page, STATION_LOSS_WITH_AIRSPACE.live);
+        await page.evaluate(() => scrollTo(0, 0));
+        await page.screenshot({path: `${EVIDENCE}/two-notices-header-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        const view = await page.evaluate(() => {
+          const header = document.querySelector('.app-header');
+          const region = document.querySelector('.cic-notice-region');
+          const targets = [...header.querySelectorAll('.settings-button, .player-rank, .indicator, .session-readouts > *')]
+            .filter((element) => element.getBoundingClientRect().width > 2);
+          const covered = targets.filter((element) => {
+            const box = element.getBoundingClientRect();
+            if (box.bottom <= 0 || box.top >= innerHeight) return false;
+            const y = Math.min(box.top + box.height / 2, innerHeight - 1);
+            return [box.left + 2, box.left + box.width / 2, box.right - 2]
+              .some((x) => region.contains(document.elementFromPoint(x, y)));
+          }).map((element) => `${element.className || element.tagName} "${(element.getAttribute('aria-label') ?? element.textContent).trim().slice(0, 24)}"`);
+          return {header: Math.round(header.getBoundingClientRect().bottom), region: Math.round(region.getBoundingClientRect().top),
+            notices: region.children.length, targets: targets.length, covered};
+        });
+        report.push(`${at}: header ends ${view.header}px, notices start ${view.region}px`);
+        if (view.notices !== 2) problems.push(`${at}: ${view.notices} notices are shown`);
+        if (view.targets === 0) problems.push(`${at}: the header shows no Settings button or readouts`);
+        if (view.covered.length > 0) problems.push(`${at}: the notices cover ${view.covered.join(', ')}`);
+      }, {rootFontSize});
+    }
+  }
+  console.log(report.join('\n'));
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+// #666 n9, n10, n11 and N11 (typography review and risk review 10): the held briefing's GM access
+// sign-in matches the Settings sign-in. Its label is the amber uppercase CIC label; the field has
+// inner padding, a square amber focus outline and a border of at least 3:1 against its panel; the
+// notice and refusal prose are not set tight; and a refusal sits apart from the Authorize button.
+// Settings' field gets the same border and focus outline. Offline, the sign-in refuses at once.
+const HELD_PLAYER = (() => {
+  const state = preparedSession('admiral');
+  const pausedAt = '2026-01-01T00:05:00.000Z';
+  Object.assign(state.session, {
+    turnStartAnnouncement: {turn: 3, survivorPopulation: 242500},
+    turnPhase: {turn: 3, teamPhaseEndsAt: STAMP, openAirspaceEndsAt: STAMP,
+      airspace: {state: 'restricted', tickerActive: true, pressAccess: false},
+      timerPause: {reason: 'turn-interstitial', window: 'restricted', remainingMs: 300000, pausedAt}},
+  });
+  return {name: 'held-player', route: '/console', state, ready: '.turn-interstitial-notice'};
+})();
+const SETTINGS_PLAYER = {name: 'settings-player', route: '/console', state: preparedSession('admiral'),
+  ready: '.app-header'};
+
+const SIGN_IN_FACTS = `(() => {
+  const parse = (value) => {
+    const rgb = value.match(/^rgba?\\(([^)]+)\\)/);
+    if (rgb) { const p = rgb[1].split(/[ ,/]+/).filter(Boolean).map(Number); return [p[0], p[1], p[2], p[3] ?? 1]; }
+    const srgb = value.match(/^color\\(srgb ([^)]+)\\)/);
+    if (srgb) { const p = srgb[1].split(/[ /]+/).filter(Boolean).map(Number); return [p[0] * 255, p[1] * 255, p[2] * 255, p[3] ?? 1]; }
+    return null;
+  };
+  const ground = (element) => {
+    for (let node = element; node; node = node.parentElement) {
+      const colour = parse(getComputedStyle(node).backgroundColor);
+      if (colour && colour[3] >= 1) return colour;
+    }
+    return [0, 0, 0, 1];
+  };
+  const amber = parse(getComputedStyle(document.documentElement).getPropertyValue('--cic-amber').trim()
+    .replace(/^#(..)(..)(..)$/, (_, r, g, b) => 'rgb(' + [r, g, b].map((x) => parseInt(x, 16)).join(',') + ')'));
+  return (formSelector) => {
+    const form = document.querySelector(formSelector);
+    const label = form.querySelector('label');
+    const input = form.querySelector('input');
+    const style = getComputedStyle(input);
+    return {
+      amber,
+      label: {colour: parse(getComputedStyle(label).color), transform: getComputedStyle(label).textTransform},
+      padding: parseFloat(style.paddingLeft),
+      border: parse(style.borderTopColor),
+      panel: ground(input.parentElement),
+      radius: style.borderTopLeftRadius,
+    };
+  };
+})()`;
+const sameColour = (one, two) => one && two && [0, 1, 2].every((index) => Math.abs(one[index] - two[index]) < 2);
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the held GM access sign-in matches the Settings sign-in (#666)`, async () => {
+    const engine = engineName === 'chromium' ? browser : webkitBrowser;
+    const problems = [];
+    for (const [viewport, rootFontSize] of [[PHONE, '16px'], [{width: 320, height: 740}, '32px'], [DESKTOP, '16px']]) {
+      const at = `${viewport.width}x${viewport.height} ${rootFontSize}`;
+      await withConsolePage(HELD_PLAYER, viewport, async (page) => {
+        const hold = page.getByRole('region', {name: 'Cycle briefing hold', exact: true});
+        await hold.getByRole('button', {name: 'Facilitator GM access', exact: true}).click();
+        const password = hold.getByLabel('GM access password', {exact: true});
+        await password.fill('gate-placeholder');
+        await password.press('Enter');
+        const refusal = hold.getByRole('alert');
+        await refusal.waitFor({state: 'visible', timeout: 10_000});
+        await password.focus();
+        await page.screenshot({path: `${EVIDENCE}/held-gm-access-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        const facts = await page.evaluate(`${SIGN_IN_FACTS}('.turn-interstitial-gm-access form')`);
+        const focus = await password.evaluate((input) => {
+          const style = getComputedStyle(input);
+          return {visible: input.matches(':focus-visible'), style: style.outlineStyle, width: parseFloat(style.outlineWidth),
+            colour: style.outlineColor};
+        });
+        const prose = await page.evaluate(() => [...document.querySelectorAll('.turn-interstitial-notice p')]
+          .filter((line) => line.textContent.trim())
+          .map((line) => { const style = getComputedStyle(line);
+            // `normal` is about 1.17 in Menlo and SF Mono (typography review n11).
+            return {text: line.textContent.trim().slice(0, 24), lineHeight: style.lineHeight,
+              ratio: style.lineHeight === 'normal' ? 1.17 : parseFloat(style.lineHeight) / parseFloat(style.fontSize)}; }));
+        const gap = await page.evaluate(() => {
+          const button = document.querySelector('.turn-interstitial-gm-access form button').getBoundingClientRect();
+          return document.querySelector('.turn-interstitial-gm-access [role="alert"]').getBoundingClientRect().top - button.bottom;
+        });
+        if (!sameColour(facts.label.colour, facts.amber) || facts.label.transform !== 'uppercase') {
+          problems.push(`${at}: hold label is ${JSON.stringify(facts.label)}, not the amber uppercase CIC label`);
+        }
+        if (facts.padding < 8) problems.push(`${at}: hold field has ${facts.padding}px inner padding`);
+        if (facts.radius !== '0px') problems.push(`${at}: hold field corner radius is ${facts.radius}`);
+        const border = contrast(facts.border, facts.panel);
+        if (border < 3) problems.push(`${at}: hold field border is ${border.toFixed(2)}:1 against its panel`);
+        if (!focus.visible || focus.style !== 'solid' || focus.width < 2 ||
+            !sameColour(focus.colour.match(/\d+(\.\d+)?/g)?.map(Number), facts.amber)) {
+          problems.push(`${at}: hold field focus outline is ${JSON.stringify(focus)}`);
+        }
+        if (prose.length < 2) problems.push(`${at}: the hold shows ${prose.length} prose lines, not the notice and the refusal`);
+        for (const line of prose) if (line.ratio < 1.35) problems.push(`${at}: "${line.text}" line-height is ${line.lineHeight} (${line.ratio.toFixed(2)})`);
+        if (gap < 6) problems.push(`${at}: the refusal sits ${gap.toFixed(1)}px below the Authorize button`);
+      }, {rootFontSize, engine});
+      await withConsolePage(SETTINGS_PLAYER, viewport, async (page) => {
+        await page.getByRole('button', {name: 'Settings', exact: true}).click();
+        const password = page.locator('#settings-gm-access-password');
+        await password.waitFor({state: 'visible'});
+        await password.focus();
+        await page.screenshot({path: `${EVIDENCE}/settings-gm-access-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        const facts = await page.evaluate(`${SIGN_IN_FACTS}('.settings-dialog__gm-access-form')`);
+        const focus = await password.evaluate((input) => {
+          const style = getComputedStyle(input);
+          return {visible: input.matches(':focus-visible'), style: style.outlineStyle, width: parseFloat(style.outlineWidth),
+            colour: style.outlineColor};
+        });
+        const border = contrast(facts.border, facts.panel);
+        if (border < 3) problems.push(`${at}: Settings field border is ${border.toFixed(2)}:1 against its panel`);
+        if (!focus.visible || focus.style !== 'solid' || focus.width < 2 ||
+            !sameColour(focus.colour.match(/\d+(\.\d+)?/g)?.map(Number), facts.amber)) {
+          problems.push(`${at}: Settings field focus outline is ${JSON.stringify(focus)}`);
+        }
+      }, {rootFontSize, engine});
+    }
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+}
+
+// #666 N12 (risk review 10, typography review): with the GM access sign-in open, or refused, the
+// held transmission keeps a visible row on short and large-text screens, and the hold panel's corner
+// brackets stay on the panel's corners when its content scrolls.
+const isAmber = ([r, g, b]) => r > 170 && g > 90 && g < 170 && b < 90;
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, an open held GM access sign-in keeps the transmission in view and its brackets on the panel (#666)`, async () => {
+    const engine = engineName === 'chromium' ? browser : webkitBrowser;
+    const problems = [];
+    const report = [];
+    for (const [viewport, rootFontSize] of [[{width: 844, height: 390}, '16px'], [{width: 844, height: 390}, '32px'],
+      [{width: 320, height: 740}, '32px'], [PHONE, '32px'], [DESKTOP, '16px']]) {
+      const at = `${viewport.width}x${viewport.height} ${rootFontSize}`;
+      await withConsolePage(HELD_PLAYER, viewport, async (page) => {
+        const hold = page.getByRole('region', {name: 'Cycle briefing hold', exact: true});
+        await hold.getByRole('button', {name: 'Facilitator GM access', exact: true}).click();
+        const password = hold.getByLabel('GM access password', {exact: true});
+        await password.fill('gate-placeholder');
+        await password.press('Enter');
+        await hold.getByRole('alert').waitFor({state: 'visible', timeout: 10_000});
+        const row = await page.evaluate(() => Math.round(document.querySelector('.turn-interstitial-layout > .intrusion--fleet')
+          .getBoundingClientRect().height));
+        const floor = Math.min(96, Math.floor(viewport.height / 4));
+        report.push(`${at}: transmission row ${row}px (floor ${floor}px)`);
+        if (row < floor) problems.push(`${at}: the transmission row is ${row}px with the sign-in open, under ${floor}px`);
+        const scrolled = await page.evaluate(() => {
+          const panel = document.querySelector('.turn-interstitial-notice');
+          panel.scrollTop = panel.scrollHeight;
+          const box = panel.getBoundingClientRect();
+          return {scrolls: panel.scrollTop > 0, x: box.left, y: box.top, right: box.right, bottom: box.bottom};
+        });
+        await page.screenshot({path: `${EVIDENCE}/held-gm-access-open-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        if (!scrolled.scrolls) return;
+        for (const [name, clip] of [['top left', {x: scrolled.x + 1, y: scrolled.y + 1, width: 10, height: 2}],
+          ['bottom right', {x: scrolled.right - 11, y: scrolled.bottom - 3, width: 10, height: 2}]]) {
+          const amber = decodePng(await page.screenshot({clip})).filter(isAmber).length;
+          if (amber < 10) problems.push(`${at}: the panel's ${name} bracket left its corner when the panel scrolled (${amber} amber pixels)`);
+        }
+      }, {rootFontSize, engine});
+    }
+    console.log(report.join('\n'));
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+}
+
+// #666 handback (pre-existing): on a 320x740 phone with 200% text, the player's station chooser
+// (/console) scrolled sideways live. The Joint Engineering Union's "Shepherd / Icebreaker Engineer"
+// card, active in a full session, sets the single phone column wider than the screen.
+const FULL_SESSION_ROLES = {...ROLES_PAGE, name: 'roles-full-session', state: (() => {
+  const state = preparedSession('admiral');
+  // The printed eight-player roster, which seats the Joint Engineering Union's two engineers.
+  state.session.activeRoleIds = ['admiral', 'wing-commander', 'icebreaker-miner', 'shepherd-scientist', 'quellon-explorer',
+    'refinery-124-pdf-colonel', 'joint-engineering-quellon-refinery', 'joint-engineering-shepherd-icebreaker'];
+  delete state.session.activeVesselIds;
+  return state;
+})()};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on a 320x740 phone with 200% text, a full session's station chooser does not scroll sideways (#666)`,
+    async () => {
+      const problems = [];
+      await withConsolePage(FULL_SESSION_ROLES, {width: 320, height: 740}, async (page) => {
+        await page.getByText('Shepherd / Icebreaker Engineer').first().waitFor({state: 'attached', timeout: 15_000});
+        await page.screenshot({path: `${EVIDENCE}/${FULL_SESSION_ROLES.name}-${engineName}-320x740-root32.png`});
+        const {scroll, reaching} = await measurePageScroll(page);
+        if (scroll > 0) problems.push(`the station chooser scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+        const splits = (await measureWordBreaks(page, '.role-card__name')).filter(({breaks, hyphenationPoints}) =>
+          breaks.some((at) => !hyphenationPoints.includes(at)));
+        if (splits.length > 0) problems.push(`role names split mid-word:\n  ${splits.map(shownSplit).join('\n  ')}`);
+      }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser});
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #666 typography review n13: the phone cap on station card names went too far. At 320 px with 200%
+// text a name read 22.4px under a 24px description, so the card's title was its smallest line.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on a 320x740 phone with 200% text, each station card's name is no smaller than its description (#666)`,
+    async () => {
+      const problems = [];
+      await withConsolePage(FULL_SESSION_ROLES, {width: 320, height: 740}, async (page) => {
+        await page.getByText('Shepherd / Icebreaker Engineer').first().waitFor({state: 'attached', timeout: 15_000});
+        const cards = await page.locator('.role-card').evaluateAll((elements) => elements.map((card) => {
+          const size = (selector) => { const part = card.querySelector(selector); return part ? parseFloat(getComputedStyle(part).fontSize) : null; };
+          return {name: card.querySelector('.role-card__name')?.textContent?.trim(), nameSize: size('.role-card__name'),
+            descriptionSize: size('.role-card__description')};
+        }));
+        assert.ok(cards.some((card) => card.name === 'Shepherd / Icebreaker Engineer'),
+          `expected the Joint Engineering Union's cards, found ${cards.map((card) => card.name).join(', ')}`);
+        for (const card of cards) {
+          if (card.nameSize === null || card.descriptionSize === null) problems.push(`${card.name}: name or description missing`);
+          else if (card.nameSize < card.descriptionSize) problems.push(`${card.name}: name ${card.nameSize}px under a ${card.descriptionSize}px description`);
+        }
+      }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser});
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}

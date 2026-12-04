@@ -78,6 +78,55 @@ describe('pursuit emergency pause admission (#655)', () => {
   });
 });
 
+// #660 AC2: the server clears the facilitator-only paused list whenever the window reaches
+// every part, so on a split fleet an absent list means every part is caught: each keeps the
+// whole-fleet lines that say what it may do. A list that is present but unreadable cannot
+// name the paused part, so while the root's ticker says the fleet is split the refusal,
+// which reaches members of every part, fails closed to the generic ruling line.
+describe('pursuit emergency pause on a split fleet by what the paused list holds (#660)', () => {
+  const splitTicker = {
+    split: { salt: 'split-salt', sequence: 0, parts: { 'fleet-1': {}, 'fleet-2': {} } },
+  };
+
+  it('keeps the offered line for every part when no list is stored (the window reaches every part)', () => {
+    const error = refusal({ pursuitEmergencyWindow: { ...marker, status: 'offered' }, fleetTicker: splitTicker });
+    expect(error).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused until pursuit drops below 10. ' +
+        'The facilitator offered an emergency jump; take it from a Jump Drive console.',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', windowStatus: 'offered' },
+    });
+  });
+
+  it('keeps the awaiting line for every part when no list is stored (the window reaches every part)', () => {
+    const error = refusal({ pursuitEmergencyWindow: marker, fleetTicker: splitTicker });
+    expect(error).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window' },
+    });
+  });
+
+  it.each([
+    ['a list naming an unknown ship', ['aegis', 'not-a-ship']],
+    ['an empty list', []],
+    ['a list naming a ship twice', ['aegis', 'aegis']],
+    ['a value that is not a list', 'aegis'],
+  ] as const)('holds every part with the generic split pause given %s', (_label, storedList) => {
+    const error = refusal({
+      pursuitEmergencyWindow: { ...marker, status: 'offered' }, fleetTicker: splitTicker,
+      pursuitEmergencyPausedShipIds: Array.isArray(storedList) ? [...storedList] : storedList,
+    });
+    expect(error).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+      details: { commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true },
+    });
+    expect((error as { details: Record<string, unknown> }).details).not.toHaveProperty('windowStatus');
+    expect((error as Error).message).not.toMatch(/emergency|offer|pursuit/i);
+  });
+});
+
 // Review 9 S1: the protected window may name the caught ships held at pursuit 10 by an
 // emergency jump to the Level 5 Planet. Only fleet ships, listed once each, are accepted.
 describe('the protected window\'s held-at-limit ships (#665 review 9 S1)', () => {
