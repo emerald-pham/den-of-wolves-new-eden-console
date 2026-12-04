@@ -4051,6 +4051,9 @@ export function subscribeSessionState(
     ? undefined : doc(database, `sessions/${sessionId}`);
   const sessionSnapshotAuthority =
     handlers.sessionSnapshotAuthority ?? createSessionSnapshotAuthority();
+  // A facilitator listener reads the raw root, so no member confirmation
+  // outlives it (#666).
+  if (handlers.sessionReadAudience !== 'member') sessionSnapshotAuthority.confirmedMemberActor = undefined;
   let acceptsWolfCultRevision = createMonotonicRevisionGate();
   let acceptsArbourVisionRevision = createMonotonicRevisionGate();
   let unsubscribeWolfCult: Unsubscribe = () => undefined;
@@ -4203,6 +4206,7 @@ export function subscribeSessionState(
     if (handlers.sessionReadAudience !== 'member') return;
     memberActorAvailable = false;
     memberSessionConfirmed = false;
+    sessionSnapshotAuthority.confirmedMemberActor = undefined;
     pendingMemberDiscovery = undefined;
     memberActorEpoch += 1;
     if (memberPlayer) {
@@ -4212,9 +4216,18 @@ export function subscribeSessionState(
     handlers.onPlayerFreshness?.(false);
     handlers.onSessionFreshness?.(false);
   };
-  const actorFingerprint = (actor: { readonly fleetGroupId?: string | null; readonly connectionGeneration?: number;
+  // The member read is scoped by group, assignment and console. A reconnect
+  // only advances connectionGeneration, which scopes nothing the member reads,
+  // so it is not an actor change and keeps the session live (#666).
+  const actorFingerprint = (actor: { readonly fleetGroupId?: string | null;
       readonly assignedRoleId?: string | null; readonly activeConsoleRoleId?: string | null }) => JSON.stringify([
-    actor.fleetGroupId, actor.connectionGeneration ?? 1, actor.assignedRoleId ?? null, actor.activeConsoleRoleId ?? null,
+    actor.fleetGroupId, actor.assignedRoleId ?? null, actor.activeConsoleRoleId ?? null,
+  ]);
+  // What a restarted listener must match to inherit the confirmed actor: the
+  // fingerprint plus every other player field the member read is scoped by.
+  const confirmedActorKey = (player: Player) => JSON.stringify([
+    actorFingerprint(player), player.role, player.seatId ?? null, player.replacementRoleId ?? null,
+    player.replacementStatus ?? null,
   ]);
   // Seats: a facilitator reads every seat at once. A member's seat listener
   // starts with each accepted projection and restarts when their part changes:
@@ -4290,10 +4303,10 @@ export function subscribeSessionState(
               throw new ClientGuardError('The current member read is malformed.');
             }
             const fingerprint = actorFingerprint({ fleetGroupId: response.groupId as string,
-              connectionGeneration: response.connectionGeneration as number,
               assignedRoleId: response.assignedRoleId as string | null,
               activeConsoleRoleId: response.activeConsoleRoleId as string | null });
             if (memberActorFingerprint !== undefined && memberActorFingerprint !== fingerprint) {
+              sessionSnapshotAuthority.confirmedMemberActor = undefined;
               handlers.onSessionFreshness?.(false);
               break;
             }
@@ -4306,12 +4319,14 @@ export function subscribeSessionState(
               startSeats(readerFleetPartShipIds(session),
                 typeof response.assignedRoleId === 'string' ? response.assignedRoleId : null);
               memberSessionConfirmed = true;
+              sessionSnapshotAuthority.confirmedMemberActor = memberPlayer ? confirmedActorKey(memberPlayer) : undefined;
               handlers.onSessionFreshness?.(true);
               publishPendingMemberDiscovery();
             }
           } catch {
             if (current() && actorEpoch === memberActorEpoch) {
               memberSessionConfirmed = false;
+              sessionSnapshotAuthority.confirmedMemberActor = undefined;
               pendingMemberDiscovery = undefined;
               handlers.onSessionFreshness?.(false);
               onError();
@@ -4461,11 +4476,19 @@ export function subscribeSessionState(
             if (memberActorFingerprint !== undefined && nextFingerprint !== memberActorFingerprint) {
               pendingMemberDiscovery = undefined;
             }
+            // A listener the App restarted after a resume inherits the actor an
+            // earlier listener confirmed, so the session stays live while this
+            // listener's own first read is in flight (#666).
+            const inheritsConfirmedActor = memberActorFingerprint === undefined &&
+              sessionSnapshotAuthority.confirmedMemberActor === confirmedActorKey(player);
             memberActorAvailable = true;
             memberSessionConfirmed = false;
             memberActorFingerprint = nextFingerprint;
             memberActorEpoch += 1;
-            handlers.onSessionFreshness?.(false);
+            if (!inheritsConfirmedActor) {
+              sessionSnapshotAuthority.confirmedMemberActor = undefined;
+              handlers.onSessionFreshness?.(false);
+            }
           }
         }
         memberPlayer = player;

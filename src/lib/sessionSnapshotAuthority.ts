@@ -32,6 +32,14 @@ export interface SessionSnapshotAuthority {
   latestServerAuthorityCursor?: ServerAuthorityCursor;
   /** Stable content identity used to distinguish metadata-only reconnects from unversioned writes. */
   latestServerSessionFingerprint?: string;
+  /**
+   * The member actor (group, role, assignment, console, seat) whose member
+   * read a listener for this identity last confirmed (#666). A listener the
+   * App restarts after a resume keeps the session live for that same actor
+   * while its own first read is in flight. A different actor, a revoked one,
+   * or any facilitator listener for this identity clears it.
+   */
+  confirmedMemberActor?: string;
 }
 
 export function createSessionSnapshotAuthority(): SessionSnapshotAuthority {
