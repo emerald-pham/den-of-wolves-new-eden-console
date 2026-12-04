@@ -5,14 +5,20 @@
 // Eden plan prompt. A member whose role ended (the Wolf Commander, or dead and awaiting a re-role)
 // sees neither, even when a stale candidate projection is still in the store. The stations page is
 // the members' parent screen, so it has no back control of its own.
+// Round 2 (S3): an ended role's "Ship positions" section says plainly why positions are not shown,
+// never that a server sample is on its way. (The prepared session has no signed-in fleet link, so no
+// plot read reaches the network for anyone here; that the console stops asking is proved by the
+// useFleetGroupNavigation and FleetGroupWorkspace unit tests.)
 // Run: node scripts/prompt-645-ended-role-render.mjs
-// PROMPT_645_EVIDENCE_DIR=<dir> sets where the screenshots and evidence.json are saved.
+// PROMPT_645_ENGINE=webkit runs WebKit instead of Chromium; PROMPT_645_WEBKIT_EXECUTABLE points at an
+// installed WebKit build (as the other WebKit proofs allow).
+// PROMPT_645_EVIDENCE_DIR=<dir> sets where the screenshots and evidence-<engine>.json are saved.
 
 import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 
 const ROOT = process.cwd();
 const OUTPUT_DIR = resolve(process.env.PROMPT_645_EVIDENCE_DIR ?? '/tmp/prompt-645-ended-role-render');
@@ -27,6 +33,11 @@ const UID = 'prompt-645-reader';
 const STAMP = '2026-12-04T12:00:00.000Z';
 const PANEL = 'section[aria-label="Candidate discoveries"]';
 const PROMPT = 'section[aria-label="Cycle 6 plan encouragement"]';
+const POSITIONS = 'section[aria-label="Ship positions"]';
+const ENDED_COPY = 'Your role no longer serves a ship, so ship positions are not shown. ' +
+  'They return when the facilitator gives you a role aboard a ship.';
+const PROMISE_COPY = /until a fresh server sample arrives/;
+const ENGINE = process.env.PROMPT_645_ENGINE === 'webkit' ? 'webkit' : 'chromium';
 
 async function freePort() {
   const server = createServer();
@@ -118,7 +129,8 @@ async function openView(browser, appUrl, viewport, text, view) {
   await page.evaluate(() => { window.location.hash = '#/console'; });
   await page.locator('#independent-roles').waitFor({ state: 'visible', timeout: 20_000 });
   if (view.serves) await page.locator(PANEL).waitFor({ state: 'visible', timeout: 10_000 });
-  else await page.waitForTimeout(1_000);
+  await page.locator(POSITIONS).waitFor({ state: 'visible', timeout: 10_000 });
+  await page.waitForTimeout(1_000);
   await page.evaluate(() => document.fonts.ready);
   return { context, page, pageErrors };
 }
@@ -135,11 +147,13 @@ async function main() {
   const failures = [];
   try {
     await waitForHttp(appUrl);
-    browser = await chromium.launch({ headless: true, args: ['--font-render-hinting=none'] });
+    browser = ENGINE === 'webkit' ? await webkit.launch({ headless: true,
+      ...(process.env.PROMPT_645_WEBKIT_EXECUTABLE ? { executablePath: process.env.PROMPT_645_WEBKIT_EXECUTABLE } : {}) })
+      : await chromium.launch({ headless: true, args: ['--font-render-hinting=none'] });
     for (const viewport of VIEWPORTS) {
       for (const text of TEXT_SIZES) {
         for (const view of VIEWS) {
-          const label = `${viewport.name} ${viewport.width}x${viewport.height} ${text.name} ${view.name}`;
+          const label = `${ENGINE} ${viewport.name} ${viewport.width}x${viewport.height} ${text.name} ${view.name}`;
           const { context, page, pageErrors } = await openView(browser, appUrl, viewport, text, view);
           try {
             const panel = await page.locator(PANEL).count();
@@ -150,15 +164,31 @@ async function main() {
             if ((await page.getByText('Ancient Jump Ring').count() > 0) !== view.serves) {
               throw new Error(`${label}: the candidate title is ${view.serves ? 'missing' : 'shown'}.`);
             }
+            const positions = page.locator(POSITIONS);
+            const positionsText = (await positions.innerText()).replace(/\s+/g, ' ');
+            if (positionsText.includes(ENDED_COPY) === view.serves) {
+              throw new Error(`${label}: the ended-role positions line is ${view.serves ? 'shown to crew' : 'missing'}.`);
+            }
+            if (!view.serves && PROMISE_COPY.test(positionsText)) {
+              throw new Error(`${label}: the positions section promises a server sample that never comes.`);
+            }
+            if (!view.serves) {
+              const box = await positions.boundingBox();
+              if (!box || box.width < 1) throw new Error(`${label}: the positions section is not laid out.`);
+              const size = await positions.locator('p[role="status"]').evaluate((element) =>
+                Number.parseFloat(getComputedStyle(element).fontSize));
+              if (size < 12) throw new Error(`${label}: the positions line is ${size}px.`);
+            }
             const problems = await layoutProblems(page);
             if (problems.length > 0) throw new Error(`${label}: ${problems.join('; ')}`);
             if (pageErrors.length > 0) throw new Error(`${label}: page errors ${pageErrors.join(' | ')}`);
-            if (view.serves) await page.locator(PANEL).scrollIntoViewIfNeeded();
-            await page.screenshot({ path: resolve(OUTPUT_DIR, `${view.name}-${viewport.name}-${text.name}.png`) });
-            evidence.push({ view: view.name, viewport: viewport.name, text: text.name, panel, prompt });
+            await (view.serves ? page.locator(PANEL) : positions).scrollIntoViewIfNeeded();
+            await page.screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-${view.name}-${viewport.name}-${text.name}.png`) });
+            evidence.push({ engine: ENGINE, view: view.name, viewport: viewport.name, text: text.name, panel, prompt,
+              positionsText });
             console.log(`passed: ${label}`);
           } catch (error) {
-            await page.screenshot({ path: resolve(OUTPUT_DIR, `failed-${view.name}-${viewport.name}-${text.name}.png`) })
+            await page.screenshot({ path: resolve(OUTPUT_DIR, `failed-${ENGINE}-${view.name}-${viewport.name}-${text.name}.png`) })
               .catch(() => undefined);
             failures.push(error instanceof Error ? error.message : String(error));
             console.log(`FAILED: ${error instanceof Error ? error.message : String(error)}`);
@@ -172,7 +202,7 @@ async function main() {
     await browser?.close();
     vite.kill('SIGTERM');
   }
-  writeFileSync(resolve(OUTPUT_DIR, 'evidence.json'), `${JSON.stringify({ evidence, failures }, null, 2)}\n`);
+  writeFileSync(resolve(OUTPUT_DIR, `evidence-${ENGINE}.json`), `${JSON.stringify({ evidence, failures }, null, 2)}\n`);
   if (failures.length > 0) {
     console.error(`${failures.length} rendered check(s) failed; evidence in ${OUTPUT_DIR}`);
     process.exitCode = 1;
