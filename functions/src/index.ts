@@ -6944,11 +6944,17 @@ function normalizedResponsibilities(instance: Pick<DocumentSnapshot, 'get'>): Fa
   return legacy === 'main' || legacy === 'assistant' ? [legacy] : [];
 }
 
-function responsibilityCoverage(instances: readonly DocumentSnapshot[]) {
-  return {
-    main: instances.filter((instance) => normalizedResponsibilities(instance).includes('main')).map((instance) => instance.id),
-    assistant: instances.filter((instance) => normalizedResponsibilities(instance).includes('assistant')).map((instance) => instance.id),
-  };
+/**
+ * Which live instances hold each lane, in the instances' order. It takes the ids as plain strings,
+ * never from a spread copy of a snapshot, which keeps no Admin SDK `id` (#672).
+ */
+function responsibilityCoverage(
+  instanceIds: readonly string[],
+  lanesByInstance: ReadonlyMap<string, readonly FacilitatorResponsibility[]>,
+) {
+  const holders = (lane: FacilitatorResponsibility) =>
+    instanceIds.filter((instanceId) => lanesByInstance.get(instanceId)?.includes(lane) ?? false);
+  return { main: holders('main'), assistant: holders('assistant') };
 }
 
 export const setFacilitatorResponsibility = onCall<{
@@ -7109,20 +7115,12 @@ export const setFacilitatorResponsibility = onCall<{
         });
 
         const nextRevision = responsibility.expectedSetupRevision + 1;
-        const nextInstances = liveInstances.map((candidate) => ({
-          ...candidate,
-          get: (field: string) => field === 'responsibilities'
-            ? nextByInstance.get(candidate.id) ?? []
-            : field === 'responsibility'
-              ? (nextByInstance.get(candidate.id)?.[0] ?? null)
-              : candidate.get(field),
-        } as DocumentSnapshot));
         const committed = {
           status: 'committed' as const,
           requestId: responsibility.requestId,
           setupRevision: nextRevision,
           responsibilities: nextByInstance.get(instance.id) ?? [],
-          coverage: responsibilityCoverage(nextInstances),
+          coverage: responsibilityCoverage(liveInstances.map((candidate) => candidate.id), nextByInstance),
         };
         writes.push(
           { kind: 'update', reference: sessionRef, fields: {
