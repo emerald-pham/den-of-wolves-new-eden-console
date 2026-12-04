@@ -520,6 +520,19 @@ service cloud.firestore {
         ));
     }
 
+    // #645 R2-S2: mirrors `hasEndedRole` in functions/src/endedRole.ts. A role has ended while the
+    // member awaits a re-role, or holds a replacement role with no vessel (today the Wolf Commander);
+    // an unknown replacement role reads as ended. The list is the replacement catalog's roles that
+    // have a vessel, and a rules test walks the catalog to keep the two in step.
+    function playerHasEndedRole(player) {
+      return !playerHasCurrentRoleAuthority(player)
+        || (('replacementRoleId' in player) && player.replacementRoleId != null
+          && !(player.replacementRoleId in [
+            'comms-officer', 'vip-host', 'commissar', 'rosal-militia-leader', 'doctor', 'pdf-fighter-ace',
+            'gorgoneion-captain', 'capybara-small-captain', 'warrior-captain', 'vulcan-captain',
+          ]));
+    }
+
     function hasCurrentCandidateRevealAuthority(sessionId) {
       let player = get(
         /databases/$(database)/documents/sessions/$(sessionId)/players/$(uid())
@@ -527,6 +540,7 @@ service cloud.firestore {
       let session = get(/databases/$(database)/documents/sessions/$(sessionId)).data;
       return isMember(sessionId)
         && player.role == 'player'
+        && !playerHasEndedRole(player)
         && player.fleetGroupId is string
         && resource.data.groupId is string
         && resource.data.groupId == player.fleetGroupId
