@@ -8,6 +8,7 @@ import { sessionDebriefProjection } from './sessionDebrief';
 import { fleetGroupRecord } from './fleetGroups';
 import { NEBULA_EDITION_RULES, parseNebulaJumpState, type NebulaEdition } from './nebulaJump';
 import { parseShipActionClosure } from './shipActionClosures';
+import { isCandidateEdition, memberCandidateSiteView, parseCandidateSite } from './candidatePaths';
 
 function wire(value: unknown): unknown {
   if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {
@@ -31,13 +32,16 @@ function canonical(value: unknown): unknown {
 /**
  * #623: this member's change signal. A digest of exactly the session this
  * reader receives, without the root's write time, plus (risk review 5, D5-1)
- * this reader's own part's candidate sites, as its workspace shows them (#668),
- * and the candidate edition, which its candidate panel shows but the session
- * does not carry. It moves only when something the reader can see changes.
- * Writes to another part of a split fleet, or to fields this reader never
- * sees, leave it unchanged; it is computed from nothing outside what this
- * reader is shown, so it cannot reveal another part's state, how often it is
- * written, or anything this reader's own workspace hides.
+ * this reader's own part's Ring sites, through the same member view its
+ * workspace is built from (#668), and the candidate edition, which its
+ * candidate panel shows but the session does not carry. It moves when
+ * something the reader can see changes. Writes to another part of a split
+ * fleet, or to fields this reader never sees, leave it unchanged. Its inputs
+ * are this reader's own projection and its own part's candidate work as the
+ * workspace shows it, so it cannot reveal another part's state or how often it
+ * is written. One residual: a Ring of this part that no ship now in the part
+ * discovered still enters as the counts and flags its members saw before
+ * (see partCandidateCursorInput).
  */
 export function memberSessionCursor(session: Record<string, unknown>, partCandidates?: unknown): string {
   const { updatedAt: _ignored, memberSessionCursor: _previous, ...visible } = session;
@@ -52,34 +56,6 @@ function withMemberSessionCursor(session: Record<string, unknown>, partCandidate
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-const count = (value: unknown) => (typeof value === 'number' ? value : null);
-
-/**
- * #668: one site as this part's candidate workspace shows it (`candidateWorkspace`
- * in candidatePaths.ts): counts and flags, and the results of this part's own
- * ships. Which research tracks were committed, which Engineering Shuttle was
- * consumed, request ids, revisions, times and per-ship Reactor splits stay out,
- * so a member who recomputes the digest learns nothing its workspace hides.
- */
-function visibleSiteCursorInput(site: Record<string, unknown>, vesselIds: readonly string[]) {
-  const ships = record(site.ships);
-  const reactors = record(site.reactors);
-  return {
-    code: site.code ?? null,
-    materials: count(site.materials),
-    researchCount: Array.isArray(site.researchIds) ? site.researchIds.length : null,
-    shuttleCommitted: !!site.shuttleId, repaired: !!site.repairedAt,
-    activated: !!site.activatedAt, sabotaged: !!site.sabotagedAt, completed: !!site.completed,
-    chargeCapacity: reactors ? Object.values(reactors).reduce<number>(
-      (sum, capacity) => sum + (typeof capacity === 'number' ? capacity : 0), 0) : null,
-    reactorShipIds: reactors ? Object.keys(reactors).sort() : null,
-    ships: ships ? vesselIds.flatMap(shipId => {
-      const result = record(ships[shipId]);
-      return result ? [{ shipId, outcome: result.outcome ?? null, summary: result.summary ?? null,
-        fuelSpent: result.fuelSpent ?? null }] : [];
-    }) : null,
-  };
-}
 
 /**
  * Risk review 5, D5-1: the candidate work this reader's panel shows but the
@@ -87,9 +63,17 @@ function visibleSiteCursorInput(site: Record<string, unknown>, vesselIds: readon
  * (#606) writes only serverState/candidates, so the cursor digests this part's
  * own sites and the edition. The other part's sites and the session-wide
  * candidate revision stay out, so the cursor still says nothing about the other
- * part. #668: each site enters only as the workspace shows it, keyed by its
+ * part. None of this is returned to the reader.
+ *
+ * #668: each site enters only as `memberCandidateSiteView`, the same view the
+ * workspace is built from, and only the Ring (N) sites the workspace lists: it
+ * never lists a Station (P) or Deep Nebula (O) site. A site is found by its
  * coordinate the way the workspace finds it (a part-scoped key before a legacy
- * one). None of this is returned to the reader.
+ * one) and parsed as the workspace parses it; a malformed one enters only as
+ * unreadable. The workspace also lists only coordinates a ship now in the part
+ * discovered; the cursor does not read the navigation record to check that, so
+ * a Ring this part worked but no longer has a discoverer for (after a split)
+ * still enters, as frozen counts and flags its members saw before.
  */
 function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string,
   vesselIds: readonly string[]): unknown {
@@ -97,18 +81,23 @@ function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string,
   const raw = candidates.data();
   const stored = record(raw?.sites);
   if (!stored) return { unreadable: true };
+  const edition = isCandidateEdition(raw?.edition) ? raw.edition : 'home';
   const scopedPrefix = `${groupId}:`;
-  const sites = new Map<string, Record<string, unknown>>();
+  const sites = new Map<string, [string, Record<string, unknown>]>();
   for (const [key, value] of Object.entries(stored)) {
     const site = record(value);
     if (!site || site.groupId !== groupId) continue;
     const scoped = key.startsWith(scopedPrefix);
     const coordinate = scoped ? key.slice(scopedPrefix.length) : key;
-    if (scoped || !sites.has(coordinate)) sites.set(coordinate, site);
+    if (scoped || !sites.has(coordinate)) sites.set(coordinate, [key, site]);
   }
   return { edition: raw?.edition ?? 'home', sites: [...sites.entries()]
+    .filter(([, [, site]]) => site.code === 'N')
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-    .map(([coordinate, site]) => ({ coordinate, ...visibleSiteCursorInput(site, vesselIds) })) };
+    .map(([coordinate, [key, site]]) => {
+      const parsed = parseCandidateSite(key, site, edition);
+      return parsed ? { coordinate, ...memberCandidateSiteView(parsed, vesselIds) } : { coordinate, unreadable: true };
+    }) };
 }
 
 interface DebriefReaderScope {

@@ -90,14 +90,9 @@ export function parseCandidateAction(raw: unknown): CandidateAction {
   return { ...raw } as unknown as CandidateAction;
 }
 
-export function parseCandidateState(raw: unknown): CandidateState {
-  if (raw === undefined) return { revision: 0, edition: 'home', sites: {} };
-  if (!isRecord(raw) || !counter(raw.revision) || !isRecord(raw.sites) ||
-      (raw.edition !== undefined && !isCandidateEdition(raw.edition))) return fail('Candidate authority is malformed.');
-  const edition = isCandidateEdition(raw.edition) ? raw.edition : 'home';
-  const materialRequirement = edition === 'deluxe' ? 15 : 10;
-  for (const [key, value] of Object.entries(raw.sites)) {
-    if (!isRecord(value) || typeof value.coordinate !== 'string' || !/^\d{4}$/.test(value.coordinate) ||
+/** One stored site as `parseCandidateState` accepts it. */
+function isCandidateSiteRecord(key: string, value: unknown, materialRequirement: number): value is CandidateSiteState {
+  return !(!isRecord(value) || typeof value.coordinate !== 'string' || !/^\d{4}$/.test(value.coordinate) ||
         (key !== value.coordinate && key !== `${value.groupId}:${value.coordinate}`) ||
         !['N', 'O', 'P'].includes(String(value.code)) || !/^fleet-[1-9]\d*$/.test(String(value.groupId)) ||
         !counter(value.materials) || value.materials > materialRequirement || !Array.isArray(value.researchIds) ||
@@ -112,7 +107,26 @@ export function parseCandidateState(raw: unknown): CandidateState {
           (reply.fuelSpent !== undefined && !counter(reply.fuelSpent)) ||
           (reply.remainingFuel !== undefined && !counter(reply.remainingFuel)) ||
           reply.status !== 'committed' || !counter(reply.revision) || !id(reply.requestId) ||
-          !['crossed', 'reached', 'lost'].includes(String(reply.outcome)))) return fail('Candidate site authority is malformed.');
+          !['crossed', 'reached', 'lost'].includes(String(reply.outcome))));
+}
+
+/**
+ * #668: one stored site, checked exactly as `parseCandidateState` checks each
+ * site, or undefined when it is malformed. The member cursor reads its own
+ * part's sites with this, so another part's records are never parsed for it.
+ */
+export function parseCandidateSite(key: string, value: unknown, edition: CandidateEdition): CandidateSiteState | undefined {
+  return isCandidateSiteRecord(key, value, edition === 'deluxe' ? 15 : 10) ? structuredClone(value) : undefined;
+}
+
+export function parseCandidateState(raw: unknown): CandidateState {
+  if (raw === undefined) return { revision: 0, edition: 'home', sites: {} };
+  if (!isRecord(raw) || !counter(raw.revision) || !isRecord(raw.sites) ||
+      (raw.edition !== undefined && !isCandidateEdition(raw.edition))) return fail('Candidate authority is malformed.');
+  const edition = isCandidateEdition(raw.edition) ? raw.edition : 'home';
+  const materialRequirement = edition === 'deluxe' ? 15 : 10;
+  for (const [key, value] of Object.entries(raw.sites)) {
+    if (!isCandidateSiteRecord(key, value, materialRequirement)) return fail('Candidate site authority is malformed.');
   }
   return { ...structuredClone(raw), edition } as unknown as CandidateState;
 }
@@ -230,6 +244,29 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
   return { state, reply, shipPatches, calculation, ...(groupOutcome ? { groupOutcome } : {}) };
 }
 
+/**
+ * #668: everything a member's workspace shows from one stored site: counts,
+ * flags and the results of the part's own ships. `candidateWorkspace` reads a
+ * site only through this view (except the research holder's remaining choices,
+ * which change only with the count, and the facilitator's sabotage control), and
+ * the member change cursor digests exactly this view, so the two cannot drift:
+ * a value the workspace shows from a site moves the cursor, and nothing else
+ * from the site enters it.
+ */
+export function memberCandidateSiteView(site: CandidateSiteState, vesselIds: readonly string[]) {
+  return {
+    materials: site.materials, researchCount: site.researchIds.length,
+    shuttleCommitted: !!site.shuttleId, repaired: !!site.repairedAt,
+    chargeCapacity: Object.values(site.reactors).reduce((sum, capacity) => sum + capacity, 0),
+    reactorShipIds: Object.keys(site.reactors),
+    activated: !!site.activatedAt, sabotaged: !!site.sabotagedAt, completed: !!site.completed,
+    shipResults: Object.fromEntries(vesselIds.flatMap(shipId => {
+      const result = site.ships[shipId];
+      return result ? [[shipId, { outcome: result.outcome, summary: result.summary, fuelSpent: result.fuelSpent }]] : [];
+    })) as Record<string, { outcome?: CandidateActionReply['outcome']; summary: string; fuelSpent?: number }>,
+  };
+}
+
 /** Member-safe operational view: private calculations and unrevealed coordinates are absent. */
 export function candidateWorkspace(a: CandidateAuthority, state: CandidateState, nebulaStarted = false) {
   const edition = state.edition ?? 'home';
@@ -245,36 +282,38 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
     // The Deep Nebula is shown by its own long-jump panel, never as a candidate path.
     paths: a.discovered.filter(({ code }) => code !== 'O').map(({ code, coordinate }) => {
       const site = siteFor(a, state, code, coordinate);
+      const view = memberCandidateSiteView(site, a.vesselIds);
       const blockers: string[] = [];
       if (a.phase !== 'active') blockers.push('Gameplay is complete. Original results remain available.');
       if (!a.coordination) blockers.push('Candidate actions open during Coordination Phase.');
-      if (code === 'N' && !site.repairedAt) {
-        if (site.materials < ringMaterialsRequired) blockers.push(`Contribute ${ringMaterialsRequired - site.materials} materials.`);
-        if (site.researchIds.length < 5) blockers.push(edition === 'home'
+      if (code === 'N' && !view.repaired) {
+        if (view.materials < ringMaterialsRequired) blockers.push(`Contribute ${ringMaterialsRequired - view.materials} materials.`);
+        if (view.researchCount < 5) blockers.push(edition === 'home'
           ? 'Commit five distinct research tracks with at least four crosses.'
           : 'Commit five distinct fully completed Endeavour technologies.');
-        if (!site.shuttleId) blockers.push('Commit one available Engineering Shuttle.');
+        if (!view.shuttleCommitted) blockers.push('Commit one available Engineering Shuttle.');
       }
       const ships = a.vesselIds.map(shipId => {
-        const ship = a.ships[shipId]; const result = site.ships[shipId];
+        const ship = a.ships[shipId]; const result = view.shipResults[shipId];
         const atCandidate = !!ship?.atCandidate && (ship.coordinate === undefined || ship.coordinate === coordinate);
         return { shipId, result: result?.outcome ?? (ship?.destroyed ? 'lost' : 'awaiting-choice'),
           ...(result ? { summary: result.summary, fuelSpent: result.fuelSpent } : {}),
           fuelCost: code === 'N' ? 5 : 0,
           reactorCapacity: code === 'P' ? ship?.reactorCapacity ?? 0 : 0,
-          canAct: !site.completed && !result && !ship?.destroyed && a.phase === 'active' && a.coordination &&
+          canAct: !view.completed && !result && !ship?.destroyed && a.phase === 'active' && a.coordination &&
             (a.actor.gm || a.actor.shipIds.includes(shipId)) && atCandidate,
           blocker: result ? 'Original result retained.' : ship?.destroyed ? 'Lost or destroyed ship.' :
             !atCandidate ? 'Ship must arrive at this candidate.' : code === 'N' && (ship?.fuel ?? 0) < 5 ? 'Five fuel required.' : '',
         };
       });
       return { code, coordinate, title: code === 'N' ? 'Ancient Jump Ring' :
-        site.activatedAt ? 'New Eden Station' : 'Ancient Space Station', blockers, ships,
-        nextActor: site.completed ? 'Outcome committed.' : code === 'N' ? site.repairedAt ?
+        view.activated ? 'New Eden Station' : 'Ancient Space Station', blockers, ships,
+        nextActor: view.completed ? 'Outcome committed.' : code === 'N' ? view.repaired ?
           'Each ship chooses passage; the GM may choose opposite-side sabotage.' :
           'Ship crews, Endeavour Scientist and an Engineering Shuttle holder.' : 'Battle crews resolve the required Station attack.',
-        materials: site.materials, materialsRequired: ringMaterialsRequired, researchCount: site.researchIds.length,
-        researchRequired: 5, shuttleCommitted: !!site.shuttleId, repaired: !!site.repairedAt,
+        materials: view.materials, materialsRequired: ringMaterialsRequired, researchCount: view.researchCount,
+        researchRequired: 5, shuttleCommitted: view.shuttleCommitted, repaired: view.repaired,
+        // The research holder's own remaining choices: tracks are only appended, so these change with the count.
         researchChoices: code === 'N' && (a.actor.research || a.actor.gm) ? Object.entries(a.research)
           .filter(([track]) => researchEligible(track) && !site.researchIds.includes(track))
           .map(([track]) => ({ id: track, name: ENDEAVOUR_RESEARCH_TRACKS[track as keyof typeof ENDEAVOUR_RESEARCH_TRACKS].name })) : [],
@@ -282,10 +321,10 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
           (a.actor.gm || a.actor.shuttleIds.includes(craft.id))) : [],
         // The candidate path never builds a Station (P) site; this wire field stays until clients stop reading it.
         liberated: false,
-        chargeCapacity: Object.values(site.reactors).reduce((sum, capacity) => sum + capacity, 0),
-        requiredCapacity: 18, reactorShipIds: Object.keys(site.reactors),
-        activated: !!site.activatedAt, sabotaged: !!site.sabotagedAt, completed: !!site.completed,
-        canSabotage: a.actor.gm && !!site.repairedAt && !site.completed &&
+        chargeCapacity: view.chargeCapacity, requiredCapacity: 18, reactorShipIds: view.reactorShipIds,
+        activated: view.activated, sabotaged: view.sabotaged, completed: view.completed,
+        // The facilitator's control reads every crossing; a member's is always false.
+        canSabotage: a.actor.gm && view.repaired && !view.completed &&
           Object.values(site.ships).some(result => result.outcome === 'crossed'),
       };
     }) };
