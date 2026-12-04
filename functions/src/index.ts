@@ -3358,9 +3358,10 @@ function ensureInitialFleetGroup(
   if (JSON.stringify(group.memberUids) !== JSON.stringify(memberUids)) {
     group = { ...group, memberUids: [...memberUids] };
   }
-  // #645: a berth names a member, or the record stops parsing; a removed member's berth goes with it.
+  // #645: a berth names a member and a ship of the group, or the record stops parsing; a removed
+  // member's berth, and a berth on a ship the roster dropped, go with them.
   const memberShipIds: Record<string, string> = Object.fromEntries(Object.entries(group.memberShipIds ?? {})
-    .filter(([memberUid]) => group.memberUids.includes(memberUid)));
+    .filter(([memberUid, shipId]) => group.memberUids.includes(memberUid) && group.vesselIds.includes(shipId)));
   for (const player of players) {
     if (!player.exists || isKickedRecord(player) || !group.memberUids.includes(player.id) ||
         Object.hasOwn(memberShipIds, player.id)) continue;
