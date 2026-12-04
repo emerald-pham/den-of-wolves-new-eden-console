@@ -162,8 +162,13 @@ try {
   await new Promise(resolve => setTimeout(resolve, 2000));
   assert.equal((await stateRef.get()).get('currentStep'), 'targeting', 'Targeting holds for the Admiral\'s choice.');
   checks.unconfiguredCommanderTargetingWaitsForSeatedBattleSheetOperator = true;
-  // The Admiral leaves the AEGIS console, so no one can operate the Battle Sheet: every range is unavailable.
+  // The Admiral leaves the AEGIS console: Command and Control is unavailable and targeting completes.
   await command(admiral, 'refreshPresence', { activeConsoleRoleId: null });
+  await until(state => state?.currentStep !== 'targeting', 'targeting completion without the Battle Sheet operator');
+  // #530: a range keeps waiting for a current Battle Sheet operator who is away from the console, as it
+  // does for every entitled source holder; only an absent operator makes the AEGIS weapons unavailable.
+  // The facilitator removes the Admiral from the session, so no one can operate the Battle Sheet.
+  await command(gm, 'kickPlayer', { instanceId, targetUid: admiral.localId, requestId: randomUUID() });
   await until(state => state?.currentStep === 'boarding' || state?.status === 'resolved', 'automatic ranges and boarding');
   for (let i = 0; i < 150 && (await stateRef.get()).get('status') !== 'resolved'; i++) {
     const state = (await stateRef.get()).data();
@@ -200,7 +205,7 @@ try {
   checks.normalPressMovementAcceptedAfterUnavailableAttack = true;
   await writeFile(evidencePath, JSON.stringify({ kind: 'normal-authenticated-local-emulator-http-ui-unavailable-eo-and-press',
     sourceCommit: process.env.PC07_SOURCE_COMMIT, checks, actions, ordinaryRoster: 8, independentPress: true,
-    fixtureChanges: ['disposable clock deadlines only'], normalFacilitatorDecisions: ['scoped AEGIS console grant', 'early cycle advancement', 'audited damage correction if required'],
+    fixtureChanges: ['disposable clock deadlines only'], normalFacilitatorDecisions: ['scoped AEGIS console grant', 'early cycle advancement', 'audited damage correction if required', 'Admiral removed after targeting'],
     preparedScene: false, productionGameplay: false, identitiesRetained: false, completedAt: new Date().toISOString() }, null, 2) + '\n');
   console.log('Normal unavailable EO attack and Press UI movement proof passed.');
 } catch (error) {
