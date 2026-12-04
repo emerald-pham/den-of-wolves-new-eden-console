@@ -3022,6 +3022,24 @@ describe('App held cycle briefing', () => {
   });
 
   // #666 N8: the typed password never sits in the page markup, and a refused one is cleared.
+  // #666 N10: a device seated at a core station never gets the clear control (the station's player
+  // plays it). Signing in to GM access there must not look like nothing happened.
+  it('tells a seated device that signs in to GM access that it does not clear the briefing', async () => {
+    const user = userEvent.setup();
+    live(held, { ...facilitator, role: 'player', seatId: 'admiral', assignedRoleId: 'admiral' }, null);
+    render(<App />);
+
+    await signInFromHold(user);
+
+    expect(loginGmAccess).toHaveBeenCalledWith('local-test-only');
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(clearControl()).not.toBeInTheDocument();
+    expect(await within(hold).findByText(
+      'GM access authorized. This device holds a station, so it cannot clear the briefing: clear it from a facilitator device.',
+    )).toBeVisible();
+    expect(within(hold).queryByLabelText('GM access password')).not.toBeInTheDocument();
+  });
+
   it('keeps the hold password out of the markup and clears it when the sign-in is refused', async () => {
     const user = userEvent.setup();
     vi.mocked(loginGmAccess).mockRejectedValue(Object.assign(new Error('refused'), { code: 'functions/permission-denied' }));
