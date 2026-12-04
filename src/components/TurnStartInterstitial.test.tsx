@@ -101,3 +101,15 @@ it('tells a player on a held briefing that the facilitator clears it', () => {
     turnPhase:{...phase,timerPause:undefined} as never}));
   expect(screen.queryByRole('region', {name:'Cycle briefing hold'})).not.toBeInTheDocument();
 });
+
+// #666: a failed GM recovery drops this device's local claim while the server keeps the member a facilitator.
+// The server admits any active member to the clear, so the facilitator keeps the control rather than the table stalling.
+it('keeps the clear control for a facilitator member whose device lost its local GM claim', async () => {
+  useSessionStore.getState().setGmInstance(null);
+  render(<TurnStartAnnouncement />);
+  const clear = screen.getByRole('button',{name:'Clear cycle briefing // resume clock'});
+  expect(clear).toBeEnabled();
+  expect(screen.queryByRole('region', {name:'Cycle briefing hold'})).not.toBeInTheDocument();
+  await act(async () => fireEvent.click(clear));
+  expect(clears()).toEqual([{sessionId:'s1',expectedCycle:2,expectedPausedAt:phase.timerPause.pausedAt,requestId:expect.any(String)}]);
+});
