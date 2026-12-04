@@ -91,7 +91,23 @@ chronology, below) were carried to this record.
 
 ### Typography review
 
-Pending: the independent typography review starts once this candidate is pushed. Its verdict is added before landing.
+**Signed off** at `226a7e0af`, against live 0.5.92 (`ddb337bb1`), before
+auto-merge was turned on. The reviewer was independent (none of this was
+theirs). They used the real app shell, four viewports at 16 px and 32 px root
+(193 renders, 0 failures), and Chromium (Menlo) and WebKit 26.6 (SF Mono, proved
+by its user agent and 0.618em advance). There was no Times or Courier fallback,
+and contrast was at least 6.1:1. No must-fix finding.
+
+- mn1: in WebKit at 320 px with 200% text, "preparation," and "Hummingbird,"
+  ran 5.2 px past their paragraph into the panel padding. Nothing was clipped.
+- mn2: the loss screen's "Die rolled" and "Needed" rows rendered as a browser
+  default list, because `dl.session-mode__readouts` had no CSS.
+- Nits only: the scout hint and changelog words break mid-word at 320 px with
+  200% text (as on baseline), and the Nebula panel prose had normal line height.
+
+mn1, mn2 and the line-height nit are fixed in batch D (#617 round 3,
+`ticket/617-gm-sweep`). The batch D release typography review rechecks them.
+Not checked here: the live emulator path, GM views, real devices and page zoom.
 
 ## Recorded assumptions
 
@@ -408,6 +424,24 @@ mirror below.
 - The Base runner assumes every game reaches the debrief, and the Capybara
   runner can fail when combat destroys a ship that it then asks to act. Both
   runner gaps are recorded, not repaired, here.
-- The independent typography review of the built candidate is pending.
+- The independent typography review signed off after this record was written
+  (see [Typography review](#typography-review)).
 - Native runs are unseeded: each pass is one sample, not proof of every dice
   path.
+
+## Deployment verified
+
+Recorded at the 0.5.93 closeout on 2026-12-04 (UTC). The proof gaps above are
+the pre-release record and stay as written.
+
+- PR #664 merged at head `226a7e0af` as `69795be38` on 2026-12-03 at 22:55
+  UTC, after `verify`, `closing-keywords` and `deploy-targets` passed on that
+  head.
+- Deploy run 47222407657 on `69795be38` succeeded. It reused the pull request's
+  verified artifacts and deployed Hosting plus the 25 affected Functions; batch B
+  changed no rules or indexes. The live `build-version.json` reported `0.5.93`
+  at 00:10 UTC. Gameplay on the live site was not played.
+- Closed with evidence: #135 PT2 and #88 C5 (through the tracker), and #613 and
+  #657. #589 stays open for Release 2, and #625 for its open items. The
+  Base-debrief proof gap is a runner gap, repaired in batch D under #530
+  (`ticket/530-runner-dice`); the emergency-jump limit it exposed is #665.
