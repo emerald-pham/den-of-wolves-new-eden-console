@@ -14,7 +14,7 @@ export default function EscapeRepairNotice() {
     ? `It is back to your escape from the ${findVessel(repair.shipId)?.name ?? repair.shipId}.`
     : 'You hold no lost ship, so there is no escape to make.';
   return (
-    <p className="gm-player-roster__note" role="status" aria-label="Escape record repair">
+    <p className="gm-player-roster__note escape-repair-notice" role="status" aria-label="Escape record repair">
       The facilitator repaired your escape record in Cycle {repair.cycle}. {now}
     </p>
   );

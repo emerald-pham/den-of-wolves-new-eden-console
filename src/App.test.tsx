@@ -3089,6 +3089,59 @@ describe('App held cycle briefing', () => {
     expect(clearControl()).toHaveFocus();
   });
 
+  // #666 N8: the typed password never sits in the page markup, and a refused one is cleared.
+  // #666 N10: a device seated at a core station never gets the clear control (the station's player
+  // plays it). Signing in to GM access there must not look like nothing happened.
+  it('tells a seated device that signs in to GM access that it does not clear the briefing', async () => {
+    const user = userEvent.setup();
+    live(held, { ...facilitator, role: 'player', seatId: 'admiral', assignedRoleId: 'admiral' }, null);
+    render(<App />);
+
+    await signInFromHold(user);
+
+    expect(loginGmAccess).toHaveBeenCalledWith('local-test-only');
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(clearControl()).not.toBeInTheDocument();
+    expect(await within(hold).findByText(
+      'GM access authorized. This device holds a station, so it cannot clear the briefing: clear it from a facilitator device.',
+    )).toBeVisible();
+    expect(within(hold).queryByLabelText('GM access password')).not.toBeInTheDocument();
+  });
+
+  // #666 N10 follow-on: the sign-in form the reader was in is replaced by that line, so focus
+  // moves to the line instead of falling to the page body.
+  it('moves focus to the seated device\'s GM access line when it replaces the sign-in form', async () => {
+    const user = userEvent.setup();
+    live(held, { ...facilitator, role: 'player', seatId: 'admiral', assignedRoleId: 'admiral' }, null);
+    render(<App />);
+
+    await signInFromHold(user);
+
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    const line = await within(hold).findByText(/^GM access authorized\./);
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(line.contains(document.activeElement) || document.activeElement === line).toBe(true);
+  });
+
+  it('keeps the hold password out of the markup and clears it when the sign-in is refused', async () => {
+    const user = userEvent.setup();
+    vi.mocked(loginGmAccess).mockRejectedValue(Object.assign(new Error('refused'), { code: 'functions/permission-denied' }));
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    await user.click(within(hold).getByRole('button', { name: 'Facilitator GM access' }));
+    const password = within(hold).getByLabelText('GM access password') as HTMLInputElement;
+    await user.type(password, 'local-test-only');
+    expect(password.value).toBe('local-test-only');
+    expect(password.getAttribute('value') ?? '').toBe('');
+
+    await user.click(within(hold).getByRole('button', { name: 'Authorize GM access' }));
+    await within(hold).findByRole('alert');
+    expect(password.value).toBe('');
+    expect(password.getAttribute('value') ?? '').toBe('');
+    expect(within(hold).getByRole('button', { name: 'Authorize GM access' })).toBeDisabled();
+  });
+
   it('lets a facilitator who joined before signing in to GM access sign in from the hold', async () => {
     const user = userEvent.setup();
     live(held, { ...facilitator, role: 'player' }, null);
@@ -3171,6 +3224,33 @@ describe('App held cycle briefing', () => {
     expect(hold.contains(document.activeElement)).toBe(true);
   });
 
+  // #666 n8 (N7 in WebKit): WebKit does not focus a clicked checkbox or button, so focus drops to
+  // the page body while the code of conduct is still open over the hold. The hold must still take
+  // focus once the code of conduct closes.
+  it('returns focus to the hold when the code of conduct closes after focus fell to the page body', async () => {
+    vi.useFakeTimers();
+    localStorage.removeItem(SESSION_WAIVER_STORAGE_KEY);
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    const waiver = screen.getByRole('dialog', { name: /code of conduct/i });
+    const dropToBody = () => act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    for (const checkbox of within(waiver).getAllByRole('checkbox')) {
+      dropToBody();
+      fireEvent.click(checkbox);
+      await act(async () => { await Promise.resolve(); });
+    }
+    act(() => vi.advanceTimersByTime(10_000));
+    await act(async () => { await Promise.resolve(); });
+    dropToBody();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(within(waiver).getByRole('button', { name: 'Acknowledge regulations and continue' }));
+    expect(screen.queryByRole('dialog', { name: /code of conduct/i })).not.toBeInTheDocument();
+    await act(async () => { await Promise.resolve(); });
+
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(hold.contains(document.activeElement)).toBe(true);
+  });
+
   it('returns focus to the console after release instead of leaving it on the page body', async () => {
     live(held, { ...facilitator, role: 'player' }, null);
     render(<App />);
@@ -3183,5 +3263,188 @@ describe('App held cycle briefing', () => {
     expect(document.activeElement?.closest('main')).not.toBeNull();
     // The routed screen's heading is the landmark, not the whole main region.
     expect(document.activeElement?.matches('h1, h2')).toBe(true);
+  });
+
+  // #666 N13: the routed screen's first heading can sit far below the fold on a phone (the
+  // station chooser under the fleet panel). Focus after release goes to a heading the reader can see.
+  it('returns focus after release to a console heading on screen rather than one below the fold', async () => {
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    const headings = [...document.querySelectorAll<HTMLElement>('main h1, main h2')];
+    expect(headings.length).toBeGreaterThan(1);
+    const [belowFold, ...rest] = headings;
+    const onScreen = rest[0]!;
+    const rect = (top: number) => ({ x: 16, y: top, top, left: 16, right: 304, bottom: top + 40, width: 288, height: 40,
+      toJSON: () => ({}) }) as DOMRect;
+    const original = Element.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === belowFold) return rect(window.innerHeight + 200);
+      if (this === onScreen) return rect(120);
+      return original.call(this);
+    });
+    try {
+      act(() => useSessionStore.getState().setSession(released()));
+      await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+      expect(document.activeElement).toBe(onScreen);
+    } finally { spy.mockRestore(); }
+  });
+
+  // #666 N13, live: the heading is on screen at release, then the fleet workspace mounts above the
+  // routed screen and pushes it below the fold. The focused heading must be brought back into view.
+  it('brings the focused console heading back into view when content above it pushes it off screen', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { resizeCallbacks.push(callback); }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const scrolled: Element[] = [];
+    const hadScrollIntoView = 'scrollIntoView' in Element.prototype;
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+    let top = 120;
+    const original = Element.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.matches('main h1')) return { x: 16, y: top, top, left: 16, right: 304, bottom: top + 40, width: 288, height: 40,
+        toJSON: () => ({}) } as DOMRect;
+      return original.call(this);
+    });
+    try {
+      live(held, { ...facilitator, role: 'player' }, null);
+      render(<App />);
+      act(() => useSessionStore.getState().setSession(released()));
+      await waitFor(() => expect(document.activeElement?.matches('main h1')).toBe(true));
+      const heading = document.activeElement!;
+      expect(scrolled).toEqual([]);
+
+      top = window.innerHeight + 200;
+      act(() => { for (const callback of [...resizeCallbacks]) callback([], {} as ResizeObserver); });
+      expect(scrolled).toContain(heading);
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+      if (hadScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
+  // #666 mn6, live: a connection blip right after release unmounts the roughly 700px fleet panel
+  // above the routed screen and mounts it again, sometimes twice. The page body is pinned at 100%
+  // height, so its ResizeObserver never fires for this; only the DOM changes. The focused heading is
+  // brought back into view after each change, in either direction, until the reader acts.
+  it('keeps the focused console heading in view while the fleet panel above it unmounts and remounts after release', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const scrolled: Element[] = [];
+    const hadScrollIntoView = 'scrollIntoView' in Element.prototype;
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    let top = 120;
+    const centred = 300;
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); top = centred; };
+    const original = Element.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.matches('main h1')) return { x: 16, y: top, top, left: 16, right: 304, bottom: top + 40, width: 288, height: 40,
+        toJSON: () => ({}) } as DOMRect;
+      return original.call(this);
+    });
+    const panelHeight = 700;
+    const panel = document.createElement('section');
+    panel.setAttribute('aria-label', 'The whole fleet');
+    const flush = () => act(async () => { await Promise.resolve(); });
+    try {
+      live(held, { ...facilitator, role: 'player' }, null);
+      render(<App />);
+      const main = document.querySelector('main')!;
+      act(() => useSessionStore.getState().setSession(released()));
+      await waitFor(() => expect(document.activeElement?.matches('main h1')).toBe(true));
+      const heading = document.activeElement!;
+      expect(scrolled).toEqual([]);
+
+      // The panel mounts above the routed screen and pushes the heading below the fold.
+      top += panelHeight; main.before(panel); await flush();
+      expect(scrolled).toEqual([heading]);
+      expect(document.activeElement).toBe(heading);
+
+      // The blip unmounts it again: the heading jumps above the top of the scrolled page.
+      top -= panelHeight; panel.remove(); await flush();
+      expect(scrolled).toEqual([heading, heading]);
+
+      // And it mounts once more.
+      top += panelHeight; main.before(panel); await flush();
+      expect(scrolled).toEqual([heading, heading, heading]);
+
+      // Once the reader acts, the page is theirs: a later remount does not move it.
+      fireEvent.keyDown(heading, { key: 'ArrowDown' });
+      top -= panelHeight; panel.remove(); await flush();
+      top += panelHeight; main.before(panel); await flush();
+      expect(scrolled).toHaveLength(3);
+    } finally {
+      panel.remove();
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+      if (hadScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
+  // #666 n14: find-in-page, a screen reader or a scrollbar drag can scroll the page with no
+  // pointer, key, wheel or touch event. While the follow runs, such a scroll is the reader's: the
+  // page stays where they put it, even when later DOM changes or the fleet panel's remount follow.
+  it('keeps a scroll the reader made without an input event while the release follow runs', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const scrolled: Element[] = [];
+    const hadScrollIntoView = 'scrollIntoView' in Element.prototype;
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    const originalScrollY = Object.getOwnPropertyDescriptor(window, 'scrollY');
+    let pageY = 0;
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => pageY });
+    // The heading's place in the document; its box on screen is that place less the page scroll.
+    let headingInDocument = 120;
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); pageY = headingInDocument - 300; };
+    const original = Element.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const top = headingInDocument - pageY;
+      if (this.matches('main h1')) return { x: 16, y: top, top, left: 16, right: 304, bottom: top + 40, width: 288, height: 40,
+        toJSON: () => ({}) } as DOMRect;
+      return original.call(this);
+    });
+    const panel = document.createElement('section');
+    const unrelated = document.createElement('span');
+    const flush = () => act(async () => { await Promise.resolve(); });
+    try {
+      live(held, { ...facilitator, role: 'player' }, null);
+      render(<App />);
+      const main = document.querySelector('main')!;
+      act(() => useSessionStore.getState().setSession(released()));
+      await waitFor(() => expect(document.activeElement?.matches('main h1')).toBe(true));
+      const heading = document.activeElement!;
+      expect(scrolled).toEqual([]);
+
+      // Find-in-page moves the page 500px down with no input event; the heading leaves the top.
+      pageY += 500; act(() => { window.dispatchEvent(new Event('scroll')); });
+      // Unrelated DOM churn (the ticker) and then the fleet panel's remount must not pull it back.
+      document.body.append(unrelated); await flush();
+      headingInDocument += 700; main.before(panel); await flush();
+      expect(scrolled).toEqual([]);
+      expect(pageY).toBe(500);
+      expect(document.activeElement).toBe(heading);
+    } finally {
+      panel.remove();
+      unrelated.remove();
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+      if (originalScrollY) Object.defineProperty(window, 'scrollY', originalScrollY);
+      else Reflect.deleteProperty(window, 'scrollY');
+      if (hadScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
   });
 });

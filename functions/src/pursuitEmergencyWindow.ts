@@ -1,6 +1,7 @@
 import type { DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { commandError } from './commandErrors';
+import { fleetTickerState } from './fleetTickerState';
 import { FLEET_SHIP_NAMES, isFleetShipId } from './shipConfetti';
 
 export interface PursuitEmergencyWindowMarker {
@@ -139,13 +140,28 @@ const SPLIT_FLEET_RULING_PAUSE =
  * and parts may not communicate (Facilitator's Guide, "Other adjudications"), so it
  * names no ships and no pursuit emergency (655-A-parity). The paused part reads its
  * own marker in its member projection.
+ *
+ * `outsidePausedPart` is for a caller that has read the window's own parts and knows
+ * the action is outside the paused part (#660): it gets the split pause whatever the
+ * stored list holds.
  */
 export function requirePursuitEmergencyWindowAbsent(
   session: Pick<DocumentSnapshot, 'get'>,
+  outsidePausedPart = false,
 ): void {
   const marker = pursuitEmergencyWindowMarker(session);
   if (!marker) return;
-  const fleetSplit = pursuitEmergencyPausedShipIds(session) !== undefined;
+  // #660: the server clears the paused list when the window reaches every part, so an
+  // absent list keeps the whole-fleet lines. A list that is stored but unreadable cannot
+  // name the paused part: while the root's ticker says the fleet is split, it fails
+  // closed to the split pause. jumpShip reads the window's own parts instead.
+  // Accepted residual: a legacy (pre-0.5.91) window with no stored list on a split fleet
+  // still gives the other part the whole-fleet line here, because an absent list is also
+  // the valid "reaches every part" state; only jumpShip, reading the real parts, tells them apart.
+  const unreadableList = session.get('pursuitEmergencyPausedShipIds') !== undefined &&
+    pursuitEmergencyPausedShipIds(session) === undefined;
+  const fleetSplit = outsidePausedPart || pursuitEmergencyPausedShipIds(session) !== undefined ||
+    unreadableList && fleetTickerState(session.get('fleetTicker')).split !== undefined;
   // The whole fleet is the part at risk only while it is unsplit, so only then
   // does the refusal follow the window's status.
   const offered = !fleetSplit && marker.status === 'offered';

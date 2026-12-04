@@ -2030,6 +2030,11 @@ body {
   font: 0.66rem/1.45 var(--cic-mono);
 }
 
+/* Ticket 617: the escape-record repair hint, note and armed Repair button, and the crew's repair
+   line on the escape screen, each sit apart from what is above them. */
+.gm-escape-repair > * + * { margin-top: 0.5rem; }
+.escape-repair-notice { margin-top: 0.75rem; }
+
 .decision-attribution {
   display: grid;
   gap: 0.2rem;
@@ -2989,13 +2994,15 @@ body {
 .settings-dialog__gm-access-form input {
   width: 100%;
   min-height: 44px;
-  border: 1px solid var(--cic-rule);
+  border: 1px solid var(--cic-field-rule);
   border-radius: var(--cic-radius);
   background: var(--cic-void);
   color: var(--cic-ink);
   padding: 0.7rem;
   font: 0.8rem/1.2 var(--cic-mono);
 }
+
+.settings-dialog__gm-access-form input:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: 2px; }
 
 .settings-dialog__gm-access-button {
   margin-top: 0.25rem;
@@ -3032,11 +3039,20 @@ body {
 
 /* With two notices stacked, the region may pass half the screen so both stay
    inside the viewport at default text (the ticket 550 check wins over the
-   half-screen cap), but it still leaves the station chooser 5rem above it at
-   any text size; on a screen too short for that it may still take half
-   (ticket 617). */
+   half-screen cap), but its top stays at least 5rem down and below the app
+   header, so the station chooser keeps room and the header's status readouts
+   and Settings stay uncovered at 200% text. --app-header-height is the header's
+   own measured height; the header sits max(0.75rem, safe area) from the top.
+   On a screen too short for that, the region still keeps a third of it
+   (ticket 617). This top-down clearance is not the bottom-up
+   --cic-notice-clearance that CicNotice publishes on the root. */
+.cic-notice-region {
+  --cic-notice-top-clearance: max(5rem,
+    calc(max(0.75rem, env(safe-area-inset-top)) + var(--app-header-height, 0px)));
+}
 .cic-notice-region:has(> * + *) {
-  max-height: max(50dvh, calc(100dvh - max(1rem, env(safe-area-inset-bottom)) - 5rem));
+  max-height: max(33dvh,
+    calc(100dvh - max(1rem, env(safe-area-inset-bottom)) - var(--cic-notice-top-clearance)));
 }
 
 .cic-notice-region:empty { display: none; }
@@ -4042,9 +4058,14 @@ body {
   gap: 0.15rem 0.6rem;
   align-items: baseline;
 }
-.emergency-destinations dt { flex: 0 0 6.5em; color: var(--cic-cyan-hot); font-size: 0.72rem; white-space: nowrap; }
+.emergency-destinations dt { flex: 0 0 6.5em; font-size: 0.72rem; white-space: nowrap; }
 .emergency-destinations dd { flex: 1 1 12ch; margin: 0; min-width: 0; max-width: 100%; font-size: 0.72rem; line-height: 1.45; overflow-wrap: break-word; }
-.emergency-destinations__row[data-at-limit='true'] dt { color: var(--cic-danger); }
+/* One colour scheme wherever the list appears (the facilitator's window and the Jump Drive): amber
+   pursuit labels, cyan coordinates, and the pursuit 10 label in threat red. The row selectors outrank
+   the console's own dt colours (.aegis-system dt:first-child) (ticket 617). */
+.emergency-destinations .emergency-destinations__row > dt { color: var(--cic-amber); }
+.emergency-destinations .emergency-destinations__row > dd { color: var(--cic-cyan); }
+.emergency-destinations .emergency-destinations__row[data-at-limit='true'] > dt { color: var(--cic-danger-text); }
 
 .jump-failure-panel {
   display: grid;
@@ -5737,6 +5758,11 @@ body {
     min-height: 7.5rem;
   }
 
+  /* Phone cap: "Shepherd / Icebreaker Engineer" keeps the column inside a 320 px screen at 200% text, and the name stays no smaller than its 0.75rem description (issue 666). */
+  .role-card__name {
+    font-size: min(1.35rem, 8.5vw);
+  }
+
   .ship-role-select {
     align-content: start;
     padding-top: calc(
@@ -6897,6 +6923,9 @@ body {
   /* Maintenance action words (REFUELLING, RECLAMATION) stay whole on a 320px
      phone: the button text stops growing at 6vw, above its default size. */
   .maintenance-controls .cic-action-button { font-size: min(0.72rem, 6vw); }
+  /* At 200% text on a 320px phone the resource column is about 205px: the crew's ruling note
+     stops at 8vw, where FACILITATOR: keeps its colon at SF Mono's width (ticket 617). */
+  .ship-counter-ruling { font-size: min(0.875rem, 8vw); }
   /* Ship-system values (OPERATIONAL, MAINTENANCE) and maintenance choice labels
      (CONSTRUCTION BAY, WATER RECLAMATION) stop at 7.5vw, where a 12-letter word
      still fits a 320px phone in the widest monospace face (SF Mono). */
@@ -8216,6 +8245,8 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   .gm-fleet-resource-ship__header h3 { font-size: min(0.72rem, 4.5vw); }
   .gm-fleet-resource-ship__note { margin: min(0.75rem, 12px); }
   .gm-fleet-resource-ship__note label { font-size: min(0.72rem, 5vw); }
+  /* The crew-note hint and crew-reads lines are never larger than the note's label (ticket 617). */
+  .gm-fleet-resource-ship__note p { font-size: min(0.875rem, 5vw); }
   .gm-fleet-resource-ship__category { font-size: min(0.58rem, 3.5vw); }
   .gm-console .small-ship-operations__card { padding: min(1rem, 16px); }
   .gm-console .small-ship-operations__card h3 { font-size: min(1rem, 6.5vw); }

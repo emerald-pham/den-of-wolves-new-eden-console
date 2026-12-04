@@ -22826,9 +22826,14 @@ export const jumpShip = onCall<{
             // #655 N1: a ship outside the paused part of a split fleet gets the
             // generic split pause, the same line as its banner, before any check
             // that would name the emergency or tell an awaiting decision from an offer.
-            const pausedShipIds = pursuitEmergencyPausedShipIds(session);
+            // #660: the window's own parts name the paused part, so a legacy window with
+            // no stored list, or an unreadable one, still holds the other part to it.
+            const parts = fleetGroups.docs.map((group) => fleetGroupRecord(group.data()));
+            const pausedShipIds = parts.every((part) => part !== undefined)
+              ? pursuitEmergencyPausedPartShipIds(emergencyWindow, parts, activeVesselIdsForSession(session))
+              : pursuitEmergencyPausedShipIds(session);
             if (pausedShipIds !== undefined && !pausedShipIds.includes(change.shipId)) {
-              requirePursuitEmergencyWindowAbsent(session);
+              requirePursuitEmergencyWindowAbsent(session, true);
             }
             // Review 6 N3: once offered, the facilitator has decided; only the offered jump remains.
             if (emergencyWindow.status === 'offered' && !change.emergency) {
