@@ -3273,7 +3273,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <p>Kick works only on a connected player.</p>
                 </section>;
               })()}
-              {/* #596 (596-A1): a range waits for an operator who still holds the console while offline. */}
+              {/* #596 (596-A1, 596-A2): a range waits for an offline operator while the server holds their seat. */}
               {wolfAttackState?.status === 'declared' &&
                 wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
                 wolfAttackState.decisionSummary.range.status === 'pending' &&
@@ -3290,13 +3290,11 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 return <section className="gm-event-alert" aria-label="Range waiting for an offline operator">
                   <p>Range waiting // {summary.range?.range.replace('-range', ' range')}</p>
                   <p>{names.join(' and ')}, the {operator}, holds the AEGIS Battle Sheet and is offline.</p>
-                  <p>The range waits for them to reconnect, so a dropped connection never costs the fleet its AEGIS
-                    weapons.</p>
-                  <p>If they have left the game, record them removed in Facilitator replacement roles, then assign
-                    them a replacement role. {summary.battleSheetOperator === 'admiral'
-                    ? 'The range then goes on without the AEGIS weapons.'
-                    : 'An Admiral seated aboard AEGIS then takes the Battle Sheet; with none, the range goes on ' +
-                      'without the AEGIS weapons.'}</p>
+                  <p>The range waits while the server still holds their seat, so a short drop never costs the fleet
+                    its AEGIS weapons.</p>
+                  {/* 596-A2: no remedy here; the server refuses a replacement once it released the seat. */}
+                  <p>If they do not reconnect, the server releases their seat within about a minute and the range goes
+                    on without the AEGIS weapons. The fleet, and the operator when they return, read why.</p>
                 </section>;
               })()}
               {wolfAttackState?.currentStep === 'targeting' && (
@@ -3311,6 +3309,25 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 changeKey={wolfDeclarationAnnouncementKey}
                 message={wolfDeclarationAnnouncement}
               />
+              {/* #596 (596-A1, 596-A2): the facilitator reads why the AEGIS weapons did or did not fire at each range. */}
+              {wolfAttackState && (() => {
+                const weapons = (wolfAttackState.memberResults ?? []).flatMap((row) => {
+                  if (typeof row !== 'object' || row === null) return [];
+                  const { sourceId, range, effect } = row as Record<string, unknown>;
+                  return sourceId === 'aegis-weapons' && typeof range === 'string' && typeof effect === 'string'
+                    ? [{ range, effect }] : [];
+                });
+                if (weapons.length === 0) return null;
+                return <section className="gm-event-alert" aria-label="AEGIS weapons at each range">
+                  <p>AEGIS weapons // committed</p>
+                  <ul>
+                    {weapons.map(({ range, effect }) => {
+                      const label = range.replace('-range', ' range');
+                      return <li key={range}>{label.charAt(0).toUpperCase() + label.slice(1)} // {effect}</li>;
+                    })}
+                  </ul>
+                </section>;
+              })()}
               {wolfAttackState && <GmWolfDecisionSummary
                 {...(wolfAttackState.decisionSummary ? { summary: wolfAttackState.decisionSummary } : {})}
                 currentStep={wolfAttackState.currentStep} players={allPlayers}
