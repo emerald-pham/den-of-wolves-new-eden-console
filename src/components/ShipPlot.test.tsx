@@ -405,3 +405,19 @@ it('names no part while the fleet is together (#655)', async () => {
   const effects = screen.getByRole('region', { name: /gm dradis effects/i });
   expect(effects).not.toHaveTextContent(/part of the fleet/i);
 });
+
+// #645 review F4: an ended role's console DRADIS has no ship to centre on (the Wolf Commander's console
+// falls back to the AEGIS). With positions withheld it marks no ship at its centre, compact or expanded,
+// so nothing sits under the reason; a console still waiting for its own ship's fix keeps its centre.
+it('marks no ship at the centre while an ended role\'s positions are withheld', async () => {
+  const user = userEvent.setup();
+  const { container, rerender } = render(
+    <ShipPlot hostile={false} aboard viewerId="aegis" requireLocalAuthority positionsWithheld />,
+  );
+  expect(container.querySelector('.contact-plot__origin')).toBeNull();
+  expect(screen.queryByText('AEGIS')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Zoom into DRADIS panel' }));
+  expect(container.querySelector('.contact-plot__origin')).toBeNull();
+  rerender(<ShipPlot hostile={false} aboard viewerId="aegis" requireLocalAuthority />);
+  expect(container.querySelector('.contact-plot__origin')).toHaveTextContent('AEGIS');
+});

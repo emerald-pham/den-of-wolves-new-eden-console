@@ -42,6 +42,7 @@ import { isSessionRoute, restoreSessionRoute } from '@/lib/sessionRoute';
 import { deliberateStationChoicePending, isStationPath, resetDeliberateStationChoice } from '@/lib/stationReselect';
 import { shouldLoadAwayMissionDiscardPanel } from '@/lib/awayMissionVisibility';
 import { createSessionListener, playerAuthorityKey, type PendingStationRelease } from '@/lib/sessionListener';
+import { hasEndedRole } from '../functions/src/endedRole';
 
 export { stationRoleFromPath } from '@/lib/sessionListener';
 
@@ -140,6 +141,9 @@ function AppRoutes() {
   const me = useSessionStore((state) => state.me);
   const requiresLocalDradis = me?.role === 'player' && session?.phase === 'active';
   const localDradisNavigation = useFleetGroupNavigation(requiresLocalDradis);
+  // #645 N8: an ended role gets no plot, so its console DRADIS says why.
+  const dradisPositionsWithheld = requiresLocalDradis && !!me &&
+    hasEndedRole({ replacementStatus: me.replacementStatus, replacementRoleId: me.replacementRoleId });
   const communicationError = useSessionStore((state) => state.communicationError);
   const sessionId = session?.id;
   const sessionClosed = session?.phase === 'closed';
@@ -287,6 +291,7 @@ function AppRoutes() {
         aboard={hasConsoleDradis(location.pathname)}
         viewerId={shipId}
         requireLocalAuthority={requiresLocalDradis}
+        positionsWithheld={dradisPositionsWithheld}
         localNavigation={localDradisNavigation}
         capybaraEnabled={session?.capybaraEnabled !== false}
         dioneEnabled={session?.dioneEnabled !== false}

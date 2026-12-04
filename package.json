@@ -1,7 +1,7 @@
 {
   "name": "den-of-wolves-new-eden-console",
   "private": true,
-  "version": "0.5.94",
+  "version": "0.5.95",
   "type": "module",
   "description": "Den of Wolves: New Eden Unofficial Companion Console",
   "engines": {
@@ -43,7 +43,7 @@
     "test:proof-population-alert": "node --test scripts/pc10-source-population-alert-consumer.test.mjs scripts/pc10-source-population-alert-consumer.browser.test.mjs",
     "test:font-consistency": "vitest run --project unit src/styles/aesthetic.test.ts",
     "test:typography:browser": "node scripts/test-typography-browser.mjs",
-    "test:console-text:browser": "npm run build && node --test scripts/console-large-text.browser.test.mjs",
+    "test:console-text:browser": "npm run build && node --test scripts/vite-cache-server.test.mjs scripts/console-large-text.browser.test.mjs",
     "test:console-notices:browser": "node --test scripts/console-notices.browser.test.mjs",
     "test:station-reselect:browser": "node --test scripts/station-reselect-notice.browser.test.mjs",
     "test:cycle-briefing:browser": "node scripts/test-cycle-briefing-render.mjs",

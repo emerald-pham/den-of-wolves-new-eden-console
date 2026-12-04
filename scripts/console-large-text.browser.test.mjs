@@ -5,14 +5,14 @@
 // measures real layout boxes in Chromium.
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {mkdir} from 'node:fs/promises';
 import {inflateSync} from 'node:zlib';
-import {join, resolve} from 'node:path';
+import {resolve} from 'node:path';
 import test, {after, before} from 'node:test';
-import {createServer, preview} from 'vite';
+import {preview} from 'vite';
 import {chromium, webkit} from 'playwright';
 import {optionalProofEngine} from './proof-tooling-browser-lifecycle.mjs';
+import {withViteCacheServer} from './vite-cache-server.mjs';
 import {READABLE_TEXT, measureWordBreaks, shownSplit, unhyphenatedSplits} from './large-text-measure.mjs';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
@@ -942,11 +942,13 @@ const panelsHarness = {
 // `sfMonoWidth` paints the monospace stack at SF Mono's advance, as withConsolePage does.
 // `engine` opens the page in another launched browser (real WebKit) instead of Chromium.
 async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sfMonoWidth = false, engine = browser}) {
-  const cacheDir = await mkdtemp(join(tmpdir(), 'large-text-panels-vite-'));
-  const devServer = await createServer({
-    configFile: resolve('vite.config.ts'), cacheDir, logLevel: 'error', plugins: [panelsHarness],
+  await withViteCacheServer('large-text-panels-vite-', {
+    configFile: resolve('vite.config.ts'), logLevel: 'error', plugins: [panelsHarness],
     server: {host: '127.0.0.1', port: 0, strictPort: false, hmr: false},
-  });
+  }, (devServer) => openHarnessPanel(devServer, scene, viewport, ready, check, {rootFontSize, sfMonoWidth, engine}));
+}
+
+async function openHarnessPanel(devServer, scene, viewport, ready, check, {rootFontSize, sfMonoWidth, engine}) {
   const context = await engine.newContext({viewport, deviceScaleFactor: 1, reducedMotion: 'reduce'});
   try {
     await devServer.listen();
@@ -993,7 +995,6 @@ async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sf
     assert.deepEqual(pageErrors, [], `${scene} raised page errors`);
   } finally {
     await context.close();
-    await devServer.close();
   }
 }
 
