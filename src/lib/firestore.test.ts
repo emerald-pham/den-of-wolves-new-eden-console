@@ -2777,6 +2777,13 @@ it('opens no brief listen on a Press claim for a player with no brief assignment
     latest('sessions/s1')?.next(pressSessionSnapshot('active', 102));
     listeners.player({ assignedRoleId: null, activeConsoleRoleId: 'press-officer', lastSeenAt: 'later' });
     expect(all(briefPath).length).toBe(listens + 1);
+
+    // #671 review S1: once the subscription is torn down (leaving the session, a session
+    // switch), a claim reply that lands late opens no brief listen that nothing would close.
+    stop();
+    stop = () => undefined;
+    reopenRoleBriefAfterPressClaim();
+    expect(all(briefPath).length).toBe(listens + 1);
   } finally {
     stop();
     restoreDoc();
