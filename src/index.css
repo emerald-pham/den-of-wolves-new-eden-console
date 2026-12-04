@@ -2030,6 +2030,11 @@ body {
   font: 0.66rem/1.45 var(--cic-mono);
 }
 
+/* Ticket 617: the escape-record repair hint, note and armed Repair button, and the crew's repair
+   line on the escape screen, each sit apart from what is above them. */
+.gm-escape-repair > * + * { margin-top: 0.5rem; }
+.escape-repair-notice { margin-top: 0.75rem; }
+
 .decision-attribution {
   display: grid;
   gap: 0.2rem;
