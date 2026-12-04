@@ -2183,3 +2183,57 @@ describe('#645 an ended role\'s own projection', () => {
     expect((read(groupPath) as StoredDocument).memberShipIds).toEqual(startBerths);
   });
 });
+
+// #666 review S1: a review-added characterization through the production export (not test-first).
+// A member's session view refreshes when its own record changes, so a clear marks every connected
+// member's record in the clear's own commit; a disconnected record and an exact replay stay untouched.
+describe('#666 cycle briefing clear marks connected members in its commit', () => {
+  beforeEach(() => mock.reset());
+
+  it('marks a connected member with the clear, never a disconnected one, and an exact replay writes nothing', async () => {
+    const composition = await composeProductionSession(8);
+    const sessionPath = `sessions/${composition.sessionId}`;
+    const pausedAt = ((read(sessionPath)?.turnPhase as StoredDocument).timerPause as StoredDocument).pausedAt;
+    const [clearer, absent, present] = composition.coreUids as [string, string, string];
+    mock.documents.set(`${sessionPath}/players/${absent}`, { ...read(`${sessionPath}/players/${absent}`), connected: false });
+    const clear = request({ sessionId: composition.sessionId, expectedCycle: 1, expectedPausedAt: pausedAt,
+      requestId: 'review-666-s1-clear' }, clearer);
+
+    // The state the clear's own transaction commits, before anything the call might do afterwards.
+    const commitTransaction = mock.runTransaction.getMockImplementation()!;
+    let atCommit: { hold: unknown; present: unknown; clearer: unknown; absent: unknown } | undefined;
+    mock.runTransaction.mockImplementationOnce(async (callback) => {
+      const result = await commitTransaction(callback);
+      atCommit = {
+        hold: read(`${sessionPath}/turnInterstitials/1`)?.status,
+        present: read(`${sessionPath}/players/${present}`)?.cycleBriefingCleared,
+        clearer: read(`${sessionPath}/players/${clearer}`)?.cycleBriefingCleared,
+        absent: read(`${sessionPath}/players/${absent}`)?.cycleBriefingCleared,
+      };
+      return result;
+    });
+    await expect(clearTurnAdvanceInterstitial.run(clear)).resolves.toMatchObject({ status: 'cleared', cycle: 1 });
+    expect(atCommit).toEqual({ hold: 'cleared', present: { cycle: 1, pausedAt }, clearer: { cycle: 1, pausedAt },
+      absent: undefined });
+    expect(read(`${sessionPath}/players/${absent}`)?.cycleBriefingCleared).toBeUndefined();
+
+    // An exact replay, and a second member's clear of the same hold, answer with the first clear and write nothing.
+    const stored = JSON.stringify([...mock.documents.entries()]);
+    for (const again of [clear, request({ sessionId: composition.sessionId, expectedCycle: 1, expectedPausedAt: pausedAt,
+      requestId: 'review-666-s1-second-member' }, present)]) {
+      const written: string[] = [];
+      mock.runTransaction.mockImplementationOnce(async (callback) => commitTransaction(async (tx) => {
+        const inner = tx as Record<'get' | 'set' | 'create' | 'update' | 'delete', (target: { path: string }, ...rest: unknown[]) => unknown>;
+        const recorded = (name: 'set' | 'create' | 'update' | 'delete') => (target: { path: string }, ...rest: unknown[]) => {
+          written.push(`${name} ${target.path}`);
+          return inner[name](target, ...rest);
+        };
+        return callback({ ...inner, set: recorded('set'), create: recorded('create'), update: recorded('update'),
+          delete: recorded('delete') });
+      }));
+      await expect(clearTurnAdvanceInterstitial.run(again)).resolves.toMatchObject({ status: 'cleared', cycle: 1 });
+      expect(written).toEqual([]);
+    }
+    expect(JSON.stringify([...mock.documents.entries()])).toBe(stored);
+  });
+});
