@@ -22,3 +22,24 @@ it('says why there are no ship positions when the member\'s role no longer serve
  rerender(<ShipPlot hostile={false} aboard viewerId="aegis" requireLocalAuthority />);
  expect(screen.queryByText(/Your role no longer serves a ship/)).not.toBeInTheDocument();
 });
+// #645 review F2: SP-O2 lets a taxi passenger's console read the plot of the part they stand with. The
+// console stays their own role's (645-SP-O2), so its DRADIS is still the console ship's, and that ship is
+// not in the plot's part. It has no local fix: the DRADIS says so and why, and does not call an empty
+// plot around the console ship a local plot.
+it('says the console ship has no local fix when the plot is of a part that does not hold it',()=>{
+ const fleet2={groupId:'fleet-2',sampledAt,navigationRevision:4,fleetPartitionRevision:1,
+  ships:[{shipId:'shepherd',fleetGroupId:'fleet-2',coordinate:'1413'},{shipId:'quellon',fleetGroupId:'fleet-2',coordinate:'1413'}],
+  transits:[]};
+ const {rerender}=render(<ShipPlot hostile={false} aboard viewerId="aegis" requireLocalAuthority localNavigation={fleet2} />);
+ expect(screen.getByRole('status')).toHaveTextContent('Local fix unavailable. The AEGIS is not in your part of the fleet.');
+ expect(screen.queryByText('DRADIS // LOCAL PLOT')).not.toBeInTheDocument();
+ expect(screen.queryByText('SHEPHERD')).not.toBeInTheDocument();
+ rerender(<ShipPlot hostile={false} aboard viewerId="aegis" requireLocalAuthority localNavigation={fleet2} expanded onExpandedChange={()=>undefined} />);
+ expect(screen.getByRole('status')).toHaveTextContent('Local fix unavailable. The AEGIS is not in your part of the fleet.');
+ expect(screen.queryByText('DRADIS // ORIENTATION LOCKED')).not.toBeInTheDocument();
+ expect(screen.queryByText('GALACTIC COORDINATES')).not.toBeInTheDocument();
+ rerender(<ShipPlot hostile={false} aboard viewerId="shepherd" requireLocalAuthority localNavigation={fleet2} />);
+ expect(screen.getByText('DRADIS // LOCAL PLOT')).toBeInTheDocument();
+ expect(screen.queryByText(/not in your part of the fleet/)).not.toBeInTheDocument();
+ expect(screen.getByText('QUELLON')).toBeInTheDocument();
+});
