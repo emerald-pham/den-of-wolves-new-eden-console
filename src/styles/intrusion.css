@@ -497,7 +497,8 @@
   /* Paint the blue envelope to the physical edges; inset content, not its ground. */
   padding: 0;
   background: var(--cic-panel);
-  pointer-events: none;
+  /* The held screen is opaque: it takes the taps and scrolls itself rather than passing them to the hidden console. */
+  pointer-events: auto;
 }
 .turn-interstitial-layout > .intrusion--fleet {
   position: relative;
@@ -505,6 +506,7 @@
   grid-row: 1;
   grid-column: 1;
   min-height: 0;
+  pointer-events: auto;
   padding: max(0.5rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
     0.5rem max(1rem, env(safe-area-inset-left));
   overflow-y: auto;
