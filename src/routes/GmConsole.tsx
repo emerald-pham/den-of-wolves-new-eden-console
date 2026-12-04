@@ -3306,7 +3306,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 wolfAttackState.pendingAegisBoardingReroll && (() => {
                 const operatorRole = wolfAttackState.decisionSummary?.battleSheetOperator ?? 'executive-officer';
                 const operator = operatorRole === 'admiral' ? 'Admiral' : 'Executive Officer';
+                // The server's reroll actor also has no pending re-role and is not fleeing (#596 review N1).
                 const holder = allPlayers.find((player) => player.role === 'player' && !player.replacementRoleId &&
+                  !player.replacementStatus && !player.escapeState && !player.escapeStateMalformed &&
                   (player.assignedRoleId ?? player.seatId) === operatorRole);
                 if (!holder) return null;
                 // The server stops waiting once it opened the seat of an operator whose lease lapsed (596-A3).
