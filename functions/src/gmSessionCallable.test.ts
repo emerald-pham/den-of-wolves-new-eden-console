@@ -27,6 +27,7 @@ const mock = vi.hoisted(() => {
   };
 
   const documents = new Map<string, StoredDocument>();
+  const state = { firestoreSnapshotShape: false };
   const documentId = (path: string) => path.split('/').at(-1) ?? '';
   const directUpdate = vi.fn(async (target: Ref, fields: StoredDocument) => {
     documents.set(target.path, { ...(documents.get(target.path) ?? {}), ...fields });
@@ -39,8 +40,26 @@ const mock = vi.hoisted(() => {
     update: async (fields) => directUpdate(ref(path), fields),
     delete: async () => { documents.delete(path); },
   });
+  /**
+   * Snapshots shaped like the Admin SDK's (#672, after #669's fake): `id`, `ref`, `exists`, `data()` and
+   * `get()` live on the prototype, so a spread copy of one keeps none of them.
+   */
+  class AdminSdkShapedSnapshot {
+    readonly #target: Ref;
+    readonly #fields: StoredDocument | undefined;
+    constructor(target: Ref, fields: StoredDocument | undefined) {
+      this.#target = target;
+      this.#fields = fields;
+    }
+    get id() { return this.#target.id; }
+    get ref() { return this.#target; }
+    get exists() { return this.#fields !== undefined; }
+    data() { return this.#fields; }
+    get(field: string) { return this.#fields?.[field]; }
+  }
   const snapshot = (target: Ref) => {
     const fields = documents.get(target.path);
+    if (state.firestoreSnapshotShape) return new AdminSdkShapedSnapshot(target, fields);
     return {
       exists: fields !== undefined,
       id: target.id,
@@ -48,6 +67,17 @@ const mock = vi.hoisted(() => {
       get: (field: string) => fields?.[field],
       data: () => fields,
     };
+  };
+  /** Like the Admin SDK without `ignoreUndefinedProperties`, refuse to save an `undefined` value. */
+  const refuseUndefined = (value: unknown, field: string): void => {
+    if (!state.firestoreSnapshotShape) return;
+    if (value === undefined) {
+      throw new Error(`Cannot use "undefined" as a Firestore value (found in field "${field}").`);
+    }
+    if (Array.isArray(value)) value.forEach((entry, index) => refuseUndefined(entry, `${field}.${index}`));
+    else if (typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype) {
+      for (const [key, entry] of Object.entries(value)) refuseUndefined(entry, field ? `${field}.${key}` : key);
+    }
   };
   const query = (
     path: string,
@@ -88,9 +118,11 @@ const mock = vi.hoisted(() => {
   const get = vi.fn(async (target: Ref | Query) =>
     'query' in target ? querySnapshot(target) : snapshot(target));
   const update = vi.fn((target: Ref, fields: StoredDocument) => {
+    refuseUndefined(fields, '');
     documents.set(target.path, { ...(documents.get(target.path) ?? {}), ...fields });
   });
   const set = vi.fn((target: Ref, fields: StoredDocument) => {
+    refuseUndefined(fields, '');
     documents.set(target.path, { ...fields });
   });
   const remove = vi.fn((target: Ref) => { documents.delete(target.path); });
@@ -131,6 +163,7 @@ const mock = vi.hoisted(() => {
 
   return {
     documents,
+    state,
     authRevoked: false,
     directUpdate,
     get,
@@ -255,6 +288,7 @@ function request<T extends Record<string, unknown>>(data: T, uid = 'u1') {
 
 beforeEach(() => {
   mock.authRevoked = false;
+  mock.state.firestoreSnapshotShape = false;
   mock.documents.clear();
   mock.directUpdate.mockClear();
   mock.get.mockClear();
@@ -714,6 +748,45 @@ describe('GM instance ownership', () => {
       sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'bridge', responsibility: 'main',
       requestId: 'responsibility-share-target', expectedSetupRevision: 0, mode: 'share',
     }))).rejects.toMatchObject({ code: 'failed-precondition' });
+  });
+
+  // #672: with the Admin SDK's snapshots, the reply's coverage was built from spread copies of the instance
+  // snapshots, which keep no `id`, so the receipt write refused `undefined` and every committed call failed
+  // in production. A GM shares a lane, the call commits, and the reply and both stored receipts name the
+  // real facilitator instances. A player who is not a GM is still refused without any write.
+  it('commits a shared responsibility whose reply and stored receipts name the real instances (Admin SDK-shaped snapshots)', async () => {
+    session({ phase: 'lobby', setupRevision: 0, configurationLocked: false });
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    player('u3');
+    instance('bridge', 'u1', { responsibilities: ['main', 'assistant'], responsibility: 'main' });
+    instance('tablet', 'u2', { responsibilities: [] });
+    mock.state.firestoreSnapshotShape = true;
+    const command = {
+      sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'tablet', responsibility: 'main' as const,
+      requestId: 'responsibility-admin-shape', expectedSetupRevision: 0, mode: 'share' as const,
+    };
+    const coverage = { main: ['bridge', 'tablet'], assistant: ['bridge'] };
+
+    await expect(setFacilitatorResponsibility.run(request(command, 'u3'))).rejects.toMatchObject({
+      code: 'permission-denied',
+    });
+    expect(read('sessions/s1')).toMatchObject({ setupRevision: 0 });
+    expect(read('sessions/s1/commandReceipts/responsibility-admin-shape')).toBeUndefined();
+
+    await expect(setFacilitatorResponsibility.run(request(command))).resolves.toEqual({
+      status: 'committed', requestId: 'responsibility-admin-shape', setupRevision: 1,
+      responsibilities: ['main', 'assistant'], coverage,
+    });
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ responsibilities: ['main'] });
+    expect(read('sessions/s1/commandReceipts/responsibility-admin-shape'))
+      .toMatchObject({ result: expect.objectContaining({ coverage }) });
+    expect(read('sessions/s1/gmResponsibilityRequests/responsibility-admin-shape'))
+      .toMatchObject({ reply: expect.objectContaining({ coverage }) });
+
+    await expect(setFacilitatorResponsibility.run(request(command))).resolves.toMatchObject({
+      status: 'replayed', setupRevision: 1, coverage,
+    });
   });
 
   it('does not assign an optional lane to a stale GM instance', async () => {
