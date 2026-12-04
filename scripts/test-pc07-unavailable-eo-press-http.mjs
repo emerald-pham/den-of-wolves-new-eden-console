@@ -165,15 +165,34 @@ try {
   // The Admiral leaves the AEGIS console: Command and Control is unavailable and targeting completes.
   await command(admiral, 'refreshPresence', { activeConsoleRoleId: null });
   await until(state => state?.currentStep !== 'targeting', 'targeting completion without the Battle Sheet operator');
-  // #530: a range keeps waiting for a current Battle Sheet operator who is away from the console, as it
-  // does for every entitled source holder; only an absent operator makes the AEGIS weapons unavailable.
-  // The facilitator removes the Admiral from the session, so no one can operate the Battle Sheet.
-  await command(gm, 'kickPlayer', { instanceId, targetUid: admiral.localId, requestId: randomUUID() });
+  // #596 (596-A1): each range reads the Battle Sheet operator as targeting does, so with the Admiral's
+  // console released every charged AEGIS range is unavailable and the attack goes on with no facilitator step.
   await until(state => state?.currentStep === 'boarding' || state?.status === 'resolved', 'automatic ranges and boarding');
+  let admiralReturned = false;
   for (let i = 0; i < 150 && (await stateRef.get()).get('status') !== 'resolved'; i++) {
     const state = (await stateRef.get()).data();
     const pending = state.decisionSummary?.boarding?.targets?.find(choice => choice.status === 'pending' && !state.boardingDefenceChoices?.[choice.targetShipId]);
-    if (!pending) { await new Promise(resolve => setTimeout(resolve, 250)); continue; }
+    if (!pending) {
+      // R2: the AEGIS boarding reroll still waits for the seated Admiral off the console (596-A1 covers
+      // the ranges only). As at the table, the Admiral comes back to the Battle Sheet and passes it.
+      if (!admiralReturned && state.decisionSummary?.boarding?.status === 'resolved' &&
+          state.boardingLockedDefence?.some(entry => entry.target === 'aegis')) {
+        admiralReturned = true;
+        await command(admiral, 'refreshPresence', { activeConsoleRoleId: 'admiral' });
+        let reroll = await command(admiral, 'getWolfBoardingSpecialChoice');
+        for (let wait = 0; wait < 40 && reroll.reason === 'automatic-progress-pending'; wait++) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          reroll = await command(admiral, 'getWolfBoardingSpecialChoice');
+        }
+        assert.equal(reroll.choice?.kind, 'reroll', 'The returning Admiral is offered the AEGIS boarding reroll.');
+        assert.equal(reroll.choice?.source, 'aegis', 'The returning Admiral is offered the AEGIS boarding reroll.');
+        await command(admiral, 'commitWolfBoardingSpecialChoice', { requestId: randomUUID(), expectedTurn: 2,
+          expectedRevision: reroll.revision, choice: { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: [] } });
+        checks.returningAdmiralPassesAegisBoardingReroll = true;
+        continue;
+      }
+      await new Promise(resolve => setTimeout(resolve, 250)); continue;
+    }
     const actor = f.players.find(actor => pending.actors.some(candidate => candidate.uid === actor.localId));
     assert.ok(actor, 'A current printed crew owns boarding.');
     const choice = await command(actor, 'getWolfBoardingDefenceChoice');
@@ -188,6 +207,8 @@ try {
   assert.ok(published, 'Automatic unavailable results must publish a member view.');
   assert.equal(published.status, 'resolved');
   assert.equal(published.results.filter(result => result.effect.includes('unavailable')).length, 3);
+  assert.equal(published.results.filter(result => result.effect.includes('the Admiral left the AEGIS console')).length, 3,
+    'Each unavailable range tells the fleet the Admiral left the console.');
   checks.allUnavailableChargedRangesPublishAndCompleteBoarding = true;
   const finalSession = (await session.get()).data();
   assert.equal(finalState.airspaceLocked, false);
@@ -200,12 +221,45 @@ try {
   const replay = (await session.get()).data();
   assert.deepEqual({ phase: replay.turnPhase, damage: replay.shipDamage, resources: replay.shipResources, population: replay.shipSurvivors }, once);
   checks.unavailableAttackReducesOnceAndRestoresSharedClockPressAndMovement = true;
-  await command(press, 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId: 'snn-press-shuttle', destinationShipId: 'quellon',
-    expectedControlRevision: finalSession.shuttleControl['snn-press-shuttle'].revision, expectedCycle: 2 });
-  checks.normalPressMovementAcceptedAfterUnavailableAttack = true;
+  // The attack's dice may destroy the ship the Press shuttle is docked to. The table then sees the
+  // Press Officer flee with the shuttle they hold: it is retained from the wreck, docked nowhere, and
+  // cannot depart from the destroyed ship. Otherwise the Press moves normally to another living ship.
+  const pressDock = (finalSession.shuttleDockings ?? []).find(docking => docking.shuttleId === 'snn-press-shuttle');
+  const pressRetained = finalSession.retainedShuttles?.['snn-press-shuttle'];
+  checks.pressHostAfterAttack = pressRetained
+    ? { retainedFrom: pressRetained.destroyedHostShipId, destroyed: finalSession.shipDamage?.[pressRetained.destroyedHostShipId]?.destroyed === true }
+    : { dockedAt: pressDock?.shipId ?? null };
+  if (pressRetained) {
+    assert.equal(pressDock, undefined, 'A shuttle retained from a destroyed host is docked nowhere.');
+    assert.equal(pressRetained.holderUid, press.localId, 'The Press Officer keeps the shuttle they hold.');
+    assert.equal(finalSession.shipDamage?.[pressRetained.destroyedHostShipId]?.destroyed, true, 'Its host was destroyed.');
+    const shown = await page.evaluate(async () => {
+      const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+      const s = useSessionStore.getState().session;
+      return { retained: s?.retainedShuttles?.['snn-press-shuttle'] ?? null,
+        docked: (s?.shuttleDockings ?? []).some(docking => docking.shuttleId === 'snn-press-shuttle') };
+    });
+    assert.equal(shown.retained?.destroyedHostShipId, pressRetained.destroyedHostShipId,
+      "The Press Officer's own device shows the shuttle retained from the destroyed host.");
+    assert.equal(shown.docked, false);
+    const refused = await call(press, 'requestShuttleDeparture', { sessionId, requestId: randomUUID(), shuttleId: 'snn-press-shuttle',
+      destinationShipId: 'quellon', expectedControlRevision: finalSession.shuttleControl['snn-press-shuttle'].revision, expectedCycle: 2 });
+    assert.notEqual(refused.status, 200, 'A shuttle retained from a destroyed host has no dock to depart from.');
+    assert.match(String(refused.error?.message), /no legal local origin dock/);
+    checks.pressShuttleRetainedFromDestroyedHostRefusesDeparture = true;
+  } else {
+    const group = (await db.collection(`sessions/${sessionId}/fleetGroups`).get()).docs
+      .map(doc => doc.data()).find(entry => entry.vesselIds?.includes(pressDock?.shipId));
+    const destination = ['quellon', ...(group?.vesselIds ?? [])].find(shipId => shipId !== pressDock?.shipId &&
+      group?.vesselIds?.includes(shipId) && finalSession.shipDamage?.[shipId]?.destroyed !== true);
+    assert.ok(destination, 'The Press shuttle has a living ship to move to.');
+    await command(press, 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId: 'snn-press-shuttle', destinationShipId: destination,
+      expectedControlRevision: finalSession.shuttleControl['snn-press-shuttle'].revision, expectedCycle: 2 });
+    checks.normalPressMovementAcceptedAfterUnavailableAttack = true;
+  }
   await writeFile(evidencePath, JSON.stringify({ kind: 'normal-authenticated-local-emulator-http-ui-unavailable-eo-and-press',
     sourceCommit: process.env.PC07_SOURCE_COMMIT, checks, actions, ordinaryRoster: 8, independentPress: true,
-    fixtureChanges: ['disposable clock deadlines only'], normalFacilitatorDecisions: ['scoped AEGIS console grant', 'early cycle advancement', 'audited damage correction if required', 'Admiral removed after targeting'],
+    fixtureChanges: ['disposable clock deadlines only'], normalFacilitatorDecisions: ['scoped AEGIS console grant', 'early cycle advancement', 'audited damage correction if required'],
     preparedScene: false, productionGameplay: false, identitiesRetained: false, completedAt: new Date().toISOString() }, null, 2) + '\n');
   console.log('Normal unavailable EO attack and Press UI movement proof passed.');
 } catch (error) {

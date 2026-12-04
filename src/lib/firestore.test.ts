@@ -4024,6 +4024,39 @@ it('strictly parses the private GM decision summary and rejects unknown decision
   expect(onState).toHaveBeenLastCalledWith(null);
 });
 
+// #596 review S1: a real emulator attack showed the facilitator no attack state
+// at all. The server's staged receipt names the attacked group's pursuit
+// (`targetGroupId`, `targetGroupValue`; functions/src/index.ts), never the
+// `groupValues` map this parser required, so every live attack was dropped.
+it.each(['pre-target-force-field', 'targeting'] as const)(
+  'delivers a live %s stage whose pursuit names the attacked group, as the server writes it (#596)', (step) => {
+    const { callbacks } = captureSessionListener();
+    const onState = vi.fn();
+    subscribeGmWolfAttackState('s1', onState);
+    const composition = firstTurnWolfAttackComposition();
+    const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+    const receipt = {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 2, step,
+      generatedAt: '2026-12-04T18:39:14.516Z',
+      pursuitPressure: { navigationRevision: 2, targetGroupId: 'fleet-1', targetGroupValue: 4 },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      ...(step === 'pre-target-force-field'
+        ? { targetRing: [...targetRing] }
+        : { targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0) }),
+    };
+    callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+      type: 'wolf-attack-state', status: 'declared', turn: 2, revision: 4, preparationRevision: 1,
+      currentStep: step === 'pre-target-force-field' ? 'targeting' : 'long-range',
+      deadlineAt: '2026-12-04T19:00:00.000Z', airspaceLocked: true,
+      parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-live', memberResults: [],
+      preparation: { turn: 2, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+        targetAssignments: [], modifiers: [], notes: '' },
+      calculationReceipt: receipt,
+    }) });
+
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ attackId: 'wolf-attack-live', revision: 4 }));
+  });
+
 it('#611 delivers the server attack hold, its step and its remedy to the private GM state', () => {
   const { callbacks } = captureSessionListener();
   const onState = vi.fn();
