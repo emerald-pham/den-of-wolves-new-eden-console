@@ -7272,7 +7272,8 @@ export const startGame = onCall<{
   let candidateMissionDeck: MissionDeckState | undefined;
 
   return db.runTransaction(async (tx) => {
-    const [authority, players, instances, seats, secrets, craftOwnershipManifest, census, missionDeckSnapshot, storedGroup] = await Promise.all([
+    const [authority, players, instances, seats, secrets, craftOwnershipManifest, census, missionDeckSnapshot, storedGroup,
+      storedNavigation] = await Promise.all([
       readFacilitatorActor(tx, start.sessionId, uid, start.instanceId),
       tx.get(playersRef),
       tx.get(instancesRef),
@@ -7282,6 +7283,7 @@ export const startGame = onCall<{
       tx.get(censusRef),
       tx.get(missionDeckRef),
       tx.get(fleetGroupRefForStart),
+      tx.get(navigationStateRef(start.sessionId)),
     ]);
     const { reply: startReply } = await runCommandReceipt(tx, db, {
       ...startCommand(authority),
@@ -7547,6 +7549,31 @@ export const startGame = onCall<{
             updatedAt: FieldValue.serverTimestamp(),
           }, { merge: true });
         }
+        // CB-O1: then publish every member's full starting projection from the starting berths, as a
+        // resume would, so each cast player reads their ship's navigation from cycle 1. It is the
+        // last write to each projection.
+        let storedStartNavigation: NavigationState;
+        try { storedStartNavigation = navigationStateForSession(storedNavigation, authority.session, lockedSetup.activeVesselIds); }
+        catch { throw commandError('failed-precondition', 'Start blocked: navigation.', 'conflict'); }
+        const { pursuitGroupDistances: creditedDistances, pursuitGroupChanges: recordedChanges, ...startNavigationFields } =
+          storedStartNavigation;
+        void creditedDistances;
+        void recordedChanges;
+        const rawStartNavigationRevision = storedNavigation.get('revision');
+        publishDiscoveryProjections(
+          writes, start.sessionId, players.docs, { ...startNavigationFields, pursuitGroups: initialPursuitGroups },
+          typeof rawStartNavigationRevision === 'number' && Number.isSafeInteger(rawStartNavigationRevision) &&
+            rawStartNavigationRevision >= 0 ? rawStartNavigationRevision : 0,
+          sessionPursuitChart(authority.session), [initialGroup], false,
+          {
+            sessionSnapshot: authority.session,
+            navigationSnapshot: storedNavigation,
+            fleetGroupSnapshots: [transactionDocumentSnapshot(initialGroup.id,
+              `sessions/${start.sessionId}/fleetGroups/${initialGroup.id}`, { ...initialGroup })],
+          },
+          undefined,
+          { window: undefined },
+        );
         const gmUids = [...new Set(effectiveLiveGmInstances
           .map((instance) => instance.uid))];
         const serverTime = new Date().toISOString();
