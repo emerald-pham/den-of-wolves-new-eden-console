@@ -40,6 +40,12 @@ function isLiveDialogFocus(element: Element | null): boolean {
   return isLiveFocus(element) && Boolean(element?.closest('[role="dialog"], [role="alertdialog"]'));
 }
 
+/** A modal dialog still usable above the hold, such as the code of conduct, outside the hold itself. */
+function liveModalOutside(layout: Element | null): boolean {
+  return [...document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')]
+    .some((modal) => modal.isConnected && !modal.closest('[inert]') && !layout?.contains(modal));
+}
+
 /** Give focus to the routed screen's heading, as a landmark, when nothing else can take it. */
 function focusConsoleLandmark(): void {
   const landmark = [...document.querySelectorAll<HTMLElement>('main h1, main h2'), ...document.querySelectorAll<HTMLElement>('main')]
@@ -322,14 +328,17 @@ export default function TurnStartAnnouncement() {
     const active = document.activeElement;
     if (!focusBeforeHold.current && !(active && layout?.contains(active))) focusBeforeHold.current = active ?? document.body;
     const focusHold = () => (canClearBriefing ? clearButton.current : holdNotice.current)?.focus();
-    if (!isLiveDialogFocus(active)) {
+    // WebKit does not focus a clicked checkbox or button, so focus can sit on the page body while
+    // a modal such as the code of conduct is still open: keep waiting until that modal closes.
+    if (!isLiveDialogFocus(active) && !liveModalOutside(layout)) {
       if (!(active && layout?.contains(active))) focusHold();
       return;
     }
     const observer = new MutationObserver(() => {
       const current = document.activeElement;
       if (current && layout?.contains(current)) { observer.disconnect(); return; }
-      if (isLiveDialogFocus(current) || isLiveFocus(current)) return;
+      if (isLiveDialogFocus(current) || liveModalOutside(layout)) return;
+      if (isLiveFocus(current)) return;
       observer.disconnect();
       focusHold();
     });
