@@ -1354,8 +1354,10 @@ describe('a Press claimed after the start', () => {
     expect(read('sessions/s1/loyaltyCensus/current')).toBeUndefined();
   });
 
-  it('deals no brief for a Press claimed before the start, which the start deals', async () => {
-    startedSession({ phase: 'lobby', currentTurn: 0, turnPhase: null });
+  // Base-versus-fixed characterization: briefing was added beside lobby after
+  // review (N3); the start overwrites any brief, so only a started game deals.
+  it.each(['lobby', 'casting', 'briefing'])('deals no brief for a Press claimed in %s, which the start deals', async (phase) => {
+    startedSession({ phase, currentTurn: 0, turnPhase: null });
     player();
 
     await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
@@ -1412,6 +1414,46 @@ describe('a Press claimed after the start', () => {
     });
     expect(read(PRESS_BRIEF_PATH)).toEqual(holderBrief);
     expect(read('sessions/s1/secrets/loyalty-u2')).toBeUndefined();
+  });
+
+  // Base-versus-fixed characterization (review SF1, mutant M1b): the deal goes
+  // to the caller, never to the session's recorded holder. Base deals nothing.
+  it('deals the claimant their own brief when taking over from a lapsed holder, and leaves that holder\'s brief alone', async () => {
+    startedSession({ pressHolderUid: 'u2' });
+    player();
+    // The recorded holder's connection lapsed without a disconnect call.
+    livePlayer('u2', { activeConsoleRoleId: 'press-officer', connected: false });
+    const lapsedBrief = {
+      type: 'role-brief', sessionId: 's1', assignmentUid: 'u2', visibleToUids: ['u2'],
+      roleId: 'press-officer', text: 'DEALT_AT_START', setupRevision: 3,
+    };
+    put('sessions/s1/roleBriefs/u2', lapsedBrief);
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+
+    expect(read('sessions/s1')?.pressHolderUid).toBe('u1');
+    expect(read('sessions/s1/players/u2')).toMatchObject({ activeConsoleRoleId: null });
+    expect(read(PRESS_BRIEF_PATH)).toMatchObject({
+      roleId: 'press-officer', assignmentUid: 'u1', visibleToUids: ['u1'], setupRevision: 4,
+    });
+    expect(read('sessions/s1/roleBriefs/u2')).toEqual(lapsedBrief);
+    expect(read('sessions/s1/secrets/loyalty-u1')).toBeUndefined();
+  });
+
+  // Base-versus-fixed characterization (review SF1, mutant M6): a Capybara
+  // game's late brief carries the Capybara common rules. Base deals nothing.
+  it('deals a late Press Officer in a Capybara game the Capybara common rules', async () => {
+    const roster = recommendedRoleIds(20);
+    startedSession({ expansion: 'capybara', playerCount: roster.length, activeRoleIds: [...roster] });
+    player();
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+
+    const brief = read(PRESS_BRIEF_PATH);
+    expect(brief).toMatchObject({ roleId: 'press-officer', assignmentUid: 'u1' });
+    expect(brief?.commonRules).toBe(
+      `${COMMON_ROLE_RULES} In the Capybara expansion, Wolf targeting uses a d8: 7 targets Capybara and 8 is rerolled; Scrap is a Capybara-only resource used by its ship and shuttles.`,
+    );
   });
 });
 
