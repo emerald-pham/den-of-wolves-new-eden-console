@@ -3273,6 +3273,32 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <p>Kick works only on a connected player.</p>
                 </section>;
               })()}
+              {/* #596 (596-A1): a range waits for an operator who still holds the console while offline. */}
+              {wolfAttackState?.status === 'declared' &&
+                wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
+                wolfAttackState.decisionSummary.range.status === 'pending' &&
+                wolfAttackState.decisionSummary.range.reason === undefined &&
+                (wolfAttackState.decisionSummary.range.actionCount ?? 0) > 0 &&
+                wolfAttackState.decisionSummary.range.actors.length > 0 &&
+                wolfAttackState.decisionSummary.range.actors.every((actor) => !actor.connected) && (() => {
+                const summary = wolfAttackState.decisionSummary;
+                const operator = summary.battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer';
+                const names = (summary.range?.actors ?? []).map((holder) => {
+                  const displayName = allPlayers.find((player) => player.uid === holder.uid)?.displayName;
+                  return displayName ? normalizeDisplayName(displayName) : 'Assigned player';
+                });
+                return <section className="gm-event-alert" aria-label="Range waiting for an offline operator">
+                  <p>Range waiting // {summary.range?.range.replace('-range', ' range')}</p>
+                  <p>{names.join(' and ')}, the {operator}, holds the AEGIS Battle Sheet and is offline.</p>
+                  <p>The range waits for them to reconnect, so a dropped connection never costs the fleet its AEGIS
+                    weapons.</p>
+                  <p>If they have left the game, record them removed in Facilitator replacement roles, then assign
+                    them a replacement role. {summary.battleSheetOperator === 'admiral'
+                    ? 'The range then goes on without the AEGIS weapons.'
+                    : 'An Admiral seated aboard AEGIS then takes the Battle Sheet; with none, the range goes on ' +
+                      'without the AEGIS weapons.'}</p>
+                </section>;
+              })()}
               {wolfAttackState?.currentStep === 'targeting' && (
                 <WolfAttackRecoveryControl available={wolfStageAdvanceAvailable} busy={wolfStageAdvanceMutation}
                   reason={wolfRecoveryReason} confirmed={wolfRecoveryConfirmed}
