@@ -23,6 +23,9 @@
   --cic-ember: #ff6a4f;
   --cic-blood: #6d120e;
   --cic-scream: #ffd9d0;
+  /* Threat red as small text: the danger hue lifted a fifth toward scream reads about 5.4:1 on the
+     dark panels, where the raw danger red reads 4.4:1 (ticket 617). */
+  --cic-danger-text: color-mix(in srgb, var(--cic-danger) 80%, var(--cic-scream));
 
   /* Faction markings. Sampled from the supplied flag artwork and confined to
      ship identity and friendly contact returns. */
@@ -41,6 +44,8 @@
   --cic-dradis-white: #ffffff;
 
   --cic-rule: #5c3312;
+  /* A text field's edge: at least 3:1 against the panels, unlike --cic-amber-dim and --cic-rule (issue 666, N11). */
+  --cic-field-rule: color-mix(in srgb, var(--cic-amber) 70%, var(--cic-void));
   /* Apple platforms carry none of SFMono-Regular, Consolas or Liberation Mono:
      ui-monospace (SF Mono in Safari) and Menlo keep them off Courier. */
   --cic-mono: ui-monospace, Menlo, "SFMono-Regular", Consolas, "Liberation Mono", monospace;

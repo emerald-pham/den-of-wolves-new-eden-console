@@ -4,7 +4,7 @@ import { normalizeCommandError } from '@/lib/commandErrors';
 import { beginOpenAirspacePhase } from '@/lib/sessionService';
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
-import type { WolfAttackMemberView } from '@/types/game';
+import type { FleetTickerMessage, GameSession, WolfAttackMemberView } from '@/types/game';
 
 /**
  * A failed handoff retries with bounded backoff (5 s, 10 s, 20 s, 40 s, then 60 s)
@@ -52,18 +52,23 @@ export default function TurnPhaseCoordinator() {
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | undefined;
-    currentAttack.current = null;
-    setAttack(null);
+    // #530: an empty view (a cached snapshot, a reopened listener or a reconnect) is not news
+    // that a declared attack ended, and its hold still refuses the handoff. A declared view for
+    // this session stays until a newer view replaces it; the attack's resolution lifts the airspace.
+    const settle = (view: WolfAttackMemberView | null) => {
+      const next = view?.sessionId === sessionId ? view : null;
+      const held = currentAttack.current;
+      currentAttack.current = next ?? (held && held.sessionId === sessionId && held.status === 'declared' ? held : null);
+      setAttack(currentAttack.current);
+    };
+    settle(null);
     if (sessionId && actorUid && connection === 'live') {
       void import('@/lib/firestore').then(({ subscribeWolfAttackMemberView }) => {
         if (active) unsubscribe = subscribeWolfAttackMemberView(sessionId, view => {
-          if (active) {
-            currentAttack.current = view?.sessionId === sessionId ? view : null;
-            setAttack(currentAttack.current);
-          }
+          if (active) settle(view);
         });
       }).catch(() => {
-        if (active) { currentAttack.current = null; setAttack(null); }
+        if (active) settle(null);
       });
     }
     return () => {
@@ -80,8 +85,8 @@ export default function TurnPhaseCoordinator() {
     setExhaustedKey(null);
   }, [connection]);
 
-  const attackLocked = attack?.sessionId === sessionId && attack?.turn === phase?.turn &&
-    attack?.status === 'declared';
+  const attackLocked = (attack?.sessionId === sessionId && attack?.turn === phase?.turn &&
+    attack?.status === 'declared') || (!!phase && declarationHoldsAirspace(session, phase.turn));
 
   useEffect(() => {
     if (
@@ -109,6 +114,7 @@ export default function TurnPhaseCoordinator() {
       const latestAttack = currentAttack.current;
       if (latestAttack && latestAttack.sessionId === sessionId && latestAttack.turn === phase.turn &&
         latestAttack.status === 'declared') return;
+      if (declarationHoldsAirspace(latest.session, phase.turn)) return;
       const remainingRetry = (retryAfter.current.get(key) ?? 0) - Date.now();
       if (remainingRetry > 0) { retry = window.setTimeout(start, remainingRetry); return; }
       retryAfter.current.delete(key);
@@ -170,6 +176,28 @@ export default function TurnPhaseCoordinator() {
     );
   }
   return null;
+}
+
+/**
+ * A Wolf attack declaration restricts the airspace and publishes its `wolf-attack:<cycle>` ticker
+ * entry in the same session write; every later lift publishes a newer airspace entry. The attack
+ * view that locks this console is a separate document and can arrive after that snapshot, so the
+ * console reads the declaration from the session it already holds (#530). Until a newer lift
+ * entry for the cycle follows the declaration's, the server's attack hold would refuse the handoff;
+ * a later "restricted" broadcast does not end it.
+ */
+function declarationHoldsAirspace(session: GameSession | null, turn: number): boolean {
+  const ticker = session?.fleetTicker;
+  if (!ticker) return false;
+  const lift = new RegExp(`^(?:airspace:${turn}:lifted|wolf-attack-airspace-reopened:${turn})$`);
+  let declared: FleetTickerMessage | undefined;
+  let lifted: FleetTickerMessage | undefined;
+  for (const message of [ticker.current, ...ticker.queued, ...ticker.draining]) {
+    if (message?.source !== 'automatic') continue;
+    if (message.sourceId === `wolf-attack:${turn}` && (!declared || message.sequence > declared.sequence)) declared = message;
+    if (lift.test(message.sourceId ?? '') && (!lifted || message.sequence > lifted.sequence)) lifted = message;
+  }
+  return !!declared && (!lifted || declared.sequence > lifted.sequence);
 }
 
 /**

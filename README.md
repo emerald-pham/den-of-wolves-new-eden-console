@@ -153,6 +153,14 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   stale data. A denied or missing session listener cannot tell an expired
   member from a removed one, so it marks the view offline and the next paced
   resume decides: its refusal clears the session, its acceptance restores it.
+  A refused private projection is different: the first refusal of a player's
+  own brief, or a refusal of the facilitator-only setup receipt, clears that
+  projection and leaves a live view live. A resume still marks the view
+  connecting from cache until its reply lands, but nothing after that reply
+  takes it offline again: the new connection generation is not an actor
+  change, and a listener the App restarts after the reply inherits the member
+  actor an earlier listener confirmed. A changed group, role, console or seat still withdraws
+  freshness until the new member read confirms it (#666).
 - Presence heartbeats refresh every 10 seconds; the server expires a device
   after 45 seconds and releases only a seat still owned by that stale UID,
   keeping the player's seat pointer.

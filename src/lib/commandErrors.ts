@@ -175,6 +175,13 @@ export function isFleetPartitionHold(cause: unknown): boolean {
   return rawCode(cause) === 'failed-precondition' && details(cause)?.reason === 'fleet-partition-unconfirmed';
 }
 
+/**
+ * The client's tag for loginGmAccess's permission-denied, which the callable raises only for a
+ * wrong password (#666 n9, N9). The hold and Settings say so plainly, not the station guidance.
+ */
+export const GM_ACCESS_PASSWORD_REFUSED_REASON = 'gm-access-password-refused';
+const GM_ACCESS_PASSWORD_REFUSED = 'GM access password not accepted. Check the password and try again.';
+
 const PURSUIT_EMERGENCY_PAUSE =
   'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
 const PURSUIT_EMERGENCY_OFFERED_PAUSE = 'Gameplay is paused until pursuit drops below 10. ' +
@@ -228,6 +235,8 @@ export function normalizeCommandError(cause: unknown): NormalizedCommandError {
   const message = code === 'failed-precondition' &&
     details(cause)?.reason === 'capybara-damage-deck-exhausted'
     ? 'Capybara’s damage deck is exhausted. Ask the facilitator to rule on the next damage result.'
+    : code === 'permission-denied' && details(cause)?.reason === GM_ACCESS_PASSWORD_REFUSED_REASON
+    ? GM_ACCESS_PASSWORD_REFUSED
     : isFleetPartitionHold(cause)
     ? `Cycle advance held: a fleet group has ships in more than one system. ${FLEET_PARTITION_HOLD.remedy}`
     : pursuitEmergencyPauseMessage(cause) !== undefined

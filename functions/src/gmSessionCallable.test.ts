@@ -1101,6 +1101,89 @@ describe('GM instance ownership', () => {
     expect(read('sessions/s1/players/u3')).toMatchObject({ fleetGroupId: 'fleet-2' });
   });
 
+  // #645 (from the #660 review S2): a berth must name a member, or the whole fleet-group record
+  // stops parsing and every later command that reads the parts (movement, turn advance, another
+  // kick) is refused. Kicking a berthed member drops its berth with its membership.
+  it('keeps a split fleet\'s parts readable after kicking a berthed member, so the next partition command still runs', async () => {
+    session({ activeVesselIds: ['aegis', 'dione'], fleetPartitionRevision: 1 });
+    player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });
+    player('u2', { fleetGroupId: 'fleet-2' });
+    player('u3', { fleetGroupId: 'fleet-2' });
+    player('u4', { fleetGroupId: 'fleet-2' });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] });
+    put('sessions/s1/fleetGroups/fleet-2', {
+      id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u2', 'u3', 'u4'],
+      memberShipIds: { u2: 'dione', u3: 'dione' },
+    });
+    instance('bridge', 'u1');
+
+    await kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u2' }));
+    await expect(kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u4' })))
+      .resolves.toEqual({ targetUid: 'u4' });
+
+    expect(read('sessions/s1/fleetGroups/fleet-2')).toMatchObject({
+      id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u3'],
+    });
+    expect(read('sessions/s1/fleetGroups/fleet-2')?.memberShipIds).toEqual({ u3: 'dione' });
+  });
+
+  it('drops a kicked player\'s only berth from a split fleet\'s part', async () => {
+    session({ activeVesselIds: ['aegis', 'dione'], fleetPartitionRevision: 1 });
+    player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });
+    player('u2', { fleetGroupId: 'fleet-2' });
+    player('u3', { fleetGroupId: 'fleet-2' });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] });
+    put('sessions/s1/fleetGroups/fleet-2', {
+      id: 'fleet-2', vesselIds: ['dione'], memberUids: ['u2', 'u3'], memberShipIds: { u2: 'dione' },
+    });
+    instance('bridge', 'u1');
+
+    await kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u2' }));
+    await expect(kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u3' })))
+      .resolves.toEqual({ targetUid: 'u3' });
+
+    // Stored empty or absent, the part records no berths.
+    expect(read('sessions/s1/fleetGroups/fleet-2')?.memberShipIds ?? {}).toEqual({});
+  });
+
+  it('keeps an unsplit fleet\'s group readable after kicking a berthed member, so the next kick still runs', async () => {
+    session({ activeVesselIds: ['aegis'] });
+    player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });
+    player('u2', { fleetGroupId: 'fleet-1' });
+    player('u3', { fleetGroupId: 'fleet-1' });
+    player('u4', { fleetGroupId: 'fleet-1' });
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2', 'u3', 'u4'],
+      memberShipIds: { u2: 'aegis', u3: 'aegis' },
+    });
+    instance('bridge', 'u1');
+
+    await kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u2' }));
+    await expect(kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u4' })))
+      .resolves.toEqual({ targetUid: 'u4' });
+
+    expect(read('sessions/s1/fleetGroups/fleet-1')).toMatchObject({ id: 'fleet-1', memberUids: ['u1', 'u3'] });
+    expect(read('sessions/s1/fleetGroups/fleet-1')?.memberShipIds).toEqual({ u3: 'aegis' });
+  });
+
+  // Risk review S1: when the kicked member held the group's only berth, the rebuilt map is empty
+  // and must still leave the kicked berth behind (stored empty or absent, it reads as no berths).
+  it('keeps an unsplit fleet\'s group readable after kicking its only berthed member', async () => {
+    session({ activeVesselIds: ['aegis'] });
+    player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });
+    player('u2', { fleetGroupId: 'fleet-1' });
+    player('u3', { fleetGroupId: 'fleet-1' });
+    put('sessions/s1/fleetGroups/fleet-1', {
+      id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2', 'u3'], memberShipIds: { u2: 'aegis' },
+    });
+    instance('bridge', 'u1');
+
+    await kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u2' }));
+    await expect(kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u3' })))
+      .resolves.toEqual({ targetUid: 'u3' });
+    expect(read('sessions/s1/fleetGroups/fleet-1')?.memberShipIds ?? {}).toEqual({});
+  });
+
   it('replays a player kick receipt without applying the irreversible mutation twice', async () => {
     session({ activeVesselIds: ['aegis'] });
     player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });

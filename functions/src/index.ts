@@ -3328,6 +3328,7 @@ function ensureInitialFleetGroup(
   memberUids: readonly string[],
   storedGroup: DocumentSnapshot,
   players: readonly DocumentSnapshot[] = [],
+  berthsFollowRoles = false,
 ): FleetGroupRecord {
   if (new Set(memberUids).size !== memberUids.length || memberUids.some((uid) => uid.length === 0)) {
     throw commandError(
@@ -3358,15 +3359,23 @@ function ensureInitialFleetGroup(
   if (JSON.stringify(group.memberUids) !== JSON.stringify(memberUids)) {
     group = { ...group, memberUids: [...memberUids] };
   }
-  const memberShipIds: Record<string, string> = { ...(group.memberShipIds ?? {}) };
+  // #645: a berth names a member and a ship of the group, or the record stops parsing; a removed
+  // member's berth, and a berth on a ship the roster dropped, go with them.
+  // A casting berth is only the role's ship, and a recast player keeps the first one until the
+  // start; the start therefore takes every berth from the current role's ship (R2-O1).
+  const memberShipIds: Record<string, string> = berthsFollowRoles ? {} : Object.fromEntries(
+    Object.entries(group.memberShipIds ?? {})
+      .filter(([memberUid, shipId]) => group.memberUids.includes(memberUid) && group.vesselIds.includes(shipId)));
   for (const player of players) {
     if (!player.exists || isKickedRecord(player) || !group.memberUids.includes(player.id) ||
         Object.hasOwn(memberShipIds, player.id)) continue;
     const roleShipId = playerShipId(player);
     if (roleShipId && group.vesselIds.includes(roleShipId)) memberShipIds[player.id] = roleShipId;
   }
-  if (Object.keys(memberShipIds).length > 0 && !isDeepStrictEqual(memberShipIds, group.memberShipIds ?? {})) {
-    group = { ...group, memberShipIds };
+  if (!isDeepStrictEqual(memberShipIds, group.memberShipIds ?? {})) {
+    const { memberShipIds: previousShipIds, ...withoutShipIds } = group;
+    void previousShipIds;
+    group = Object.keys(memberShipIds).length > 0 ? { ...withoutShipIds, memberShipIds } : withoutShipIds;
   }
   const changed = !storedGroup.exists || JSON.stringify(parsed) !== JSON.stringify(group);
   if (!storedGroup.exists) {
@@ -3380,7 +3389,9 @@ function ensureInitialFleetGroup(
       id: group.id,
       vesselIds: [...group.vesselIds],
       memberUids: [...group.memberUids],
-      ...(group.memberShipIds ? { memberShipIds: { ...group.memberShipIds } } : {}),
+      // An emptied berth map is stored empty, which reads as no berths.
+      ...(group.memberShipIds ? { memberShipIds: { ...group.memberShipIds } }
+        : parsed?.memberShipIds ? { memberShipIds: {} } : {}),
       updatedAt: FieldValue.serverTimestamp(),
     });
   }
@@ -7505,6 +7516,7 @@ export const startGame = onCall<{
           activeFleetGroupMemberUids(players.docs),
           storedGroup,
           players.docs,
+          true,
         );
 
         const committedSetupRevision = start.expectedSetupRevision + 1;
@@ -22035,8 +22047,17 @@ export const kickPlayer = onCall(async (request) => {
         const partitions = await tx.get(db.collection(`sessions/${action.sessionId}/fleetGroups`));
         const groups = movementPursuitFleetGroups(activeVesselIdsForSession(session), partitions, playersSnapshot);
         for (const group of groups) if (group.memberUids.includes(action.targetUid)) {
+          // #645: the kicked member's stored berth goes with its membership, as a scout taxi
+          // moves a passenger's (planFleetTaxiTransfer); a berth naming a non-member would
+          // make the whole record unreadable to every later command that reads the parts.
+          const stored = fleetGroupRecord(partitions.docs.find((doc) => doc.id === group.id)?.data());
+          const storedShipIds = stored?.memberShipIds ?? {};
+          const memberShipIds = Object.fromEntries(Object.entries(storedShipIds)
+            .filter(([memberUid]) => memberUid !== action.targetUid));
           writes.update(db.doc(`sessions/${action.sessionId}/fleetGroups/${group.id}`), {
             memberUids: group.memberUids.filter(memberUid => memberUid !== action.targetUid),
+            ...(Object.hasOwn(storedShipIds, action.targetUid)
+              ? { memberShipIds } : {}),
             updatedAt: FieldValue.serverTimestamp(),
           });
         }
@@ -22826,9 +22847,14 @@ export const jumpShip = onCall<{
             // #655 N1: a ship outside the paused part of a split fleet gets the
             // generic split pause, the same line as its banner, before any check
             // that would name the emergency or tell an awaiting decision from an offer.
-            const pausedShipIds = pursuitEmergencyPausedShipIds(session);
+            // #660: the window's own parts name the paused part, so a legacy window with
+            // no stored list, or an unreadable one, still holds the other part to it.
+            const parts = fleetGroups.docs.map((group) => fleetGroupRecord(group.data()));
+            const pausedShipIds = parts.every((part) => part !== undefined)
+              ? pursuitEmergencyPausedPartShipIds(emergencyWindow, parts, activeVesselIdsForSession(session))
+              : pursuitEmergencyPausedShipIds(session);
             if (pausedShipIds !== undefined && !pausedShipIds.includes(change.shipId)) {
-              requirePursuitEmergencyWindowAbsent(session);
+              requirePursuitEmergencyWindowAbsent(session, true);
             }
             // Review 6 N3: once offered, the facilitator has decided; only the offered jump remains.
             if (emergencyWindow.status === 'offered' && !change.emergency) {
@@ -40963,8 +40989,12 @@ async function withMissingSessionAsFacilitatorRefusal<T>(read: () => Promise<T>)
 /**
  * #620 (from batch C #630/#624): a verified facilitator repairs a crew member's
  * malformed escape record, which otherwise refuses every action that reads it.
- * The facilitator is checked before the record is read; the repair is one
- * write in this transaction, and a record that already reads is left alone.
+ * It also repairs a readable record on a re-roled crew member that names a
+ * ship other than the replacement role's ship (#620 N11). The facilitator is
+ * checked before the record is read; the repair is one write in this
+ * transaction. Any other record that reads, or none, is left alone, and so is
+ * a record whose escape is unclear because the crew member holds more than one
+ * lost ship.
  * A facilitator recovery tool, it also runs during a ruling pause (review 8 N4).
  */
 export const repairCrewEscapeRecord = onCall<{

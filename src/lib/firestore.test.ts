@@ -2256,6 +2256,535 @@ it('hydrates only the current UID role brief and clears it when the assignment i
   expect(onRoleBrief).toHaveBeenLastCalledWith(null);
 });
 
+// #670: the rules refuse a listen on an own brief that does not exist yet, so
+// a player who joins in the lobby loses the brief listener before casting.
+// The player's own assignment change is the safe point to listen again.
+function captureBriefListeners() {
+  // Other tests in this file rely on the reference shape left by earlier
+  // ones, so hand back whatever implementation was there before.
+  const previousDoc = vi.mocked(doc).getMockImplementation();
+  const restoreDoc = () => {
+    if (previousDoc) vi.mocked(doc).mockImplementation(previousDoc);
+    else vi.mocked(doc).mockReset();
+  };
+  vi.mocked(doc).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
+  const listeners: Array<{
+    readonly path: string;
+    readonly next: (snapshot: unknown) => void;
+    readonly fail: (error: unknown) => void;
+    readonly stop: ReturnType<typeof vi.fn>;
+  }> = [];
+  vi.mocked(onSnapshot).mockImplementation(((reference: { path?: string } | undefined,
+    optionsOrCallback: unknown, callbackOrError: unknown, error?: unknown) => {
+    const next = typeof optionsOrCallback === 'function' ? optionsOrCallback : callbackOrError;
+    const fail = typeof optionsOrCallback === 'function' ? callbackOrError : error;
+    const stop = vi.fn();
+    listeners.push({
+      path: reference?.path ?? '',
+      next: next as (snapshot: unknown) => void,
+      fail: (fail as ((error: unknown) => void) | undefined) ?? (() => undefined),
+      stop,
+    });
+    return stop;
+  }) as never);
+  const all = (path: string) => listeners.filter((listener) => listener.path === path);
+  const latest = (path: string) => all(path).at(-1);
+  const player = (fields: Record<string, unknown>, fromCache = false) => latest('sessions/s1/players/u1')?.next({
+    metadata: { fromCache },
+    exists: () => true,
+    get: (field: string) => field === 'connected' ? true : fields[field],
+    data: () => ({ role: 'player', connected: true, ...fields }),
+  });
+  const brief = (roleId: string, roleName: string) => ({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'role-brief', sessionId: 's1', assignmentUid: 'u1', visibleToUids: ['u1'], roleId,
+      roleName, vesselName: 'Wolf Armada', text: `${roleName} brief.`,
+      commonRules: 'Keep this private.', setupRevision: 1,
+    }),
+  });
+  return { all, latest, player, brief, restoreDoc };
+}
+
+it('delivers a lobby-joined player\'s role brief once it is dealt, without a reload', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeSessionState('s1', 'u1', {
+      onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(),
+      onRoleBrief, onError: vi.fn(),
+    });
+    player({ assignedRoleId: null });
+    // No brief exists in the lobby, so the rules refuse the own-brief listen.
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(onRoleBrief).toHaveBeenLastCalledWith(null);
+
+    // Presence refreshes that leave the assignment alone open nothing new.
+    player({ assignedRoleId: null, lastSeenAt: 'later' });
+    const listensBeforeCasting = all(briefPath).length;
+
+    // Casting deals the brief and the assignment together.
+    player({ assignedRoleId: 'shepherd-scientist' });
+    expect(all(briefPath).length).toBe(listensBeforeCasting + 1);
+    latest(briefPath)?.next(brief('shepherd-scientist', 'Scientist'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({
+      assignmentUid: 'u1', roleId: 'shepherd-scientist',
+    }));
+
+    // A live brief listener is not restarted by later player updates.
+    player({ assignedRoleId: 'shepherd-scientist', lastSeenAt: 'later' });
+    expect(all(briefPath).length).toBe(listensBeforeCasting + 1);
+
+    stop();
+    expect(latest(briefPath)?.stop).toHaveBeenCalled();
+  } finally {
+    // An aborted test must not leave a live subscription for the next one.
+    stop();
+    restoreDoc();
+  }
+});
+
+it('delivers a replacement role brief to a player already on the page, without a reload', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeSessionState('s1', 'u1', {
+      onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(),
+      onRoleBrief, onError: vi.fn(),
+    });
+    player({ assignedRoleId: 'shepherd-scientist' });
+    latest(briefPath)?.next(brief('shepherd-scientist', 'Scientist'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({ roleId: 'shepherd-scientist' }));
+
+    // While the facilitator re-roles the player, the rules refuse the brief.
+    player({ assignedRoleId: 'shepherd-scientist', replacementStatus: 'awaiting-re-role' });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(onRoleBrief).toHaveBeenLastCalledWith(null);
+    const listensWhileAwaiting = all(briefPath).length;
+    player({ assignedRoleId: 'shepherd-scientist', replacementStatus: 'awaiting-re-role', lastSeenAt: 'later' });
+    expect(all(briefPath).length).toBe(listensWhileAwaiting);
+
+    // The replacement assigns the Wolf Commander and its brief together.
+    player({ assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null });
+    expect(all(briefPath).length).toBe(listensWhileAwaiting + 1);
+    latest(briefPath)?.next(brief('wolf-commander', 'Wolf Commander'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({
+      assignmentUid: 'u1', roleId: 'wolf-commander',
+    }));
+
+    stop();
+    expect(latest(briefPath)?.stop).toHaveBeenCalled();
+    expect(onRoleBrief).toHaveBeenLastCalledWith(null);
+  } finally {
+    // An aborted test must not leave a live subscription for the next one.
+    stop();
+    restoreDoc();
+  }
+});
+
+// Characterization tests added at the #670 risk review (S1). Each pins one
+// safeguard of the brief-listener restart that the first two tests left free.
+function subscribeBriefOnly(onRoleBrief: ReturnType<typeof vi.fn>, onError: ReturnType<typeof vi.fn>) {
+  return subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onRoleBrief, onError,
+  });
+}
+
+it('reports only the first brief refusal as a listener error; a restarted refusal stays quiet', () => {
+  const { latest, player, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(vi.fn(), onError);
+    // The first listen's refusal keeps its existing report.
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // A restarted listen that is refused is the expected "not dealt yet" and
+    // must not take the whole session out of live.
+    player({ assignedRoleId: null });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // Any other failure of a restarted listen still reports.
+    player({ assignedRoleId: 'shepherd-scientist' });
+    latest(briefPath)?.fail({ code: 'unavailable' });
+    expect(onError).toHaveBeenCalledTimes(2);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+it('stops a refused brief listener when it restarts and ignores that listener\'s late snapshots', () => {
+  const { latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(onRoleBrief, vi.fn());
+    player({ assignedRoleId: null });
+    const refused = latest(briefPath);
+    refused?.fail({ code: 'permission-denied' });
+    player({ assignedRoleId: 'shepherd-scientist' });
+    const restarted = latest(briefPath);
+    expect(restarted).not.toBe(refused);
+    expect(refused?.stop).toHaveBeenCalled();
+
+    onRoleBrief.mockClear();
+    refused?.next(brief('wolf-commander', 'Wolf Commander'));
+    expect(onRoleBrief).not.toHaveBeenCalled();
+    restarted?.next(brief('shepherd-scientist', 'Scientist'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({ roleId: 'shepherd-scientist' }));
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+it('opens no brief listener for a cached player snapshot, only for the server one', () => {
+  const { all, latest, player, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(vi.fn(), vi.fn());
+    player({ assignedRoleId: null });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    const listens = all(briefPath).length;
+
+    player({ assignedRoleId: 'shepherd-scientist' }, true);
+    expect(all(briefPath).length).toBe(listens);
+    player({ assignedRoleId: 'shepherd-scientist' });
+    expect(all(briefPath).length).toBe(listens + 1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+// #670 review N1: a restarted listen can be refused for the assignment it
+// started under after a newer assignment (dealt with its brief) has already
+// arrived. That refusal is stale and must not leave the listener dead.
+it('listens again when a restarted brief listen is refused after a newer assignment arrived', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(onRoleBrief, onError);
+    player({ assignedRoleId: null });
+    const refused = latest(briefPath);
+    refused?.fail({ code: 'permission-denied' });
+    // Casting restarts the listen under the Scientist assignment.
+    player({ assignedRoleId: 'shepherd-scientist' });
+    const inFlight = latest(briefPath);
+    expect(inFlight).not.toBe(refused);
+    // A replacement commits with its brief before that listen is answered,
+    // and the listen is then refused for the assignment it started under.
+    player({ assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null });
+    const listensBeforeRefusal = all(briefPath).length;
+    inFlight?.fail({ code: 'permission-denied' });
+
+    expect(all(briefPath).length).toBe(listensBeforeRefusal + 1);
+    latest(briefPath)?.next(brief('wolf-commander', 'Wolf Commander'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({ roleId: 'wolf-commander' }));
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // Still bounded: a presence refresh on the same assignment opens nothing.
+    player({ assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null, lastSeenAt: 'later' });
+    expect(all(briefPath).length).toBe(listensBeforeRefusal + 1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+// Characterization tests added at the #670 round-2 review (S3): a restarted
+// listen refused under the assignment that is still current must not listen
+// again, or every such player would loop through refused listens.
+it('opens no further listen when a GM device\'s restarted brief listen is refused', () => {
+  const { all, latest, player, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(vi.fn(), onError);
+    // A GM never has a brief: the first listen is refused before the first
+    // player snapshot, which then restarts it once.
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    player({ role: 'gm' });
+    const listens = all(briefPath).length;
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+
+    expect(all(briefPath).length).toBe(listens);
+    expect(onError).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+it('opens no further listen when a player awaiting re-role has their restarted brief listen refused', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(vi.fn(), onError);
+    player({ assignedRoleId: null });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    player({ assignedRoleId: 'shepherd-scientist' });
+    latest(briefPath)?.next(brief('shepherd-scientist', 'Scientist'));
+    // The re-role withdraws the brief; the refusal is for the Scientist
+    // listen, so one listen opens for the awaiting assignment.
+    player({ assignedRoleId: 'shepherd-scientist', replacementStatus: 'awaiting-re-role' });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    const listens = all(briefPath).length;
+    // That listen is refused under the assignment that is still current.
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+
+    expect(all(briefPath).length).toBe(listens);
+    expect(onError).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+// Characterization test added at the #670 round-2 review (N8): an error that
+// arrives late from a superseded brief listener belongs to no current listen.
+it('ignores a late error from a superseded brief listener', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(onRoleBrief, onError);
+    player({ assignedRoleId: null });
+    const superseded = latest(briefPath);
+    superseded?.fail({ code: 'permission-denied' });
+    player({ assignedRoleId: 'shepherd-scientist' });
+    const live = latest(briefPath);
+    live?.next(brief('shepherd-scientist', 'Scientist'));
+    const listens = all(briefPath).length;
+
+    superseded?.fail({ code: 'permission-denied' });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({ roleId: 'shepherd-scientist' }));
+    // Nothing was marked broken: a later assignment change leaves the live
+    // listener alone, and it still delivers.
+    player({ assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null });
+    expect(all(briefPath).length).toBe(listens);
+    live?.next(brief('wolf-commander', 'Wolf Commander'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({ roleId: 'wolf-commander' }));
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+// #671: the Press holder's brief is dealt by startGame, which changes no field
+// on their player record (claiming the Press already cleared assignedRoleId).
+// The session reaching play is the only signal that the brief now exists.
+function pressSessionSnapshot(phase: string, seconds: number) {
+  const data = {
+    name: 'Table one', joinCode: '4821', phase, ownerUid: 'gm1',
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  return {
+    metadata: { fromCache: false }, exists: () => true, id: 's1',
+    updateTime: { seconds, nanoseconds: 0 },
+    data: () => data, get: (field: string) => (data as Record<string, unknown>)[field],
+  };
+}
+
+it('delivers the Press holder\'s brief when the game starts, with one restarted listen and no reload', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(onRoleBrief, onError);
+    latest('sessions/s1')?.next(pressSessionSnapshot('lobby', 100));
+    player({ assignedRoleId: null, activeConsoleRoleId: 'press-officer' });
+    // Nothing is dealt in the lobby, so the rules refuse the own-brief listen.
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(onRoleBrief).toHaveBeenLastCalledWith(null);
+    player({ assignedRoleId: null, activeConsoleRoleId: 'press-officer', lastSeenAt: 'later' });
+    latest('sessions/s1')?.next(pressSessionSnapshot('lobby', 101));
+    const listensBeforeStart = all(briefPath).length;
+
+    // startGame deals the brief and moves the session into play together.
+    latest('sessions/s1')?.next(pressSessionSnapshot('active', 102));
+    expect(all(briefPath).length).toBe(listensBeforeStart + 1);
+    latest(briefPath)?.next(brief('press-officer', 'Press Officer'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({
+      assignmentUid: 'u1', roleId: 'press-officer',
+    }));
+
+    // Later session and presence updates leave the live listener alone.
+    latest('sessions/s1')?.next(pressSessionSnapshot('active', 103));
+    player({ assignedRoleId: null, activeConsoleRoleId: 'press-officer', lastSeenAt: 'latest' });
+    expect(all(briefPath).length).toBe(listensBeforeStart + 1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+it('opens no brief listen at the game start for a player who does not hold the Press, or whose listen is live', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    // An uncast player's refused listen is not reopened by the start.
+    stop = subscribeBriefOnly(vi.fn(), onError);
+    latest('sessions/s1')?.next(pressSessionSnapshot('lobby', 100));
+    player({ assignedRoleId: null, activeConsoleRoleId: null });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    const uncastListens = all(briefPath).length;
+    latest('sessions/s1')?.next(pressSessionSnapshot('active', 101));
+    expect(all(briefPath).length).toBe(uncastListens);
+    stop();
+
+    // A core player whose brief listener is live keeps it through the start.
+    stop = subscribeBriefOnly(vi.fn(), onError);
+    latest('sessions/s1')?.next(pressSessionSnapshot('lobby', 200));
+    player({ assignedRoleId: 'shepherd-scientist', activeConsoleRoleId: 'shepherd-scientist' });
+    latest(briefPath)?.next(brief('shepherd-scientist', 'Scientist'));
+    const coreListens = all(briefPath).length;
+    latest('sessions/s1')?.next(pressSessionSnapshot('active', 201));
+    expect(all(briefPath).length).toBe(coreListens);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+it('opens no further listen when the Press holder\'s restarted listen after the start is refused', () => {
+  const { all, latest, player, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(vi.fn(), onError);
+    latest('sessions/s1')?.next(pressSessionSnapshot('lobby', 100));
+    player({ assignedRoleId: null, activeConsoleRoleId: 'press-officer' });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    latest('sessions/s1')?.next(pressSessionSnapshot('active', 101));
+    const listens = all(briefPath).length;
+    // Refused under the state that is still current: no loop, and no error.
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    latest('sessions/s1')?.next(pressSessionSnapshot('active', 102));
+    player({ assignedRoleId: null, activeConsoleRoleId: 'press-officer', lastSeenAt: 'later' });
+
+    expect(all(briefPath).length).toBe(listens);
+    expect(onError).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+// #671 review S1: a real Press holder is a member, so the session (and the
+// start of play) reaches them only through the current-member read feed.
+function pressMemberFeed() {
+  const listeners = captureBriefListeners();
+  let phase = 'lobby';
+  const call = vi.fn().mockImplementation(async () => ({ data: {
+    type: 'current-member-session', sessionId: 's1', actorUid: 'u1', groupId: 'fleet-1',
+    connectionGeneration: 1, assignedRoleId: null, activeConsoleRoleId: 'press-officer',
+    session: { ...sessionData(8), phase, currentTurn: phase === 'lobby' ? 0 : 1,
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis'], craftIds: [] },
+      shuttleDockings: [], shuttleVisitLog: [] },
+  } }));
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  const onSession = vi.fn();
+  const onRoleBrief = vi.fn();
+  const onError = vi.fn();
+  const stop = subscribeSessionState('s1', 'u1', {
+    sessionReadAudience: 'member', onSession, onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(),
+    onRoleBrief, onError,
+  });
+  // Each server player snapshot drives one member read; wait for its reply.
+  const memberRead = async (lastSeenAt: string) => {
+    const delivered = onSession.mock.calls.length;
+    listeners.player({ fleetGroupId: 'fleet-1', connectionGeneration: 1, assignedRoleId: null,
+      activeConsoleRoleId: 'press-officer', lastSeenAt });
+    await vi.waitFor(() => expect(onSession.mock.calls.length).toBeGreaterThan(delivered));
+    expect(onSession).toHaveBeenLastCalledWith(expect.objectContaining({ phase }));
+  };
+  const restore = () => {
+    stop();
+    vi.mocked(httpsCallable).mockReset();
+    listeners.restoreDoc();
+  };
+  return { ...listeners, call, onRoleBrief, onError, memberRead, restore,
+    startGame: () => { phase = 'active'; } };
+}
+
+it('delivers a member Press holder\'s brief when the member feed shows the game started, with one restarted listen', async () => {
+  const feed = pressMemberFeed();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  try {
+    await feed.memberRead('t0');
+    // Nothing is dealt in the lobby, so the rules refuse the own-brief listen.
+    feed.latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(feed.onRoleBrief).toHaveBeenLastCalledWith(null);
+    await feed.memberRead('t1');
+    const listensBeforeStart = feed.all(briefPath).length;
+
+    // startGame deals the brief; the next member read carries the active phase.
+    feed.startGame();
+    await feed.memberRead('t2');
+    expect(feed.all(briefPath).length).toBe(listensBeforeStart + 1);
+    feed.latest(briefPath)?.next(feed.brief('press-officer', 'Press Officer'));
+    expect(feed.onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({
+      assignmentUid: 'u1', roleId: 'press-officer',
+    }));
+
+    // Later member reads leave the live listener alone.
+    await feed.memberRead('t3');
+    await feed.memberRead('t4');
+    expect(feed.all(briefPath).length).toBe(listensBeforeStart + 1);
+    expect(feed.onError).toHaveBeenCalledTimes(1);
+  } finally {
+    feed.restore();
+  }
+});
+
+it('opens no further listen when a member Press holder\'s restarted listen after the start is refused', async () => {
+  const feed = pressMemberFeed();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  try {
+    await feed.memberRead('t0');
+    feed.latest(briefPath)?.fail({ code: 'permission-denied' });
+    const listensBeforeStart = feed.all(briefPath).length;
+    feed.startGame();
+    await feed.memberRead('t1');
+    expect(feed.all(briefPath).length).toBe(listensBeforeStart + 1);
+
+    // Refused under the state that is still current: no loop, and no error.
+    feed.latest(briefPath)?.fail({ code: 'permission-denied' });
+    for (const lastSeenAt of ['t2', 't3', 't4', 't5']) await feed.memberRead(lastSeenAt);
+    expect(feed.all(briefPath).length).toBe(listensBeforeStart + 1);
+    expect(feed.onError).toHaveBeenCalledTimes(1);
+  } finally {
+    feed.restore();
+  }
+});
+
 it('hydrates a reciprocal Friend role without exposing the partner UID to unrelated projections', () => {
   const { callbacks } = captureSessionListener();
   const onPrivateLoyalty = vi.fn();

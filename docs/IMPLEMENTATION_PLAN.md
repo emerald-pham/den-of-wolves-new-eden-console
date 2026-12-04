@@ -2342,7 +2342,7 @@ read-only dependency query may inform a numbered task but creates no receipt.
 - [x] Prompt 214
 - [x] Prompt 215
 - [x] Prompt 215a
-- [ ] Prompt 215b
+- [x] Prompt 215b
 - [x] Prompt 216
 - [x] Prompt 217
 - [x] Prompt 218
@@ -2352,7 +2352,7 @@ read-only dependency query may inform a numbered task but creates no receipt.
 - [x] Prompt 222
 - [x] Prompt 223
 - [x] Prompt 223a
-- [ ] Prompt 223b
+- [x] Prompt 223b
 - [x] Prompt 224
 - [x] Prompt 225
 - [x] Prompt 226
@@ -2708,15 +2708,15 @@ read-only dependency query may inform a numbered task but creates no receipt.
 - [x] Prompt 538
 - [x] Prompt 539
 - [x] Prompt 540
-- [ ] Prompt 541
-- [ ] Prompt 542
-- [ ] Prompt 543
-- [ ] Prompt 544
-- [ ] Prompt 545
-- [ ] Prompt 546
-- [ ] Prompt 547
-- [ ] Prompt 548
-- [ ] Prompt 549
+- [x] Prompt 541
+- [x] Prompt 542
+- [x] Prompt 543
+- [x] Prompt 544
+- [x] Prompt 545
+- [x] Prompt 546
+- [x] Prompt 547
+- [x] Prompt 548
+- [x] Prompt 549
 - [x] Prompt 550
 - [x] Prompt 551
 - [x] Prompt 552
@@ -2730,10 +2730,10 @@ read-only dependency query may inform a numbered task but creates no receipt.
 - [x] Prompt 560
 - [x] Prompt 561
 - [x] Prompt 562
-- [ ] Prompt 563
-- [ ] Prompt 564
-- [ ] Prompt 565
-- [ ] Prompt 566
+- [x] Prompt 563
+- [x] Prompt 564
+- [x] Prompt 565
+- [x] Prompt 566
 - [x] Prompt 567
 - [x] Prompt 568
 - [x] Prompt 569
@@ -2751,8 +2751,8 @@ read-only dependency query may inform a numbered task but creates no receipt.
 - [ ] Prompt 581
 - [x] Prompt 582
 - [x] Prompt 583
-- [ ] Prompt 584
-- [ ] Prompt 585
+- [x] Prompt 584
+- [x] Prompt 585
 - [x] Prompt 586
 - [x] Prompt 587
 - [x] Prompt 588
@@ -2762,7 +2762,7 @@ read-only dependency query may inform a numbered task but creates no receipt.
 - [x] Prompt 590
 - [x] Prompt 591
 - [x] Prompt 592
-- [ ] Prompt 593
+- [x] Prompt 593
 - [x] Prompt 594
 - [x] Prompt 595
 - [x] Prompt 596
@@ -2793,7 +2793,7 @@ read-only dependency query may inform a numbered task but creates no receipt.
 - [x] Prompt 617
 - [ ] Prompt 618
 - [x] Prompt 618a
-- [ ] Prompt 619
+- [x] Prompt 619
 - [ ] Prompt 620
 - [x] Prompt 621
 - [x] Prompt 622
@@ -2815,15 +2815,15 @@ read-only dependency query may inform a numbered task but creates no receipt.
 - [x] Prompt 638
 - [x] Prompt 639
 - [x] Prompt 640
-- [ ] Prompt 641
-- [ ] Prompt 642
+- [x] Prompt 641
+- [x] Prompt 642
 - [x] Prompt 643
 - [x] Prompt 644
 - [x] Prompt 645
 - [x] Prompt 646
-- [ ] Prompt 647
+- [x] Prompt 647
 - [x] Prompt 648
-- [ ] Prompt 649
+- [x] Prompt 649
 - [ ] Prompt 650
 - [ ] Prompt 651
 - [x] Prompt 652

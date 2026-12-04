@@ -174,6 +174,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { parseMaintenanceCycle } from './shipStateProjection';
 import { parseMemberNebulaLoss, parseShipActionClosures } from './shipActionClosures';
 import { entityId, parseEntityId } from '@/types/identifiers';
+import { pressHolderBriefRoleId } from './pressHolderBrief';
 import {
   acceptServerSessionAuthority,
   comparableSessionCursor,
@@ -4028,8 +4029,17 @@ export interface SessionStateHandlers {
   /** Whether the accepted player projection came from the server. */
   readonly onPlayerFreshness?: (fresh: boolean) => void;
   readonly onSetupReceipt?: (receipt: SetupReceipt | null) => void;
-  readonly onError: () => void;
+  /**
+   * A listener failed. `expected-refusal` marks a refusal that is not a lost
+   * connection or membership: the first refusal of the player's own brief,
+   * which the rules give when none is dealt to them (#666). Membership loss is
+   * signalled by the player document and the member read instead. Every other
+   * failure comes without an argument.
+   */
+  readonly onError: (failure?: SessionListenerFailure) => void;
 }
+
+export type SessionListenerFailure = 'expected-refusal';
 
 // App owns one session identity at a time. Keep a generation so an older
 // listener's cleanup cannot clear private state that a replacement listener
@@ -4051,6 +4061,9 @@ export function subscribeSessionState(
     ? undefined : doc(database, `sessions/${sessionId}`);
   const sessionSnapshotAuthority =
     handlers.sessionSnapshotAuthority ?? createSessionSnapshotAuthority();
+  // A facilitator listener reads the raw root, so no member confirmation
+  // outlives it (#666).
+  if (handlers.sessionReadAudience !== 'member') sessionSnapshotAuthority.confirmedMemberActor = undefined;
   let acceptsWolfCultRevision = createMonotonicRevisionGate();
   let acceptsArbourVisionRevision = createMonotonicRevisionGate();
   let unsubscribeWolfCult: Unsubscribe = () => undefined;
@@ -4066,8 +4079,12 @@ export function subscribeSessionState(
   let startPrivateLoyaltyListener: () => void = () => undefined;
   let unsubscribeAwayMissionHands: Unsubscribe[] = [];
   let awayMissionHandListenerGeneration = 0;
-  const onError = () => {
-    if (subscribed && currentSessionSubscriptionToken === subscriptionToken) handlers.onError();
+  // Some listeners pass this directly as their error callback, so only the
+  // explicit marker is forwarded; a Firestore error object is not.
+  const onError = (failure?: unknown) => {
+    if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
+    if (failure === 'expected-refusal') handlers.onError('expected-refusal');
+    else handlers.onError();
   };
   let sessionConfirmationInFlight = false;
   let sessionConfirmationWanted = false;
@@ -4131,7 +4148,7 @@ export function subscribeSessionState(
         } else if (acceptServerSessionAuthority(
           sessionSnapshotAuthority, session, raisedCursor, false, true, true,
         )) {
-          handlers.onSession(session);
+          deliverSession(session);
           handlers.onSessionFreshness?.(true);
         } else {
           onError();
@@ -4187,6 +4204,9 @@ export function subscribeSessionState(
   };
   let memberFeedRefresh: () => void = () => undefined;
   let memberActorFingerprint: string | undefined;
+  // Actors this listener accepted a member read for before its first player
+  // snapshot, when there was no actor yet to check the read against.
+  const unverifiedReadFingerprints = new Set<string>();
   let memberActorEpoch = 0;
   let memberActorAvailable: boolean | undefined;
   let memberPlayer: Player | undefined;
@@ -4203,6 +4223,7 @@ export function subscribeSessionState(
     if (handlers.sessionReadAudience !== 'member') return;
     memberActorAvailable = false;
     memberSessionConfirmed = false;
+    sessionSnapshotAuthority.confirmedMemberActor = undefined;
     pendingMemberDiscovery = undefined;
     memberActorEpoch += 1;
     if (memberPlayer) {
@@ -4212,9 +4233,18 @@ export function subscribeSessionState(
     handlers.onPlayerFreshness?.(false);
     handlers.onSessionFreshness?.(false);
   };
-  const actorFingerprint = (actor: { readonly fleetGroupId?: string | null; readonly connectionGeneration?: number;
+  // The member read is scoped by group, assignment and console. A reconnect
+  // only advances connectionGeneration, which scopes nothing the member reads,
+  // so it is not an actor change and keeps the session live (#666).
+  const actorFingerprint = (actor: { readonly fleetGroupId?: string | null;
       readonly assignedRoleId?: string | null; readonly activeConsoleRoleId?: string | null }) => JSON.stringify([
-    actor.fleetGroupId, actor.connectionGeneration ?? 1, actor.assignedRoleId ?? null, actor.activeConsoleRoleId ?? null,
+    actor.fleetGroupId, actor.assignedRoleId ?? null, actor.activeConsoleRoleId ?? null,
+  ]);
+  // What a restarted listener must match to inherit the confirmed actor: the
+  // fingerprint plus every other player field the member read is scoped by.
+  const confirmedActorKey = (player: Player) => JSON.stringify([
+    actorFingerprint(player), player.role, player.seatId ?? null, player.replacementRoleId ?? null,
+    player.replacementStatus ?? null,
   ]);
   // Seats: a facilitator reads every seat at once. A member's seat listener
   // starts with each accepted projection and restarts when their part changes:
@@ -4290,10 +4320,10 @@ export function subscribeSessionState(
               throw new ClientGuardError('The current member read is malformed.');
             }
             const fingerprint = actorFingerprint({ fleetGroupId: response.groupId as string,
-              connectionGeneration: response.connectionGeneration as number,
               assignedRoleId: response.assignedRoleId as string | null,
               activeConsoleRoleId: response.activeConsoleRoleId as string | null });
             if (memberActorFingerprint !== undefined && memberActorFingerprint !== fingerprint) {
+              sessionSnapshotAuthority.confirmedMemberActor = undefined;
               handlers.onSessionFreshness?.(false);
               break;
             }
@@ -4302,16 +4332,21 @@ export function subscribeSessionState(
             // writer did not advance its timestamp. A changed callable cursor fences it.
             // It began after the last accepted payload, so it is current (#623 S13).
             if (acceptServerSessionAuthority(sessionSnapshotAuthority, session, undefined, false, true, true)) {
-              handlers.onSession(session);
+              if (memberActorFingerprint === undefined) unverifiedReadFingerprints.add(fingerprint);
+              deliverSession(session);
               startSeats(readerFleetPartShipIds(session),
                 typeof response.assignedRoleId === 'string' ? response.assignedRoleId : null);
               memberSessionConfirmed = true;
+              // A read that answers before this listener's first player
+              // snapshot confirms no actor, so the earlier one stays on record.
+              if (memberPlayer) sessionSnapshotAuthority.confirmedMemberActor = confirmedActorKey(memberPlayer);
               handlers.onSessionFreshness?.(true);
               publishPendingMemberDiscovery();
             }
           } catch {
             if (current() && actorEpoch === memberActorEpoch) {
               memberSessionConfirmed = false;
+              sessionSnapshotAuthority.confirmedMemberActor = undefined;
               pendingMemberDiscovery = undefined;
               handlers.onSessionFreshness?.(false);
               onError();
@@ -4325,6 +4360,101 @@ export function subscribeSessionState(
     memberFeedRefresh = refresh;
     refresh();
     return () => { stopped = true; if (timer) clearTimeout(timer); memberFeedRefresh = () => undefined; };
+  };
+  // The rules refuse a listen on an own brief that does not exist yet, which
+  // ends that listener (#670). A player who joined in the lobby, or is being
+  // re-roled, would then never see the brief dealt later. Listen again only
+  // when the server's player projection carries a different assignment than
+  // the one the listener was refused under, so a refusal cannot loop. A
+  // restarted listen is refused under the assignment it started for, so a
+  // refusal that arrives after a newer assignment listens once more.
+  let unsubscribeRoleBrief: Unsubscribe = () => undefined;
+  let roleBriefListenerGeneration = 0;
+  let roleBriefListenerBroken = false;
+  let roleBriefRefusedAssignment: string | undefined;
+  let currentRoleBriefAssignment: string | undefined;
+  const startRoleBriefListener = (): Unsubscribe => {
+    unsubscribeRoleBrief();
+    const generation = ++roleBriefListenerGeneration;
+    // The first listen starts before any player snapshot; it keeps the
+    // assignment current when its refusal arrives.
+    const listenAssignment = currentRoleBriefAssignment;
+    roleBriefListenerBroken = false;
+    unsubscribeRoleBrief = onSnapshot(
+      doc(database, `sessions/${sessionId}/roleBriefs/${uid}`),
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken ||
+            generation !== roleBriefListenerGeneration) return;
+        if (snapshot.metadata?.fromCache === true) return;
+        handlers.onRoleBrief?.(
+          snapshot.exists() ? roleBrief(snapshot.data(), sessionId, uid) : null,
+        );
+      },
+      (error: { readonly code?: string }) => {
+        if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken ||
+            generation !== roleBriefListenerGeneration) return;
+        if (error.code === 'permission-denied' || error.code === 'not-found') {
+          roleBriefListenerBroken = true;
+          roleBriefRefusedAssignment = listenAssignment ?? currentRoleBriefAssignment;
+          handlers.onRoleBrief?.(null);
+          // A restarted listener's refusal is the expected "not dealt yet".
+          if (generation > 1) {
+            if (roleBriefRefusedAssignment !== currentRoleBriefAssignment) startRoleBriefListener();
+            return;
+          }
+          // The first is reported, as the same expected refusal (#666).
+          onError('expected-refusal');
+          // The first listen starts before any player snapshot, so its refusal
+          // may predate the assignment a snapshot has shown since. When that
+          // assignment is one the server deals a brief with, listen once more
+          // under it (#670 N7). That listen's own refusal is attributed to the
+          // assignment it started for, so this cannot loop.
+          if (subscribed && currentSessionSubscriptionToken === subscriptionToken &&
+              generation === roleBriefListenerGeneration && listenAssignment === undefined &&
+              roleBriefPlayer !== undefined && assignmentHoldsBrief(roleBriefPlayer)) {
+            startRoleBriefListener();
+          }
+          return;
+        }
+        onError();
+      },
+    );
+    return () => {
+      roleBriefListenerGeneration += 1;
+      unsubscribeRoleBrief();
+    };
+  };
+  // #671: claiming the Press clears assignedRoleId, and startGame deals the
+  // Press holder's brief without touching their player record. For the Press
+  // holder alone, the session reaching play is therefore part of the key, so a
+  // refused listen restarts once when the start deals the brief.
+  let roleBriefSessionInPlay = false;
+  let roleBriefPlayer: Player | undefined;
+  // Whether the server deals this assignment a brief: a cast or replacement
+  // role held with current role authority, or the Press once play starts. A
+  // lobby joiner, a facilitator or a player awaiting re-role has none.
+  const assignmentHoldsBrief = (player: Player) => player.role === 'player' &&
+    player.replacementStatus == null &&
+    Boolean(player.assignedRoleId || player.replacementRoleId ||
+      (roleBriefSessionInPlay && pressHolderBriefRoleId(player)));
+  const restartRoleBriefListenerForAssignment = (player: Player) => {
+    roleBriefPlayer = player;
+    currentRoleBriefAssignment = [
+      player.role, player.assignedRoleId ?? '', player.replacementRoleId ?? '', player.replacementStatus ?? '',
+      roleBriefSessionInPlay ? pressHolderBriefRoleId(player) ?? '' : '',
+    ].join(':');
+    if (!handlers.onRoleBrief || !roleBriefListenerBroken ||
+        currentRoleBriefAssignment === roleBriefRefusedAssignment) return;
+    startRoleBriefListener();
+  };
+  const deliverSession = (session: GameSession, fromCache = false) => {
+    handlers.onSession(session);
+    if (fromCache) return;
+    const inPlay = !['lobby', 'casting', 'briefing'].includes(session.phase);
+    if (inPlay === roleBriefSessionInPlay) return;
+    roleBriefSessionInPlay = inPlay;
+    if (roleBriefPlayer) restartRoleBriefListenerForAssignment(roleBriefPlayer);
   };
   const unsubscribes = [
     sessionDocument ? onSnapshot(sessionDocument, { includeMetadataChanges: true }, (snapshot) => {
@@ -4373,7 +4503,7 @@ export function subscribeSessionState(
             return;
           }
         }
-        handlers.onSession(session);
+        deliverSession(session, fromCache);
         if (fromCache) {
           handlers.onSessionFreshness?.(false);
         } else {
@@ -4402,11 +4532,22 @@ export function subscribeSessionState(
             if (memberActorFingerprint !== undefined && nextFingerprint !== memberActorFingerprint) {
               pendingMemberDiscovery = undefined;
             }
+            // A listener the App restarted after a resume inherits the actor an
+            // earlier listener confirmed, so the session stays live while this
+            // listener's own first read is in flight (#666). It does not if a
+            // read it accepted before this snapshot answered for another actor.
+            const inheritsConfirmedActor = memberActorFingerprint === undefined &&
+              sessionSnapshotAuthority.confirmedMemberActor === confirmedActorKey(player) &&
+              [...unverifiedReadFingerprints].every(read => read === nextFingerprint);
+            unverifiedReadFingerprints.clear();
             memberActorAvailable = true;
             memberSessionConfirmed = false;
             memberActorFingerprint = nextFingerprint;
             memberActorEpoch += 1;
-            handlers.onSessionFreshness?.(false);
+            if (!inheritsConfirmedActor) {
+              sessionSnapshotAuthority.confirmedMemberActor = undefined;
+              handlers.onSessionFreshness?.(false);
+            }
           }
         }
         memberPlayer = player;
@@ -4418,6 +4559,7 @@ export function subscribeSessionState(
         // same-UID assignment updates this player projection atomically with
         // its private card, giving us a safe point to rebind that listener.
         startPrivateLoyaltyListener();
+        if (!fromCache) restartRoleBriefListenerForAssignment(player);
       } else {
         if (!fromCache) revokeMemberActor();
         onError();
@@ -4530,24 +4672,7 @@ export function subscribeSessionState(
         onError();
       },
     )] : []),
-    ...(handlers.onRoleBrief ? [onSnapshot(
-      doc(database, `sessions/${sessionId}/roleBriefs/${uid}`),
-      { includeMetadataChanges: true },
-      (snapshot) => {
-        if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
-        if (snapshot.metadata?.fromCache === true) return;
-        handlers.onRoleBrief?.(
-          snapshot.exists() ? roleBrief(snapshot.data(), sessionId, uid) : null,
-        );
-      },
-      (error: { readonly code?: string }) => {
-        if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
-        if (error.code === 'permission-denied' || error.code === 'not-found') {
-          handlers.onRoleBrief?.(null);
-        }
-        onError();
-      },
-    )] : []),
+    ...(handlers.onRoleBrief ? [startRoleBriefListener()] : []),
     ...(handlers.onCommissarPurgeAuthority ? [onSnapshot(
       doc(database, `sessions/${sessionId}/commissarPurgeAuthority/${uid}`),
       { includeMetadataChanges: true },
@@ -4655,7 +4780,16 @@ export function subscribeSessionState(
           .at(-1) ?? null;
         handlers.onSetupReceipt?.(latest);
       },
-      onError,
+      (error: { readonly code?: string }) => {
+        if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
+        // The rules list these secrets only to a facilitator, so every other
+        // reader's listen is refused: no receipt, and no lost connection (#666).
+        if (error.code === 'permission-denied' || error.code === 'not-found') {
+          handlers.onSetupReceipt?.(null);
+          return;
+        }
+        onError();
+      },
     )] : []),
   ];
   startWolfCultListener = (resetRevision: boolean) => {
@@ -5588,6 +5722,20 @@ export function subscribeGmWolfAttackState(
   };
 }
 
+/** Where a member view sits in a session's attacks: its cycle, then its revision (#596). */
+type WolfAttackViewPosition = readonly [turn: number, revision: number];
+
+function wolfAttackViewPositionAfter(a: WolfAttackViewPosition, b: WolfAttackViewPosition): boolean {
+  return a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1];
+}
+
+function laterWolfAttackViewPosition(
+  current: WolfAttackViewPosition | undefined,
+  next: WolfAttackViewPosition,
+): WolfAttackViewPosition {
+  return current === undefined || wolfAttackViewPositionAfter(next, current) ? next : current;
+}
+
 /** Reopen delays for a member-view listener that Firestore ended with an error (#610). */
 const WOLF_MEMBER_VIEW_REOPEN_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 
@@ -5602,8 +5750,10 @@ export function subscribeWolfAttackMemberView(
   onView: (view: WolfAttackMemberView | null) => void,
 ): Unsubscribe {
   let subscribed = true;
-  let latestRawRevision: number | undefined;
-  let invalidatedThroughRevision: number | undefined;
+  // #596: one listener can outlive an attack, and a later cycle's attack starts again at revision 1,
+  // so views are ordered by cycle and then revision. A same-cycle repeat continues the revision.
+  let latestRaw: WolfAttackViewPosition | undefined;
+  let invalidatedThrough: WolfAttackViewPosition | undefined;
   let unsubscribeListener: Unsubscribe = () => undefined;
   let reopenTimer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
@@ -5618,9 +5768,17 @@ export function subscribeWolfAttackMemberView(
           ((value as Record<string, unknown>).revision as number) >= 1
           ? (value as Record<string, unknown>).revision as number
           : undefined;
+        const rawTurn = typeof value === 'object' && value !== null && !Array.isArray(value) &&
+          Number.isSafeInteger((value as Record<string, unknown>).turn) &&
+          ((value as Record<string, unknown>).turn as number) >= 1
+          ? (value as Record<string, unknown>).turn as number
+          : undefined;
+        // A raw revision without a readable cycle counts in the latest cycle seen.
+        const rawPosition: WolfAttackViewPosition | undefined = rawRevision === undefined
+          ? undefined : [rawTurn ?? latestRaw?.[0] ?? 0, rawRevision];
         if (!subscribed) return;
         if (snapshot.metadata?.fromCache === true) {
-          if (rawRevision !== undefined) latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision);
+          if (rawPosition !== undefined) latestRaw = laterWolfAttackViewPosition(latestRaw, rawPosition);
           onView(null);
           return;
         }
@@ -5629,19 +5787,19 @@ export function subscribeWolfAttackMemberView(
         const known = value === null ? null : knownWolfAttackMemberViewFields(value);
         const valid = known !== null && rawRevision !== undefined && isWolfAttackMemberView(known) &&
           known.sessionId === sessionId;
-        if (!valid) {
-          latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision ?? 0);
-          invalidatedThroughRevision = Math.max(invalidatedThroughRevision ?? 0, latestRawRevision);
+        if (!valid || rawPosition === undefined) {
+          if (rawPosition !== undefined) latestRaw = laterWolfAttackViewPosition(latestRaw, rawPosition);
+          if (latestRaw !== undefined) invalidatedThrough = laterWolfAttackViewPosition(invalidatedThrough, latestRaw);
           onView(null);
           return;
         }
-        if (latestRawRevision !== undefined && rawRevision < latestRawRevision) return;
-        latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision);
-        if (invalidatedThroughRevision !== undefined && rawRevision <= invalidatedThroughRevision) {
+        if (latestRaw !== undefined && wolfAttackViewPositionAfter(latestRaw, rawPosition)) return;
+        latestRaw = laterWolfAttackViewPosition(latestRaw, rawPosition);
+        if (invalidatedThrough !== undefined && !wolfAttackViewPositionAfter(rawPosition, invalidatedThrough)) {
           onView(null);
           return;
         }
-        invalidatedThroughRevision = undefined;
+        invalidatedThrough = undefined;
         onView(known as WolfAttackMemberView);
       },
       () => {

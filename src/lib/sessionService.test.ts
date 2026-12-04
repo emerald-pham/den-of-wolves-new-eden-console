@@ -6,6 +6,7 @@ import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import type { SetupReceipt } from '@/types/game';
 import { INITIAL_SHIP_RESOURCES } from '@/data/resources';
+import { commandErrorGuidance, normalizeCommandError } from '@/lib/commandErrors';
 
 const authMockState = vi.hoisted(() => ({ uid: 'u1' }));
 
@@ -3531,6 +3532,29 @@ describe('GM access login', () => {
     expect(callable).toHaveBeenCalledWith({ password: 'bananasplit' });
     expect(useSessionStore.getState().gmAccessAuthenticatedAt).toEqual(expect.any(Number));
     expect(localStorage.getItem('gmAccessPassword')).toBeNull();
+  });
+
+  // #666 n9 and N9: the callable refuses a wrong password with permission-denied. The hold and
+  // Settings both say plainly that the password was not accepted, not the station guidance.
+  it('says plainly that a refused GM access password was not accepted', async () => {
+    vi.mocked(httpsCallable).mockReturnValue(callableRejecting({
+      code: 'functions/permission-denied', message: 'GM access credentials rejected.',
+    }));
+
+    const refusal = await loginGmAccess('not-the-password').catch((cause: unknown) => cause);
+
+    const plain = 'GM access password not accepted. Check the password and try again.';
+    expect(normalizeCommandError(refusal).message).toBe(plain);
+    expect(useSessionStore.getState().communicationError?.message).toBe(plain);
+    expect(useSessionStore.getState().gmAccessAuthenticatedAt).toBeNull();
+  });
+
+  it('keeps other GM access sign-in failures on their usual guidance', async () => {
+    vi.mocked(httpsCallable).mockReturnValue(callableRejecting({ code: 'functions/invalid-argument' }));
+
+    const refusal = await loginGmAccess('x'.repeat(10)).catch((cause: unknown) => cause);
+
+    expect(normalizeCommandError(refusal).message).toBe(commandErrorGuidance('malformed-input'));
   });
 
   it('revokes an authorized lease before a named GM instance is claimed', async () => {

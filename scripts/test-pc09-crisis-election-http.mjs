@@ -730,10 +730,11 @@ try {
   checks.formalCrisisAndElectionOutcomesPublishedAtNextTeamStart = true;
 
   // #666: the Cycle 2 briefing holds the table and makes the routed screen inert, so
-  // release it first, as the other runners do, before the President uses the office.
+  // release it first, before the President uses the office. The facilitator clears it,
+  // as at the table: the briefing offers the clear only on a facilitator device (#530 N7).
   const cycle2Hold = (await fixture.session.get()).get('turnPhase').timerPause;
   assert.equal(cycle2Hold?.reason, 'turn-interstitial', 'The Cycle 2 briefing holds the table.');
-  await invoke(captain, 'clearTurnAdvanceInterstitial', { requestId: requestId(), expectedCycle: 2,
+  await invoke(fixture.gm, 'clearTurnAdvanceInterstitial', { requestId: requestId(), expectedCycle: 2,
     expectedPausedAt: cycle2Hold.pausedAt });
 
   activeStage = 'authenticated President and election routes with keyboard return';
