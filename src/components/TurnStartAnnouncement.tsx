@@ -46,62 +46,41 @@ function liveModalOutside(layout: Element | null): boolean {
     .some((modal) => modal.isConnected && !modal.closest('[inert]') && !layout?.contains(modal));
 }
 
-/** A heading wholly on screen and not covered by the header or the ticker. */
+/** Inside the viewport and, where the browser can tell, not covered by the header or the ticker. */
 function isOnScreen(element: HTMLElement): boolean {
   const box = element.getBoundingClientRect();
-  if (box.height <= 0 || box.top < 0 || box.bottom > window.innerHeight) return false;
-  const hit = typeof document.elementFromPoint === 'function'
-    ? document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) : element;
-  return Boolean(hit && (hit === element || element.contains(hit)));
+  if (box.height <= 0 || box.top < 0 || box.bottom > innerHeight) return false;
+  const hit = document.elementFromPoint?.(box.left + box.width / 2, box.top + box.height / 2);
+  return hit === undefined || element.contains(hit);
 }
 
 /**
  * Give focus to the routed screen's heading, as a landmark, when nothing else can take it: the
  * first heading on screen, so the page does not jump; otherwise the first heading, brought into view.
+ * Panels that open just after release (the fleet workspace loads above the routed screen) can then
+ * push it below the fold: until the reader acts or moves focus, bring it back into view once.
  */
 function focusConsoleLandmark(): void {
   const candidates = [...document.querySelectorAll<HTMLElement>('main h1, main h2'), ...document.querySelectorAll<HTMLElement>('main')]
-    .filter((element) => isLiveFocus(element));
-  const visible = candidates.find((element) => element.matches('h1, h2') && isOnScreen(element));
-  const landmark = visible ?? candidates[0];
+    .filter(isLiveFocus);
+  const landmark = candidates.find((element) => element.matches('h1, h2') && isOnScreen(element)) ?? candidates[0];
   if (!landmark) return;
   if (!landmark.hasAttribute('tabindex')) landmark.setAttribute('tabindex', '-1');
   landmark.focus({preventScroll: true});
-  if (!visible) { landmark.scrollIntoView?.({block: 'center'}); return; }
-  keepLandmarkInView(landmark);
-}
-
-/** Inside the box of the viewport, ignoring anything drawn over it. */
-function isWithinViewport(element: HTMLElement): boolean {
-  const box = element.getBoundingClientRect();
-  return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
-}
-
-/**
- * Panels that open just after release (the fleet workspace loads above the routed screen) can push
- * the focused heading below the fold. Until the reader acts, moves focus or a few seconds pass,
- * bring it back into view once.
- */
-function keepLandmarkInView(landmark: HTMLElement): void {
+  const reveal = () => landmark.scrollIntoView?.({block: 'center'});
+  if (!isOnScreen(landmark)) { reveal(); return; }
   if (typeof ResizeObserver === 'undefined') return;
-  const inputs = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
-  let timer = 0;
+  const inputs = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
   const stop = () => {
     observer.disconnect();
-    window.clearTimeout(timer);
-    for (const input of inputs) window.removeEventListener(input, stop, true);
+    for (const input of inputs) removeEventListener(input, stop, true);
   };
   const observer = new ResizeObserver(() => {
-    if (document.activeElement !== landmark || !landmark.isConnected) { stop(); return; }
-    if (isWithinViewport(landmark)) return;
-    stop();
-    landmark.scrollIntoView?.({block: 'center'});
+    if (document.activeElement !== landmark) stop();
+    else if (!isOnScreen(landmark)) { stop(); reveal(); }
   });
   observer.observe(document.body);
-  const container = landmark.closest('main')?.parentElement;
-  if (container) observer.observe(container);
-  for (const input of inputs) window.addEventListener(input, stop, true);
-  timer = window.setTimeout(stop, 5000);
+  for (const input of inputs) addEventListener(input, stop, true);
 }
 
 /** As claimGmInstance refuses: a member seated or cast at a core station plays it, not the facilitator. */
