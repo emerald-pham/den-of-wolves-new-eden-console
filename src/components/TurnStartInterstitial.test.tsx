@@ -88,3 +88,16 @@ it('does not expose clearance when a player first reconnects to a held briefing'
   expect(screen.queryByRole('button', {name:'Clear cycle briefing // resume clock'})).not.toBeInTheDocument();
   expect(screen.getByText('CYCLE 2')).toBeInTheDocument();
 });
+
+// #666: a held screen without the clear control says who releases it, or the table reads it as frozen.
+it('tells a player on a held briefing that the facilitator clears it', () => {
+  useSessionStore.getState().setMe({...useSessionStore.getState().me!,role:'player',uid:'p1'});
+  useSessionStore.getState().setGmInstance(null);
+  render(<TurnStartAnnouncement />);
+  const notice = screen.getByRole('region', {name:'Cycle briefing hold'});
+  expect(notice.closest('[aria-hidden="true"]')).toBeNull();
+  expect(notice).toHaveTextContent('Cycle clock held // the facilitator clears this briefing to resume the clock. Stand by.');
+  act(() => useSessionStore.getState().setSession({...useSessionStore.getState().session!,
+    turnPhase:{...phase,timerPause:undefined} as never}));
+  expect(screen.queryByRole('region', {name:'Cycle briefing hold'})).not.toBeInTheDocument();
+});
