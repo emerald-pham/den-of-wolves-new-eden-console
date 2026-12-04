@@ -4319,7 +4319,9 @@ export function subscribeSessionState(
               startSeats(readerFleetPartShipIds(session),
                 typeof response.assignedRoleId === 'string' ? response.assignedRoleId : null);
               memberSessionConfirmed = true;
-              sessionSnapshotAuthority.confirmedMemberActor = memberPlayer ? confirmedActorKey(memberPlayer) : undefined;
+              // A read that answers before this listener's first player
+              // snapshot confirms no actor, so the earlier one stays on record.
+              if (memberPlayer) sessionSnapshotAuthority.confirmedMemberActor = confirmedActorKey(memberPlayer);
               handlers.onSessionFreshness?.(true);
               publishPendingMemberDiscovery();
             }
