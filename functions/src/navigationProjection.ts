@@ -3,7 +3,7 @@ import { shipForRole } from './crewAccess';
 import { replacementRoleFor } from './replacementRoles';
 import { isResourceShipId } from './resources';
 import { isStarSystemCoordinate, type NavigationLogEntry, type NavigationLogs } from './navigation';
-import { jumpDistanceBetween } from './starChartGraph';
+import { jumpDistanceBetween, STAR_CHART_COORDINATES } from './starChartGraph';
 import { discoverySystemsForCoordinates, pursuitDistanceForCoordinate } from './starChartProjection';
 import { organiserSitesForChart, type ChartId } from './starChartLookup';
 import {
@@ -60,6 +60,12 @@ export interface PursuitGroupChange {
   readonly levelFivePlanet?: true;
 }
 
+/** One system an emergency jump can reach, and the pursuit it would leave the jumping ship at (#665). */
+export interface EmergencyJumpDestination {
+  readonly coordinate: string;
+  readonly pursuitValue: number;
+}
+
 export interface PursuitFleetGroup {
   readonly id: string;
   readonly vesselIds: readonly string[];
@@ -85,6 +91,11 @@ export interface PlayerDiscoveryProjection {
    * this spoils nothing.
    */
   readonly pursuitSiteRule?: PursuitSiteRule;
+  /**
+   * #665: while the reader's own ship is at pursuit 10, each system an emergency jump can
+   * reach and the pursuit that jump would leave this ship at. Only the reader's own ship.
+   */
+  readonly emergencyJumpDestinations?: readonly EmergencyJumpDestination[];
   readonly navigationLogs: readonly NavigationLogEntry[];
   readonly systemHistory?: SystemHistoryForShip;
   readonly candidateReveals?: readonly CandidateReveal[];
@@ -451,6 +462,59 @@ export function rebaseSplitPursuit(
 }
 
 /**
+ * A ship's own pursuit (#665): its part's score re-based on the ship's own distance from
+ * 0000, as a confirmed split re-bases a part that holds only this ship (`rebaseSplitPursuit`).
+ * When one ship of a caught part jumps deeper, the part's score follows its furthest ship,
+ * but a ship left in the caught system is still at 10. Undefined when the ship is not in
+ * the group, the group has no score, or a position is unprinted.
+ */
+export function shipPursuitValue(
+  navigation: NavigationState,
+  group: PursuitFleetGroup,
+  shipId: string,
+): number | undefined {
+  const score = navigation.pursuitGroups[group.id];
+  const distance = jumpDistanceBetween(INITIAL_COORDINATE, navigation.shipGalacticCoordinates[shipId] ?? '');
+  if (score === undefined || distance === null || !group.vesselIds.includes(shipId)) return undefined;
+  let credited: number;
+  try {
+    credited = creditedDistance(navigation, group);
+  } catch {
+    return undefined;
+  }
+  return Math.max(0, Math.min(10, score + credited - distance));
+}
+
+/**
+ * Each system an emergency jump can reach from a ship's position, with the pursuit the jump
+ * would leave that ship at (#665): what `adjustPursuitForMovement` and a later split re-base
+ * give it. Every printed system is a short, medium or long jump away. The Level 5 Planet's
+ * jump does not reduce pursuit; `levelFivePlanetKnown` limits that to systems the reader
+ * already knows, so the unlabelled player chart is not spoiled.
+ */
+export function emergencyJumpDestinations(
+  navigation: NavigationState,
+  group: PursuitFleetGroup,
+  shipId: string,
+  chart: ChartId | undefined,
+  levelFivePlanetKnown: (coordinate: string) => boolean = () => true,
+): readonly EmergencyJumpDestination[] {
+  const score = navigation.pursuitGroups[group.id];
+  const origin = navigation.shipGalacticCoordinates[shipId] ?? '';
+  if (score === undefined || shipPursuitValue(navigation, group, shipId) === undefined) return [];
+  const credited = creditedDistance(navigation, group);
+  const sites = chart === undefined ? {} : organiserSitesForChart(chart);
+  return STAR_CHART_COORDINATES.flatMap((coordinate) => {
+    const reach = jumpDistanceBetween(origin, coordinate);
+    const distance = jumpDistanceBetween(INITIAL_COORDINATE, coordinate);
+    if (reach === null || reach === 0 || distance === null) return [];
+    // A jump deeper than the part's credited distance to the Level 5 Planet withholds the reduction.
+    const levelFivePlanet = sites[coordinate]?.code === 'G' && distance > credited && levelFivePlanetKnown(coordinate);
+    return [{ coordinate, pursuitValue: levelFivePlanet ? score : Math.max(0, Math.min(10, score + credited - distance)) }];
+  });
+}
+
+/**
  * Recalculate the moving ship's group after a jump (Player's Guide, Pursuit
  * Track): the score is 2 per turn minus the group's shortest-path distance from
  * 0000, so a jump changes it by the distance the group gained or lost. The
@@ -592,6 +656,22 @@ function ownPursuitChange(navigation: NavigationState, groupId: string): { pursu
   return change && navigation.pursuitGroups[groupId] === change.scoreAfter ? { pursuitChange: { ...change } } : {};
 }
 
+/** #665: the reader's own ship's emergency destinations, only while that ship is at pursuit 10. */
+function ownEmergencyJumpDestinations(
+  navigation: NavigationState,
+  groupId: string,
+  fleetGroupVesselIds: readonly string[],
+  shipId: string,
+  chart: ChartId | undefined,
+  knownCoordinates: readonly string[],
+): { emergencyJumpDestinations?: readonly EmergencyJumpDestination[] } {
+  const group = { id: groupId, vesselIds: fleetGroupVesselIds };
+  if ((shipPursuitValue(navigation, group, shipId) ?? 0) < 10) return {};
+  const destinations = emergencyJumpDestinations(navigation, group, shipId, chart,
+    (coordinate) => knownCoordinates.includes(coordinate));
+  return destinations.length > 0 ? { emergencyJumpDestinations: destinations } : {};
+}
+
 export function playerDiscoveryProjection(
   player: Pick<DocumentSnapshot, 'get'>,
   navigation: NavigationState,
@@ -668,6 +748,7 @@ export function playerDiscoveryProjection(
         ...pursuitSiteRuleFor(navigation, fleetGroupVesselIds, chart, currentCoordinate) }
       : {}),
     ...ownPursuitChange(navigation, groupId),
+    ...ownEmergencyJumpDestinations(navigation, groupId, fleetGroupVesselIds, shipId, chart, shipKnownCoordinates),
     navigationLogs: entries,
     ...(ownHistory ? { systemHistory: ownHistory } : {}),
     ...(candidateReveals !== undefined ? { candidateReveals: [...candidateReveals] } : {}),
