@@ -110,6 +110,7 @@ import {
   GM_ACCESS_PASSWORD_REFUSED_REASON,
   normalizeCommandError,
 } from './commandErrors';
+import { reportServerReachability } from './serverReachability';
 
 /**
  * The client's whole conversation with Firebase about sessions.
@@ -3420,11 +3421,19 @@ export async function refreshPresence(
     sessionId: string; activeConsoleRoleId?: string | null; instanceId?: string;
   }, { sessionId: string; stationSelectionRequired?: boolean }>('refreshPresence',
   );
-  const reply = await call({
-    sessionId: session.id,
-    ...(instanceId ? { instanceId } : {}),
-    ...(activeConsoleRoleId === undefined ? {} : { activeConsoleRoleId }),
-  });
+  let reply: Awaited<ReturnType<typeof call>>;
+  try {
+    reply = await call({
+      sessionId: session.id,
+      ...(instanceId ? { instanceId } : {}),
+      ...(activeConsoleRoleId === undefined ? {} : { activeConsoleRoleId }),
+    });
+  } catch (cause) {
+    // A refusal is an answer; only a failure with no reply means the server was not reached (#666 BF1).
+    reportServerReachability(!isTransientCommandError(cause));
+    throw cause;
+  }
+  reportServerReachability(true);
   const stationSelectionRequired = reply.data.stationSelectionRequired === true;
   if (stationSelectionRequired && useSessionStore.getState().session?.id === session.id) {
     requireStationReselection(checkpoint);
