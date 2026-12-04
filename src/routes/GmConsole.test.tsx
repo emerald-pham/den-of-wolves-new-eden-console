@@ -4939,11 +4939,11 @@ it.each([
 
     const wait = await screen.findByRole('region', { name: 'Boarding waiting for the AEGIS reroll' });
     expect(wait).toHaveTextContent('Boarding waiting // AEGIS reroll');
-    expect(wait).toHaveTextContent(`Mira, the ${operatorName}, rerolls the 2 locked AEGIS defence dice and is ${presence}.`);
+    expect(wait).toHaveTextContent(`Mira, the ${operatorName}, chooses which of the 2 locked AEGIS defence dice to reroll and is ${presence}.`);
     const holds = 'Boarding waits while they hold the seat, because the reroll is still theirs. When they return to ' +
       'the Battle Sheet, they choose.';
     const sweep = 'If they stay offline, the server releases their seat within about a minute, records the AEGIS ' +
-      'reroll unavailable, and boarding resolves.';
+      'reroll unavailable, and boarding goes on.';
     const remedy = 'If they have left the game, record them removed in Facilitator replacement roles, then assign ' +
       'them a replacement role.';
     if (presence === 'choosing at the Battle Sheet') {
@@ -4956,10 +4956,46 @@ it.each([
     else expect(wait).not.toHaveTextContent(sweep);
     expect(wait).toHaveTextContent(remedy);
     expect(wait).toHaveTextContent(operatorRole === 'admiral'
-      ? 'That frees the seat, the AEGIS reroll is recorded unavailable, and boarding resolves.'
+      ? 'That frees the seat, the AEGIS reroll is recorded unavailable, and boarding goes on.'
       : 'That frees the seat: an Admiral seated aboard AEGIS then takes the reroll; with none, the AEGIS reroll is ' +
-        'recorded unavailable and boarding resolves.');
+        'recorded unavailable and boarding goes on.');
   });
+
+// #596 review N2: the Battle Sheet rerolls up to three dice, chosen by the operator.
+it.each([
+  [1, 'Mira, the Executive Officer, chooses whether to reroll the 1 locked AEGIS defence die and is offline.'],
+  [5, 'Mira, the Executive Officer, chooses up to three of the 5 locked AEGIS defence dice to reroll and is offline.'],
+] as const)('#596 says how many of %i locked AEGIS dice the reroll can take', async (lockedDice, line) => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+      assignedRoleId: 'executive-officer', activeConsoleRoleId: null, connected: false,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+    }] as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      pendingAegisBoardingReroll: { lockedDice },
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        boarding: { status: 'resolved', targets: [] } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  expect(await screen.findByRole('region', { name: 'Boarding waiting for the AEGIS reroll' })).toHaveTextContent(line);
+});
 
 it('#596 shows no AEGIS reroll wait once the AEGIS reroll is chosen', async () => {
   const activeSession = useSessionStore.getState().session;
@@ -5024,7 +5060,7 @@ it.each([
 
     await screen.findByRole('group', { name: 'Boarding decisions' });
     const wait = screen.queryByRole('region', { name: 'Boarding waiting for the AEGIS reroll' });
-    if (shown) expect(wait).toHaveTextContent('Mira, the Executive Officer, rerolls the 2 locked AEGIS defence dice and is offline.');
+    if (shown) expect(wait).toHaveTextContent('Mira, the Executive Officer, chooses which of the 2 locked AEGIS defence dice to reroll and is offline.');
     else expect(wait).toBeNull();
   });
 

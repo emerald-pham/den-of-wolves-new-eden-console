@@ -96,7 +96,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   const HELD_SWEEP = 'If they stay offline, the server releases their seat within about a minute, and Release range ' +
     'then opens here.';
   const REROLL_SWEEP = 'If they stay offline, the server releases their seat within about a minute, records the AEGIS ' +
-    'reroll unavailable, and boarding resolves.';
+    'reroll unavailable, and boarding goes on.';
   const only = process.env.PROMPT_596_ONLY;
   const WAIT_COPY = 'The range waits while the server still holds their seat, so a short drop never costs the fleet ' +
     'its AEGIS weapons. If they do not reconnect, the server releases their seat within about a minute and the range ' +
