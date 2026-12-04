@@ -4565,3 +4565,22 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// n2: on 320 and 360 px phones at 200% text, the crew's facilitator ruling note keeps
+// "Facilitator:" whole with its colon at Safari's SF Mono width (WebKit put the colon on the next line).
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on 320 and 360 px phones with 200% text, the ship console's ruling note keeps whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, {width: 360, height: 740}]) {
+        await withConsolePage(SHIP_RULING_NOTE, viewport, async (page) => {
+          const note = page.locator('.ship-counter-ruling').first();
+          await note.scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/ruling-note-${engineName}-${viewport.width}-root32.png`});
+          const split = unhyphenatedSplits(await measureWordBreaks(page, '.ship-counter-ruling, .ship-counter-ruling *', 'main'));
+          problems.push(...split.map((entry) => `${viewport.width}px: ${shownSplit(entry)}`));
+        }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
