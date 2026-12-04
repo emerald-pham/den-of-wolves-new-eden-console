@@ -1,4 +1,5 @@
 import { fleetGroupRecord } from './fleetGroups';
+import { hasEndedRole } from './endedRole';
 import { publicSmallShipStatesForSession } from './extraShipAdmission';
 import { parseVoyage33MaintenanceState } from './voyage33Maintenance';
 import { parseVoyage33Admission, VOYAGE_33_ID } from './voyageAdmission';
@@ -31,6 +32,8 @@ export interface MemberSessionScope {
   readonly fleetGroupLineageIds?: readonly string[];
   /** #654: a mid-split joiner held for placement, who belongs to no part yet. */
   readonly awaitingPlacement?: boolean;
+  /** #645: the reader's role ended (awaiting a re-role, or a role with no vessel); see `hasEndedRole`. */
+  readonly endedRole?: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -52,6 +55,7 @@ export function memberSessionScope(playerValue: unknown, groupValues: readonly u
     groupId: player.fleetGroupId,
     vesselIds: player.activeConsoleRoleId === 'press-officer' || player.assignedRoleId === 'press-officer'
       ? [] : [...entitled[0].vesselIds],
+    ...(hasEndedRole(player) ? { endedRole: true } : {}),
   };
 }
 
@@ -234,6 +238,8 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   }
   result.pressClaimed = root.pressClaimed === true || typeof root.pressHolderUid === 'string';
   for (const key of MEMBER_VESSEL_MAP_FIELDS) result[key] = selectedMap(root[key], ships);
+  // #645 R2-S2: a ship's last jump places it on the chart; an ended role reads no part ship's position.
+  if (scope.endedRole === true) result.shipJumpTransitions = {};
   // #620 (table parity C4): a facilitator's public counter-ruling note reaches only the ruled ship's part.
   const rulingNotes = selectedMap(root.shipCounterRulingNotes, ships);
   if (Object.keys(rulingNotes).length > 0) result.shipCounterRulingNotes = rulingNotes;
