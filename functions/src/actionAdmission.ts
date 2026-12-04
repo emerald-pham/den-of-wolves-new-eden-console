@@ -2125,8 +2125,9 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Active gameplay only; the target must be a player whose stored escape record no longer parses (#620), ' +
       'or a re-roled player whose record reads but names a ship other than the replacement role\'s ship (#620 N11). ' +
-      'A record that reads and belongs to the player\'s current role, or none, is refused unchanged. The repair ' +
-      'returns a holder of a lost ship to its escape choice and clears the record of anyone else; no player path.',
+      'Any other record that reads, or none, is refused unchanged, and so is a repair whose escape is unclear ' +
+      'because the crew member holds more than one lost ship. The repair returns a holder of a lost ship to its ' +
+      'escape choice and clears the record of anyone else; no player path.',
   },
   repairConsolesFromMacaw: {
     actor: [['active-player', 'player-role', 'console-holder']],
