@@ -177,13 +177,13 @@ try {
       // the ranges only). As at the table, the Admiral comes back to the Battle Sheet and passes it.
       if (!admiralReturned && state.decisionSummary?.boarding?.status === 'resolved' &&
           state.boardingLockedDefence?.some(entry => entry.target === 'aegis')) {
-        const view = await command(admiral, 'getWolfBoardingSpecialChoice');
-        if (view.choice === undefined && view.reason === 'automatic-progress-pending') {
-          await new Promise(resolve => setTimeout(resolve, 250)); continue;
-        }
         admiralReturned = true;
         await command(admiral, 'refreshPresence', { activeConsoleRoleId: 'admiral' });
-        const reroll = await command(admiral, 'getWolfBoardingSpecialChoice');
+        let reroll = await command(admiral, 'getWolfBoardingSpecialChoice');
+        for (let wait = 0; wait < 40 && reroll.reason === 'automatic-progress-pending'; wait++) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          reroll = await command(admiral, 'getWolfBoardingSpecialChoice');
+        }
         assert.equal(reroll.choice?.kind, 'reroll', 'The returning Admiral is offered the AEGIS boarding reroll.');
         assert.equal(reroll.choice?.source, 'aegis', 'The returning Admiral is offered the AEGIS boarding reroll.');
         await command(admiral, 'commitWolfBoardingSpecialChoice', { requestId: randomUUID(), expectedTurn: 2,
