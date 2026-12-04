@@ -4326,6 +4326,65 @@ export function subscribeSessionState(
     refresh();
     return () => { stopped = true; if (timer) clearTimeout(timer); memberFeedRefresh = () => undefined; };
   };
+  // The rules refuse a listen on an own brief that does not exist yet, which
+  // ends that listener (#670). A player who joined in the lobby, or is being
+  // re-roled, would then never see the brief dealt later. Listen again only
+  // when the server's player projection carries a different assignment than
+  // the one the listener was refused under, so a refusal cannot loop. A
+  // restarted listen is refused under the assignment it started for, so a
+  // refusal that arrives after a newer assignment listens once more.
+  let unsubscribeRoleBrief: Unsubscribe = () => undefined;
+  let roleBriefListenerGeneration = 0;
+  let roleBriefListenerBroken = false;
+  let roleBriefRefusedAssignment: string | undefined;
+  let currentRoleBriefAssignment: string | undefined;
+  const startRoleBriefListener = (): Unsubscribe => {
+    unsubscribeRoleBrief();
+    const generation = ++roleBriefListenerGeneration;
+    // The first listen starts before any player snapshot; it keeps the
+    // assignment current when its refusal arrives.
+    const listenAssignment = currentRoleBriefAssignment;
+    roleBriefListenerBroken = false;
+    unsubscribeRoleBrief = onSnapshot(
+      doc(database, `sessions/${sessionId}/roleBriefs/${uid}`),
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken ||
+            generation !== roleBriefListenerGeneration) return;
+        if (snapshot.metadata?.fromCache === true) return;
+        handlers.onRoleBrief?.(
+          snapshot.exists() ? roleBrief(snapshot.data(), sessionId, uid) : null,
+        );
+      },
+      (error: { readonly code?: string }) => {
+        if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken ||
+            generation !== roleBriefListenerGeneration) return;
+        if (error.code === 'permission-denied' || error.code === 'not-found') {
+          roleBriefListenerBroken = true;
+          roleBriefRefusedAssignment = listenAssignment ?? currentRoleBriefAssignment;
+          handlers.onRoleBrief?.(null);
+          // A restarted listener's refusal is the expected "not dealt yet".
+          if (generation > 1) {
+            if (roleBriefRefusedAssignment !== currentRoleBriefAssignment) startRoleBriefListener();
+            return;
+          }
+        }
+        onError();
+      },
+    );
+    return () => {
+      roleBriefListenerGeneration += 1;
+      unsubscribeRoleBrief();
+    };
+  };
+  const restartRoleBriefListenerForAssignment = (player: Player) => {
+    currentRoleBriefAssignment = [
+      player.role, player.assignedRoleId ?? '', player.replacementRoleId ?? '', player.replacementStatus ?? '',
+    ].join(':');
+    if (!handlers.onRoleBrief || !roleBriefListenerBroken ||
+        currentRoleBriefAssignment === roleBriefRefusedAssignment) return;
+    startRoleBriefListener();
+  };
   const unsubscribes = [
     sessionDocument ? onSnapshot(sessionDocument, { includeMetadataChanges: true }, (snapshot) => {
       if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
@@ -4418,6 +4477,7 @@ export function subscribeSessionState(
         // same-UID assignment updates this player projection atomically with
         // its private card, giving us a safe point to rebind that listener.
         startPrivateLoyaltyListener();
+        if (!fromCache) restartRoleBriefListenerForAssignment(player);
       } else {
         if (!fromCache) revokeMemberActor();
         onError();
@@ -4530,24 +4590,7 @@ export function subscribeSessionState(
         onError();
       },
     )] : []),
-    ...(handlers.onRoleBrief ? [onSnapshot(
-      doc(database, `sessions/${sessionId}/roleBriefs/${uid}`),
-      { includeMetadataChanges: true },
-      (snapshot) => {
-        if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
-        if (snapshot.metadata?.fromCache === true) return;
-        handlers.onRoleBrief?.(
-          snapshot.exists() ? roleBrief(snapshot.data(), sessionId, uid) : null,
-        );
-      },
-      (error: { readonly code?: string }) => {
-        if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
-        if (error.code === 'permission-denied' || error.code === 'not-found') {
-          handlers.onRoleBrief?.(null);
-        }
-        onError();
-      },
-    )] : []),
+    ...(handlers.onRoleBrief ? [startRoleBriefListener()] : []),
     ...(handlers.onCommissarPurgeAuthority ? [onSnapshot(
       doc(database, `sessions/${sessionId}/commissarPurgeAuthority/${uid}`),
       { includeMetadataChanges: true },
