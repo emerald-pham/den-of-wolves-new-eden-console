@@ -69,3 +69,20 @@ it('replays a cycle briefing clear receipt as the previous release (0.5.87) stor
   expect(writes).toEqual([]);
   expect(JSON.stringify(docs)).toBe(JSON.stringify(storedByPrevious));
 });
+it('marks each connected member\'s own record in the clear, so a held device reads the cleared session at once (#666)', async () => {
+  // A member's session view refreshes when its own player record changes; without a mark it waits out its 5 s poll.
+  const members = createTurnInterstitialHandler({db,
+    requireActiveGameplayPhase:(s:DocumentSnapshot)=>{if(s.get('phase')!=='active')throw new HttpsError('failed-precondition','Inactive');},
+    serverTimestamp:()=> 'server-time',now:()=>Date.parse('2026-10-03T01:10:00.000Z'),
+    connectedMemberRecords:async()=>['sessions/s1/players/u1','sessions/s1/players/u2']} as Parameters<typeof createTurnInterstitialHandler>[0]);
+  await members(request());
+  const marks = writes.filter(w=>w.path.startsWith('sessions/s1/players/'));
+  expect(marks).toEqual([
+    {path:'sessions/s1/players/u1',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
+    {path:'sessions/s1/players/u2',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
+  ]);
+  // A second member's clear of the same hold answers with the first clear and marks nobody again.
+  writes = [];
+  await members(request({requestId:'clear2'},'u2'));
+  expect(writes).toEqual([]);
+});
