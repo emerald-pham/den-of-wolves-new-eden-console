@@ -329,3 +329,59 @@ it.each([
   expect(screen.queryByText(/until a fresh server sample arrives/)).not.toBeInTheDocument();
   expect(mocks.readNavigation).not.toHaveBeenCalled();
 });
+
+// #645 N7 (ended-role round-2 review): a role can end while the stations panel is open. A re-role
+// to Wolf Commander rewrites the member's discovery projection at the same navigation revision,
+// so only the ended state itself can clear the part's plot already on screen. A death deletes the
+// projection as well. Either way the last plot goes, and the panel says why positions are not shown.
+it.each([
+  ['re-roled to Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }, false],
+  ['killed and awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }, true],
+])('clears the part\'s plot already on screen when the member is %s', async (_state, fields, projectionDeleted) => {
+  seed(); const result = render(<FleetGroupWorkspace />);
+  const ships = await screen.findByRole('list', { name: 'Current group ships' });
+  expect(ships).toHaveTextContent('1413');
+
+  act(() => {
+    useSessionStore.setState(state => ({
+      me: { ...state.me!, ...fields } as never,
+      ...(projectionDeleted ? { session: { ...state.session!, playerDiscovery: undefined } as never } : {}),
+    }));
+  });
+  result.rerender(<FleetGroupWorkspace />);
+
+  const positions = await screen.findByRole('region', { name: 'Ship positions' });
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Current group ships' })).toBeNull());
+  expect(positions).not.toHaveTextContent('1413');
+  expect(positions).toHaveTextContent('Your role no longer serves a ship, so ship positions are not shown.');
+});
+
+// #645 review F1: SP-O2 keeps a visitor's discovery projection, which names the host ship they are aboard.
+// Its known coordinates are the host's, and the server records a share as coming from the host. A visitor
+// operates no host ship (645-SP-O2, fail closed), so only a member aboard their own role's ship is offered
+// "Share a scanned system".
+// A live craft captain holds the craft's role as a replacement role over their printed one.
+it.each([
+  ['a taxi passenger aboard the QUELLON', { assignedRoleId: 'wing-commander' }],
+  ['a craft captain whose craft is docked at the QUELLON',
+    { assignedRoleId: 'dione-captain', replacementRoleId: 'gorgoneion-captain', replacementStatus: null }],
+])('does not offer %s the host ship\'s share', async (_member, role) => {
+  seed();
+  useSessionStore.setState(state => ({
+    me: { ...state.me!, ...role } as never,
+    session: { ...state.session!, playerDiscovery: { ...state.session!.playerDiscovery!, shipId: 'quellon' } } as never,
+  }));
+  render(<FleetGroupWorkspace />);
+
+  expect(await screen.findByRole('list', { name: 'Current group ships' })).toHaveTextContent('1413');
+  expect(screen.queryByLabelText('Scanned system to share')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Share scanned system' })).toBeNull();
+});
+it('still offers the share to crew aboard their own role\'s ship', async () => {
+  seed();
+  useSessionStore.setState(state => ({
+    session: { ...state.session!, playerDiscovery: { ...state.session!.playerDiscovery!, shipId: 'quellon' } } as never,
+  }));
+  render(<FleetGroupWorkspace />);
+  expect(await screen.findByLabelText('Scanned system to share')).toBeInTheDocument();
+});

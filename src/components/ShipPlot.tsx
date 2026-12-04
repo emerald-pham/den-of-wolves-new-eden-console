@@ -55,6 +55,7 @@ export default function ShipPlot({
   turnPhase,
   localNavigation,
   requireLocalAuthority = false,
+  positionsWithheld = false,
   showGmEffects = true,
   layout = 'ship',
   expanded: controlledExpanded,
@@ -75,6 +76,8 @@ export default function ShipPlot({
   turnPhase?: GameSession['turnPhase'] | undefined;
   localNavigation?: LocalDradisNavigation | undefined;
   requireLocalAuthority?: boolean;
+  /** #645 N8: the member's role ended, so the server gives it no plot; the DRADIS says why. */
+  positionsWithheld?: boolean;
   /** Isolated prepared review surfaces must never expose live GM commands. */
   showGmEffects?: boolean;
   /** GM embeds the same plot in its perspective panel while retaining its own expansion state. */
@@ -168,6 +171,22 @@ export default function ShipPlot({
     }));
   }
 
+  // #645 N8: an ended role gets no plot; the DRADIS says why, in place of the bare "no local fix" label
+  // and, expanded, of the coordinate readout that would only say it is unavailable.
+  const withheldReason = positionsWithheld && requireLocalAuthority && !localNavigation;
+  // #645 review F2: a taxi passenger reads the plot of the part they stand with, but their console (and so
+  // its DRADIS) stays their own role's ship, which that part does not hold. It has no local fix; say so and
+  // why, rather than call an empty plot around the console ship a local plot (645-SP-O2).
+  const viewerOutsidePlot = requireLocalAuthority && !!localNavigation &&
+    !localNavigation.ships.some(s => s.shipId === effectiveViewerId && s.fleetGroupId === localNavigation.groupId);
+  // #645 review F5: the compact widget gives the reason in short form, clear of Zoom; expanded, in full.
+  const viewerName = viewer?.name ?? 'AEGIS';
+  const dradisReason = withheldReason
+    ? (expanded ? 'No ship positions. Your role no longer serves a ship.' : 'No positions. Your role serves no ship.')
+    : viewerOutsidePlot
+      ? (expanded ? `Local fix unavailable. The ${viewerName} is not in your part of the fleet.`
+        : `No local fix. The ${viewerName} is not in your part of the fleet.`)
+      : undefined;
   const viewerOrigin = fleetOriginFor(effectiveViewerId);
   const jumpInProgress = jumpTransitionId === jumpTransition?.id;
   const galacticCoordinate = localNavigation?.ships.find(s => s.shipId === effectiveViewerId && s.fleetGroupId === localNavigation.groupId)?.coordinate ?? (requireLocalAuthority ? 'UNAVAILABLE' : shipGalacticCoordinates[effectiveViewerId] ?? ORIGIN_GALACTIC_COORDINATE);
@@ -213,7 +232,8 @@ export default function ShipPlot({
         size="min(92cqi, 92cqb)"
         contacts={contacts}
         ambientSession={jumpInProgress ? undefined : ambientSession}
-        centerLabel={viewer?.name.toUpperCase() ?? 'AEGIS'}
+        // #645 review F4: an ended role has no ship to centre on, so nothing is marked under the reason.
+        centerLabel={withheldReason ? undefined : viewer?.name.toUpperCase() ?? 'AEGIS'}
         centerDockedCraftTags={localNavigation ? localDradisCenterDockedCraftTags(effectiveViewerId, localNavigation) : undefined}
         orientation={orientation}
         origin={viewerOrigin}
@@ -228,9 +248,15 @@ export default function ShipPlot({
       {aboard ? (
         <>
           <DradisAirspaceTimer phase={turnPhase} />
-          <span className="ship-plot__label dradis-label" aria-hidden="true">
-            {requireLocalAuthority && !localNavigation ? 'DRADIS // LOCAL FIX UNAVAILABLE' : expanded ? 'DRADIS // ORIENTATION LOCKED' : 'DRADIS // LOCAL PLOT'}
-          </span>
+          {dradisReason ? (
+            <span className="ship-plot__withheld-status" role="status">
+              {dradisReason}
+            </span>
+          ) : (
+            <span className="ship-plot__label dradis-label" aria-hidden="true">
+              {requireLocalAuthority && !localNavigation ? 'DRADIS // LOCAL FIX UNAVAILABLE' : expanded ? 'DRADIS // ORIENTATION LOCKED' : 'DRADIS // LOCAL PLOT'}
+            </span>
+          )}
           <div className="ship-plot__attack-readout" data-plot-obstacle>
             <WolfAttackDradisPanel
               key={`${ambientSession?.id ?? ''}:${effectiveViewerId}:${localNavigation?.groupId ?? ''}`}
@@ -241,13 +267,13 @@ export default function ShipPlot({
           </div>
           {expanded ? (
             <>
-              <span className="ship-plot__galactic-coordinate">
+              {!dradisReason && <span className="ship-plot__galactic-coordinate">
                 <span className="ship-plot__galactic-coordinate-label">GALACTIC COORDINATES</span>
                 <span className="ship-plot__galactic-coordinate-separator" aria-hidden="true"> // </span>
                 <span className="ship-plot__galactic-coordinate-value">
                   <span>{galacticCoordinate}</span>
                 </span>
-              </span>
+              </span>}
               <div
                 className="ship-plot__viewport"
                 role={SHIP_PLOT_ROTATION_ENABLED ? 'application' : undefined}
