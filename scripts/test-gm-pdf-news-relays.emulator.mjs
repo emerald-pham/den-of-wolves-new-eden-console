@@ -10,16 +10,17 @@
 //
 // Browser part, in Chromium and in WebKit (one session each): a second
 // facilitator in the ordinary app (join, local emulator GM authorization, Join
-// as GM) joins in the lobby, before the start; after the relay it clears the
-// cycle briefing the start holds and reads its GM console.
+// as GM) joins in the lobby, before the start; after the relay and the cycle
+// briefing's clear, it reads its GM console.
 // The P.D.F. news relays module must list the relay, never read as unavailable,
 // and fit narrow phone, wide desktop and short landscape without horizontal
 // overflow. GM_PDF_RELAYS_WEBKIT_EXECUTABLE overrides the WebKit build.
 //
 // Disclosed shortcuts: the local GM access grant over HTTP for the facilitators
 // (scripts/local-gm-access.mjs); the Colonel's seat claim, console open and relay
-// are HTTP calls with its own token. The runner writes no game document; it reads
-// stored records with the Admin SDK.
+// are HTTP calls with its own token; the HTTP facilitator clears the cycle
+// briefing the start holds (the browser's own clear is not what this proves).
+// The runner writes no game document; it reads stored records with the Admin SDK.
 //
 // Run: `npm run emulators:configure -- auto` (never row 6), then
 // `node scripts/test-gm-pdf-news-relays.emulator.mjs`. Evidence JSON and
@@ -148,12 +149,14 @@ if (await enterReconnectRow({ script, kind: 'gm-pdf-news-relays' })) {
 
       const page = facilitator.page;
       await page.goto(`${app.url}/#/gm`);
-      // The start holds the cycle briefing until a facilitator clears it; this facilitator clears it.
-      const clear = page.getByRole('button', { name: 'Clear cycle briefing // resume clock' });
-      await clear.waitFor({ timeout: 60_000 });
-      await clear.click();
-      // The briefing covers the console until it has cleared.
-      await page.getByText('Cycle clock held', { exact: false }).waitFor({ state: 'detached', timeout: 60_000 });
+      // The start holds the cycle briefing until a facilitator clears it. The HTTP facilitator clears the
+      // server's current hold (a disclosed shortcut); the briefing covers the console until it has cleared.
+      await page.getByRole('region', { name: 'Cycle briefing clearance' }).waitFor({ timeout: 60_000 });
+      const cycle = (await db.doc(`sessions/${sessionId}`).get()).get('currentTurn');
+      const pausedAt = (await db.doc(`sessions/${sessionId}/turnInterstitials/${cycle}`).get()).get('pausedAt');
+      ok(await call(gm, 'clearTurnAdvanceInterstitial', { sessionId, requestId: randomUUID(), expectedCycle: cycle,
+        expectedPausedAt: pausedAt }), `${engine}: clear the cycle briefing`);
+      await page.getByRole('region', { name: 'Cycle briefing clearance' }).waitFor({ state: 'detached', timeout: 60_000 });
       const record = page.getByRole('region', { name: 'P.D.F. news relay record' });
       await record.waitFor({ timeout: 60_000 });
       const listed = record.getByRole('list', { name: 'P.D.F. news relays' });
