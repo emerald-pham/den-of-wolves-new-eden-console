@@ -525,6 +525,22 @@ it('records the AEGIS reroll unavailable once the server opened the seat of an E
   expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({
     boardingRerollAvailability: { aegis: { status: 'unavailable', reason: 'no-current-executive-officer' } } });
 });
+// #596 (596-A3): the Pallas is owned by the Executive Officer's role, so an EO whose
+// seat the server opened would otherwise stall boarding at the Pallas reroll instead.
+it('resolves boarding without the Pallas reroll of an EO whose seat the server opened (#596 596-A3)', async () => {
+  completeBoardingFixture();
+  await skipCommanderAndRelocation();
+  await crewDefence(2);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).not.toHaveProperty('boardingRerollChoices.pallas');
+  patch(`${sessionPath}/players/xo-1`, { connected: false });
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({
+    boardingRerollAvailability: { aegis: { status: 'unavailable', reason: 'no-current-executive-officer' } } });
+});
 it('keeps the AEGIS reroll for an offline EO whose seat the server still holds (#596 596-A3)', async () => {
   await pendingEoFixture();
   patch(`${sessionPath}/players/xo-1`, { connected: false });
