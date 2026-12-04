@@ -227,6 +227,7 @@ async function checkWolfCommander(page, label) {
       throw new Error(`${label}: the expanded DRADIS reason overlaps ${name}.`);
     }
   }
+  await page.screenshot({ path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-expanded.png`) });
   await close.click();
   const back = page.getByRole('link', { name: 'Back to fleet' });
   if (!(await back.isVisible())) throw new Error(`${label}: no visible Back to fleet control.`);
