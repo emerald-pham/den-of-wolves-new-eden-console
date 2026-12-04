@@ -39,3 +39,14 @@ describe('an ended role, read fail-closed from malformed fields (characterizatio
     expect(hasEndedRole(player)).toBe(true);
   });
 });
+
+// #645 N2: a caller that passes the player's document snapshot instead of its data would read no
+// replacement fields and so see a Wolf Commander as serving (fail open). The predicate refuses it.
+describe('the ended-role predicate\'s argument', () => {
+  it('refuses a document snapshot rather than reading it as a serving member', () => {
+    const fields = { assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null };
+    const snapshot = { exists: true, id: 'wc', data: () => fields, get: (field: string) => fields[field as keyof typeof fields] };
+
+    expect(() => (hasEndedRole as (player: unknown) => boolean)(snapshot)).toThrow(TypeError);
+  });
+});
