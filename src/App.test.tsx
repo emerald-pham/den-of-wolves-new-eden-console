@@ -3103,6 +3103,33 @@ describe('App held cycle briefing', () => {
     expect(hold.contains(document.activeElement)).toBe(true);
   });
 
+  // #666 n8 (N7 in WebKit): WebKit does not focus a clicked checkbox or button, so focus drops to
+  // the page body while the code of conduct is still open over the hold. The hold must still take
+  // focus once the code of conduct closes.
+  it('returns focus to the hold when the code of conduct closes after focus fell to the page body', async () => {
+    vi.useFakeTimers();
+    localStorage.removeItem(SESSION_WAIVER_STORAGE_KEY);
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    const waiver = screen.getByRole('dialog', { name: /code of conduct/i });
+    const dropToBody = () => act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    for (const checkbox of within(waiver).getAllByRole('checkbox')) {
+      dropToBody();
+      fireEvent.click(checkbox);
+      await act(async () => { await Promise.resolve(); });
+    }
+    act(() => vi.advanceTimersByTime(10_000));
+    await act(async () => { await Promise.resolve(); });
+    dropToBody();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(within(waiver).getByRole('button', { name: 'Acknowledge regulations and continue' }));
+    expect(screen.queryByRole('dialog', { name: /code of conduct/i })).not.toBeInTheDocument();
+    await act(async () => { await Promise.resolve(); });
+
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(hold.contains(document.activeElement)).toBe(true);
+  });
+
   it('returns focus to the console after release instead of leaving it on the page body', async () => {
     live(held, { ...facilitator, role: 'player' }, null);
     render(<App />);
