@@ -511,6 +511,30 @@ it.each([{ activeConsoleRoleId: null }, { activeConsoleRoleId: 'admiral' }, { co
       .rejects.toMatchObject({ code: 'permission-denied' });
   },
 );
+// #596 (596-A3, review R-S1): R2 keeps the reroll for an Executive Officer the
+// server still seats, offline or off the console. Once the presence sweep opened
+// their seat after the lease lapsed, nobody holds the Battle Sheet for them, so
+// the AEGIS reroll is recorded unavailable and boarding resolves.
+it('records the AEGIS reroll unavailable once the server opened the seat of an EO whose lease lapsed (#596 596-A3)', async () => {
+  await pendingEoFixture();
+  patch(`${sessionPath}/players/xo-1`, { connected: false });
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({
+    boardingRerollAvailability: { aegis: { status: 'unavailable', reason: 'no-current-executive-officer' } } });
+});
+it('keeps the AEGIS reroll for an offline EO whose seat the server still holds (#596 596-A3)', async () => {
+  await pendingEoFixture();
+  patch(`${sessionPath}/players/xo-1`, { connected: false });
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
+  const before = structuredClone(fields(attackPath));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', currentStep: 'boarding', revision: before.revision });
+  expect(fields(attackPath)).not.toHaveProperty('calculationReceipt.boarding');
+});
 it.each(['removed', 'kicked', 'replaced', 'wrong-berth'].flatMap(change => [false, true].map(rerolled => ({ change, rerolled }))))(
   'R2 audits $change EO as unavailable while preserving prior Pallas reroll=$rerolled', async ({ change, rerolled }) => {
   await pendingEoFixture();
