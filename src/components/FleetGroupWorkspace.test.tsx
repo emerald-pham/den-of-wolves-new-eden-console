@@ -207,3 +207,25 @@ it('takes the panel away when a resume of a live view fails and leaves the view 
   expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
   expect(screen.queryByText('Hold here.')).toBeNull();
 });
+
+it('does not open a panel it never showed live, or for another group, while a resume is still unverified', async () => {
+  seed();
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+  const result = render(<FleetGroupWorkspace />);
+  expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
+  expect(mocks.read).not.toHaveBeenCalled();
+  result.unmount();
+
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+    const me = useSessionStore.getState().me!;
+    useSessionStore.getState().setMe({ ...me, fleetGroupId: 'fleet-3' });
+  });
+  expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
+});
