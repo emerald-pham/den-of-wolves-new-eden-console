@@ -69,7 +69,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
   const evidence = { kind: 'prompt-596-range-wait-render', sourceCommit: git('rev-parse', 'HEAD'),
     worktreeClean: git('status', '--porcelain') === '', startedAt: new Date().toISOString(),
-    views: [], checks: {}, problems: [], missedChecks: [] };
+    views: [], checks: {}, problems: [], missedChecks: [], observations: [] };
   const VIEWPORTS = [
     { name: 'narrow-phone', width: 320, height: 740 },
     { name: 'desktop', width: 1440, height: 900 },
@@ -144,6 +144,12 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
 
   /** Every viewport and text size: screenshot the element, check layout and contrast. */
   const sweep = async (page, { engine, view, selector }) => {
+    // A facilitator page that left the GM console is recorded, with its errors, and returned to it.
+    if (view.startsWith('gm-') && !page.url().includes('#/gm')) {
+      evidence.observations.push({ view, engine, leftGmConsoleFor: page.url(), console: (page.__console ?? []).slice(-20) });
+      await page.screenshot({ path: join(directory, `observed-${view}-${engine}-left-gm.png`) });
+      await page.goto(page.url().replace(/#.*$/, '#/gm'));
+    }
     for (const viewport of VIEWPORTS) {
       for (const text of TEXT) {
         await page.setViewportSize({ width: viewport.width, height: viewport.height });
