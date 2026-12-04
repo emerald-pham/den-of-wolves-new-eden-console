@@ -4584,3 +4584,24 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// n4: on phones at 200% text, the facilitator's crew-note hint and crew-reads lines are no
+// larger than the note's own label (the hint grew to 28px under a 16px label at 320).
+test('on 320 and 390 px phones with 200% text, the facilitator\'s crew-note hint is no larger than its label (#617)', async () => {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(GM_CREW_NOTE, viewport, async (page) => {
+      const note = page.locator('.gm-fleet-resource-ship__note').first();
+      await note.scrollIntoViewIfNeeded();
+      await note.screenshot({path: `${EVIDENCE}/gm-crew-note-${viewport.width}-root32.png`});
+      problems.push(...(await page.evaluate(() => [...document.querySelectorAll('.gm-fleet-resource-ship__note')].flatMap((block) => {
+        const label = parseFloat(getComputedStyle(block.querySelector('label')).fontSize);
+        return [...block.querySelectorAll('p')].map((line) => ({text: line.textContent.trim().slice(0, 32),
+          size: parseFloat(getComputedStyle(line).fontSize), label}))
+          .filter(({size}) => size > label + 0.05)
+          .map(({text, size}) => `"${text}" is ${size}px under a ${label}px label`);
+      }))).map((problem) => `${viewport.width}px: ${problem}`));
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual([...new Set(problems)], [], [...new Set(problems)].join('\n'));
+});
