@@ -29,6 +29,26 @@ type TurnStartTransmission = {
   readonly formalOnly?: boolean;
 };
 
+/** A focused element outside the page body and outside inert content. */
+function isLiveFocus(element: Element | null): boolean {
+  return Boolean(element && element !== document.body && element !== document.documentElement &&
+    element.isConnected && !element.closest('[inert]'));
+}
+
+/** Focus inside a dialog that is still usable above the hold, such as the code of conduct. */
+function isLiveDialogFocus(element: Element | null): boolean {
+  return isLiveFocus(element) && Boolean(element?.closest('[role="dialog"], [role="alertdialog"]'));
+}
+
+/** Give focus to the routed screen's heading, as a landmark, when nothing else can take it. */
+function focusConsoleLandmark(): void {
+  const landmark = [...document.querySelectorAll<HTMLElement>('main h1, main h2, main')]
+    .find((element) => isLiveFocus(element));
+  if (!landmark) return;
+  if (!landmark.hasAttribute('tabindex')) landmark.setAttribute('tabindex', '-1');
+  landmark.focus({preventScroll: true});
+}
+
 /** As claimGmInstance refuses: a member seated or cast at a core station plays it, not the facilitator. */
 function holdsCoreStation(me: { readonly seatId?: string | null; readonly assignedRoleId?: string | null } | null): boolean {
   return [me?.seatId, me?.assignedRoleId].some((station) =>
@@ -217,6 +237,7 @@ export default function TurnStartAnnouncement() {
   const clearButton = useRef<HTMLButtonElement>(null);
   const holdNotice = useRef<HTMLElement>(null);
   const holdLayout = useRef<HTMLDivElement>(null);
+  const focusBeforeHold = useRef<Element | null>(null);
   const clearRequest = useRef<{identity: string; request: ClearCycleBriefingRequest} | null>(null);
   const commands = useCommandClient();
   const localReplay = useSessionStore((state) => state.turnStartReplay);
@@ -291,16 +312,39 @@ export default function TurnStartAnnouncement() {
     setClearing(false);
     if (!holdIdentity) clearRequest.current = null;
   }, [holdIdentity]);
-  // Focus the hold's control, or its notice, unless focus already sits on the hold or a dialog
-  // above it. A control that appears later in the same hold (after GM access sign-in) takes focus.
+  // Focus the hold's control, or its notice, unless focus already sits on the hold or on a live
+  // dialog above it; when that dialog closes, focus comes back to the hold. A dialog left open
+  // in the console is inert under the hold and does not keep focus. A control that appears later
+  // in the same hold (after GM access sign-in) takes focus.
   useEffect(() => {
     if (!holdIdentity) return;
-    const previousFocus = document.activeElement;
-    if (previousFocus instanceof HTMLElement && previousFocus !== document.body &&
-        (holdLayout.current?.contains(previousFocus) || previousFocus.closest('[role="dialog"], [role="alertdialog"]'))) return;
-    (canClearBriefing ? clearButton.current : holdNotice.current)?.focus();
-    return () => { if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus(); };
+    const layout = holdLayout.current;
+    const active = document.activeElement;
+    if (!focusBeforeHold.current && !(active && layout?.contains(active))) focusBeforeHold.current = active ?? document.body;
+    const focusHold = () => (canClearBriefing ? clearButton.current : holdNotice.current)?.focus();
+    if (!isLiveDialogFocus(active)) {
+      if (!(active && layout?.contains(active))) focusHold();
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      const current = document.activeElement;
+      if (current && layout?.contains(current)) { observer.disconnect(); return; }
+      if (isLiveDialogFocus(current) || isLiveFocus(current)) return;
+      observer.disconnect();
+      focusHold();
+    });
+    observer.observe(document.body, {childList: true, subtree: true});
+    return () => observer.disconnect();
   }, [holdIdentity, canClearBriefing]);
+  // After release, focus returns to where it was before the hold, or to the console's heading.
+  useEffect(() => {
+    if (holdIdentity) return;
+    const before = focusBeforeHold.current;
+    focusBeforeHold.current = null;
+    if (!before || isLiveFocus(document.activeElement)) return;
+    if (before instanceof HTMLElement && before.isConnected && isLiveFocus(before)) { before.focus(); return; }
+    focusConsoleLandmark();
+  }, [holdIdentity]);
   async function clearBriefing(): Promise<void> {
     if (!canClearBriefing || !snapshotFresh || !session || !heldAt || connection !== 'live' || clearing) return;
     if (clearRequest.current?.identity !== holdIdentity) clearRequest.current = {

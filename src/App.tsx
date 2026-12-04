@@ -107,14 +107,32 @@ function AppRoutes() {
   const { reducedMotion } = useMotionPreference();
   const appRoot = useRef<HTMLDivElement>(null);
   const briefingHeld = useSessionStore((state) => state.session?.turnPhase?.timerPause?.reason === 'turn-interstitial');
-  // The held cycle briefing paints over the board, header and routed screen. Keep them out of
-  // keyboard and screen-reader reach too; the hold and the dialogs above it stay usable.
+  // The held cycle briefing paints over the board, header, routed screen, the facilitator's
+  // sabotage alert and the corner notices (all below it). Keep them out of keyboard and
+  // screen-reader reach too; the hold and the waiver, alerts and dialogs above it stay usable.
+  // A corner notice region created while held is caught as it is added.
   useLayoutEffect(() => {
     const root = appRoot.current;
     if (!root || !briefingHeld) return;
-    const hidden = [...root.querySelectorAll<HTMLElement>(':scope > .ship-plot, :scope > .app-header, :scope > .screen-fade')];
-    for (const element of hidden) element.setAttribute('inert', '');
-    return () => { for (const element of hidden) element.removeAttribute('inert'); };
+    const hidden = new Set<HTMLElement>();
+    const hide = () => {
+      for (const element of [
+        ...root.querySelectorAll<HTMLElement>(':scope > .ship-plot, :scope > .app-header, :scope > .screen-fade, :scope > .wolf-hacking-alert'),
+        ...document.body.querySelectorAll<HTMLElement>(':scope > .cic-notice-region'),
+      ]) {
+        if (hidden.has(element)) continue;
+        element.setAttribute('inert', '');
+        hidden.add(element);
+      }
+    };
+    hide();
+    const observer = new MutationObserver(hide);
+    observer.observe(root, {childList: true});
+    observer.observe(document.body, {childList: true});
+    return () => {
+      observer.disconnect();
+      for (const element of hidden) element.removeAttribute('inert');
+    };
   });
   const location = useLocation();
   const navigate = useNavigate();
