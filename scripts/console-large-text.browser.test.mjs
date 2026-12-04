@@ -4605,3 +4605,48 @@ test('on 320 and 390 px phones with 200% text, the facilitator\'s crew-note hint
   }
   assert.deepEqual([...new Set(problems)], [], [...new Set(problems)].join('\n'));
 });
+
+// n5: the crew's escape-record repair line and the facilitator's armed Repair button each sit
+// apart from the element above them (both ran flush against it).
+const ESCAPE_REPAIRED = (() => {
+  const escape = ESCAPE_PAGES.find(({name}) => name === 'nebula-lost-escape');
+  const state = structuredClone(escape.state);
+  state.me.escapeRepair = {cycle: 3, outcome: 'restored', shipId: 'aegis', replaced: 'unreadable', actorUid: 'gm', recordedAt: STAMP};
+  return {...escape, name: 'escape-repaired', state};
+})();
+const GM_REPAIR_ARMED = gmState('gm-repair', ['section[aria-label="Facilitator replacement roles"]'], {live: {feed: {
+  wolfAttackState: null, allPlayers: [...LONG_NAME_PLAYERS, {uid: 'p-broken', sessionId: 'console-text',
+    displayName: 'Anastasiya Kuznetsova-Lindqvist', role: 'player', seatId: null, assignedRoleId: null,
+    activeConsoleRoleId: null, joinedAt: STAMP, fleetGroupId: 'fleet-1', connected: true, escapeStateMalformed: true}]}}});
+const gapAbove = (locator) => locator.evaluate((element) => {
+  const previous = element.previousElementSibling;
+  return previous ? element.getBoundingClientRect().top - previous.getBoundingClientRect().bottom : null;
+});
+
+test('the escape-record repair line and the armed Repair button sit apart from the text above them (#617)', async () => {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, DESKTOP]) {
+    for (const rootFontSize of ['16px', '32px']) {
+      const at = `${viewport.width}px ${rootFontSize}`;
+      await withConsolePage(ESCAPE_REPAIRED, viewport, async (page) => {
+        const line = page.locator('p[aria-label="Escape record repair"]');
+        if (await line.count() === 0) { problems.push(`${at}: the escape repair line is not shown`); return; }
+        await line.scrollIntoViewIfNeeded();
+        await page.screenshot({path: `${EVIDENCE}/escape-repair-line-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+        const gap = await gapAbove(line);
+        if (gap === null || gap < 6) problems.push(`${at}: the escape repair line sits ${gap}px under the text above it`);
+      }, {rootFontSize});
+      await withConsolePage(GM_REPAIR_ARMED, viewport, async (page) => {
+        await applyLiveState(page, GM_REPAIR_ARMED.live);
+        await page.locator('#replacement-target').selectOption('p-broken');
+        await page.getByRole('button', {name: 'Repair escape record'}).click();
+        const armed = page.getByRole('button', {name: /ARE YOU SURE/});
+        await armed.waitFor({state: 'visible', timeout: 10_000});
+        await page.locator('.gm-escape-repair').screenshot({path: `${EVIDENCE}/gm-repair-armed-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+        const gap = await gapAbove(armed);
+        if (gap === null || gap < 6) problems.push(`${at}: the armed Repair button sits ${gap}px under the hint above it`);
+      }, {rootFontSize});
+    }
+  }
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
