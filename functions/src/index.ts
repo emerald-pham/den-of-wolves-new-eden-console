@@ -4,6 +4,7 @@ import { castingCallableTransport as auditedOnCall } from './castingCallableTran
 import { holdTurnAdvancePhase } from './turnInterstitial';
 import { counterRulingNoteKey, parseShipCounterRulingNotes } from './counterRulingNotes';
 import { isUnplacedSplitJoiner, parsedMemberSessionDetails } from './memberSession';
+import { hasEndedRole } from './endedRole';
 import { commitTerminal, safeGameOutcome, type CandidateDebriefInput } from './sessionDebrief';
 import { createSessionDebriefCommands } from './sessionDebriefCallable';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
@@ -19944,6 +19945,12 @@ export const readFleetGroupNavigation = onCall(async request => {
     }
     const group = groups.find(candidate => candidate.id === groupId);
     if (!group) throw commandError('failed-precondition', 'Current fleet navigation is unavailable.', 'conflict');
+    // #645 R2-S2: an ended role no longer serves the part, so it reads none of its ships, shuttles or wings.
+    if (!gmView && hasEndedRole(actor.data() ?? {})) {
+      return { groupId: group.id, navigationRevision: data.expectedNavigationRevision,
+        fleetPartitionRevision: partitionRevision as number, sampledAt: new Date().toISOString(),
+        ships: [], transits: [], dockedShuttles: [], dockedFighterWings: [] };
+    }
     const coordinates = navigationSnapshot.get('shipGalacticCoordinates');
     const ships = group.vesselIds.map(shipId => {
       const coordinate = isRecord(coordinates) ? coordinates[shipId] : undefined;
