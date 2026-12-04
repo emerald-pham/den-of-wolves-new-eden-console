@@ -649,8 +649,11 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
           }
           store.setGmSetupReceipt(next);
         },
-        onError: () => {
+        onError: (failure) => {
           if (!callbackCurrent()) return;
+          // The first refusal of the own brief is no lost connection; the
+          // brief listener has already cleared the brief (#666).
+          if (failure === 'expected-refusal') return;
           commit(reconcile({ type: 'listener-error' }));
         },
       };
