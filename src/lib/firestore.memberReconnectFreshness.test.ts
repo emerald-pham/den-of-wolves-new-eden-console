@@ -17,6 +17,9 @@ const { doc, onSnapshot } = await import('firebase/firestore');
 const { httpsCallable } = await import('firebase/functions');
 
 const listeners = new Map<string, (snapshot: unknown) => void>();
+const refusals = new Map<string, (error: { code: string }) => void>();
+const listenCounts = new Map<string, number>();
+let currentPhase = 'active';
 const stops: (() => void)[] = [];
 interface Actor { readonly connected: boolean; readonly role: string; readonly fleetGroupId: string;
   readonly connectionGeneration: number; readonly assignedRoleId: string; readonly activeConsoleRoleId: string | null;
@@ -26,11 +29,15 @@ const crew: Actor = { connected: true, role: 'player', fleetGroupId: 'fleet-1', 
   displayName: 'EO', joinedAt: '2026-12-04T12:00:00.000Z' };
 
 beforeEach(() => {
-  listeners.clear();
+  listeners.clear(); refusals.clear(); listenCounts.clear(); currentPhase = 'active';
   vi.mocked(doc).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
   vi.mocked(onSnapshot).mockImplementation(((reference: { path?: string }, _options: unknown,
-    next: (snapshot: unknown) => void) => {
-    if (reference?.path) listeners.set(reference.path, next);
+    next: (snapshot: unknown) => void, error?: (error: { code: string }) => void) => {
+    if (reference?.path) {
+      listeners.set(reference.path, next);
+      if (error) refusals.set(reference.path, error);
+      listenCounts.set(reference.path, (listenCounts.get(reference.path) ?? 0) + 1);
+    }
     return vi.fn();
   }) as never);
   // The server echoes the reader's current actor with every member read.
@@ -38,7 +45,7 @@ beforeEach(() => {
     type: 'current-member-session', sessionId, actorUid: 'eo', groupId: currentActor.fleetGroupId,
     connectionGeneration: currentActor.connectionGeneration, assignedRoleId: currentActor.assignedRoleId,
     activeConsoleRoleId: currentActor.activeConsoleRoleId,
-    session: { name: 'Held', joinCode: 'ABCD', ownerUid: 'gm', phase: 'active', currentTurn: 1,
+    session: { name: 'Held', joinCode: 'ABCD', ownerUid: 'gm', phase: currentPhase, currentTurn: 1,
       createdAt: '2026-12-04T12:00:00.000Z', updatedAt: '2026-12-04T12:01:00.000Z',
       memberSessionScope: { groupId: currentActor.fleetGroupId, vesselIds: ['aegis'], craftIds: [] },
       shuttleDockings: [], shuttleVisitLog: [] },
@@ -49,12 +56,13 @@ afterEach(() => { stops.splice(0).forEach(stop => stop()); });
 let currentActor: Actor = crew;
 
 /** One App session listener for `eo`, sharing the identity's authority as App does. */
-function listen(sessionId: string) {
+function listen(sessionId: string, onRoleBrief?: () => void) {
   const freshness: ('live' | 'offline')[] = [];
   const onSession = vi.fn();
   stops.push(subscribeSessionState(sessionId, 'eo', {
     sessionReadAudience: 'member', sessionSnapshotAuthority: sessionSnapshotAuthorityFor(sessionId, 'eo'),
     onSession, onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+    ...(onRoleBrief ? { onRoleBrief } : {}),
     onSessionFreshness: fresh => { freshness.push(fresh ? 'live' : 'offline'); },
   }));
   return { freshness, onSession };
@@ -118,4 +126,26 @@ it('still withdraws freshness when the restarted listener reads a player whose s
   await vi.waitFor(() => expect(after.freshness.at(-1)).toBe('live'));
 
   expect(after.freshness[0]).toBe('offline');
+});
+
+it('still reopens the Press holder\'s refused brief listen at the game start on a restarted listener that inherited the actor (#671)', async () => {
+  const press: Actor = { ...crew, assignedRoleId: null as unknown as string, activeConsoleRoleId: 'press-officer' };
+  currentPhase = 'lobby';
+  const before = listen('restart-press', vi.fn());
+  publishActor('restart-press', press);
+  await vi.waitFor(() => expect(before.freshness.at(-1)).toBe('live'));
+  stops.shift()!();
+
+  const after = listen('restart-press', vi.fn());
+  publishActor('restart-press', { ...press, connectionGeneration: 2 });
+  await vi.waitFor(() => expect(after.onSession).toHaveBeenCalled());
+  refusals.get('sessions/restart-press/roleBriefs/eo')!({ code: 'permission-denied' });
+  const listensBeforeStart = listenCounts.get('sessions/restart-press/roleBriefs/eo')!;
+
+  // startGame deals the Press holder's brief; the member read carries the start.
+  currentPhase = 'active';
+  publishActor('restart-press', { ...press, connectionGeneration: 2 });
+  await vi.waitFor(() => expect(listenCounts.get('sessions/restart-press/roleBriefs/eo')).toBe(listensBeforeStart + 1));
+
+  expect(after.freshness).not.toContain('offline');
 });
