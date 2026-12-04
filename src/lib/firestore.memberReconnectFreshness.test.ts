@@ -269,3 +269,21 @@ it('withdraws a first read that answered for another group before the restarted 
   await vi.waitFor(() => expect(after.onSession.mock.calls.at(-1)?.[0]?.name).toBe('fleet-1 view'));
   await vi.waitFor(() => expect(after.freshness.at(-1)).toBe('live'));
 });
+
+// #666 review S3: the first brief listen starts before any player snapshot, so
+// a refusal that arrives after one may predate the brief dealt with it. Each
+// assignment the server deals a brief with listens once more.
+it.each([
+  ['replacement role', { assignedRoleId: null as unknown as string, replacementRoleId: 'wolf-commander' }],
+  ['Press in play', { assignedRoleId: null as unknown as string, activeConsoleRoleId: 'press-officer' }],
+] as const)('listens once more when the first brief refusal arrives after a snapshot of a %s', async (_holder, change) => {
+  const briefPath = `sessions/first-refusal-${_holder}/roleBriefs/eo`;
+  const listener = listen(`first-refusal-${_holder}`, vi.fn());
+  publishActor(`first-refusal-${_holder}`, { ...crew, ...change });
+  await vi.waitFor(() => expect(listener.freshness.at(-1)).toBe('live'));
+
+  refusals.get(briefPath)!({ code: 'permission-denied' });
+
+  expect(listenCounts.get(briefPath)).toBe(2);
+  expect(listener.freshness.at(-1)).toBe('live');
+});
