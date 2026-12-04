@@ -1372,6 +1372,10 @@ describe('a Press claimed after the start', () => {
     expect(read(PRESS_BRIEF_PATH)).toMatchObject({ roleId: 'press-officer', setupRevision: 4 });
     put(PRESS_BRIEF_PATH, { ...read(PRESS_BRIEF_PATH), text: 'DEALT_ONCE' });
     put('sessions/s1', { ...read('sessions/s1'), setupRevision: 5 });
+    // The mock stores the server timestamp as a marker; keep the holder's lease live.
+    put('sessions/s1/players/u1', {
+      ...read('sessions/s1/players/u1'), lastSeenAt: mock.Timestamp.fromDate(NOW),
+    });
 
     await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
 
