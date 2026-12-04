@@ -423,8 +423,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       // behind to pursuit 10. That opens the facilitator's emergency decision for that part (b2fix4 finding 5),
       // and while the fleet is split the open decision pauses the whole fleet's advance ("paused for the whole
       // fleet while the facilitator makes a ruling"). So the facilitator rules before advancing, as at a cycle
-      // start: this scenario offers the emergency jump and the part's furthest crewed ship takes it. Each ship's
-      // emergency jump is once per game, so the hold, rule and jump loop is bounded by the ships in play.
+      // start: this scenario offers the emergency jump and every eligible ship of the part takes it (#665). Each
+      // ship's emergency jump is once per game, so the hold, rule and jump loop is bounded by the ships in play.
       let firstAdvance = await call('gm', 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: cycle, overridePhaseTimer: true });
       for (let holds = 0; firstAdvance.status !== 200 &&
           /a fleet group has ships in more than one system/.test(firstAdvance.error?.message ?? ''); holds += 1) {
@@ -473,11 +473,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
 
     // ---- Pursuit 10 at a cycle start (Player's Guide v1.1: +2 per turn, -1 per system from 0000; 10 ends the
     // run unless the facilitator offers the once-per-game emergency jump, which is not mandatory, to any system).
-    // The table offers it from the GM's own projection. Every caught group jumps to one destination, the system
-    // farthest from 0000 that is not an avoided site, where the app's projection leaves the group below 10
-    // (chooseEmergencyJumps, #530). The server admits one emergency jump per caught group, since the first
-    // arrival takes the group below 10; a part left behind is caught again when the facilitator confirms the split,
-    // and its own eligible ship then takes the same jump, so the fleet regroups at the one destination.
+    // The table offers it from the GM's own projection. #665: every ship of a caught part still in the caught
+    // system can take its own emergency jump while the window is offered, so every eligible ship of every caught
+    // group jumps to one destination, the system farthest from 0000 that is not an avoided site, where the app's
+    // projection leaves each group and ship below 10 (chooseEmergencyJumps). A caught ship that cannot jump stays
+    // caught, and the window then ends the game in failure (the fail-closed outcome), which the runner records.
     const { jumpDistanceBetween } = require('../functions/lib/starChartGraph.js');
     async function resolvePursuitEmergency(cycle) {
       const projection = await entitledRead('gm', `sessions/${sessionId}/gmDiscovery/current`);
@@ -526,9 +526,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
       const plan = chooseEmergencyJumps({ navigation: navBefore, fleetGroups: partsAtOpen, eligibleByGroup, chart: 'A',
         leftPlay: shipLeftPlay(sessionBefore, tableApp) }, tableApp);
       (evidence.checks.pursuitEmergencyPlans ??= []).push({ cycle, eligibleByGroup, plan });
-      record('pursuit emergency plan (#530)', { cycle, eligibleByGroup, destination: plan.destination,
+      record('pursuit emergency plan (#530, #665)', { cycle, eligibleByGroup, destination: plan.destination,
         jumps: plan.jumps.map(({ shipId, origin }) => `${shipId}:${origin}`), projected: plan.pursuitAfter,
-        unanswerable: plan.unanswerable });
+        unanswerable: plan.unanswerable, stranded: plan.stranded });
       const { unanswerable } = plan;
       if (unanswerable.length > 0) {
         // No crewed ship of a part at Pursuit 10 can make the jump, so the facilitator declines it and the Wolves
@@ -560,12 +560,33 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         const after = await sessionData();
         jumps.push({ groupId, shipId, actor: jumper, origin, destination, status: jumped.status,
           emergency: jumped.emergency ?? null, damage: after.shipDamage?.[shipId] ?? null,
-          fuelAfter: after.shipResources?.[shipId]?.fuel ?? null });
+          fuelAfter: after.shipResources?.[shipId]?.fuel ?? null,
+          // #665: the offered window stays open while a caught ship has not jumped yet.
+          windowAfter: after.pursuitEmergencyWindow?.status ?? null });
       }
-      // The window pauses the whole fleet until every group in it has jumped (#655), and the pause refuses even the
-      // facilitator's alert dismissals. So the facilitator clears what the jumps raised once, after the last jump.
-      assert.equal((await sessionData()).pursuitEmergencyWindow, undefined,
-        'Once every group in the window has made its emergency jump, the window closes.');
+      // #665: a caught ship that cannot jump stays in the caught system. If the server still counts it eligible (no
+      // crew aboard to jump it), the window stays offered and the facilitator declines; otherwise the last eligible
+      // jump already ended the game. Either way the Wolves catch the fleet (the fail-closed outcome).
+      const afterJumps = await sessionData();
+      if (plan.stranded.length > 0 && afterJumps.phase === 'active' && afterJumps.pursuitEmergencyWindow) {
+        await gmAccepted('advanceTurn', { requestId: randomUUID(), expectedTurn: emergencyWindow.cycle,
+          overridePhaseTimer: true, pursuitEmergencyDecision: 'decline',
+          expectedPursuitNavigationRevision: afterJumps.pursuitEmergencyWindow.navigationRevision });
+      }
+      if (plan.stranded.length > 0) {
+        const ended = await sessionData();
+        assert.notEqual(ended.phase, 'active', 'A caught ship left in the caught system ends the game in failure (#665).');
+        const outcome = { cycle, window: { status: emergencyWindow.status, groupIds: emergencyWindow.groupIds,
+          navigationRevision: emergencyWindow.navigationRevision }, pursuitBefore: navBefore.pursuitGroups,
+          decision: 'offer', stranded: plan.stranded, jumps, phase: ended.phase, gameOutcome: ended.gameOutcome ?? null };
+        (evidence.checks.pursuitEmergency ??= []).push(outcome);
+        record('pursuit 10: a caught ship could not jump, so the window ended in failure (#665)', outcome);
+        return outcome;
+      }
+      // The window pauses the whole fleet until every caught ship in it has jumped (#655, #665), and the pause refuses
+      // even the facilitator's alert dismissals. So the facilitator clears what the jumps raised once, after the last.
+      assert.equal(afterJumps.pursuitEmergencyWindow, undefined,
+        'Once every caught ship in the window has made its emergency jump, the window closes.');
       await serviceInterruptions(`cycle ${cycle} emergency jumps`);
       const s = await sessionData();
       const outcome = { cycle, window: { status: emergencyWindow.status, groupIds: emergencyWindow.groupIds,
@@ -1198,6 +1219,20 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         if (voter) VOTERS.push(voter);
       }
       assert.ok(VOTERS.length > 0, `The Dione's part has a voter: ${JSON.stringify({ parts, electorateShips })}`);
+      // #665 S4: the procedure is fixed once per game (only revision 0 is current), so the run cannot hold a second
+      // election after a later split. When the fleet is already split here, the facilitator also names one crewed
+      // voter from another part, so the server asks for the split-electorate decision (#620) and the facilitator
+      // confirms it ("Fix this electorate anyway"). The evidence records whether a split preceded the election.
+      let outsideNominee = null;
+      if (dionePart) {
+        for (const shipId of SHIPS.filter((id) => !dionePart.vesselIds.includes(id))) {
+          outsideNominee = await crewFor(shipId, PREFERRED_VOTERS);
+          if (outsideNominee) { VOTERS.push(outsideNominee); break; }
+        }
+      }
+      evidence.checks.electionDuringSplit = { cycle, split: Boolean(dionePart), parts, outsideNominee,
+        partitionsBefore: (evidence.checks.fleetPartitions ?? []).map(({ cycle: at, groups }) => ({ cycle: at, groups })) };
+      record('election electorate during a split (#665 S4)', evidence.checks.electionDuringSplit);
       // One representative per ship under ship-population weighting: a lone Dione has no second candidate, so the
       // facilitator elects a President alone.
       const vicePresidentEnabled = VOTERS.length > 1;
@@ -1225,10 +1260,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         configured = await gmAccepted('configurePresidentialElection', { ...request, requestId: randomUUID(),
           confirmSplitElectorate: true });
         splitElectorate = { path: 'refused-then-confirmed', explanation: plain.error.details.explanation ?? null, outsideVoters };
+        if (outsideNominee) assert.ok(outsideVoters.includes(outsideNominee), 'The server names the voter from another part.');
       } else {
         assert.equal(plain.status, 200, `gm configurePresidentialElection: ${plain.error?.message ?? 'denied'}`);
         assert.notEqual(plain.result?.status, 'stale', 'gm configurePresidentialElection returned stale authority');
         configured = plain.result;
+        assert.equal(outsideNominee, null, 'A voter from another part makes the server ask for the split-electorate decision.');
         if (dionePart) splitElectorate = { path: 'accepted-without-confirm' };
       }
       if (splitElectorate) record('facilitator fixed the split-fleet electorate (#620 S4)', { cycle, ...splitElectorate });

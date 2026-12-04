@@ -73,40 +73,44 @@ function projectMoves(navigation, fleetGroups, moves, chart, leftPlay, app) {
 /**
  * At a pursuit-10 window: one destination for every caught group, the system
  * farthest from 0000 (not an avoided site) where the app's projection leaves
- * each caught group below 10 after its jump. The server admits one emergency
- * jump per caught group, because the first ship to arrive takes the group below
- * 10, so each group sends its eligible ship farthest from 0000 (ties in the
- * caller's order). Ships left behind become their own part when the
- * facilitator confirms the split; that part re-bases on its own distance and is
- * caught again, so it gets the same choice and regroups at the same system.
- * A caught group with no eligible ship is unanswerable: the facilitator declines.
+ * each caught group, and every ship that jumps, below 10. #665: while the window
+ * is offered, every ship still in the caught system can take its own emergency
+ * jump, so every eligible ship of each caught group jumps there, in the
+ * caller's order, and the part moves together. A ship of a caught group that is
+ * still in play but cannot jump (no crew aboard, its emergency jump used, in
+ * mutiny) is `stranded`: it stays caught, so the window ends in failure after
+ * the jumps (the fail-closed outcome). A caught group with no eligible ship is
+ * unanswerable: the facilitator declines.
  */
 export function chooseEmergencyJumps({ navigation, fleetGroups, eligibleByGroup, chart, leftPlay }, app) {
   const groupIds = Object.keys(eligibleByGroup);
   const unanswerable = groupIds.filter((groupId) => (eligibleByGroup[groupId] ?? []).length === 0);
-  if (unanswerable.length > 0) return { destination: null, unanswerable, jumps: [], pursuitAfter: {} };
-  const leaders = groupIds.map((groupId) => {
-    const candidates = eligibleByGroup[groupId];
-    const deepest = Math.max(...candidates.map((shipId) => depthOf(app, navigation.shipGalacticCoordinates[shipId])));
-    const shipId = candidates.find((id) => depthOf(app, navigation.shipGalacticCoordinates[id]) === deepest);
-    return { groupId, shipId, origin: navigation.shipGalacticCoordinates[shipId] };
-  });
+  if (unanswerable.length > 0) return { destination: null, unanswerable, stranded: [], jumps: [], pursuitAfter: {} };
+  const groupOf = (groupId) => fleetGroups.find(({ id }) => id === groupId);
+  const jumpers = groupIds.flatMap((groupId) => eligibleByGroup[groupId].map((shipId) =>
+    ({ groupId, shipId, origin: navigation.shipGalacticCoordinates[shipId] })));
+  const stranded = groupIds.flatMap((groupId) => (groupOf(groupId)?.vesselIds ?? [])
+    .filter((shipId) => !leftPlay(shipId) && !eligibleByGroup[groupId].includes(shipId))
+    .map((shipId) => ({ groupId, shipId })));
   const options = safeCoordinates(app, chart)
-    .filter((coordinate) => leaders.every(({ origin }) => origin !== coordinate))
+    .filter((coordinate) => jumpers.every(({ origin }) => origin !== coordinate))
     .map((destination) => {
       const projected = projectMoves(navigation, fleetGroups,
-        leaders.map(({ shipId }) => ({ shipId, destination })), chart, leftPlay, app);
+        jumpers.map(({ shipId }) => ({ shipId, destination })), chart, leftPlay, app);
       const pursuitAfter = Object.fromEntries(groupIds.map((groupId) => [groupId, projected.pursuitGroups[groupId]]));
-      return { destination, depth: depthOf(app, destination), pursuitAfter };
+      const shipsBelowLimit = jumpers.every(({ groupId, shipId }) =>
+        (app.shipPursuitValue(projected, groupOf(groupId), shipId) ?? 10) < 10);
+      return { destination, depth: depthOf(app, destination), pursuitAfter, shipsBelowLimit };
     })
-    .filter(({ pursuitAfter }) => Object.values(pursuitAfter).every((value) => value < 10))
+    .filter(({ pursuitAfter, shipsBelowLimit }) => shipsBelowLimit && Object.values(pursuitAfter).every((value) => value < 10))
     .sort((left, right) => right.depth - left.depth);
   const best = options[0];
-  if (!best) return { destination: null, unanswerable: groupIds, jumps: [], pursuitAfter: {} };
+  if (!best) return { destination: null, unanswerable: groupIds, stranded, jumps: [], pursuitAfter: {} };
   return {
     destination: best.destination,
     unanswerable: [],
-    jumps: leaders.map(({ groupId, shipId, origin }) => ({ groupId, shipId, origin, destination: best.destination })),
+    stranded,
+    jumps: jumpers.map(({ groupId, shipId, origin }) => ({ groupId, shipId, origin, destination: best.destination })),
     pursuitAfter: best.pursuitAfter,
   };
 }

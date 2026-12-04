@@ -23,6 +23,7 @@ export interface RunnerTableApp {
     destination: string, chart: 'A' | 'B' | 'C', origin: string, leftPlay?: (shipId: string) => boolean): PursuitNavigation;
   advancePursuitForCycle(navigation: PursuitNavigation, fleetGroups: readonly RunnerFleetGroup[], chart: 'A' | 'B' | 'C',
     leftPlayGroupIds?: ReadonlySet<string>, leftPlay?: (shipId: string) => boolean): PursuitNavigation;
+  shipPursuitValue(navigation: PursuitNavigation, group: RunnerFleetGroup, shipId: string): number | undefined;
   isShipInMutiny(record: unknown, unrest: number): boolean;
   parseShipMutiny(value: unknown): unknown;
   shipActionClosureRefusal(raw: unknown, shipId: string): string | undefined;
@@ -63,6 +64,7 @@ export function planFuelFerry(
 export interface EmergencyJumpPlan {
   readonly destination: string | null;
   readonly unanswerable: readonly string[];
+  readonly stranded: readonly { readonly groupId: string; readonly shipId: string }[];
   readonly jumps: readonly { readonly groupId: string; readonly shipId: string; readonly origin: string; readonly destination: string }[];
   readonly pursuitAfter: Readonly<Record<string, number>>;
 }
