@@ -1083,6 +1083,12 @@ function seedSplitRing(candidates: Fields = { revision: 3, edition: 'home', site
 const partHandlers = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
   requireShipAuthority, commitTerminal, serverTimestamp: () => 'server-time', partRevisionWrites: true });
 type CandidateHandlers = typeof handlers;
+/**
+ * 0.5.95 as deployed: its callables write no per-part record. Once the next release turns the gate
+ * on, the default `handlers` are that release, so the 0.5.95 build keeps its own explicit setting.
+ */
+const offHandlers = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
+  requireShipAuthority, commitTerminal, serverTimestamp: () => 'server-time', partRevisionWrites: false });
 const partAction = (groupId: string, requestId: string, expectedRevision: number, shipId: string) =>
   ({ ...ringAction(requestId, expectedRevision, { action: 'contribute-materials', shipId, amount: 1 }), expectedGroupId: groupId });
 const PART = { 'fleet-1': { uid: 'admiral', shipId: 'aegis' }, 'fleet-2': { uid: 'pilot', shipId: 'dione' } } as const;
@@ -1167,14 +1173,14 @@ describe('A split fleet keeps each part\'s candidate revision its own once per-p
 describe('0.5.95 ships per-part candidate writes off: the base behaviour, reading a record if one exists (#669, S1)', () => {
   it('keeps the session-wide revision for a split fleet and stores no per-part record', async () => {
     seedSplitRing();
-    expect(await readPart(handlers, 'fleet-2')).toBe(3);
+    expect(await readPart(offHandlers, 'fleet-2')).toBe(3);
 
-    await expect(contributeAs(handlers, 'fleet-1', 'a-off', 3)).resolves.toMatchObject({ status: 'committed', revision: 4 });
+    await expect(contributeAs(offHandlers, 'fleet-1', 'a-off', 3)).resolves.toMatchObject({ status: 'committed', revision: 4 });
 
     // Exactly as before #669: part A's commit moves part B's number and stales B's earlier request.
-    expect(await readPart(handlers, 'fleet-2')).toBe(4);
-    await expect(contributeAs(handlers, 'fleet-2', 'b-off-stale', 3)).rejects.toMatchObject({ message: STALE });
-    await expect(contributeAs(handlers, 'fleet-2', 'b-off', 4)).resolves.toMatchObject({ status: 'committed', revision: 5 });
+    expect(await readPart(offHandlers, 'fleet-2')).toBe(4);
+    await expect(contributeAs(offHandlers, 'fleet-2', 'b-off-stale', 3)).rejects.toMatchObject({ message: STALE });
+    await expect(contributeAs(offHandlers, 'fleet-2', 'b-off', 4)).resolves.toMatchObject({ status: 'committed', revision: 5 });
     expect(documents.get('sessions/s1/actionAudits/b-off')).toMatchObject({ revision: 5 });
     expect(storedCandidates()).toEqual({ revision: 5, edition: 'home', sites: expect.any(Object) });
   });
@@ -1182,14 +1188,14 @@ describe('0.5.95 ships per-part candidate writes off: the base behaviour, readin
   it('reads and checks a record the next release wrote, never accepts the session-wide number, and leaves the record behind on its own write', async () => {
     const record = { asOfRevision: 6, base: 3, parts: { 'fleet-1': 5, 'fleet-2': 4 } };
     seedSplitRing({ revision: 6, edition: 'home', sites: {}, partRevisions: record });
-    expect([await readPart(handlers, 'fleet-1'), await readPart(handlers, 'fleet-2')]).toEqual([5, 4]);
+    expect([await readPart(offHandlers, 'fleet-1'), await readPart(offHandlers, 'fleet-2')]).toEqual([5, 4]);
 
-    await expect(contributeAs(handlers, 'fleet-2', 'b-session-number', 6)).rejects.toMatchObject({ message: STALE });
-    await expect(contributeAs(handlers, 'fleet-2', 'b-own-number', 4)).resolves.toMatchObject({ status: 'committed', revision: 7 });
+    await expect(contributeAs(offHandlers, 'fleet-2', 'b-session-number', 6)).rejects.toMatchObject({ message: STALE });
+    await expect(contributeAs(offHandlers, 'fleet-2', 'b-own-number', 4)).resolves.toMatchObject({ status: 'committed', revision: 7 });
 
     // Its write moves only the session-wide revision, as the base does, so every part now reads that.
     expect(storedCandidates()).toMatchObject({ revision: 7, partRevisions: record });
-    expect([await readPart(handlers, 'fleet-1'), await readPart(handlers, 'fleet-2')]).toEqual([7, 7]);
+    expect([await readPart(offHandlers, 'fleet-1'), await readPart(offHandlers, 'fleet-2')]).toEqual([7, 7]);
   });
 });
 
@@ -1201,8 +1207,8 @@ describe('The release that turns per-part writes on, mixed with 0.5.95 in one de
   it('forward deploy: a part reading through 0.5.95 commits through the new execute on its first try', async () => {
     seedSplitRing();
     for (let round = 0; round < 3; round++) {
-      await contributeAs(partHandlers, 'fleet-1', `a-forward-${round}`, await readPart(handlers, 'fleet-1'));
-      const bRead = await readPart(handlers, 'fleet-2');
+      await contributeAs(partHandlers, 'fleet-1', `a-forward-${round}`, await readPart(offHandlers, 'fleet-1'));
+      const bRead = await readPart(offHandlers, 'fleet-2');
       await expect(contributeAs(partHandlers, 'fleet-2', `b-forward-${round}`, bRead))
         .resolves.toMatchObject({ status: 'committed', revision: bRead + 1 });
     }
@@ -1215,25 +1221,80 @@ describe('The release that turns per-part writes on, mixed with 0.5.95 in one de
     await contributeAs(partHandlers, 'fleet-1', 'a-2', await readPart(partHandlers, 'fleet-1'));
     const aRead = await readPart(partHandlers, 'fleet-1');
 
-    await expect(contributeAs(handlers, 'fleet-2', 'b-rollback', await readPart(partHandlers, 'fleet-2')))
+    await expect(contributeAs(offHandlers, 'fleet-2', 'b-rollback', await readPart(partHandlers, 'fleet-2')))
       .resolves.toMatchObject({ status: 'committed' });
 
-    await expect(contributeAs(handlers, 'fleet-1', 'a-rollback-stale', aRead)).rejects.toMatchObject({ message: STALE });
+    await expect(contributeAs(offHandlers, 'fleet-1', 'a-rollback-stale', aRead)).rejects.toMatchObject({ message: STALE });
     const aNow = await readPart(partHandlers, 'fleet-1');
-    expect(aNow).toBe(await readPart(handlers, 'fleet-1'));
-    await expect(contributeAs(handlers, 'fleet-1', 'a-rollback', aNow)).resolves.toMatchObject({ status: 'committed' });
+    expect(aNow).toBe(await readPart(offHandlers, 'fleet-1'));
+    await expect(contributeAs(offHandlers, 'fleet-1', 'a-rollback', aNow)).resolves.toMatchObject({ status: 'committed' });
   });
 
   it('never lets a part\'s number read through 0.5.95 match again after that part\'s later commits (the review\'s ABA)', async () => {
     seedSplitRing();
     await contributeAs(partHandlers, 'fleet-1', 'a-1', await readPart(partHandlers, 'fleet-1'));
     await contributeAs(partHandlers, 'fleet-1', 'a-2', await readPart(partHandlers, 'fleet-1'));
-    const bOld = await readPart(handlers, 'fleet-2');
+    const bOld = await readPart(offHandlers, 'fleet-2');
 
     await contributeAs(partHandlers, 'fleet-2', 'b-1', await readPart(partHandlers, 'fleet-2'));
     await contributeAs(partHandlers, 'fleet-2', 'b-2', await readPart(partHandlers, 'fleet-2'));
 
     await expect(contributeAs(partHandlers, 'fleet-2', 'b-old-view', bOld)).rejects.toMatchObject({ message: STALE });
-    await expect(contributeAs(handlers, 'fleet-2', 'b-old-view-again', bOld)).rejects.toMatchObject({ message: STALE });
+    await expect(contributeAs(offHandlers, 'fleet-2', 'b-old-view-again', bOld)).rejects.toMatchObject({ message: STALE });
+  });
+});
+
+// #669 phase 2: the release after 0.5.95 is live everywhere turns the server's
+// per-part write gate on. These run the deployed callables (`handlers`, built
+// as index.ts builds them, with no test-only override), so they pin the value
+// the release ships, not a value a test forces.
+describe('The deployed candidate callables keep each part\'s revision its own in a split fleet (#669 phase 2)', () => {
+  it('leaves part B\'s revision and pending request untouched by part A\'s commit, and still refuses A\'s stale request', async () => {
+    seedSplitRing();
+    expect([await readPart(handlers, 'fleet-1'), await readPart(handlers, 'fleet-2')]).toEqual([3, 3]);
+
+    await expect(contributeAs(handlers, 'fleet-1', 'a-live', 3)).resolves.toMatchObject({ status: 'committed', revision: 4 });
+
+    // Part B never sees part A's Ring work counted, and its request from before A's commit still commits.
+    expect(await readPart(handlers, 'fleet-2')).toBe(3);
+    await expect(contributeAs(handlers, 'fleet-2', 'b-live', 3))
+      .resolves.toMatchObject({ status: 'committed', revision: 4, summary: '1/10 Ring materials committed.' });
+    expect([await readPart(handlers, 'fleet-1'), await readPart(handlers, 'fleet-2')]).toEqual([4, 4]);
+    // Within one part a stale request is still refused, and changes nothing.
+    const before = structuredClone([...documents.entries()]);
+    await expect(contributeAs(handlers, 'fleet-1', 'a-live-stale', 3)).rejects.toMatchObject({ code: 'failed-precondition', message: STALE });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  // Review R2 (M6): the facilitator's private calculation record carries the part's own revision.
+  it('gives the facilitator each part\'s calculation record at that part\'s own revision', async () => {
+    seedSplitRing();
+    await contributeAs(handlers, 'fleet-1', 'a-audited', 3);
+    await contributeAs(handlers, 'fleet-2', 'b-audited', 3);
+
+    const gmView = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-2', instanceId: 'instance1' }, 'gm'));
+
+    expect(gmView.privateCalculations).toEqual([expect.objectContaining({ requestId: 'b-audited', groupId: 'fleet-2', revision: 4 })]);
+  });
+
+  // Review R2 (M3e): the edition admission checks the facilitator against the part's own revision.
+  it('confirms the unchanged N/O edition against the part\'s own revision after another part\'s Ring work', async () => {
+    seedSplitRing();
+    await contributeAs(handlers, 'fleet-1', 'a-before-confirm', 3);
+
+    await expect(handlers.selectEdition(request({ sessionId: 's1', requestId: 'edition-confirm-b', expectedRevision: 3,
+      expectedGroupId: 'fleet-2', instanceId: 'instance1', edition: 'home' }, 'gm')))
+      .resolves.toMatchObject({ status: 'committed', revision: 3, summary: 'N/O rules edition remains Home.' });
+  });
+
+  // Review S1 (#669 phase 2): a part with no record entry of its own stays at its seed through two of the other
+  // part's commits (base re-seeding, W3), and its commit reply carries its own number (R4).
+  it('keeps part B at its seed revision through two of part A\'s commits, and gives B its own reply and read', async () => {
+    seedSplitRing();
+    await expect(contributeAs(handlers, 'fleet-1', 'pin-a1', 3)).resolves.toMatchObject({ status: 'committed', revision: 4 });
+    await expect(contributeAs(handlers, 'fleet-1', 'pin-a2', 4)).resolves.toMatchObject({ status: 'committed', revision: 5 });
+    expect(await readPart(handlers, 'fleet-2')).toBe(3);
+    await expect(contributeAs(handlers, 'fleet-2', 'pin-b1', 3)).resolves.toMatchObject({ status: 'committed', revision: 4 });
+    expect([await readPart(handlers, 'fleet-1'), await readPart(handlers, 'fleet-2')]).toEqual([5, 4]);
   });
 });
