@@ -29,10 +29,10 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
     changes: [
       'A player who joins before casting now sees their private role brief (and a replacement Wolf Commander their targeting dice) as soon as it is dealt, without reloading.',
       'The Press Officer can now open the private brief dealt at the start of the game from their Roles screen.',
-      'The console no longer flickers offline when you come back to it or reload it during play, and a reload no longer makes its panels jump.',
+      'The console flickers offline less: reloading it or coming back to it during play now shows one brief reconnect at most, instead of several.',
       'Consoles no longer try to open the airspace while a Wolf attack holds it, and consoles left open from one Wolf attack to the next now show the new attack from its first step.',
       'Removing a player no longer stops the other crews\' ships from working for the rest of the game. Changing the player count after assigning roles no longer blocks new players from joining, and a player moved to a role on another ship before the game starts now begins on that ship.',
-      'Large text and small phones: ship cards, starmap notes, Jump Drive help and ruling notes keep whole words, pursuit 10 reads clearly red in both destination lists, and stacked notices start below the header.',
+      'Large text and small phones: ship cards, starmap notes, Jump Drive help and ruling notes keep whole words, pursuit\u00a010 reads clearly red in both destination lists, and stacked notices start below the header.',
       'The held-briefing GM sign-in matches Settings, says plainly when a password is not accepted, clears the field, and keeps focus and the transmission in view.',
       '738 of 751 planned items are complete in the catalog snapshot used to build this release (98.27%).',
     ],

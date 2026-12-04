@@ -29,11 +29,15 @@ Exact-commit CI, deployment and live-site gameplay are not part of this record.
   from their Roles screen, live at the start. A rules branch lets only the
   server-recorded Press holder read that brief, and the client helper names
   it.
-- **No offline flicker on resume (#666 follow-up).** Returning to the console
-  or reloading it no longer flips the view offline, and a reload no longer
-  unmounts the fleet panel mid-session. A tab return still hides the fleet
-  panel for about 2 s while the resume connects from cache; that window is
-  tracked on #666 and is not fixed in 0.5.95. A resume's connection generation is no longer treated as an actor
+- **Fewer offline flickers on resume (#666 follow-up).** A reload or a
+  return to the console now shows one brief reconnect at most, instead of up
+  to three offline flashes per resume. It is not flicker-free: the release
+  typography review (mn1) saw a red OFFLINE for about 70–110 ms on a tab
+  return and an "Offline" flash of 17–41 ms on 5 of 6 reloads, in both
+  engines. The fleet panel still remounts on a tab return (about 2 s while the
+  resume connects from cache), and the reload residual of about 20–40 ms (a
+  page with no earlier listener whose first member read lands before its
+  first player snapshot) remains; both are tracked on #666. A resume's connection generation is no longer treated as an actor
   change, a restarted listener inherits the actor an earlier listener
   confirmed (only to skip a withdrawal, never to raise freshness), and the
   player's own brief refusal and the setup-receipt refusal no longer count as
@@ -235,8 +239,8 @@ private-authority denials, and the other two were renamed
   rose above 20 while other lanes ran. Alone, at a load near 8, the file
   passed 5/5 in each of three runs; the security reviewer could not
   reproduce it either. The test is unchanged and was not edited. The full
-  unit suite is rerun under a load of 8 before landing; its result is in
-  [Release validation](#release-validation).
+  unit suite, rerun on `d52f06974` from a 1-minute load of 6.6, passed
+  4821/4821, this file included (5/5).
 - **#666 `d61fd830c`:** a type-only fix for `exactOptionalPropertyTypes`
   (TS2412 in `npm run build`), with no behaviour change and no separate test.
 
@@ -302,7 +306,8 @@ native record run on the release head and are recorded here before landing.
 - **#670 N7, healed.** Healed by #666 S3 (`1e6d4ee72`): a first refusal that
   predates a cast or replacement listens once more, quietly
   (`src/lib/firestore.ts`, commented "(#670 N7)").
-- **#666 tab return.** A tab return still hides the fleet panel for about 2 s
-  while the resume connects from cache; tracked on #666.
+- **#666 residuals.** A tab return still remounts the fleet panel (about 2 s
+  while the resume connects from cache), and a reload can still flash offline
+  for about 20–40 ms; both are tracked on #666.
 - **#645.** Live sessions corrupted before the deploy are untouched until the
   owner's scan.
