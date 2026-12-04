@@ -147,3 +147,30 @@ it('requires facilitator text for an accepted offer and for an unanswered expire
   expect(await screen.findByText(/no response before the deadline/i)).toBeVisible();
   expect(screen.getByRole('button', { name: 'Record facilitator consequence' })).toBeEnabled();
 });
+
+// #672 N10: a second facilitator joining moves the session authority while the GM console reads the
+// private amnesty record. That read comes back outdated; the facilitator panel reads it again quietly
+// instead of showing an alert, within a small fixed budget.
+const OUTDATED_READ = 'The session or player authority changed before this private view arrived.';
+
+it('reads the facilitator amnesty record again, without an alert, when a read comes back outdated', async () => {
+  setGm();
+  mocks.get.mockRejectedValueOnce(new ClientGuardError(OUTDATED_READ));
+  render(<GmWolfAmnestyPanel />);
+
+  expect(await screen.findByText('No current amnesty offer needs a ruling.', {}, { timeout: 3000 })).toBeVisible();
+  expect(mocks.get).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('stops re-reading after three outdated facilitator reads and says the record did not load', async () => {
+  setGm();
+  mocks.get.mockRejectedValue(new ClientGuardError(OUTDATED_READ));
+  render(<GmWolfAmnestyPanel />);
+
+  expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(OUTDATED_READ);
+  expect(mocks.get).toHaveBeenCalledTimes(3);
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  expect(mocks.get).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole('button', { name: 'Refresh amnesty record' })).toBeEnabled();
+});
