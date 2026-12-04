@@ -189,3 +189,28 @@ it('drops an unknown top-level field from a newer server and keeps the attack vi
     actorUid: 'private-actor' }] }));
   expect(onView).toHaveBeenLastCalledWith(null);
 });
+
+// #596: one listener can outlive an attack. A later cycle's attack starts again at revision 1
+// (functions/src/wolfAttackDeclaration.ts), so a console kept open across both attacks must show
+// the new attack from its first step, and a late view of the earlier attack must not replace it.
+const resolvedFirstAttack = { ...memberView, revision: 6, status: 'resolved', currentStep: 'resolved',
+  range: null, remainingThreatCount: 0, returningThreatCount: 0 } as const;
+const secondAttack = { ...memberView, attackId: 'attack-2', turn: 2, revision: 1,
+  currentStep: 'targeting', range: null } as const;
+
+it('#596 delivers a later cycle\'s attack from its first revision to a listener that saw an earlier attack', () => {
+  const { callbacks, onView } = capture();
+  callbacks[0]?.(snapshot(resolvedFirstAttack));
+  callbacks[0]?.(snapshot(secondAttack));
+  expect(onView.mock.calls).toEqual([[resolvedFirstAttack], [secondAttack]]);
+  callbacks[0]?.(snapshot({ ...secondAttack, revision: 2, currentStep: 'long-range', range: 'long' }));
+  expect(onView).toHaveBeenLastCalledWith(expect.objectContaining({ attackId: 'attack-2', revision: 2 }));
+});
+
+it('#596 does not let an earlier attack\'s late view replace the later attack', () => {
+  const { callbacks, onView } = capture();
+  callbacks[0]?.(snapshot(resolvedFirstAttack));
+  callbacks[0]?.(snapshot(secondAttack));
+  callbacks[0]?.(snapshot({ ...resolvedFirstAttack, revision: 7 }));
+  expect(onView.mock.calls).toEqual([[resolvedFirstAttack], [secondAttack]]);
+});
