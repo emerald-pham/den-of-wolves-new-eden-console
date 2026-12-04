@@ -1286,4 +1286,15 @@ describe('The deployed candidate callables keep each part\'s revision its own in
       expectedGroupId: 'fleet-2', instanceId: 'instance1', edition: 'home' }, 'gm')))
       .resolves.toMatchObject({ status: 'committed', revision: 3, summary: 'N/O rules edition remains Home.' });
   });
+
+  // Review S1 (#669 phase 2): a part with no record entry of its own stays at its seed through two of the other
+  // part's commits (base re-seeding, W3), and its commit reply carries its own number (R4).
+  it('keeps part B at its seed revision through two of part A\'s commits, and gives B its own reply and read', async () => {
+    seedSplitRing();
+    await expect(contributeAs(handlers, 'fleet-1', 'pin-a1', 3)).resolves.toMatchObject({ status: 'committed', revision: 4 });
+    await expect(contributeAs(handlers, 'fleet-1', 'pin-a2', 4)).resolves.toMatchObject({ status: 'committed', revision: 5 });
+    expect(await readPart(handlers, 'fleet-2')).toBe(3);
+    await expect(contributeAs(handlers, 'fleet-2', 'pin-b1', 3)).resolves.toMatchObject({ status: 'committed', revision: 4 });
+    expect([await readPart(handlers, 'fleet-1'), await readPart(handlers, 'fleet-2')]).toEqual([5, 4]);
+  });
 });
