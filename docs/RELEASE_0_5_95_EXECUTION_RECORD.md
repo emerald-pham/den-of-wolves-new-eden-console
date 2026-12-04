@@ -80,8 +80,11 @@ targets 0.5.96, and #669 phase 2 (the gate flip).
 | `0f3ce9170` | `package.json` and root lockfile 0.5.94 → 0.5.95 |
 | `bdd14d8f9` | the Z1A tracker snapshot from the 0.5.94 closeout (`tracker-z1a-snapshot.patch`, applied cleanly; `generate-prompt-views --check` current, 751 prompts) |
 | `fc915070d` | `src/changelog.ts`: the 0.5.95 entry (8 lines); the 0.5.94 entry is frozen under its version, and its held-briefing line now says the facilitator keeps the clear control "even after their device's GM access lapses, and can sign in to GM access again from the held screen" (polish lane n12). Copy consistency passed; the progress, header and changelog display tests passed 70/70 |
-| this record | `docs/RELEASE_0_5_95_EXECUTION_RECORD.md` |
-| same commit | `docs/PRODUCT_MILESTONES.md` "Release 0.5.95 candidate — 2026-12-04" |
+| `868e9d3b2` | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.95 candidate — 2026-12-04" |
+| `47cab303a` | release security review S1, N1–N4 and N6: the #666 changelog line and the record and milestone text |
+| `d52f06974` | render baseline v26 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
+| `d678df3d1` | release typography review mn1 (the #666 changelog line, and the record and milestone text) and n1 (a no-break space in "pursuit 10") |
+| the next commit | this record: the release validation, the S9 native record and the N6 wording |
 | none | CI fingerprint: `npm run ci:fingerprint` matches `4fbfd681…`; no `package.json` script changed, and the version bump is excluded by design |
 
 Progress: 738 done, 5 partial, 0 active, 8 missing, 0 blocked of 751
@@ -126,8 +129,8 @@ No changelog line for #668, #669 phase 1 (invisible while the gate is off) or
 | #530 airspace hold | `bbd168c3a` | APPROVED; S1, S2 (tests), S3 (pre-existing attack-view fence: became the #596 fix), N1–N3, O1, O2 | Round 2 `c1918b1f0` adds S1, S2 and N1 tests built with the server's ticker reducers (M7, M1, M3 killed); merged as `8a7ff5be9`. O1 (a server-authored airspace hold flag) is a candidate ticket |
 | #596 attack-view revision | `47d2b9a06` | APPROVED; no must-fix or should-fix; two nits and one handback correction | — |
 | Typography, polish lane | `8a3136c68` | Not signed off: mn6 blocker (release focus off-screen on `/console`) | Re-check at `6b292262b` signed off (mn6, mn5, n13 closed; new nit n14); re-check at `fbc30b6d3` signed off, n14 closed |
-| Release security review (`origin/main..` release head) | pending | pending | Launched by the coordinator on the release head |
-| Release typography review (built candidate against live 0.5.94) | pending | pending | Launched by the coordinator on the release head |
+| Release security review (`origin/main..` release head) | `868e9d3b2` | APPROVED; S1, N1–N4, N6 | Applied in `47cab303a`. Re-check **APPROVED `d52f06974`**; the N6 wording correction is in the validation commit; the `d678df3d1` changelog line is kept |
+| Release typography review (built candidate against live 0.5.94) | `d52f06974` | mn1, n1 to apply; n2 (14px `/brief` back links) not for 0.5.95 | mn1 and n1 applied in `d678df3d1`; sign-off on the final head is with the coordinator |
 
 The polish lane changes CSS, `TurnStartAnnouncement`, focus handling and the
 client side of the GM sign-in (`AppHeader`, `CycleBriefingGmAccess`,
@@ -233,10 +236,12 @@ private-authority denials, and the other two were renamed
 - **An unchanged test failed once in the release's full unit run (release
   security review N6).** `src/routes/StationLossChooserLinks.route.test.tsx`
   ("still sends the abandoned station route back to the chooser after the
-  Brief link, without a station claim", `:116`) timed out on its
-  `findByRole` heading wait in the first full `npm run test:unit` on
-  `868e9d3b2` (4820 of 4821 passed), started at a 1-minute load of 4.9 that
-  rose above 20 while other lanes ran. Alone, at a load near 8, the file
+  Brief link, without a station claim", `:116`) failed once in the first
+  full `npm run test:unit` on `868e9d3b2` (4820 of 4821 passed), started at a
+  1-minute load of 4.9 that rose above 20 while other lanes ran: `findByRole`
+  resolved the "Stations and consoles" heading, and the
+  `toBeInTheDocument()` assertion on it then failed because the element was
+  no longer in the document; the file took 2.06 s. Alone, at a load near 8, the file
   passed 5/5 in each of three runs; the security reviewer could not
   reproduce it either. The test is unchanged and was not edited. The full
   unit suite, rerun on `d52f06974` from a 1-minute load of 6.6, passed
@@ -278,6 +283,10 @@ return rebuild proof pinned to an absent runtime is retired (`d1200d7ea`).
   tab-return mode within 6 s (observed at base and head alike).
 - #530 O1: a server-authored airspace hold flag instead of ticker evidence.
 - #668 N5, N6 (optional test hardening).
+- Proof tooling, found by the S9 record (no ticket yet):
+  - the PC09 aftermath runner should skip a scrap host where the shuttle is already docked, and reach two fighter slots without relying on combat losses;
+  - the PC09 authenticated recovery runner should pace its GM maintenance under the 30-per-minute limit;
+  - the PC10.3 station loss harness should not abort a route that `partition()` has already failed.
 
 ## Render baseline v26
 
@@ -294,8 +303,92 @@ plus 1,500.
 
 ## Release validation
 
-Pending: the CI mirror, P637 render performance, the browser gates and the S9
-native record run on the release head and are recorded here before landing.
+Local only, on Node 22.12.0, with emulator row 2 from `emulators:configure -- auto`
+(PC11 on slot 9). Heavy suites and natives ran one at a time, each started below
+a 1-minute load of 8. Other lanes pushed the load above 20 at times.
+
+**CI mirror (`verify` steps), on `868e9d3b2`.** Every step passed except one unit test (N6, below):
+- the contract suites: typography release gate 14/14, proof preflight, PT2A 22/22, branch cleanup, deploy batching 32/32, CI handoff, automerge and tooling;
+- `roadmap:check`, prompt tracker 68/68, `coordination:docs`, the threat model, `ci:fingerprint` (`4fbfd681…`) and copy consistency;
+- lint (0 errors, 24 existing warnings);
+- unit 4820/4821, then 4821/4821 on `d52f06974`;
+- Functions 6857/6857 and rules 223/223;
+- the casting build, the built site-access gate and font consistency;
+- Red Alert 1/1, PT2A browser 12/12, the typography browser gate, cycle briefing (6 renders, 2 held 200% checks, 6 GM sign-in checks) and site access;
+- console large text 140/140 ("WebKit: 39 ran, 0 skipped"), console notices 1/1, and the ticker browser gate (781 s, 24 smoke cases, both lifecycle proofs, Stand Down two passes);
+- the bundle size check, the Functions build and artifact, PC10.1 emulator 1/1, 1/1 and 3/3, and `git diff --check`.
+
+From `868e9d3b2` onward, only two changelog strings, the render baseline and
+docs changed.
+
+**P637.** The local landing gzip is 495,964 bytes; the v26 ceiling of 497,937
+passes (see Render baseline v26). The local p95 figures:
+- landing 135.92 ms;
+- route 148.68 ms;
+- DRADIS 33.9 ms;
+- attack 35.1 ms;
+- mission hand 35 ms;
+- mobile frame 33.3 ms, with 0 long frames.
+
+**S9 native record, on `d678df3d1`.** Runs are unseeded, and each runner
+recorded `d678df3d1` as its source.
+
+| Runner | Result | Time | Notes |
+|---|---|---|---|
+| PC07 unavailable EO and Press (`test-pc07-unavailable-eo-press-http.mjs`) | pass | 129 s | 6/6 checks; meets #596's PC07 criterion |
+| PC08 boarding carryover | pass | 68 s | 15/15 checks; first native run since #670, with the riot fixture pin |
+| PC09 positive (ordinary return rebuild) | pass | 255 s | 24/24 checks |
+| Base game (`test-pc10-7-base-game`) | pass | 2724 s | session `noKJ6HTQWZ4b4SfAsQvI`, debrief reached, clean tree; no fleet split at the cycle 2 election, so the N4 split branch did not run |
+| Capybara, default | pass | 2051 s | session `EFnzUPJSH9SYOwk5qU1t`, debrief reached (success cycle 5, 7 attempts, 0 heartbeat failures) |
+| Capybara, STAYS | pass | 1992 s | session `oIjPKHOpbRJqJ77CtZwN`, `capybaraStays: true`, debrief reached |
+| PC11 launch (slot 9) | pass | 110 s | `PC11_THREE_ACTOR_TRADE_PHILIA_PASS`: 11 claims, 3 authenticated actors in 3 browsers; cleanup left no session, join code, pointers, accounts or open ports |
+| Command receipt (covers the three `functions/src/*.emulator.test.ts` files) | pass | 54 s | candidate paths 7/7, member session 1/1, command receipt 101/101 |
+| Casting Firestore boundary (`companion/firestore-boundary.emulator.mjs`) | pass | 6 s | 3/3, on a `demo-dow-casting-*` project |
+| #617 live large text, #623 contention, PC05 jump concurrency | pass | 76, 124, 21 s | — |
+| PC06: demo, fleet groups, Gorgoneion support, jump system, maintenance refuel, mission transaction, scout taxi, Starlight refuel, Voyage host sync, Voyage maintenance | pass | 13–28 s each | — |
+| PC07 maintenance matrix | pass | 23 s | 12/12 printed paths |
+| PC09 authenticated recovery | pass on the third run | 181 s | see the diagnosis below |
+| PC10.1 explorer discovery, scientist proof | pass | 30, 46 s | — |
+| PC10.2 attack scrap, BOA reclamation, wing mission | pass | 32, 21, 16 s | — |
+| PC10.3 all-player disconnect, attack reconnect, mission privacy, mission reconnect, projection reconnect, reconnect, role reassignment, stale actions | pass | 22–222 s | — |
+| PC10.3 station loss | pass on rerun | 110 s | see the diagnosis below |
+| PC10.3 private audiences (HTTP) | pass | 32 s | — |
+| PC10.5 attack unheld craft, station | pass | 74, 724 s | — |
+| PC10.6 Nebula, Ring v1 | pass | 15, 77 s | — |
+| PC10.7 base sparse, battlesheet Admiral, craft | pass | 721, 59, 74 s | — |
+| PC10.8 Capybara isolation, Capybara sparse | pass | 59, 220 s | — |
+| PC10 split Wolf attack; live ticker in short landscape | pass | 134, 120 s | — |
+| PC08 composed attack, DRADIS shuttle airspace, Union shuttle | pass | 172, 505, 153 s | — |
+| PC09 composed attack, crisis election, DRADIS recovery, P-station producer auth | pass | 259, 51, 72, 42 s | — |
+| PC09 aftermath branches | 8 of 8 branches pass, over two runs | 208 + 68 s | see the diagnosis below |
+| PC07 scene layout, briefing layout, briefing recovery layout, normal UI, airspace (HTTP), split (HTTP) | pass | 16–120 s | — |
+
+**Failed runs and their diagnoses.** None is a product defect, and no product
+code, runner or test was changed.
+- **Invocation only, then passed:**
+  - **Casting Firestore boundary, PC06 demo, PC07 maintenance matrix and PC09 authenticated recovery** first exited in 0–1 s. They were started without the outer emulator and project environment they require. Each was rerun under `emulators:exec` on row 2.
+- **PC10.3 station loss:** all 3 tests passed, but node:test exited 1 on a late unhandled rejection, "route.abort: Route is already handled".
+  - Cause: the harness's `releaseSeat` route handler calls `member.partition()`, which sets the browser context offline and so fails the intercepted request, and only then calls `route.abort`.
+  - This is a timing race in the harness. The rerun passed.
+- **PC09 authenticated recovery, 2 failures before a pass:**
+  - Run 1: the GM's 41 `runMaintenance` calls for five ships hit the documented limit of 30 per 60 s (429). The limiter is unchanged since `d14288727` (0.5.94), so whether a run trips it depends on how fast the calls go.
+  - Run 2: every render and projection check passed. The run then failed its requirement that the short-range combat produce PDF losses: the dice produced none.
+  - Run 3 passed.
+- **PC09 aftermath branches:** two all-branch runs were blocked by dice before any product assertion.
+  - Twice the attack opened 1 fighter capacity slot where `fighter-build` needs 2.
+  - Once the runner chose the Capybara as the Macaw scrap host while the Macaw was docked there, and the server correctly refused a departure to the shuttle's own dock (`shuttleDeparture.ts`, unchanged).
+  - The other seven branches then passed in one run, and `fighter-build` alone in another (one material spent, the next UI build slot reserved, an exact replay with no double build).
+
+The release's Functions changes are the #645 berths, the #660 paused parts
+and #620 N11. None touches combat, fighter losses, maintenance or shuttle
+departure.
+
+**Waivers.**
+- `pc09-ordinary-return-rebuild-proof`: retired in `d1200d7ea`. The PC09 positive proof replaces it.
+- `pc10-member-gm-lifecycle-ui-proof` and `pc10-base-gameplay-composed-post-combat`: library modules with no entry point. They are imported by the PT2A contract checks (22/22) and browser checks (12/12), which passed in the CI mirror.
+- PC10.1 scientist fieldwork, candidate discovery and fieldwork reload: covered by the CI mirror's `test:pc10-1:emulator` step on `868e9d3b2`, whose app and Functions code is identical to the release head's.
+- `qualification/pc11-live-base-contract.test.mjs`: not a native runner. Run with `node --test` on the release head: 20/20.
+- The writes and client files that `proofs:affected` could not trace: judged by hand. Every native runner that can reach them was rerun above.
 
 ## Proof gaps
 
@@ -311,3 +404,5 @@ native record run on the release head and are recorded here before landing.
   for about 20–40 ms; both are tracked on #666.
 - **#645.** Live sessions corrupted before the deploy are untouched until the
   owner's scan.
+- **Base game split branch.** The fleet did not split at the cycle 2 election
+  in the S9 Base game, so its N4 split branch did not run on the release head.
