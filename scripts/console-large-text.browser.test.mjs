@@ -3130,6 +3130,8 @@ async function applyLiveState(page, spec) {
         JSON.stringify(state.session[key]) !== JSON.stringify(value))) state.setSession({...state.session, ...spec.session});
       if (spec.commError && state.communicationError?.message !== spec.commError.message) state.setCommunicationError(spec.commError);
       if (spec.privateLoyalty && state.privateLoyalty?.kind !== spec.privateLoyalty.kind) state.setPrivateLoyalty(spec.privateLoyalty);
+      if (spec.gmAwayMissionHandPointers && JSON.stringify(state.gmAwayMissionHandPointers) !==
+        JSON.stringify(spec.gmAwayMissionHandPointers)) state.setGmAwayMissionHandPointers(spec.gmAwayMissionHandPointers);
       if (spec.feed) result.feed = live.feed(spec.feed);
       if (spec.states) result.states = spec.states.map((entry) => live.componentState(entry));
     };
@@ -3680,6 +3682,34 @@ webkitTest('in WebKit on 320 and 390 px phones with 200% text, the facilitator c
     assert.deepEqual(problems, [], problems.join('\n'));
   });
 
+// #617 round 3: at the default text size on 320 and 390 px phones, the facilitator replacement
+// panel's 1rem uppercase actions ("Record eligibility", "Assign replacement role") keep whole words.
+const GM_REPLACEMENT = 'section[aria-label="Facilitator replacement roles"]';
+
+async function replacementDefaultProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, PHONE]) {
+    await withConsolePage(GM_CONSOLE, viewport, async (page) => {
+      await page.locator(GM_REPLACEMENT).scrollIntoViewIfNeeded();
+      await page.locator(GM_REPLACEMENT).screenshot({path: `${EVIDENCE}/gm-replacement-${engineName}-${viewport.width}-root16.png`});
+      const split = unhyphenatedSplits(await measureWordBreaks(page, GM_LABELS, GM_REPLACEMENT));
+      problems.push(...split.map((entry) => `${engineName} ${viewport.width}px: ${shownSplit(entry)}`));
+    }, {engine, sfMonoWidth});
+  }
+  return problems;
+}
+
+test('on 320 and 390 px phones at the default text size with Safari\'s SF Mono width, the facilitator replacement panel\'s actions keep whole words (#617)', async () => {
+  const problems = await replacementDefaultProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320 and 390 px phones at the default text size, the facilitator replacement panel\'s actions keep whole words (#617)',
+  async () => {
+    const problems = await replacementDefaultProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
 // #617 gaps: on the expanded observer DRADIS at 200% text on phones, the decorative
 // "DRADIS // ORIENTATION LOCKED" label never runs under or over the Close DRADIS control.
 async function dradisLabelProblems(engine, engineName, rootFontSize = '32px') {
@@ -3882,3 +3912,397 @@ webkitTest('in WebKit on 320 and 390 px phones with 200% text, the facilitator c
     const problems = await gmBodySweepProblems(webkitBrowser, 'webkit', false);
     assert.deepEqual(problems, [], problems.join('\n'));
   });
+
+// #617 gaps, round 3: the facilitator states the round-2 sweep could not reach, filled with the
+// data live play gives them: long player names in the Wolf attack choices, the fleet-group
+// workspace with a split fleet, an election tie and a mutiny, the endgame debrief, and the
+// mission start (with a pending Boa choice) and away-team panels. On 320 and 390 px phones at
+// 200% text, each state's text keeps whole words and whole numbers (a break straight after a
+// slash or a written hyphen is allowed), no text or control overlaps another, nothing reaches
+// past the phone or a box that clips it, the page never scrolls sideways, and each select shows
+// its current choice in full. Server-recorded JSON in the mission-start log is a machine record
+// with no spaces to break at, so its tokens are left out of the whole-word measure.
+const LONG_NAME_PLAYERS = [
+  ['p-admiral', 'Oluwaseun Adebayo-Fairweather', 'admiral'],
+  ['p-xo', 'Maximiliana Okonkwo-Vandersloot', 'executive-officer'],
+  ['p-dione', 'Bartholomew Featherstonehaugh', 'dione-captain'],
+  ['p-dione-engineer', 'Christabel Montgomery-Ashworth', 'dione-engineer'],
+  ['p-quellon', 'Christopherson Wolfeschlegel', 'quellon-captain'],
+  ['p-engineer', 'Anastasiya Kuznetsova-Lindqvist', 'shepherd-engineer'],
+  ['p-scientist', 'Guðmundur Sigurðarson', 'shepherd-scientist'],
+].map(([uid, displayName, roleId], index) => ({uid, sessionId: 'console-text', displayName, role: 'player',
+  seatId: roleId, assignedRoleId: roleId, activeConsoleRoleId: roleId, joinedAt: STAMP, fleetGroupId: 'fleet-1',
+  connected: index !== 2}));
+const actor = (uid, connected = true) => ({uid, connected});
+const gmStateSession = (extra = {}) => {
+  const state = gmPreparedSession({activeRoleIds: [...LIVE_ROLES, 'dione-engineer'], activeVesselIds: LIVE_SHIPS, ...extra});
+  state.me.fleetGroupId = 'fleet-1';
+  return state;
+};
+// The stored snapshot leaves out fleet navigation, so ship groups and positions arrive live.
+const gmState = (name, regions, {session = {}, navigation = {}, live = {}, ...rest} = {}) => ({name, route: '/gm',
+  state: gmStateSession(session), ready: '.gm-console .ship-console__name', regions,
+  live: {feed: {wolfAttackState: null, allPlayers: LONG_NAME_PLAYERS}, states: [SABOTAGE_ALERTS_READY], ...live,
+    session: {shipFleetGroupIds: Object.fromEntries(LIVE_SHIPS.map((ship) => [ship, 'fleet-1'])),
+      shipGalacticCoordinates: Object.fromEntries(LIVE_SHIPS.map((ship) => [ship, '0412'])), ...navigation}}, ...rest});
+
+const GM_WOLF_CHOICES = gmState('gm-wolf-choices', ['.gm-wolf-decisions'], {live: {feed: {allPlayers: LONG_NAME_PLAYERS,
+  wolfAttackState: wolfAttack('medium-range', {decisionSummary: {battleSheetOperator: 'executive-officer',
+    commander: {status: 'pending', actors: [actor('p-quellon')]},
+    enrichedWarheads: {status: 'pending', actors: [actor('p-xo')]},
+    commandAndControl: {status: 'pending', actors: [actor('p-xo'), actor('p-admiral')]},
+    forceField: {status: 'selected', targetShipId: 'dione', actor: actor('p-dione', false)},
+    range: {range: 'medium-range', status: 'targets-required', actors: [actor('p-xo')], actionCount: 12, selectedActionCount: 3}}})}}});
+const GM_WOLF_BOARDING = gmState('gm-wolf-boarding', ['.gm-wolf-decisions'], {live: {feed: {allPlayers: LONG_NAME_PLAYERS,
+  wolfAttackState: wolfAttack('boarding', {decisionSummary: {...decisionSummary(), boarding: {status: 'pending', targets: [
+    {targetShipId: 'dione', status: 'pending', actors: [actor('p-dione', false)], boardingParties: 3, securityTeams: 2},
+    {targetShipId: 'shepherd', status: 'committed', actors: [actor('p-engineer'), actor('p-scientist')], boardingParties: 1,
+      securityTeams: 1},
+    {targetShipId: 'quellon', status: 'unavailable', actors: [], boardingParties: 2, reason: 'no-current-crew-actor'}]}}})}}});
+
+// The fleet has split across two systems, the facilitator's group notes hold player text, and the
+// last confirmation retired a second arrival that carried a pending Boa choice.
+const FLEET_KEY = 'console-text/console-text-player/fleet-1/bridge/false/true';
+const GM_FLEET_GROUP = gmState('gm-fleet-group', ['.fleet-group-workspace', 'section[aria-label="Fleet partition warning"]'], {
+  navigation: {shipGalacticCoordinates: {aegis: '0412', dione: '0412', shepherd: '0733', quellon: '0733', 'refinery-124': '0412'},
+    playerDiscovery: {...EMERGENCY_DISCOVERY, currentCoordinate: '0412', knownCoordinates: ['0412', '0733']}},
+  live: {states: [SABOTAGE_ALERTS_READY,
+    {match: ['Group notes could not be loaded.'], index: 0, value: {key: FLEET_KEY, notes: [
+      {id: 'note-1', actorUid: 'p-dione', sentAt: STAMP,
+        text: 'Featherstonehaugh here: Dione holds 0412 with 4 fuel; Shepherd and Quellon jumped to 0733 for the derelict.'},
+      {id: 'note-2', actorUid: 'console-text-player', sentAt: STAMP,
+        text: 'Facilitator: confirm the separated groups before Advance; the Boa Recycler keeps its choice.'}]}},
+    {match: ['Group notes could not be loaded.'], index: 4, value: 'Current ship positions confirmed. Colocated groups merge '
+      + 'automatically and keep the highest prior pursuit score. Fleet group fleet-2 away mission arrival at 0733 (Derelict '
+      + 'Freighter Graveyard), from the SHEPHERD, was retired: fleet group fleet-1 already holds an arrival there, so the '
+      + 'regrouped fleet keeps one away mission at this system this cycle. The Boa Recycler’s pending Boa choice moved to the '
+      + 'kept arrival.'}]}});
+
+// A tied presidential ballot waiting on the facilitator, with population-weighted tallies.
+const ELECTION = {type: 'presidential-election', revision: 4, state: 'tie-pending',
+  policy: {votingSystem: 'plurality', populationWeighting: 'ship-population', openCycle: 3, closeCycle: 3,
+    vicePresidentEnabled: true, campaigning: 'structured', supplyUse: 'facilitator-approved',
+    campaignInstructions: 'Two-minute speeches at the Team phase; supply pledges need facilitator approval before ballots open.',
+    tieRule: 'facilitator-choice'},
+  candidates: [{id: 'candidate-1', displayName: 'Maximiliana Okonkwo-Vandersloot'},
+    {id: 'candidate-2', displayName: 'Bartholomew Featherstonehaugh'}, {id: 'candidate-3', displayName: 'Anastasiya Kuznetsova-Lindqvist'}],
+  tally: {president: {totalVotes: 14, totalWeight: 41250, scores: {'candidate-1': 18750, 'candidate-2': 18750, 'candidate-3': 3750},
+    tiedCandidateIds: ['candidate-1', 'candidate-2']},
+  vicePresident: {totalVotes: 14, totalWeight: 41250, scores: {'candidate-1': 3750, 'candidate-2': 18750, 'candidate-3': 18750},
+    tiedCandidateIds: ['candidate-2', 'candidate-3']}},
+  pendingPresidentTie: ['candidate-1', 'candidate-2'], pendingVicePresidentTie: ['candidate-2', 'candidate-3']};
+const GM_ELECTION_TIE = gmState('gm-election-tie', ['section[aria-label="Election procedure and outcome"]'],
+  {session: {presidentialElection: ELECTION}});
+// The Dione's unrest reached 8: its mutiny needs a replacement captain, and the election procedure is not yet fixed.
+const GM_MUTINY = gmState('gm-mutiny', ['.gm-mutiny-recovery', 'section[aria-label="Election procedure and outcome"]'], {session: {
+  shipUnrest: {dione: 8, shepherd: 1}, shipMutinies: {dione: {status: 'active', revision: 2, triggerUnrest: 8, triggeredAt: STAMP}}}});
+// The debrief is frozen: the dialog reports the route and survivor ledger, then the console's endgame controls.
+const DEBRIEF = {type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+  cycle: 9, occurredAt: STAMP, committedAt: STAMP,
+  outcome: {type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 9, occurredAt: STAMP},
+  survivorOutcome: {type: 'survivor-outcome', cycle: 9, occurredAt: STAMP, survivingShipIds: ['aegis', 'shepherd'],
+    lostOrDestroyedShipIds: ['dione', 'refinery-124'], fleetShipPopulation: 41250, survivingShipPopulation: 28500,
+    evacuatedPopulation: 2500, escapePodCapacity: 3000, lostPopulation: 10250, smallVesselPopulation: 1275,
+    admittedVesselPopulation: 12500, finalSurvivors: 31025},
+  candidate: {code: 'N', groups: [{groupId: 'fleet-1',
+    requirements: [{id: 'paid-crossing', status: 'met'}, {id: 'ring-repaired', status: 'met'}],
+    rolls: [{id: 'passage', face: 4, result: 'success'}, {id: 'ring-sabotage-check', face: 2, result: 'failure', audience: 'gm'}],
+    losses: [{shipId: 'dione', reason: 'left-behind'}, {shipId: 'refinery-124', reason: 'destroyed-in-wolf-attack'}],
+    humanCalls: [{id: 'ring-sabotage-ruling', cycle: 8, audience: 'gm'}],
+    path: [{action: 'ring-repair', result: 'completed', shipId: 'shepherd', capacity: 3},
+      {action: 'ring-passage', result: 'crossed', shipId: 'aegis', fuelSpent: 2}]}]}};
+const GM_ENDGAME = gmState('gm-endgame', ['section[aria-label="Cycle controls"]', '.gm-finale'], {
+  session: {phase: 'debrief', debriefSnapshot: DEBRIEF, gameOutcome: DEBRIEF.outcome}, dialog: '.endgame-debrief'});
+
+// Two newly reached locations, one with the Boa Recycler's pending choice, a committed start in the
+// server log, and two missions under way: one waiting on card choices, one resolved awaiting delivery.
+const opportunity = (coordinate, sourceShipId, sourceCycle) => ({type: 'mission-opportunity', status: 'available',
+  sessionId: 'console-text', id: `arrival-fleet-1-${coordinate}-cycle-${sourceCycle}`, groupId: 'fleet-1', chart: 'A',
+  coordinate, siteCode: 'D', sourceShipId, sourceTransitionId: `jump-${sourceShipId}-${coordinate}-r7`, sourceCycle});
+const MISSION_RECEIPT = {...opportunity('0219', 'quellon', 2), type: 'away-mission-start-snapshot',
+  opportunityId: 'arrival-fleet-1-0219-cycle-2', missionId: 'mission-0219', missionLeader: {uid: 'p-quellon', roleId: 'quellon-captain'},
+  actorUid: 'console-text-player', instanceId: 'bridge', requestId: 'mission-start-mq3k2f-8h1x0c2p9a',
+  source: {assumptionId: 'PC04-A1', playerGuide: 'Player’s Guide v1.1, printed pp. 14–15',
+    facilitatorGuide: 'Facilitator’s Guide v1.1, printed pp. 13–17', a4CardPack: 'A4 card pack v1.1, printed shuttle and ship sheets',
+    ruleId: 'new-location-mission-with-team-selected-leader'},
+  inputs: {expectedSetupRevision: 6, expectedPhaseRevision: 14, expectedCycle: 3, availableCarrierCraftIds: ['boa', 'black-sheep'],
+    participantSnapshots: [{uid: 'p-quellon', roleId: 'quellon-captain'}, {uid: 'p-engineer', roleId: 'shepherd-engineer'}],
+    missionLeaderUid: 'p-quellon'},
+  modifiers: ['Boa reclamation D-2 // printed difficulty 9 // effective difficulty 5 (odd halves round up; owner decision '
+    + '2026-11-05) // reward replaced by 1 Scrap on success; no ordinary or critical bonus'],
+  outcome: 'started', stateDelta: {missionSnapshotCreated: true, participantHandCount: 2, participantPointerCount: 2,
+    missionDeckDealtCountBefore: 11, missionDeckDealtCountAfter: 14},
+  revisions: {startSnapshot: 0, mission: 0, setup: 6, phase: {cycle: 3, phase: 'team', revision: 14}, navigation: 9,
+    missionDeck: {before: 11, after: 14}},
+  replay: {status: 'committed', requestId: 'mission-start-mq3k2f-8h1x0c2p9a',
+    retryRule: 'Reuse this requestId and unchanged inputs after an ambiguous transport result.'},
+  recovery: {next: 'Refresh the live mission panel and participant private-hand panel.',
+    duplicateStart: 'This opportunity has one immutable mission-start snapshot and cannot be started twice.'},
+  createdAt: STAMP};
+const missionState = (missionId, extra) => ({missionId, groupId: 'fleet-1', siteCode: 'D', revision: 2,
+  phase: 'awaiting-card-selection', status: 'active', overrun: false, missionLeaderUid: 'p-quellon', participantCount: 2,
+  opportunities: [{id: 'D-1', label: 'Salvage the derelict reactor housing'}, {id: 'D-2', label: 'Recover the quarantined medical stores'}],
+  requestCounts: [{participantUid: 'p-quellon', count: 2}, {participantUid: 'p-engineer', count: 1}],
+  outcomes: null, rewards: null, specialRewards: null,
+  custody: {status: 'mission-leader', holderUid: 'p-quellon', shipId: null}, legalDropOffShipIds: [], ...extra});
+const missionPointers = (state) => ['p-quellon', 'p-engineer'].map((participantUid) => ({sessionId: 'console-text',
+  participantUid, missionId: state.missionId, handId: `${state.missionId}-${participantUid}`, phase: state.phase,
+  revision: state.revision, discarded: state.status !== 'active', sourceCycle: 2, lifecyclePublicState: state}));
+const RESOLVED_MISSION = missionState('mission-0107', {revision: 5, phase: 'resolved', status: 'resolved',
+  outcomes: [{opportunityId: 'D-1', contributorCount: 2, total: 11, bonusTotal: 2, difficulty: 9, criticalThreshold: 14,
+    outcome: 'success'}, {opportunityId: 'D-2', contributorCount: 1, total: 3, bonusTotal: 0, difficulty: 5, criticalThreshold: 10,
+    outcome: 'failure'}],
+  rewards: [{opportunityId: 'D-1', resources: {food: 2, materials: 3}}], specialRewards: [{opportunityId: 'D-1', resources: {scrap: 1}}],
+  legalDropOffShipIds: ['quellon', 'shepherd']});
+const GM_MISSIONS = gmState('gm-missions', ['.away-mission-start-panel', '.away-mission-lifecycle-workspace'], {
+  session: {chartSelectionLocked: true, boaReclamationPending: {'arrival-fleet-1-0412-cycle-3': true}},
+  live: {gmAwayMissionHandPointers: [...missionPointers(missionState('mission-0219')), ...missionPointers(RESOLVED_MISSION)],
+    states: [SABOTAGE_ALERTS_READY,
+      {match: ['Record the connected team roster'], index: 0,
+        value: [opportunity('0412', 'shepherd', 3), opportunity('0733', 'quellon', 3)]},
+      {match: ['Record the connected team roster'], index: 1, value: [MISSION_RECEIPT]}]}});
+const GM_STATE_SCENES = [GM_WOLF_CHOICES, GM_WOLF_BOARDING, GM_FLEET_GROUP, GM_ELECTION_TIE, GM_MUTINY, GM_ENDGAME, GM_MISSIONS];
+
+// Text and controls in `region` that overlap each other, reach past the phone or a box that clips
+// them, or hold more text than their box shows.
+async function measureRegionFit(page, region) {
+  return page.evaluate((region) => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()}${element.className && typeof element.className === 'string'
+      ? `.${element.className.trim().split(/\s+/)[0]}` : ''} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}"`;
+    const ownText = (element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+    const shown = (element) => {
+      const box = element.getBoundingClientRect();
+      return box.width > 2 && box.height > 2 && element.checkVisibility({visibilityProperty: true});
+    };
+    const controls = 'button, select, input, textarea, summary, a[href]';
+    for (const root of document.querySelectorAll(region)) {
+      if (!shown(root)) continue;
+      const parts = [...root.querySelectorAll('*')].filter((element) => (ownText(element) || element.matches(controls))
+        && !element.closest('select') && shown(element));
+      for (const element of parts) {
+        const box = element.getBoundingClientRect();
+        if (box.left < -0.5 || box.right > innerWidth + 0.5) {
+          problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)} outside the ${innerWidth}px phone`);
+          continue;
+        }
+        if (ownText(element) && !element.matches('input, select, textarea') && element.scrollWidth > element.clientWidth + 1
+          && getComputedStyle(element).display !== 'inline') {
+          problems.push(`${describe(element)} is ${element.scrollWidth}px of text in a ${element.clientWidth}px box`);
+          continue;
+        }
+        for (let clip = element.parentElement; clip; clip = clip.parentElement) {
+          if (getComputedStyle(clip).overflowX === 'visible') continue;
+          const bounds = clip.getBoundingClientRect();
+          if (box.left < bounds.left - 0.5 || box.right > bounds.right + 0.5) {
+            problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)}, cut off by ${describe(clip).slice(0, 40)} at ${Math.round(bounds.left)}-${Math.round(bounds.right)}`);
+            break;
+          }
+        }
+      }
+      // Two pieces of text or controls, neither inside the other, drawn over each other.
+      const boxes = parts.map((element) => [element, element.getBoundingClientRect()]);
+      for (let first = 0; first < boxes.length; first += 1) {
+        for (let second = first + 1; second < boxes.length; second += 1) {
+          const [a, boxA] = boxes[first];
+          const [b, boxB] = boxes[second];
+          if (a.contains(b) || b.contains(a)) continue;
+          const across = Math.min(boxA.right, boxB.right) - Math.max(boxA.left, boxB.left);
+          const down = Math.min(boxA.bottom, boxB.bottom) - Math.max(boxA.top, boxB.top);
+          if (across > 1 && down > 1) problems.push(`${describe(a)} overlaps ${describe(b)}`);
+        }
+      }
+    }
+    const scroll = document.documentElement.scrollWidth - innerWidth;
+    if (scroll > 0) problems.push(`page scrolls ${scroll}px sideways`);
+    return problems;
+  }, region);
+}
+
+const machineRecord = ({word}) => /[{}"]/.test(word);
+
+async function gmStateProblems(engine, engineName, sfMonoWidth, scenes = GM_STATE_SCENES) {
+  const problems = [];
+  for (const scene of scenes) {
+    for (const viewport of [NARROW_PHONE, PHONE]) {
+      await withConsolePage(scene, viewport, async (page) => {
+        const where = `${engineName} ${scene.name} ${viewport.width}px`;
+        await applyLiveState(page, scene.live);
+        const regions = scene.dialog ? [scene.dialog] : [];
+        for (const region of [...regions, ...scene.regions]) {
+          if (region === scene.dialog || !scene.dialog) {
+            if (!await page.locator(region).first().waitFor({state: 'visible', timeout: 10_000}).then(() => true, () => false)) {
+              problems.push(`${where}: ${region} is not shown`);
+              continue;
+            }
+          }
+          const shot = `${EVIDENCE}/gm-state-${scene.name}-${region === scene.dialog ? 'dialog' : `region${scene.regions.indexOf(region) + 1}`}`
+            + `-${engineName}-${viewport.width}-root32.png`;
+          if (region === scene.dialog) await page.screenshot({path: shot});
+          else await page.locator(region).first().screenshot({path: shot}).catch(() => {});
+          const split = unhyphenatedSplits(await measureWordBreaks(page, `${GM_BODY},${GM_LABELS}`, region))
+            .filter(({word, breaks}) => breaks.some((at) => word[at - 1] !== '/'))
+            .filter((entry) => !machineRecord(entry));
+          const choices = await measureChosenText(page, region);
+          problems.push(...[...split.map(shownSplit), ...choices, ...await measureRegionFit(page, region)]
+            .map((problem) => `${where} ${region}: ${problem}`));
+          if (region === scene.dialog) {
+            await page.keyboard.press('Escape');
+            for (const next of scene.regions) {
+              if (!await page.locator(next).first().waitFor({state: 'visible', timeout: 10_000}).then(() => true, () => false)) {
+                problems.push(`${where}: ${next} is not shown after the dialog closes`);
+              }
+            }
+          }
+        }
+      }, {rootFontSize: '32px', engine, sfMonoWidth});
+    }
+  }
+  return [...new Set(problems)];
+}
+
+test('on 320 and 390 px phones with 200% text and Safari\'s SF Mono width, the facilitator\'s live Wolf choices, fleet-group, election, mutiny, endgame and mission states keep whole words, overlap nothing and stay on the phone (#617)', async () => {
+  const problems = await gmStateProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320 and 390 px phones with 200% text, the facilitator\'s live Wolf choices, fleet-group, election, mutiny, endgame and mission states keep whole words, overlap nothing and stay on the phone (#617)',
+  async () => {
+    const problems = await gmStateProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617, 0.5.93 typography review mn1: in the real Dione ship console, the Deep Nebula panel's
+// rules line and Nebula preparation note keep each word inside its paragraph on 320, 360 and
+// 390 px phones at 200% text: no word splits, and none runs past the paragraph's content edge
+// into the panel padding (WebKit's SF Mono drew "preparation," and "Hummingbird," 5.2px past it).
+const NEBULA_WORKSPACE_LIVE = {type: 'nebula-jump-workspace', groupId: 'fleet-1', cycle: 4, edition: 'home', coordinate: '8378',
+  ships: [
+    {shipId: 'aegis', status: 'reached', canAttempt: false, result: {outcome: 'reached', face: 6, fuelSpent: 6, cycle: 4}},
+    {shipId: 'dione', status: 'awaiting', canAttempt: true, fuelCost: 3, revision: 5},
+    {shipId: 'refinery-124', status: 'lost', canAttempt: false, result: {outcome: 'lost', face: 1, fuelSpent: 3, cycle: 4}},
+    {shipId: 'shepherd', status: 'destroyed', canAttempt: false}]};
+const NEBULA_SHIP = {name: 'dione-nebula', route: '/ships/dione/roles/dione-captain',
+  state: liveSession('dione-captain'), ready: '.ship-console__name',
+  live: {session: {currentGroupCandidateReveals: {groupId: 'fleet-1', revision: 3, candidateReveals: [{code: 'O', title: 'Deep Nebula'}]}},
+    states: [{match: ['Deep Nebula long jump'], index: 0, value: NEBULA_WORKSPACE_LIVE},
+      {match: ['Deep Nebula long jump'], index: 2, value: ''}]}};
+
+// Each word whose last letter ends past the content edge of the block that holds it.
+const wordsPastParagraph = (page, within) => page.evaluate((within) => {
+  const found = [];
+  for (const block of document.querySelectorAll(`${within} p, ${within} li`)) {
+    const style = getComputedStyle(block);
+    const box = block.getBoundingClientRect();
+    const right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const match of node.data.matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        const end = Math.max(...[...range.getClientRects()].map((rect) => rect.right));
+        if (end > right + 0.5) found.push(`"${match[0]}" ends at ${end.toFixed(1)}, past its paragraph's content edge at ${right.toFixed(1)}`);
+      }
+    }
+  }
+  return found;
+}, within);
+
+async function nebulaPanelWordProblems(engine, engineName, sfMonoWidth) {
+  const problems = [];
+  for (const viewport of [NARROW_PHONE, {width: 360, height: 800}, PHONE]) {
+    await withConsolePage(NEBULA_SHIP, viewport, async (page) => {
+      await applyLiveState(page, NEBULA_SHIP.live);
+      const panel = page.locator(`${NEBULA_PANEL} [role="note"]`);
+      if (!await panel.waitFor({state: 'visible', timeout: 10_000}).then(() => true, () => false)) {
+        problems.push(`${engineName} ${viewport.width}px: the Nebula preparation note is not shown`);
+        return;
+      }
+      await page.locator(NEBULA_PANEL).screenshot({path: `${EVIDENCE}/nebula-panel-words-${engineName}-${viewport.width}-root32.png`});
+      const split = unhyphenatedSplits(await measureWordBreaks(page, 'p, li, span', NEBULA_PANEL));
+      problems.push(...[...split.map(shownSplit), ...await wordsPastParagraph(page, NEBULA_PANEL)]
+        .map((problem) => `${engineName} ${viewport.width}px: ${problem}`));
+    }, {rootFontSize: '32px', engine, sfMonoWidth});
+  }
+  return problems;
+}
+
+test('on 320, 360 and 390 px phones with 200% text and Safari\'s SF Mono width, the Deep Nebula panel\'s words stay whole and inside their paragraphs in the ship console (#617)', async () => {
+  const problems = await nebulaPanelWordProblems(browser, 'chromium', true);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+webkitTest('in WebKit on 320, 360 and 390 px phones with 200% text, the Deep Nebula panel\'s words stay whole and inside their paragraphs in the ship console (#617)',
+  async () => {
+    const problems = await nebulaPanelWordProblems(webkitBrowser, 'webkit', false);
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+
+// #617, 0.5.93 typography review mn2: the loss and escape screens' readouts are CIC readouts:
+// amber labels and cyan values, with no browser-default indent, and values no larger than the
+// explanatory paragraph above them, at default and 200% text.
+const readoutStyleProblems = (page) => page.evaluate(() => {
+  const token = (name) => {
+    const probe = document.createElement('span');
+    probe.style.color = `var(${name})`;
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  };
+  const [amber, cyan] = [token('--cic-amber'), token('--cic-cyan')];
+  const lede = parseFloat(getComputedStyle(document.querySelector('.escape-state .role-select__lede')).fontSize);
+  const problems = [];
+  const list = document.querySelector('dl.session-mode__readouts');
+  if (!list) return ['no readouts are shown'];
+  for (const term of list.querySelectorAll('dt')) {
+    const style = getComputedStyle(term);
+    if (style.color !== amber) problems.push(`label "${term.textContent}" is ${style.color}, not amber ${amber}`);
+  }
+  for (const value of list.querySelectorAll('dd')) {
+    const style = getComputedStyle(value);
+    if (style.color !== cyan) problems.push(`value "${value.textContent}" is ${style.color}, not cyan ${cyan}`);
+    if (parseFloat(style.marginLeft) > 0) problems.push(`value "${value.textContent}" is indented ${style.marginLeft}`);
+    if (parseFloat(style.fontSize) > lede + 0.05) {
+      problems.push(`value "${value.textContent}" is ${style.fontSize}, larger than the ${lede}px paragraph above it`);
+    }
+  }
+  return problems;
+});
+
+test('on the Deep Nebula loss screen and the escape screen, readouts have amber labels and cyan values no larger than the paragraph above them (#617)', async () => {
+  const problems = [];
+  const escape = ESCAPE_PAGES.find(({name}) => name === 'nebula-lost-escape');
+  for (const scene of [NEBULA_LOSS, escape]) {
+    for (const viewport of [NARROW_PHONE, PHONE, DESKTOP]) {
+      for (const rootFontSize of ['16px', '32px']) {
+        await withConsolePage(scene, viewport, async (page) => {
+          await page.locator('dl.session-mode__readouts').screenshot({path: `${EVIDENCE}/loss-readouts-${scene.name}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          problems.push(...(await readoutStyleProblems(page))
+            .map((problem) => `${scene.name} ${viewport.width}px ${rootFontSize}: ${problem}`));
+        }, {rootFontSize});
+      }
+    }
+  }
+  assert.deepEqual([...new Set(problems)], [], [...new Set(problems)].join('\n'));
+});
+
+// #617, 0.5.93 typography review nit: the Deep Nebula panel's prose reads at 1.4 to 1.7 line
+// spacing, as comparable prose does (the loss lede 1.7, the debrief 1.4), not the face's normal ~1.16.
+test('the Deep Nebula panel\'s rules, note and result lines are spaced at least 1.4 lines in the ship console (#617)', async () => {
+  const problems = [];
+  for (const rootFontSize of ['16px', '32px']) {
+    await withConsolePage(NEBULA_SHIP, PHONE, async (page) => {
+      await applyLiveState(page, NEBULA_SHIP.live);
+      await page.locator(`${NEBULA_PANEL} [role="note"]`).waitFor({state: 'visible', timeout: 10_000});
+      problems.push(...(await page.evaluate((panel) => [...document.querySelectorAll(
+        `${panel} p:not(.ship-resources__eyebrow), ${panel} li > span`)].flatMap((element) => {
+        const style = getComputedStyle(element);
+        const spacing = style.lineHeight === 'normal' ? null : parseFloat(style.lineHeight) / parseFloat(style.fontSize);
+        return spacing !== null && spacing >= 1.4 - 0.005 ? [] : [`"${element.textContent.trim().slice(0, 32)}" line-height ${style.lineHeight}`];
+      }), NEBULA_PANEL)).map((problem) => `${rootFontSize}: ${problem}`));
+    }, {rootFontSize});
+  }
+  assert.deepEqual(problems, [], problems.join('\n'));
+});

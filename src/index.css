@@ -3089,6 +3089,33 @@ body {
   overflow-wrap: break-word;
 }
 
+/* The escape and Deep Nebula loss readouts are CIC readouts (ticket 617, typography review
+   mn2): amber System reference labels over cyan values, set at the lede's 0.8rem so a value
+   never outsizes the paragraph that explains it, and without the browser's 40px indent. */
+.session-mode__readouts {
+  display: grid;
+  gap: 0.65rem;
+  margin: 1.25rem 0;
+  font-family: var(--cic-mono);
+}
+
+.session-mode__readouts > div { min-width: 0; }
+
+.session-mode__readouts dt {
+  color: var(--cic-amber);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.session-mode__readouts dd {
+  margin: 0.2rem 0 0;
+  color: var(--cic-cyan);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .session-mode__back {
   display: inline-flex;
   align-items: center;
@@ -4116,6 +4143,14 @@ body {
 
 /* The Deep Nebula panel teaches a mechanic: its labels are System reference labels (0.75rem). */
 .nebula-jump-panel .ship-resources__eyebrow { font-size: 0.75rem; }
+/* Its rules, note and result lines are prose: spaced as the loss lede and debrief are (ticket 617). */
+.nebula-jump-panel :is(p:not(.ship-resources__eyebrow), li) { line-height: 1.5; }
+/* Ticket 617: on a 320px phone at 200% text, SF Mono drew "preparation," and "Hummingbird,"
+   5.2px past the paragraph, so the panel gives its side insets to the text. At default text
+   every identity panel is wider than 14rem, so this applies only to enlarged text. */
+@container (max-width: 14rem) {
+  .nebula-jump-panel { padding-inline: 4px; }
+}
 
 .ship-resources ul {
   display: grid;
@@ -4872,6 +4907,9 @@ body {
   .gm-casting-board__assign { width: 100%; justify-content: stretch; }
   .gm-casting-board__assign select,
   .gm-casting-board__action { flex: 1 1 100%; width: 100%; }
+  /* The replacement actions are 1rem uppercase; half the inline padding lets ELIGIBILITY and
+     REPLACEMENT fit a 320px phone. */
+  .gm-casting-board--replacement .gm-casting-board__action { padding-inline: 0.5rem; }
   .ship-console__counters { grid-template-columns: 1fr; }
   .ship-resources ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ship-console__privacy-controls { grid-template-columns: 1fr; }
@@ -8229,4 +8267,50 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   /* A counter's value takes the row above its - and + buttons. */
   .gm-console .ship-counter__controls { grid-template-columns: 1fr 1fr; }
   .gm-console .ship-counter__controls > strong { grid-column: 1 / -1; grid-row: 1; text-align: center; font-size: min(1em, 8vw); }
+  /* Live states with player names (round 3): Wolf choice actors, election candidates and
+     voters, and mission participants stop where a 17-letter surname (FEATHERSTONEHAUGH) still
+     fits a line; each stays above its default-text size on a 320px phone. */
+  .gm-console .gm-wolf-decisions { padding-inline: 8px; }
+  .gm-console .gm-wolf-decisions__actor { font-size: min(1em, 4.8vw); }
+  .gm-console .presidential-election-workspace,
+  .gm-console .presidential-election-workspace fieldset { padding-inline: 8px; }
+  .gm-console .presidential-election-workspace ul { padding-inline-start: 12px; }
+  .gm-console .presidential-election-workspace li { font-size: min(1rem, 4.6vw); }
+  .gm-console .presidential-election-workspace fieldset label { font-size: min(0.68rem, 4vw); }
+  .gm-console .gm-mutiny-recovery fieldset,
+  .gm-console .away-mission-start-panel__roster { margin-inline: 0; padding-inline: 8px; }
+  .gm-console .gm-mutiny-recovery button { padding-inline: 8px; font-size: min(1em, 5vw); }
+  .gm-console .away-mission-start-panel > label { display: grid; gap: 0.35rem; min-width: 0; }
+  .gm-console .away-mission-start-panel__roster legend,
+  .gm-console .away-mission-start-panel__participant,
+  .gm-console .away-mission-start-panel__leader { font-size: min(1em, 4.6vw); }
+  /* The replacement panel (ticket 620) sets its hint, note and actions at 0.875rem to 1rem;
+     inside the console its gutters drop to 8px and its text stops where "Connectivity" and
+     "replacement" still fit a line. */
+  .gm-console .gm-casting-board { padding-inline: 8px; }
+  .gm-console .gm-casting-board__header h3 { font-size: min(0.9rem, 5.2vw); }
+  .gm-console .gm-casting-board--replacement :is(.gm-player-roster__hint, .gm-player-roster__note, .gm-casting-board__header > span) { font-size: min(0.875rem, 4.6vw); }
+  .gm-console .gm-casting-board--replacement :is(.gm-casting-board__assign select, .gm-casting-board__action) { padding-inline: 8px; font-size: min(1rem, 5vw); }
+  /* A closed native select shows one line, so these selects draw their own arrow and wrap
+     their chosen text at spaces, as the election selects do on phones (ticket 650). */
+  .gm-console :is(.gm-mutiny-recovery, .away-mission-start-panel) select {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: auto;
+    padding: min(0.55rem, 8.8px);
+    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
+    font-size: min(0.9rem, 5vw);
+    white-space: normal;
+    appearance: none;
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
+      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
+    background-position:
+      right calc(min(0.55rem, 8.8px) + 0.35em) center,
+      right min(0.55rem, 8.8px) center;
+    background-size: 0.35em 0.35em;
+    background-repeat: no-repeat;
+  }
 }
