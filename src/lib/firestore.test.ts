@@ -2468,6 +2468,44 @@ it('opens no brief listener for a cached player snapshot, only for the server on
   }
 });
 
+// #670 review N1: a restarted listen can be refused for the assignment it
+// started under after a newer assignment (dealt with its brief) has already
+// arrived. That refusal is stale and must not leave the listener dead.
+it('listens again when a restarted brief listen is refused after a newer assignment arrived', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(onRoleBrief, onError);
+    player({ assignedRoleId: null });
+    const refused = latest(briefPath);
+    refused?.fail({ code: 'permission-denied' });
+    // Casting restarts the listen under the Scientist assignment.
+    player({ assignedRoleId: 'shepherd-scientist' });
+    const inFlight = latest(briefPath);
+    expect(inFlight).not.toBe(refused);
+    // A replacement commits with its brief before that listen is answered,
+    // and the listen is then refused for the assignment it started under.
+    player({ assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null });
+    const listensBeforeRefusal = all(briefPath).length;
+    inFlight?.fail({ code: 'permission-denied' });
+
+    expect(all(briefPath).length).toBe(listensBeforeRefusal + 1);
+    latest(briefPath)?.next(brief('wolf-commander', 'Wolf Commander'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({ roleId: 'wolf-commander' }));
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // Still bounded: a presence refresh on the same assignment opens nothing.
+    player({ assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null, lastSeenAt: 'later' });
+    expect(all(briefPath).length).toBe(listensBeforeRefusal + 1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
 it('hydrates a reciprocal Friend role without exposing the partner UID to unrelated projections', () => {
   const { callbacks } = captureSessionListener();
   const onPrivateLoyalty = vi.fn();
