@@ -1,0 +1,261 @@
+#!/usr/bin/env node
+// Rendered check (#645 SP-O2 and N8) in the real app shell: the dev server's routes, header,
+// ticker, console DRADIS and console chrome, with a prepared live session in the store.
+//
+// SP-O2: a taxi passenger (the Wing Commander, whose AEGIS is in the other part of the fleet) is
+// aboard the Shepherd. The server's discovery projection names the Shepherd; it goes through the
+// client's real session reconciliation (`reconcileSession`) before the store holds it. On the
+// Wing Commander console's Navigation page the passenger sees the Shepherd's chart and ship log,
+// with a line saying why. The console's visible Back control is checked too.
+//
+// N8: the Wolf Commander's console (/replacement/wolf-commander) mounts the console DRADIS with no
+// plot. The DRADIS says why there are no ship positions instead of only "LOCAL FIX UNAVAILABLE".
+//
+// Run: node scripts/prompt-645-plot-views-render.mjs
+// PROMPT_645_ENGINE=webkit runs WebKit instead of Chromium; PROMPT_645_WEBKIT_EXECUTABLE points at an
+// installed WebKit build. PROMPT_645_EVIDENCE_DIR=<dir> sets where screenshots and evidence go.
+
+import { createServer } from 'node:net';
+import { spawn } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { chromium, webkit } from 'playwright';
+
+const ROOT = process.cwd();
+const OUTPUT_DIR = resolve(process.env.PROMPT_645_EVIDENCE_DIR ?? '/tmp/prompt-645-plot-views-render');
+const VIEWPORTS = [
+  { name: 'narrow-phone', width: 320, height: 740 },
+  { name: 'desktop', width: 1440, height: 900 },
+  { name: 'short-landscape', width: 844, height: 390 },
+];
+const TEXT_SIZES = [{ name: 'default', root: null }, { name: '200pct', root: '32px' }];
+const SESSION_ID = 'prompt-645-plot-views';
+const UID = 'prompt-645-plot-reader';
+const STAMP = '2026-12-04T12:00:00.000Z';
+const ENGINE = process.env.PROMPT_645_ENGINE === 'webkit' ? 'webkit' : 'chromium';
+const ABOARD_COPY = 'You are aboard the Shepherd, so this chart and ship log show the Shepherd. ' +
+  'The AEGIS is in another part of the fleet.';
+const DRADIS_COPY = 'No ship positions. Your role no longer serves a ship.';
+
+async function freePort() {
+  const server = createServer();
+  await new Promise((done, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', done); });
+  const address = server.address();
+  await new Promise((done) => server.close(done));
+  if (!address || typeof address === 'string') throw new Error('Could not allocate a local port.');
+  return address.port;
+}
+
+async function waitForHttp(url) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    try { if ((await fetch(url)).ok) return; } catch { /* Vite may still be starting. */ }
+    await new Promise((done) => setTimeout(done, 150));
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+const header = () => ({
+  id: SESSION_ID, name: 'Plot views review', joinCode: '6451', phase: 'active',
+  ownerUid: 'prompt-645-gm', createdAt: STAMP, updatedAt: STAMP, currentTurn: 4, chartId: 'A',
+  activeRoleIds: ['admiral', 'wing-commander', 'shepherd-captain'], activeVesselIds: ['aegis', 'shepherd'],
+  fleetPartitionRevision: 2,
+});
+
+const member = (fields) => ({ uid: UID, sessionId: SESSION_ID, displayName: 'Reader', role: 'player',
+  joinedAt: STAMP, connected: true, ...fields });
+
+// The server's projection for a passenger berthed on the Shepherd (berth-first, #645 SP-O1).
+const shepherdBerth = {
+  groupId: 'fleet-2', fleetGroupVesselIds: ['shepherd'], shipId: 'shepherd', currentCoordinate: '1413',
+  knownCoordinates: ['0000', '1413'], knownSystems: { 'system-01': '0000', 'system-02': '1413' },
+  pursuitDistance: 1, pursuitValue: 3, navigationLogs: [], revision: 4,
+};
+
+const VIEWS = [
+  { name: 'taxi-passenger', route: '#/ships/aegis/roles/wing-commander',
+    me: member({ fleetGroupId: 'fleet-2', assignedRoleId: 'wing-commander', seatId: 'wing-commander',
+      activeConsoleRoleId: 'wing-commander' }),
+    discovery: shepherdBerth },
+  { name: 'wolf-commander', route: '#/replacement/wolf-commander',
+    me: member({ fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', seatId: null, activeConsoleRoleId: null,
+      replacementRoleId: 'wolf-commander', replacementStatus: null }),
+    discovery: { groupId: 'fleet-1', fleetGroupVesselIds: ['aegis'], knownCoordinates: ['0000'],
+      knownSystems: { 'system-01': '0000' }, pursuitDistance: 0, navigationLogs: [], revision: 4 } },
+];
+
+async function layoutProblems(page) {
+  return page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1
+    ? [`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`] : []);
+}
+
+async function openView(browser, appUrl, viewport, text, view) {
+  const mobile = viewport.width <= 480;
+  const context = await browser.newContext({
+    viewport: { width: viewport.width, height: viewport.height }, isMobile: mobile, hasTouch: mobile,
+    reducedMotion: 'reduce', serviceWorkers: 'block',
+  });
+  const now = Date.now();
+  await context.addInitScript(({ timestamp, root }) => {
+    localStorage.setItem('dow-new-eden-session', JSON.stringify({ state: {}, version: 1 }));
+    localStorage.setItem('dow-new-eden-session-waiver',
+      JSON.stringify({ acknowledgedAt: timestamp, termsVersion: 'code-of-conduct-v1' }));
+    localStorage.setItem('dow-new-eden-motion-safety', JSON.stringify({ acknowledgedAt: timestamp, choice: 'reduce' }));
+    if (root) {
+      const apply = () => { document.documentElement.style.fontSize = root; };
+      if (document.documentElement) apply();
+      else new MutationObserver((_, observer) => {
+        if (!document.documentElement) return;
+        apply(); observer.disconnect();
+      }).observe(document, { childList: true });
+    }
+  }, { timestamp: now, root: text.root });
+  // The prepared session never reaches a live fleet link.
+  await context.route('**/*', (route) => new URL(route.request().url()).origin === appUrl
+    ? route.continue() : route.abort('internetdisconnected'));
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto(`${appUrl}/`, { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-motion]').first().waitFor({ state: 'visible', timeout: 20_000 });
+  await page.evaluate(async (fixture) => {
+    const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+    const { reconcileSession, initialClientSessionState } = await import('/src/lib/sessionReconciliation.ts');
+    // The listener's event order on a returning member's connect, through the real reconciliation.
+    let state = initialClientSessionState(fixture.header);
+    let context = { sessionId: fixture.header.id, playerUid: fixture.me.uid, gmInstanceId: undefined,
+      me: fixture.me, gmInstance: null, connection: 'connecting', sessionSnapshotFreshness: 'unknown' };
+    for (const event of [
+      { type: 'header-snapshot', session: fixture.header },
+      { type: 'session-freshness', fresh: true },
+      { type: 'player', player: fixture.me },
+      { type: 'player-freshness', fresh: true },
+      { type: 'player-discovery', projection: fixture.discovery },
+    ]) {
+      const { next, signals } = reconcileSession(state, event, context);
+      state = next;
+      context = { ...context,
+        ...(signals.connection ? { connection: signals.connection } : {}),
+        ...(signals.sessionSnapshotFreshness ? { sessionSnapshotFreshness: signals.sessionSnapshotFreshness } : {}) };
+    }
+    const reconciled = state.session;
+    window.__p645Reconciled = reconciled;
+    const apply = () => {
+      const store = useSessionStore.getState();
+      if (store.session !== reconciled) {
+        store.setIdentity(reconciled, fixture.me);
+        useSessionStore.setState({ mode: 'console', gmInstance: null, gmAccessAuthenticatedAt: null });
+      }
+      if (store.connection !== 'live') store.setConnection('live');
+      if (store.sessionSnapshotFreshness !== 'server') store.setSessionSnapshotFreshness('server');
+      if (store.communicationError) store.setCommunicationError(null);
+    };
+    apply();
+    window.__p645Keeper = setInterval(apply, 200);
+  }, { header: header(), me: view.me, discovery: view.discovery });
+  await page.evaluate((route) => { window.location.hash = route; }, view.route);
+  await page.waitForTimeout(1_200);
+  await page.evaluate(() => document.fonts.ready);
+  return { context, page, pageErrors };
+}
+
+async function fontSize(locator) {
+  return locator.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
+}
+
+async function checkPassenger(page, label) {
+  // The ship console's visible route back to its parent is "View ship consoles".
+  const back = page.getByRole('link', { name: /view ship consoles/i }).first();
+  if (!(await back.isVisible())) throw new Error(`${label}: no visible Back control on the console.`);
+  const navigationTab = page.getByRole('tab', { name: 'Navigation' }).or(page.getByRole('button', { name: 'Navigation' })).first();
+  await navigationTab.waitFor({ state: 'visible', timeout: 15_000 });
+  await navigationTab.click();
+  const status = page.locator('.ship-navigation-workspace [role="status"]').filter({ hasText: 'You are aboard' });
+  await status.first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => undefined);
+  const statusText = (await status.count()) > 0 ? (await status.first().innerText()).replace(/\s+/g, ' ').trim() : '';
+  if (statusText !== ABOARD_COPY) throw new Error(`${label}: the aboard line reads "${statusText}".`);
+  const log = page.getByRole('region', { name: 'Shepherd ship log' });
+  if (!(await log.isVisible())) throw new Error(`${label}: the Shepherd ship log is not shown.`);
+  if (await page.getByRole('region', { name: 'AEGIS ship log' }).count() > 0) {
+    throw new Error(`${label}: the AEGIS ship log is still shown to the passenger.`);
+  }
+  const size = await fontSize(status.first());
+  if (size < 12) throw new Error(`${label}: the aboard line is ${size}px.`);
+  await status.first().scrollIntoViewIfNeeded();
+  return { statusText, size };
+}
+
+async function checkWolfCommander(page, label) {
+  const plot = page.locator('.ship-plot[data-aboard="true"]');
+  await plot.waitFor({ state: 'visible', timeout: 15_000 });
+  const status = plot.locator('[role="status"]').filter({ hasText: 'Your role no longer serves a ship' });
+  const count = await status.count();
+  const statusText = count > 0 ? (await status.first().innerText()).replace(/\s+/g, ' ').trim() : '';
+  if (statusText.toLowerCase() !== DRADIS_COPY.toLowerCase()) {
+    throw new Error(`${label}: the DRADIS says "${statusText}", not why there are no ship positions.`);
+  }
+  const size = await fontSize(status.first());
+  if (size < 12) throw new Error(`${label}: the DRADIS reason is ${size}px.`);
+  const [box, plotBox] = [await status.first().boundingBox(), await plot.boundingBox()];
+  if (!box || !plotBox || box.x < plotBox.x - 1 || box.x + box.width > plotBox.x + plotBox.width + 1) {
+    throw new Error(`${label}: the DRADIS reason overflows the DRADIS widget.`);
+  }
+  const back = page.getByRole('link', { name: 'Back to fleet' });
+  if (!(await back.isVisible())) throw new Error(`${label}: no visible Back to fleet control.`);
+  return { statusText, size };
+}
+
+async function main() {
+  mkdirSync(OUTPUT_DIR, { recursive: true });
+  const port = await freePort();
+  const appUrl = `http://127.0.0.1:${port}`;
+  const vite = spawn('npm', ['run', 'dev', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: ROOT, env: { ...process.env, BROWSER: 'none' }, stdio: 'ignore',
+  });
+  let browser;
+  const evidence = [];
+  const failures = [];
+  try {
+    await waitForHttp(appUrl);
+    browser = ENGINE === 'webkit' ? await webkit.launch({ headless: true,
+      ...(process.env.PROMPT_645_WEBKIT_EXECUTABLE ? { executablePath: process.env.PROMPT_645_WEBKIT_EXECUTABLE } : {}) })
+      : await chromium.launch({ headless: true, args: ['--font-render-hinting=none'] });
+    for (const viewport of VIEWPORTS) {
+      for (const text of TEXT_SIZES) {
+        for (const view of VIEWS) {
+          const label = `${ENGINE} ${viewport.name} ${viewport.width}x${viewport.height} ${text.name} ${view.name}`;
+          const { context, page, pageErrors } = await openView(browser, appUrl, viewport, text, view);
+          try {
+            const result = view.name === 'taxi-passenger'
+              ? await checkPassenger(page, label) : await checkWolfCommander(page, label);
+            const problems = await layoutProblems(page);
+            if (problems.length > 0) throw new Error(`${label}: ${problems.join('; ')}`);
+            if (pageErrors.length > 0) throw new Error(`${label}: page errors ${pageErrors.join(' | ')}`);
+            await page.screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-${view.name}-${viewport.name}-${text.name}.png`) });
+            evidence.push({ engine: ENGINE, view: view.name, viewport: viewport.name, text: text.name, ...result });
+            console.log(`passed: ${label}`);
+          } catch (error) {
+            await page.screenshot({ path: resolve(OUTPUT_DIR, `failed-${ENGINE}-${view.name}-${viewport.name}-${text.name}.png`) })
+              .catch(() => undefined);
+            failures.push(error instanceof Error ? error.message : String(error));
+            console.log(`FAILED: ${error instanceof Error ? error.message : String(error)}`);
+          } finally {
+            await context.close();
+          }
+        }
+      }
+    }
+  } finally {
+    await browser?.close();
+    vite.kill('SIGTERM');
+  }
+  writeFileSync(resolve(OUTPUT_DIR, `evidence-${ENGINE}.json`), `${JSON.stringify({ evidence, failures }, null, 2)}\n`);
+  if (failures.length > 0) {
+    console.error(`${failures.length} rendered check(s) failed; evidence in ${OUTPUT_DIR}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`All rendered checks passed; evidence in ${OUTPUT_DIR}`);
+  }
+}
+
+await main();
