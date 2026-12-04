@@ -4985,6 +4985,49 @@ it('#596 shows no AEGIS reroll wait once the AEGIS reroll is chosen', async () =
   expect(screen.queryByRole('region', { name: 'Boarding waiting for the AEGIS reroll' })).toBeNull();
 });
 
+// #596 (596-A3): once the server opens an offline operator's seat, boarding no longer waits for
+// their reroll, so the facilitator is not told it does; a seat they still hold keeps the wait.
+it.each([
+  ['the server opened', 'open', null, false],
+  ['they still hold', 'claimed', 'operator-1', true],
+] as const)('#596 shows the AEGIS reroll wait for an offline Executive Officer whose seat %s: %s',
+  async (_label, status, holderUid, shown) => {
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setGmInstance(local);
+    useSessionStore.getState().setSeats([{ id: 'executive-officer', sessionId: 's1', roleId: 'executive-officer',
+      label: 'Executive Officer', factionId: 'aegis', status, holderUid, claimedAt: null }] as never);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([{
+        uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+        assignedRoleId: 'executive-officer', activeConsoleRoleId: null, connected: false,
+        joinedAt: '2026-01-01T00:01:00.000Z',
+      }] as never);
+      return vi.fn();
+    });
+    vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+      onState({
+        status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+        deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+        pendingAegisBoardingReroll: { lockedDice: 2 },
+        decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+          commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+          boarding: { status: 'resolved', targets: [] } },
+      });
+      return vi.fn();
+    });
+    renderConsole();
+
+    await screen.findByRole('group', { name: 'Boarding decisions' });
+    const wait = screen.queryByRole('region', { name: 'Boarding waiting for the AEGIS reroll' });
+    if (shown) expect(wait).toHaveTextContent('Mira, the Executive Officer, rerolls the 2 locked AEGIS defence dice and is offline.');
+    else expect(wait).toBeNull();
+  });
+
 // #630: craft lost with a destroyed ship are recorded only on the GM-only
 // session document; the facilitator sees which craft and which ship.
 it('#630 lists the craft lost with destroyed ships for the facilitator', async () => {
