@@ -14033,7 +14033,8 @@ export const assignReplacementRole = onCall<{
         writePlayerDiscoveryProjection(
           writes, playerDiscoveryProjectionRef(assignment.sessionId, assignment.targetUid),
           { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId
-            : placedGroupId(assignment.targetUid, field, target.get(field)) },
+            : field === 'replacementStatus' ? null
+              : placedGroupId(assignment.targetUid, field, target.get(field)) },
           navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
           targetGroup?.memberShipIds?.[assignment.targetUid], sessionPursuitChart(authority.session),
         );
