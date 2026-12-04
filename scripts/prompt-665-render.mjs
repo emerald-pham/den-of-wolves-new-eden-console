@@ -208,7 +208,9 @@ async function main() {
   try {
     await waitForHttp(appUrl);
     // Review 9: the rendered check runs in both engines, chosen by PROMPT_665_ENGINE (chromium or webkit).
-    browser = ENGINE === 'webkit' ? await webkit.launch({ headless: true })
+    // PROMPT_665_WEBKIT_EXECUTABLE points at an installed WebKit build, as the other WebKit proofs allow.
+    browser = ENGINE === 'webkit' ? await webkit.launch({ headless: true,
+      ...(process.env.PROMPT_665_WEBKIT_EXECUTABLE ? { executablePath: process.env.PROMPT_665_WEBKIT_EXECUTABLE } : {}) })
       : await chromium.launch({ headless: true, args: ['--font-render-hinting=none'] });
     for (const viewport of VIEWPORTS) {
       for (const text of TEXT_SIZES) {
