@@ -50,5 +50,31 @@ try {
   assert.equal(result.samples.some(x=>x.selector==='.turn-interstitial-clear button'),result.actor==='gm','clearance visibility must follow real actor role');
   for(const sample of result.samples){assert.ok(sample.width>0&&sample.height>0);assert.ok(sample.paintedFonts.length>0,'actual painted font required');assert.match(sample.family,/monospace/);assert.ok(sample.ancestorOpacity.every(value=>value==='1'),'steady-state text must be fully opaque');}
  }
- console.log(`PASS 6 production-built consumer renders; actual painted font evidence: ${evidence}`);
+ // #666: with 200% text on a narrow phone the held transmission outgrows its row beside the hold panel.
+ // It must scroll under the reader's finger, and a tap on the held screen must land on the held screen,
+ // never on the console the opaque hold hides.
+ for(const actor of ['gm','player']) {
+  const context=await browser.newContext({viewport:{width:320,height:740},reducedMotion:'reduce'});
+  await context.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
+  const page=await context.newPage();
+  await page.clock.install();
+  await page.goto(`http://127.0.0.1:${port}/scripts/fixtures/cycle-briefing.html?actor=${actor}`);
+  await page.getByText('FLEET LINK AUTHORIZED',{exact:true}).waitFor();
+  await page.clock.runFor(25_000);
+  await page.evaluate(()=>{document.documentElement.style.fontSize='200%';return document.fonts.ready;});
+  const held=page.locator('.turn-interstitial-layout > .intrusion--fleet');
+  const box=await held.boundingBox();
+  const before=await held.evaluate(el=>({overflows:el.scrollHeight>el.clientHeight,top:el.scrollTop}));
+  assert.ok(before.overflows,`${actor}: the 200% held transmission must outgrow its row for this check`);
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await page.mouse.wheel(0,400);
+  await page.waitForFunction(()=>document.querySelector('.turn-interstitial-layout > .intrusion--fleet').scrollTop>0,null,{timeout:2000}).catch(()=>{});
+  const after=await held.evaluate(el=>el.scrollTop);
+  const hit=await page.evaluate(([x,y])=>Boolean(document.elementFromPoint(x,y)?.closest('.turn-interstitial-layout')),[box.x+box.width/2,box.y+box.height/2]);
+  await page.screenshot({path:join(evidence,`${actor}-320x740-200-held-scroll.png`)});
+  await context.close();
+  assert.ok(after>before.top,`${actor}: the held transmission scrolls under the reader's finger at 200% text`);
+  assert.ok(hit,`${actor}: a tap on the held transmission lands on the held screen, not the hidden console`);
+ }
+ console.log(`PASS 6 production-built consumer renders and 2 held 200% scroll checks; actual painted font evidence: ${evidence}`);
 }finally{await browser?.close();await server?.httpServer.close();await rm(output,{recursive:true,force:true});}
