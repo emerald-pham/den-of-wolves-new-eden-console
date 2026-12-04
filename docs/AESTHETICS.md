@@ -1569,7 +1569,10 @@ backgrounding is unverified, so the light must not claim the session is live,
 but the view it resumes was live, so it must not claim offline either. A
 resume that gets no reply within 15 seconds is given up: the reading ends at
 `Offline` with the row, unless the session listeners have already brought the
-view back live, and the resume is retried at the paced interval.
+view back live, and the resume is retried at the paced interval, backing off
+to 16, 32, then 64 seconds. Each retry of a live view shows the amber
+`Reconnecting` reading again until the next member read returns it live, which
+measured from a few hundredths of a second to about four seconds.
 
 When a browser restores a cached in-session identity after a refresh, loses
 page context, or returns from the background to a view that was not live, its

@@ -170,6 +170,8 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   no reply by then ends: the view goes offline unless the listeners have
   already returned it live and server-fresh, the resume stays outstanding for
   the paced retry, and the abandoned call's late reply or failure is ignored.
+  While attempts stay unresolved the retry backs off to 16, 32, then 64 s,
+  with jitter, and an accepted resume resets it to the ordinary 6 s pace.
   The server may still apply that call and advance the connection generation;
   the player's own snapshot carries the new generation, which is what a
   disconnect is fenced on.
