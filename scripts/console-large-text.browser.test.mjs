@@ -4339,3 +4339,50 @@ test('the Deep Nebula panel\'s rules, note and result lines are spaced at least 
   }
   assert.deepEqual(problems, [], problems.join('\n'));
 });
+
+// 0.5.95 polish (#617), from the batch D typography review. mn1: on phones at 200% text, the
+// Wolf ship cards and locked dice under the ship console's Wolf attack status keep whole words
+// (STRIKECARRIER and BATTLESTATION split at 390), as the results list above them does.
+const polishEffect = (amount) => amount === 0 ? {canBeDamaged: true, ifDestroyed: {kind: 'no-effect'}}
+  : {canBeDamaged: true, ifDestroyed: {kind: 'target-damage', amount}};
+const POLISH_SHORT_EFFECT = {'wolf-fighter-wing': polishEffect(1), 'wolf-assault-transport': polishEffect(0),
+  'wolf-cruiser': polishEffect(2), 'wolf-strikecarrier': polishEffect(2),
+  'wolf-battlestation': {canBeDamaged: false, ifDestroyed: {kind: 'cannot-take-damage'}}};
+const POLISH_CONTACTS = [
+  {contactId: 'contact-1', wolfShipId: 'wolf-fighter-wing', targetShipId: 'aegis', damageCapacity: 1, damageLeft: 1, destroyed: false},
+  {contactId: 'contact-2', wolfShipId: 'wolf-cruiser', targetShipId: 'refinery-124', damageCapacity: 3, damageLeft: 2, destroyed: false},
+  {contactId: 'contact-3', wolfShipId: 'wolf-strikecarrier', targetShipId: 'shepherd', damageCapacity: 5, damageLeft: 5, destroyed: false},
+  {contactId: 'contact-4', wolfShipId: 'wolf-assault-transport', targetShipId: 'quellon', damageCapacity: 2, damageLeft: 0, destroyed: true},
+  {contactId: 'contact-5', wolfShipId: 'wolf-battlestation', targetShipId: 'dione', damageCapacity: 6, damageLeft: 6, destroyed: false},
+].map((contact) => ({...contact, rangeEffect: POLISH_SHORT_EFFECT[contact.wolfShipId]}));
+const POLISH_LOCKED_DICE = [
+  {range: 'long', dice: [{actionId: 'gorgoneion-missile-array-long', sourceId: 'gorgoneion-missile-array', faces: [6, 2, 3], hits: 1, damagePerHit: 1}]},
+  {range: 'medium', dice: [
+    {actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers', faces: [6, 2, 5, 1, 4], hits: 2, damagePerHit: 1},
+    {actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers', faces: [3, 4], hits: 1, damagePerHit: 1}]},
+  {range: 'short', dice: [
+    {actionId: 'aegis-alpha-wing-short-0', sourceId: 'aegis-alpha-wing', faces: [2], hits: 0, damagePerHit: 1},
+    {actionId: 'aegis-point-defence-lasers-short', sourceId: 'aegis-point-defence-lasers', faces: [1, 3], hits: 1, damagePerHit: 1}]},
+];
+const ATTACK_CARDS_SHIP = {...ATTACK_RESULT_SHIP, name: 'attack-cards', live: {states: [{match: ['aegisWithOtherPart', 'activeVesselIds'],
+  index: 0, value: {...attackMemberView, currentStep: 'short-range', range: 'short', revision: 16,
+    contacts: POLISH_CONTACTS, lockedDice: POLISH_LOCKED_DICE}}]}};
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones with 200% text, the Wolf ship cards and locked dice keep whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        await withConsolePage(ATTACK_CARDS_SHIP, viewport, async (page) => {
+          await applyLiveState(page, ATTACK_CARDS_SHIP.live);
+          const cards = page.locator('ul[aria-label="Wolf contacts"]');
+          if (await cards.count() === 0) { problems.push(`${viewport.width}px: no Wolf ship cards are shown`); return; }
+          await cards.first().scrollIntoViewIfNeeded();
+          await page.locator('section[aria-label="Wolf attack status"]').screenshot({path: `${EVIDENCE}/attack-cards-${engineName}-${viewport.width}-root32.png`});
+          const split = unhyphenatedSplits(await measureWordBreaks(page, 'li, li *', '.wolf-contact-board'));
+          problems.push(...split.map((entry) => `${viewport.width}px: ${shownSplit(entry)}`));
+        }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
