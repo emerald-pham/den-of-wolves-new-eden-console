@@ -4737,7 +4737,16 @@ export function subscribeSessionState(
           .at(-1) ?? null;
         handlers.onSetupReceipt?.(latest);
       },
-      onError,
+      (error: { readonly code?: string }) => {
+        if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
+        // The rules list these secrets only to a facilitator, so every other
+        // reader's listen is refused: no receipt, and no lost connection (#666).
+        if (error.code === 'permission-denied' || error.code === 'not-found') {
+          handlers.onSetupReceipt?.(null);
+          return;
+        }
+        onError();
+      },
     )] : []),
   ];
   startWolfCultListener = (resetRevision: boolean) => {
