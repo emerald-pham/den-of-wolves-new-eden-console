@@ -154,3 +154,56 @@ it('keeps sharing and taxi controls compact, adjacent to their labels, and tappa
     stylesheet.remove();
   }
 });
+
+// #666: a return to the tab resumes a live view, which marks it connecting from cache until the reply. The
+// panel used to unmount for that round trip (its key held the live state), losing focus and re-reading the
+// notes. It now stays mounted, keeps the draft and the focused field, and holds its commands until the
+// reply; a resume that fails still takes it away as before.
+it('keeps the panel, its draft and the focused note field through a resume of a live view, holding its commands until the reply', async () => {
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  const panel = screen.getByRole('region', { name: 'Fleet group communication' });
+  const field = screen.getByLabelText('Note to your fleet group');
+  fireEvent.change(field, { target: { value: 'Stay together.' } });
+  field.focus();
+  const reads = mocks.read.mock.calls.length;
+
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBe(panel);
+  expect(screen.getByLabelText('Note to your fleet group')).toBe(field);
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue('Stay together.');
+  expect(screen.getByText('Hold here.')).toBeVisible();
+  const send = screen.getByRole('button', { name: 'Send group note' });
+  expect(send).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.click(send);
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh group notes' }));
+  expect(mocks.send).not.toHaveBeenCalled();
+
+  act(() => {
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setConnection('live');
+  });
+  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBe(panel);
+  expect(field).toHaveFocus();
+  expect(screen.getByRole('button', { name: 'Send group note' })).not.toHaveAttribute('aria-disabled');
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.read.mock.calls.length).toBe(reads);
+});
+
+it('takes the panel away when a resume of a live view fails and leaves the view offline', async () => {
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBeVisible();
+
+  act(() => { useSessionStore.getState().setConnection('offline'); });
+  expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
+  expect(screen.queryByText('Hold here.')).toBeNull();
+});
