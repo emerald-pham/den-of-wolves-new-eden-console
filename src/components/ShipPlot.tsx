@@ -174,6 +174,14 @@ export default function ShipPlot({
   // #645 N8: an ended role gets no plot; the DRADIS says why, in place of the bare "no local fix" label
   // and, expanded, of the coordinate readout that would only say it is unavailable.
   const withheldReason = positionsWithheld && requireLocalAuthority && !localNavigation;
+  // #645 review F2: a taxi passenger reads the plot of the part they stand with, but their console (and so
+  // its DRADIS) stays their own role's ship, which that part does not hold. It has no local fix; say so and
+  // why, rather than call an empty plot around the console ship a local plot (645-SP-O2).
+  const viewerOutsidePlot = requireLocalAuthority && !!localNavigation &&
+    !localNavigation.ships.some(s => s.shipId === effectiveViewerId && s.fleetGroupId === localNavigation.groupId);
+  const dradisReason = withheldReason ? 'No ship positions. Your role no longer serves a ship.'
+    : viewerOutsidePlot ? `Local fix unavailable. The ${viewer?.name ?? 'AEGIS'} is not in your part of the fleet.`
+      : undefined;
   const viewerOrigin = fleetOriginFor(effectiveViewerId);
   const jumpInProgress = jumpTransitionId === jumpTransition?.id;
   const galacticCoordinate = localNavigation?.ships.find(s => s.shipId === effectiveViewerId && s.fleetGroupId === localNavigation.groupId)?.coordinate ?? (requireLocalAuthority ? 'UNAVAILABLE' : shipGalacticCoordinates[effectiveViewerId] ?? ORIGIN_GALACTIC_COORDINATE);
@@ -234,9 +242,9 @@ export default function ShipPlot({
       {aboard ? (
         <>
           <DradisAirspaceTimer phase={turnPhase} />
-          {withheldReason ? (
+          {dradisReason ? (
             <span className="ship-plot__withheld-status" role="status">
-              No ship positions. Your role no longer serves a ship.
+              {dradisReason}
             </span>
           ) : (
             <span className="ship-plot__label dradis-label" aria-hidden="true">
@@ -253,7 +261,7 @@ export default function ShipPlot({
           </div>
           {expanded ? (
             <>
-              {!withheldReason && <span className="ship-plot__galactic-coordinate">
+              {!dradisReason && <span className="ship-plot__galactic-coordinate">
                 <span className="ship-plot__galactic-coordinate-label">GALACTIC COORDINATES</span>
                 <span className="ship-plot__galactic-coordinate-separator" aria-hidden="true"> // </span>
                 <span className="ship-plot__galactic-coordinate-value">
