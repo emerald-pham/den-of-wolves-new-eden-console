@@ -4033,13 +4033,21 @@ export interface SessionStateHandlers {
    * A listener failed. `expected-refusal` marks a refusal that is not a lost
    * connection or membership: the first refusal of the player's own brief,
    * which the rules give when none is dealt to them (#666). Membership loss is
-   * signalled by the player document and the member read instead. Every other
-   * failure comes without an argument.
+   * signalled by the player document and the member read instead. `denied`
+   * marks any other listener the rules refused (permission-denied or
+   * not-found): the server answered (#666 BF1). Every other failure, such as a
+   * member read that did not answer, comes without an argument.
    */
   readonly onError: (failure?: SessionListenerFailure) => void;
 }
 
-export type SessionListenerFailure = 'expected-refusal';
+export type SessionListenerFailure = 'expected-refusal' | 'denied';
+
+/** A Firestore listener error the rules gave: the server answered with a refusal (#666 BF1). */
+function listenerDenied(failure: unknown): boolean {
+  const code = typeof failure === 'object' && failure !== null && 'code' in failure ? failure.code : undefined;
+  return code === 'permission-denied' || code === 'not-found';
+}
 
 // App owns one session identity at a time. Keep a generation so an older
 // listener's cleanup cannot clear private state that a replacement listener
@@ -4090,6 +4098,7 @@ export function subscribeSessionState(
   const onError = (failure?: unknown) => {
     if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
     if (failure === 'expected-refusal') handlers.onError('expected-refusal');
+    else if (listenerDenied(failure)) handlers.onError('denied');
     else handlers.onError();
   };
   let sessionConfirmationInFlight = false;
@@ -4593,7 +4602,7 @@ export function subscribeSessionState(
     }, (error: { readonly code?: string }) => {
       if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
       if (error.code === 'permission-denied' || error.code === 'not-found') revokeMemberActor();
-      onError();
+      onError(error);
     }),
     ...(handlers.onPlayerDiscovery ? [onSnapshot(
       doc(database, `sessions/${sessionId}/playerDiscoveries/${uid}`),

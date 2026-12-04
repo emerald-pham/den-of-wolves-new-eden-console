@@ -659,9 +659,9 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
           // brief listener has already cleared the brief (#666).
           if (failure === 'expected-refusal') return;
           commit(reconcile({ type: 'listener-error' }));
-          // A denied listener is the server answering (#666 BF1): the SDK
-          // retries an unreachable backend itself rather than failing.
-          reportServerReachability(true);
+          // Only a denied listener is the server answering (#666 BF1); a
+          // member read that gave up, for one, is not.
+          if (failure === 'denied') reportServerReachability(true);
         },
       };
     },
