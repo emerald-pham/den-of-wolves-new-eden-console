@@ -231,7 +231,7 @@ charts that imply real data, and flashing.
 | Structure | `--cic-amber`, `--cic-amber-glow`, `--cic-amber-dim`, `--cic-rule` | frames, rules, captions, labels, the edges of things |
 | Instrumentation | `--cic-cyan`, `--cic-cyan-hot`, `--cic-cyan-dim` | anything reading a measurement back to you |
 | Type | `--cic-ink`, `--cic-muted` | primary and secondary text |
-| Threat | `--cic-hostile`, `--cic-ember`, `--cic-blood`, `--cic-scream`, `--cic-danger` | only when something hostile is happening |
+| Threat | `--cic-hostile`, `--cic-ember`, `--cic-blood`, `--cic-scream`, `--cic-danger`, `--cic-danger-text` | only when something hostile is happening; small red text uses `--cic-danger-text`, which keeps 4.5:1 on the panels |
 
 Amber is never a highlight for its own sake and cyan is never structure. If a
 value changes, it is cyan; if it frames or labels, it is amber.

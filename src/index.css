@@ -4044,7 +4044,7 @@ body {
 }
 .emergency-destinations dt { flex: 0 0 6.5em; color: var(--cic-cyan-hot); font-size: 0.72rem; white-space: nowrap; }
 .emergency-destinations dd { flex: 1 1 12ch; margin: 0; min-width: 0; max-width: 100%; font-size: 0.72rem; line-height: 1.45; overflow-wrap: break-word; }
-.emergency-destinations__row[data-at-limit='true'] dt { color: var(--cic-danger); }
+.emergency-destinations__row[data-at-limit='true'] dt { color: var(--cic-danger-text); }
 
 .jump-failure-panel {
   display: grid;

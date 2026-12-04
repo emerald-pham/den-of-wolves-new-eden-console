@@ -23,6 +23,9 @@
   --cic-ember: #ff6a4f;
   --cic-blood: #6d120e;
   --cic-scream: #ffd9d0;
+  /* Threat red as small text: the danger hue lifted a fifth toward scream reads about 5.4:1 on the
+     dark panels, where the raw danger red reads 4.4:1 (ticket 617). */
+  --cic-danger-text: color-mix(in srgb, var(--cic-danger) 80%, var(--cic-scream));
 
   /* Faction markings. Sampled from the supplied flag artwork and confined to
      ship identity and friendly contact returns. */
