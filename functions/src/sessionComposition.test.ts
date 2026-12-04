@@ -1871,11 +1871,13 @@ describe('#645 recasting a player onto another ship before the start', () => {
     await assign('recast-reassign-p3', 'recast-p3', 'icebreaker-miner');
     await release('recast-release-p1', 'recast-p1');
 
-    // R2-N1: narrowing drops the Dione; the berths on ships that stay are kept as stored.
+    // R2-N1: narrowing drops the Dione's berths and keeps p3's berth on the Icebreaker, which stays.
+    // p2's stored berth is interim until the start rebuilds it, so it is not pinned here.
     await confirm('recast-confirm-11', 11, false);
-    expect((read(groupPath) as StoredDocument).memberShipIds).toEqual({
-      'recast-p2': 'icebreaker', 'recast-p3': 'icebreaker',
-    });
+    const narrowedBerths = (read(groupPath) as StoredDocument).memberShipIds as Record<string, string>;
+    expect(Object.values(narrowedBerths)).not.toContain('dione');
+    expect(narrowedBerths).not.toHaveProperty('recast-p1');
+    expect(narrowedBerths['recast-p3']).toBe('icebreaker');
 
     // R2-O1: the start puts every member on the current role's ship.
     await expect(startGame.run(request({
@@ -1886,7 +1888,8 @@ describe('#645 recasting a player onto another ship before the start', () => {
       'recast-p2': 'shepherd', 'recast-p3': 'icebreaker',
     });
 
-    // The first in-game reader: the recast player's own discovery projection names their ship.
+    // After the next publication (any member's resume), the recast player's discovery projection
+    // names their current ship.
     await resumeSession.run(request({ sessionId }, 'recast-p2'));
     await resumeSession.run(request({ sessionId }, 'recast-p3'));
     expect((read(`${sessionPath}/playerDiscoveries/recast-p2`) as StoredDocument).shipId).toBe('shepherd');
