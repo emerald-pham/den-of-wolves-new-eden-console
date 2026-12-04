@@ -243,7 +243,14 @@ export default function AppHeader() {
   const [changelog, setChangelog] = useState<ChangelogDisplayPayload | null>(null);
   const [changelogLoading, setChangelogLoading] = useState(false);
   const [changelogFailed, setChangelogFailed] = useState(false);
-  const [gmAccessPassword, setGmAccessPassword] = useState('');
+  // The field is uncontrolled so the typed password never reaches its markup `value` attribute,
+  // and it is cleared after any answer, a refusal included (#666 N8).
+  const gmAccessPasswordField = useRef<HTMLInputElement>(null);
+  const [hasGmAccessPassword, setHasGmAccessPassword] = useState(false);
+  const clearGmAccessPassword = (): void => {
+    if (gmAccessPasswordField.current) gmAccessPasswordField.current.value = '';
+    setHasGmAccessPassword(false);
+  };
   const [gmAccessBusy, setGmAccessBusy] = useState(false);
   const [singlePlayerDemoBusy, setSinglePlayerDemoBusy] = useState(false);
   const [serviceWorkerUpdate, setServiceWorkerUpdate] = useState<ServiceWorkerUpdateState>(
@@ -388,11 +395,11 @@ export default function AppHeader() {
   async function loginGm(): Promise<void> {
     setGmAccessBusy(true);
     try {
-      await loginGmAccess(gmAccessPassword);
-      setGmAccessPassword('');
+      await loginGmAccess(gmAccessPasswordField.current?.value ?? '');
     } catch {
       // The shared interception notice carries the actionable server error.
     } finally {
+      clearGmAccessPassword();
       setGmAccessBusy(false);
     }
   }
@@ -415,7 +422,7 @@ export default function AppHeader() {
     setGmAccessBusy(true);
     try {
       await logoutGmAccess();
-      setGmAccessPassword('');
+      clearGmAccessPassword();
       if (wasGm) {
         setSettingsOpen(false);
         navigate('/roles', { replace: true });
@@ -619,16 +626,16 @@ export default function AppHeader() {
                   <input
                     id="settings-gm-access-password"
                     type="password"
-                    value={gmAccessPassword}
+                    ref={gmAccessPasswordField}
                     disabled={gmAccessBusy}
                     maxLength={128}
                     autoComplete="current-password"
-                    onChange={(event) => setGmAccessPassword(event.target.value)}
+                    onChange={(event) => setHasGmAccessPassword(event.target.value.trim().length > 0)}
                   />
                   <button
                     className="settings-dialog__gm-access-button cic-action-button"
                     type="submit"
-                    disabled={gmAccessBusy || gmAccessPassword.trim().length === 0}
+                    disabled={gmAccessBusy || !hasGmAccessPassword}
                   >
                     {gmAccessBusy ? 'Authorizing…' : 'Authorize GM access'}
                   </button>
