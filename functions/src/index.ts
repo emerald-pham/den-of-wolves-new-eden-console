@@ -2645,6 +2645,20 @@ function transactionDocumentSnapshot(
   } as unknown as DocumentSnapshot;
 }
 
+/**
+ * #669: a member's snapshot as the transaction that moves them between parts leaves it, for the
+ * discovery projections that transaction publishes. A spread copy of an Admin SDK snapshot keeps none of
+ * `ref`, `data()` or `exists` (they live on its prototype), which made the candidate reveal projection
+ * refuse every member and clear their reveals.
+ */
+function projectedPlayerSnapshot(sessionId: string, player: DocumentSnapshot, fleetGroupId: unknown): DocumentSnapshot {
+  const fields: Record<string, unknown> = { ...player.data(), fleetGroupId };
+  return {
+    ...transactionDocumentSnapshot(player.id, `sessions/${sessionId}/players/${player.id}`, fields),
+    get: (field: string) => field.split('.').reduce<unknown>((value, key) => isRecord(value) ? value[key] : undefined, fields),
+  } as unknown as DocumentSnapshot;
+}
+
 /** The session's chart as the pursuit writers read it, chart A by default. */
 function sessionPursuitChart(session: Pick<DocumentSnapshot, 'get'>): 'A' | 'B' | 'C' {
   const chart = session.get('chartId');
@@ -20519,11 +20533,10 @@ export const sendScoutTaxiTransfer = onCall(async request => {
             revision: nextNavigationRevision, updatedAt: FieldValue.serverTimestamp() } });
           const passengerUids = plan.playerUids;
           const targetGroupId = plan.targetGroupId;
-          const projectedPlayers = players.docs.map(player => ({
-            ...player, exists: true, id: player.id,
-            get: (field: string) => passengerUids.includes(player.id) && field === 'fleetGroupId'
-              ? targetGroupId : player.get(field),
-          } as DocumentSnapshot));
+          // #669: each member as this taxi leaves them (passengers in the target part), so every member keeps
+          // exactly the candidates their part has found.
+          const projectedPlayers = players.docs.map(player => projectedPlayerSnapshot(data.sessionId, player,
+            passengerUids.includes(player.id) ? targetGroupId : player.get('fleetGroupId')));
           const projectedGroups = plan.groups.map(group => transactionDocumentSnapshot(
             group.id, `sessions/${data.sessionId}/fleetGroups/${group.id}`, { ...group },
           ));
@@ -20842,11 +20855,8 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           // snapshot carries its new part, and each part's snapshot is the group as written, so the candidate
           // reveal projection checks membership against one consistent topology. (A spread copy of an Admin
           // SDK snapshot keeps none of `ref` or `data()`, which cleared every member's reveals.)
-          const projectedPlayers = players.map(player => {
-            const fields = { ...player.data(), fleetGroupId: plan.memberGroups[player.id] };
-            return { ...transactionDocumentSnapshot(player.id, `sessions/${data.sessionId}/players/${player.id}`, fields),
-              get: (field: string) => fields[field as keyof typeof fields] } as unknown as DocumentSnapshot;
-          });
+          const projectedPlayers = players.map(player =>
+            projectedPlayerSnapshot(data.sessionId, player, plan.memberGroups[player.id]));
           const projectedGroups = plan.groups.map(group => transactionDocumentSnapshot(
             group.id, `sessions/${data.sessionId}/fleetGroups/${group.id}`, { ...group },
           ));
