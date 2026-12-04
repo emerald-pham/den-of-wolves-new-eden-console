@@ -1767,3 +1767,66 @@ pending on this candidate. The full Base game ended at the Cycle 6 pursuit
 limit in both runs instead of reaching the debrief; the record holds the
 diagnosis. Exact-commit CI, deployment and gameplay on the live site are not
 yet verified.
+
+### Batch D release candidate — 2026-12-03
+
+Version 0.5.94 is the batch D release candidate, built as one integration
+branch (`integration/batch-d-20261203`) on the live 0.5.93 release. It ships:
+
+- Mechanics explained beside their controls: mutiny, the emergency jump,
+  pursuit and the pause at 10, Nebula preparation on the loss screen, and
+  specific refusal reasons (#659).
+- Range combat in the open for the attacked part: Wolf contact cards after
+  declaration, every locked die with its losses, and each weapon's profile and
+  unavailable reason (#659).
+- Every eligible ship of a caught part takes its own emergency jump, and each
+  destination shows its resulting pursuit (#665).
+- Facilitator steps the server already supported: ruling notes to the crew,
+  per-part pursuit receipts and notes, the split electorate confirm, the escape
+  record repair, and regrouped-fleet missions and Boa picks (#620).
+- A full table stays live, with consents bound to each ship's own state (#623),
+  and refusals that tell a stranger nothing (#660).
+- Whole words at 200% text on phones in Chromium and WebKit, the 0.5.93
+  typography minors, a facilitator restyle at every text size, and a notice
+  cap that keeps the station chooser reachable while two stacked notices both
+  stay in view (#617, #550).
+- A held cycle briefing tells players the facilitator releases it; the
+  facilitator keeps the clear control after the device loses its GM claim and
+  can sign in to GM access from the held screen; the console under the hold is
+  inert (#666). The stranding paths found are fixed; the owner's exact
+  instance is unconfirmed, because the single-player demo did not reproduce a
+  hang.
+- Tooling: pure runner choices and hermetic registry tests (#530), the
+  attack-reconnect runner repairs (#596), and the Z1A retained-evidence map
+  (#129).
+
+**Regrouped-fleet missions, corrected wording (#620).** A merged lineage gets
+exactly what an unsplit fleet would get in the same situation. This was first
+recorded as holding "whichever group numbers survive a split or rejoin", which
+was not true at a split: risk review 7 (D7R-N1) showed the result depended on
+which ship kept the parent's number. Since `4273c8ea3` each part split off
+inherits the parent's played-site and J/K history as it stood at the split,
+starts made after the split are not inherited, and a rejoin keeps the union.
+Only with that inheritance does the statement hold whichever group numbers
+survive.
+
+The catalog reads 715/751 (95.21%), unchanged since 0.5.92; no prompt status
+changed in this batch.
+
+Per-ticket acceptance, the risk reviews and their repairs, recorded
+assumptions (including the literal Level 5 Planet rule), the deploy window,
+changed tests, render baseline v24, the native rerun-or-waiver record (S9)
+and follow-ups are in the
+[batch D 0.5.94 execution record](BATCH_D_0_5_94_EXECUTION_RECORD.md).
+
+Risk reviews 1 to 10 all closed with approval, six of them after fix rounds;
+review 10 accepted the server's any-member briefing clear by design
+(PC07-A1). The independent release security review approved the code head
+`16f6d90e7`, and the independent typography review signed off `2c94fa3d7`
+and the changelog recheck at `324ebeb22`, and its recheck of the batch D UI
+(the notice cap and the #666 hold) signed off `48d19314b` with no MJ
+findings. The native record reran 59 runners on the release code, all passing,
+including the unseeded Base game and Capybara in both shapes; two runners
+were repaired for #623's revisions and #666's inert hold, and twelve are
+waived with reasons (six fail the same way on 0.5.93 main). Exact-commit CI, deployment and gameplay on the
+live site are not yet verified.
