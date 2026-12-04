@@ -5,6 +5,7 @@ import SessionReadouts from './SessionReadouts';
 import {
   selectConnectionStatus,
   selectGmAccessAuthenticated,
+  selectResumingLiveView,
   useSessionStore,
 } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
@@ -290,8 +291,11 @@ export default function AppHeader() {
   const hasCacheDerivedSnapshot = useSessionStore(
     (state) => state.sessionSnapshotFreshness === 'cache' && !state.persistedSessionSnapshot,
   );
+  // A return to the tab resumes a live view: it is reconnecting, not offline,
+  // and the console keeps that view on screen, held, until the reply (#666).
+  const resumingLiveView = useSessionStore(selectResumingLiveView);
   const hasStaleSessionSnapshot = useSessionStore(
-    (state) => state.sessionSnapshotFreshness === 'cache',
+    (state) => state.sessionSnapshotFreshness === 'cache' && !selectResumingLiveView(state),
   );
   // These status rows can appear after the first header measurement. Refresh
   // the shared reservation immediately after each row changes so short role
@@ -344,7 +348,8 @@ export default function AppHeader() {
     ? ['GM', secondaryRole].filter(Boolean).join(' / ')
     : (secondaryRole ?? null);
   const singlePlayerDemoAvailable = currentTurn === 0 && connectedPlayers === 1;
-  const indicatorStatus = displayStatus === 'green' && currentTurn === 0 ? 'awaiting-cic' : displayStatus;
+  const indicatorStatus = resumingLiveView ? 'reconnecting'
+    : displayStatus === 'green' && currentTurn === 0 ? 'awaiting-cic' : displayStatus;
 
   function openSettings(): void {
     setChangelogOpen(false);

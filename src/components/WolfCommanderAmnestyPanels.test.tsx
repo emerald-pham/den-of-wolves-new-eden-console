@@ -147,3 +147,57 @@ it('requires facilitator text for an accepted offer and for an unanswered expire
   expect(await screen.findByText(/no response before the deadline/i)).toBeVisible();
   expect(screen.getByRole('button', { name: 'Record facilitator consequence' })).toBeEnabled();
 });
+
+// #672 N10: a second facilitator joining moves the session authority while the GM console reads the
+// private amnesty record. That read comes back outdated; the facilitator panel reads it again quietly
+// instead of showing an alert, within a small fixed budget.
+const OUTDATED_READ = 'The session or player authority changed before this private view arrived.';
+
+it('reads the facilitator amnesty record again, without an alert, when a read comes back outdated', async () => {
+  setGm();
+  mocks.get.mockRejectedValueOnce(new ClientGuardError(OUTDATED_READ));
+  render(<GmWolfAmnestyPanel />);
+
+  expect(await screen.findByText('No current amnesty offer needs a ruling.', {}, { timeout: 3000 })).toBeVisible();
+  expect(mocks.get).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('stops re-reading after three outdated facilitator reads and says the record did not load', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    setGm();
+    mocks.get.mockRejectedValue(new ClientGuardError(OUTDATED_READ));
+    render(<GmWolfAmnestyPanel />);
+
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(OUTDATED_READ);
+    expect(mocks.get).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.get).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('button', { name: 'Refresh amnesty record' })).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// #672 N10 review S1, base-versus-fixed characterization (kills R5 and R6): the facilitator panel re-reads
+// only an outdated read. A genuine outage, or the reconnect precheck, alerts after one read and is not retried.
+it.each([
+  ['a 503 from the service', { code: 'functions/unavailable' }, /fleet service is temporarily unavailable/i],
+  ['the reconnect precheck', new ClientGuardError('Reconnect before reading the private amnesty record.'),
+    /Reconnect before reading the private amnesty record\./],
+] as const)('alerts after one facilitator read, without re-reading, on %s', async (_label, failure, text) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    setGm();
+    mocks.get.mockRejectedValue(failure);
+    render(<GmWolfAmnestyPanel />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(text);
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

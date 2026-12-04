@@ -1,4 +1,4 @@
-import { ClientGuardError } from './clientGuardError';
+import { ClientGuardError, OUTDATED_PRIVATE_VIEW_MESSAGE } from './clientGuardError';
 import { ensureSignedIn } from './anonymousSignIn';
 import type { AegisEnrichedWarheadView, AegisEnrichedWarheadResult } from '@/types/game';
 import { captainConsentBasis, commissarConsentBasis, commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
@@ -1657,7 +1657,14 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
         store.gmInstance.sessionId === store.session?.id) {
       store.setGmRecoveryPending(true);
     }
-    store.setConnection('connecting');
+    // A return to the tab on a live view is still a full, unverified resume,
+    // but the view it resumes was live: say so, so the console can hold that
+    // view instead of tearing it down (#666). An attempt that starts while
+    // another is connecting changes nothing (`setConnection` keeps the state).
+    const beforeAttempt = useSessionStore.getState();
+    store.setConnection('connecting', {
+      resumingLiveView: beforeAttempt.session !== null && selectHasLiveServerSnapshot(beforeAttempt),
+    });
     const rememberedSession = store.session;
     if (rememberedSession) {
       // The persisted projection is useful for the first render, but every
@@ -7133,11 +7140,12 @@ export async function getWolfAmnestyView(): Promise<WolfAmnestyView> {
       throw new ClientGuardError('The server returned an invalid private amnesty view.');
     }
     if (!authorityCheckpointIsCurrent(checkpoint)) {
-      throw new ClientGuardError('The session or player authority changed before this private view arrived.');
+      throw new ClientGuardError(OUTDATED_PRIVATE_VIEW_MESSAGE);
     }
     return view;
   } catch (cause) {
-    useSessionStore.getState().setCommunicationError(interception(cause));
+    // #672 N10: a read the authority has moved past is outdated, not a service failure.
+    if (authorityCheckpointIsCurrent(checkpoint)) useSessionStore.getState().setCommunicationError(interception(cause));
     throw cause;
   }
 }

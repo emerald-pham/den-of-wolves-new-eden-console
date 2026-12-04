@@ -303,6 +303,35 @@ it('shows a cache-derived snapshot as Offline without changing ordinary reconnec
   expect(indicator).toHaveAttribute('data-status', 'green');
 });
 
+// #666: a return to the tab resumes a live view. It is unverified until the reply lands, but it was live
+// a moment ago: the header says it is reconnecting, not Offline, and adds no stale-view row that would push
+// the console down for the round trip. If the resume fails, the header says Offline as before.
+it('shows a return to the tab on a live session as reconnecting rather than Offline, until the resume settles', async () => {
+  vi.useFakeTimers();
+  useSessionStore.getState().setMe(connectedPlayer('u1'));
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+
+  render(<MemoryRouter><AppHeader /></MemoryRouter>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const indicator = screen.getByRole('status', { name: /^(fleet link|reconnecting)/i });
+  expect(indicator).toHaveTextContent('In session');
+
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+  expect(indicator).toHaveAttribute('data-status', 'reconnecting');
+  expect(indicator).toHaveTextContent(/^reconnecting$/i);
+  expect(indicator).not.toHaveTextContent('Offline');
+  expect(screen.queryByRole('status', { name: 'Stale session snapshot' })).toBeNull();
+
+  act(() => useSessionStore.getState().setConnection('offline'));
+  expect(indicator).toHaveAttribute('data-status', 'red');
+  expect(indicator).toHaveTextContent('Offline');
+  expect(screen.getByRole('status', { name: 'Stale session snapshot' })).toHaveTextContent('Saved view // offline');
+});
+
 it('marks a persisted snapshot stale without changing the connection grace light', async () => {
   useSessionStore.getState().setMe(connectedPlayer('u1'));
   useSessionStore.setState({
