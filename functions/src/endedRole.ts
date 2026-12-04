@@ -1,6 +1,6 @@
 import { replacementRoleFor } from './replacementRoles';
 
-/** The player-record fields that decide whether a member's role has ended. */
+/** The player-record fields that decide whether a member's role has ended; any other field is ignored. */
 export interface EndedRoleFields {
   readonly replacementStatus?: unknown;
   readonly replacementRoleId?: unknown;
@@ -16,9 +16,9 @@ export interface EndedRoleFields {
  *
  * The rules mirror this in `playerHasEndedRole` in `firestore.rules`.
  */
-export function hasEndedRole(player: EndedRoleFields): boolean {
-  if (player.replacementStatus !== undefined && player.replacementStatus !== null) return true;
-  const replacement = player.replacementRoleId;
+export function hasEndedRole(player: object): boolean {
+  const { replacementStatus, replacementRoleId: replacement } = player as EndedRoleFields;
+  if (replacementStatus !== undefined && replacementStatus !== null) return true;
   if (replacement === undefined || replacement === null) return false;
   return typeof replacement !== 'string' || replacementRoleFor(replacement)?.vesselId === undefined;
 }
