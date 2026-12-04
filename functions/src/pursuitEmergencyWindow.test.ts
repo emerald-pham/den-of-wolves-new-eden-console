@@ -110,10 +110,12 @@ describe('pursuit emergency pause on a split fleet by what the paused list holds
   it.each([
     ['a list naming an unknown ship', ['aegis', 'not-a-ship']],
     ['an empty list', []],
+    ['a list naming a ship twice', ['aegis', 'aegis']],
+    ['a value that is not a list', 'aegis'],
   ] as const)('holds every part with the generic split pause given %s', (_label, storedList) => {
     const error = refusal({
       pursuitEmergencyWindow: { ...marker, status: 'offered' }, fleetTicker: splitTicker,
-      pursuitEmergencyPausedShipIds: [...storedList],
+      pursuitEmergencyPausedShipIds: Array.isArray(storedList) ? [...storedList] : storedList,
     });
     expect(error).toMatchObject({
       code: 'failed-precondition',
