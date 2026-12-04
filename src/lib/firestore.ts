@@ -4046,6 +4046,12 @@ export type SessionListenerFailure = 'expected-refusal';
 // has already hydrated.
 let currentSessionSubscriptionToken: symbol | undefined;
 
+/**
+ * How long a member's current-session read may take before the feed abandons it.
+ * A read answers in well under a second, and a cold start in a few seconds.
+ */
+const MEMBER_SESSION_READ_TIMEOUT_MS = 15_000;
+
 /** Keep the local snapshot current while Firestore handles reconnect/cache replay. */
 export function subscribeSessionState(
   sessionId: string,
@@ -4287,8 +4293,20 @@ export function subscribeSessionState(
     return () => stopSeats();
   };
   const startMemberSessionFeed = (): Unsubscribe => {
-    const read = (payload: { readonly sessionId: string }) =>
-      callableCommandTransport.call('getCurrentMemberSession', payload);
+    // Reads are serialized, so one that never answers (a phone waking on a dead
+    // connection) would hold back every later read until the Functions SDK gives
+    // up after 70 s. Abandon it sooner; the feed treats that as a failed read and
+    // polls again, and the abandoned reply is never delivered (#666).
+    const read = (payload: { readonly sessionId: string }) => {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([
+        callableCommandTransport.call('getCurrentMemberSession', payload),
+        new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(() => reject(new ClientGuardError('The current member read did not answer.')),
+            MEMBER_SESSION_READ_TIMEOUT_MS);
+        }),
+      ]).finally(() => clearTimeout(timeout));
+    };
     let stopped = false;
     let pending = false;
     let wanted = false;
