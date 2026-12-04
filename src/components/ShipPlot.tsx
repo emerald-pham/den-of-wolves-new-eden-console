@@ -227,7 +227,8 @@ export default function ShipPlot({
         size="min(92cqi, 92cqb)"
         contacts={contacts}
         ambientSession={jumpInProgress ? undefined : ambientSession}
-        centerLabel={viewer?.name.toUpperCase() ?? 'AEGIS'}
+        // #645 review F4: an ended role has no ship to centre on, so nothing is marked under the reason.
+        centerLabel={withheldReason ? undefined : viewer?.name.toUpperCase() ?? 'AEGIS'}
         centerDockedCraftTags={localNavigation ? localDradisCenterDockedCraftTags(effectiveViewerId, localNavigation) : undefined}
         orientation={orientation}
         origin={viewerOrigin}
