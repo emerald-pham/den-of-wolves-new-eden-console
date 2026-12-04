@@ -4689,3 +4689,127 @@ test('with two stacked notices, the header\'s status readouts and Settings butto
   console.log(report.join('\n'));
   assert.deepEqual(problems, [], problems.join('\n'));
 });
+
+// #666 n9, n10, n11 and N11 (typography review and risk review 10): the held briefing's GM access
+// sign-in matches the Settings sign-in. Its label is the amber uppercase CIC label; the field has
+// inner padding, a square amber focus outline and a border of at least 3:1 against its panel; the
+// notice and refusal prose are not set tight; and a refusal sits apart from the Authorize button.
+// Settings' field gets the same border and focus outline. Offline, the sign-in refuses at once.
+const HELD_PLAYER = (() => {
+  const state = preparedSession('admiral');
+  const pausedAt = '2026-01-01T00:05:00.000Z';
+  Object.assign(state.session, {
+    turnStartAnnouncement: {turn: 3, survivorPopulation: 242500},
+    turnPhase: {turn: 3, teamPhaseEndsAt: STAMP, openAirspaceEndsAt: STAMP,
+      airspace: {state: 'restricted', tickerActive: true, pressAccess: false},
+      timerPause: {reason: 'turn-interstitial', window: 'restricted', remainingMs: 300000, pausedAt}},
+  });
+  return {name: 'held-player', route: '/console', state, ready: '.turn-interstitial-notice'};
+})();
+const SETTINGS_PLAYER = {name: 'settings-player', route: '/console', state: preparedSession('admiral'),
+  ready: '.app-header'};
+
+const SIGN_IN_FACTS = `(() => {
+  const parse = (value) => {
+    const rgb = value.match(/^rgba?\\(([^)]+)\\)/);
+    if (rgb) { const p = rgb[1].split(/[ ,/]+/).filter(Boolean).map(Number); return [p[0], p[1], p[2], p[3] ?? 1]; }
+    const srgb = value.match(/^color\\(srgb ([^)]+)\\)/);
+    if (srgb) { const p = srgb[1].split(/[ /]+/).filter(Boolean).map(Number); return [p[0] * 255, p[1] * 255, p[2] * 255, p[3] ?? 1]; }
+    return null;
+  };
+  const ground = (element) => {
+    for (let node = element; node; node = node.parentElement) {
+      const colour = parse(getComputedStyle(node).backgroundColor);
+      if (colour && colour[3] >= 1) return colour;
+    }
+    return [0, 0, 0, 1];
+  };
+  const amber = parse(getComputedStyle(document.documentElement).getPropertyValue('--cic-amber').trim()
+    .replace(/^#(..)(..)(..)$/, (_, r, g, b) => 'rgb(' + [r, g, b].map((x) => parseInt(x, 16)).join(',') + ')'));
+  return (formSelector) => {
+    const form = document.querySelector(formSelector);
+    const label = form.querySelector('label');
+    const input = form.querySelector('input');
+    const style = getComputedStyle(input);
+    return {
+      amber,
+      label: {colour: parse(getComputedStyle(label).color), transform: getComputedStyle(label).textTransform},
+      padding: parseFloat(style.paddingLeft),
+      border: parse(style.borderTopColor),
+      panel: ground(input.parentElement),
+      radius: style.borderTopLeftRadius,
+    };
+  };
+})()`;
+const sameColour = (one, two) => one && two && [0, 1, 2].every((index) => Math.abs(one[index] - two[index]) < 2);
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the held GM access sign-in matches the Settings sign-in (#666)`, async () => {
+    const engine = engineName === 'chromium' ? browser : webkitBrowser;
+    const problems = [];
+    for (const [viewport, rootFontSize] of [[PHONE, '16px'], [{width: 320, height: 740}, '32px'], [DESKTOP, '16px']]) {
+      const at = `${viewport.width}x${viewport.height} ${rootFontSize}`;
+      await withConsolePage(HELD_PLAYER, viewport, async (page) => {
+        const hold = page.getByRole('region', {name: 'Cycle briefing hold', exact: true});
+        await hold.getByRole('button', {name: 'Facilitator GM access', exact: true}).click();
+        const password = hold.getByLabel('GM access password', {exact: true});
+        await password.fill('gate-placeholder');
+        await password.press('Enter');
+        const refusal = hold.getByRole('alert');
+        await refusal.waitFor({state: 'visible', timeout: 10_000});
+        await password.focus();
+        await page.screenshot({path: `${EVIDENCE}/held-gm-access-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        const facts = await page.evaluate(`${SIGN_IN_FACTS}('.turn-interstitial-gm-access form')`);
+        const focus = await password.evaluate((input) => {
+          const style = getComputedStyle(input);
+          return {visible: input.matches(':focus-visible'), style: style.outlineStyle, width: parseFloat(style.outlineWidth),
+            colour: style.outlineColor};
+        });
+        const prose = await page.evaluate(() => [...document.querySelectorAll('.turn-interstitial-notice p')]
+          .filter((line) => line.textContent.trim())
+          .map((line) => { const style = getComputedStyle(line);
+            // `normal` is about 1.17 in Menlo and SF Mono (typography review n11).
+            return {text: line.textContent.trim().slice(0, 24), lineHeight: style.lineHeight,
+              ratio: style.lineHeight === 'normal' ? 1.17 : parseFloat(style.lineHeight) / parseFloat(style.fontSize)}; }));
+        const gap = await page.evaluate(() => {
+          const button = document.querySelector('.turn-interstitial-gm-access form button').getBoundingClientRect();
+          return document.querySelector('.turn-interstitial-gm-access [role="alert"]').getBoundingClientRect().top - button.bottom;
+        });
+        if (!sameColour(facts.label.colour, facts.amber) || facts.label.transform !== 'uppercase') {
+          problems.push(`${at}: hold label is ${JSON.stringify(facts.label)}, not the amber uppercase CIC label`);
+        }
+        if (facts.padding < 8) problems.push(`${at}: hold field has ${facts.padding}px inner padding`);
+        if (facts.radius !== '0px') problems.push(`${at}: hold field corner radius is ${facts.radius}`);
+        const border = contrast(facts.border, facts.panel);
+        if (border < 3) problems.push(`${at}: hold field border is ${border.toFixed(2)}:1 against its panel`);
+        if (!focus.visible || focus.style !== 'solid' || focus.width < 2 ||
+            !sameColour(focus.colour.match(/\d+(\.\d+)?/g)?.map(Number), facts.amber)) {
+          problems.push(`${at}: hold field focus outline is ${JSON.stringify(focus)}`);
+        }
+        if (prose.length < 2) problems.push(`${at}: the hold shows ${prose.length} prose lines, not the notice and the refusal`);
+        for (const line of prose) if (line.ratio < 1.35) problems.push(`${at}: "${line.text}" line-height is ${line.lineHeight} (${line.ratio.toFixed(2)})`);
+        if (gap < 6) problems.push(`${at}: the refusal sits ${gap.toFixed(1)}px below the Authorize button`);
+      }, {rootFontSize, engine});
+      await withConsolePage(SETTINGS_PLAYER, viewport, async (page) => {
+        await page.getByRole('button', {name: 'Settings', exact: true}).click();
+        const password = page.locator('#settings-gm-access-password');
+        await password.waitFor({state: 'visible'});
+        await password.focus();
+        await page.screenshot({path: `${EVIDENCE}/settings-gm-access-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        const facts = await page.evaluate(`${SIGN_IN_FACTS}('.settings-dialog__gm-access-form')`);
+        const focus = await password.evaluate((input) => {
+          const style = getComputedStyle(input);
+          return {visible: input.matches(':focus-visible'), style: style.outlineStyle, width: parseFloat(style.outlineWidth),
+            colour: style.outlineColor};
+        });
+        const border = contrast(facts.border, facts.panel);
+        if (border < 3) problems.push(`${at}: Settings field border is ${border.toFixed(2)}:1 against its panel`);
+        if (!focus.visible || focus.style !== 'solid' || focus.width < 2 ||
+            !sameColour(focus.colour.match(/\d+(\.\d+)?/g)?.map(Number), facts.amber)) {
+          problems.push(`${at}: Settings field focus outline is ${JSON.stringify(focus)}`);
+        }
+      }, {rootFontSize, engine});
+    }
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+}
