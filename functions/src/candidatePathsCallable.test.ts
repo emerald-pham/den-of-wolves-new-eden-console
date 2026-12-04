@@ -1046,6 +1046,36 @@ describe('A member held for placement mid-split reads no part\'s candidate revea
   });
 });
 
+// #645 M1: an ended role (awaiting a re-role, or the Wolf Commander, who serves no vessel)
+// no longer serves the part, so the server refuses it the part's candidate workspace, and the
+// refusal names no site, coordinate or ship of that part (#660).
+describe('An ended role reads no part\'s candidate workspace (#645)', () => {
+  it.each([
+    ['the Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }],
+    ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+  ])('refuses a member who is %s, naming none of the part\'s details', async (_state, fields) => {
+    put('sessions/s1/players/ended', { role: 'player', connected: true, assignedRoleId: 'shepherd-captain', seatId: null,
+      activeConsoleRoleId: null, fleetGroupId: 'fleet-1', ...fields });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'],
+      memberUids: ['admiral', 'captain', 'gm', 'ended'] });
+
+    const outcome = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'ended'))
+      .then((workspace: unknown) => ({ read: workspace }), (error: { code: string; message: string }) => error);
+
+    expect(outcome).toMatchObject({ code: 'permission-denied' });
+    expect(JSON.stringify(outcome)).not.toMatch(new RegExp(`${RING}|${RING_TITLE}|aegis|shepherd`, 'i'));
+  });
+
+  it('still gives the serving crew of the same part its Ring reveal', async () => {
+    put('sessions/s1/players/ended', { role: 'player', connected: true, assignedRoleId: 'shepherd-captain', seatId: null,
+      activeConsoleRoleId: null, fleetGroupId: 'fleet-1', replacementRoleId: 'wolf-commander' });
+
+    const crew = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+
+    expect(ringPath(crew)).toMatchObject({ code: 'N', coordinate: RING });
+  });
+});
+
 describe('#623 candidate paths advance the changed ship\'s action revision', () => {
   it('advances the vessel action revision of the contributing ship only (#623)', async () => {
     seedRingRepairCrew();

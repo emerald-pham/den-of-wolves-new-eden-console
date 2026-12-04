@@ -10,6 +10,8 @@ interface Props {
   readonly groupId: string; readonly actorUid: string; readonly notes: readonly FleetGroupNote[];
   readonly draft: string; readonly busy: boolean; readonly notice: string;
   readonly navigation?: FleetGroupNavigationProjection | null;
+  /** #645 S3: the member's role has ended, so the server withholds the part's positions. */
+  readonly positionsWithheld?: boolean;
   readonly scannedCoordinates?: readonly string[];
   readonly taxiDestinations?: readonly string[];
   readonly taxiShuttles?: readonly FleetTaxiShuttleId[];
@@ -33,7 +35,7 @@ function shipLabel(shipId: string): string {
   return label.toUpperCase();
 }
 
-export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy, notice, navigation = null,
+export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy, notice, navigation = null, positionsWithheld = false,
   scannedCoordinates = EMPTY_OPTIONS, taxiDestinations = EMPTY_OPTIONS, taxiShuttles = EMPTY_OPTIONS,
   taxiPlayers = EMPTY_OPTIONS, canShare = false, partShipIds, onDraft, onSend, onRefresh,
   onConfirm, onShare, onTaxi }: Props) {
@@ -80,7 +82,9 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
         </li>)}</ul>
         {navigation.transits.length > 0 && <ul aria-label="Current group shuttle transits">{navigation.transits.map(transit =>
           <li key={transit.shuttleId}>{transit.shuttleId.toUpperCase()} in transit // {transit.destinationShipId} // sampled {new Date(transit.sampledAt).toLocaleTimeString()}</li>)}</ul>}
-      </> : <p role="status">Current group positions are unavailable until a fresh server sample arrives.</p>}
+      </> : positionsWithheld ? <p role="status">Your role no longer serves a ship, so ship positions are not shown. They return
+        when the facilitator gives you a role aboard a ship.</p>
+        : <p role="status">Current group positions are unavailable until a fresh server sample arrives.</p>}
     </section>
     <ul aria-label="Current group announcements">{notes.map(note => <li key={note.id}><p>{note.text}</p>
       <small>{note.actorUid === actorUid ? 'You' : 'Group participant'} // {new Date(note.sentAt).toLocaleTimeString()}</small></li>)}</ul>
