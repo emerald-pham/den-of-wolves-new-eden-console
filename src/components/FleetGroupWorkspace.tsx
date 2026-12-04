@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSessionStore } from '@/store/useSessionStore';
+import { selectResumingLiveView, useSessionStore } from '@/store/useSessionStore';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { subscribeConnectedPlayers } from '@/lib/firestore';
 import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, type FleetGroupNote, type FleetPartitionRetiredArrival,
@@ -62,8 +62,9 @@ export default function FleetGroupWorkspace() {
   const connection = useSessionStore(state => state.connection);
   const freshness = useSessionStore(state => state.sessionSnapshotFreshness);
   const gm = useSessionStore(state => state.gmInstance);
-  const ready = !!session && !!me && me.sessionId === session.id && session.phase === 'active' &&
-    connection === 'live' && freshness === 'server' && !!me.fleetGroupId;
+  const resumingLiveView = useSessionStore(selectResumingLiveView);
+  const eligible = !!session && !!me && me.sessionId === session.id && session.phase === 'active' && !!me.fleetGroupId;
+  const ready = eligible && connection === 'live' && freshness === 'server';
   // A mid-split joiner with no role, seat or console is held for placement and
   // refused notes, plot and roster (#654). Placement often keeps their group id,
   // so the held state is part of the key that reloads them (as in AppHeader).
@@ -71,7 +72,17 @@ export default function FleetGroupWorkspace() {
     me?.role === 'player' && typeof me.assignedRoleId !== 'string' && me.replacementRoleId == null &&
     typeof me.seatId !== 'string' && typeof me.activeConsoleRoleId !== 'string';
   const audience = `${session?.id}/${me?.uid}/${me?.fleetGroupId}/${gm?.id}`;
-  const key = `${audience}/${heldForPlacement}/${ready}`;
+  const audienceKey = `${audience}/${heldForPlacement}`;
+  // A return to the tab resumes the live view this panel was showing (#666).
+  // Until the reply the view is unverified, so the panel stays mounted for the
+  // same audience with its notes, draft and focus, but holds its commands. Any
+  // other loss of the live view (offline, a changed audience) still removes it.
+  const lastReadyAudience = useRef<string | null>(null);
+  if (ready) lastReadyAudience.current = audienceKey;
+  else if (!resumingLiveView) lastReadyAudience.current = null;
+  const held = !ready && eligible && resumingLiveView && lastReadyAudience.current === audienceKey;
+  const shown = ready || held;
+  const key = `${audienceKey}/${shown}`;
   const activeKey = useRef(key); activeKey.current = key;
   const { transport } = useCommandClient();
   const actions = useMemo(() => createCurrentFleetGroupActions(transport), [key, transport]);
@@ -84,13 +95,13 @@ export default function FleetGroupWorkspace() {
   // #623: the plot belongs to one committed navigation and fleet membership
   // revision. A jump moves the revision, so the pre-jump plot stops being
   // presented as current and a fresh sample is read.
-  const readsNavigation = ready && me?.role === 'player';
+  const readsNavigation = shown && me?.role === 'player';
   const navigationKey = `${key}/${session?.playerDiscovery?.revision}/${session?.fleetPartitionRevision}`;
   const [navigationRefresh, setNavigationRefresh] = useState(0);
   const [navigationNotice, setNavigationNotice] = useState('');
   useEffect(() => {
     let current = true; setLoaded(null); setLoadedNavigation(null); setNotice(''); setBusy(false); setConnectedPlayers([]);
-    if (!ready) return () => { current = false; };
+    if (!shown) return () => { current = false; };
     void actions.read().then(reply => { if (current) setLoaded({ key, notes: reply.messages }); })
       .catch(error => { if (current) setNotice(caughtErrorMessage(error, 'Group notes could not be loaded.')); });
     if (me!.role === 'player') {
@@ -101,7 +112,7 @@ export default function FleetGroupWorkspace() {
       return () => { current = false; unsubscribe(); };
     }
     return () => { current = false; };
-  }, [actions, key, ready]);
+  }, [actions, key, shown]);
   useEffect(() => {
     let current = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -125,10 +136,11 @@ export default function FleetGroupWorkspace() {
     return () => { current = false; if (retry) clearTimeout(retry); };
   }, [actions, navigationKey, readsNavigation, navigationRefresh]);
   useEffect(() => { setDraft(''); }, [audience]);
-  if (!ready) return null;
+  if (!shown) return null;
   const notes = loaded?.key === key ? loaded.notes : [];
   const projection = loadedNavigation?.key === navigationKey ? loadedNavigation.projection : null;
   const run = async (kind: 'read' | 'send' | 'partition' | 'share' | 'taxi', value?: unknown) => {
+    if (held) return;
     setBusy(true); setNotice('');
     try {
       if (kind === 'send') { await actions.send(draft); if (activeKey.current !== key) return; setDraft(''); setNotice('Group note sent.'); }
@@ -168,13 +180,13 @@ export default function FleetGroupWorkspace() {
     return isRecord(control) && control.ownerUid === me.uid && control.holderUid === me.uid;
   });
   const taxiPlayers = connectedPlayers.filter(player => player.uid !== me.uid).map(player => ({ uid: player.uid, label: player.displayName }));
-  return <FleetGroupPanel groupId={me.fleetGroupId!} actorUid={me.uid} notes={notes} draft={draft} busy={busy}
+  return <FleetGroupPanel groupId={me.fleetGroupId!} actorUid={me.uid} notes={notes} draft={draft} busy={busy} held={held}
     notice={notice || navigationNotice}
     navigation={projection} scannedCoordinates={scannedCoordinates} taxiDestinations={taxiDestinations}
     taxiShuttles={taxiShuttles} taxiPlayers={taxiPlayers} canShare={me.role === 'player' && !!projection && scannedCoordinates.length > 0}
     {...(me.role === 'player' ? { partShipIds: readerFleetPartShipIds(session) ?? null } : {})}
     onDraft={setDraft} onSend={() => void run('send')}
-    onRefresh={() => { if (readsNavigation) setNavigationRefresh(value => value + 1); void run('read'); }}
+    onRefresh={() => { if (held) return; if (readsNavigation) setNavigationRefresh(value => value + 1); void run('read'); }}
     onShare={(coordinate, recipients) => void run('share', { coordinate, recipientShipIds: recipients })}
     onTaxi={input => void run('taxi', input)}
     {...(canConfirm ? { onConfirm: () => void run('partition') } : {})} />;
