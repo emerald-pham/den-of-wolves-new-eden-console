@@ -200,7 +200,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     await member.page.locator('#gm-instance-name').fill(`${engine} facilitator`);
     await member.page.getByRole('button', { name: 'Join as GM' }).click();
     await member.until('browser facilitator joined', (s) => s.role === 'gm' && s.connection === 'live');
-    await member.page.goto(`${app.url}/#/gm`);
+    await member.page.getByRole('button', { name: 'GM joined' }).waitFor({ timeout: 30_000 });
+    // An in-page route change, as the app's own links make; a reload here can drop the claimed GM instance.
+    await member.page.evaluate(() => { window.location.hash = '#/gm'; });
+    await member.page.waitForFunction(() => window.location.hash === '#/gm', null, { timeout: 15_000 });
     return member;
   };
 
