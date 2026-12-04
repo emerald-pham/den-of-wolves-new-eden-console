@@ -372,4 +372,20 @@ describe('an ended role\'s member session header (#645)', () => {
   it('keeps the part ship\'s jump transition for its crew', () => {
     expect(header({ assignedRoleId: 'shepherd-captain' }).shipJumpTransitions).toEqual({ shepherd: transitions.shepherd });
   });
+
+  // #645 S2: the plot withholds the part's shuttle dockings from an ended role, so the header does too.
+  it.each([
+    ['the Wolf Commander', { assignedRoleId: 'shepherd-captain', replacementRoleId: 'wolf-commander', replacementStatus: null }],
+    ['awaiting a re-role', { assignedRoleId: 'shepherd-captain', replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+  ])('carries no part ship\'s shuttle docking or visit to a member who is %s', (_state, fields) => {
+    const value = header(fields);
+    expect(value.shuttleDockings).toEqual([]);
+    expect(value.shuttleVisitLog).toEqual([]);
+  });
+
+  it('keeps the part ship\'s shuttle docking and visit for its crew', () => {
+    const value = header({ assignedRoleId: 'shepherd-captain' });
+    expect(value.shuttleDockings).toEqual([{ shuttleId: 'endeavour', shipId: 'shepherd' }]);
+    expect(value.shuttleVisitLog).toEqual([{ shuttleId: 'endeavour', shipId: 'shepherd', id: 'current-local' }]);
+  });
 });
