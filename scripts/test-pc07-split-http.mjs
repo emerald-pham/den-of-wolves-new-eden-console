@@ -61,6 +61,15 @@ async function discovery(actor) {
     : value.stringValue ?? value.integerValue ?? value.booleanValue ?? value.doubleValue ?? value.nullValue;
   return Object.fromEntries(Object.entries(payload.fields).map(([key, value]) => [key, decode(value)]));
 }
+// #669: each member's candidate reveals are exactly their current part's. Chart A's Ancient Jump Ring is at
+// 6798; only the Icebreaker arrives there, so only the Icebreaker's part may show it.
+const RING_COORDINATE = '6798';
+const RING = [{ code: 'N', title: 'Ancient Jump Ring' }];
+async function reveals(actor) { return (await discovery(actor)).candidateReveals; }
+async function expectReveals(expected, label) {
+  const actual = await Promise.all(expected.map(async ([name, actor]) => [name, await reveals(actor)]));
+  assert.deepEqual(Object.fromEntries(actual), Object.fromEntries(expected.map(([name, , value]) => [name, value])), label);
+}
 async function maintain(shipId, shuttleId) {
   const lease = (await db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`).get()).data();
   const claimedAt = typeof lease.claimedAt === 'string' ? lease.claimedAt : lease.claimedAt.toDate().toISOString();
@@ -103,6 +112,7 @@ try {
   const nearby = STAR_CHART_COORDINATES.find(coordinate => coordinate !== origin && jumpDistanceBetween(origin, coordinate) === 1);
   const distant = STAR_CHART_COORDINATES.find(coordinate => jumpDistanceBetween(origin, coordinate) > 2);
   assert.ok(nearby && distant, 'The printed chart supplies short and long routes.');
+  await move('icebreaker', RING_COORDINATE);
   await move('icebreaker', nearby);
   const splitRequest = { instanceId, requestId: randomUUID(), expectedNavigationRevision: await revision() };
   const split = await command(gm, 'confirmFleetPartition', splitRequest);
@@ -117,6 +127,8 @@ try {
   assert.ok(Object.keys(other.session.shipResources).every(id => id === 'icebreaker'));
   assert.ok(own.session.shuttleDockings.every(dock => ownDiscovery.fleetGroupVesselIds.includes(dock.shipId)));
   checks.normalPartialArrivalPartitionReplayAndLocalRoster = true;
+  await expectReveals([['wing', wing, []], ['explorer', explorer, []], ['admiral', comms, []], ['iceCrew', iceCrew, RING]], 'after the split');
+  checks.splitGivesEachPartOnlyItsOwnCandidateReveals = true;
   const ownPlot = await plot(wing), otherPlot = await plot(iceCrew);
   assert.ok(ownPlot.ships.every(ship => ship.fleetGroupId === ownGroup && ship.shipId !== 'icebreaker'));
   assert.ok(otherPlot.ships.every(ship => ship.fleetGroupId === otherGroup && ship.shipId === 'icebreaker'));
@@ -178,6 +190,28 @@ try {
     assert.equal(projection.shipId, 'icebreaker');
   }
   checks.normalTwoPlayerTaxiUpdatesLiveBerthsAndRetry = true;
+  await expectReveals([['wing', wing, []], ['explorer', explorer, []], ['iceCrew', iceCrew, RING],
+    ...passengers.map((actor, index) => [`passenger ${index + 1}`, actor, RING])], 'after the taxi');
+  checks.taxiCarriesPassengersToTheirNewPartsCandidateReveals = true;
+  // A new browser joins the split fleet: it waits in the initial part with only its own knowledge (#646), so
+  // it is shown no candidates at all, and no member's reveals are cleared (#669).
+  const signUp = await fetch(`http://127.0.0.1:${f.config.authPort}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=${f.project}`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ returnSecureToken: true }) });
+  assert.equal(signUp.status, 200);
+  const lateJoiner = await signUp.json();
+  await command(lateJoiner, 'joinSession', { joinCode: (await session.get()).get('joinCode'), displayName: 'Late joiner' });
+  assert.equal(await group(lateJoiner), ownGroup, 'A new browser waits in the initial part.');
+  await expectReveals([['wing', wing, []], ['iceCrew', iceCrew, RING],
+    ...passengers.map((actor, index) => [`passenger ${index + 1}`, actor, RING]), ['late joiner', lateJoiner, undefined]], 'after a late join');
+  checks.lateJoinKeepsEveryMembersOwnCandidateReveals = true;
+  // The facilitator gives the late joiner the Commissar, on the Icebreaker, so it is placed in that part.
+  const lateEligibility = await command(gm, 'setReplacementEligibility', { instanceId, requestId: randomUUID(),
+    targetUid: lateJoiner.localId, reason: 'late', expectedRevision: 0, expectedSetupRevision: (await session.get()).get('setupRevision') });
+  await command(gm, 'assignReplacementRole', { instanceId, requestId: randomUUID(), targetUid: lateJoiner.localId,
+    replacementRoleId: 'commissar', expectedRevision: lateEligibility.revision, expectedSetupRevision: lateEligibility.setupRevision });
+  assert.equal(await group(lateJoiner), otherGroup);
+  await expectReveals([['late joiner', lateJoiner, RING], ['wing', wing, []], ['iceCrew', iceCrew, RING]], 'after the late joiner\'s placement');
+  checks.lateJoinerPlacedInAnotherPartGetsThatPartsCandidateReveals = true;
   const fuelBefore = (await session.get()).get('shipResources');
   const fuelRequest = await taxi(explorer, 'hummingbird', 'icebreaker', { kind: 'fuel', units: 2 });
   const fuel = await command(explorer, 'sendScoutTaxiTransfer', fuelRequest);
