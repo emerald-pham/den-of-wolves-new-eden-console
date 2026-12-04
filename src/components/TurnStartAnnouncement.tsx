@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Intrusion from './Intrusion';
 import { useMotionPreference } from '@/lib/motionPreference';
 import { phaseForSession } from '@/lib/turnPhase';
-import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
+import { selectGmAccessAuthenticated, selectIsGm, useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
 import { DradisAirspaceTimer } from './TurnPhaseTimer';
 import LiveChangeRegion from './LiveChangeRegion';
@@ -197,11 +197,12 @@ export default function TurnStartAnnouncement() {
   const session = useSessionStore((state) => state.session);
   const connection = useSessionStore((state) => state.connection);
   // The clear callable admits any active member; this device shows it to the facilitator: its
-  // current GM claim, or a facilitator member whose local claim was dropped (a failed recovery).
+  // current GM claim, or, with no local claim (a failed recovery, or a fresh device the held
+  // overlay keeps from GM join), a facilitator member or a device logged in to GM access.
   const canClearBriefing = useSessionStore((state) => state.me?.sessionId === state.session?.id &&
     !state.gmRecoveryPending && (
       (selectIsGm(state) && state.gmInstance?.uid === state.me?.uid) ||
-      (state.me?.role === 'gm' && state.gmInstance === null)
+      (state.gmInstance === null && (state.me?.role === 'gm' || selectGmAccessAuthenticated(state)))
     ));
   const snapshotFresh = useSessionStore((state) => state.sessionSnapshotFreshness === 'server');
   const [clearing, setClearing] = useState(false);
