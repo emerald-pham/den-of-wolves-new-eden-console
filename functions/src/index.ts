@@ -29914,17 +29914,17 @@ function wolfAttackDecisionSummary(
     // seated operator away from the console (Release role) can still return
     // and assign them (R2-S1), and otherwise its current operator does.
     const locked = isRecord(rawDecision) && rawDecision.status === 'locked' && typeof rawDecision.actorUid === 'string';
-    const entitledOperators = locked && executiveOfficers.length === 0
-      ? currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state) : [];
-    const lockHolderGone = locked && executiveOfficers.length === 0 && entitledOperators.length === 0;
+    // #596 (596-A2, 596-A3): the range, and dice locked in it, never wait on an
+    // operator whose seat the server opened after their lease lapsed.
+    const rangeOperators = executiveOfficers.filter((player) => !lapsedOperatorUids.has(player.id));
+    const entitledOperators = locked && rangeOperators.length === 0
+      ? currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
+        .filter((player) => !lapsedOperatorUids.has(player.id)) : [];
+    const lockHolderGone = locked && rangeOperators.length === 0 && entitledOperators.length === 0;
     // R3-S1: a seated operator who is offline or away from the console holds the
     // release closed, so the facilitator is told who they are and that they are absent.
-    const lockHolderAway = locked && !executiveOfficers.some((player) => isActiveSessionMember(player)) &&
-      (executiveOfficers.length > 0 || entitledOperators.length > 0);
-    // #596 (596-A2): the range does not wait on an operator whose seat the
-    // server opened after their lease lapsed; locked dice keep the 635-A2 rule.
-    const rangeOperators = locked ? executiveOfficers
-      : executiveOfficers.filter((player) => !lapsedOperatorUids.has(player.id));
+    const lockHolderAway = locked && !rangeOperators.some((player) => isActiveSessionMember(player)) &&
+      (rangeOperators.length > 0 || entitledOperators.length > 0);
     range = {
       range: currentStep, status,
       actors: (rangeOperators.length === 0 && lockHolderAway ? entitledOperators : rangeOperators).map(actor),
@@ -34970,6 +34970,10 @@ export const releaseWolfRangeLock = onCall<{
     const staleView = () => commandError('failed-precondition',
       'The Wolf attack has moved on. Refresh the current facilitator view before releasing the range.', 'stale-revision');
     const operatorRoleId = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
+    // #596 (596-A3): an operator whose seat the server opened after their lease lapsed holds no lock.
+    const lapsedOperatorUids = wolfLapsedSeatHolderUids(
+      await tx.get(db.doc(`sessions/${sessionId}/seats/${operatorRoleId}`)), players.docs, operatorRoleId);
+    const current = (player: DocumentSnapshot) => !lapsedOperatorUids.has(player.id);
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'releaseWolfRangeLock',
@@ -34982,12 +34986,15 @@ export const releaseWolfRangeLock = onCall<{
           requireActiveGameplayPhase(session);
         },
         // The declared attack at this range, its dice locked while nobody operates the Battle Sheet
-        // or is entitled to: a seated operator away from the console keeps the choice (R2-S1).
+        // or is entitled to: a seated operator away from the console keeps the choice (R2-S1)
+        // while the server holds their seat (596-A3).
         wolfAttackException: () => {
           rangeInputs();
           const decision = wolfRangeDecisionValue(state, range);
-          const operators = currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, operatorRoleId, state);
-          const entitled = currentWolfRoleOwners(players.docs, fleetGroups.docs, operatorRoleId, 'aegis', state);
+          const operators = currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, operatorRoleId, state)
+            .filter(current);
+          const entitled = currentWolfRoleOwners(players.docs, fleetGroups.docs, operatorRoleId, 'aegis', state)
+            .filter(current);
           if (!isRecord(decision) || decision.status !== 'locked' || typeof decision.actorUid !== 'string' ||
               operators.length > 0 || entitled.length > 0) {
             throw commandError('failed-precondition',
