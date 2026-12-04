@@ -13811,6 +13811,13 @@ function requireReplacementCandidate(
   return { role, activeVesselIds };
 }
 
+/** The ship a replacement role berths its holder on: the role's ship, or its craft's docked host. */
+function replacementBerthShipId(session: DocumentSnapshot, vesselId: string | undefined): string | undefined {
+  if (!vesselId) return undefined;
+  const small = activeVesselIdsForSession(session).includes(vesselId) ? undefined : smallShipId(vesselId);
+  return small ? storedSmallShipState(session, small)?.hostShipId ?? undefined : vesselId;
+}
+
 /**
  * Where a replacement role moves its holder while the fleet is separated (#646):
  * into the group that holds the role's ship, or its docked host's. Undefined
@@ -13819,9 +13826,7 @@ function requireReplacementCandidate(
 function replacementGroupPlacement(session: DocumentSnapshot, groupSnapshots: { readonly docs?: readonly DocumentSnapshot[] },
   uid: string, vesselId: string | undefined) {
   if (!vesselId || !hasFleetPartition(session)) return undefined;
-  const activeVesselIds = activeVesselIdsForSession(session);
-  const small = activeVesselIds.includes(vesselId) ? undefined : smallShipId(vesselId);
-  const shipId = small ? storedSmallShipState(session, small)?.hostShipId ?? undefined : vesselId;
+  const shipId = replacementBerthShipId(session, vesselId);
   if (!shipId) return undefined;
   const groups = (groupSnapshots.docs ?? []).map((snapshot) => {
     const group = fleetGroupRecord(snapshot.data());
@@ -14000,9 +14005,21 @@ export const assignReplacementRole = onCall<{
         const targetGroupSnapshot = typeof targetGroupId === 'string'
           ? fleetGroupSnapshots.docs?.find((snapshot) => snapshot.id === targetGroupId)
           : undefined;
-        const targetGroup = placement ? placement.to
+        const storedTargetGroup = placement ? placement.to
           : targetGroupSnapshot ? fleetGroupRecord(targetGroupSnapshot.data()) : undefined;
-        for (const group of placement ? [placement.from, placement.to] : []) {
+        // #645 CB-O2: within the member's own group (unsplit, or a part that already holds the ship) the
+        // berth also moves to the new role's ship, replacing an ended role's berth or a taxi's: the role
+        // a player now holds decides where they crew, as the placement above decides across groups.
+        const berthShipId = replacementBerthShipId(authority.session, role.vesselId);
+        const reberthed = !placement && storedTargetGroup && berthShipId &&
+          storedTargetGroup.memberUids.includes(assignment.targetUid) &&
+          storedTargetGroup.vesselIds.includes(berthShipId) &&
+          storedTargetGroup.memberShipIds?.[assignment.targetUid] !== berthShipId
+          ? { ...storedTargetGroup,
+            memberShipIds: { ...(storedTargetGroup.memberShipIds ?? {}), [assignment.targetUid]: berthShipId } }
+          : undefined;
+        const targetGroup = reberthed ?? storedTargetGroup;
+        for (const group of placement ? [placement.from, placement.to] : reberthed ? [reberthed] : []) {
           writes.update(db.doc(`sessions/${assignment.sessionId}/fleetGroups/${group.id}`), {
             memberUids: [...group.memberUids], memberShipIds: { ...group.memberShipIds },
             updatedAt: FieldValue.serverTimestamp(),
