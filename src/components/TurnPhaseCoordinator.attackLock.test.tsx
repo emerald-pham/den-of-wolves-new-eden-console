@@ -160,3 +160,30 @@ it('opens at once on a device whose first view of the window comes long after it
   await act(async () => { await Promise.resolve(); await vi.advanceTimersByTimeAsync(500); });
   expect(transport.begin).toHaveBeenCalledTimes(1);
 });
+
+// #530: under load the attack view can drop to nothing for a moment (a cached snapshot or a reopened
+// listener) while the attack is still declared. The attack hold still refuses the handoff, so a
+// console that saw this cycle's attack declared waits for the view to report the attack resolved.
+it('keeps holding the airspace through a momentary loss of a declared attack view', async () => {
+  await mountAndReceive(audience());
+  await act(async () => { transport.receive?.(null); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(transport.begin).not.toHaveBeenCalled();
+});
+
+it('opens the airspace once the declared attack\'s view reports it resolved', async () => {
+  await mountAndReceive(audience());
+  await act(async () => { transport.receive?.(null); });
+  await act(async () => { transport.receive?.(audience({ status: 'resolved', currentStep: 'resolved', revision: 2 })); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(transport.begin).toHaveBeenCalledWith(2);
+});
+
+it('keeps holding the airspace when a reconnect restarts the attack view', async () => {
+  await mountAndReceive(audience());
+  await act(async () => { useSessionStore.getState().setConnection('connecting'); });
+  await act(async () => { useSessionStore.getState().setConnection('live'); });
+  await act(async () => { await Promise.resolve(); await vi.advanceTimersByTimeAsync(30_000); });
+  expect(transport.subscribe).toHaveBeenCalledTimes(2);
+  expect(transport.begin).not.toHaveBeenCalled();
+});
