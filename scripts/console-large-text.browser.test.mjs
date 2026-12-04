@@ -4857,3 +4857,32 @@ for (const engineName of ['chromium', 'webkit']) {
     assert.deepEqual(problems, [], problems.join('\n'));
   });
 }
+
+// #666 handback (pre-existing): on a 320x740 phone with 200% text, the player's station chooser
+// (/console) scrolled sideways live. The Joint Engineering Union's "Shepherd / Icebreaker Engineer"
+// card, active in a full session, sets the single phone column wider than the screen.
+const FULL_SESSION_ROLES = {...ROLES_PAGE, name: 'roles-full-session', state: (() => {
+  const state = preparedSession('admiral');
+  // The printed eight-player roster, which seats the Joint Engineering Union's two engineers.
+  state.session.activeRoleIds = ['admiral', 'wing-commander', 'icebreaker-miner', 'shepherd-scientist', 'quellon-explorer',
+    'refinery-124-pdf-colonel', 'joint-engineering-quellon-refinery', 'joint-engineering-shepherd-icebreaker'];
+  delete state.session.activeVesselIds;
+  return state;
+})()};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on a 320x740 phone with 200% text, a full session's station chooser does not scroll sideways (#666)`,
+    async () => {
+      const problems = [];
+      await withConsolePage(FULL_SESSION_ROLES, {width: 320, height: 740}, async (page) => {
+        await page.getByText('Shepherd / Icebreaker Engineer').first().waitFor({state: 'attached', timeout: 15_000});
+        await page.screenshot({path: `${EVIDENCE}/${FULL_SESSION_ROLES.name}-${engineName}-320x740-root32.png`});
+        const {scroll, reaching} = await measurePageScroll(page);
+        if (scroll > 0) problems.push(`the station chooser scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+        const splits = (await measureWordBreaks(page, '.role-card__name')).filter(({breaks, hyphenationPoints}) =>
+          breaks.some((at) => !hyphenationPoints.includes(at)));
+        if (splits.length > 0) problems.push(`role names split mid-word:\n  ${splits.map(shownSplit).join('\n  ')}`);
+      }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser});
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
