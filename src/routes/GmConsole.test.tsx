@@ -4997,6 +4997,43 @@ it.each([
   expect(await screen.findByRole('region', { name: 'Boarding waiting for the AEGIS reroll' })).toHaveTextContent(line);
 });
 
+// #596 review N1: the section names only a holder the server could still wait for.
+it.each([
+  ['awaits a new role', { replacementStatus: 'awaiting-re-role' }],
+  ['is fleeing a destroyed ship', { escapeState: { status: 'pending', shipId: 'aegis', destructionEventId: 'loss-1', revision: 1 } }],
+] as const)('#596 shows no AEGIS reroll wait for an operator who %s', async (_label, delta) => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+      assignedRoleId: 'executive-officer', activeConsoleRoleId: null, connected: true,
+      joinedAt: '2026-01-01T00:01:00.000Z', ...delta,
+    }] as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      pendingAegisBoardingReroll: { lockedDice: 2 },
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        boarding: { status: 'resolved', targets: [] } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  await screen.findByRole('group', { name: 'Boarding decisions' });
+  expect(screen.queryByRole('region', { name: 'Boarding waiting for the AEGIS reroll' })).toBeNull();
+});
+
 it('#596 shows no AEGIS reroll wait once the AEGIS reroll is chosen', async () => {
   const activeSession = useSessionStore.getState().session;
   if (!activeSession) throw new Error('Expected the test session.');
