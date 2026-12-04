@@ -18,7 +18,7 @@ vi.mock('@/lib/sessionService', () => ({ requireStationReselectionForCurrentSess
 const { subscribeSessionState } = await import('./firestore');
 const { createSessionListener, playerAuthorityKey } = await import('./sessionListener');
 const { useSessionStore } = await import('@/store/useSessionStore');
-const { doc, onSnapshot } = await import('firebase/firestore');
+const { collection, doc, onSnapshot, query } = await import('firebase/firestore');
 const { httpsCallable } = await import('firebase/functions');
 import type { GameSession, Player } from '@/types/game';
 
@@ -35,6 +35,8 @@ let dispose: (() => void) | undefined;
 beforeEach(() => {
   failures.clear();
   vi.mocked(doc).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
+  vi.mocked(collection).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
+  vi.mocked(query).mockImplementation(((source: { path?: string }) => ({ path: source?.path })) as never);
   vi.mocked(onSnapshot).mockImplementation(((reference: { path?: string }, _options: unknown,
     _next: unknown, error?: (error: { code: string }) => void) => {
     if (reference?.path && error) failures.set(reference.path, error);
@@ -58,6 +60,14 @@ afterEach(() => {
 
 it('keeps a live session live when a player with no brief yet is refused their own brief', () => {
   failures.get('sessions/s1/roleBriefs/u1')!({ code: 'permission-denied' });
+
+  expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
+});
+
+it('keeps a live session live when a player is refused the facilitator\'s setup receipt query', () => {
+  // The receipt query lists the session's secrets; the rules refuse that list
+  // to anyone who is not a facilitator.
+  failures.get('sessions/s1/secrets')!({ code: 'permission-denied' });
 
   expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
 });
