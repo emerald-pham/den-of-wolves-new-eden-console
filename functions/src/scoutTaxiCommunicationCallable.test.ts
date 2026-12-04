@@ -726,3 +726,27 @@ it('keeps the fleet plot of crew serving beside an ended role (#645)', async () 
     { wingId: 'fighter-wing-alpha', fleetGroupId: 'fleet-1', hostShipId: 'aegis' },
   ]);
 });
+
+// #645 R2-S2: a share is sent as the ship the sender's own projection names. A Wolf Commander's
+// kept berth is a trace, not a ship they serve, so they cannot commit a share as that ship.
+it('refuses a Wolf Commander\'s share as their kept berth ship without any write (#645)', async () => {
+  seedEndedRoles();
+  await expect(calls.shareKnownSystemDetails.run(request({ sessionId: 's1', requestId: 'share-wc',
+    expectedGroupId: 'fleet-1', expectedNavigationRevision: 2, coordinate: '0000', recipientShipIds: 'all' }, 'wc')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.writes.mock.calls.filter(([path]) => !String(path).includes('callableRateLimit'))).toEqual([]);
+});
+
+// A taxi passenger's role still has a ship, so their berth names the host ship they are aboard.
+it('still sends a taxi passenger\'s share as the host ship they are berthed on (#645)', async () => {
+  seedSplitNavigation();
+  put('sessions/s1/players/passenger', { role: 'player', connected: true, fleetGroupId: 'fleet-2',
+    assignedRoleId: 'admiral', seatId: null, activeConsoleRoleId: null });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon', 'shepherd'],
+    memberUids: ['explorer', 'shepherd-player', 'passenger'],
+    memberShipIds: { explorer: 'quellon', 'shepherd-player': 'shepherd', passenger: 'quellon' } });
+  await expect(calls.shareKnownSystemDetails.run(request({ sessionId: 's1', requestId: 'share-passenger',
+    expectedGroupId: 'fleet-2', expectedNavigationRevision: 2, coordinate: '1413', recipientShipIds: ['shepherd'] },
+  'passenger'))).resolves.toMatchObject({ status: 'committed', recipientShipIds: ['shepherd'] });
+  expect(mock.documents.get('sessions/s1/fleetGroupShareAudits/share-passenger')).toMatchObject({ senderShipId: 'quellon' });
+});
