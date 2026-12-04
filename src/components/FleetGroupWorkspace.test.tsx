@@ -154,3 +154,21 @@ it('keeps sharing and taxi controls compact, adjacent to their labels, and tappa
     stylesheet.remove();
   }
 });
+
+// #645 S3: an ended role (the Wolf Commander, or dead and awaiting a re-role) no longer serves a ship,
+// so the server withholds the part's positions. The panel says so plainly instead of promising a
+// sample that never comes, and it does not ask for one.
+it.each([
+  ['the Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }],
+  ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+])('tells a member who is %s why ship positions are not shown, without asking for them', async (_state, fields) => {
+  seed();
+  useSessionStore.setState(state => ({ me: { ...state.me!, ...fields } as never }));
+  render(<FleetGroupWorkspace />);
+
+  const positions = await screen.findByRole('region', { name: 'Ship positions' });
+  expect(positions).toHaveTextContent('Your role no longer serves a ship, so ship positions are not shown. ' +
+    'They return when the facilitator gives you a role aboard a ship.');
+  expect(screen.queryByText(/until a fresh server sample arrives/)).not.toBeInTheDocument();
+  expect(mocks.readNavigation).not.toHaveBeenCalled();
+});

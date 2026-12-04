@@ -409,6 +409,34 @@ describe('#623 D5-1 the change cursor follows this part’s candidate work', () 
   });
 });
 
+// #645 S1: an ended role (awaiting a re-role, or the Wolf Commander, who serves no vessel)
+// reads no candidate workspace, so its change cursor must not follow the part's candidate
+// work either: a moving cursor would tell it when the old part found or worked a site.
+describe('#645 S1 an ended role\'s change cursor ignores the part\'s candidate work', () => {
+  const site = (researchIds: string[]) => ({ code: 'N', coordinate: '6798', groupId: 'fleet-2',
+    materials: 0, researchIds, ships: {}, reactors: {} });
+  const candidates = () => records['sessions/s1/serverState/candidates'] as {
+    revision: number; edition: string; sites: Record<string, ReturnType<typeof site>> };
+  const cursor = async () => (await read(request())).session.memberSessionCursor;
+
+  it.each([
+    ['the Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }],
+    ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+  ])('does not move for a member who is %s when the part finds or works a site', async (_state, fields) => {
+    records['sessions/s1/serverState/candidates'] = { revision: 3, edition: 'home', sites: {} };
+    records['sessions/s1/players/u1'] = { ...records['sessions/s1/players/u1'], activeConsoleRoleId: null, seatId: null, ...fields };
+    const before = await cursor();
+
+    Object.assign(candidates(), { revision: 4 });
+    candidates().sites['fleet-2:6798'] = site([]);
+    expect(await cursor()).toBe(before);
+
+    Object.assign(candidates(), { revision: 5 });
+    candidates().sites['fleet-2:6798'] = site(['reactor']);
+    expect(await cursor()).toBe(before);
+  });
+});
+
 // #668 (release security review N1): the cursor digested the raw records of
 // this part's candidate sites, including which research tracks the Scientist
 // committed and which Engineering Shuttle was consumed. The workspace shows

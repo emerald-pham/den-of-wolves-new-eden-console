@@ -912,6 +912,19 @@ describe('#645 a re-role within the member\'s own group', () => {
     expect(projection.navigationLogs).toEqual([]);
   });
 
+  // #645 R2-S2: the re-role ends the wait, so the projection it publishes reads the member as re-roled
+  // (no replacementStatus), not as still awaiting: they serve their new ship's part at once.
+  it('publishes a dead member re-roled into a ship role their new ship at once', async () => {
+    rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1', 'player-1'],
+      memberShipIds: { 'player-1': 'aegis' } }]);
+    Object.assign(mock.target, { replacementRoleId: null, replacementStatus: 'awaiting-re-role' });
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'dead-rerole',
+      targetUid: 'player-1', replacementRoleId: 'vip-host', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+    expect(projectionShipId()).toBe('dione');
+  });
+
   // SP-N2: a berth is written only into a group that lists the member, or the record stops parsing.
   it('writes no berth into a group that does not list the member', async () => {
     rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1'] }]);

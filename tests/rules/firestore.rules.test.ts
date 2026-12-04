@@ -19,6 +19,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { readFileSync } from 'node:fs';
+import { REPLACEMENT_ROLE_CATALOG } from '../../functions/src/replacementRoles';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 /**
@@ -1228,30 +1229,72 @@ describe('session header', () => {
     }
   });
 
-  // #645 SP-O1: the rules give an ended role (here the Wolf Commander, or dead and awaiting a re-role)
-  // its own projection and no one else's, so the server must publish no fleet ship's navigation to it.
+  // #645 R2-N1 and R2-S2: an ended role (the Wolf Commander, or dead and awaiting a re-role) no longer
+  // serves a part, so the rules withhold its candidates: a projection that names any is unreadable,
+  // while the projection the server publishes to them, which omits candidates, stays readable.
   it.each([
     ['the Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }],
     ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
-  ])('lets a member who is %s read only their own discovery projection', async (_state, fields) => {
+  ])('withholds the New Eden candidates from a member who is %s', async (_state, fields) => {
+    const own = doc(as('alice'), `${SESSION}/playerDiscoveries/alice`);
     await env.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), { phase: 'active', chartSelectionLocked: true });
       await updateDoc(doc(db, `${SESSION}/players/alice`), { ...fields, activeConsoleRoleId: null, seatId: null });
       await setDoc(doc(db, `${SESSION}/playerDiscoveries/alice`), {
         groupId: 'fleet-1', fleetGroupVesselIds: ['aegis'], knownCoordinates: ['0000'], navigationLogs: [],
-        pursuitDistance: 0, revision: 3,
-      });
-      await setDoc(doc(db, `${SESSION}/playerDiscoveries/bob`), {
-        groupId: 'fleet-1', shipId: 'aegis', currentCoordinate: '1413', knownCoordinates: ['0000', '1413'],
-        navigationLogs: [], revision: 3,
+        pursuitDistance: 0, pursuitValue: 3, candidateReveals: [{ code: 'N', title: 'Ancient Jump Ring' }], revision: 3,
       });
     });
+    await assertFails(getDoc(own));
 
-    const own = await assertSucceeds(getDoc(doc(as('alice'), `${SESSION}/playerDiscoveries/alice`)));
-    expect(own.data()).not.toHaveProperty('shipId');
-    await assertFails(getDoc(doc(as('alice'), `${SESSION}/playerDiscoveries/bob`)));
-    await assertFails(getDocs(collection(as('alice'), `${SESSION}/playerDiscoveries`)));
-    await assertFails(setDoc(doc(as('alice'), `${SESSION}/playerDiscoveries/alice`), { shipId: 'aegis' }));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), `${SESSION}/playerDiscoveries/alice`), { candidateReveals: deleteField() });
+    });
+    expect((await assertSucceeds(getDoc(own))).data()).toMatchObject({ groupId: 'fleet-1', pursuitValue: 3 });
+  });
+
+  // #645 R2-S2: the rules mirror the server's `hasEndedRole` from the replacement catalog. A
+  // replacement role with a vessel serves its part and reads its candidates; one with no vessel
+  // (today the Wolf Commander) does not. A roleless member of a whole fleet keeps them (#654).
+  it.each([
+    ...REPLACEMENT_ROLE_CATALOG.map(role => [`holding the ${role.id} replacement role`,
+      { replacementRoleId: role.id }, role.vesselId !== undefined] as const),
+    ['roleless in a whole fleet', { assignedRoleId: null, replacementRoleId: null }, true] as const,
+  ])('lets a member %s read candidates only while serving a part', async (_state, fields, serves) => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), { phase: 'active', chartSelectionLocked: true });
+      await updateDoc(doc(db, `${SESSION}/players/alice`), { ...fields, replacementStatus: null });
+      await setDoc(doc(db, `${SESSION}/playerDiscoveries/alice`), {
+        groupId: 'fleet-1', knownCoordinates: ['0000'], navigationLogs: [],
+        candidateReveals: [{ code: 'O', title: 'Deep Nebula' }], revision: 2,
+      });
+    });
+    const read = getDoc(doc(as('alice'), `${SESSION}/playerDiscoveries/alice`));
+    await (serves ? assertSucceeds(read) : assertFails(read));
+  });
+
+  // #645 S4, characterization (base-versus-fixed): the rules already read these malformed or unknown
+  // replacement roles as ended, so these pass on the fixed rules and were never red. They kill the
+  // review mutants that survived round 1: an unknown role must not serve, so the list stays an
+  // allowlist rather than a Wolf Commander denylist (R3), and a role that is present but not a string
+  // reads as ended (R5).
+  it.each([
+    ['an unknown replacement role', { replacementRoleId: 'retired-role' }],
+    ['a numeric replacementRoleId', { replacementRoleId: 7 }],
+    ['a map replacementRoleId', { replacementRoleId: { id: 'doctor' } }],
+  ])('withholds candidates from a member holding %s (characterization)', async (_state, fields) => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), { phase: 'active', chartSelectionLocked: true });
+      await updateDoc(doc(db, `${SESSION}/players/alice`), { ...fields, replacementStatus: null });
+      await setDoc(doc(db, `${SESSION}/playerDiscoveries/alice`), {
+        groupId: 'fleet-1', knownCoordinates: ['0000'], navigationLogs: [],
+        candidateReveals: [{ code: 'O', title: 'Deep Nebula' }], revision: 2,
+      });
+    });
+    await assertFails(getDoc(doc(as('alice'), `${SESSION}/playerDiscoveries/alice`)));
   });
 
   it('isolates player discovery projection reads and reserves organiser lookup for GMs', async () => {
@@ -3026,6 +3069,36 @@ describe('shuttle departure privacy', () => {
     await assertSucceeds(getDoc(doc(as('alice'), path)));
     await assertSucceeds(getDoc(doc(as('gm1'), path)));
     await assertFails(getDoc(doc(as('foreign'), path)));
+  });
+
+  // #645 S2: an ended role (the Wolf Commander, or dead and awaiting a re-role) no longer serves the
+  // part, so the plot withholds its shuttle transits; the departure itself, with the shuttle's
+  // position, velocity and destination, is withheld the same way, while serving crew keep reading it.
+  it.each([
+    ['the Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }],
+    ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+  ])('withholds an in-transit departure from a member who is %s', async (_state, fields) => {
+    const path = `${SESSION}/shuttleDepartures/starlight`;
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, `${SESSION}/players/crew`), {
+        uid: 'crew', role: 'player', displayName: 'Crew', seatId: 'icebreaker-captain', assignedRoleId: 'icebreaker-captain',
+        activeConsoleRoleId: 'icebreaker-captain', fleetGroupId: 'fleet-1', connected: true,
+      });
+      await updateDoc(doc(db, `${SESSION}/players/alice`), { ...fields, activeConsoleRoleId: null, seatId: null });
+      await setDoc(doc(db, `${SESSION}/fleetGroups/fleet-1`), {
+        id: 'fleet-1', vesselIds: ['aegis', 'icebreaker'], memberUids: ['alice', 'crew', 'gm1'],
+      });
+      await setDoc(doc(db, path), {
+        status: 'in-transit', shuttleId: 'starlight', fleetGroupId: 'fleet-1', holderUid: 'crew',
+        originShipId: 'aegis', destinationShipId: 'icebreaker', currentPosition: { x: 10, y: 20 },
+        destinationPosition: { x: 40, y: 50 }, velocity: { x: 1, y: 1 },
+      });
+    });
+
+    await assertFails(getDoc(doc(as('alice'), path)));
+    await assertSucceeds(getDoc(doc(as('crew'), path)));
+    await assertSucceeds(getDoc(doc(as('gm1'), path)));
   });
 
   it('keeps immutable transit history server-only', async () => {
