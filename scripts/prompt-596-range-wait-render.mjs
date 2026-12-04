@@ -554,14 +554,17 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
           (await c.db.doc(`sessions/${c.sessionId}/seats/executive-officer`).get()).get('holderUid') === eo.localId &&
           (await c.db.doc(`sessions/${c.sessionId}/players/${eo.localId}`).get()).get('connected') === true, 180_000);
         record.eoReclaimedSeat = back;
-        // Boarding: every defence and every special choice but the AEGIS reroll, by the other actors.
+        // Boarding: every defence and every special choice but the AEGIS reroll, by the other actors,
+        // until the AEGIS reroll is the choice boarding waits for (or, with `untilResolved`, to the end).
         const others = c.players.filter((p) => p.localId !== eo.localId);
-        let atReroll = false;
+        const boardOthers = async (untilResolved) => {
         for (const deadline = Date.now() + 240_000; Date.now() < deadline;) {
           const state = (await cDriver.stateRef.get()).data();
-          if (state.status === 'resolved') break;
+          if (state.status === 'resolved') return false;
           const aegisDice = (state.boardingLockedDefence ?? []).find((e) => e.target === 'aegis')?.lockedRolls?.length ?? 0;
-          if (aegisDice > 0 && !state.boardingRerollChoices?.aegis) { atReroll = true; record.aegisLockedDice = aegisDice; break; }
+          if (!untilResolved && aegisDice > 0 && !state.boardingRerollChoices?.aegis) {
+            record.aegisLockedDice = aegisDice; return true;
+          }
           let answered = false;
           for (const actor of [c.gm, ...others]) {
             const reply = await c.call(actor, 'getWolfBoardingSpecialChoice', { sessionId: c.sessionId,
@@ -589,6 +592,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
           }
           await delay(500);
         }
+        return false;
+        };
+        const atReroll = await boardOthers(false);
         record.reachedAegisReroll = atReroll;
         if (atReroll && back) {
           rerollSeen = true;
@@ -616,15 +622,18 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
           const offlineText = evidence.views.filter((v) => v.view === 'gm-reroll-offline').at(-1)?.text ?? '';
           check('rerollOfflineSaysSweepResolves', offlineText.includes(REROLL_SWEEP), offlineText);
           evidence.checks.rerollSweep = presenceSweep(c);
-          const resolved = await soonOnPage(cGm.chromium.page, async () =>
-            (await cDriver.stateRef.get()).get('status') === 'resolved', 60_000);
-          const audit = (await c.db.doc(`sessions/${c.sessionId}/wolfAttackState/current/audit/wolf-finalized-2`).get()).data();
-          check('rerollRecordedUnavailableAfterSweep', resolved &&
-            audit?.boardingRerollAvailability?.aegis?.status === 'unavailable', audit?.boardingRerollAvailability ?? null);
           for (const engine of ['chromium', 'webkit']) {
             check(`rerollWaitClears-${engine}`, await soonOnPage(cGm[engine].page,
               async () => (await cGm[engine].page.locator(REROLL).count()) === 0, 60_000));
           }
+          // Any later boarding choice (a Pallas reroll, a facilitator ruling) is answered as at the table.
+          await boardOthers(true);
+          const resolved = await soonOnPage(cGm.chromium.page, async () =>
+            (await cDriver.stateRef.get()).get('status') === 'resolved', 60_000);
+          const audit = (await c.db.doc(`sessions/${c.sessionId}/wolfAttackState/current/audit/wolf-finalized-2`).get()).data();
+          check('rerollRecordedUnavailableAfterSweep', resolved &&
+            audit?.boardingRerollAvailability?.aegis?.status === 'unavailable',
+            { availability: audit?.boardingRerollAvailability ?? null, status: (await cDriver.stateRef.get()).get('status') });
         }
         evidence.browserErrors = { ...(evidence.browserErrors ?? {}), [`c${attempt}-eo`]: eoC.errors,
           [`c${attempt}-gm-chromium`]: cGm.chromium.errors, [`c${attempt}-gm-webkit`]: cGm.webkit.errors };
