@@ -2029,3 +2029,97 @@ describe('#645 the starting discovery projections', () => {
     }
   });
 });
+
+// #645 SP-S1, SP-S2: the start's navigation read and the berths its publication uses.
+describe('#645 the start\'s navigation authority and starting berths', () => {
+  beforeEach(() => mock.reset());
+
+  async function castingSession(prefix: string) {
+    const ownerUid = `${prefix}-owner`;
+    const instanceId = `${prefix}-bridge`;
+    const created = await createSession.run(request({
+      requestId: `${prefix}-create`, playerCount: 12, expansion: 'base', capybaraEnabled: true,
+    }, ownerUid));
+    const sessionId = (created.session as Record<string, unknown>).id as string;
+    const joinCode = (created.session as Record<string, unknown>).joinCode as string;
+    const sessionPath = `sessions/${sessionId}`;
+    await joinSession.run(request({ joinCode, displayName: 'Owner' }, ownerUid));
+    await elevateToGm.run(request({ sessionId, targetUid: ownerUid }, ownerUid));
+    await loginGmAccess.run(request({ password: 'bananasplit' }, ownerUid));
+    await claimGmInstance.run(request({ sessionId, instanceId, name: `${prefix} bridge`, deviceLabel: 'Test' }, ownerUid));
+    await confirmSetup.run(request({
+      sessionId, instanceId, requestId: `${prefix}-confirm`, expectedSetupRevision: 0,
+      playerCount: 12, chartId: 'A', expansion: 'base', turnLimit: 8, dioneEnabled: true, capybaraEnabled: true,
+      activeRoleIds: recommendedRoleIds(12),
+    }, ownerUid));
+    const assign = async (requestId: string, targetUid: string, roleId: string) => {
+      const assigned = await assignRole.run(request({
+        sessionId, instanceId, requestId, targetUid, roleId,
+      }, ownerUid)) as { setupRevision: number };
+      await claimSeat.run(request({
+        sessionId, seatId: roleId, requestId: `${requestId}-seat`, expectedSetupRevision: assigned.setupRevision,
+      }, targetUid));
+    };
+    const start = (requestId: string) => startGame.run(request({
+      sessionId, instanceId, requestId,
+      expectedSetupRevision: (read(sessionPath) as StoredDocument).setupRevision as number,
+    }, ownerUid));
+    return { ownerUid, instanceId, sessionId, joinCode, sessionPath, assign, start };
+  }
+
+  it('refuses the start over a malformed navigation authority, changes nothing, and commits the same request after repair', async () => {
+    const s = await castingSession('navrefuse');
+    await joinSession.run(request({ joinCode: s.joinCode, displayName: 'p1' }, 'navrefuse-p1'));
+    await s.assign('navrefuse-a1', 'navrefuse-p1', 'icebreaker-miner');
+    const navigationPath = `${s.sessionPath}/serverState/navigation`;
+    const navigation = read(navigationPath) as StoredDocument;
+    mock.documents.set(navigationPath, { ...navigation, missionExploredCoordinatesByUid: 'malformed' });
+    const rateLimitPath = `${s.sessionPath}/serverState/callableRateLimit-${callableRateLimitDocumentId({
+      callableName: 'startGame', sessionId: s.sessionId, uid: s.ownerUid,
+    })}`;
+    const before = stateSnapshot([rateLimitPath]);
+
+    await expect(s.start('navrefuse-start')).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Start blocked: navigation.',
+    });
+    expect(stateSnapshot([rateLimitPath])).toBe(before);
+    expect((read(s.sessionPath) as StoredDocument).phase).toBe('casting');
+    expect(read(`sessionStartRequests/${s.sessionId}_navrefuse-start`)).toBeUndefined();
+    expect(read(`${s.sessionPath}/commandReceipts/navrefuse-start`)).toBeUndefined();
+
+    mock.documents.set(navigationPath, navigation);
+    await expect(s.start('navrefuse-start')).resolves.toMatchObject({ status: 'committed', currentTurn: 1 });
+    expect((read(`${s.sessionPath}/playerDiscoveries/navrefuse-p1`) as StoredDocument).shipId).toBe('icebreaker');
+  });
+
+  it('starts a session with no navigation document, from the legacy session fields', async () => {
+    const s = await castingSession('navmissing');
+    await joinSession.run(request({ joinCode: s.joinCode, displayName: 'p1' }, 'navmissing-p1'));
+    await s.assign('navmissing-a1', 'navmissing-p1', 'icebreaker-miner');
+    mock.documents.delete(`${s.sessionPath}/serverState/navigation`);
+
+    await expect(s.start('navmissing-start')).resolves.toMatchObject({ status: 'committed', currentTurn: 1 });
+    expect((read(`${s.sessionPath}/playerDiscoveries/navmissing-p1`) as StoredDocument).shipId).toBe('icebreaker');
+  });
+
+  it('publishes a player recast before the start with their final ship, not the casting berth', async () => {
+    const s = await castingSession('recastpub');
+    for (const uid of ['recastpub-p1', 'recastpub-p2']) {
+      await joinSession.run(request({ joinCode: s.joinCode, displayName: uid }, uid));
+    }
+    await s.assign('recastpub-a1', 'recastpub-p1', 'shepherd-scientist');
+    await joinSession.run(request({ joinCode: s.joinCode, displayName: 'Third' }, 'recastpub-p3'));
+    const groupPath = `${s.sessionPath}/fleetGroups/fleet-1`;
+    expect((read(groupPath) as StoredDocument).memberShipIds).toEqual({ 'recastpub-p1': 'shepherd' });
+    await releaseRole.run(request({
+      sessionId: s.sessionId, instanceId: s.instanceId, requestId: 'recastpub-r1', targetUid: 'recastpub-p1',
+    }, s.ownerUid));
+    await s.assign('recastpub-b1', 'recastpub-p1', 'quellon-explorer');
+    await s.assign('recastpub-a2', 'recastpub-p2', 'dione-president');
+
+    await expect(s.start('recastpub-start')).resolves.toMatchObject({ currentTurn: 1 });
+    expect((read(`${s.sessionPath}/playerDiscoveries/recastpub-p1`) as StoredDocument).shipId).toBe('quellon');
+    expect((read(`${s.sessionPath}/playerDiscoveries/recastpub-p2`) as StoredDocument).shipId).toBe('dione');
+    expect((read(`${s.sessionPath}/playerDiscoveries/recastpub-p3`) as StoredDocument).shipId).toBeUndefined();
+  });
+});

@@ -806,4 +806,34 @@ describe('#645 a re-role within the member\'s own group', () => {
     );
     expect(projectionShipId()).toBe('aegis');
   });
+
+  // SP-S3: an extra ship's captain crews the core ship the craft is docked at.
+  it('berths an unsplit fleet\'s extra-ship captain on the craft\'s docked host', async () => {
+    rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1', 'player-1'],
+      memberShipIds: { 'player-1': 'aegis' } }]);
+    mock.session = { ...mock.session, smallShipStates: { gorgoneion: {
+      id: 'gorgoneion', hostShipId: 'dione', dockingRevision: 1, population: 1_000, unrest: 0,
+      cycle: { step: 0, revision: 0, results: {}, charges: [] },
+    } } };
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'unsplit-craft-rerole',
+      targetUid: 'player-1', replacementRoleId: 'gorgoneion-captain', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'sessions/s1/fleetGroups/fleet-1' }),
+      expect.objectContaining({ memberShipIds: { 'player-1': 'dione' } }),
+    );
+    expect(projectionShipId()).toBe('dione');
+  });
+
+  // SP-N2: a berth is written only into a group that lists the member, or the record stops parsing.
+  it('writes no berth into a group that does not list the member', async () => {
+    rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1'] }]);
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'nonmember-rerole',
+      targetUid: 'player-1', replacementRoleId: 'vip-host', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update.mock.calls.filter(([ref]) =>
+      String((ref as { path: string }).path).startsWith('sessions/s1/fleetGroups/'))).toEqual([]);
+  });
 });
