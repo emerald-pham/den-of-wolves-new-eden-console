@@ -182,20 +182,22 @@ export default function TurnPhaseCoordinator() {
  * A Wolf attack declaration restricts the airspace and publishes its `wolf-attack:<cycle>` ticker
  * entry in the same session write; every later lift publishes a newer airspace entry. The attack
  * view that locks this console is a separate document and can arrive after that snapshot, so the
- * console reads the declaration from the session it already holds (#530). While the cycle's latest
- * airspace entry is the declaration's, the server's attack hold would refuse the handoff.
+ * console reads the declaration from the session it already holds (#530). Until a newer lift
+ * entry for the cycle follows the declaration's, the server's attack hold would refuse the handoff;
+ * a later "restricted" broadcast does not end it.
  */
 function declarationHoldsAirspace(session: GameSession | null, turn: number): boolean {
   const ticker = session?.fleetTicker;
   if (!ticker) return false;
-  const airspaceEntry = new RegExp(
-    `^(?:airspace:${turn}:(?:restricted|lifted)|wolf-attack:${turn}|wolf-attack-airspace-reopened:${turn})$`);
-  let latest: FleetTickerMessage | undefined;
+  const lift = new RegExp(`^(?:airspace:${turn}:lifted|wolf-attack-airspace-reopened:${turn})$`);
+  let declared: FleetTickerMessage | undefined;
+  let lifted: FleetTickerMessage | undefined;
   for (const message of [ticker.current, ...ticker.queued, ...ticker.draining]) {
-    if (message?.source === 'automatic' && airspaceEntry.test(message.sourceId ?? '') &&
-      (!latest || message.sequence > latest.sequence)) latest = message;
+    if (message?.source !== 'automatic') continue;
+    if (message.sourceId === `wolf-attack:${turn}` && (!declared || message.sequence > declared.sequence)) declared = message;
+    if (lift.test(message.sourceId ?? '') && (!lifted || message.sequence > lifted.sequence)) lifted = message;
   }
-  return latest?.sourceId === `wolf-attack:${turn}`;
+  return !!declared && (!lifted || declared.sequence > lifted.sequence);
 }
 
 /**
