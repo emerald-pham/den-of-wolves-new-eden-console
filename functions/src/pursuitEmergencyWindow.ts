@@ -139,13 +139,18 @@ const SPLIT_FLEET_RULING_PAUSE =
  * and parts may not communicate (Facilitator's Guide, "Other adjudications"), so it
  * names no ships and no pursuit emergency (655-A-parity). The paused part reads its
  * own marker in its member projection.
+ *
+ * `outsidePausedPart` is for a caller that has read the window's own parts and knows
+ * the action is outside the paused part (#660): it gets the split pause whatever the
+ * stored list holds.
  */
 export function requirePursuitEmergencyWindowAbsent(
   session: Pick<DocumentSnapshot, 'get'>,
+  outsidePausedPart = false,
 ): void {
   const marker = pursuitEmergencyWindowMarker(session);
   if (!marker) return;
-  const fleetSplit = pursuitEmergencyPausedShipIds(session) !== undefined;
+  const fleetSplit = outsidePausedPart || pursuitEmergencyPausedShipIds(session) !== undefined;
   // The whole fleet is the part at risk only while it is unsplit, so only then
   // does the refusal follow the window's status.
   const offered = !fleetSplit && marker.status === 'offered';
