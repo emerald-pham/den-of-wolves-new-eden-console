@@ -38,6 +38,8 @@ interface Props {
    * and lowered the part's pursuit, because this ship is still in the caught system.
    */
   readonly emergencyDestinations?: readonly EmergencyJumpDestination[] | undefined;
+  /** #665 N7: the list is the crew's own, so unexplored systems show the usual reduction. */
+  readonly emergencyDestinationsFromCrewChart?: boolean;
   readonly presentationOnly?: boolean | undefined;
   readonly demoMode?: boolean | undefined;
 }
@@ -85,6 +87,7 @@ export default function JumpDriveConsole({
   pursuitValue,
   pursuitEmergencyWindowStatus,
   emergencyDestinations,
+  emergencyDestinationsFromCrewChart = false,
   presentationOnly = false,
   demoMode = false,
 }: Props) {
@@ -472,6 +475,7 @@ export default function JumpDriveConsole({
           <p>
             Pursuit after an emergency jump // this ship is still at pursuit 10. Each system shows the pursuit
             {' '}this ship would be at after an emergency jump there.
+            {emergencyDestinationsFromCrewChart && ' Unexplored systems show the usual reduction.'}
           </p>
           {lockedDestinationPursuit !== undefined && (
             <p className="jump-drive__emergency-pursuit-locked">

@@ -33,6 +33,7 @@ import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { wolfAttackHoldsFleet } from '@/lib/wolfAttackFleetHold';
 import AdmiralDirectiveWorkspace from './AdmiralDirectives';
 import AegisFighterWingExchangePanel from './AegisFighterWingExchangePanel';
+import { emergencyJumpConsoleDestinations } from '@/lib/emergencyJumpConsoleDestinations';
 
 interface Props {
   readonly roleId: string | undefined;
@@ -103,9 +104,8 @@ function SystemCard({
           ? { lastFailureRequestId: jumpState.lastFailureRequestId } : {})}
         {...(pursuitValue === undefined ? {} : { pursuitValue })}
         pursuitEmergencyWindowStatus={session?.pursuitEmergencyWindow?.status}
-        emergencyDestinations={session?.playerDiscovery?.shipId === 'aegis'
-          ? session.playerDiscovery.emergencyJumpDestinations
-          : session?.pursuitEmergencyDestinations?.aegis}
+        emergencyDestinations={emergencyJumpConsoleDestinations(session, 'aegis')?.destinations}
+        emergencyDestinationsFromCrewChart={emergencyJumpConsoleDestinations(session, 'aegis')?.fromCrewChart === true}
         demoMode={session?.singlePlayerDemo !== undefined}
       />}
       <dl>

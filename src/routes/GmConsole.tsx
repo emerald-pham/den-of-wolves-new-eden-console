@@ -26,6 +26,7 @@ import PursuitTracker from '@/components/PursuitTracker';
 import { pursuitSiteRuleForShip } from '@/data/pursuit';
 import JumpFailureAdjudicationPanel from '@/components/JumpFailureAdjudicationPanel';
 import PursuitEmergencyWindowPanel from '@/components/PursuitEmergencyWindowPanel';
+import { shipForRole } from '../../functions/src/crewAccess';
 import LiveChangeRegion from '@/components/LiveChangeRegion';
 import DecisionAttribution from '@/components/DecisionAttribution';
 import RoleConsoleTemplate from '@/components/RoleConsoleTemplate';
@@ -5574,7 +5575,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
           sessionSnapshotFreshness === 'server' && connection === 'live',
         )} window={session?.pursuitEmergencyWindowAuthority}
           destinations={session?.pursuitEmergencyDestinations} shipFleetGroupIds={session?.shipFleetGroupIds}
-          shipJumpStates={session?.shipJumpStates} />
+          shipJumpStates={session?.shipJumpStates}
+          crewedShipIds={allPlayers.flatMap((player) => {
+            const shipId = player.role !== 'gm' && isCurrentActivePlayer(player)
+              ? shipForRole(player.activeConsoleRoleId) : undefined;
+            return shipId ? [shipId] : [];
+          })} />
       </aside>
       {dradisModalOpen && createPortal(
         <>
