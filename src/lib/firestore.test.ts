@@ -2697,6 +2697,94 @@ it('opens no further listen when the Press holder\'s restarted listen after the 
   }
 });
 
+// #671 review S1: a real Press holder is a member, so the session (and the
+// start of play) reaches them only through the current-member read feed.
+function pressMemberFeed() {
+  const listeners = captureBriefListeners();
+  let phase = 'lobby';
+  const call = vi.fn().mockImplementation(async () => ({ data: {
+    type: 'current-member-session', sessionId: 's1', actorUid: 'u1', groupId: 'fleet-1',
+    connectionGeneration: 1, assignedRoleId: null, activeConsoleRoleId: 'press-officer',
+    session: { ...sessionData(8), phase, currentTurn: phase === 'lobby' ? 0 : 1,
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis'], craftIds: [] },
+      shuttleDockings: [], shuttleVisitLog: [] },
+  } }));
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  const onSession = vi.fn();
+  const onRoleBrief = vi.fn();
+  const onError = vi.fn();
+  const stop = subscribeSessionState('s1', 'u1', {
+    sessionReadAudience: 'member', onSession, onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(),
+    onRoleBrief, onError,
+  });
+  // Each server player snapshot drives one member read; wait for its reply.
+  const memberRead = async (lastSeenAt: string) => {
+    const delivered = onSession.mock.calls.length;
+    listeners.player({ fleetGroupId: 'fleet-1', connectionGeneration: 1, assignedRoleId: null,
+      activeConsoleRoleId: 'press-officer', lastSeenAt });
+    await vi.waitFor(() => expect(onSession.mock.calls.length).toBeGreaterThan(delivered));
+    expect(onSession).toHaveBeenLastCalledWith(expect.objectContaining({ phase }));
+  };
+  const restore = () => {
+    stop();
+    vi.mocked(httpsCallable).mockReset();
+    listeners.restoreDoc();
+  };
+  return { ...listeners, call, onRoleBrief, onError, memberRead, restore,
+    startGame: () => { phase = 'active'; } };
+}
+
+it('delivers a member Press holder\'s brief when the member feed shows the game started, with one restarted listen', async () => {
+  const feed = pressMemberFeed();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  try {
+    await feed.memberRead('t0');
+    // Nothing is dealt in the lobby, so the rules refuse the own-brief listen.
+    feed.latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(feed.onRoleBrief).toHaveBeenLastCalledWith(null);
+    await feed.memberRead('t1');
+    const listensBeforeStart = feed.all(briefPath).length;
+
+    // startGame deals the brief; the next member read carries the active phase.
+    feed.startGame();
+    await feed.memberRead('t2');
+    expect(feed.all(briefPath).length).toBe(listensBeforeStart + 1);
+    feed.latest(briefPath)?.next(feed.brief('press-officer', 'Press Officer'));
+    expect(feed.onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({
+      assignmentUid: 'u1', roleId: 'press-officer',
+    }));
+
+    // Later member reads leave the live listener alone.
+    await feed.memberRead('t3');
+    await feed.memberRead('t4');
+    expect(feed.all(briefPath).length).toBe(listensBeforeStart + 1);
+    expect(feed.onError).toHaveBeenCalledTimes(1);
+  } finally {
+    feed.restore();
+  }
+});
+
+it('opens no further listen when a member Press holder\'s restarted listen after the start is refused', async () => {
+  const feed = pressMemberFeed();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  try {
+    await feed.memberRead('t0');
+    feed.latest(briefPath)?.fail({ code: 'permission-denied' });
+    const listensBeforeStart = feed.all(briefPath).length;
+    feed.startGame();
+    await feed.memberRead('t1');
+    expect(feed.all(briefPath).length).toBe(listensBeforeStart + 1);
+
+    // Refused under the state that is still current: no loop, and no error.
+    feed.latest(briefPath)?.fail({ code: 'permission-denied' });
+    for (const lastSeenAt of ['t2', 't3', 't4', 't5']) await feed.memberRead(lastSeenAt);
+    expect(feed.all(briefPath).length).toBe(listensBeforeStart + 1);
+    expect(feed.onError).toHaveBeenCalledTimes(1);
+  } finally {
+    feed.restore();
+  }
+});
+
 it('hydrates a reciprocal Friend role without exposing the partner UID to unrelated projections', () => {
   const { callbacks } = captureSessionListener();
   const onPrivateLoyalty = vi.fn();
