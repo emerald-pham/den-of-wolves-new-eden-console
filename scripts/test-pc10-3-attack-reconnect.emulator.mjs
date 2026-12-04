@@ -299,8 +299,21 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
       assert.equal(peerState.status, 403, 'The peer is denied the private attack state.');
       assert.equal(peerAudit.status, 403, 'The peer is denied the EO lock receipt.');
       assert.equal(peerAudience.status, 200, 'Positive control: the peer reads the public attack audience.');
-      assert.doesNotMatch(peerAudience.body, /hitSlots|rangeDecisions|"lock"|aegis-missile-launchers-long/,
-        'The public audience carries no EO dice.');
+      // #659 E5 (risk reviews D3 and D4): after the use/pass lock, the attacked part reads
+      // the locked AEGIS faces in the member view's `lockedDice`. Everything else the EO
+      // holds (hit slots, range decisions, the lock receipt) stays private.
+      assert.doesNotMatch(peerAudience.body, /hitSlots|rangeDecisions|"lock"/,
+        'The public audience carries none of the EO\'s private dice state.');
+      const audienceFields = JSON.parse(peerAudience.body).fields ?? {};
+      const lockedRanges = (audienceFields.lockedDice?.arrayValue?.values ?? []).map(entry => entry.mapValue?.fields ?? {});
+      const lockedLong = lockedRanges.find(entry => entry.range?.stringValue === 'long');
+      const lockedLongActions = (lockedLong?.dice?.arrayValue?.values ?? [])
+        .map(die => die.mapValue?.fields?.actionId?.stringValue);
+      assert.deepEqual(lockedLongActions, ['aegis-missile-launchers-long'],
+        'After the lock, the attacked part reads the locked Long Range launch.');
+      const outsideLockedDice = Object.fromEntries(Object.entries(audienceFields).filter(([name]) => name !== 'lockedDice'));
+      assert.doesNotMatch(JSON.stringify(outsideLockedDice), /aegis-missile-launchers-long/,
+        'The locked launch appears only among the locked faces.');
       evidence.checks.peerDeniedPrivateDiceAfterReconnect = true;
 
       // Story 41: the peer drops while the attack is at Long Range; its cached stage is withdrawn.
