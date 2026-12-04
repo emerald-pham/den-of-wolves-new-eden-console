@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import type * as FirestoreModule from './firestore';
 
 const reopen = vi.hoisted(() => vi.fn());
 vi.mock('firebase/auth', () => ({ signInAnonymously: vi.fn().mockResolvedValue(undefined) }));
@@ -12,7 +13,7 @@ vi.mock('./firebase', () => ({
   functions: vi.fn(() => ({ kind: 'functions' })),
 }));
 vi.mock('./firestore', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./firestore')>(),
+  ...await importOriginal<typeof FirestoreModule>(),
   reopenRoleBriefAfterPressClaim: reopen,
 }));
 

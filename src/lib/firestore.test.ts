@@ -2759,6 +2759,16 @@ it('opens no brief listen on a Press claim for a player with no brief assignment
     expect(all(briefPath).length).toBe(uncastListens);
     stop();
 
+    // A Press claim in the lobby deals nothing, so it reopens nothing.
+    stop = subscribeBriefOnly(vi.fn(), onError);
+    latest('sessions/s1')?.next(pressSessionSnapshot('lobby', 100));
+    listeners.player({ assignedRoleId: null, activeConsoleRoleId: 'press-officer' });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    const lobbyListens = all(briefPath).length;
+    reopenRoleBriefAfterPressClaim();
+    expect(all(briefPath).length).toBe(lobbyListens);
+    stop();
+
     // A holder whose reopened listen is refused again (nothing was dealt) waits for the next claim.
     stop = refusedAfterTheStart(vi.fn(), onError, listeners, { assignedRoleId: null, activeConsoleRoleId: 'press-officer' });
     const listens = all(briefPath).length;
