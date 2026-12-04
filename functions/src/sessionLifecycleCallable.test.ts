@@ -7,6 +7,7 @@ import {
 } from './sessionLifecycle';
 import { ROLE_IDS, recommendedRoleIds } from './roleConfiguration';
 import { REPLACEMENT_ROLE_CATALOG } from './replacementRoles';
+import { COMMON_ROLE_RULES } from './roleBriefs';
 
 type StoredDocument = Record<string, unknown>;
 
@@ -1304,6 +1305,155 @@ describe('presence lease', () => {
       dispatches: [{ id: 'dispatch-1', text: 'SNN // Earlier copy' }],
       revision: 3,
     });
+  });
+});
+
+// #671 S2: only startGame dealt a press-officer brief, so a Press claimed
+// after the start (a late joiner, an uncast player, a re-claim after a release
+// or departure, or a claim after the GM turned the Press off and on) left the
+// holder with no brief. The claim now deals the same generic brief the start
+// deals, and no loyalty.
+describe('a Press claimed after the start', () => {
+  const PRESS_BRIEF_PATH = 'sessions/s1/roleBriefs/u1';
+
+  function startedSession(fields: StoredDocument = {}) {
+    const roster = rosterForRole('admiral');
+    session({
+      phase: 'active', currentTurn: 2, pressEnabled: true, pressHolderUid: null,
+      playerCount: roster.length, activeRoleIds: [...roster], setupRevision: 4,
+      expansion: 'base', turnPhase: ACTIVE_TURN_PHASE,
+      ...fields,
+    });
+  }
+
+  it('deals the claimant the Press Officer brief the start deals, and no loyalty', async () => {
+    startedSession();
+    player();
+    mock.setRejectReadsAfterWrite(true);
+
+    await expect(refreshPresence.run(request({
+      sessionId: 's1', activeConsoleRoleId: 'press-officer',
+    }))).resolves.toEqual({ sessionId: 's1' });
+
+    expect(read('sessions/s1')?.pressHolderUid).toBe('u1');
+    expect(read(PRESS_BRIEF_PATH)).toEqual({
+      type: 'role-brief',
+      sessionId: 's1',
+      assignmentUid: 'u1',
+      visibleToUids: ['u1'],
+      roleId: 'press-officer',
+      roleName: 'Press Officer',
+      vesselName: 'SNN Press Shuttle',
+      text: expect.stringContaining('SNN shuttle'),
+      commonRules: COMMON_ROLE_RULES,
+      ownedCraftIds: ['snn-press-shuttle'],
+      setupRevision: 4,
+    });
+    // A player keeps whatever loyalty they hold; none is dealt mid-game.
+    expect(read('sessions/s1/secrets/loyalty-u1')).toBeUndefined();
+    expect(read('sessions/s1/loyaltyCensus/current')).toBeUndefined();
+  });
+
+  // Base-versus-fixed characterization: briefing was added beside lobby after
+  // review (N3); the start overwrites any brief, so only a started game deals.
+  it.each(['lobby', 'casting', 'briefing'])('deals no brief for a Press claimed in %s, which the start deals', async (phase) => {
+    startedSession({ phase, currentTurn: 0, turnPhase: null });
+    player();
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+
+    expect(read('sessions/s1/players/u1')).toMatchObject({ activeConsoleRoleId: 'press-officer' });
+    expect(read(PRESS_BRIEF_PATH)).toBeUndefined();
+  });
+
+  it('keeps the brief already dealt when the holder claims the Press again', async () => {
+    startedSession();
+    player();
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+    expect(read(PRESS_BRIEF_PATH)).toMatchObject({ roleId: 'press-officer', setupRevision: 4 });
+    put(PRESS_BRIEF_PATH, { ...read(PRESS_BRIEF_PATH), text: 'DEALT_ONCE' });
+    put('sessions/s1', { ...read('sessions/s1'), setupRevision: 5 });
+    // The mock stores the server timestamp as a marker; keep the holder's lease live.
+    put('sessions/s1/players/u1', {
+      ...read('sessions/s1/players/u1'), lastSeenAt: mock.Timestamp.fromDate(NOW),
+    });
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+
+    expect(read(PRESS_BRIEF_PATH)).toMatchObject({
+      roleId: 'press-officer', text: 'DEALT_ONCE', setupRevision: 4,
+    });
+  });
+
+  it('deals each claimant only their own brief, and nothing to a player refused the Press', async () => {
+    startedSession();
+    player();
+    livePlayer('u2');
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+    const holderBrief = read(PRESS_BRIEF_PATH);
+    // The mock stores the server timestamp as a marker; keep the holder's lease live.
+    put('sessions/s1/players/u1', {
+      ...read('sessions/s1/players/u1'), lastSeenAt: mock.Timestamp.fromDate(NOW),
+    });
+
+    // Another player cannot take the Press, or a brief, while it is held.
+    await expect(refreshPresence.run(request({
+      sessionId: 's1', activeConsoleRoleId: 'press-officer',
+    }, 'u2'))).rejects.toMatchObject({ code: 'already-exists' });
+    expect(read('sessions/s1/roleBriefs/u2')).toBeUndefined();
+
+    // Once the holder releases it, the next claimant is dealt their own brief;
+    // the former holder's brief stays theirs alone.
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: null }));
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }, 'u2'));
+
+    expect(read('sessions/s1')?.pressHolderUid).toBe('u2');
+    expect(read('sessions/s1/roleBriefs/u2')).toMatchObject({
+      roleId: 'press-officer', assignmentUid: 'u2', visibleToUids: ['u2'],
+    });
+    expect(read(PRESS_BRIEF_PATH)).toEqual(holderBrief);
+    expect(read('sessions/s1/secrets/loyalty-u2')).toBeUndefined();
+  });
+
+  // Base-versus-fixed characterization (review SF1, mutant M1b): the deal goes
+  // to the caller, never to the session's recorded holder. Base deals nothing.
+  it('deals the claimant their own brief when taking over from a lapsed holder, and leaves that holder\'s brief alone', async () => {
+    startedSession({ pressHolderUid: 'u2' });
+    player();
+    // The recorded holder's connection lapsed without a disconnect call.
+    livePlayer('u2', { activeConsoleRoleId: 'press-officer', connected: false });
+    const lapsedBrief = {
+      type: 'role-brief', sessionId: 's1', assignmentUid: 'u2', visibleToUids: ['u2'],
+      roleId: 'press-officer', text: 'DEALT_AT_START', setupRevision: 3,
+    };
+    put('sessions/s1/roleBriefs/u2', lapsedBrief);
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+
+    expect(read('sessions/s1')?.pressHolderUid).toBe('u1');
+    expect(read('sessions/s1/players/u2')).toMatchObject({ activeConsoleRoleId: null });
+    expect(read(PRESS_BRIEF_PATH)).toMatchObject({
+      roleId: 'press-officer', assignmentUid: 'u1', visibleToUids: ['u1'], setupRevision: 4,
+    });
+    expect(read('sessions/s1/roleBriefs/u2')).toEqual(lapsedBrief);
+    expect(read('sessions/s1/secrets/loyalty-u1')).toBeUndefined();
+  });
+
+  // Base-versus-fixed characterization (review SF1, mutant M6): a Capybara
+  // game's late brief carries the Capybara common rules. Base deals nothing.
+  it('deals a late Press Officer in a Capybara game the Capybara common rules', async () => {
+    const roster = recommendedRoleIds(20);
+    startedSession({ expansion: 'capybara', playerCount: roster.length, activeRoleIds: [...roster] });
+    player();
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'press-officer' }));
+
+    const brief = read(PRESS_BRIEF_PATH);
+    expect(brief).toMatchObject({ roleId: 'press-officer', assignmentUid: 'u1' });
+    expect(brief?.commonRules).toBe(
+      `${COMMON_ROLE_RULES} In the Capybara expansion, Wolf targeting uses a d8: 7 targets Capybara and 8 is rerolled; Scrap is a Capybara-only resource used by its ship and shuttles.`,
+    );
   });
 });
 
