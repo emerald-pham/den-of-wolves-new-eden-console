@@ -7943,9 +7943,11 @@ body {
   line-height: 1.5;
 }
 
+/* 14px at the default text size; rem, so both return links grow with a player's
+   enlarged text (ticket 617). */
 .role-brief-screen .session-mode__back,
 .role-brief-screen .role-brief__return {
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 /* Crisis selection must shrink inside the phone-width facilitator panel. */
