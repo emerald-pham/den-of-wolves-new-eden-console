@@ -36777,7 +36777,9 @@ function wolfBoardingProtocolSnapshot(
     rollsLocked: rawLocked !== undefined,
     diceCounts,
     ...(executiveOfficers[0] ? { aegisRerollActorUid: executiveOfficers[0].id } : {}),
-    ...(pallas ? { pallasRerollActorUid: pallas.holderUid } : {}),
+    // #596 (596-A3): the Pallas is the Executive Officer role's craft; an operator whose seat the
+    // server opened after their lease lapsed is not waited for at its reroll either.
+    ...(pallas && !lapsedOperatorUids.has(pallas.holderUid) ? { pallasRerollActorUid: pallas.holderUid } : {}),
     rerollChoices,
     ...(typeof commanderRulingRequiredTarget === 'string' ? { commanderRulingRequiredTarget } : {}),
     ...(isRecord(commanderRuling) ? { commanderRuling: {
