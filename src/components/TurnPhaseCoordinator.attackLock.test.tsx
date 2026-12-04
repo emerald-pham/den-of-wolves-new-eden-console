@@ -187,3 +187,16 @@ it('keeps holding the airspace when a reconnect restarts the attack view', async
   expect(transport.subscribe).toHaveBeenCalledTimes(2);
   expect(transport.begin).not.toHaveBeenCalled();
 });
+
+// #530: the server's airspace broadcast can add a newer "restricted" entry after the declaration's
+// entry. Only a lift ends the declaration's hold.
+it('keeps holding when a newer restricted airspace entry follows the declaration', async () => {
+  await openThenReRestrict(true);
+  const session = useSessionStore.getState().session;
+  if (!session?.fleetTicker?.current) throw new Error('Expected the declaration ticker.');
+  const restricted = { ...session.fleetTicker.current, id: 'ticker-4', sequence: 4, sourceId: 'airspace:2:restricted' };
+  await act(async () => { useSessionStore.getState().setSession({ ...session, fleetTicker: {
+    ...session.fleetTicker!, nextSequence: 5, queued: [restricted] } }); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(1);
+});
