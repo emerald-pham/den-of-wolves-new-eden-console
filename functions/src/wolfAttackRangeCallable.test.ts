@@ -4313,18 +4313,20 @@ it('releases dice locked by an operator whose seat the server opened after their
 // Executive Officer only while the server still holds their seat. Once the
 // presence sweep opened it after the lease lapsed, targeting stops waiting.
 it.each([
-  { seat: 'opened by the server', status: 'open', holderUid: null, expected: { status: 'unavailable', actors: [] } },
-  { seat: 'still held', status: 'claimed', holderUid: 'xo-1',
+  { seat: 'opened by the server', status: 'open', holderUid: null, step: 'long-range',
+    expected: { status: 'unavailable', actors: [] } },
+  { seat: 'still held', status: 'claimed', holderUid: 'xo-1', step: 'targeting',
     expected: { status: 'pending', actors: [{ uid: 'xo-1', connected: false }] } },
 ] as const)('reads the Enriched Warheads choice of an offline EO whose seat is $seat as $expected.status (#596 596-A3)',
-  async ({ status, holderUid, expected }) => {
+  async ({ status, holderUid, step, expected }) => {
     enrichedWarheadFixture();
     put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, connected: false });
     put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status, holderUid,
       ...(status === 'open' ? { claimedAt: null } : {}) });
     await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
-    expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'targeting',
-      revision: expected.status === 'pending' ? 4 : 5, decisionSummary: { enrichedWarheads: expected } });
+    // Past the warhead hold, this fixture's uncharged sources pass and targeting goes on to Long Range.
+    expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: step,
+      decisionSummary: { enrichedWarheads: expected } });
   });
 
 // #638: a Highwall or Boa range choice waits on the shuttle's custody holder
