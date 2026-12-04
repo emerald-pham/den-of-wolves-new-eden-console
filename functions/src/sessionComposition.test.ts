@@ -1978,3 +1978,54 @@ describe('#645 an in-game berth that differs from the role ship', () => {
     expect(movedBerth()).toBe('shepherd');
   });
 });
+
+// CB-O1: the start publishes every player's starting projection, so each cast player can read their
+// ship's navigation from cycle 1 without waiting for another member's join, resume or command.
+describe('#645 the starting discovery projections', () => {
+  beforeEach(() => mock.reset());
+
+  it('names each cast player\'s ship as soon as the game starts', async () => {
+    const ownerUid = 'starting-owner';
+    const instanceId = 'starting-bridge';
+    const created = await createSession.run(request({
+      requestId: 'starting-create', playerCount: 12, expansion: 'base', capybaraEnabled: true,
+    }, ownerUid));
+    const sessionId = (created.session as Record<string, unknown>).id as string;
+    const joinCode = (created.session as Record<string, unknown>).joinCode as string;
+    const sessionPath = `sessions/${sessionId}`;
+    await joinSession.run(request({ joinCode, displayName: 'Owner' }, ownerUid));
+    await elevateToGm.run(request({ sessionId, targetUid: ownerUid }, ownerUid));
+    await loginGmAccess.run(request({ password: 'bananasplit' }, ownerUid));
+    await claimGmInstance.run(request({
+      sessionId, instanceId, name: 'Starting bridge', deviceLabel: 'Test',
+    }, ownerUid));
+    for (const uid of ['starting-p1', 'starting-p2']) {
+      await joinSession.run(request({ joinCode, displayName: uid }, uid));
+    }
+    await confirmSetup.run(request({
+      sessionId, instanceId, requestId: 'starting-confirm', expectedSetupRevision: 0,
+      playerCount: 12, chartId: 'A', expansion: 'base', turnLimit: 8, dioneEnabled: true, capybaraEnabled: true,
+      activeRoleIds: recommendedRoleIds(12),
+    }, ownerUid));
+    for (const [uid, roleId] of [['starting-p1', 'icebreaker-miner'], ['starting-p2', 'shepherd-scientist']] as const) {
+      const assigned = await assignRole.run(request({
+        sessionId, instanceId, requestId: `starting-assign-${uid}`, targetUid: uid, roleId,
+      }, ownerUid)) as { setupRevision: number };
+      await claimSeat.run(request({
+        sessionId, seatId: roleId, requestId: `starting-seat-${uid}`, expectedSetupRevision: assigned.setupRevision,
+      }, uid));
+    }
+
+    await expect(startGame.run(request({
+      sessionId, instanceId, requestId: 'starting-start',
+      expectedSetupRevision: (read(sessionPath) as StoredDocument).setupRevision as number,
+    }, ownerUid))).resolves.toMatchObject({ currentTurn: 1 });
+
+    for (const [uid, shipId] of [['starting-p1', 'icebreaker'], ['starting-p2', 'shepherd']] as const) {
+      expect(read(`${sessionPath}/playerDiscoveries/${uid}`)).toMatchObject({
+        groupId: 'fleet-1', shipId, pursuitValue: 2,
+        fleetGroupVesselIds: expect.arrayContaining(['icebreaker', 'shepherd']),
+      });
+    }
+  });
+});
