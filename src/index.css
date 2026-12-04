@@ -8224,6 +8224,8 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   .gm-fleet-resource-ship__header h3 { font-size: min(0.72rem, 4.5vw); }
   .gm-fleet-resource-ship__note { margin: min(0.75rem, 12px); }
   .gm-fleet-resource-ship__note label { font-size: min(0.72rem, 5vw); }
+  /* The crew-note hint and crew-reads lines are never larger than the note's label (ticket 617). */
+  .gm-fleet-resource-ship__note p { font-size: min(0.875rem, 5vw); }
   .gm-fleet-resource-ship__category { font-size: min(0.58rem, 3.5vw); }
   .gm-console .small-ship-operations__card { padding: min(1rem, 16px); }
   .gm-console .small-ship-operations__card h3 { font-size: min(1rem, 6.5vw); }
