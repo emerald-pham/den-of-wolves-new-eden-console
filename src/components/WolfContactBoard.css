@@ -25,3 +25,12 @@
 .wolf-contact-board li[data-destroyed='true'] { color: var(--cic-muted); }
 .wolf-contact-board__effect { color: var(--cic-cyan); }
 .wolf-contact-board--dice li { color: var(--cic-cyan); }
+
+/* At 200% text on a 320px phone, STRIKECARRIER and BATTLESTATION stay whole: on phones each card's
+   text and insets stop at their default size on a 320px phone, as the results list does (ticket 617). */
+@media (max-width: 520px) {
+  .wolf-contact-board li {
+    padding: min(0.5rem, 8px) min(0.65rem, 10.4px);
+    font-size: min(0.875rem, 4.375vw);
+  }
+}

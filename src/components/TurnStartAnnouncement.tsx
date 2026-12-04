@@ -40,13 +40,69 @@ function isLiveDialogFocus(element: Element | null): boolean {
   return isLiveFocus(element) && Boolean(element?.closest('[role="dialog"], [role="alertdialog"]'));
 }
 
-/** Give focus to the routed screen's heading, as a landmark, when nothing else can take it. */
+/** A modal dialog still usable above the hold, such as the code of conduct, outside the hold itself. */
+function liveModalOutside(layout: Element | null): boolean {
+  return [...document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')]
+    .some((modal) => modal.isConnected && !modal.closest('[inert]') && !layout?.contains(modal));
+}
+
+/** Inside the viewport and, where the browser can tell, not covered by the header or the ticker. */
+function isOnScreen(element: HTMLElement): boolean {
+  const box = element.getBoundingClientRect();
+  if (box.height <= 0 || box.top < 0 || box.bottom > innerHeight) return false;
+  const hit = document.elementFromPoint?.(box.left + box.width / 2, box.top + box.height / 2);
+  return hit === undefined || element.contains(hit);
+}
+
+/**
+ * Give focus to the routed screen's heading, as a landmark, when nothing else can take it: the
+ * first heading on screen, so the page does not jump; otherwise the first heading, brought into view.
+ * Panels above the routed screen can then mount, unmount and mount again as the connection settles
+ * (the fleet workspace hides while the snapshot is not live, issue 666). The page body is pinned at
+ * full height, so follow DOM changes as well as resizes: whenever the heading leaves the screen, in
+ * either direction, bring it back, until the reader acts or scrolls, focus moves, or the heading has
+ * stayed put for a few seconds.
+ */
 function focusConsoleLandmark(): void {
-  const landmark = [...document.querySelectorAll<HTMLElement>('main h1, main h2'), ...document.querySelectorAll<HTMLElement>('main')]
-    .find((element) => isLiveFocus(element));
+  const candidates = [...document.querySelectorAll<HTMLElement>('main h1, main h2'), ...document.querySelectorAll<HTMLElement>('main')]
+    .filter(isLiveFocus);
+  const landmark = candidates.find((element) => element.matches('h1, h2') && isOnScreen(element)) ?? candidates[0];
   if (!landmark) return;
   if (!landmark.hasAttribute('tabindex')) landmark.setAttribute('tabindex', '-1');
   landmark.focus({preventScroll: true});
+  const top = () => landmark.getBoundingClientRect().top;
+  // Where the follow last saw or put the page: the page scroll and the heading's place in the document.
+  let seen = {y: NaN, at: NaN};
+  const look = () => { seen = {y: scrollY, at: top() + scrollY}; };
+  const laidOutAgain = () => Math.abs(top() + scrollY - seen.at) > 1;
+  let settled: ReturnType<typeof setTimeout> | undefined;
+  const check = () => {
+    if (document.activeElement !== landmark) return stop();
+    const moved = Number.isNaN(seen.at) || laidOutAgain();
+    if (!isOnScreen(landmark)) landmark.scrollIntoView?.({block: 'center'});
+    look();
+    if (moved) { clearTimeout(settled); settled = setTimeout(stop, 3000); }
+  };
+  // A scroll the follow did not make, with the layout unchanged, is the reader's (find-in-page, a
+  // screen reader, a scrollbar drag): the page is theirs from then on.
+  const scrolled = () => {
+    if (laidOutAgain()) check();
+    else if (Math.abs(scrollY - seen.y) > 1) stop();
+  };
+  const inputs = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
+  const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(check);
+  const resizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);
+  const longest = setTimeout(stop, 15000);
+  function stop(): void {
+    mutations?.disconnect(); resizes?.disconnect(); clearTimeout(settled); clearTimeout(longest);
+    for (const input of inputs) removeEventListener(input, stop, true);
+    removeEventListener('scroll', scrolled);
+  }
+  mutations?.observe(document.body, {childList: true, subtree: true});
+  resizes?.observe(document.body);
+  for (const input of inputs) addEventListener(input, stop, true);
+  addEventListener('scroll', scrolled);
+  check();
 }
 
 /** As claimGmInstance refuses: a member seated or cast at a core station plays it, not the facilitator. */
@@ -232,6 +288,7 @@ export default function TurnStartAnnouncement() {
         (selectGmAccessAuthenticated(state) && !holdsCoreStation(state.me))))
     ));
   const snapshotFresh = useSessionStore((state) => state.sessionSnapshotFreshness === 'server');
+  const stationHeld = useSessionStore((state) => holdsCoreStation(state.me));
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState('');
   const clearButton = useRef<HTMLButtonElement>(null);
@@ -322,14 +379,17 @@ export default function TurnStartAnnouncement() {
     const active = document.activeElement;
     if (!focusBeforeHold.current && !(active && layout?.contains(active))) focusBeforeHold.current = active ?? document.body;
     const focusHold = () => (canClearBriefing ? clearButton.current : holdNotice.current)?.focus();
-    if (!isLiveDialogFocus(active)) {
+    // WebKit does not focus a clicked checkbox or button, so focus can sit on the page body while
+    // a modal such as the code of conduct is still open: keep waiting until that modal closes.
+    if (!isLiveDialogFocus(active) && !liveModalOutside(layout)) {
       if (!(active && layout?.contains(active))) focusHold();
       return;
     }
     const observer = new MutationObserver(() => {
       const current = document.activeElement;
       if (current && layout?.contains(current)) { observer.disconnect(); return; }
-      if (isLiveDialogFocus(current) || isLiveFocus(current)) return;
+      if (isLiveDialogFocus(current) || liveModalOutside(layout)) return;
+      if (isLiveFocus(current)) return;
       observer.disconnect();
       focusHold();
     });
@@ -378,7 +438,7 @@ export default function TurnStartAnnouncement() {
       <div ref={holdLayout} className={heldAt ? 'turn-interstitial-layout' : undefined}>
       {heldAt && canClearBriefing && <CycleBriefingClearanceView online={connection === 'live' && snapshotFresh} clearing={clearing}
         error={clearError} buttonRef={clearButton} onClear={() => void clearBriefing()} />}
-      {heldAt && !canClearBriefing && <CycleBriefingHoldNotice noticeRef={holdNotice} />}
+      {heldAt && !canClearBriefing && <CycleBriefingHoldNotice noticeRef={holdNotice} stationHeld={stationHeld} />}
       {activeTransmission && (
         <FleetTransmission
           key={transmissionKey!}
