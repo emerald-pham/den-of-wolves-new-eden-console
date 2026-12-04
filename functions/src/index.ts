@@ -24982,8 +24982,9 @@ export const startSinglePlayerDemo = onCall<{
       );
     }
     const marker = { status: 'active' as const, finalCycle: 1 as const };
-    // A demo is usually started by a lone non-GM player, and only the GM can clear a
-    // briefing hold, so the demo's transmission plays and releases itself.
+    // A demo is usually started by a lone player with no facilitator device. The server
+    // accepts a clear from any member, but consoles show the clear control only to
+    // facilitator devices (#666), so the demo's transmission plays and releases itself.
     const airspaceClosureHandled = false;
     const holdBriefingForFacilitator = false;
     const result = advanceTurnInTransaction(
