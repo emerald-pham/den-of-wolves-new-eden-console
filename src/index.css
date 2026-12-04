@@ -4018,7 +4018,7 @@ body {
 }
 .pursuit-emergency-window button:disabled { cursor: not-allowed; opacity: 0.58; }
 
-/* #665: each reachable system and the pursuit an emergency jump there would leave the
+/* Issue 665: each reachable system and the pursuit an emergency jump there would leave the
    ship at, grouped by that pursuit. Coordinates wrap at their separators. */
 .pursuit-emergency-window__ship { display: grid; gap: 0.35rem; }
 .pursuit-emergency-window__ship h3 { margin: 0; font-size: 0.78rem; letter-spacing: 0.06em; }
