@@ -2334,6 +2334,64 @@ describe('jump refusals during a split fleet\'s pursuit emergency (#655 N1)', ()
   });
 });
 
+// #660 AC2: the window's own parts (`groupIds`) decide which part is paused, whether or not
+// the facilitator-only root list of its ships is stored. A legacy window has no list, and a
+// malformed list is unreadable; neither may give the other part the paused part's lines.
+describe('jump refusals during a split fleet\'s pursuit emergency with no readable paused list (#660)', () => {
+  const legacySplitWindow = (
+    status: 'awaiting-gm-decision' | 'offered',
+    storedList: string[] | undefined,
+  ) => {
+    mock.pursuitGroups = { 'fleet-1': 10, 'fleet-2': 4 };
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: [] },
+    ];
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status, cycle: 1,
+      navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+    };
+    mock.pursuitEmergencyPausedShipIds = storedList;
+  };
+
+  it.each([
+    ['no list', undefined, 'awaiting-gm-decision', false],
+    ['no list', undefined, 'awaiting-gm-decision', true],
+    ['no list', undefined, 'offered', false],
+    ['no list', undefined, 'offered', true],
+    ['a malformed list', ['aegis', 'not-a-ship'], 'offered', false],
+    ['a malformed list', ['aegis', 'not-a-ship'], 'offered', true],
+  ] as const)('gives the other part the generic split pause with %s %j (window %s, emergency %s)',
+    async (_label, storedList, status, emergency) => {
+      legacySplitWindow(status, storedList ? [...storedList] : undefined);
+      mock.grantedShipId = 'dione';
+      const refusal = await jumpShip.run(request({
+        ...data, shipId: 'dione', requestId: `legacy-other-part-${storedList ? 'malformed' : 'none'}-${status}-${emergency}`,
+        destination: '5143', ...(emergency ? { emergency: true } : {}),
+      })).then(() => undefined, (error: unknown) => error);
+
+      expect(refusal).toMatchObject({
+        code: 'failed-precondition',
+        message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+        details: expect.objectContaining({ commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true }),
+      });
+      expect(JSON.stringify(refusal)).not.toMatch(/pursuit|emergency|facilitator offer|AEGIS|aegis|offered|awaiting/i);
+      expect(mock.update).not.toHaveBeenCalled();
+    });
+
+  it('still tells the paused part only the offered emergency jump is allowed with no list', async () => {
+    legacySplitWindow('offered', undefined);
+    mock.grantedShipId = 'aegis';
+    await expect(jumpShip.run(request({
+      ...data, requestId: 'legacy-paused-part-plain-jump-offered', destination: '5143',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'Jump actions are paused until pursuit drops below 10. Only the offered emergency jump is allowed.',
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+});
+
 it('still refuses a second ordinary jump in the same cycle', async () => {
   mock.jumpStates = { aegis: { lastJumpTurn: 1 } };
 
