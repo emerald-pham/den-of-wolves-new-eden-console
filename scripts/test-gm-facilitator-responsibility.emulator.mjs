@@ -15,8 +15,9 @@
 // third GM picks the orphaned lane up.
 //
 // Browser part, in Chromium and in WebKit: a facilitator in the ordinary app
-// (join, local emulator GM authorization, Join as GM) holds both lanes, hands
-// main to an HTTP helper with its own control, and the helper leaves. The
+// (join, local emulator GM authorization, Join as GM) holds both lanes, shares
+// main with an HTTP helper and then hands it off, with its own controls, and the
+// helper leaves. The
 // console then offers Pick up main facilitator, fitted at narrow phone, wide
 // desktop and short landscape, and picking it up shows both lanes HELD.
 // GM_RESPONSIBILITY_WEBKIT_EXECUTABLE overrides the WebKit build.
@@ -39,6 +40,7 @@ import { enterReconnectRow, repository } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/test-gm-facilitator-responsibility.emulator.mjs';
 // Playwright's own WebKit build for this checkout's Playwright, unless GM_RESPONSIBILITY_WEBKIT_EXECUTABLE names another.
+const LISTEN_CHANNEL_NOISE_LIMIT = 4;
 const WEBKIT_EXECUTABLE = process.env.GM_RESPONSIBILITY_WEBKIT_EXECUTABLE ??
   join(homedir(), 'Library/Caches/ms-playwright/webkit-2336/pw_run.sh');
 
@@ -211,6 +213,14 @@ if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) 
       const ownBoard = instances.getByLabel('Browser facilitator facilitator responsibilities');
       await helperBoard.getByText('MAIN FACILITATOR // AVAILABLE').waitFor({ timeout: 60_000 });
       await ownBoard.getByText('MAIN FACILITATOR // HELD').waitFor();
+      // Share in the real shell first (restored after #672's lane review S3), then hand off.
+      const share = instances.getByRole('button', { name: 'Share main facilitator', exact: true });
+      await share.focus();
+      await page.keyboard.press('Enter');
+      await helperBoard.getByText('MAIN FACILITATOR // HELD').waitFor({ timeout: 30_000 });
+      await ownBoard.getByText('MAIN FACILITATOR // HELD').waitFor();
+      assert.deepEqual((await db.doc(`sessions/${uiSessionId}/gmInstances/helper`).get()).get('responsibilities'), ['main'],
+        `${engine}: the shared lane is stored on the helper instance.`);
       const handOff = instances.getByRole('button', { name: 'Hand off main facilitator', exact: true });
       await handOff.focus();
       await page.keyboard.press('Enter');
@@ -251,7 +261,9 @@ if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) 
         `${engine}: the sole facilitator now holds both lanes.`);
       assert.equal((await db.doc(`sessions/${uiSessionId}`).get()).get('setupRevision'), revisionBefore + 1);
       const responses = facilitator.callableResponses.filter((entry) => entry.name === 'setFacilitatorResponsibility');
-      assert.deepEqual(responses.map((entry) => entry.httpStatus), [200, 200], `${engine}: hand-off and pickup answered without error.`);
+      assert.deepEqual(responses.map((entry) => entry.httpStatus), [200, 200, 200], `${engine}: share, hand-off and pickup answered without error.`);
+      assert.equal(await page.getByRole('alert').filter({ hasText: /responsibilit|lane|internal/i }).count(), 0,
+        `${engine}: no responsibility alert.`);
       for (const viewport of viewports) {
         await page.setViewportSize(viewport);
         await ownBoard.scrollIntoViewIfNeeded();
@@ -263,9 +275,14 @@ if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) 
       // That is transport noise, kept in the evidence; any other page error fails the run.
       const listenChannelNoise = (message) => engine === 'webkit' &&
         /\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message);
+      // Every run so far saw two; a burst would mean the console is churning its listeners.
+      const noise = facilitator.errors.filter(listenChannelNoise);
+      evidence.listenChannelNoiseMessages = [...(evidence.listenChannelNoiseMessages ?? []), ...noise];
       assert.deepEqual(facilitator.errors.filter((message) => !listenChannelNoise(message)), [], `${engine}: no page errors.`);
+      assert.ok(noise.length <= LISTEN_CHANNEL_NOISE_LIMIT,
+        `${engine}: ${noise.length} recycled listen-channel reports exceed ${LISTEN_CHANNEL_NOISE_LIMIT}.`);
       evidence.engines[engine] = { layout, httpStatuses: responses.map((entry) => entry.httpStatus),
-        listenChannelNoise: facilitator.errors.filter(listenChannelNoise).length };
+        listenChannelNoise: noise.length };
       await facilitator.close();
       facilitator = undefined;
       await browser.close();
