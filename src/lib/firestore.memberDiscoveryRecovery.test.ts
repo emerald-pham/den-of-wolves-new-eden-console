@@ -192,3 +192,92 @@ it('re-sends the group candidate names after a failed member read recovers on th
   await vi.waitFor(() => expect(fresh).toBe(true));
   expect(shown).toMatchObject({ candidateReveals: [{ code: 'N', title: 'New Eden candidate // Kepler Verge' }] });
 });
+
+// The re-send above is only ever the discovery listener's newest event, and only while that event was a fresh
+// server projection for the current actor.
+function feedWithFailingRead() {
+  const reply = { data: { type: 'current-member-session', sessionId: 'recovery', actorUid: 'eo', groupId: 'fleet-1',
+    connectionGeneration: 2, assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer',
+    session: { name: 'Recovery', joinCode: 'ABCD', ownerUid: 'gm', phase: 'active', currentTurn: 1,
+      createdAt: '2026-10-04T12:00:00.000Z', updatedAt: '2026-10-04T12:01:00.000Z',
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis'], craftIds: [] }, shuttleDockings: [], shuttleVisitLog: [] } } };
+  let failNextRead = false;
+  const call = vi.fn(() => {
+    if (!failNextRead) return Promise.resolve(reply);
+    failNextRead = false;
+    return Promise.reject(Object.assign(new Error('unavailable'), { code: 'functions/unavailable' }));
+  });
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  let shown: PlayerDiscoveryProjection | null | undefined;
+  let fresh = false;
+  const onError = vi.fn(() => { shown = undefined; });
+  stop = subscribeSessionState('recovery', 'eo', { sessionReadAudience: 'member', onSession: vi.fn(),
+    onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError,
+    onPlayerDiscovery: next => { if (fresh) shown = next; },
+    onSessionFreshness: next => { fresh = next; if (!next) shown = undefined; } });
+  return {
+    shown: () => shown,
+    // A heartbeat's read fails, then the next heartbeat's read brings the view back.
+    blipAndRecover: async () => {
+      const errors = onError.mock.calls.length;
+      failNextRead = true;
+      publish('players/eo', actor);
+      await vi.waitFor(() => expect(onError.mock.calls.length).toBe(errors + 1));
+      const reads = call.mock.calls.length;
+      publish('players/eo', actor);
+      await vi.waitFor(() => expect(call.mock.calls.length).toBeGreaterThan(reads));
+      await vi.waitFor(() => expect(fresh).toBe(true));
+    },
+  };
+}
+const named = { ...discovery, candidateReveals: [{ code: 'N', title: 'New Eden candidate // Kepler Verge' }] };
+
+it('does not re-send candidate names the discovery listener has since reported only from its cache', async () => {
+  const feed = feedWithFailingRead();
+  publish('players/eo', actor);
+  publish('playerDiscoveries/eo', named);
+  await vi.waitFor(() => expect(feed.shown()).toMatchObject({ candidateReveals: [{ code: 'N' }] }));
+
+  publish('playerDiscoveries/eo', named, true);
+  await feed.blipAndRecover();
+  expect(feed.shown()?.candidateReveals ?? []).toEqual([]);
+  publish('playerDiscoveries/eo', { ...named, revision: 4 });
+  expect(feed.shown()).toMatchObject({ revision: 4, candidateReveals: [{ code: 'N' }] });
+});
+
+it('does not re-send candidate names from before the member was revoked and returned', async () => {
+  const feed = feedWithFailingRead();
+  publish('players/eo', actor);
+  publish('playerDiscoveries/eo', named);
+  await vi.waitFor(() => expect(feed.shown()).toMatchObject({ candidateReveals: [{ code: 'N' }] }));
+
+  publish('players/eo', { ...actor, connected: false });
+  publish('players/eo', actor);
+  await feed.blipAndRecover();
+  expect(feed.shown()?.candidateReveals ?? []).toEqual([]);
+  publish('playerDiscoveries/eo', { ...named, revision: 4 });
+  expect(feed.shown()).toMatchObject({ revision: 4, candidateReveals: [{ code: 'N' }] });
+});
+
+it('does not re-send candidate names the discovery listener was since refused', async () => {
+  const feed = feedWithFailingRead();
+  publish('players/eo', actor);
+  publish('playerDiscoveries/eo', named);
+  await vi.waitFor(() => expect(feed.shown()).toMatchObject({ candidateReveals: [{ code: 'N' }] }));
+
+  subscriptions.get('sessions/recovery/playerDiscoveries/eo')!.error?.({ code: 'permission-denied' });
+  await feed.blipAndRecover();
+  expect(feed.shown()?.candidateReveals ?? []).toEqual([]);
+});
+
+it('does not re-send candidate names from before the member moved group and back', async () => {
+  const feed = feedWithFailingRead();
+  publish('players/eo', actor);
+  publish('playerDiscoveries/eo', named);
+  await vi.waitFor(() => expect(feed.shown()).toMatchObject({ candidateReveals: [{ code: 'N' }] }));
+
+  publish('players/eo', { ...actor, fleetGroupId: 'fleet-2' });
+  publish('players/eo', actor);
+  await feed.blipAndRecover();
+  expect(feed.shown()?.candidateReveals ?? []).toEqual([]);
+});
