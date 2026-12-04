@@ -4399,6 +4399,16 @@ export function subscribeSessionState(
           }
           // The first is reported, as the same expected refusal (#666).
           onError('expected-refusal');
+          // The first listen starts before any player snapshot, so its refusal
+          // may predate the assignment a snapshot has shown since. When that
+          // assignment is one the server deals a brief with, listen once more
+          // under it (#670 N7). That listen's own refusal is attributed to the
+          // assignment it started for, so this cannot loop.
+          if (subscribed && currentSessionSubscriptionToken === subscriptionToken &&
+              generation === roleBriefListenerGeneration && listenAssignment === undefined &&
+              roleBriefPlayer !== undefined && assignmentHoldsBrief(roleBriefPlayer)) {
+            startRoleBriefListener();
+          }
           return;
         }
         onError();
@@ -4415,6 +4425,13 @@ export function subscribeSessionState(
   // refused listen restarts once when the start deals the brief.
   let roleBriefSessionInPlay = false;
   let roleBriefPlayer: Player | undefined;
+  // Whether the server deals this assignment a brief: a cast or replacement
+  // role held with current role authority, or the Press once play starts. A
+  // lobby joiner, a facilitator or a player awaiting re-role has none.
+  const assignmentHoldsBrief = (player: Player) => player.role === 'player' &&
+    player.replacementStatus == null &&
+    Boolean(player.assignedRoleId || player.replacementRoleId ||
+      (roleBriefSessionInPlay && pressHolderBriefRoleId(player)));
   const restartRoleBriefListenerForAssignment = (player: Player) => {
     roleBriefPlayer = player;
     currentRoleBriefAssignment = [
