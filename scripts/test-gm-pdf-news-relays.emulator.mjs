@@ -180,13 +180,16 @@ if (await enterReconnectRow({ script, kind: 'gm-pdf-news-relays' })) {
         // Nothing, such as the cycle briefing, sits over the listed relay.
         const relayItem = listed.getByRole('listitem').first();
         await relayItem.scrollIntoViewIfNeeded();
+        // Scroll and measure in one step: modules above can still grow while the console settles.
         const covered = await relayItem.evaluate((item) => {
+          item.scrollIntoView({ block: 'center' });
           const { x, y, width, height } = item.getBoundingClientRect();
           const top = document.elementFromPoint(x + width / 2, y + Math.min(height / 2, 12));
           return top && (item === top || item.contains(top)) ? null : (top?.outerHTML ?? 'nothing').slice(0, 160);
         });
         assert.equal(covered, null, `${engine} ${viewport.name}: the listed relay is not covered.`);
         layout.push({ viewport: viewport.name, record: box, overflow });
+        await relayItem.evaluate((item) => item.scrollIntoView({ block: 'center' }));
         const path = join(directory, `relay-record-${engine}-${viewport.name}.png`);
         await page.screenshot({ path });
         evidence.screenshots.push(path);
