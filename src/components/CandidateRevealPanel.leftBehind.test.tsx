@@ -44,3 +44,18 @@ it('keeps an acknowledged message from returning after a retry or reconnect', as
   show(crew('left-behind'));
   expect(screen.queryByRole('region', { name: 'Left behind at the Ancient Jump Ring' })).not.toBeInTheDocument();
 });
+
+// #645 N3, characterization (base-versus-fixed): an ended role sees no part's candidates, but its own
+// left-behind result is about them, not the part, so the notice still shows. This passes on the fix and
+// pins the `return leftBehind` branch of the ended-role check against a regression to `return null`.
+it.each([
+  ['the Wolf Commander', { replacementRoleId: 'wolf-commander' as const, replacementStatus: null }],
+  ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' as const }],
+])('still tells a left-behind member who is now %s, without the part\'s candidates', (_state, fields) => {
+  render(<MemoryRouter>
+    <CandidateRevealPanel session={session} player={{ ...crew('left-behind'), ...fields }} sessionSnapshotFreshness="server" />
+  </MemoryRouter>);
+
+  expect(screen.getByRole('region', { name: 'Left behind at the Ancient Jump Ring' })).toHaveTextContent(/your ship stayed behind/i);
+  expect(screen.getAllByRole('region')).toHaveLength(1);
+});
