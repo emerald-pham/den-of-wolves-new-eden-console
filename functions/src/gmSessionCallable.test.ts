@@ -817,6 +817,55 @@ describe('GM instance ownership', () => {
     expect(mock.set).not.toHaveBeenCalled();
   });
 
+  // #672 review S1: a facilitator lane another live GM holds changes hands only through that holder. A GM who
+  // does not hold it cannot share it or hand it to anyone, itself included, and nothing is written.
+  it.each(['share', 'handoff'] as const)('refuses a %s of a lane another live GM holds by a GM who does not hold it, without writing', async (mode) => {
+    session({ phase: 'lobby', setupRevision: 0, configurationLocked: false });
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    instance('bridge', 'u1', { responsibilities: ['main', 'assistant'], responsibility: 'main' });
+    instance('tablet', 'u2', { responsibilities: [] });
+    mock.state.firestoreSnapshotShape = true;
+    mock.update.mockClear();
+    mock.set.mockClear();
+
+    await expect(setFacilitatorResponsibility.run(request({
+      sessionId: 's1', instanceId: 'tablet', targetInstanceId: 'tablet', responsibility: 'main',
+      requestId: `responsibility-takeover-${mode}`, expectedSetupRevision: 0, mode,
+    }, 'u2'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the facilitator holding this lane can share or hand it off.',
+    });
+
+    expect(read('sessions/s1/gmInstances/bridge')).toMatchObject({ responsibilities: ['main', 'assistant'] });
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ responsibilities: [] });
+    expect(read('sessions/s1')).toMatchObject({ setupRevision: 0 });
+    expect(read(`sessions/s1/commandReceipts/responsibility-takeover-${mode}`)).toBeUndefined();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  // #672 review S1 and S3: a lane whose holder has left has no live holder, so any live GM may pick it up.
+  // Bridge handed main to Tablet, then Tablet's lease lapsed: Bridge takes main back by sharing it to itself.
+  it('lets a GM pick up a lane whose holder is no longer live', async () => {
+    session({ phase: 'lobby', setupRevision: 3, configurationLocked: false });
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm', connected: false });
+    player('u3', { role: 'gm' });
+    instance('bridge', 'u1', { responsibilities: ['assistant'], responsibility: 'assistant' });
+    instance('tablet', 'u2', { connected: false, responsibilities: ['main'], responsibility: 'main' });
+    instance('wing', 'u3', { responsibilities: [] });
+    mock.state.firestoreSnapshotShape = true;
+
+    const reply = await setFacilitatorResponsibility.run(request({
+      sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'bridge', responsibility: 'main',
+      requestId: 'responsibility-orphan-pickup', expectedSetupRevision: 3, mode: 'share',
+    })) as { status: string; setupRevision: number; responsibilities: string[]; coverage: unknown };
+    expect(reply).toMatchObject({ status: 'committed', setupRevision: 4,
+      coverage: { main: ['bridge'], assistant: ['bridge'] } });
+    expect([...reply.responsibilities].sort()).toEqual(['assistant', 'main']);
+    expect([...read('sessions/s1/gmInstances/bridge')!.responsibilities as string[]].sort()).toEqual(['assistant', 'main']);
+  });
+
   it('does not assign an optional lane to a stale GM instance', async () => {
     session({ phase: 'lobby', setupRevision: 0, configurationLocked: false });
     player('u1', { role: 'gm' });
