@@ -789,6 +789,34 @@ describe('GM instance ownership', () => {
     });
   });
 
+  // #672 review S2, base-versus-fixed characterization: the casting window is this callable's only phase
+  // gate (the terminal freeze exempts it for that reason). Once setup is locked or play has begun, a GM's
+  // lane change is refused and nothing is written: no lane, no revision, no receipt.
+  it.each([
+    ['configuration is locked', { phase: 'lobby', configurationLocked: true }],
+    ['play has begun', { phase: 'active', configurationLocked: false }],
+  ])('refuses a responsibility change outside the casting window when %s, without writing', async (_label, fields) => {
+    session({ setupRevision: 0, ...fields });
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    instance('bridge', 'u1', { responsibilities: ['main', 'assistant'], responsibility: 'main' });
+    instance('tablet', 'u2', { responsibilities: [] });
+    mock.update.mockClear();
+    mock.set.mockClear();
+
+    await expect(setFacilitatorResponsibility.run(request({
+      sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'tablet', responsibility: 'main',
+      requestId: 'responsibility-outside-casting', expectedSetupRevision: 0, mode: 'share',
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: 'Casting is locked after setup begins.' });
+
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ responsibilities: [] });
+    expect(read('sessions/s1')).toMatchObject({ setupRevision: 0 });
+    expect(read('sessions/s1/commandReceipts/responsibility-outside-casting')).toBeUndefined();
+    expect(read('sessions/s1/gmResponsibilityRequests/responsibility-outside-casting')).toBeUndefined();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
   it('does not assign an optional lane to a stale GM instance', async () => {
     session({ phase: 'lobby', setupRevision: 0, configurationLocked: false });
     player('u1', { role: 'gm' });
