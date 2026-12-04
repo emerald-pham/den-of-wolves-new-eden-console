@@ -172,7 +172,8 @@ async function checkPassenger(page, label) {
   await navigationTab.click();
   const status = page.locator('.ship-navigation-workspace [role="status"]').filter({ hasText: 'You are aboard' });
   await status.first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => undefined);
-  const statusText = (await status.count()) > 0 ? (await status.first().innerText()).replace(/\s+/g, ' ').trim() : '';
+  // The console status style sets the line in capitals; compare the words, not the rendering case.
+  const statusText = (await status.count()) > 0 ? ((await status.first().textContent()) ?? '').replace(/\s+/g, ' ').trim() : '';
   if (statusText !== ABOARD_COPY) throw new Error(`${label}: the aboard line reads "${statusText}".`);
   const log = page.getByRole('region', { name: 'Shepherd ship log' });
   if (!(await log.isVisible())) throw new Error(`${label}: the Shepherd ship log is not shown.`);
