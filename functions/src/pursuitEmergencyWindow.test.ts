@@ -78,6 +78,33 @@ describe('pursuit emergency pause admission (#655)', () => {
   });
 });
 
+// #660 AC2: a legacy window stores no paused list, and a malformed list is unreadable. The
+// session root still says the fleet is split (its ticker keeps one stream per part), so the
+// refusal, which reaches members of every part, may not fall back to the whole-fleet lines.
+describe('pursuit emergency pause on a split fleet with no readable paused list (#660)', () => {
+  const splitTicker = {
+    split: { salt: 'split-salt', sequence: 0, parts: { 'fleet-1': {}, 'fleet-2': {} } },
+  };
+
+  it.each([
+    ['no list', 'offered', undefined],
+    ['no list', 'awaiting-gm-decision', undefined],
+    ['a malformed list', 'offered', ['aegis', 'not-a-ship']],
+  ] as const)('holds every part with the generic split pause given %s (window %s)', (_label, status, storedList) => {
+    const error = refusal({
+      pursuitEmergencyWindow: { ...marker, status }, fleetTicker: splitTicker,
+      ...(storedList ? { pursuitEmergencyPausedShipIds: [...storedList] } : {}),
+    });
+    expect(error).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+      details: { commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true },
+    });
+    expect((error as { details: Record<string, unknown> }).details).not.toHaveProperty('windowStatus');
+    expect((error as Error).message).not.toMatch(/emergency|offer|pursuit/i);
+  });
+});
+
 // Review 9 S1: the protected window may name the caught ships held at pursuit 10 by an
 // emergency jump to the Level 5 Planet. Only fleet ships, listed once each, are accepted.
 describe('the protected window\'s held-at-limit ships (#665 review 9 S1)', () => {
