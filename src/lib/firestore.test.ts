@@ -2558,6 +2558,39 @@ it('opens no further listen when a player awaiting re-role has their restarted b
   }
 });
 
+// Characterization test added at the #670 round-2 review (N8): an error that
+// arrives late from a superseded brief listener belongs to no current listen.
+it('ignores a late error from a superseded brief listener', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(onRoleBrief, onError);
+    player({ assignedRoleId: null });
+    const superseded = latest(briefPath);
+    superseded?.fail({ code: 'permission-denied' });
+    player({ assignedRoleId: 'shepherd-scientist' });
+    const live = latest(briefPath);
+    live?.next(brief('shepherd-scientist', 'Scientist'));
+    const listens = all(briefPath).length;
+
+    superseded?.fail({ code: 'permission-denied' });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({ roleId: 'shepherd-scientist' }));
+    // Nothing was marked broken: a later assignment change leaves the live
+    // listener alone, and it still delivers.
+    player({ assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null });
+    expect(all(briefPath).length).toBe(listens);
+    live?.next(brief('wolf-commander', 'Wolf Commander'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({ roleId: 'wolf-commander' }));
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
 it('hydrates a reciprocal Friend role without exposing the partner UID to unrelated projections', () => {
   const { callbacks } = captureSessionListener();
   const onPrivateLoyalty = vi.fn();
