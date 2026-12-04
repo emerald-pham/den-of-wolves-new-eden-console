@@ -4488,3 +4488,59 @@ test('the facilitator\'s pursuit emergency window shows its pursuit 10 destinati
   assert.ok(checked > 0, 'the window shows a pursuit 10 label');
   assert.deepEqual(problems, [], problems.join('\n'));
 });
+
+// n3: the facilitator's emergency window and the Jump Drive list the same destinations in one
+// colour scheme: amber pursuit labels, cyan coordinates, and the pursuit 10 label in red in both.
+const DIONE_EMERGENCY_DESTINATIONS = {...DIONE_EMERGENCY, name: 'dione-emergency-destinations',
+  live: {session: {...DIONE_EMERGENCY.live.session,
+    playerDiscovery: {...EMERGENCY_DISCOVERY, emergencyJumpDestinations: POLISH_DESTINATIONS}}}};
+
+async function destinationColours(page, within) {
+  return page.evaluate((within) => {
+    const token = (name) => {
+      const probe = document.createElement('span');
+      probe.style.color = `var(${name})`;
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    };
+    const list = document.querySelector(`${within} .emergency-destinations`);
+    if (!list) return null;
+    const colour = (selector) => { const element = list.querySelector(selector); return element && getComputedStyle(element).color; };
+    return {amber: token('--cic-amber'), cyan: token('--cic-cyan'),
+      label: colour('.emergency-destinations__row[data-at-limit="false"] dt'),
+      value: colour('.emergency-destinations__row[data-at-limit="false"] dd'),
+      limitLabel: colour('.emergency-destinations__row[data-at-limit="true"] dt'),
+      limitValue: colour('.emergency-destinations__row[data-at-limit="true"] dd')};
+  }, within);
+}
+
+test('the facilitator\'s emergency window and the Jump Drive list emergency destinations in one colour scheme, pursuit 10 in red in both (#617)', async () => {
+  let gm;
+  let ship;
+  await withConsolePage(GM_EMERGENCY_WINDOW, PHONE, async (page) => {
+    await applyLiveState(page, GM_EMERGENCY_WINDOW.live);
+    await page.locator('section[aria-label="Pursuit emergency decision"] .emergency-destinations').first().waitFor({state: 'visible', timeout: 10_000});
+    gm = await destinationColours(page, 'section[aria-label="Pursuit emergency decision"]');
+  }, {rootFontSize: '16px'});
+  await withConsolePage(DIONE_EMERGENCY_DESTINATIONS, PHONE, async (page) => {
+    await applyLiveState(page, DIONE_EMERGENCY_DESTINATIONS.live);
+    const list = page.locator('.jump-drive .emergency-destinations');
+    await list.first().waitFor({state: 'visible', timeout: 10_000});
+    await list.first().scrollIntoViewIfNeeded();
+    await page.locator('.jump-drive__emergency-pursuit').screenshot({path: `${EVIDENCE}/jump-drive-destinations-390-root16.png`});
+    ship = await destinationColours(page, '.jump-drive');
+  }, {rootFontSize: '16px'});
+  const problems = [];
+  for (const [where, colours] of [['emergency window', gm], ['Jump Drive', ship]]) {
+    if (!colours) { problems.push(`the ${where} shows no destination list`); continue; }
+    if (colours.label !== colours.amber) problems.push(`${where}: pursuit labels are ${colours.label}, not amber ${colours.amber}`);
+    if (colours.value !== colours.cyan || colours.limitValue !== colours.cyan) {
+      problems.push(`${where}: coordinates are ${colours.value} and ${colours.limitValue}, not cyan ${colours.cyan}`);
+    }
+    if (!colours.limitLabel || colours.limitLabel === colours.label) problems.push(`${where}: the pursuit 10 label is not marked (${colours.limitLabel})`);
+  }
+  if (gm && ship && gm.limitLabel !== ship.limitLabel) problems.push(`the pursuit 10 label is ${gm.limitLabel} in the window and ${ship.limitLabel} on the Jump Drive`);
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
