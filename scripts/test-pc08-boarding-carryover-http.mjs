@@ -168,10 +168,14 @@ try {
   await maintenance(2);
   await launchHostMaintenance(2);
   let smallRevision = 0;
+  // #530: the Captain feeds the Gorgoneion level 2 food and water from the docked AEGIS (5 food and
+  // 3 water; AEGIS holds 5 and 4 here). The +12 ration bonus keeps the two-d6 unrest roll at 14 or
+  // more, so unrest rises by at most 1 from 0 and a riot roll (1 or more) cannot skip the
+  // force-field charge this proof needs. At level 1 a low unrest roll could skip it at random.
   for (const action of ['begin', 'rations', 'unrest', 'riot', 'reactor', 'end']) {
     const result = await command(captain, 'runSmallShipMaintenance', { smallShipId: 'gorgoneion', action,
       requestId: randomUUID(), expectedRevision: smallRevision,
-      ...(action === 'rations' ? { foodLevel: 1, waterLevel: 1 } : {}),
+      ...(action === 'rations' ? { foodLevel: 2, waterLevel: 2 } : {}),
       ...(action === 'reactor' ? { consoles: ['force-field-projector'] } : {}) });
     smallRevision = result.cycle.revision;
   }
