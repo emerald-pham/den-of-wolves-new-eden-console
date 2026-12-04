@@ -196,9 +196,13 @@ function FleetTransmission({
 export default function TurnStartAnnouncement() {
   const session = useSessionStore((state) => state.session);
   const connection = useSessionStore((state) => state.connection);
-  const canClearBriefing = useSessionStore((state) => selectIsGm(state) &&
-    state.me?.sessionId === state.session?.id && state.gmInstance?.uid === state.me?.uid &&
-    !state.gmRecoveryPending);
+  // The clear callable admits any active member; this device shows it to the facilitator: its
+  // current GM claim, or a facilitator member whose local claim was dropped (a failed recovery).
+  const canClearBriefing = useSessionStore((state) => state.me?.sessionId === state.session?.id &&
+    !state.gmRecoveryPending && (
+      (selectIsGm(state) && state.gmInstance?.uid === state.me?.uid) ||
+      (state.me?.role === 'gm' && state.gmInstance === null)
+    ));
   const snapshotFresh = useSessionStore((state) => state.sessionSnapshotFreshness === 'server');
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState('');
