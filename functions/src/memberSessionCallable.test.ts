@@ -532,7 +532,7 @@ describe('#668 the change cursor reveals nothing the member’s workspace hides'
     const variant = (site: Record<string, unknown>) => {
       const next = structuredClone(site);
       const research = next.researchIds as string[];
-      const change = Math.floor(random() * 9);
+      const change = Math.floor(random() * 13);
       if (change === 0) next.researchIds = [...tracks].sort(() => random() - 0.5).slice(0, research.length);
       if (change === 1 && next.shuttleId) next.shuttleId = next.shuttleId === 'engineering-1' ? 'engineering-2' : 'engineering-1';
       if (change === 2 && next.repairedAt) next.repairedAt = '2026-10-03T01:09:09.000Z';
@@ -544,6 +544,14 @@ describe('#668 the change cursor reveals nothing the member’s workspace hides'
       if (change === 6) (next.ships as Record<string, unknown>).shepherd = reply();
       if (change === 7) next.futureHiddenField = 'secret';
       if (change === 8) next.reactors = { shepherd: 1 + Math.floor(random() * 10) };
+      // Re-check N5: every other stored site field varies too, so a workspace read
+      // that bypasses the shared member view disagrees with the cursor here.
+      if (change === 9) next.activatedAt = '2026-10-03T01:02:59.000Z';
+      if (change === 10) next.sabotagedAt = '2026-10-03T01:05:59.000Z';
+      if (change === 11 && next.completed) {
+        next.completed = outcome('2026-10-03T01:07:00.000Z', `sabotage-other-${Math.floor(random() * 1e6)}`);
+      }
+      if (change === 12) next.liberatedSourceId = `liberation-${Math.floor(random() * 1e6)}`;
       return next;
     };
     // The other part's Ring, a legacy or part-scoped key, and Station or Deep
@@ -588,5 +596,17 @@ describe('#668 the change cursor reveals nothing the member’s workspace hides'
     }
     expect(equalViews).toBeGreaterThan(100);
     expect(disagreements.slice(0, 3)).toEqual([]);
+  });
+
+  // Re-check N6: the cursor parses this part's Ring as the workspace does, and a
+  // malformed one enters only as unreadable. The read must not throw for the
+  // whole part's member feed, and two malformed shapes say nothing different.
+  it('still returns the member session, with one unreadable marker, for a malformed own Ring', async () => {
+    const { ships: _ships, ...withoutShips } = open();
+    void _ships;
+    const missingShips = await cursorWith({ 'fleet-2:6798': withoutShips });
+    expect(missingShips).toMatch(/^[0-9a-f]{64}$/);
+    expect(await cursorWith({ 'fleet-2:6798': { ...open(), reactors: null } })).toBe(missingShips);
+    expect(await cursorWith(visibleBaseline())).not.toBe(missingShips);
   });
 });
