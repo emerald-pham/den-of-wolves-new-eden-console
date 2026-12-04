@@ -444,8 +444,16 @@ frame: a mono heading in danger red (`alert`) or amber (`caution`), body lines
 and a 44px dismiss control. Every notice renders into the one fixed
 `.cic-notice-region` at the bottom right, inset for safe areas, so notices raised by
 unrelated parts of the console stack in arrival order with a gap and never
-overlap; the region scrolls on its own on short screens. Add a new corner notice
-through `CicNotice`, not its own fixed position.
+overlap; the region scrolls on its own on short screens. Its height is capped:
+one notice takes at most half the screen, so the content it clears keeps the
+other half; two or more may pass half the screen so both stay in view, but the
+region's top stays at least 5rem down and below the measured app header
+(`--cic-notice-top-clearance`), so the header's status readouts and Settings
+stay uncovered at 200% text. On a screen too short for that, the region still
+keeps a third of the viewport. The top-down `--cic-notice-top-clearance` is not
+the bottom-up `--cic-notice-clearance` that `CicNotice` publishes on the root
+for pages that reserve room under a standing notice; keep the two names apart.
+Add a new corner notice through `CicNotice`, not its own fixed position.
 
 Fleet broadcasts share the measured top chrome row with the session-code
 instrument. They use the same ruled border, near-black ground, compact height,
