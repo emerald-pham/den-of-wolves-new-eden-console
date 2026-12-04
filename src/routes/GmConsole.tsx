@@ -5572,7 +5572,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         <PursuitEmergencyWindowPanel active={Boolean(
           isGm && local && session?.phase === 'active' &&
           sessionSnapshotFreshness === 'server' && connection === 'live',
-        )} window={session?.pursuitEmergencyWindowAuthority} />
+        )} window={session?.pursuitEmergencyWindowAuthority}
+          destinations={session?.pursuitEmergencyDestinations} shipFleetGroupIds={session?.shipFleetGroupIds}
+          shipJumpStates={session?.shipJumpStates} />
       </aside>
       {dradisModalOpen && createPortal(
         <>

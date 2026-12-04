@@ -224,6 +224,11 @@ export interface PlayerDiscoveryProjection {
    * ship is at the Level 5 Planet. Server-owned.
    */
   readonly pursuitSiteRule?: PursuitSiteRule;
+  /**
+   * #665: while this member's own ship is at pursuit 10, each system an emergency jump
+   * can reach and the pursuit that jump would leave this ship at. Server-owned.
+   */
+  readonly emergencyJumpDestinations?: readonly EmergencyJumpDestination[];
   readonly navigationLogs: readonly ShipNavigationLogEntry[];
   readonly systemHistory?: SystemHistoryForShip;
   /** Arrival-derived N/O/P identities discovered by this player's current group. */
@@ -232,6 +237,12 @@ export interface PlayerDiscoveryProjection {
 }
 
 export type PursuitSiteRule = 'holds' | 'no-reduction';
+
+/** One system an emergency jump can reach, and the pursuit it would leave the jumping ship at (#665). */
+export interface EmergencyJumpDestination {
+  readonly coordinate: GalacticCoordinate;
+  readonly pursuitValue: number;
+}
 
 export interface OrganiserSiteProjection {
   readonly code: string;
@@ -1948,6 +1959,8 @@ export interface GameSession {
   readonly fleetPausedForRulingElsewhere?: true;
   /** Facilitator-only decision authority received from the protected organiser projection. */
   readonly pursuitEmergencyWindowAuthority?: PursuitEmergencyWindowAuthority;
+  /** #665: facilitator-only, each ship at pursuit 10 and the pursuit each emergency destination leaves it at. */
+  readonly pursuitEmergencyDestinations?: Readonly<Record<string, readonly EmergencyJumpDestination[]>>;
   /** Facilitator-only server mapping from each plotted ship to its fleet group. */
   readonly shipFleetGroupIds?: Readonly<Record<string, GroupId>>;
   /** Facilitator-only pursuit depth by plotted ship. */

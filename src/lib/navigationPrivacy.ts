@@ -13,6 +13,7 @@ export function stripGmNavigationProjection(session: GameSession): GameSession {
   delete next.pursuitDistances;
   delete next.pursuitGroups;
   delete next.pursuitPartReceipts;
+  delete next.pursuitEmergencyDestinations;
   delete next.shipFleetGroupIds;
   delete next.candidatePlanCheckpoint;
   delete next.pursuitEmergencyWindowAuthority;

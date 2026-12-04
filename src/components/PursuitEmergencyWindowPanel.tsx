@@ -1,10 +1,16 @@
 import { useState } from 'react';
 import { advanceTurn } from '@/lib/sessionService';
-import type { PursuitEmergencyWindowAuthority } from '@/types/game';
+import type { EmergencyJumpDestination, PursuitEmergencyWindowAuthority, ShipJumpStates } from '@/types/game';
+import { FLEET_SHIP_NAMES, isFleetShipId } from '../../functions/src/shipConfetti';
+import EmergencyDestinationList from './EmergencyDestinationList';
 
 interface Props {
   readonly active: boolean;
   readonly window?: PursuitEmergencyWindowAuthority | undefined;
+  /** #665: each ship at pursuit 10 and the pursuit each emergency destination leaves it at. */
+  readonly destinations?: Readonly<Record<string, readonly EmergencyJumpDestination[]>> | undefined;
+  readonly shipFleetGroupIds?: Readonly<Record<string, string>> | undefined;
+  readonly shipJumpStates?: ShipJumpStates | undefined;
 }
 
 interface DecisionAttempt {
@@ -15,7 +21,9 @@ interface DecisionAttempt {
   readonly expectedPursuitNavigationRevision: number;
 }
 
-export default function PursuitEmergencyWindowPanel({ active, window: decisionWindow }: Props) {
+export default function PursuitEmergencyWindowPanel({
+  active, window: decisionWindow, destinations, shipFleetGroupIds, shipJumpStates,
+}: Props) {
   const [attempt, setAttempt] = useState<DecisionAttempt | null>(null);
   const [pending, setPending] = useState(false);
   const [confirmDecline, setConfirmDecline] = useState(false);
@@ -52,11 +60,28 @@ export default function PursuitEmergencyWindowPanel({ active, window: decisionWi
 
   const groupNames = currentWindow.groupIds.map((id) => id.toUpperCase()).join(' // ');
   const retryAttempt = attempt !== null;
+  // #665: every ship of a named group still at pursuit 10, in printed fleet order.
+  const caughtShips = Object.keys(FLEET_SHIP_NAMES).filter((shipId) =>
+    isFleetShipId(shipId) && (destinations?.[shipId]?.length ?? 0) > 0 &&
+    currentWindow.groupIds.includes(shipFleetGroupIds?.[shipId] ?? ''));
 
   return (
     <section className="pursuit-emergency-window cic-frame" aria-label="Pursuit emergency decision">
       <h2>Pursuit reached 10 // Cycle {currentWindow.cycle}</h2>
       <p>At-risk groups // {groupNames}</p>
+      {caughtShips.map((shipId) => {
+        const name = isFleetShipId(shipId) ? FLEET_SHIP_NAMES[shipId] : shipId;
+        const used = shipJumpStates?.[shipId]?.emergencyJumpUsed === true;
+        return (
+          <div className="pursuit-emergency-window__ship" key={shipId} role="group"
+            aria-label={`${name} at pursuit 10`}>
+            <h3>{name} // still at pursuit 10</h3>
+            {used
+              ? <p>Emergency jump already used this game.</p>
+              : <EmergencyDestinationList label={`${name} emergency destinations`} destinations={destinations?.[shipId] ?? []} />}
+          </div>
+        );
+      })}
       <p role="status">{notice || 'Waiting for facilitator decision.'}</p>
       {currentWindow.status === 'awaiting-gm-decision' && !retryAttempt && (
         <button type="button" disabled={pending} onClick={() => void decide('offer')}>

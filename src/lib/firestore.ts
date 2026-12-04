@@ -39,6 +39,7 @@ import {
 } from '../../functions/src/actionAudit';
 import type {
   PursuitGroupChange,
+  EmergencyJumpDestination,
   CommissarPurgeAuthority,
   CandidateReveal,
   CandidatePlanCheckpoint,
@@ -123,6 +124,8 @@ import type {
   VipCardName,
   VipHand,
 } from '@/types/game';
+import { STAR_CHART_COORDINATES } from '../../functions/src/starChartGraph';
+import { isFleetShipId } from '../../functions/src/shipConfetti';
 import { parseDiseaseOutbreak, isCrisisDeliveryPressure, isCrisisKind, ZEALOTRY_RESPONSE_ACTIONS, CIVIL_UNREST_SHIP_IDS,
   APPROACHING_VESSEL_RESPONSE_CHOICES, APPROACHING_VESSEL_COORDINATION_ACTIONS,
   type CrisisReport, type CrisisStateProjection, type CrisisStateName, type ZealotryResponse,
@@ -2208,6 +2211,7 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
   const ownHistory = systemHistoryForShip(raw?.systemHistory);
   const projectedPursuitValue = nonNegativeInteger(raw?.pursuitValue);
   const pursuitChange = pursuitChangeValue(raw?.pursuitChange);
+  const emergencyJumpDestinations = emergencyJumpDestinationsValue(raw?.emergencyJumpDestinations);
   const candidateReveals = raw?.candidateReveals === undefined
     ? undefined
     : candidateRevealValues(raw.candidateReveals);
@@ -2228,11 +2232,26 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
     ...(raw?.pursuitSiteRule === 'holds' || raw?.pursuitSiteRule === 'no-reduction'
       ? { pursuitSiteRule: raw.pursuitSiteRule }
       : {}),
+    ...(emergencyJumpDestinations ? { emergencyJumpDestinations } : {}),
     navigationLogs: shipId ? logs[shipId] ?? [] : [],
     ...(ownHistory ? { systemHistory: ownHistory } : {}),
     ...(candidateReveals !== undefined ? { candidateReveals } : {}),
     revision,
   };
+}
+
+/** #665: well-formed emergency destinations only; undefined when none is left. */
+function emergencyJumpDestinationsValue(value: unknown): EmergencyJumpDestination[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const destinations = value.flatMap((entry) => {
+    const raw = recordValue(entry);
+    if (!raw || Object.keys(raw).some((key) => key !== 'coordinate' && key !== 'pursuitValue') ||
+        typeof raw.coordinate !== 'string' || !STAR_CHART_COORDINATES.includes(raw.coordinate) ||
+        !Number.isSafeInteger(raw.pursuitValue) || (raw.pursuitValue as number) < 0 ||
+        (raw.pursuitValue as number) > 10) return [];
+    return [{ coordinate: raw.coordinate, pursuitValue: raw.pursuitValue as number }];
+  });
+  return destinations.length > 0 ? destinations : undefined;
 }
 
 /** Table parity C1: the own part's pursuit receipt; anything malformed shows no receipt. */
@@ -2285,7 +2304,8 @@ function organiserSiteProjection(value: unknown): OrganiserSiteProjection | unde
 export type GmDiscoveryProjection = Pick<GameSession,
   'shipGalacticCoordinates' | 'shipNavigationLogs' | 'organiserSites' | 'organiserSystems' |
   'organiserSystemHistory' | 'pursuitDistances' | 'pursuitGroups' | 'shipFleetGroupIds' |
-  'candidatePlanCheckpoint' | 'pursuitEmergencyWindowAuthority' | 'pursuitPartReceipts'> & {
+  'candidatePlanCheckpoint' | 'pursuitEmergencyWindowAuthority' | 'pursuitPartReceipts' |
+  'pursuitEmergencyDestinations'> & {
     /** Current server navigation revision used by authoritative facilitator reads. */
     readonly navigationRevision?: number;
     readonly voyage33Movement?: Voyage33MovementState;
@@ -2343,6 +2363,13 @@ function gmDiscoveryProjection(value: unknown, expectedSessionId: string): GmDis
       return parsed ? [[groupId, parsed]] : [];
     },
   ));
+  // #665: each caught ship's emergency destinations, for the facilitator only.
+  const pursuitEmergencyDestinations = Object.fromEntries(Object.entries(
+    recordValue(raw.pursuitEmergencyDestinations) ?? {}).flatMap(([shipId, destinations]) => {
+    const parsedShipId = isFleetShipId(shipId) ? shipId : undefined;
+    const parsed = emergencyJumpDestinationsValue(destinations);
+    return parsedShipId && parsed ? [[parsedShipId, parsed]] : [];
+  }));
   const navigationRevision = nonNegativeInteger(raw.revision);
   return {
     ...(navigationRevision !== undefined ? { navigationRevision } : {}),
@@ -2363,6 +2390,7 @@ function gmDiscoveryProjection(value: unknown, expectedSessionId: string): GmDis
       pursuitEmergencyWindowAuthority: emergencyWindowAuthority,
     } : {}),
     ...(Object.keys(pursuitPartReceipts).length > 0 ? { pursuitPartReceipts } : {}),
+    ...(Object.keys(pursuitEmergencyDestinations).length > 0 ? { pursuitEmergencyDestinations } : {}),
     ...(movementState ? { voyage33Movement: movementState } : {}),
     voyage33MovementAuthority,
   };

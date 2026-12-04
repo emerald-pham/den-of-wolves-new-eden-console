@@ -115,6 +115,9 @@ export default function FleetSystemsWorkspace({
             : session?.pursuitGroups?.[session.shipFleetGroupIds?.[ship.id] ?? ''] }
           : {})}
         pursuitEmergencyWindowStatus={session?.pursuitEmergencyWindow?.status}
+        emergencyDestinations={session?.playerDiscovery?.shipId === ship.id
+          ? session.playerDiscovery.emergencyJumpDestinations
+          : session?.pursuitEmergencyDestinations?.[ship.id]}
         demoMode={session?.singlePlayerDemo !== undefined}
       />}
       <dl><div className="aegis-system__condition">

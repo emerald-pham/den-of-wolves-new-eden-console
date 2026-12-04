@@ -4018,6 +4018,24 @@ body {
 }
 .pursuit-emergency-window button:disabled { cursor: not-allowed; opacity: 0.58; }
 
+/* #665: each reachable system and the pursuit an emergency jump there would leave the
+   ship at, grouped by that pursuit. Coordinates wrap at their separators. */
+.pursuit-emergency-window__ship { display: grid; gap: 0.35rem; }
+.pursuit-emergency-window__ship h3 { margin: 0; font-size: 0.78rem; letter-spacing: 0.06em; }
+.jump-drive__emergency-pursuit { display: grid; gap: 0.4rem; }
+.jump-drive__emergency-pursuit p { margin: 0; }
+.jump-drive__emergency-pursuit-locked { color: var(--cic-cyan-hot); }
+.emergency-destinations { display: grid; gap: 0.2rem; margin: 0; }
+.emergency-destinations__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.6rem;
+  align-items: baseline;
+}
+.emergency-destinations dt { flex: 0 0 6.5em; color: var(--cic-cyan-hot); font-size: 0.72rem; white-space: nowrap; }
+.emergency-destinations dd { flex: 1 1 12ch; margin: 0; min-width: 0; max-width: 100%; font-size: 0.72rem; line-height: 1.45; overflow-wrap: break-word; }
+.emergency-destinations__row[data-at-limit='true'] dt { color: var(--cic-danger); }
+
 .jump-failure-panel {
   display: grid;
   gap: 0.65rem;

@@ -103,6 +103,9 @@ function SystemCard({
           ? { lastFailureRequestId: jumpState.lastFailureRequestId } : {})}
         {...(pursuitValue === undefined ? {} : { pursuitValue })}
         pursuitEmergencyWindowStatus={session?.pursuitEmergencyWindow?.status}
+        emergencyDestinations={session?.playerDiscovery?.shipId === 'aegis'
+          ? session.playerDiscovery.emergencyJumpDestinations
+          : session?.pursuitEmergencyDestinations?.aegis}
         demoMode={session?.singlePlayerDemo !== undefined}
       />}
       <dl>

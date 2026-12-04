@@ -14,6 +14,8 @@ import {
 } from '@/lib/jumpDrive';
 import { useConsoleAccess } from '@/lib/consoleAccess';
 import { DemoJumpUnavailableToast } from './DemoJumpUnavailableToast';
+import EmergencyDestinationList from './EmergencyDestinationList';
+import type { EmergencyJumpDestination } from '@/types/game';
 
 interface Props {
   readonly shipId: string;
@@ -30,6 +32,12 @@ interface Props {
   readonly lastFailureRequestId?: string | undefined;
   readonly pursuitValue?: number | undefined;
   readonly pursuitEmergencyWindowStatus?: 'awaiting-gm-decision' | 'offered' | undefined;
+  /**
+   * #665: while this ship is at pursuit 10, each reachable system and the pursuit an
+   * emergency jump there would leave it at. Present after another ship of its part jumped
+   * and lowered the part's pursuit, because this ship is still in the caught system.
+   */
+  readonly emergencyDestinations?: readonly EmergencyJumpDestination[] | undefined;
   readonly presentationOnly?: boolean | undefined;
   readonly demoMode?: boolean | undefined;
 }
@@ -76,6 +84,7 @@ export default function JumpDriveConsole({
   lastFailureRequestId,
   pursuitValue,
   pursuitEmergencyWindowStatus,
+  emergencyDestinations,
   presentationOnly = false,
   demoMode = false,
 }: Props) {
@@ -169,8 +178,15 @@ export default function JumpDriveConsole({
 
   const blocked = !presentationOnly && (!access.writable || consoleLocked);
   const exactEmergencyRetry = attempt?.emergency === true;
-  const pursuitEmergencyOffered = pursuitValue !== undefined && pursuitValue >= 10 &&
-    pursuitEmergencyWindowStatus === 'offered';
+  // #665: this ship's own pursuit decides. Its server-owned destination list is present
+  // only while it is still at 10, even after another ship of its part jumped.
+  const shipAtPursuitLimit = (pursuitValue !== undefined && pursuitValue >= 10) ||
+    (emergencyDestinations?.length ?? 0) > 0;
+  const pursuitEmergencyOffered = shipAtPursuitLimit && pursuitEmergencyWindowStatus === 'offered';
+  const lockedDestinationPursuit = locked && !blindMode
+    ? emergencyDestinations?.find(({ coordinate }) => coordinate === destination)?.pursuitValue : undefined;
+  const showEmergencyDestinations = !blindMode && !emergencyJumpUsed && pursuitEmergencyWindowStatus !== undefined &&
+    (emergencyDestinations?.length ?? 0) > 0;
   const emergencyAvailable = !blindMode && (exactEmergencyRetry || (!emergencyJumpUsed &&
     (pursuitEmergencyOffered || Boolean(lastFailureRequestId))));
   const emergencyRefusedAsUsed = emergencyJumpUsed && !exactEmergencyRetry &&
@@ -449,6 +465,22 @@ export default function JumpDriveConsole({
           {' '}long jump away. It spends all {fuel} fuel aboard, damages the jump drive, then damages half of the
           {' '}ship{'\u2019'}s other undamaged consoles, rounded up, by damage card draw.{emergencyCause}
         </p>
+      )}
+      {showEmergencyDestinations && (
+        <div className="jump-drive__emergency-pursuit decision-guidance" role="group"
+          aria-label="Pursuit after an emergency jump">
+          <p>
+            Pursuit after an emergency jump // this ship is still at pursuit 10. Each system shows the pursuit
+            {' '}this ship would be at after an emergency jump there.
+          </p>
+          {lockedDestinationPursuit !== undefined && (
+            <p className="jump-drive__emergency-pursuit-locked">
+              Locked destination {destination} // pursuit {lockedDestinationPursuit}
+            </p>
+          )}
+          <EmergencyDestinationList label="Emergency destinations by resulting pursuit"
+            destinations={emergencyDestinations ?? []} />
+        </div>
       )}
       {emergencyAvailable && !blindMode && <button
         aria-describedby={`${id}-emergency-help`}
