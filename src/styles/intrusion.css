@@ -492,7 +492,8 @@
   inset: 0;
   z-index: 31;
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  /* The panel row never outgrows the screen: an opened GM access sign-in scrolls inside the panel. */
+  grid-template-rows: minmax(0, 1fr) minmax(0, auto);
   gap: 0.5rem;
   /* Paint the blue envelope to the physical edges; inset content, not its ground. */
   padding: 0;
@@ -519,6 +520,11 @@
   grid-column: 1;
   width: min(40rem, calc(100% - max(1rem, env(safe-area-inset-left)) - max(1rem, env(safe-area-inset-right))));
   margin-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  min-height: 0;
+  max-height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   pointer-events: auto;
 }
 :is(.turn-interstitial-clear, .turn-interstitial-notice) {
