@@ -3167,4 +3167,44 @@ describe('App held cycle briefing', () => {
       expect(document.activeElement).toBe(onScreen);
     } finally { spy.mockRestore(); }
   });
+
+  // #666 N13, live: the heading is on screen at release, then the fleet workspace mounts above the
+  // routed screen and pushes it below the fold. The focused heading must be brought back into view.
+  it('brings the focused console heading back into view when content above it pushes it off screen', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { resizeCallbacks.push(callback); }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const scrolled: Element[] = [];
+    const hadScrollIntoView = 'scrollIntoView' in Element.prototype;
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+    let top = 120;
+    const original = Element.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.matches('main h1')) return { x: 16, y: top, top, left: 16, right: 304, bottom: top + 40, width: 288, height: 40,
+        toJSON: () => ({}) } as DOMRect;
+      return original.call(this);
+    });
+    try {
+      live(held, { ...facilitator, role: 'player' }, null);
+      render(<App />);
+      act(() => useSessionStore.getState().setSession(released()));
+      await waitFor(() => expect(document.activeElement?.matches('main h1')).toBe(true));
+      const heading = document.activeElement!;
+      expect(scrolled).toEqual([]);
+
+      top = window.innerHeight + 200;
+      act(() => { for (const callback of [...resizeCallbacks]) callback([], {} as ResizeObserver); });
+      expect(scrolled).toContain(heading);
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+      if (hadScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
 });
