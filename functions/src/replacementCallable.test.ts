@@ -736,3 +736,122 @@ it('keeps a replacement inside the same separated group without moving anyone (#
   );
   expect(mock.update.mock.calls.some(([ref]) => String(ref.path).startsWith('sessions/s1/fleetGroups/'))).toBe(false);
 });
+
+// #645 CB-O2: a re-role moves the berth to the new role's ship in the member's own group, as a
+// split placement does across groups, so the projection, a later split and every berth reader
+// follow the role the player now holds.
+describe('#645 a re-role within the member\'s own group', () => {
+  function rerole(groups: Array<Record<string, unknown>>, fleetPartitionRevision?: number) {
+    const vesselIds = groups.flatMap(group => group.vesselIds as string[]);
+    mock.session = {
+      ...mock.session,
+      ...(fleetPartitionRevision !== undefined ? { fleetPartitionRevision } : {}),
+      activeRoleIds: ['admiral', 'dione-captain', 'icebreaker-captain'].slice(0, vesselIds.length),
+      activeVesselIds: vesselIds,
+      shipGalacticCoordinates: Object.fromEntries(vesselIds.map(shipId => [shipId, '0000'])), shipNavigationLogs: {},
+    };
+    Object.assign(mock.target, { assignedRoleId: 'admiral', fleetGroupId: 'fleet-1' });
+    const defaultGet = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (ref: { path: string }) => ref.path === 'sessions/s1/fleetGroups'
+      ? { exists: true, docs: groups.map(group => snapshot(group, `sessions/s1/fleetGroups/${group.id as string}`)) }
+      : defaultGet(ref));
+    mock.eligibility = { eligible: true, reason: 'dead', revision: 1 };
+  }
+  const projectionShipId = () => (mock.set.mock.calls.find(([ref]) =>
+    String((ref as { path: string }).path) === 'sessions/s1/playerDiscoveries/player-1')?.[1] as
+    Record<string, unknown> | undefined)?.shipId;
+
+  it('berths an unsplit fleet\'s member on the new role\'s ship', async () => {
+    rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1', 'player-1'],
+      memberShipIds: { 'gm-1': 'aegis', 'player-1': 'aegis' } }]);
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'unsplit-rerole',
+      targetUid: 'player-1', replacementRoleId: 'vip-host', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'sessions/s1/fleetGroups/fleet-1' }),
+      expect.objectContaining({ memberShipIds: { 'gm-1': 'aegis', 'player-1': 'dione' } }),
+    );
+    expect(projectionShipId()).toBe('dione');
+  });
+
+  it('berths a split fleet\'s member on the new role\'s ship when their part already holds it', async () => {
+    rerole([
+      { id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1', 'player-1'], memberShipIds: { 'player-1': 'aegis' } },
+      { id: 'fleet-2', vesselIds: ['icebreaker'], memberUids: [] },
+    ], 3);
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'split-same-part-rerole',
+      targetUid: 'player-1', replacementRoleId: 'vip-host', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'sessions/s1/fleetGroups/fleet-1' }),
+      expect.objectContaining({ memberShipIds: { 'player-1': 'dione' } }),
+    );
+    expect(projectionShipId()).toBe('dione');
+  });
+
+  // A taxi left the Admiral's holder on the Dione. The new role decides where they crew, as a split
+  // placement already decides across groups.
+  it('replaces a taxi berth with the new role\'s ship', async () => {
+    rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1', 'player-1'],
+      memberShipIds: { 'player-1': 'dione' } }]);
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'taxied-rerole',
+      targetUid: 'player-1', replacementRoleId: 'comms-officer', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'sessions/s1/fleetGroups/fleet-1' }),
+      expect.objectContaining({ memberShipIds: { 'player-1': 'aegis' } }),
+    );
+    expect(projectionShipId()).toBe('aegis');
+  });
+
+  // SP-S3: an extra ship's captain crews the core ship the craft is docked at.
+  it('berths an unsplit fleet\'s extra-ship captain on the craft\'s docked host', async () => {
+    rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1', 'player-1'],
+      memberShipIds: { 'player-1': 'aegis' } }]);
+    mock.session = { ...mock.session, smallShipStates: { gorgoneion: {
+      id: 'gorgoneion', hostShipId: 'dione', dockingRevision: 1, population: 1_000, unrest: 0,
+      cycle: { step: 0, revision: 0, results: {}, charges: [] },
+    } } };
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'unsplit-craft-rerole',
+      targetUid: 'player-1', replacementRoleId: 'gorgoneion-captain', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'sessions/s1/fleetGroups/fleet-1' }),
+      expect.objectContaining({ memberShipIds: { 'player-1': 'dione' } }),
+    );
+    expect(projectionShipId()).toBe('dione');
+  });
+
+  // SP-O1: the Wolf Commander commands the armada; their berth stays as a trace, but their own
+  // projection names no fleet ship and carries no fleet ship's navigation.
+  it('keeps the berth of a member re-roled to the Wolf Commander but publishes no ship to them', async () => {
+    rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1', 'player-1'],
+      memberShipIds: { 'player-1': 'aegis' } }]);
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'wolf-commander-rerole',
+      targetUid: 'player-1', replacementRoleId: 'wolf-commander', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update.mock.calls.filter(([ref]) =>
+      String((ref as { path: string }).path).startsWith('sessions/s1/fleetGroups/'))).toEqual([]);
+    const projection = mock.set.mock.calls.find(([ref]) =>
+      String((ref as { path: string }).path) === 'sessions/s1/playerDiscoveries/player-1')?.[1] as Record<string, unknown>;
+    expect(projection.shipId).toBeUndefined();
+    expect(projection).not.toHaveProperty('currentCoordinate');
+    expect(projection.navigationLogs).toEqual([]);
+  });
+
+  // SP-N2: a berth is written only into a group that lists the member, or the record stops parsing.
+  it('writes no berth into a group that does not list the member', async () => {
+    rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1'] }]);
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'nonmember-rerole',
+      targetUid: 'player-1', replacementRoleId: 'vip-host', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update.mock.calls.filter(([ref]) =>
+      String((ref as { path: string }).path).startsWith('sessions/s1/fleetGroups/'))).toEqual([]);
+  });
+});

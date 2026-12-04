@@ -704,9 +704,14 @@ export function playerDiscoveryProjection(
       revision,
     };
   }
-  const shipId = currentGroupShipId === undefined ? playerShipId(player)
-    : isResourceShipId(currentGroupShipId) && fleetGroupVesselIds.includes(currentGroupShipId)
-      ? currentGroupShipId : undefined;
+  // #645 SP-O1: a berth is a placement trace. It names the ship the member is aboard only while their
+  // current role has a ship; a role that ended (awaiting a re-role, the Wolf Commander) or has none
+  // (released, an observer, the Press holder, a joint engineer) reads no ship's navigation.
+  const roleShipId = playerShipId(player);
+  const shipId = roleShipId === undefined ? undefined
+    : currentGroupShipId === undefined ? roleShipId
+      : isResourceShipId(currentGroupShipId) && fleetGroupVesselIds.includes(currentGroupShipId)
+        ? currentGroupShipId : undefined;
   const hostCommitments = navigation.missionCommittedCraftIdsByHostShip;
   const rawCommittedCraftIds = hostCommitments
     ? [...new Set(fleetGroupVesselIds.flatMap(hostShipId => hostCommitments[hostShipId] ?? []))].sort()

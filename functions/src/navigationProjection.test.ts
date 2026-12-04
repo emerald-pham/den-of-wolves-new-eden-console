@@ -790,3 +790,22 @@ describe('emergency jump destinations in a member projection (#665)', () => {
     expect(shepherd).not.toHaveProperty('emergencyJumpDestinations');
   });
 });
+
+// #645 SP-O1: a berth is a placement trace. While the member's current role has no ship (dead and
+// awaiting a re-role, the Wolf Commander, released, an observer, the Press holder, a joint engineer),
+// their readable projection names no ship and carries no ship's navigation, whatever the berth says.
+it.each([
+  ['awaiting a re-role', { assignedRoleId: 'dione-captain', replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+  ['the Wolf Commander', { assignedRoleId: 'dione-captain', replacementRoleId: 'wolf-commander' }],
+  ['released, with no role', { assignedRoleId: null }],
+  ['an observer', { role: 'gm' }],
+  ['the Press holder', { activeConsoleRoleId: 'press-officer' }],
+  ['a joint engineer', { assignedRoleId: 'joint-engineering-quellon-refinery' }],
+])('publishes no ship from a berth while the member is %s', (_state, fields) => {
+  const projection = playerDiscoveryProjection(player({ fleetGroupId: 'fleet-1', ...fields }), navigation, 5,
+    ['dione', 'shepherd'], undefined, 'alice', 'dione');
+  expect(projection.shipId).toBeUndefined();
+  expect(projection).not.toHaveProperty('currentCoordinate');
+  expect(projection.knownCoordinates).toEqual(['0000']);
+  expect(projection.navigationLogs).toEqual([]);
+});
