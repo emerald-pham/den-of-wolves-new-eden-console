@@ -2256,6 +2256,137 @@ it('hydrates only the current UID role brief and clears it when the assignment i
   expect(onRoleBrief).toHaveBeenLastCalledWith(null);
 });
 
+// #670: the rules refuse a listen on an own brief that does not exist yet, so
+// a player who joins in the lobby loses the brief listener before casting.
+// The player's own assignment change is the safe point to listen again.
+function captureBriefListeners() {
+  // Other tests in this file rely on the reference shape left by earlier
+  // ones, so hand back whatever implementation was there before.
+  const previousDoc = vi.mocked(doc).getMockImplementation();
+  const restoreDoc = () => {
+    if (previousDoc) vi.mocked(doc).mockImplementation(previousDoc);
+    else vi.mocked(doc).mockReset();
+  };
+  vi.mocked(doc).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
+  const listeners: Array<{
+    readonly path: string;
+    readonly next: (snapshot: unknown) => void;
+    readonly fail: (error: unknown) => void;
+    readonly stop: ReturnType<typeof vi.fn>;
+  }> = [];
+  vi.mocked(onSnapshot).mockImplementation(((reference: { path?: string } | undefined,
+    optionsOrCallback: unknown, callbackOrError: unknown, error?: unknown) => {
+    const next = typeof optionsOrCallback === 'function' ? optionsOrCallback : callbackOrError;
+    const fail = typeof optionsOrCallback === 'function' ? callbackOrError : error;
+    const stop = vi.fn();
+    listeners.push({
+      path: reference?.path ?? '',
+      next: next as (snapshot: unknown) => void,
+      fail: (fail as ((error: unknown) => void) | undefined) ?? (() => undefined),
+      stop,
+    });
+    return stop;
+  }) as never);
+  const all = (path: string) => listeners.filter((listener) => listener.path === path);
+  const latest = (path: string) => all(path).at(-1);
+  const player = (fields: Record<string, unknown>) => latest('sessions/s1/players/u1')?.next({
+    metadata: { fromCache: false },
+    exists: () => true,
+    get: (field: string) => field === 'connected' ? true : fields[field],
+    data: () => ({ role: 'player', connected: true, ...fields }),
+  });
+  const brief = (roleId: string, roleName: string) => ({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'role-brief', sessionId: 's1', assignmentUid: 'u1', visibleToUids: ['u1'], roleId,
+      roleName, vesselName: 'Wolf Armada', text: `${roleName} brief.`,
+      commonRules: 'Keep this private.', setupRevision: 1,
+    }),
+  });
+  return { all, latest, player, brief, restoreDoc };
+}
+
+it('delivers a lobby-joined player\'s role brief once it is dealt, without a reload', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeSessionState('s1', 'u1', {
+      onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(),
+      onRoleBrief, onError: vi.fn(),
+    });
+    player({ assignedRoleId: null });
+    // No brief exists in the lobby, so the rules refuse the own-brief listen.
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(onRoleBrief).toHaveBeenLastCalledWith(null);
+
+    // Presence refreshes that leave the assignment alone open nothing new.
+    player({ assignedRoleId: null, lastSeenAt: 'later' });
+    const listensBeforeCasting = all(briefPath).length;
+
+    // Casting deals the brief and the assignment together.
+    player({ assignedRoleId: 'shepherd-scientist' });
+    expect(all(briefPath).length).toBe(listensBeforeCasting + 1);
+    latest(briefPath)?.next(brief('shepherd-scientist', 'Scientist'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({
+      assignmentUid: 'u1', roleId: 'shepherd-scientist',
+    }));
+
+    // A live brief listener is not restarted by later player updates.
+    player({ assignedRoleId: 'shepherd-scientist', lastSeenAt: 'later' });
+    expect(all(briefPath).length).toBe(listensBeforeCasting + 1);
+
+    stop();
+    expect(latest(briefPath)?.stop).toHaveBeenCalled();
+  } finally {
+    // An aborted test must not leave a live subscription for the next one.
+    stop();
+    restoreDoc();
+  }
+});
+
+it('delivers a replacement role brief to a player already on the page, without a reload', () => {
+  const { all, latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeSessionState('s1', 'u1', {
+      onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(),
+      onRoleBrief, onError: vi.fn(),
+    });
+    player({ assignedRoleId: 'shepherd-scientist' });
+    latest(briefPath)?.next(brief('shepherd-scientist', 'Scientist'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({ roleId: 'shepherd-scientist' }));
+
+    // While the facilitator re-roles the player, the rules refuse the brief.
+    player({ assignedRoleId: 'shepherd-scientist', replacementStatus: 'awaiting-re-role' });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(onRoleBrief).toHaveBeenLastCalledWith(null);
+    const listensWhileAwaiting = all(briefPath).length;
+    player({ assignedRoleId: 'shepherd-scientist', replacementStatus: 'awaiting-re-role', lastSeenAt: 'later' });
+    expect(all(briefPath).length).toBe(listensWhileAwaiting);
+
+    // The replacement assigns the Wolf Commander and its brief together.
+    player({ assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null });
+    expect(all(briefPath).length).toBe(listensWhileAwaiting + 1);
+    latest(briefPath)?.next(brief('wolf-commander', 'Wolf Commander'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({
+      assignmentUid: 'u1', roleId: 'wolf-commander',
+    }));
+
+    stop();
+    expect(latest(briefPath)?.stop).toHaveBeenCalled();
+    expect(onRoleBrief).toHaveBeenLastCalledWith(null);
+  } finally {
+    // An aborted test must not leave a live subscription for the next one.
+    stop();
+    restoreDoc();
+  }
+});
+
 it('hydrates a reciprocal Friend role without exposing the partner UID to unrelated projections', () => {
   const { callbacks } = captureSessionListener();
   const onPrivateLoyalty = vi.fn();
