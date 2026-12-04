@@ -3374,7 +3374,7 @@ describe('App held cycle briefing', () => {
       spy.mockRestore();
       vi.unstubAllGlobals();
       if (originalScrollY) Object.defineProperty(window, 'scrollY', originalScrollY);
-      else delete (window as Partial<Window>).scrollY;
+      else Reflect.deleteProperty(window, 'scrollY');
       if (hadScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
       else delete (Element.prototype as Partial<Element>).scrollIntoView;
     }
