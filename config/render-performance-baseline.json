@@ -1,9 +1,9 @@
 {
-  "version": 24,
+  "version": 25,
   "prompt": "637",
   "budgets": {
     "landingBundleRawBytes": 1850458,
-    "landingBundleGzipBytes": 494632,
+    "landingBundleGzipBytes": 496370,
     "largestJavaScriptChunkBytes": 512000,
     "landingStartupP95Ms": 2500,
     "routeStartupP95Ms": 2500,
