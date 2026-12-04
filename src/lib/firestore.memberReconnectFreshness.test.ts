@@ -23,13 +23,22 @@ let currentPhase = 'active';
 const stops: (() => void)[] = [];
 interface Actor { readonly connected: boolean; readonly role: string; readonly fleetGroupId: string;
   readonly connectionGeneration: number; readonly assignedRoleId: string; readonly activeConsoleRoleId: string | null;
-  readonly displayName: string; readonly joinedAt: string }
+  readonly displayName: string; readonly joinedAt: string; readonly seatId?: string | null;
+  readonly replacementRoleId?: string | null; readonly replacementStatus?: string | null; readonly kickedAt?: string }
 const crew: Actor = { connected: true, role: 'player', fleetGroupId: 'fleet-1', connectionGeneration: 1,
   assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer',
   displayName: 'EO', joinedAt: '2026-12-04T12:00:00.000Z' };
+/** Who the server answers for; by default the actor last published. */
+let serverActor: () => Actor = () => currentActor;
+/** How the member read answers: at once, with a failure, or when released. */
+let readMode: 'echo' | 'fail' | 'hold' = 'echo';
+let sessionName = 'Held';
+const heldReads: (() => void)[] = [];
 
 beforeEach(() => {
   listeners.clear(); refusals.clear(); listenCounts.clear(); currentPhase = 'active';
+  currentActor = crew; serverActor = () => currentActor; readMode = 'echo'; sessionName = 'Held';
+  heldReads.length = 0;
   vi.mocked(doc).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
   vi.mocked(onSnapshot).mockImplementation(((reference: { path?: string }, _options: unknown,
     next: (snapshot: unknown) => void, error?: (error: { code: string }) => void) => {
@@ -41,26 +50,32 @@ beforeEach(() => {
     return vi.fn();
   }) as never);
   // The server echoes the reader's current actor with every member read.
-  vi.mocked(httpsCallable).mockReturnValue(vi.fn(async ({ sessionId }: { sessionId: string }) => ({ data: {
-    type: 'current-member-session', sessionId, actorUid: 'eo', groupId: currentActor.fleetGroupId,
-    connectionGeneration: currentActor.connectionGeneration, assignedRoleId: currentActor.assignedRoleId,
-    activeConsoleRoleId: currentActor.activeConsoleRoleId,
-    session: { name: 'Held', joinCode: 'ABCD', ownerUid: 'gm', phase: currentPhase, currentTurn: 1,
-      createdAt: '2026-12-04T12:00:00.000Z', updatedAt: '2026-12-04T12:01:00.000Z',
-      memberSessionScope: { groupId: currentActor.fleetGroupId, vesselIds: ['aegis'], craftIds: [] },
-      shuttleDockings: [], shuttleVisitLog: [] },
-  } })) as never);
+  vi.mocked(httpsCallable).mockReturnValue(vi.fn(({ sessionId }: { sessionId: string }) => {
+    const actor = serverActor();
+    const reply = { data: {
+      type: 'current-member-session', sessionId, actorUid: 'eo', groupId: actor.fleetGroupId,
+      connectionGeneration: actor.connectionGeneration, assignedRoleId: actor.assignedRoleId,
+      activeConsoleRoleId: actor.activeConsoleRoleId,
+      session: { name: sessionName, joinCode: 'ABCD', ownerUid: 'gm', phase: currentPhase, currentTurn: 1,
+        createdAt: '2026-12-04T12:00:00.000Z', updatedAt: '2026-12-04T12:01:00.000Z',
+        memberSessionScope: { groupId: actor.fleetGroupId, vesselIds: ['aegis'], craftIds: [] },
+        shuttleDockings: [], shuttleVisitLog: [] },
+    } };
+    if (readMode === 'fail') return Promise.reject(Object.assign(new Error('unavailable'), { code: 'unavailable' }));
+    if (readMode === 'hold') return new Promise(resolve => { heldReads.push(() => resolve(reply)); });
+    return Promise.resolve(reply);
+  }) as never);
 });
 afterEach(() => { stops.splice(0).forEach(stop => stop()); });
 
 let currentActor: Actor = crew;
 
 /** One App session listener for `eo`, sharing the identity's authority as App does. */
-function listen(sessionId: string, onRoleBrief?: () => void) {
+function listen(sessionId: string, onRoleBrief?: () => void, audience: 'member' | 'gm' = 'member') {
   const freshness: ('live' | 'offline')[] = [];
   const onSession = vi.fn();
   stops.push(subscribeSessionState(sessionId, 'eo', {
-    sessionReadAudience: 'member', sessionSnapshotAuthority: sessionSnapshotAuthorityFor(sessionId, 'eo'),
+    sessionReadAudience: audience, sessionSnapshotAuthority: sessionSnapshotAuthorityFor(sessionId, 'eo'),
     onSession, onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
     ...(onRoleBrief ? { onRoleBrief } : {}),
     onSessionFreshness: fresh => { freshness.push(fresh ? 'live' : 'offline'); },
@@ -148,4 +163,85 @@ it('still reopens the Press holder\'s refused brief listen at the game start on 
   await vi.waitFor(() => expect(listenCounts.get('sessions/restart-press/roleBriefs/eo')).toBe(listensBeforeStart + 1));
 
   expect(after.freshness).not.toContain('offline');
+});
+
+// #666 review S1: each guard on the inherited actor, pinned by the case it
+// protects. A restarted listener inherits only an actor an earlier listener
+// confirmed with the same key; every other path must withdraw freshness.
+async function confirmedThenStopped(sessionId: string) {
+  const before = listen(sessionId);
+  publishActor(sessionId, crew);
+  await vi.waitFor(() => expect(before.freshness.at(-1)).toBe('live'));
+  return before;
+}
+
+async function restartedFirstFreshness(sessionId: string, actor: Actor) {
+  const after = listen(sessionId);
+  publishActor(sessionId, actor);
+  await vi.waitFor(() => expect(after.freshness.length).toBeGreaterThan(0));
+  return after.freshness[0];
+}
+
+it.each([
+  ['seat', { seatId: 'seat-b' }],
+  ['replacement role', { replacementRoleId: 'commissar' }],
+  ['replacement status', { replacementStatus: 'awaiting-re-role' }],
+  ['player role', { role: 'observer' }],
+] as const)('withdraws freshness when the restarted listener reads a player whose %s changed', async (_field, change) => {
+  await confirmedThenStopped(`key-${_field}`);
+  stops.shift()!();
+
+  expect(await restartedFirstFreshness(`key-${_field}`, { ...crew, connectionGeneration: 2, ...change })).toBe('offline');
+});
+
+it('forgets the confirmed actor when a facilitator listener starts for the same identity', async () => {
+  await confirmedThenStopped('clear-gm');
+  stops.shift()!();
+  listen('clear-gm', undefined, 'gm');
+  stops.shift()!();
+
+  expect(await restartedFirstFreshness('clear-gm', { ...crew, connectionGeneration: 2 })).toBe('offline');
+});
+
+it.each([
+  ['disconnected', { connected: false }],
+  ['kicked', { kickedAt: '2026-12-04T12:02:00.000Z' }],
+] as const)('forgets the confirmed actor once the player is %s', async (_state, change) => {
+  await confirmedThenStopped(`clear-${_state}`);
+  publishActor(`clear-${_state}`, { ...crew, ...change });
+  stops.shift()!();
+
+  expect(await restartedFirstFreshness(`clear-${_state}`, { ...crew, connectionGeneration: 2 })).toBe('offline');
+});
+
+it('forgets the confirmed actor when a member read fails', async () => {
+  const before = await confirmedThenStopped('clear-read-failed');
+  readMode = 'fail';
+  publishActor('clear-read-failed', crew);
+  await vi.waitFor(() => expect(before.freshness.at(-1)).toBe('offline'));
+  stops.shift()!();
+  readMode = 'echo';
+
+  expect(await restartedFirstFreshness('clear-read-failed', { ...crew, connectionGeneration: 2 })).toBe('offline');
+});
+
+it('forgets the confirmed actor when a member read answers for another station', async () => {
+  const before = await confirmedThenStopped('clear-read-mismatch');
+  serverActor = () => ({ ...crew, activeConsoleRoleId: null });
+  publishActor('clear-read-mismatch', crew);
+  await vi.waitFor(() => expect(before.freshness.at(-1)).toBe('offline'));
+  stops.shift()!();
+  serverActor = () => currentActor;
+
+  expect(await restartedFirstFreshness('clear-read-mismatch', { ...crew, connectionGeneration: 2 })).toBe('offline');
+});
+
+it('does not inherit an actor the player left before the stopped listener confirmed their new station', async () => {
+  await confirmedThenStopped('clear-flip');
+  readMode = 'hold';
+  publishActor('clear-flip', { ...crew, activeConsoleRoleId: null });
+  stops.shift()!();
+  readMode = 'echo';
+
+  expect(await restartedFirstFreshness('clear-flip', { ...crew, connectionGeneration: 2 })).toBe('offline');
 });
