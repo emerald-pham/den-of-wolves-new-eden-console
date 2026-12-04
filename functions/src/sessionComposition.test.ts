@@ -1708,3 +1708,58 @@ describe('C5 base and expansion Capybara isolation', () => {
     });
   });
 });
+
+// #645 (risk review O1 and N2): a started game stores a berth for every role holder. Kicking one
+// must leave the fleet group readable, so the cycle still advances on the production callables.
+describe('#645 kicking a role holder in a started game', () => {
+  beforeEach(() => mock.reset());
+
+  it('drops the kicked role holder\'s berth and still advances the cycle', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-12T16:00:00.000Z'));
+    try {
+      const composition = await composeProductionSession(8);
+      const sessionPath = `sessions/${composition.sessionId}`;
+      const groupPath = `${sessionPath}/fleetGroups/fleet-1`;
+      const kicked = composition.coreUids[3]!;
+      expect((read(groupPath) as StoredDocument).memberShipIds).toHaveProperty(kicked);
+
+      await expect(kickPlayer.run(request({
+        sessionId: composition.sessionId, instanceId: composition.startRequest.instanceId, targetUid: kicked,
+      }, composition.ownerUid))).resolves.toEqual({ targetUid: kicked });
+      expect((read(groupPath) as StoredDocument).memberShipIds).not.toHaveProperty(kicked);
+
+      await clearComposedBriefing(composition);
+      const turnOnePhase = (read(sessionPath) as StoredDocument).turnPhase as {
+        teamPhaseEndsAt: string; openAirspaceEndsAt: string;
+      };
+      const initialTime = Date.parse('2026-09-12T16:00:00.000Z');
+      for (let heartbeatAt = initialTime + 30_000; heartbeatAt < Date.parse(turnOnePhase.teamPhaseEndsAt); heartbeatAt += 30_000) {
+        vi.setSystemTime(new Date(heartbeatAt));
+        await refreshPresence.run(request({
+          sessionId: composition.sessionId, instanceId: composition.startRequest.instanceId,
+        }, composition.ownerUid));
+        await refreshPresence.run(request({ sessionId: composition.sessionId }, composition.coreUids[0]!));
+      }
+      vi.setSystemTime(new Date(Date.parse(turnOnePhase.teamPhaseEndsAt) + 1));
+      await expect(beginOpenAirspacePhase.run(request({
+        sessionId: composition.sessionId, expectedTurn: 1,
+      }, composition.coreUids[0]!))).resolves.toMatchObject({ turnPhase: { turn: 1, airspace: { state: 'lifted' } } });
+      for (let heartbeatAt = Date.parse(turnOnePhase.teamPhaseEndsAt) + 1_000;
+        heartbeatAt < Date.parse(turnOnePhase.openAirspaceEndsAt); heartbeatAt += 30_000) {
+        vi.setSystemTime(new Date(heartbeatAt));
+        await refreshPresence.run(request({
+          sessionId: composition.sessionId, instanceId: composition.startRequest.instanceId,
+        }, composition.ownerUid));
+      }
+      vi.setSystemTime(new Date(Date.parse(turnOnePhase.openAirspaceEndsAt) + 1));
+
+      await expect(advanceTurn.run(request({
+        sessionId: composition.sessionId, instanceId: composition.startRequest.instanceId,
+        requestId: 'kick-645-advance', expectedTurn: 1,
+      }, composition.ownerUid))).resolves.toMatchObject({ currentTurn: 2 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
