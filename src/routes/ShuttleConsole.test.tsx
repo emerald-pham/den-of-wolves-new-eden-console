@@ -720,6 +720,34 @@ it('lets a non-GM Press holder release authority through a keyboard return', asy
   expect(await screen.findByText('Independent Stations')).toBeInTheDocument();
 });
 
+// #671: the holder's brief link is on Roles, so the Press console needs a
+// visible return there that keeps the Press. Browser Back must not be the only
+// way to reach Roles without giving the Press up.
+it('returns a Press holder to Independent Stations with the keyboard and keeps the Press', async () => {
+  const user = userEvent.setup();
+  const me = useSessionStore.getState().me;
+  if (!me) throw new Error('Expected the test player.');
+  useSessionStore.getState().setMe({ ...me, activeConsoleRoleId: 'press-officer' });
+
+  render(
+    <MemoryRouter initialEntries={['/console', '/press']} initialIndex={1}>
+      <Routes>
+        <Route path="/console" element={<p>Independent Stations</p>} />
+        <Route path="/press" element={<ShuttleConsole shuttleId="snn-press-shuttle" />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  const back = screen.getByRole('link', { name: 'Back to Independent Stations' });
+  back.focus();
+  expect(back).toHaveFocus();
+  await user.keyboard('{Enter}');
+
+  expect(await screen.findByText('Independent Stations')).toBeInTheDocument();
+  expect(releaseConsoleRole).not.toHaveBeenCalled();
+  expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe('press-officer');
+});
+
 it('returns a Press holder to role selection when the GM disables Press', () => {
   const session = useSessionStore.getState().session;
   const me = useSessionStore.getState().me;
