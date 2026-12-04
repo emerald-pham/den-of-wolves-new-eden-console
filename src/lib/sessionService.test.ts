@@ -462,6 +462,38 @@ describe('Commander address and private amnesty services', () => {
     }));
   });
 
+  // #672 N10: a second facilitator joining moves the session snapshot authority while the GM console's
+  // private amnesty read is in flight. The outdated read is refused, but it is not a service outage, so
+  // the shared notice must not tell the facilitator the fleet service is unavailable.
+  it('refuses a private amnesty view outdated by an authority move without raising the shared notice', async () => {
+    useSessionStore.getState().reset();
+    const currentSession = { ...session, id: 'amnesty-authority-moved', phase: 'active' as const, currentTurn: 4 };
+    const captain = {
+      ...player, uid: 'amnesty-authority-moved-captain', sessionId: currentSession.id,
+      assignedRoleId: 'dione-captain', activeConsoleRoleId: 'dione-captain',
+    };
+    useSessionStore.getState().setIdentity(currentSession, captain);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+
+    let complete!: (reply: unknown) => void;
+    const read = Object.assign(vi.fn(() => new Promise((resolve) => { complete = resolve; })), { stream: vi.fn() });
+    vi.mocked(httpsCallable).mockReturnValue(read as never);
+
+    const operation = getWolfAmnestyView();
+    await vi.waitFor(() => expect(read).toHaveBeenCalled());
+
+    const authority = sessionSnapshotAuthorityFor(currentSession.id, captain.uid);
+    expect(acceptServerSessionAuthority(authority, { ...currentSession }, undefined, false, true)).toBe(true);
+    useSessionStore.getState().setIdentity({ ...currentSession }, { ...captain });
+    complete({ data: {
+      type: 'wolf-amnesty-view', sessionId: currentSession.id, offer: null,
+    } });
+
+    await expect(operation).rejects.toThrow(/authority changed before this private view arrived/i);
+    expect(useSessionStore.getState().communicationError).toBeNull();
+  });
+
   it('parses Commander-only address state without exposing it to other offer audiences', async () => {
     useSessionStore.getState().reset();
     useSessionStore.getState().setIdentity(
