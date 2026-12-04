@@ -51291,6 +51291,8 @@ function requireMissionMovementAvailable(session: DocumentSnapshot, craftIds: re
 export const clearTurnAdvanceInterstitial = onCall(createTurnInterstitialHandler({
   db, requireActiveGameplayPhase,
   serverTimestamp: () => FieldValue.serverTimestamp(),
+  connectedMemberRecords: async (tx, sessionId) =>
+    (await tx.get(db.collection(`sessions/${sessionId}/players`).where('connected', '==', true))).docs.map(doc => doc.ref),
 }));
 
 /** Choose the unspecified initial host for an enabled printed Union craft. */
