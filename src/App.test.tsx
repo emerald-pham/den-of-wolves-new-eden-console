@@ -2258,6 +2258,74 @@ describe('App', () => {
     expect(useSessionStore.getState().roleBrief).toEqual(nextBrief);
   });
 
+  // #671: claiming the Press clears assignedRoleId, so the Press holder is
+  // known by the Press console the server granted, not by an assignment.
+  describe('Press holder brief', () => {
+    const pressBrief: RoleBrief = {
+      assignmentUid: 'u1', roleId: 'press-officer', roleName: 'Press Officer',
+      vesselName: 'SNN Press Shuttle', text: 'Report what the fleet does.',
+      commonRules: 'Follow the common rules.', setupRevision: 1,
+    };
+    const activeSession: GameSession = { ...session, phase: 'active', pressClaimed: true };
+    const pressHolder: Player = {
+      ...player, displayName: 'Press', role: 'player', assignedRoleId: null,
+      activeConsoleRoleId: 'press-officer',
+    };
+
+    function renderWithHandlers(me: Player) {
+      let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+      vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, nextHandlers) => {
+        handlers = nextHandlers;
+        return vi.fn();
+      });
+      window.location.hash = '#/console';
+      useSessionStore.getState().setIdentity(activeSession, me);
+      useSessionStore.getState().setMode('console');
+      render(<App />);
+      return () => handlers;
+    }
+
+    it('shows the Press holder the brief link and opens the brief dealt to them', async () => {
+      const user = userEvent.setup();
+      const handlers = renderWithHandlers(pressHolder);
+      await waitFor(() => expect(handlers()).toBeDefined());
+
+      act(() => handlers()?.onRoleBrief?.(pressBrief));
+      expect(useSessionStore.getState().roleBrief).toEqual(pressBrief);
+
+      const assignment = await screen.findByRole('region', { name: 'Your private casting assignment' });
+      expect(within(assignment).getByRole('heading', { name: 'Press Officer' })).toBeVisible();
+      expect(assignment).not.toHaveTextContent('Report what the fleet does.');
+      await user.click(within(assignment).getByRole('link', { name: 'Open private brief' }));
+
+      expect(await screen.findByRole('heading', { level: 1, name: 'Press Officer' })).toBeVisible();
+      expect(screen.getByText('Report what the fleet does.')).toBeVisible();
+      expect(window.location.hash).toBe('#/brief');
+      await user.click(screen.getByRole('link', { name: 'Back to stations' }));
+      expect(await screen.findByRole('region', { name: 'Your private casting assignment' })).toBeVisible();
+      expect(window.location.hash).toBe('#/console');
+    });
+
+    it('withholds the press-officer brief from a player without the Press console, and clears it on release', async () => {
+      const handlers = renderWithHandlers({ ...pressHolder, activeConsoleRoleId: null });
+      await waitFor(() => expect(handlers()).toBeDefined());
+
+      // Not the Press holder: the projection is held, never shown.
+      act(() => handlers()?.onRoleBrief?.(pressBrief));
+      expect(useSessionStore.getState().roleBrief).toBeNull();
+
+      // The server grants the Press console: the held brief is shown.
+      act(() => handlers()?.onPlayer(pressHolder));
+      expect(useSessionStore.getState().roleBrief).toEqual(pressBrief);
+      expect(await screen.findByRole('link', { name: 'Open private brief' })).toBeVisible();
+
+      // The Press is released: the brief is withdrawn at once.
+      act(() => handlers()?.onPlayer({ ...pressHolder, activeConsoleRoleId: null }));
+      expect(useSessionStore.getState().roleBrief).toBeNull();
+      await waitFor(() => expect(screen.queryByRole('link', { name: 'Open private brief' })).not.toBeInTheDocument());
+    });
+  });
+
   it('rejects role briefs and Commissar authority while pending re-role retains stale pointers', async () => {
     let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
     vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, nextHandlers) => {
