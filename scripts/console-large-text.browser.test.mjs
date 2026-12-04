@@ -3130,6 +3130,7 @@ async function applyLiveState(page, spec) {
         JSON.stringify(state.session[key]) !== JSON.stringify(value))) state.setSession({...state.session, ...spec.session});
       if (spec.commError && state.communicationError?.message !== spec.commError.message) state.setCommunicationError(spec.commError);
       if (spec.privateLoyalty && state.privateLoyalty?.kind !== spec.privateLoyalty.kind) state.setPrivateLoyalty(spec.privateLoyalty);
+      if (spec.roleBrief && state.roleBrief?.roleId !== spec.roleBrief.roleId) state.setRoleBrief(spec.roleBrief);
       if (spec.gmAwayMissionHandPointers && JSON.stringify(state.gmAwayMissionHandPointers) !==
         JSON.stringify(spec.gmAwayMissionHandPointers)) state.setGmAwayMissionHandPointers(spec.gmAwayMissionHandPointers);
       if (spec.feed) result.feed = live.feed(spec.feed);
@@ -4907,6 +4908,49 @@ for (const engineName of ['chromium', 'webkit']) {
           else if (card.nameSize < card.descriptionSize) problems.push(`${card.name}: name ${card.nameSize}px under a ${card.descriptionSize}px description`);
         }
       }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser});
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.95 typography review n2): on /brief, "Back to stations" and "Return to station catalog"
+// were fixed at 14px, so with 200% text they stayed small beside 32px body text. They read 14px at
+// the default text size and 28px with 200% text, keep whole words, leave the phone without a
+// sideways scroll, and "Back to stations" still returns to Roles. Reached through the real app
+// shell: Roles, then "Open private brief" once the private briefing arrives, as a listener delivers it.
+const BRIEF_PLAYER = {name: 'role-brief', route: '/console', state: preparedSession('admiral'), ready: '.app-header',
+  live: {roleBrief: {assignmentUid: UID, roleId: 'admiral', roleName: 'Admiral', vesselName: 'Battlestar Aegis',
+    text: 'You command the fleet from the Battlestar Aegis.', commonRules: 'Keep the fleet together.', setupRevision: 1}}};
+const BRIEF_RETURNS = ['Back to stations', 'Return to station catalog'];
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the /brief return links read 14px at default text and grow to 28px with 200% text on phones and desktops, keeping whole words (#617)`,
+    async () => {
+      const problems = [];
+      const cases = [[PHONE, '16px', 14], [NARROW_PHONE, '32px', 28], [{width: 360, height: 740}, '32px', 28],
+        [PHONE, '32px', 28], [DESKTOP, '32px', 28]];
+      for (const [viewport, rootFontSize, expected] of cases) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(BRIEF_PLAYER, viewport, async (page) => {
+          await applyLiveState(page, BRIEF_PLAYER.live);
+          await page.getByRole('link', {name: 'Open private brief'}).click();
+          await page.locator('.role-brief h1').waitFor({state: 'visible', timeout: 15_000});
+          await page.screenshot({path: `${EVIDENCE}/role-brief-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+          for (const name of BRIEF_RETURNS) {
+            const link = page.locator('.role-brief-screen').getByRole('link', {name});
+            if (await link.count() === 0) { problems.push(`${at}: "${name}" is not shown`); continue; }
+            const size = await link.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
+            if (Math.abs(size - expected) > 0.25) problems.push(`${at}: "${name}" reads ${size}px, not ${expected}px`);
+          }
+          const split = unhyphenatedSplits(await measureWordBreaks(page, '.session-mode__back, .role-brief__return', '.role-brief'));
+          problems.push(...split.map((entry) => `${at}: ${shownSplit(entry)}`));
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          await page.locator('.role-brief-screen').getByRole('link', {name: 'Back to stations'}).click();
+          try { await page.getByRole('link', {name: 'Open private brief'}).waitFor({state: 'visible', timeout: 10_000}); } catch {
+            problems.push(`${at}: "Back to stations" did not return to Roles`);
+          }
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
+      }
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
