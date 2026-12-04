@@ -7137,7 +7137,8 @@ export async function getWolfAmnestyView(): Promise<WolfAmnestyView> {
     }
     return view;
   } catch (cause) {
-    useSessionStore.getState().setCommunicationError(interception(cause));
+    // #672 N10: a read the authority has moved past is outdated, not a service failure.
+    if (authorityCheckpointIsCurrent(checkpoint)) useSessionStore.getState().setCommunicationError(interception(cause));
     throw cause;
   }
 }
