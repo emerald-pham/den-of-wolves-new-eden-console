@@ -171,8 +171,11 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   already returned it live and server-fresh, the resume stays outstanding for
   the paced retry, and the abandoned call's late reply or failure is ignored.
   While resumes go unanswered the retry backs off to 16, 32, then 64 s, with
-  jitter; a resume that fails fast leaves no call open and keeps the ordinary
-  6 s pace, and an accepted resume resets it.
+  jitter; a resume that fails fast leaves no call open and does not advance
+  the back-off, and an accepted resume resets it. The first answer from the
+  server after it could not be reached (a heartbeat reply or refusal, a denied
+  listener, or the listeners turning live) starts one resume at the next tick
+  without waiting out that pace, keeping the back-off for the resumes after it.
   The server may still apply that call and advance the connection generation;
   the player's own snapshot carries the new generation, which is what a
   disconnect is fenced on.
