@@ -382,7 +382,9 @@ try {
     support.push(await sourceChoice(f.byRole('capybara-recycler'), 'boa', range, 3));
     const view = await command(eo, 'getWolfRangeActionChoice');
     const locked = await exactRetry(eo, 'commitWolfRangeActionChoice', { requestId: randomUUID(), expectedTurn: view.turn,
-      expectedRevision: view.revision, range, actionIds: view.eligibleActions.map(action => action.actionId) });
+      expectedRevision: view.revision, range,
+      // The AEGIS commits only its own weapons, as its console does; support sources commit their own choice.
+      actionIds: view.eligibleActions.filter(action => action.sourceId.startsWith('aegis-')).map(action => action.actionId) });
     const lockedState = await attackState();
     const lockedDice = lockedState.rangeDecisions?.[range]?.lock?.dice;
     if (locked.choiceStatus === 'targets-required') {
@@ -540,8 +542,15 @@ try {
       assert.equal(readoutText.includes(result.targetId), false, 'Opaque Wolf IDs are never disclosed.');
     }
   }
+  // #530: since d5e227e05 a resolved attack also publishes the aggregate remaining and returning
+  // Wolf threat counts (never which ships), so the exact key list includes them and pins their shape.
+  assert.ok(Number.isSafeInteger(audience.remainingThreatCount) && audience.remainingThreatCount >= 0 &&
+    Number.isSafeInteger(audience.returningThreatCount) && audience.returningThreatCount >= 0 &&
+    audience.returningThreatCount <= audience.remainingThreatCount,
+  'A resolved attack publishes only aggregate remaining and returning threat counts.');
   assert.deepEqual(Object.keys(audience).sort(), ['attackId', 'currentStep', 'deadlineAt', 'phase', 'range', 'redaction',
-    'results', 'revision', 'schemaVersion', 'serverTime', 'sessionId', 'status', 'turn', 'type', 'visibility'].sort());
+    'remainingThreatCount', 'results', 'returningThreatCount', 'revision', 'schemaVersion', 'serverTime', 'sessionId',
+    'status', 'turn', 'type', 'visibility'].sort());
   checks.p605aAuthenticatedProjectionAndLocalTargetFilter = true;
 
   const readings = dradis.locator('.wolf-attack-dradis__readings');
@@ -629,11 +638,19 @@ try {
   console.log('PC08 ordinary composed source attack and live phone warhead proof passed.');
 } catch (error) {
   const state = f ? await attackState() : undefined;
+  // #530: the inputs the local DRADIS fix waits for, so a missing readout names its cause.
+  const localDradisInputs = await page.evaluate(async storeModuleUrl => {
+    const { useSessionStore } = await import(storeModuleUrl);
+    const s = useSessionStore.getState();
+    return { role: s.me?.role, hasFleetGroup: Boolean(s.me?.fleetGroupId), phase: s.session?.phase,
+      connection: s.connection, freshness: s.sessionSnapshotFreshness, online: navigator.onLine,
+      route: location.hash.replace(/[0-9a-zA-Z_-]{20,}/g, '<id>') };
+  }, sessionStoreModuleUrl).catch(cause => ({ unavailable: String(cause?.message ?? cause) }));
   if (state) await writeFile(`${evidencePath}.private-state.json`, `${JSON.stringify({ sourceCommit, state }, null, 2)}\n`);
   await page.screenshot({ path: `${dirname(evidencePath)}/failure.png`, fullPage: true }).catch(() => {});
   await writeFile(`${evidencePath}.failure.json`, `${JSON.stringify({ sourceCommit, message: error.message, checks, actions, ranges, boarding,
     step: state?.currentStep, revision: state?.revision, status: state?.status, resolutionBlocker: state?.resolutionBlocker,
-    decisionSummary: state?.decisionSummary, observations, browserErrors, sessionStoreModuleUrl }, null, 2)}\n`);
+    decisionSummary: state?.decisionSummary, localDradisInputs, observations, browserErrors, sessionStoreModuleUrl }, null, 2)}\n`);
   throw error;
 } finally {
   const keepCleanupAlive = setInterval(() => {}, 1000);
