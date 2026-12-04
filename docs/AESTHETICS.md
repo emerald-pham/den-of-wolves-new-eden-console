@@ -1567,8 +1567,9 @@ resume is confirmed, or, if it fails, at `Offline` with the “Saved view” row
 This is a deliberate deviation from the continuity rule below: a resume after
 backgrounding is unverified, so the light must not claim the session is live,
 but the view it resumes was live, so it must not claim offline either. A
-player's hung resume ends at `Offline` after the member feed's 15-second read
-limit; a facilitator's ends only when the resume itself fails.
+resume that gets no reply within 15 seconds is given up: the reading ends at
+`Offline` with the row, unless the session listeners have already brought the
+view back live, and the resume is retried at the paced interval.
 
 When a browser restores a cached in-session identity after a refresh, loses
 page context, or returns from the background to a view that was not live, its
