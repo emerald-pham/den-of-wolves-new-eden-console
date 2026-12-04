@@ -19754,7 +19754,11 @@ export const shareKnownSystemDetails = onCall(async request => {
     const groups = movementPursuitFleetGroups(activeVesselIds, groupSnapshots, players);
     const groupId = actor.get('fleetGroupId');
     const group = groups.find(candidate => candidate.id === groupId && candidate.memberUids.includes(uid));
-    const senderShipId = group?.memberShipIds?.[uid] ?? playerShipId(actor);
+    // #645 R2-S2: the sender is the ship their own projection names. A berth names it only while the
+    // member's current role has a ship, so an ended role's kept berth sends nothing.
+    const senderRoleShipId = playerShipId(actor);
+    const senderShipId = senderRoleShipId === undefined ? undefined
+      : group?.memberShipIds?.[uid] ?? senderRoleShipId;
     const currentNavigationRevision = storedNavigation.get('revision');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
