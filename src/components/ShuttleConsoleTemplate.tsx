@@ -116,8 +116,9 @@ export default function ShuttleConsoleTemplate({
         )}
         {release && !controlPreview && (
           <button
-            className="ship-console__back cic-text-button"
+            className="ship-console__back ship-console__release cic-text-button"
             type="button"
+            aria-label={release.label}
             disabled={release.busy}
             onClick={release.onClick}
           >
