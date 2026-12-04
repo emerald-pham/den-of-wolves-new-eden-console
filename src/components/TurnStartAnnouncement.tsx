@@ -208,6 +208,8 @@ export default function TurnStartAnnouncement() {
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState('');
   const clearButton = useRef<HTMLButtonElement>(null);
+  const holdNotice = useRef<HTMLElement>(null);
+  const holdLayout = useRef<HTMLDivElement>(null);
   const clearRequest = useRef<{identity: string; request: ClearCycleBriefingRequest} | null>(null);
   const commands = useCommandClient();
   const localReplay = useSessionStore((state) => state.turnStartReplay);
@@ -280,11 +282,18 @@ export default function TurnStartAnnouncement() {
   useEffect(() => {
     setClearError('');
     setClearing(false);
-    if (!holdIdentity) { clearRequest.current = null; return; }
-    const previousFocus = document.activeElement;
-    clearButton.current?.focus();
-    return () => { if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus(); };
+    if (!holdIdentity) clearRequest.current = null;
   }, [holdIdentity]);
+  // Focus the hold's control, or its notice, unless focus already sits on the hold or a dialog
+  // above it. A control that appears later in the same hold (after GM access sign-in) takes focus.
+  useEffect(() => {
+    if (!holdIdentity) return;
+    const previousFocus = document.activeElement;
+    if (previousFocus instanceof HTMLElement && previousFocus !== document.body &&
+        (holdLayout.current?.contains(previousFocus) || previousFocus.closest('[role="dialog"], [role="alertdialog"]'))) return;
+    (canClearBriefing ? clearButton.current : holdNotice.current)?.focus();
+    return () => { if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus(); };
+  }, [holdIdentity, canClearBriefing]);
   async function clearBriefing(): Promise<void> {
     if (!canClearBriefing || !snapshotFresh || !session || !heldAt || connection !== 'live' || clearing) return;
     if (clearRequest.current?.identity !== holdIdentity) clearRequest.current = {
@@ -315,10 +324,10 @@ export default function TurnStartAnnouncement() {
         politeness="assertive"
         announceInitial
       />
-      <div className={heldAt ? 'turn-interstitial-layout' : undefined}>
+      <div ref={holdLayout} className={heldAt ? 'turn-interstitial-layout' : undefined}>
       {heldAt && canClearBriefing && <CycleBriefingClearanceView online={connection === 'live' && snapshotFresh} clearing={clearing}
         error={clearError} buttonRef={clearButton} onClear={() => void clearBriefing()} />}
-      {heldAt && !canClearBriefing && <CycleBriefingHoldNotice />}
+      {heldAt && !canClearBriefing && <CycleBriefingHoldNotice noticeRef={holdNotice} />}
       {activeTransmission && (
         <FleetTransmission
           key={transmissionKey!}

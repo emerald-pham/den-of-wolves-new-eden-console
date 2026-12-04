@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useRef, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { HashRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import Landing from '@/routes/Landing';
 import RoleSelect from '@/routes/RoleSelect';
@@ -105,6 +105,17 @@ function DeferredShipConsole({ observer = false }: Readonly<{ observer?: boolean
 
 function AppRoutes() {
   const { reducedMotion } = useMotionPreference();
+  const appRoot = useRef<HTMLDivElement>(null);
+  const briefingHeld = useSessionStore((state) => state.session?.turnPhase?.timerPause?.reason === 'turn-interstitial');
+  // The held cycle briefing paints over the board, header and routed screen. Keep them out of
+  // keyboard and screen-reader reach too; the hold and the dialogs above it stay usable.
+  useLayoutEffect(() => {
+    const root = appRoot.current;
+    if (!root || !briefingHeld) return;
+    const hidden = [...root.querySelectorAll<HTMLElement>(':scope > .ship-plot, :scope > .app-header, :scope > .screen-fade')];
+    for (const element of hidden) element.setAttribute('inert', '');
+    return () => { for (const element of hidden) element.removeAttribute('inert'); };
+  });
   const location = useLocation();
   const navigate = useNavigate();
   const session = useSessionStore((state) => state.session);
@@ -249,6 +260,7 @@ function AppRoutes() {
 
   return (
     <div
+      ref={appRoot}
       data-motion={reducedMotion ? 'reduce' : 'full'}
       data-escape-locked={escapeLocked ? 'true' : undefined}
     >
