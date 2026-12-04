@@ -3260,4 +3260,66 @@ describe('App held cycle briefing', () => {
       else delete (Element.prototype as Partial<Element>).scrollIntoView;
     }
   });
+
+  // #666 mn6, live: a connection blip right after release unmounts the roughly 700px fleet panel
+  // above the routed screen and mounts it again, sometimes twice. The page body is pinned at 100%
+  // height, so its ResizeObserver never fires for this; only the DOM changes. The focused heading is
+  // brought back into view after each change, in either direction, until the reader acts.
+  it('keeps the focused console heading in view while the fleet panel above it unmounts and remounts after release', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const scrolled: Element[] = [];
+    const hadScrollIntoView = 'scrollIntoView' in Element.prototype;
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    let top = 120;
+    const centred = 300;
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); top = centred; };
+    const original = Element.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.matches('main h1')) return { x: 16, y: top, top, left: 16, right: 304, bottom: top + 40, width: 288, height: 40,
+        toJSON: () => ({}) } as DOMRect;
+      return original.call(this);
+    });
+    const panelHeight = 700;
+    const panel = document.createElement('section');
+    panel.setAttribute('aria-label', 'The whole fleet');
+    const flush = () => act(async () => { await Promise.resolve(); });
+    try {
+      live(held, { ...facilitator, role: 'player' }, null);
+      render(<App />);
+      const main = document.querySelector('main')!;
+      act(() => useSessionStore.getState().setSession(released()));
+      await waitFor(() => expect(document.activeElement?.matches('main h1')).toBe(true));
+      const heading = document.activeElement!;
+      expect(scrolled).toEqual([]);
+
+      // The panel mounts above the routed screen and pushes the heading below the fold.
+      top += panelHeight; main.before(panel); await flush();
+      expect(scrolled).toEqual([heading]);
+      expect(document.activeElement).toBe(heading);
+
+      // The blip unmounts it again: the heading jumps above the top of the scrolled page.
+      top -= panelHeight; panel.remove(); await flush();
+      expect(scrolled).toEqual([heading, heading]);
+
+      // And it mounts once more.
+      top += panelHeight; main.before(panel); await flush();
+      expect(scrolled).toEqual([heading, heading, heading]);
+
+      // Once the reader acts, the page is theirs: a later remount does not move it.
+      fireEvent.keyDown(heading, { key: 'ArrowDown' });
+      top -= panelHeight; panel.remove(); await flush();
+      top += panelHeight; main.before(panel); await flush();
+      expect(scrolled).toHaveLength(3);
+    } finally {
+      panel.remove();
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+      if (hadScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
 });
