@@ -549,3 +549,56 @@ it('keeps the backed-off pace through a silent outage in which the member read k
     random.mockRestore();
   }
 }, 30_000);
+
+// #666 BF1 re-check SR1: a server that stays reachable but is slow or overloaded can make a heartbeat
+// look like silence (still open at the next 10 s tick, or refused with a transient 503). Each answer
+// after that must not skip the back-off: at most one resume per back-off step is started by an answer,
+// and the next waits out the backed-off pace.
+it.each([
+  ['answers every heartbeat 11 s late', (_n: number, data: { sessionId: string }) =>
+    new Promise((resolve) => { setTimeout(() => resolve({ sessionId: data.sessionId }), 11_000); })],
+  ['refuses every other heartbeat with unavailable (503)', (n: number, data: { sessionId: string }) => {
+    if (n % 2 === 0) throw unavailable();
+    return { sessionId: data.sessionId };
+  }],
+] as const)('starts at most one resume per back-off step from answers when a reachable server %s', async (_case, heartbeat) => {
+  let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+  vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
+    handlers = next;
+    return vi.fn();
+  });
+  stationLossServer.reset();
+  const own = { ...scientistSession, id: 'sr1-slow-server' };
+  const ownMember = { ...returningScientist, sessionId: own.id };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  const resumeStarts: number[] = [];
+  stationLossServer.handlers.resumeSession = () => {
+    resumeStarts.push(Date.now());
+    return new Promise(() => undefined);
+  };
+  let sent = 0;
+  stationLossServer.handlers.refreshPresence = (data) => heartbeat(sent++, data as { sessionId: string });
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  try {
+    render(<App />);
+    for (let second = 1; second <= 180; second += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      // The listeners stay live throughout: the server is reachable.
+      if (second === 1) act(() => {
+        handlers?.onSessionFreshness?.(true);
+        handlers?.onPlayer?.(ownMember);
+        handlers?.onPlayerFreshness?.(true);
+      });
+    }
+    const gaps = resumeStarts.slice(1).map((at, index) => at - resumeStarts[index]!);
+    // Unpaced, a resume followed every answer, every 16 to 20 s (10 or 11 in 180 s).
+    expect(resumeStarts.length).toBeLessThanOrEqual(6);
+    // After the first step, a short gap (a resume an answer started) is followed by the full 64 s step.
+    gaps.forEach((gap, index) => {
+      if (index > 0 && gap < 32_000 && index + 1 < gaps.length) expect(gaps[index + 1]).toBeGreaterThanOrEqual(64_000);
+    });
+  } finally {
+    random.mockRestore();
+  }
+}, 30_000);
