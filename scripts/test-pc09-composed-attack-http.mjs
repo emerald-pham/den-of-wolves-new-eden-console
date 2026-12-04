@@ -706,8 +706,13 @@ try {
     assert.ok(repairBefore.shipResources.capybara.scrap >= 1);
     const destination = repairBefore.shuttleDockings.find(row => row.shuttleId === 'macaw')?.shipId;
     if (destination !== 'aegis') {
-      await command(macaw, 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId: 'macaw',
+      // A departure is a request; the holder then begins the transit (#530: the trip never left).
+      const departureRequestId = randomUUID();
+      await command(macaw, 'requestShuttleDeparture', { requestId: departureRequestId, shuttleId: 'macaw',
         destinationShipId: 'aegis', expectedControlRevision: repairBefore.shuttleControl.macaw.revision,
+        expectedCycle: attackTurn });
+      await command(macaw, 'beginShuttleTransit', { requestId: randomUUID(), shuttleId: 'macaw',
+        expectedDepartureRequestId: departureRequestId, expectedControlRevision: repairBefore.shuttleControl.macaw.revision,
         expectedCycle: attackTurn });
       const routeRef = f.db.doc(`sessions/${f.sessionId}/shuttleDepartures/macaw`);
       const arrivalDeadline = Date.now() + 90_000;

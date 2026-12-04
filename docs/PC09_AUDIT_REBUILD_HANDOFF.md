@@ -108,7 +108,9 @@ contains HTTP 403/429 resource errors during the large local session; those
 were not diagnosed as part of this bounded proof.
 
 The reusable driver is
-[`pc09-ordinary-return-rebuild-proof.mjs`](../scripts/pc09-ordinary-return-rebuild-proof.mjs).
+`pc09-ordinary-return-rebuild-proof.mjs`. (#530 retired it: it was pinned to a
+runtime that no longer exists and never passed; every check it records is also made by
+[`pc09-ordinary-return-rebuild-positive-proof.mjs`](../scripts/pc09-ordinary-return-rebuild-positive-proof.mjs).)
 It verifies the immutable runtime hash before creating a session. The command
 `node --check scripts/pc09-ordinary-return-rebuild-proof.mjs` passed after the
 final driver-only edits. No product code or existing tests changed in this

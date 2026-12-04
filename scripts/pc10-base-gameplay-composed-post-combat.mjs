@@ -1,3 +1,8 @@
+// Library, not a native runner (#530): this module has no entry point, and no
+// runner calls runBaseGameplay. Do not list it as a runner to rerun or waive.
+// Its source contracts run in CI (`npm run test:pc10-base-proofs` and
+// `test:pc10-base-proofs:browser`); native Base gameplay is proved by
+// test-pc10-7-base-game and test-pc10-7-base-sparse.
 import { rememberProofFailure, retainProofFailure } from './pc10-proof-failure-evidence.mjs';
 import { observeUiReceipt } from './pc10-browser-ui-receipt.mjs';
 import assert from 'node:assert/strict';

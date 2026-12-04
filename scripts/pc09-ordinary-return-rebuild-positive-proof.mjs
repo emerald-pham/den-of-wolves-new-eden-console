@@ -84,16 +84,60 @@ function sanitizeDiagnosticText(value) {
   return String(value).replace(/https?:\/\/[^\s"'<>]+/g, url => sanitizeEndpoint(url))
     .replace(/\/sessions\/[^/?\s]+/g, '/sessions/<redacted>');
 }
+// The action log is declared after the browsers join, so an early refusal reads no step.
+function lastActionName() {
+  try { return actions.at(-1)?.name ?? null; } catch { return null; }
+}
+// #530: airspace handoffs each browser page has sent and not yet seen answered.
+const pendingHandoffs = new Map();
 function observeBrowserPage(page, actor) {
+  const handoff = request => request.url().endsWith('/beginOpenAirspacePhase');
+  page.on('request', request => { if (handoff(request)) pendingHandoffs.set(request, actor); });
+  page.on('requestfinished', request => pendingHandoffs.delete(request));
+  page.on('requestfailed', request => pendingHandoffs.delete(request));
   page.on('response', response => {
     if (response.status() < 400) return;
     const request = response.request();
-    browserHttpErrors.push({ actor, status: response.status(), method: request.method(),
-      resourceType: request.resourceType(), endpoint: sanitizeEndpoint(response.url()) });
+    const row = { actor, status: response.status(), method: request.method(),
+      resourceType: request.resourceType(), endpoint: sanitizeEndpoint(response.url()),
+      // #530: which runner step the refusal followed, and the callable's own refusal.
+      afterAction: lastActionName() };
+    browserHttpErrors.push(row);
+    response.json().then(body => {
+      if (body?.error) row.callableError = { status: String(body.error.status ?? ''),
+        message: sanitizeDiagnosticText(body.error.message ?? '') };
+    }, () => {});
+    // #530: the cycle the page asked about, and the session the page held when the refusal came back.
+    try { row.expectedTurn = request.postDataJSON()?.data?.expectedTurn ?? null; } catch { row.expectedTurn = null; }
+    row.at = new Date().toISOString();
+    page.evaluate(async () => {
+      const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+      const { session, connection } = useSessionStore.getState();
+      const ticker = session?.fleetTicker;
+      return { connection, currentTurn: session?.currentTurn ?? null, turnPhase: session?.turnPhase ?? null,
+        tickerAirspaceEntries: ticker ? [ticker.current, ...ticker.queued, ...ticker.draining]
+          .filter(message => message?.source === 'automatic')
+          .map(message => ({ sequence: message.sequence, sourceId: message.sourceId ?? null })) : null };
+    }).then(state => { row.pageSession = state; }, () => {});
   });
   page.on('requestfailed', request => browserRequestFailures.push({ actor, method: request.method(),
     resourceType: request.resourceType(), endpoint: sanitizeEndpoint(request.url()),
     error: sanitizeDiagnosticText(request.failure()?.errorText ?? 'request failed') }));
+}
+// #530: as at a table, the facilitator advances the cycle only after the attack's reopened airspace
+// has reached the fleet: both browser pages show this cycle's airspace open, and any handoff a page
+// sent while its attack view and session arrived in either order has been answered.
+async function waitForFleetToSeeReopenedAirspace(cycle) {
+  for (let i = 0; i < 120; i++) {
+    const seen = await Promise.all([commanderPage, pressPage].map(page => page.evaluate(async turn => {
+      const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+      const phase = useSessionStore.getState().session?.turnPhase;
+      return phase?.turn === turn && phase.airspace.state === 'lifted';
+    }, cycle)));
+    if (seen.every(Boolean) && pendingHandoffs.size === 0) return;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error(`The fleet did not see cycle ${cycle}'s reopened airspace.`);
 }
 let f;
 try {
@@ -739,7 +783,20 @@ async function resolveFollowupAttack(turn, { commander, captain, wing, eo, ace }
     expectedRevision: cnc.revision });
   const laterRanges = [];
   for (const range of ['long-range', 'medium-range', 'short-range']) {
-    await until(state => state?.currentStep === range, `cycle ${turn} ${range}`);
+    const reached = await until(state => state?.currentStep === range || state?.rangeDecisions?.[range],
+      `cycle ${turn} ${range}`);
+    // #530: when the first attack's dice damaged every AEGIS weapon for this range, its reactor
+    // cannot charge one, no one has a choice, and the server resolves the range at once.
+    const automatic = reached.currentStep !== range ? reached.rangeDecisions[range] : undefined;
+    if (automatic) {
+      assert.equal(automatic.actorUid, 'server', `The cycle ${turn} ${range} decision is the server's own.`);
+      assert.ok(['auto-passed', 'auto-resolved', 'unavailable'].includes(automatic.status),
+        `The cycle ${turn} ${range} decision is automatic: ${automatic.status}.`);
+      assert.deepEqual(automatic.weaponActionIds ?? [], [], 'An automatic range fires no AEGIS weapon.');
+      const damaged = (await session.get()).get('shipDamage')?.aegis?.damagedSystemIds ?? [];
+      laterRanges.push({ range, automatic: automatic.status, aegisDamagedSystemIds: damaged });
+      continue;
+    }
     if (range === 'short-range') {
       await commitShortAceLoss({ turn, wing, ace, expectedCountBefore: 3 });
     }
@@ -1093,6 +1150,7 @@ try {
   }
   checks.currentMemberProjectionAndPrivateRootRulesDenials = true;
   await repairCarrierForLaterLaunch(captain, 2);
+  await waitForFleetToSeeReopenedAirspace(2);
   await command(gm, 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: 2,
     overridePhaseTimer: true });
   const thirdCycleHold = (await session.get()).get('turnPhase').timerPause;
@@ -1176,6 +1234,7 @@ try {
   checks.nextAttackConsumesReturnManifestAndReturnsBattlestation = true;
   checks.twoAttackBoundShortAceLossesCreateTwoPaidBuildSlots = true;
   await repairConstructionBayIfDamaged(captain, 3);
+  await waitForFleetToSeeReopenedAirspace(3);
 
   await command(gm, 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: 3, overridePhaseTimer: true });
   const fourthCycleHold = (await session.get()).get('turnPhase').timerPause;
