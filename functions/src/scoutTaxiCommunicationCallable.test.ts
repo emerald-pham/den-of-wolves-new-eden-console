@@ -6,6 +6,23 @@ const mock = vi.hoisted(() => {
   const ref = (path: string) => ({ path, id: path.split('/').at(-1)!, get: async () => snapshot(path) });
   const snapshot = (path: string) => ({ ...ref(path), ref: ref(path), exists: documents.has(path),
     data: () => documents.get(path), get: (field: string) => documents.get(path)?.[field] });
+  /**
+   * #669: with `options.firestoreSnapshotShape`, player and fleet-group collection reads return snapshots
+   * shaped like the Admin SDK's: `id`, `ref`, `exists`, `data()` and `get()` live on the prototype, so a
+   * spread copy of one keeps none of them.
+   */
+  const options = { firestoreSnapshotShape: false };
+  class AdminSdkShapedSnapshot {
+    readonly #path: string;
+    constructor(path: string) { this.#path = path; }
+    get id() { return this.#path.split('/').at(-1)!; }
+    get ref() { return ref(this.#path); }
+    get exists() { return documents.has(this.#path); }
+    data() { return documents.get(this.#path); }
+    get(field: string) { return documents.get(this.#path)?.[field]; }
+  }
+  const collectionSnapshot = (path: string) => options.firestoreSnapshotShape &&
+    /^sessions\/[^/]+\/(players|fleetGroups)\/[^/]+$/.test(path) ? new AdminSdkShapedSnapshot(path) : snapshot(path);
   const writes = vi.fn();
   const reads = vi.fn();
   const transactions = vi.fn();
@@ -16,7 +33,7 @@ const mock = vi.hoisted(() => {
       if (queued.length) throw new Error('Native Firestore forbids reads after writes');
       reads(target.path);
       return target.collection ? { docs: [...documents.keys()].filter(path => path.startsWith(`${target.path}/`) &&
-        !path.slice(target.path.length + 1).includes('/')).map(snapshot) } : snapshot(target.path);
+        !path.slice(target.path.length + 1).includes('/')).map(collectionSnapshot) } : snapshot(target.path);
     }, set: (target: { path: string }, value: Fields) => queued.push([target.path, value]),
     update: (target: { path: string }, value: Fields) => queued.push([target.path, { ...documents.get(target.path), ...value }]),
     create: (target: { path: string }, value: Fields) => {
@@ -29,7 +46,7 @@ const mock = vi.hoisted(() => {
     queued.forEach(([path, value]) => { writes(path, value); documents.set(path, value); });
     return result;
   };
-  return { documents, writes, reads, transactions, db: { doc: ref, collection: (path: string) => ({ path, collection: true }), runTransaction } };
+  return { documents, options, writes, reads, transactions, db: { doc: ref, collection: (path: string) => ({ path, collection: true }), runTransaction } };
 });
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({ getFirestore: () => mock.db,
@@ -56,6 +73,7 @@ const put = (path: string, value: Fields) => mock.documents.set(path, value);
 
 beforeEach(() => {
   mock.documents.clear(); mock.writes.mockClear(); mock.reads.mockClear(); mock.transactions.mockClear();
+  mock.options.firestoreSnapshotShape = false;
   put('sessions/s1', { phase: 'active', currentTurn: 3, chartId: 'A', chartSelectionLocked: true,
     activeRoleIds: ['wing-commander', 'quellon-explorer', 'shepherd-scientist'], activeVesselIds: ['aegis', 'quellon', 'shepherd'],
     fighterWingCounts: { 'fighter-wing-alpha': { count: 4, revision: 0 }, 'fighter-wing-bravo': { count: 0, revision: 0 } },
@@ -170,6 +188,33 @@ it('commits one legal passenger taxi with a Firestore-safe audit and exact repla
   mock.writes.mockClear();
   expect(await call()).toMatchObject({ status: 'replayed', requestId: taxi.requestId });
   expect(mock.writes).not.toHaveBeenCalled();
+});
+
+// #669: a passenger taxi moves members between parts and re-publishes every member's discovery projection.
+// Each member keeps exactly the candidates their part (after the taxi) has found: the AEGIS part keeps the Ring
+// the AEGIS found, and the Admiral, carried to the Quellon's part, does not take it along. Run with the Admin
+// SDK's snapshot shape (where a spread copy has no `data()` or `ref`) and with the plain fake.
+it.each([
+  ['Admin SDK-shaped snapshots', true],
+  ['plain fake snapshots', false],
+])('keeps each part\'s own candidate reveals across a passenger taxi (%s)', async (_shape, adminShape) => {
+  seedPlayerTaxiScenario('0000');
+  mock.options.firestoreSnapshotShape = adminShape;
+  Object.assign(mock.documents.get('sessions/s1/serverState/navigation')!, { systemHistory: { aegis: { '6798': {
+    coordinate: '6798', discovery: { id: 'aegis-ring-arrival', occurredAt: '2026-01-01T00:00:00.000Z' },
+    candidateDiscovery: { id: 'aegis-ring-arrival', occurredAt: '2026-01-01T00:00:00.000Z',
+      code: 'N', title: 'Ancient Jump Ring', source: 'arrival' },
+    attempts: [], hazards: [], rewards: [], clearedThreats: [], candidateProgress: [] } } } });
+  const taxi = { sessionId: 's1', requestId: 'players-transfer-reveals', shuttleId: 'starlight', targetShipId: 'quellon',
+    expectedCycle: 3, expectedControlRevision: 0, expectedNavigationRevision: 2,
+    expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-1', payload: { kind: 'players', playerUids: ['admiral'] } };
+
+  await expect(calls.sendScoutTaxiTransfer.run(request(taxi, 'wing'))).resolves.toMatchObject({ status: 'committed' });
+
+  const reveals = (uid: string) => mock.documents.get(`sessions/s1/playerDiscoveries/${uid}`)?.candidateReveals;
+  expect({ wing: reveals('wing'), admiral: reveals('admiral'), explorer: reveals('explorer'),
+    'shepherd-player': reveals('shepherd-player') }).toEqual({
+    wing: [{ code: 'N', title: 'Ancient Jump Ring' }], admiral: [], explorer: [], 'shepherd-player': [] });
 });
 
 it('denies an out-of-range passenger taxi without any write', async () => {

@@ -634,6 +634,74 @@ it.each([
       .toMatchObject({ groupId: toGroupId });
   });
 
+// #669: the Admin SDK keeps a snapshot's `id`, `ref`, `exists`, `data()` and `get()` on its prototype, so
+// a spread copy loses them. This stand-in keeps its fields private the same way.
+class AdminSdkShapedSnapshot {
+  readonly #fields: Record<string, unknown>;
+  readonly #path: string;
+  constructor(fields: Record<string, unknown>, path: string) { this.#fields = fields; this.#path = path; }
+  get id() { return this.#path.split('/').at(-1)!; }
+  get ref() { return { path: this.#path }; }
+  get exists() { return true; }
+  data() { return this.#fields; }
+  get(field: string) { return this.#fields[field]; }
+}
+
+// #669: a late joiner placed with the Dione's part sees the Ring the Dione found, and takes none of the
+// AEGIS's part's along. Run with the Admin SDK's snapshot shape and with the plain fake.
+it.each([
+  ['Admin SDK-shaped snapshots', 'dione', [{ code: 'N', title: 'Ancient Jump Ring' }]],
+  ['plain fake snapshots', 'dione', [{ code: 'N', title: 'Ancient Jump Ring' }]],
+  ['Admin SDK-shaped snapshots', 'aegis', []],
+  ['plain fake snapshots', 'aegis', []],
+] as const)('gives a late joiner placed in another part that part\'s own candidate reveals (%s, Ring found by the %s)',
+  async (shape, finderShipId, expected) => {
+    const adminShape = shape === 'Admin SDK-shaped snapshots';
+    // Chart A's Ancient Jump Ring is at 6798, where the finder arrived before moving on.
+    const coordinate = '6798';
+    mock.session = {
+      ...mock.session, chartId: 'A', fleetPartitionRevision: 3,
+      activeRoleIds: ['admiral', 'dione-captain'], activeVesselIds: ['aegis', 'dione'],
+      shipGalacticCoordinates: { aegis: '1413', dione: '5143' }, shipNavigationLogs: {},
+    };
+    Object.assign(mock.target, { assignedRoleId: null, activeConsoleRoleId: null, fleetGroupId: 'fleet-1' });
+    mock.actor.fleetGroupId = 'fleet-1';
+    mock.players.push({ id: 'player-2', fields: { connected: true, role: 'player', assignedRoleId: 'dione-captain',
+      replacementRoleId: null, activeConsoleRoleId: 'dione-captain', seatId: null, fleetGroupId: 'fleet-2' } });
+    const groups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm-1', 'player-1'] },
+      { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['player-2'], memberShipIds: { 'player-2': 'dione' } },
+    ];
+    const navigation = { revision: 2, shipGalacticCoordinates: { aegis: '1413', dione: '5143' },
+      systemHistory: { [finderShipId]: { [coordinate]: {
+        coordinate, discovery: { id: `${finderShipId}-ring-arrival`, occurredAt: '2026-01-01T00:00:00.000Z' },
+        candidateDiscovery: { id: `${finderShipId}-ring-arrival`, occurredAt: '2026-01-01T00:00:00.000Z',
+          code: 'N', title: 'Ancient Jump Ring', source: 'arrival' },
+        attempts: [], hazards: [], rewards: [], clearedThreats: [], candidateProgress: [] } } } };
+    const shaped = (fields: Record<string, unknown>, path: string) =>
+      adminShape ? new AdminSdkShapedSnapshot(fields, path) : snapshot(fields, path);
+    const defaultGet = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (ref: { path: string }) => {
+      if (ref.path === 'sessions/s1/fleetGroups') {
+        return { exists: true, docs: groups.map(group => shaped(group, `sessions/s1/fleetGroups/${group.id}`)) };
+      }
+      if (ref.path === 'sessions/s1/players') {
+        return { exists: true, docs: mock.players.map(({ id, fields }) => shaped(fields, `sessions/s1/players/${id}`)) };
+      }
+      if (ref.path === 'sessions/s1/serverState/navigation') return snapshot(navigation, ref.path);
+      return defaultGet(ref);
+    });
+    mock.eligibility = { eligible: true, reason: 'late', revision: 1 };
+
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'replacement-reveals-across-split',
+      targetUid: 'player-1', replacementRoleId: 'vip-host', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+
+    expect(mock.set.mock.calls.find(([ref]) => ref.path === 'sessions/s1/playerDiscoveries/player-1')?.[1])
+      .toMatchObject({ groupId: 'fleet-2', candidateReveals: expected });
+  });
+
 // Only a joiner who was never placed crosses to its ship's part. A player whose
 // role ended (a death or mutiny awaiting a re-role, or an explicit departure)
 // keeps its part's knowledge, so a re-role into another part is refused (#647).
