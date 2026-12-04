@@ -172,7 +172,9 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
     .filter(entry => ((scope.endedRole !== true && ships.has(String(record(entry).shipId))) ||
       pressCraft.has(String(record(entry).shuttleId))) &&
       typeof record(entry).shuttleId === 'string');
-  const craft = new Set([...dockings.map(entry => String(record(entry).shuttleId)), ...(scope.craftIds ?? []), ...pressCraft]);
+  // #645 N6: nor any of the part's craft in flight (holder, owner, cargo), so a launch tells it nothing.
+  const craft = new Set([...dockings.map(entry => String(record(entry).shuttleId)),
+    ...(scope.endedRole === true ? [] : scope.craftIds ?? []), ...pressCraft]);
   for (const [id, retained] of Object.entries(record(root.retainedShuttles))) {
     if (scope.actorUid && record(retained).holderUid === scope.actorUid) craft.add(id);
   }
