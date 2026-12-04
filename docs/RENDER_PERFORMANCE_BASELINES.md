@@ -11,7 +11,7 @@ The versioned budgets live in
 | Surface | Budget |
 | --- | ---: |
 | Complete application JavaScript, raw | 1,850,458 bytes |
-| Complete application JavaScript, gzip | 496,370 bytes |
+| Complete application JavaScript, gzip | 497,937 bytes |
 | Largest JavaScript chunk | 512,000 bytes |
 | Landing startup, p95 of five cold contexts | 2,500 ms |
 | Role Select startup from a cached session, p95 of five cold contexts | 2,500 ms |
@@ -413,3 +413,24 @@ unchanged. From now on, a calibration builds with `VITE_CASTING_ENABLED=1`, as
 CI does, and takes its gzip figure from the CI host: the failing assertion or
 the `render-performance-p637` artifact. A local gzip reading runs about 0.1%
 low.
+
+Baseline version 26 raises only the landing gzip JavaScript ceiling, from
+496,370 to 497,937 bytes, for the 0.5.95 release. The release head
+`47cab303a`, built locally with `VITE_CASTING_ENABLED=1` as CI builds (Node
+22.12 on macOS), measures 495,964 gzip bytes and 1,828,136 raw bytes across 34
+landing chunks (largest chunk 340,131 bytes); an earlier run of the same build
+measured 495,959. That leaves 406 bytes under version 25 locally, and the CI
+host gzips the same bundle about 473 bytes larger (version 25), so CI would
+measure about 496,437 and fail version 25. The growth is the 0.5.95 lanes' own
+client code in the landing graph (#666's member-actor inheritance and refusal
+classification and #670/#671's brief listener restarts in the session
+listener, the #530 airspace hold in `TurnPhaseCoordinator`, the #596 attack
+view ordering and the held-briefing sign-in polish), not an import mistake.
+The new ceiling is the local figure plus 473 bytes for the CI host plus the
+usual 1,500-byte margin. If CI still fails on gzip, the next calibration takes
+the CI-host figure from the failing assertion, plus 1,500. The raw ceiling
+stays at 1,850,458 bytes, 22,322 bytes clear, and the largest chunk, startup,
+render-update and mobile-frame budgets are unchanged (local p95: landing
+startup 135.92 ms, route startup 148.68 ms, DRADIS update 33.9 ms, attack
+update 35.1 ms, mission hand update 35 ms, mobile frame 33.3 ms with no long
+frames).

@@ -3917,6 +3917,30 @@ describe('P.D.F. news relay stores', () => {
   });
 });
 
+describe('P.D.F. news relay facilitator list (#672 review S4)', () => {
+  // Rules are not filters: the facilitator may list the relay record only with a query whose filters
+  // prove every result is a relay record of this session. The console's unconstrained list is refused.
+  it('lets a facilitator list relay records only through the type and session filters', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `${SESSION}/pdfNewsRelayAudits/relay-1`), {
+        type: 'pdf-news-relay-audit', sessionId: 's1', requestId: 'relay-1', actorUid: 'alice',
+        actorRoleId: 'refinery-124-pdf-colonel', groupId: 'fleet-1', cycle: 1, text: 'Outer marker clear.',
+        handedToPress: true, createdAt: Timestamp.now(),
+      });
+    });
+    const relays = collection(as('gm1'), `${SESSION}/pdfNewsRelayAudits`);
+
+    await assertFails(getDocs(relays));
+    const listed = await assertSucceeds(getDocs(query(relays,
+      where('type', '==', 'pdf-news-relay-audit'), where('sessionId', '==', 's1'))));
+    expect(listed.docs.map((entry) => entry.id)).toEqual(['relay-1']);
+    for (const uid of ['alice', 'press', 'observer']) {
+      await assertFails(getDocs(query(collection(as(uid), `${SESSION}/pdfNewsRelayAudits`),
+        where('type', '==', 'pdf-news-relay-audit'), where('sessionId', '==', 's1'))));
+    }
+  });
+});
+
 describe('Press log audience', () => {
   it('allows only the connected Press Officer to read incoming Press entries', async () => {
     const pressEntry = `${SESSION}/pressLog/press-entry-1`;
