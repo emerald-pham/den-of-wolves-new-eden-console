@@ -4069,6 +4069,20 @@ export type SessionListenerFailure = 'expected-refusal';
 // listener's cleanup cannot clear private state that a replacement listener
 // has already hydrated.
 let currentSessionSubscriptionToken: symbol | undefined;
+// #671: the current session listener's way to reopen a refused own-brief listen.
+let reopenRefusedPressBrief: () => void = () => undefined;
+
+/**
+ * A Press holder who was not connected when the game started is dealt the
+ * brief when their Press console claim reaches the server (#671). That deal
+ * changes nothing the session listener watches, so the accepted claim calls
+ * this: it reopens the current listener's refused own-brief listen once, and
+ * only while its player holds the Press in play. The rules still decide what
+ * that listen may read.
+ */
+export function reopenRoleBriefAfterPressClaim(): void {
+  reopenRefusedPressBrief();
+}
 
 /**
  * How long a member's current-session read may take before the feed abandons it.
@@ -4497,6 +4511,13 @@ export function subscribeSessionState(
         currentRoleBriefAssignment === roleBriefRefusedAssignment) return;
     startRoleBriefListener();
   };
+  const reopenForPressClaim = () => {
+    if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken || !handlers.onRoleBrief ||
+        !roleBriefListenerBroken || !roleBriefPlayer || !assignmentHoldsBrief(roleBriefPlayer) ||
+        !pressHolderBriefRoleId(roleBriefPlayer)) return;
+    startRoleBriefListener();
+  };
+  reopenRefusedPressBrief = reopenForPressClaim;
   const deliverSession = (session: GameSession, fromCache = false) => {
     handlers.onSession(session);
     if (fromCache) return;
@@ -4954,6 +4975,7 @@ export function subscribeSessionState(
   startArbourVisionListener(false);
   return () => {
     subscribed = false;
+    if (reopenRefusedPressBrief === reopenForPressClaim) reopenRefusedPressBrief = () => undefined;
     unsubscribePrivateLoyalty();
     privateLoyaltyListenerGeneration += 1;
     unsubscribeWolfCult();

@@ -3,6 +3,7 @@ import ShipNavigationMap from './ShipNavigationMap';
 import { lazy, Suspense } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
+import { findShip } from '@/data/ships';
 import type { ShipNavigationLogEntry } from '@/types/game';
 
 const FleetGroupContext = lazy(() => import('./FleetGroupContext'));
@@ -18,18 +19,32 @@ interface Props {
 }
 
 export default function ShipNavigationWorkspace({
-  shipId,
-  shipName,
-  currentCoordinate,
-  entries = [],
-  knownCoordinates,
-  knownSystems,
+  shipId: consoleShipId,
+  shipName: consoleShipName,
+  currentCoordinate: consoleCoordinate,
+  entries: consoleEntries = [],
+  knownCoordinates: consoleKnownCoordinates,
+  knownSystems: consoleKnownSystems,
   consoleLocked = false,
 }: Props) {
-  const fleetGroupId = useSessionStore((state) => state.me?.fleetGroupId);
+  const me = useSessionStore((state) => state.me);
+  const fleetGroupId = me?.fleetGroupId;
   const discovery = useSessionStore((state) => state.session?.playerDiscovery);
   const session = useSessionStore((state) => state.session);
   const partShipIds = readerFleetPartShipIds(session);
+  // #645 SP-O2: a taxi passenger's own ship is in another part of the fleet. The server names the
+  // ship they are aboard instead, so the chart and log are that ship's, and the console says why.
+  const aboardShip = me?.role === 'player' && fleetGroupId && discovery?.groupId === fleetGroupId &&
+    discovery.shipId && discovery.shipId !== consoleShipId &&
+    discovery.fleetGroupVesselIds?.includes(discovery.shipId) === true &&
+    discovery.fleetGroupVesselIds.includes(consoleShipId) === false
+    ? findShip(discovery.shipId) : undefined;
+  const shipId = aboardShip?.id ?? consoleShipId;
+  const shipName = aboardShip?.name ?? consoleShipName;
+  const currentCoordinate = aboardShip ? discovery?.currentCoordinate ?? '' : consoleCoordinate;
+  const entries = aboardShip ? discovery?.navigationLogs ?? [] : consoleEntries;
+  const knownCoordinates = aboardShip ? discovery?.knownCoordinates : consoleKnownCoordinates;
+  const knownSystems = aboardShip ? discovery?.knownSystems : consoleKnownSystems;
   const groupContext = fleetGroupId && discovery?.groupId === fleetGroupId &&
     discovery.fleetGroupVesselIds?.includes(shipId)
     ? discovery
@@ -37,6 +52,12 @@ export default function ShipNavigationWorkspace({
 
   return (
     <div className="ship-navigation-workspace" data-console-locked={String(consoleLocked)}>
+      {aboardShip && (
+        <p className="ship-navigation-workspace__aboard" role="status">
+          You are aboard the {aboardShip.name}, so this chart and ship log show the {aboardShip.name}. The{' '}
+          {consoleShipName} is in another part of the fleet.
+        </p>
+      )}
       {groupContext && (
         <Suspense fallback={null}>
           <FleetGroupContext

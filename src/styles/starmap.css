@@ -635,6 +635,17 @@
   gap: 1rem;
 }
 
+/* Ticket 645 (SP-O2): why a taxi passenger's chart is the host ship's. A sentence, set at the 0.75rem label size. */
+.ship-navigation-workspace__aboard {
+  margin: 0;
+  padding: 0.65rem;
+  border-left: 2px solid var(--cic-cyan);
+  color: var(--cic-cyan-hot);
+  font: 0.75rem/1.5 var(--cic-mono);
+  letter-spacing: 0.06em;
+  overflow-wrap: anywhere;
+}
+
 .fleet-group-context {
   padding: 0.85rem 1rem;
 }

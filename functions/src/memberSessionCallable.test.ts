@@ -437,6 +437,45 @@ describe('#645 S1 an ended role\'s change cursor ignores the part\'s candidate w
   });
 });
 
+// #645 N6 (ended-role round-2 review): an ended role is told nothing of its former part's craft
+// in flight. While the Endeavour flies, its holder, owner and cargo stay out of the ended role's
+// header, and the launch does not move the ended role's change cursor. The crew keep both.
+describe('#645 N6 an ended role\'s header names no in-flight craft of its former part', () => {
+  const endeavour = { shuttleId: 'endeavour', ownerRoleId: 'shepherd-scientist', ownerUid: 'u3', holderUid: 'u3',
+    revision: 2 };
+  const launch = () => {
+    records['sessions/s1']!.shuttleDockings = [{ shuttleId: 'starlight', shipId: 'aegis' }];
+    records['sessions/s1']!.shuttleControl = { endeavour };
+    records['sessions/s1']!.shuttleCargo = { endeavour: { fuel: 2 } };
+    records['sessions/s1/shuttleDepartures/endeavour'] = { shuttleId: 'endeavour', status: 'in-transit',
+      fleetGroupId: 'fleet-2' };
+  };
+
+  it.each([
+    ['the Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }],
+    ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+  ])('withholds the craft and keeps the cursor still for a member who is %s', async (_state, fields) => {
+    records['sessions/s1/players/u1'] = { ...records['sessions/s1/players/u1'], activeConsoleRoleId: null, seatId: null,
+      ...fields };
+    const before = (await read(request())).session;
+    launch();
+    const after = (await read(request())).session;
+    expect(after.shuttleControl ?? {}).toEqual({});
+    expect(after.shuttleCargo ?? {}).toEqual({});
+    expect((after.memberSessionScope as { craftIds?: unknown }).craftIds).toEqual([]);
+    expect(after.memberSessionCursor).toBe(before.memberSessionCursor);
+  });
+
+  it('still gives the serving crew the craft in flight and moves their cursor on the launch', async () => {
+    const before = (await read(request())).session;
+    launch();
+    const after = (await read(request())).session;
+    expect(after.shuttleControl).toEqual({ endeavour });
+    expect(after.shuttleCargo).toEqual({ endeavour: { fuel: 2 } });
+    expect(after.memberSessionCursor).not.toBe(before.memberSessionCursor);
+  });
+});
+
 // #668 (release security review N1): the cursor digested the raw records of
 // this part's candidate sites, including which research tracks the Scientist
 // committed and which Engineering Shuttle was consumed. The workspace shows
