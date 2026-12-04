@@ -19,6 +19,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { readFileSync } from 'node:fs';
+import { REPLACEMENT_ROLE_CATALOG } from '../../functions/src/replacementRoles';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 /**
@@ -1225,6 +1226,27 @@ describe('session header', () => {
       await updateDoc(doc(ctx.firestore(), `${SESSION}/playerDiscoveries/alice`), { candidateReveals: deleteField() });
     });
     expect((await assertSucceeds(getDoc(own))).data()).toMatchObject({ groupId: 'fleet-1', pursuitValue: 3 });
+  });
+
+  // #645 R2-S2: the rules mirror the server's `hasEndedRole` from the replacement catalog. A
+  // replacement role with a vessel serves its part and reads its candidates; one with no vessel
+  // (today the Wolf Commander) does not. A roleless member of a whole fleet keeps them (#654).
+  it.each([
+    ...REPLACEMENT_ROLE_CATALOG.map(role => [`holding the ${role.id} replacement role`,
+      { replacementRoleId: role.id }, role.vesselId !== undefined] as const),
+    ['roleless in a whole fleet', { assignedRoleId: null, replacementRoleId: null }, true] as const,
+  ])('lets a member %s read candidates only while serving a part', async (_state, fields, serves) => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), { phase: 'active', chartSelectionLocked: true });
+      await updateDoc(doc(db, `${SESSION}/players/alice`), { ...fields, replacementStatus: null });
+      await setDoc(doc(db, `${SESSION}/playerDiscoveries/alice`), {
+        groupId: 'fleet-1', knownCoordinates: ['0000'], navigationLogs: [],
+        candidateReveals: [{ code: 'O', title: 'Deep Nebula' }], revision: 2,
+      });
+    });
+    const read = getDoc(doc(as('alice'), `${SESSION}/playerDiscoveries/alice`));
+    await (serves ? assertSucceeds(read) : assertFails(read));
   });
 
   it('isolates player discovery projection reads and reserves organiser lookup for GMs', async () => {
