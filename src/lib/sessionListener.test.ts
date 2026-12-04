@@ -156,3 +156,32 @@ describe('session listener wiring', () => {
     expect(useSessionStore.getState().session?.candidatePlanCheckpoint).toBeUndefined();
   });
 });
+
+// #671 N1: the app shell reopens the session listener, and with it the private
+// brief listen, whenever `playerAuthorityKey` changes. Releasing the Press
+// drops the brief, and the brief document itself does not change on a
+// re-claim, so holding the Press must be part of that key for the brief to
+// come back without a reload.
+describe('Press holder listener authority', () => {
+  const pressHolder: Player = {
+    uid: 'u1', sessionId: 's1', displayName: 'Press', role: 'player', seatId: null,
+    assignedRoleId: null, activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1', joinedAt: T0,
+  };
+  const released: Player = { ...pressHolder, activeConsoleRoleId: null };
+
+  it('changes when the Press is released and again when it is re-claimed, so the brief listen reopens', () => {
+    const holding = playerAuthorityKey(pressHolder);
+    const afterRelease = playerAuthorityKey(released);
+    const afterReclaim = playerAuthorityKey({ ...released, activeConsoleRoleId: 'press-officer' });
+
+    expect(holding).toBeDefined();
+    expect(afterRelease).not.toBe(holding);
+    expect(afterReclaim).not.toBe(afterRelease);
+  });
+
+  it('belongs to the Press holder alone: another player, a facilitator or a player awaiting a new role holds none', () => {
+    expect(playerAuthorityKey({ ...pressHolder, uid: 'u2' })).not.toBe(playerAuthorityKey(pressHolder));
+    expect(playerAuthorityKey({ ...pressHolder, role: 'gm' })).toBeUndefined();
+    expect(playerAuthorityKey({ ...pressHolder, replacementStatus: 'awaiting-re-role' })).toBeUndefined();
+  });
+});

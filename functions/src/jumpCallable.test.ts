@@ -92,6 +92,22 @@ const mock = vi.hoisted(() => ({
   /** #655: the facilitator-only root list of the paused part's ships while the fleet is split. */
   pursuitEmergencyPausedShipIds: undefined as string[] | undefined,
   transactionRetries: 0,
+  /**
+   * Player and fleet-group collection reads return snapshots shaped like the Admin SDK's: `id`, `ref`,
+   * `exists`, `data()` and `get()` live on the prototype, so a spread copy of one keeps none of them.
+   */
+  firestoreSnapshotShape: false,
+  firestoreLikeSnapshot(id: string, path: string, fields: Record<string, unknown>) {
+    class AdminSdkShapedSnapshot {
+      readonly #fields = fields;
+      get id() { return id; }
+      get ref() { return { path }; }
+      get exists() { return true; }
+      data() { return this.#fields; }
+      get(key: string) { return this.#fields[key]; }
+    }
+    return new AdminSdkShapedSnapshot();
+  },
   randomInt: vi.fn(() => 6),
   randomUUID: vi.fn(() => 'jump-event'),
 }));
@@ -294,6 +310,7 @@ beforeEach(() => {
   mock.pursuitEmergencyWindow = undefined;
   mock.pursuitEmergencyPausedShipIds = undefined;
   mock.transactionRetries = 0;
+  mock.firestoreSnapshotShape = false;
   mock.randomInt.mockReset();
   mock.randomInt.mockReturnValue(6);
   mock.randomUUID.mockReset();
@@ -406,16 +423,20 @@ beforeEach(() => {
       };
     }
     if (path === 'sessions/s1/fleetGroups') {
-      return { docs: mock.fleetGroups.map((group) => ({
-        exists: true, id: group.id, ref: { path: `${path}/${group.id}` },
-        data: () => group, get: (key: string) => group[key as keyof typeof group],
-      })) };
+      return { docs: mock.fleetGroups.map((group) => mock.firestoreSnapshotShape
+        ? mock.firestoreLikeSnapshot(group.id, `${path}/${group.id}`, group)
+        : {
+          exists: true, id: group.id, ref: { path: `${path}/${group.id}` },
+          data: () => group, get: (key: string) => group[key as keyof typeof group],
+        }) };
     }
     if (path === 'sessions/s1/players') {
-      return { docs: mock.players.map((entry) => ({
-        exists: true, id: entry.id, ref: { path: `${path}/${entry.id}` },
-        data: () => entry.fields, get: (key: string) => entry.fields[key],
-      })) };
+      return { docs: mock.players.map((entry) => mock.firestoreSnapshotShape
+        ? mock.firestoreLikeSnapshot(entry.id, `${path}/${entry.id}`, entry.fields)
+        : {
+          exists: true, id: entry.id, ref: { path: `${path}/${entry.id}` },
+          data: () => entry.fields, get: (key: string) => entry.fields[key],
+        }) };
     }
     if (path === 'sessions/s1/gmInstances') {
       return { docs: [{ id: 'bridge' }] };
@@ -3598,6 +3619,38 @@ it('confirms a server-derived fleet partition and re-bases pursuit without expos
   expect(mock.set).toHaveBeenCalledWith('sessions/s1/serverState/navigation', expect.objectContaining({
     pursuitGroups: { 'fleet-1': 2, 'fleet-2': 3 }, revision: 1,
   }));
+});
+
+// #669 (found by the phase 2 browser check): confirming a split re-publishes every member's discovery
+// projection. Each member keeps exactly the candidates their own part found: the AEGIS crew keeps the
+// Ring the AEGIS found, and the part left behind never gains it. Run with the Admin SDK's snapshot shape
+// (where a spread copy of a player snapshot has no `data()` or `ref`) and with the plain fake.
+it.each([
+  ['Admin SDK-shaped snapshots', true],
+  ['plain fake snapshots', false],
+])('keeps each part\'s own candidate reveals across a partition confirmation (%s)', async (_shape, adminShape) => {
+  mock.firestoreSnapshotShape = adminShape;
+  mock.coordinate = '6798';
+  mock.systemHistory = { aegis: { '6798': { coordinate: '6798',
+    discovery: { id: 'aegis-ring-arrival', occurredAt: '2026-10-05T10:00:00.000Z' },
+    candidateDiscovery: { id: 'aegis-ring-arrival', occurredAt: '2026-10-05T10:00:00.000Z',
+      code: 'N', title: 'Ancient Jump Ring', source: 'arrival' },
+    attempts: [], hazards: [], rewards: [], clearedThreats: [], candidateProgress: [] } } };
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'],
+    memberUids: ['u1', 'u2', 'u3'] }];
+  mock.players = [
+    { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+    { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', seatId: 'admiral' } },
+    { id: 'u3', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain', seatId: 'dione-captain' } },
+  ];
+
+  await expect((jumpCallables as unknown as { confirmFleetPartition: { run: (request: unknown) => Promise<unknown> } })
+    .confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', expectedNavigationRevision: 0 })))
+    .resolves.toMatchObject({ status: 'committed', groupIds: ['fleet-1', 'fleet-2'] });
+
+  const projection = (uid: string) => mock.set.mock.calls.find(([path]) => path === `sessions/s1/playerDiscoveries/${uid}`)?.[1];
+  expect(projection('u2')).toMatchObject({ groupId: 'fleet-1', candidateReveals: [{ code: 'N', title: 'Ancient Jump Ring' }] });
+  expect(projection('u3')).toMatchObject({ groupId: 'fleet-2', candidateReveals: [] });
 });
 
 it('advances the current topology revision independently after taxi transfers and replays without writes',async()=>{

@@ -746,7 +746,11 @@ specialize the accent and modules but must not replace the shell.
   and route entitlement; it is not a decorative browser-history shortcut and
   does not release the user's seat, role, or shuttle state. Keep the existing
   Press `BACK TO INDEPENDENT STATIONS`, Joint Engineering Union, and GM leave
-  controls as semantically distinct labels. The ordinary return uses the
+  controls as semantically distinct labels. The Press return, like every
+  return, keeps the station: its holder reaches Roles, and the private brief
+  link there, without giving up the Press (#671). Giving the Press up is a
+  separate `RELEASE THE PRESS` button beneath it in the same treatment, shown
+  only to the holder. The ordinary return uses the
   shared square CIC text-button treatment, at least a 44px target, visible
   focus, and an accessible name that includes the actual destination. It
   remains reachable without overlapping identity or instruments at 320×844,

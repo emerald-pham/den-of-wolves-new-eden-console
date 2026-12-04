@@ -497,6 +497,32 @@ describe('role-private brief boundary', () => {
     await assertFails(getDoc(doc(as('press'), pressBriefPath)));
   });
 
+  // #671 S2: a Press claimed after the start is dealt its brief by the claim
+  // callable. The Press holder, or anyone else, still cannot deal one, change
+  // one or award themselves a loyalty from the client.
+  it('denies every client write of a Press brief or a Press loyalty, by the holder or anyone else', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), SESSION), { phase: 'active', pressHolderUid: 'press' });
+    });
+    const pressBrief = {
+      type: 'role-brief', sessionId: 's1', assignmentUid: 'press', visibleToUids: ['press'],
+      roleId: 'press-officer', roleName: 'Press Officer', vesselName: 'SNN Press Shuttle',
+      text: 'Report the fleet.', commonRules: 'Keep this private.', setupRevision: 1,
+    };
+    for (const actor of ['press', 'alice', 'gm1']) {
+      await assertFails(setDoc(doc(as(actor), `${SESSION}/roleBriefs/press`), pressBrief));
+      await assertFails(setDoc(doc(as(actor), `${SESSION}/secrets/loyalty-press`), {
+        visibleToUids: ['press'], payload: { type: 'loyalty', kind: 'loyal' },
+      }));
+    }
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `${SESSION}/roleBriefs/press`), pressBrief);
+    });
+    await assertFails(updateDoc(doc(as('press'), `${SESSION}/roleBriefs/press`), { roleId: 'admiral' }));
+    await assertFails(deleteDoc(doc(as('press'), `${SESSION}/roleBriefs/press`)));
+    await assertFails(setDoc(doc(env.unauthenticatedContext().firestore(), `${SESSION}/roleBriefs/press`), pressBrief));
+  });
+
   it('keeps historical loyalty documents stored but denies every pending-holder private projection', async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();

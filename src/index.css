@@ -3517,6 +3517,13 @@ body {
   text-decoration: none;
 }
 
+/* The station release sits on its own line beneath the return (issue 671). */
+.ship-console__release {
+  display: flex;
+  width: fit-content;
+  text-align: start;
+}
+
 .ship-console__back::before {
   content: "←";
   margin-right: 0.55rem;

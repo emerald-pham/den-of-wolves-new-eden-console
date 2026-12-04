@@ -53,6 +53,9 @@ export function playerAuthorityKey(player: Player | null | undefined): string | 
   ) {
     return `captain:${player.uid}:${activeConsoleRoleId}`;
   }
+  // #671 N1: releasing the Press drops the brief, and a re-claim leaves the
+  // brief document unchanged, so holding the Press reopens the listener.
+  if (pressHolderBriefRoleId(player)) return `press:${player.uid}`;
   return undefined;
 }
 

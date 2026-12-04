@@ -2324,6 +2324,32 @@ describe('App', () => {
       expect(useSessionStore.getState().roleBrief).toBeNull();
       await waitFor(() => expect(screen.queryByRole('link', { name: 'Open private brief' })).not.toBeInTheDocument());
     });
+
+    // #671 N1: the brief document does not change when the same player
+    // releases and re-claims the Press, so only a fresh listen delivers it.
+    it('shows the brief link again when the same player re-claims the Press, without a reload', async () => {
+      let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+      vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, nextHandlers) => {
+        handlers = nextHandlers;
+        // Like a fresh Firestore listen under the rules: the current Press
+        // holder is delivered the brief dealt to them, anyone else nothing.
+        const holdsPress = useSessionStore.getState().me?.activeConsoleRoleId === 'press-officer';
+        queueMicrotask(() => nextHandlers.onRoleBrief?.(holdsPress ? pressBrief : null));
+        return vi.fn();
+      });
+      window.location.hash = '#/console';
+      useSessionStore.getState().setIdentity(activeSession, pressHolder);
+      useSessionStore.getState().setMode('console');
+      render(<App />);
+      expect(await screen.findByRole('link', { name: 'Open private brief' })).toBeVisible();
+
+      act(() => handlers?.onPlayer({ ...pressHolder, activeConsoleRoleId: null }));
+      await waitFor(() => expect(screen.queryByRole('link', { name: 'Open private brief' })).not.toBeInTheDocument());
+
+      act(() => handlers?.onPlayer(pressHolder));
+      expect(await screen.findByRole('link', { name: 'Open private brief' })).toBeVisible();
+      expect(useSessionStore.getState().roleBrief).toEqual(pressBrief);
+    });
   });
 
   it('rejects role briefs and Commissar authority while pending re-role retains stale pointers', async () => {
