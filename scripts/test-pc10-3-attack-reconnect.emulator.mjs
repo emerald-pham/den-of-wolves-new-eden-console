@@ -185,7 +185,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
       };
       eo.page.on('request', captureRequest);
       eo.page.on('response', captureResponse);
-      const launchers = rangePanel(eo).getByRole('checkbox', { name: 'Missile launchers', exact: true });
+      // The label now carries the weapon's profile after its name (#659 E4), so
+      // match the weapon by the start of its accessible name.
+      const launchers = rangePanel(eo).getByRole('checkbox', { name: /^Missile launchers\b/ });
       await launchers.waitFor({ timeout: 60_000 });
       await launchers.check();
       await rangePanel(eo).getByRole('button', { name: 'Use selected actions', exact: true }).click();
