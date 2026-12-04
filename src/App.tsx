@@ -484,12 +484,17 @@ function AppRuntime() {
     // next tick instead of waiting out the backed-off pace, keeping the streak.
     // Answers while the server stays reachable change nothing, so a server
     // that answers heartbeats but not resumes keeps the back-off (#666 BF1).
+    // A slow or overloaded server can still look silent (a heartbeat open past
+    // the next tick, or refused with a transient code), so an answer starts at
+    // most one resume per back-off step; the next waits for the paced resume
+    // (#666 BF1 re-check SR1).
     let serverSilent = false;
     let resumeOnAnswer = false;
+    let answerResumeSpent = false;
     const serverAnswered = () => {
       if (!serverSilent) return;
       serverSilent = false;
-      resumeOnAnswer = true;
+      if (!answerResumeSpent) resumeOnAnswer = true;
     };
     // Closed history is read-only (client review finding 2): no presence
     // renewal, no GM reconcile, and no resume once the server returned it.
@@ -534,8 +539,10 @@ function AppRuntime() {
       // live: the attempt no longer marks that view offline (#666 S3).
       resumeOutstanding = state.session !== null && !resumeAccepted &&
         (resumeUnresolved || !selectHasLiveServerSnapshot(state));
-      if (resumeAccepted || state.session === null) unansweredStreak = 0;
-      else if (resumeUnanswered) unansweredStreak += 1;
+      if (resumeAccepted || state.session === null) {
+        unansweredStreak = 0;
+        answerResumeSpent = false;
+      } else if (resumeUnanswered) unansweredStreak += 1;
       retryPaceMs = outstandingResumeRetryDelayMs(unansweredStreak, Math.random());
     };
     const stopVersionMonitor = startVersionUpgradeMonitor({
@@ -584,8 +591,16 @@ function AppRuntime() {
       if (state.session) {
         // Closed history the server already returned needs no further resume.
         if (closedHistory(state) && state.sessionSnapshotFreshness === 'server') return;
-        if (!resumeOutstanding && state.connection === 'live') resumeOnAnswer = false;
-        else if (resumeOnAnswer || Date.now() - lastReconnectAt >= retryPaceMs) run(reconnect);
+        if (!resumeOutstanding && state.connection === 'live') {
+          resumeOnAnswer = false;
+          answerResumeSpent = false;
+        } else if (!pending.has(reconnect)) {
+          const paced = Date.now() - lastReconnectAt >= retryPaceMs;
+          if (paced || resumeOnAnswer) {
+            answerResumeSpent = !paced;
+            run(reconnect);
+          }
+        }
       } else if (state.connection !== 'live') run(reconnect);
     }, CONNECT_RETRY_INTERVAL_MS);
     const reconcileGm = window.setInterval(() => {
