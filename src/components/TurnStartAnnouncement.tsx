@@ -287,6 +287,7 @@ export default function TurnStartAnnouncement() {
         (selectGmAccessAuthenticated(state) && !holdsCoreStation(state.me))))
     ));
   const snapshotFresh = useSessionStore((state) => state.sessionSnapshotFreshness === 'server');
+  const stationHeld = useSessionStore((state) => holdsCoreStation(state.me));
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState('');
   const clearButton = useRef<HTMLButtonElement>(null);
@@ -436,7 +437,7 @@ export default function TurnStartAnnouncement() {
       <div ref={holdLayout} className={heldAt ? 'turn-interstitial-layout' : undefined}>
       {heldAt && canClearBriefing && <CycleBriefingClearanceView online={connection === 'live' && snapshotFresh} clearing={clearing}
         error={clearError} buttonRef={clearButton} onClear={() => void clearBriefing()} />}
-      {heldAt && !canClearBriefing && <CycleBriefingHoldNotice noticeRef={holdNotice} />}
+      {heldAt && !canClearBriefing && <CycleBriefingHoldNotice noticeRef={holdNotice} stationHeld={stationHeld} />}
       {activeTransmission && (
         <FleetTransmission
           key={transmissionKey!}
