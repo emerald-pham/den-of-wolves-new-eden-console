@@ -11,7 +11,7 @@ import {
 } from '../../scripts/pc10-runner-table-choices.mjs';
 import { jumpFuelCost, jumpLengthBetween } from './jumpDrive';
 import { isShipInMutiny, parseShipMutiny } from './mutiny';
-import { adjustPursuitForMovement, advancePursuitForCycle, type NavigationState } from './navigationProjection';
+import { adjustPursuitForMovement, advancePursuitForCycle, shipPursuitValue, type NavigationState } from './navigationProjection';
 import { fleetGroupLeftPlay, shipActionClosureRefusal } from './shipActionClosures';
 import { STAR_CHART_COORDINATES, jumpDistanceBetween } from './starChartGraph';
 import { organiserSitesForChart } from './starChartLookup';
@@ -19,7 +19,7 @@ import { organiserSitesForChart } from './starChartLookup';
 const app = {
   STAR_CHART_COORDINATES, jumpDistanceBetween, jumpLengthBetween, jumpFuelCost, organiserSitesForChart,
   adjustPursuitForMovement, advancePursuitForCycle, isShipInMutiny, parseShipMutiny,
-  shipActionClosureRefusal, fleetGroupLeftPlay,
+  shipActionClosureRefusal, fleetGroupLeftPlay, shipPursuitValue,
 };
 const inPlay = () => false;
 
@@ -37,16 +37,23 @@ describe('the pursuit-10 emergency jump (Base runner, run 1 of release 0.5.93)',
   const groups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione', 'quellon', 'refinery-124'] },
     { id: 'fleet-2', vesselIds: ['icebreaker', 'shepherd'] }];
 
-  it('sends every caught group to one destination, the farthest safe system from the start', () => {
+  it('sends every eligible ship of every caught group to one destination, the farthest safe system from the start', () => {
     const plan = chooseEmergencyJumps({ navigation: caught, fleetGroups: groups, chart: 'A', leftPlay: inPlay,
       eligibleByGroup: { 'fleet-1': ['aegis', 'dione', 'quellon', 'refinery-124'], 'fleet-2': ['icebreaker', 'shepherd'] } }, app);
     // 1836 (Derelict Research Vessel) is seven systems out; the deeper 0408 and 4888 are New Eden
     // candidates and 1380 is an Active Wolf Fortress, which no table picks as a refuge.
     expect(plan.destination).toBe('1836');
     expect(plan.unanswerable).toEqual([]);
-    // The server admits one emergency jump per caught group: the first arrival takes the group below 10.
-    expect(plan.jumps).toEqual([{ groupId: 'fleet-1', shipId: 'aegis', origin: '6837', destination: '1836' },
-      { groupId: 'fleet-2', shipId: 'icebreaker', origin: '1413', destination: '1836' }]);
+    // #665: every ship still in the caught system can take its own emergency jump while the window is offered,
+    // so the whole part moves together instead of leaving ships behind to be caught again after the split.
+    expect(plan.jumps).toEqual([
+      { groupId: 'fleet-1', shipId: 'aegis', origin: '6837', destination: '1836' },
+      { groupId: 'fleet-1', shipId: 'dione', origin: '6837', destination: '1836' },
+      { groupId: 'fleet-1', shipId: 'quellon', origin: '6837', destination: '1836' },
+      { groupId: 'fleet-1', shipId: 'refinery-124', origin: '6837', destination: '1836' },
+      { groupId: 'fleet-2', shipId: 'icebreaker', origin: '1413', destination: '1836' },
+      { groupId: 'fleet-2', shipId: 'shepherd', origin: '1413', destination: '1836' }]);
+    expect(plan.stranded).toEqual([]);
     expect(plan.pursuitAfter).toEqual({ 'fleet-1': 5, 'fleet-2': 4 });
   });
 
@@ -57,8 +64,29 @@ describe('the pursuit-10 emergency jump (Base runner, run 1 of release 0.5.93)',
     const plan = chooseEmergencyJumps({ navigation: split, chart: 'A', leftPlay: inPlay,
       fleetGroups: [{ id: 'fleet-1', vesselIds: ['aegis'] }, { id: 'fleet-3', vesselIds: ['dione', 'quellon', 'refinery-124'] }],
       eligibleByGroup: { 'fleet-3': ['dione', 'quellon', 'refinery-124'] } }, app);
-    expect(plan.jumps).toEqual([{ groupId: 'fleet-3', shipId: 'dione', origin: '6837', destination: '1836' }]);
+    expect(plan.jumps).toEqual([{ groupId: 'fleet-3', shipId: 'dione', origin: '6837', destination: '1836' },
+      { groupId: 'fleet-3', shipId: 'quellon', origin: '6837', destination: '1836' },
+      { groupId: 'fleet-3', shipId: 'refinery-124', origin: '6837', destination: '1836' }]);
     expect(plan.pursuitAfter).toEqual({ 'fleet-3': 5 });
+  });
+
+  it('names a caught ship that cannot jump, while the part\'s eligible ships still take the jump (#665)', () => {
+    // The Shepherd has no crew aboard to jump it: it stays in the caught system, so the window ends in failure
+    // after the Icebreaker's jump (the fail-closed outcome), and the runner records that instead of a regroup.
+    const plan = chooseEmergencyJumps({ navigation: caught, fleetGroups: groups, chart: 'A', leftPlay: inPlay,
+      eligibleByGroup: { 'fleet-1': ['aegis', 'dione', 'quellon', 'refinery-124'], 'fleet-2': ['icebreaker'] } }, app);
+    expect(plan.destination).toBe('1836');
+    expect(plan.unanswerable).toEqual([]);
+    expect(plan.stranded).toEqual([{ groupId: 'fleet-2', shipId: 'shepherd' }]);
+    expect(plan.jumps.map(({ shipId }) => shipId)).toEqual(['aegis', 'dione', 'quellon', 'refinery-124', 'icebreaker']);
+  });
+
+  it('leaves a ship of the part that has left play out of the jumps and out of the stranded list (#665)', () => {
+    const destroyed = (shipId: string) => shipId === 'quellon';
+    const plan = chooseEmergencyJumps({ navigation: caught, fleetGroups: groups, chart: 'A', leftPlay: destroyed,
+      eligibleByGroup: { 'fleet-1': ['aegis', 'dione', 'refinery-124'], 'fleet-2': ['icebreaker', 'shepherd'] } }, app);
+    expect(plan.stranded).toEqual([]);
+    expect(plan.jumps.map(({ shipId }) => shipId)).toEqual(['aegis', 'dione', 'refinery-124', 'icebreaker', 'shepherd']);
   });
 
   it('names a caught group with no eligible ship, so the facilitator declines instead of offering', () => {
