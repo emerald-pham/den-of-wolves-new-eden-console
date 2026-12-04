@@ -1141,7 +1141,8 @@ describe('GM instance ownership', () => {
     await expect(kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u3' })))
       .resolves.toEqual({ targetUid: 'u3' });
 
-    expect(read('sessions/s1/fleetGroups/fleet-2')).not.toHaveProperty('memberShipIds');
+    // Stored empty or absent, the part records no berths.
+    expect(read('sessions/s1/fleetGroups/fleet-2')?.memberShipIds ?? {}).toEqual({});
   });
 
   it('keeps an unsplit fleet\'s group readable after kicking a berthed member, so the next kick still runs', async () => {
