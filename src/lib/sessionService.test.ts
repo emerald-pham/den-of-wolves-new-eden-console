@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import CommunicationError from '@/components/CommunicationError';
 import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { isOutdatedPrivateView } from '@/lib/clientGuardError';
 import type { SetupReceipt } from '@/types/game';
 import { INITIAL_SHIP_RESOURCES } from '@/data/resources';
 import { commandErrorGuidance, normalizeCommandError } from '@/lib/commandErrors';
@@ -460,6 +461,60 @@ describe('Commander address and private amnesty services', () => {
     expect(respond).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 's1', expectedRevision: 1, answer: 'accept', requestId: expect.any(String),
     }));
+  });
+
+  // #672 N10: a second facilitator joining moves the session snapshot authority while the GM console's
+  // private amnesty read is in flight. The outdated read is refused, but it is not a service outage, so
+  // the shared notice must not tell the facilitator the fleet service is unavailable.
+  it('refuses a private amnesty view outdated by an authority move without raising the shared notice', async () => {
+    useSessionStore.getState().reset();
+    const currentSession = { ...session, id: 'amnesty-authority-moved', phase: 'active' as const, currentTurn: 4 };
+    const captain = {
+      ...player, uid: 'amnesty-authority-moved-captain', sessionId: currentSession.id,
+      assignedRoleId: 'dione-captain', activeConsoleRoleId: 'dione-captain',
+    };
+    useSessionStore.getState().setIdentity(currentSession, captain);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+
+    let complete!: (reply: unknown) => void;
+    const read = Object.assign(vi.fn(() => new Promise((resolve) => { complete = resolve; })), { stream: vi.fn() });
+    vi.mocked(httpsCallable).mockReturnValue(read as never);
+
+    const operation = getWolfAmnestyView();
+    await vi.waitFor(() => expect(read).toHaveBeenCalled());
+
+    const authority = sessionSnapshotAuthorityFor(currentSession.id, captain.uid);
+    expect(acceptServerSessionAuthority(authority, { ...currentSession }, undefined, false, true)).toBe(true);
+    useSessionStore.getState().setIdentity({ ...currentSession }, { ...captain });
+    complete({ data: {
+      type: 'wolf-amnesty-view', sessionId: currentSession.id, offer: null,
+    } });
+
+    await expect(operation).rejects.toThrow(/authority changed before this private view arrived/i);
+    // #672 N10 review S2 (kills G4): the refusal stays the one the facilitator panel re-reads after.
+    await expect(operation.catch((cause: unknown) => isOutdatedPrivateView(cause))).resolves.toBe(true);
+    expect(useSessionStore.getState().communicationError).toBeNull();
+  });
+
+  // #672 N10 review S1, base-versus-fixed characterization (kills G3): the guard hides only outdated reads.
+  // A genuine failure while the authority is current still raises the shared notice.
+  it('still raises the shared notice when a current private amnesty read genuinely fails', async () => {
+    useSessionStore.getState().reset();
+    const currentSession = { ...session, id: 'amnesty-genuine-outage', phase: 'active' as const, currentTurn: 4 };
+    const captain = {
+      ...player, uid: 'amnesty-genuine-outage-captain', sessionId: currentSession.id,
+      assignedRoleId: 'dione-captain', activeConsoleRoleId: 'dione-captain',
+    };
+    useSessionStore.getState().setIdentity(currentSession, captain);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    const outage = Object.assign(vi.fn(() => Promise.reject({ code: 'functions/unavailable' })), { stream: vi.fn() });
+    vi.mocked(httpsCallable).mockReturnValue(outage as never);
+
+    await expect(getWolfAmnestyView()).rejects.toMatchObject({ code: 'functions/unavailable' });
+    expect(outage).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().communicationError).toMatchObject({ kind: 'unavailable-service' });
   });
 
   it('parses Commander-only address state without exposing it to other offer audiences', async () => {
