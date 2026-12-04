@@ -3023,6 +3023,36 @@ describe('shuttle departure privacy', () => {
     await assertFails(getDoc(doc(as('foreign'), path)));
   });
 
+  // #645 S2: an ended role (the Wolf Commander, or dead and awaiting a re-role) no longer serves the
+  // part, so the plot withholds its shuttle transits; the departure itself, with the shuttle's
+  // position, velocity and destination, is withheld the same way, while serving crew keep reading it.
+  it.each([
+    ['the Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }],
+    ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+  ])('withholds an in-transit departure from a member who is %s', async (_state, fields) => {
+    const path = `${SESSION}/shuttleDepartures/starlight`;
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, `${SESSION}/players/crew`), {
+        uid: 'crew', role: 'player', displayName: 'Crew', seatId: 'icebreaker-captain', assignedRoleId: 'icebreaker-captain',
+        activeConsoleRoleId: 'icebreaker-captain', fleetGroupId: 'fleet-1', connected: true,
+      });
+      await updateDoc(doc(db, `${SESSION}/players/alice`), { ...fields, activeConsoleRoleId: null, seatId: null });
+      await setDoc(doc(db, `${SESSION}/fleetGroups/fleet-1`), {
+        id: 'fleet-1', vesselIds: ['aegis', 'icebreaker'], memberUids: ['alice', 'crew', 'gm1'],
+      });
+      await setDoc(doc(db, path), {
+        status: 'in-transit', shuttleId: 'starlight', fleetGroupId: 'fleet-1', holderUid: 'crew',
+        originShipId: 'aegis', destinationShipId: 'icebreaker', currentPosition: { x: 10, y: 20 },
+        destinationPosition: { x: 40, y: 50 }, velocity: { x: 1, y: 1 },
+      });
+    });
+
+    await assertFails(getDoc(doc(as('alice'), path)));
+    await assertSucceeds(getDoc(doc(as('crew'), path)));
+    await assertSucceeds(getDoc(doc(as('gm1'), path)));
+  });
+
   it('keeps immutable transit history server-only', async () => {
     const path = `${SESSION}/shuttleTransitChains/starlight`;
     await env.withSecurityRulesDisabled(async (ctx) => {
