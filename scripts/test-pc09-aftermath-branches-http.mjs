@@ -386,7 +386,9 @@ try {
     await sourceChoice(f.byRole('capybara-recycler'),'boa',range,3);
     const choice = await command(eo,'getWolfRangeActionChoice');
     const lock = await exactRetry(eo,'commitWolfRangeActionChoice',{requestId:randomUUID(),expectedTurn:choice.turn,
-      expectedRevision:choice.revision,range,actionIds:choice.eligibleActions.map(action=>action.actionId)});
+      expectedRevision:choice.revision,range,
+      // The AEGIS commits only its own weapons, as its console does; support sources commit their own choice.
+      actionIds:choice.eligibleActions.filter(action=>action.sourceId.startsWith('aegis-')).map(action=>action.actionId)});
     if (lock.choiceStatus === 'targets-required') {
       const targetView = await command(eo,'getWolfRangeActionChoice');
       const assignments = safeTargetAssignments(targetView);
