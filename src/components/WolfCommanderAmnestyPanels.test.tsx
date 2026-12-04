@@ -179,3 +179,25 @@ it('stops re-reading after three outdated facilitator reads and says the record 
     vi.useRealTimers();
   }
 });
+
+// #672 N10 review S1, base-versus-fixed characterization (kills R5 and R6): the facilitator panel re-reads
+// only an outdated read. A genuine outage, or the reconnect precheck, alerts after one read and is not retried.
+it.each([
+  ['a 503 from the service', { code: 'functions/unavailable' }, /fleet service is temporarily unavailable/i],
+  ['the reconnect precheck', new ClientGuardError('Reconnect before reading the private amnesty record.'),
+    /Reconnect before reading the private amnesty record\./],
+] as const)('alerts after one facilitator read, without re-reading, on %s', async (_label, failure, text) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    setGm();
+    mocks.get.mockRejectedValue(failure);
+    render(<GmWolfAmnestyPanel />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(text);
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

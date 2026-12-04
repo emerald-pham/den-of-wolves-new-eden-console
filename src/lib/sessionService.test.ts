@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import CommunicationError from '@/components/CommunicationError';
 import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { isOutdatedPrivateView } from '@/lib/clientGuardError';
 import type { SetupReceipt } from '@/types/game';
 import { INITIAL_SHIP_RESOURCES } from '@/data/resources';
 import { commandErrorGuidance, normalizeCommandError } from '@/lib/commandErrors';
@@ -491,7 +492,29 @@ describe('Commander address and private amnesty services', () => {
     } });
 
     await expect(operation).rejects.toThrow(/authority changed before this private view arrived/i);
+    // #672 N10 review S2 (kills G4): the refusal stays the one the facilitator panel re-reads after.
+    await expect(operation.catch((cause: unknown) => isOutdatedPrivateView(cause))).resolves.toBe(true);
     expect(useSessionStore.getState().communicationError).toBeNull();
+  });
+
+  // #672 N10 review S1, base-versus-fixed characterization (kills G3): the guard hides only outdated reads.
+  // A genuine failure while the authority is current still raises the shared notice.
+  it('still raises the shared notice when a current private amnesty read genuinely fails', async () => {
+    useSessionStore.getState().reset();
+    const currentSession = { ...session, id: 'amnesty-genuine-outage', phase: 'active' as const, currentTurn: 4 };
+    const captain = {
+      ...player, uid: 'amnesty-genuine-outage-captain', sessionId: currentSession.id,
+      assignedRoleId: 'dione-captain', activeConsoleRoleId: 'dione-captain',
+    };
+    useSessionStore.getState().setIdentity(currentSession, captain);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    const outage = Object.assign(vi.fn(() => Promise.reject({ code: 'functions/unavailable' })), { stream: vi.fn() });
+    vi.mocked(httpsCallable).mockReturnValue(outage as never);
+
+    await expect(getWolfAmnestyView()).rejects.toMatchObject({ code: 'functions/unavailable' });
+    expect(outage).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().communicationError).toMatchObject({ kind: 'unavailable-service' });
   });
 
   it('parses Commander-only address state without exposing it to other offer audiences', async () => {
