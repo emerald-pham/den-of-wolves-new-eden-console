@@ -4171,11 +4171,30 @@ body {
   transform: translate(-50%, -50%);
 }
 
-/* Ticket 645 (N8): why an ended role's console DRADIS shows no ship positions. A sentence, so it is set at
-   the 0.75rem label size rather than the decorative 0.58rem DRADIS chrome. */
+/* Ticket 645 (N8): why an ended role's console DRADIS shows no ship positions. It takes the corner
+   label's place, and as a sentence it is set at the 0.75rem label size, not the 0.58rem chrome. */
 .ship-plot__withheld-status {
-  font-size: 0.75rem;
-  line-height: 1.35;
+  position: absolute;
+  top: 0.55rem;
+  right: 0.65rem;
+  left: 0.65rem;
+  z-index: 3;
+  padding: 0.3rem 0.4rem;
+  border-left: 2px solid var(--cic-amber);
+  background: color-mix(in srgb, var(--cic-void) 88%, transparent);
+  color: var(--cic-amber);
+  font: 600 0.75rem/1.35 var(--cic-mono);
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+/* Expanded, Close DRADIS holds the top corner: the reason takes the coordinate readout's place
+   under it, across the plot. */
+.ship-plot[data-expanded='true'] .ship-plot__withheld-status {
+  top: max(4.7rem, env(safe-area-inset-top));
+  right: max(1rem, env(safe-area-inset-right));
+  left: max(1rem, env(safe-area-inset-left));
+  max-width: 36rem;
 }
 
 @media (prefers-reduced-motion: reduce) {
