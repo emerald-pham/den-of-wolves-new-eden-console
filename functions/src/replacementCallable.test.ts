@@ -826,6 +826,24 @@ describe('#645 a re-role within the member\'s own group', () => {
     expect(projectionShipId()).toBe('dione');
   });
 
+  // SP-O1: the Wolf Commander commands the armada; their berth stays as a trace, but their own
+  // projection names no fleet ship and carries no fleet ship's navigation.
+  it('keeps the berth of a member re-roled to the Wolf Commander but publishes no ship to them', async () => {
+    rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1', 'player-1'],
+      memberShipIds: { 'player-1': 'aegis' } }]);
+    await expect(assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'wolf-commander-rerole',
+      targetUid: 'player-1', replacementRoleId: 'wolf-commander', expectedRevision: 1, expectedSetupRevision: 4,
+    }))).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update.mock.calls.filter(([ref]) =>
+      String((ref as { path: string }).path).startsWith('sessions/s1/fleetGroups/'))).toEqual([]);
+    const projection = mock.set.mock.calls.find(([ref]) =>
+      String((ref as { path: string }).path) === 'sessions/s1/playerDiscoveries/player-1')?.[1] as Record<string, unknown>;
+    expect(projection.shipId).toBeUndefined();
+    expect(projection).not.toHaveProperty('currentCoordinate');
+    expect(projection.navigationLogs).toEqual([]);
+  });
+
   // SP-N2: a berth is written only into a group that lists the member, or the record stops parsing.
   it('writes no berth into a group that does not list the member', async () => {
     rerole([{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['gm-1'] }]);
