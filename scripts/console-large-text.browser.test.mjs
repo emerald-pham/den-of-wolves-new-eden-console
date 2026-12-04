@@ -3319,6 +3319,39 @@ test('at 200% text on phones and in short landscape, the station-loss notice nev
   assert.deepEqual(problems, [], problems.join('\n'));
 });
 
+// #617 with #550: two stacked notices may grow past half the screen so both stay in view at
+// default text, but at 200% text they still leave the station chooser at least 5rem above them,
+// and every line of the last station can be scrolled clear. The airspace notice is the real
+// TurnPhaseCoordinator one, shown for a handoff window the server called closed.
+const LAPSED_PHASE = {turn: 3, teamPhaseEndsAt: STAMP, openAirspaceEndsAt: STAMP,
+  airspace: {state: 'restricted', tickerActive: false, pressAccess: false}};
+const STATION_LOSS_WITH_AIRSPACE = {...STATION_LOSS, name: 'station-loss-airspace',
+  state: liveSession('admiral', {turnPhase: LAPSED_PHASE}),
+  live: {...STATION_LOSS.live, states: [{match: ['Airspace window closed'], index: 1,
+    value: JSON.stringify(['console-text', UID, 3, STAMP, STAMP])}]}};
+
+test('at 200% text on phones and in short landscape, two stacked notices still leave the station chooser 5rem above them (#617, #550)', async () => {
+  const problems = [];
+  for (const viewport of [{width: 360, height: 740}, PHONE, {width: 844, height: 390}]) {
+    await withConsolePage(STATION_LOSS_WITH_AIRSPACE, viewport, async (page) => {
+      await applyLiveState(page, STATION_LOSS_WITH_AIRSPACE.live);
+      await page.screenshot({path: `${EVIDENCE}/station-loss-airspace-${viewport.width}x${viewport.height}-root32.png`});
+      const size = `${viewport.width}x${viewport.height}`;
+      const headings = await page.locator('.cic-notice-region > .cic-notice > strong').allTextContents();
+      if (headings.length !== 2 || !headings.some((heading) => heading.includes('Airspace window closed'))) {
+        problems.push(`${size}: the station-loss and airspace notices are not both shown (${JSON.stringify(headings)})`);
+      }
+      const top = await page.locator('.cic-notice-region').evaluate((element) => element.getBoundingClientRect().top);
+      if (top < 5 * 32 - 1) problems.push(`${size}: the notices leave the chooser ${Math.round(top)}px above them, under 5rem (160px)`);
+      await page.evaluate(() => [...document.querySelectorAll('.role-select__grid > *')].at(-1)?.setAttribute('data-last-station', ''));
+      const {lines, hidden} = await hiddenLines(page, '[data-last-station]');
+      if (lines === 0) problems.push(`${size}: the last station shows no text`);
+      if (hidden.length > 0) problems.push(`${size}: ${hidden.length} of ${lines} lines of the last station stay covered: ${hidden.join(', ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
 // #617 (batch C review mn-3, nit-1 and nit-2): long remedies read as sentences, not as small
 // bold capitals; the lost-craft alert has a frame and an overline; and the receipt group
 // heading reads as a level below the receipts panel title.
