@@ -20838,9 +20838,18 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           for (const group of groups) if (!survivingGroupIds.has(group.id)) {
             writes.delete(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`));
           }
-          const projectedPlayers = players.map(player => ({ ...player, exists: true, id: player.id,
-            get: (field: string) => field === 'fleetGroupId' ? plan.memberGroups[player.id] : player.get(field),
-          } as DocumentSnapshot));
+          // #669: the projections are derived from the partition this transaction writes. Each member's
+          // snapshot carries its new part, and each part's snapshot is the group as written, so the candidate
+          // reveal projection checks membership against one consistent topology. (A spread copy of an Admin
+          // SDK snapshot keeps none of `ref` or `data()`, which cleared every member's reveals.)
+          const projectedPlayers = players.map(player => {
+            const fields = { ...player.data(), fleetGroupId: plan.memberGroups[player.id] };
+            return { ...transactionDocumentSnapshot(player.id, `sessions/${data.sessionId}/players/${player.id}`, fields),
+              get: (field: string) => fields[field as keyof typeof fields] } as unknown as DocumentSnapshot;
+          });
+          const projectedGroups = plan.groups.map(group => transactionDocumentSnapshot(
+            group.id, `sessions/${data.sessionId}/fleetGroups/${group.id}`, { ...group },
+          ));
           for (const player of players) if (player.get('fleetGroupId') !== plan.memberGroups[player.id]) {
             writes.update(db.doc(`sessions/${data.sessionId}/players/${player.id}`), { fleetGroupId: plan.memberGroups[player.id] });
           }
@@ -20849,7 +20858,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
             updatedAt: FieldValue.serverTimestamp() });
           publishDiscoveryProjections(writes, data.sessionId, projectedPlayers, plan.navigation, revision,
             lockedNavigationChart(session), plan.groups, true, {
-              sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs,
+              sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: projectedGroups,
             }, undefined, pursuitDecision.window ? { window: pursuitDecision.window } : undefined);
           // Vacate first: a retired duplicate leaves no document, and a moved arrival may take a vacated identity.
           for (const migration of missionMigrations) {
