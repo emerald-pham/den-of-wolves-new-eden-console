@@ -5318,8 +5318,10 @@ export function subscribeGmPdfNewsRelayAudits(
   onAudits: (audits: readonly PdfNewsRelayAudit[] | null) => void,
 ): Unsubscribe {
   let subscribed = true;
+  // The rules allow the list only through filters that prove each record is this session's relay record.
   const unsubscribe = onSnapshot(
-    collection(db(), `sessions/${sessionId}/pdfNewsRelayAudits`),
+    query(collection(db(), `sessions/${sessionId}/pdfNewsRelayAudits`),
+      where('type', '==', 'pdf-news-relay-audit'), where('sessionId', '==', sessionId)),
     { includeMetadataChanges: true },
     (snapshot) => {
       if (!subscribed || snapshot.metadata?.fromCache === true) return;
