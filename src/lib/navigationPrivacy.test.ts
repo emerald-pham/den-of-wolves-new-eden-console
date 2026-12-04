@@ -34,4 +34,15 @@ describe('navigation privacy helpers', () => {
     expect(stripGmNavigationProjection(session)).not.toHaveProperty('pursuitPartReceipts');
     expect(stripPersistedNavigationProjection(session)).not.toHaveProperty('pursuitPartReceipts');
   });
+
+  // #665: every caught ship's emergency destinations are facilitator-only.
+  it('removes every caught ship\'s emergency destinations with the other GM-only projections', () => {
+    const session = {
+      id: 's1', name: 'Table one', joinCode: '4821', phase: 'active',
+      pursuitEmergencyDestinations: { shepherd: [{ coordinate: '1836', pursuitValue: 3 }] },
+    } as unknown as GameSession;
+
+    expect(stripGmNavigationProjection(session)).not.toHaveProperty('pursuitEmergencyDestinations');
+    expect(stripPersistedNavigationProjection(session)).not.toHaveProperty('pursuitEmergencyDestinations');
+  });
 });

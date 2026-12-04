@@ -6331,3 +6331,45 @@ it('keeps the part\'s own well-formed pursuit receipt from the discovery project
   expect(onPlayerDiscovery.mock.lastCall?.[0]).not.toHaveProperty('pursuitChange');
   vi.mocked(doc).mockReset();
 });
+
+// #665: a caught ship's own emergency destinations reach its crew, and every caught ship's
+// reach the facilitator; a malformed entry is dropped rather than shown.
+it('hydrates the reader\'s own emergency destinations and drops malformed entries (#665)', () => {
+  const { callbacks } = captureSessionListener();
+  const onPlayerDiscovery = vi.fn();
+  const stop = subscribeSessionState('emergency-member', 'emergency-reader', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onPlayerDiscovery,
+    onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+  });
+  callbacks[2]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    groupId: 'fleet-1', shipId: 'shepherd', revision: 3, currentCoordinate: '0000',
+    fleetGroupVesselIds: ['aegis', 'shepherd'], knownCoordinates: ['0000'], knownSystems: {}, navigationLogs: [],
+    pursuitValue: 9, emergencyJumpDestinations: [
+      { coordinate: '1836', pursuitValue: 3 }, { coordinate: '9999', pursuitValue: 3 },
+      { coordinate: '5143', pursuitValue: 11 }, { coordinate: '1413', pursuitValue: 9, extra: true },
+    ],
+  }) });
+  expect(onPlayerDiscovery.mock.lastCall?.[0]?.emergencyJumpDestinations).toEqual([{ coordinate: '1836', pursuitValue: 3 }]);
+  stop();
+});
+
+it('carries each caught ship\'s emergency destinations from the GM navigation projection (#665)', () => {
+  const { callbacks } = captureSessionListener();
+  const onGmDiscovery = vi.fn();
+  subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+    onGmDiscovery,
+  });
+  callbacks[2]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    sessionId: 's1', shipGalacticCoordinates: { aegis: '5143', shepherd: '0000' }, shipNavigationLogs: { aegis: [] },
+    knownSystems: {}, organiserSites: {}, pursuitDistances: { aegis: 1, shepherd: 0 },
+    pursuitGroups: { 'fleet-1': 9 }, shipFleetGroupIds: { aegis: 'fleet-1', shepherd: 'fleet-1' }, revision: 8,
+    pursuitEmergencyDestinations: {
+      shepherd: [{ coordinate: '1836', pursuitValue: 3 }, { coordinate: 'nope', pursuitValue: 3 }],
+      'not-a-ship': [{ coordinate: '1836', pursuitValue: 3 }],
+    },
+  }) });
+  expect(onGmDiscovery.mock.lastCall?.[0]?.pursuitEmergencyDestinations).toEqual({
+    shepherd: [{ coordinate: '1836', pursuitValue: 3 }],
+  });
+});
