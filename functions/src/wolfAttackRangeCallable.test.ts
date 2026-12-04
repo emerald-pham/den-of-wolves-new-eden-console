@@ -4133,13 +4133,50 @@ it('treats the Dione Engineer seat as vacant for the Maliades launch once its pl
     .toMatchObject({ status: 'unavailable', actorUid: 'server', reason: 'no-current-role-owner' });
 });
 
+// #596 (596-A1): the range no longer waits for an Admiral who released the
+// console, so the absence is named on the recorded range decision instead of
+// on a pending summary that never ends.
 it('names a configured Admiral away from the AEGIS console as absent, not unconfigured, in the range summary (#628 review nit)', async () => {
   admiralOperatesBattleSheet();
   put('sessions/s1/players/admiral-1', { ...testState.documents.get('sessions/s1/players/admiral-1')!,
     activeConsoleRoleId: null });
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    rangeDecisions: { 'long-range': { status: 'unavailable', reason: 'no-current-admiral' } } });
+});
+
+// #596 (596-A1): a range treats the Battle Sheet operator as targeting does.
+// Releasing the console is the operator's own step away from the Battle
+// Sheet, so the range goes on without the AEGIS weapons and says why. A
+// dropped connection or a hidden tab keeps the console, so it keeps the choice.
+it.each([
+  { operator: 'Admiral', uid: 'admiral-1', setup: admiralOperatesBattleSheet, reason: 'no-current-admiral' },
+  { operator: 'Executive Officer', uid: 'xo-1', setup: () => seatAegisPlayer('admiral-1', 'admiral'),
+    reason: 'no-current-executive-officer' },
+] as const)('goes on without the AEGIS weapons once the $operator releases the console during a range (#596)',
+  async ({ operator, uid, setup, reason }) => {
+    setup();
+    put(`sessions/s1/players/${uid}`, { ...testState.documents.get(`sessions/s1/players/${uid}`)!,
+      activeConsoleRoleId: null });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+    expect(state).toMatchObject({ currentStep: 'medium-range',
+      rangeDecisions: { 'long-range': { status: 'unavailable', actorUid: 'server', weaponActionIds: [], reason } } });
+    expect(projectWolfAttackMemberView({ sessionId: 's1', state, serverTime: new Date().toISOString() }).results)
+      .toEqual([expect.objectContaining({
+        effect: `AEGIS Long Range weapons unavailable; the ${operator} left the AEGIS console before choosing them` })]);
+  });
+
+it.each([
+  { operator: 'Admiral', uid: 'admiral-1', setup: admiralOperatesBattleSheet },
+  { operator: 'Executive Officer', uid: 'xo-1', setup: () => undefined },
+] as const)('keeps a range waiting for an offline $operator who still holds the console (#596)', async ({ uid, setup }) => {
+  setup();
+  put(`sessions/s1/players/${uid}`, { ...testState.documents.get(`sessions/s1/players/${uid}`)!, connected: false });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
-    decisionSummary: { range: { range: 'long-range', status: 'pending', actors: [], reason: 'no-current-admiral' } } });
+    decisionSummary: { range: { range: 'long-range', status: 'pending', actors: [{ uid, connected: false }] } } });
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.rangeDecisions).toBeUndefined();
 });
 
 // #638: a Highwall or Boa range choice waits on the shuttle's custody holder
