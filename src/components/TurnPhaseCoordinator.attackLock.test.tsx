@@ -87,3 +87,76 @@ it.each([
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
   expect(transport.begin).toHaveBeenCalledWith(2);
 });
+
+// #530: a declaration re-restricts the window this console already saw opened, and publishes its
+// airspace ticker entry in the same session write. The attack view is a separate document and can
+// arrive after that snapshot. The server refuses a handoff during the attack hold, so the console
+// reads the declaration from the session it already holds and does not ask. Every legitimate open
+// still happens: a re-restriction with no declaration behind it, a new cycle, a late first view and
+// a reload.
+const declarationTicker = { revision: 3, nextSequence: 4, replayCursor: 0, current: {
+  id: 'ticker-3', sequence: 3, source: 'automatic' as const, priority: 50, text: 'AIRSPACE CLOSED',
+  tone: 'normal' as const, gap: 'long' as const, sourceId: 'wolf-attack:2', passCount: 1,
+  createdAt: '2026-09-06T12:00:02.000Z' }, queued: [], draining: [], dismissed: [] };
+
+async function openThenReRestrict(declared: boolean) {
+  const view = render(<TurnPhaseCoordinator />);
+  await act(async () => { await Promise.resolve(); await vi.advanceTimersByTimeAsync(1_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(1);
+  const session = useSessionStore.getState().session;
+  if (!session?.turnPhase) throw new Error('Expected the restricted session.');
+  const opened = { ...session.turnPhase, airspace: { ...session.turnPhase.airspace, state: 'lifted' as const } };
+  await act(async () => { useSessionStore.getState().setSession({ ...session, turnPhase: opened }); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  // The same window, restricted again. A declaration's snapshot also carries its ticker entry; the
+  // attack view is still on its way.
+  await act(async () => { useSessionStore.getState().setSession({ ...session, turnPhase: { ...opened,
+    airspace: { ...opened.airspace, state: 'restricted' as const } },
+  ...(declared ? { fleetTicker: declarationTicker } : {}) }); });
+  return view;
+}
+
+it('does not ask again when a declaration re-restricts an opened window before its attack view arrives', async () => {
+  await openThenReRestrict(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  await act(async () => { transport.receive?.(audience()); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(1);
+});
+
+it('still opens a re-restricted window when no declared attack arrives', async () => {
+  await openThenReRestrict(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(2);
+  expect(transport.begin).toHaveBeenLastCalledWith(2);
+});
+
+it('opens at once after a reload into a re-restricted window with no declared attack', async () => {
+  const view = await openThenReRestrict(false);
+  view.unmount();
+  render(<TurnPhaseCoordinator />);
+  await act(async () => { await Promise.resolve(); await vi.advanceTimersByTimeAsync(1_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(2);
+});
+
+it('opens the next cycle\'s window at its deadline after the last one was opened', async () => {
+  await openThenReRestrict(true);
+  await act(async () => { transport.receive?.(audience()); });
+  const session = useSessionStore.getState().session;
+  if (!session?.turnPhase) throw new Error('Expected the session.');
+  await act(async () => { useSessionStore.getState().setSession({ ...session, currentTurn: 3, turnPhase: {
+    turn: 3, teamPhaseEndsAt: '2026-09-06T12:00:05.000Z', openAirspaceEndsAt: '2026-09-06T12:40:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false } } }); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(transport.begin).toHaveBeenCalledTimes(2);
+  expect(transport.begin).toHaveBeenLastCalledWith(3);
+});
+
+it('opens at once on a device whose first view of the window comes long after its deadline', async () => {
+  vi.setSystemTime(new Date('2026-09-06T12:10:00.000Z'));
+  render(<TurnPhaseCoordinator />);
+  await act(async () => { await Promise.resolve(); await vi.advanceTimersByTimeAsync(500); });
+  expect(transport.begin).toHaveBeenCalledTimes(1);
+});
