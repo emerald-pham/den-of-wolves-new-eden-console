@@ -109,7 +109,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   }, selector);
 
   /** On a missing view: the raw attack document, the facilitator page's console, and its Wolf sections. */
-  async function diagnose(page, label) {
+  const diagnose = async (page, label) => {
     const f = sessions.at(-1);
     const raw = (await f.db.doc(`sessions/${f.sessionId}/wolfAttackState/current`).get()).data();
     await writeFile(join(directory, `diagnosis-${label}-raw-attack.json`), `${JSON.stringify(raw, (key, value) =>
@@ -120,10 +120,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     await page.locator('section[aria-label="Private Wolf attack preparation"]').first().screenshot({
       path: join(directory, `diagnosis-${label}-wolf-preparation.png`), timeout: 10_000 }).catch(() => {});
     return { hash: page.url(), sections, console: (page.__console ?? []).slice(-40) };
-  }
+  };
 
   /** Every viewport and text size: screenshot the element, check layout and contrast. */
-  async function sweep(page, { engine, view, selector }) {
+  const sweep = async (page, { engine, view, selector }) => {
     for (const viewport of VIEWPORTS) {
       for (const text of TEXT) {
         await page.setViewportSize({ width: viewport.width, height: viewport.height });
@@ -145,10 +145,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     }
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
     await page.setViewportSize({ width: 1440, height: 900 });
-  }
+  };
 
   /** A browser facilitator: ordinary join, the app's own local GM control, then Join as GM. */
-  async function openFacilitator(engine, joinCode, label) {
+  const openFacilitator = async (engine, joinCode, label) => {
     const member = await openReconnectMember(browsers[engine], { uiUrl: app.url, label });
     member.page.__console = [];
     member.page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) {
@@ -165,14 +165,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     await member.until('browser facilitator joined', (s) => s.role === 'gm' && s.connection === 'live');
     await member.page.goto(`${app.url}/#/gm`);
     return member;
-  }
+  };
 
   const browserReply = (reply) => reply.ok ? { status: 200, result: reply.result }
     : { status: 400, error: { status: String(reply.code ?? 'unknown').replace(/^functions\//, '').toUpperCase().replaceAll('-', '_'),
       message: reply.message } };
 
   /** The battlesheet-admiral recipe (scripts/test-pc10-7-battlesheet-admiral.emulator.mjs) up to Long Range. */
-  async function attackToLongRange(f, driver, operator) {
+  const attackToLongRange = async (f, driver, operator) => {
     const { db, session, sessionId, gm, instanceId } = f;
     const lease = (await db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`).get()).data();
     const claimedAt = typeof lease.claimedAt === 'string' ? lease.claimedAt : lease.claimedAt.toDate().toISOString();
@@ -200,14 +200,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     await driver.passEligibleFighterLaunches();
     await driver.passCommandAndControl(operator);
     await driver.until((s) => s?.currentStep === 'long-range', 'long-range');
-  }
+  };
 
   /**
    * A genuine dropped connection: the member's browser loses the backend, its
    * real 45 s presence lease runs out, and the compiled production
    * `expireStalePlayers` handler runs once (the emulator fires no schedule).
    */
-  async function dropConnection(f, driver, member, actor) {
+  const dropConnection = async (f, driver, member, actor) => {
     await member.partition();
     const playerRef = f.db.doc(`sessions/${f.sessionId}/players/${actor.localId}`);
     const lastSeen = (await playerRef.get()).get('lastSeenAt').toMillis();
@@ -219,7 +219,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
       s.decisionSummary.range.actors.every((holder) => !holder.connected), 'the facilitator summary shows the operator offline');
     return { sweep: JSON.parse(output.trim().split('\n').at(-1)).handler, connected: after.connected,
       keptConsole: after.activeConsoleRoleId, currentStep: (await driver.stateRef.get()).get('currentStep') };
-  }
+  };
 
   const untilPage = async (page, description, ready, timeout = 90_000) => {
     const deadline = Date.now() + timeout;
