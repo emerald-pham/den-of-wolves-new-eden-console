@@ -164,7 +164,8 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   on a live, server-fresh view (a return to the tab) is recorded as
   `resumingLiveView` until the attempt settles. The view stays unverified, but
   the header shows Reconnecting rather than Offline, and the fleet panel stays
-  mounted, keeping its draft and focus, with its commands held.
+  mounted, keeping its draft and focus, with its commands held; once the
+  resume is confirmed it re-reads its notes in place.
 - Presence heartbeats refresh every 10 seconds; the server expires a device
   after 45 seconds and releases only a seat still owned by that stale UID,
   keeping the player's seat pointer.
