@@ -198,8 +198,20 @@ async function checkWolfCommander(page, label) {
   const size = await fontSize(status.first());
   if (size < 12) throw new Error(`${label}: the DRADIS reason is ${size}px.`);
   const [box, plotBox] = [await status.first().boundingBox(), await plot.boundingBox()];
-  if (!box || !plotBox || box.x < plotBox.x - 1 || box.x + box.width > plotBox.x + plotBox.width + 1) {
+  if (!box || !plotBox || box.x < plotBox.x - 1 || box.x + box.width > plotBox.x + plotBox.width + 1 ||
+      box.y < plotBox.y - 1 || box.y + box.height > plotBox.y + plotBox.height + 1) {
     throw new Error(`${label}: the DRADIS reason overflows the DRADIS widget.`);
+  }
+  // The reason must not hide or block the DRADIS Zoom control.
+  const zoom = plot.locator('.ship-plot__toggle').first();
+  if (await zoom.count() > 0) {
+    await zoom.scrollIntoViewIfNeeded();
+    const reachable = await zoom.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return hit === element || element.contains(hit);
+    });
+    if (!reachable) throw new Error(`${label}: the DRADIS reason covers the Zoom control.`);
   }
   const back = page.getByRole('link', { name: 'Back to fleet' });
   if (!(await back.isVisible())) throw new Error(`${label}: no visible Back to fleet control.`);
