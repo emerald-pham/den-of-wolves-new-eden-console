@@ -411,3 +411,60 @@ describe('session reconciliation: a candidate reveal that overtakes the header',
     expect(state.session?.currentGroupCandidateReveals).toBeUndefined();
   });
 });
+
+// #645 SP-O2: the server publishes a member the navigation of the ship they are aboard (their
+// berth) while their role still serves a ship. A taxi passenger is aboard a ship of the part the
+// taxi carried them to; a craft captain is aboard the ship their craft is docked with. The client
+// shows the ship the server names, as long as that ship is in the projection's own part and the
+// projection is for the member's own part. An ended role still sees no ship's navigation.
+describe('the berth the server names (#645 SP-O2)', () => {
+  const passenger: Player = {
+    ...scientist, seatId: 'wing-commander', assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander',
+    fleetGroupId: 'fleet-2',
+  };
+  const craftCaptain: Player = {
+    ...scientist, seatId: null, assignedRoleId: 'dione-captain', activeConsoleRoleId: null,
+    replacementRoleId: 'gorgoneion-captain', replacementStatus: null, fleetGroupId: 'fleet-1',
+  };
+  const aboard = (groupId: string, shipId: string, fleetGroupVesselIds: readonly string[]): PlayerDiscoveryProjection => ({
+    groupId, fleetGroupVesselIds, shipId, currentCoordinate: '1413', knownCoordinates: ['0000', '1413'],
+    knownSystems: { 'system-01': '0000', 'system-02': '1413' }, pursuitDistance: 1, pursuitValue: 3,
+    navigationLogs: [], revision: 4,
+  });
+  const connect = (player: Player, projection: PlayerDiscoveryProjection) => replay([
+    { type: 'header-snapshot', session: header },
+    { type: 'session-freshness', fresh: true },
+    { type: 'player', player },
+    { type: 'player-freshness', fresh: true },
+    { type: 'player-discovery', projection },
+  ], { state: initialClientSessionState(header), context: { ...playerContext(), me: player } }).state.session;
+
+  it('shows a taxi passenger the navigation of the host ship the taxi carried them to', () => {
+    const projection = aboard('fleet-2', 'shepherd', ['shepherd']);
+    expect(connect(passenger, projection)).toMatchObject({
+      playerDiscovery: projection,
+      shipGalacticCoordinates: { shepherd: '1413' },
+      shipNavigationLogs: { shepherd: [] },
+    });
+  });
+
+  it('shows a craft captain the navigation of the host ship their craft is docked with', () => {
+    const projection = aboard('fleet-1', 'aegis', ['aegis', 'dione']);
+    expect(connect(craftCaptain, projection)).toMatchObject({
+      playerDiscovery: projection,
+      shipGalacticCoordinates: { aegis: '1413' },
+    });
+  });
+
+  it.each([
+    ['names a berth outside its own part', passenger, aboard('fleet-2', 'dione', ['shepherd'])],
+    ['is for another part than the member\'s own', passenger, aboard('fleet-1', 'shepherd', ['shepherd'])],
+    ['reaches a member whose role ended', { ...passenger, replacementRoleId: 'wolf-commander', replacementStatus: null },
+      aboard('fleet-2', 'shepherd', ['shepherd'])],
+  ] as const)('shows no ship\'s navigation from a projection that %s', (_case, player, projection) => {
+    const session = connect(player, projection);
+    expect(session?.playerDiscovery).toBeUndefined();
+    expect(session?.shipGalacticCoordinates).toBeUndefined();
+    expect(session?.shipNavigationLogs).toBeUndefined();
+  });
+});
