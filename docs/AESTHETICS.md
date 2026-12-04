@@ -1557,16 +1557,29 @@ announced as offline, never as “Connected to Firebase” beside a visible
 `NOT CONNECTED` label. Turn 1 and legacy `currentTurn` snapshots retain the
 same live/offline/grace semantics.
 
-When a browser restores a cached in-session identity after a refresh, loses page
-context, or returns from the background, its header light keeps the last known
-in-session reading while the real Firebase reconnect begins. This is visual
-continuity only: it never persists connection status or enables a command. The
-offline reading becomes eligible only when the player had interacted
-continuously for more than 30 seconds before the connection loss, and it is
-then withheld for one full 30-second reconnect window. A player who was not
-continuously active before the loss stays on the last connected reading;
-interaction or page re-entry after the loss never makes the offline reading
-eligible.
+A return to the tab on a live, server-fresh session still runs a full resume,
+and the header names it instead of hiding it (#666). While that resume is out,
+the light shows an amber dot (the same `--cic-amber` token as the pre-session
+`CONNECTED` light) with the label `Reconnecting` and the title “Reconnecting to
+the current session”. No “Saved view” row is added, and the fleet panel stays
+mounted with its commands held. The reading ends at `In session` when the
+resume is confirmed, or, if it fails, at `Offline` with the “Saved view” row.
+This is a deliberate deviation from the continuity rule below: a resume after
+backgrounding is unverified, so the light must not claim the session is live,
+but the view it resumes was live, so it must not claim offline either. A
+player's hung resume ends at `Offline` after the member feed's 15-second read
+limit; a facilitator's ends only when the resume itself fails.
+
+When a browser restores a cached in-session identity after a refresh, loses
+page context, or returns from the background to a view that was not live, its
+header light keeps the last known in-session reading while
+the real Firebase reconnect begins. This is visual continuity only: it never
+persists connection status or enables a command. The offline reading becomes
+eligible only when the player had interacted continuously for more than 30
+seconds before the connection loss, and it is then withheld for one full
+30-second reconnect window. A player who was not continuously active before
+the loss stays on the last connected reading; interaction or page re-entry
+after the loss never makes the offline reading eligible.
 
 Each live turn transition begins with `TURN N` before any other copy, except the
 Turn 0-to-1 initialization, which begins with `IRIS AUTHENTICATION CONFIRMED`
