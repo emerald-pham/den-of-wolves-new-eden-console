@@ -4954,3 +4954,40 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (from #621): the Icebreaker ship route keeps every word whole on 320 and 390 px phones
+// with 200% text, not only its titles: its maintenance actions (MAINTENANCE), ration and
+// production notes (FACILITATOR'S, MAINTENANCE,) and the pursuit tracker's map depth (START
+// SYSTEM). Its "4 consoles" readout and "Maintenance cycle" heading show in full, nothing is
+// clipped and the page never scrolls sideways. The default text size is checked the same way.
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the Icebreaker ship route keeps every word whole and clips no readout (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(ICEBREAKER_PAGE, viewport, async (page) => {
+            const maintenance = page.locator('.maintenance-systems__cycle').first();
+            if (await maintenance.count() === 0) { problems.push(`${at}: the maintenance cycle is not shown`); return; }
+            await maintenance.scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/icebreaker-words-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            const named = await page.evaluate(() => {
+              const shown = (element) => element && element.scrollWidth <= element.clientWidth + 1 &&
+                element.getBoundingClientRect().right <= innerWidth + 0.5;
+              const consoles = [...document.querySelectorAll('.console-workspace dd')].find((dd) => /^\d+ consoles$/.test(dd.textContent.trim()));
+              const heading = document.querySelector('.maintenance-systems__cycle > h3');
+              return [!shown(consoles) && 'the "4 consoles" readout is not shown in full',
+                !shown(heading) && 'the "Maintenance cycle" heading is not shown in full'].filter(Boolean);
+            });
+            const {scroll} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+            problems.push(...[...named, ...await measureClipping(page),
+              ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, 'main')).map(shownSplit)]
+              .map((problem) => `${at}: ${problem}`));
+          }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
