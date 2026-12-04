@@ -3322,4 +3322,61 @@ describe('App held cycle briefing', () => {
       else delete (Element.prototype as Partial<Element>).scrollIntoView;
     }
   });
+
+  // #666 n14: find-in-page, a screen reader or a scrollbar drag can scroll the page with no
+  // pointer, key, wheel or touch event. While the follow runs, such a scroll is the reader's: the
+  // page stays where they put it, even when later DOM changes or the fleet panel's remount follow.
+  it('keeps a scroll the reader made without an input event while the release follow runs', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const scrolled: Element[] = [];
+    const hadScrollIntoView = 'scrollIntoView' in Element.prototype;
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    const originalScrollY = Object.getOwnPropertyDescriptor(window, 'scrollY');
+    let pageY = 0;
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => pageY });
+    // The heading's place in the document; its box on screen is that place less the page scroll.
+    let headingInDocument = 120;
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); pageY = headingInDocument - 300; };
+    const original = Element.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const top = headingInDocument - pageY;
+      if (this.matches('main h1')) return { x: 16, y: top, top, left: 16, right: 304, bottom: top + 40, width: 288, height: 40,
+        toJSON: () => ({}) } as DOMRect;
+      return original.call(this);
+    });
+    const panel = document.createElement('section');
+    const unrelated = document.createElement('span');
+    const flush = () => act(async () => { await Promise.resolve(); });
+    try {
+      live(held, { ...facilitator, role: 'player' }, null);
+      render(<App />);
+      const main = document.querySelector('main')!;
+      act(() => useSessionStore.getState().setSession(released()));
+      await waitFor(() => expect(document.activeElement?.matches('main h1')).toBe(true));
+      const heading = document.activeElement!;
+      expect(scrolled).toEqual([]);
+
+      // Find-in-page moves the page 500px down with no input event; the heading leaves the top.
+      pageY += 500; act(() => { window.dispatchEvent(new Event('scroll')); });
+      // Unrelated DOM churn (the ticker) and then the fleet panel's remount must not pull it back.
+      document.body.append(unrelated); await flush();
+      headingInDocument += 700; main.before(panel); await flush();
+      expect(scrolled).toEqual([]);
+      expect(pageY).toBe(500);
+      expect(document.activeElement).toBe(heading);
+    } finally {
+      panel.remove();
+      unrelated.remove();
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+      if (originalScrollY) Object.defineProperty(window, 'scrollY', originalScrollY);
+      else delete (window as Partial<Window>).scrollY;
+      if (hadScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
 });
