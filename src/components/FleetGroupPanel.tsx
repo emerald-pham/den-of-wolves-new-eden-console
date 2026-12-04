@@ -9,6 +9,12 @@ const EMPTY_OPTIONS = [] as const;
 interface Props {
   readonly groupId: string; readonly actorUid: string; readonly notes: readonly FleetGroupNote[];
   readonly draft: string; readonly busy: boolean; readonly notice: string;
+  /**
+   * The live view is being resumed (a return to the tab, #666): the panel stays
+   * on screen, and its draft and focus stay put, but its commands are held.
+   * They stay focusable (aria-disabled), so a focused control keeps focus.
+   */
+  readonly held?: boolean;
   readonly navigation?: FleetGroupNavigationProjection | null;
   /** #645 S3: the member's role has ended, so the server withholds the part's positions. */
   readonly positionsWithheld?: boolean;
@@ -35,7 +41,8 @@ function shipLabel(shipId: string): string {
   return label.toUpperCase();
 }
 
-export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy, notice, navigation = null, positionsWithheld = false,
+export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy, held = false, notice, navigation = null,
+  positionsWithheld = false,
   scannedCoordinates = EMPTY_OPTIONS, taxiDestinations = EMPTY_OPTIONS, taxiShuttles = EMPTY_OPTIONS,
   taxiPlayers = EMPTY_OPTIONS, canShare = false, partShipIds, onDraft, onSend, onRefresh,
   onConfirm, onShare, onTaxi }: Props) {
@@ -69,7 +76,9 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
   const toggle = (items: readonly string[], value: string, set: (next: readonly string[]) => void) =>
     set(items.includes(value) ? items.filter(item => item !== value) : [...items, value]);
 
-  return <section className="fleet-group-workspace" aria-label="Fleet group communication">
+  const hold = held ? { 'aria-disabled': true } as const : {};
+  const command = (action: () => void) => held ? undefined : action;
+  return <section className="fleet-group-workspace" aria-label="Fleet group communication" aria-busy={held || undefined}>
     <h2>{partShipIds === undefined ? `Fleet group // ${groupId}` : fleetPartHeading(partShipIds ?? undefined)}</h2>
     <p>Notes and announcements here stay with {partShipIds === undefined ? 'this fleet group'
       : partShipIds ? 'your part of the fleet' : 'the fleet'}. The cycle and phase clock is shared across the session.</p>
@@ -90,9 +99,9 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
       <small>{note.actorUid === actorUid ? 'You' : 'Group participant'} // {new Date(note.sentAt).toLocaleTimeString()}</small></li>)}</ul>
     <label>Note to your fleet group<textarea maxLength={240} value={draft} onChange={event => onDraft(event.target.value)} disabled={busy} /></label>
     <div className="fleet-group-workspace__actions">
-      <button type="button" disabled={busy || !draft.trim()} onClick={onSend}>Send group note</button>
-      <button type="button" disabled={busy} onClick={onRefresh}>Refresh group notes</button>
-      {onConfirm && <button type="button" disabled={busy} onClick={onConfirm}>Confirm separated fleet groups</button>}
+      <button type="button" disabled={busy || !draft.trim()} {...hold} onClick={command(onSend)}>Send group note</button>
+      <button type="button" disabled={busy} {...hold} onClick={command(onRefresh)}>Refresh group notes</button>
+      {onConfirm && <button type="button" disabled={busy} {...hold} onClick={command(onConfirm)}>Confirm separated fleet groups</button>}
     </div>
     {canShare && onShare && <section className="fleet-group-workspace__tool" aria-label="Share scanned system">
       <h3>Share a scanned system</h3>
@@ -110,7 +119,7 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
             onChange={() => toggle(recipientShipIds, ship.shipId, setRecipientShipIds)} />{shipLabel(ship.shipId)}
         </label>)}
       </fieldset> : <p>Current group recipients are unavailable until a fresh server sample arrives.</p>}
-      <button type="button" disabled={busy || !shareReady} onClick={() => onShare(coordinate, shareRecipients)}>
+      <button type="button" disabled={busy || !shareReady} {...hold} onClick={command(() => onShare(coordinate, shareRecipients))}>
         Share scanned system
       </button>
     </section>}
@@ -137,9 +146,9 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
             onChange={() => toggle(passengerUids, player.uid, setPassengerUids)} />{player.label}
         </label>) : <p>No connected passengers are available in your current group.</p>}
       </fieldset>}
-      <button type="button" disabled={busy || !taxiReady} onClick={() => onTaxi({ shuttleId: shuttleId as FleetTaxiShuttleId,
+      <button type="button" disabled={busy || !taxiReady} {...hold} onClick={command(() => onTaxi({ shuttleId: shuttleId as FleetTaxiShuttleId,
         targetShipId: destinationShipId, payload: payloadKind === 'fuel'
-          ? { kind: 'fuel', units: fuelUnits } : { kind: 'players', playerUids: passengerUids } })}>
+          ? { kind: 'fuel', units: fuelUnits } : { kind: 'players', playerUids: passengerUids } }))}>
         Send scout taxi
       </button>
     </section>}

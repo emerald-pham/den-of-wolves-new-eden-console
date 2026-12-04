@@ -160,7 +160,12 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   takes it offline again: the new connection generation is not an actor
   change, and a listener the App restarts after the reply inherits the member
   actor an earlier listener confirmed. A changed group, role, console or seat still withdraws
-  freshness until the new member read confirms it (#666).
+  freshness until the new member read confirms it (#666). A resume that began
+  on a live, server-fresh view (a return to the tab) is recorded as
+  `resumingLiveView` until the attempt settles. The view stays unverified, but
+  the header shows Reconnecting rather than Offline, and the fleet panel stays
+  mounted, keeping its draft and focus, with its commands held; once the
+  resume is confirmed it re-reads its notes in place.
 - Presence heartbeats refresh every 10 seconds; the server expires a device
   after 45 seconds and releases only a seat still owned by that stale UID,
   keeping the player's seat pointer.

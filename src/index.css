@@ -886,6 +886,9 @@ body {
 .indicator[data-status='green'] {
   --dot: #5fbf7a;
 }
+.indicator[data-status='reconnecting'] {
+  --dot: var(--cic-amber);
+}
 .indicator[data-status='awaiting-cic'] {
   --dot: var(--cic-danger);
   color: var(--cic-danger);

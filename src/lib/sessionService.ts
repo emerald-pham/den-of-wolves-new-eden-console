@@ -1657,7 +1657,14 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
         store.gmInstance.sessionId === store.session?.id) {
       store.setGmRecoveryPending(true);
     }
-    store.setConnection('connecting');
+    // A return to the tab on a live view is still a full, unverified resume,
+    // but the view it resumes was live: say so, so the console can hold that
+    // view instead of tearing it down (#666). An attempt that starts while
+    // another is connecting changes nothing (`setConnection` keeps the state).
+    const beforeAttempt = useSessionStore.getState();
+    store.setConnection('connecting', {
+      resumingLiveView: beforeAttempt.session !== null && selectHasLiveServerSnapshot(beforeAttempt),
+    });
     const rememberedSession = store.session;
     if (rememberedSession) {
       // The persisted projection is useful for the first render, but every
