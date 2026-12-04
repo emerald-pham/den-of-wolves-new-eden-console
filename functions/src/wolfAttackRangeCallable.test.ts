@@ -4179,6 +4179,42 @@ it.each([
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.rangeDecisions).toBeUndefined();
 });
 
+// #596 (596-A2): a range never waits on an operator whose seat the server
+// already opened. The presence sweep opens a seat only once the holder's 45 s
+// lease lapsed, so the range then goes on without the AEGIS weapons, as after
+// a release, and the fleet (and the operator, on return) reads why. A drop
+// inside the lease, or before the sweep, keeps the seat and the choice.
+it.each([
+  { operator: 'Admiral', uid: 'admiral-1', roleId: 'admiral', setup: admiralOperatesBattleSheet, reason: 'no-current-admiral' },
+  { operator: 'Executive Officer', uid: 'xo-1', roleId: 'executive-officer', setup: () => undefined,
+    reason: 'no-current-executive-officer' },
+] as const)('goes on without the AEGIS weapons once the server opened the seat of an offline $operator whose lease lapsed (#596 596-A2)',
+  async ({ operator, uid, roleId, setup, reason }) => {
+    setup();
+    put(`sessions/s1/players/${uid}`, { ...testState.documents.get(`sessions/s1/players/${uid}`)!, connected: false });
+    put(`sessions/s1/seats/${roleId}`, { roleId, status: 'open', holderUid: null, claimedAt: null });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+    expect(state).toMatchObject({ currentStep: 'medium-range',
+      rangeDecisions: { 'long-range': { status: 'unavailable', actorUid: 'server', weaponActionIds: [], reason } } });
+    expect(projectWolfAttackMemberView({ sessionId: 's1', state, serverTime: new Date().toISOString() }).results)
+      .toEqual([expect.objectContaining({
+        effect: `AEGIS Long Range weapons unavailable; the ${operator} lost their fleet link before choosing them` })]);
+  });
+
+it.each([
+  { operator: 'Admiral', uid: 'admiral-1', roleId: 'admiral', setup: admiralOperatesBattleSheet },
+  { operator: 'Executive Officer', uid: 'xo-1', roleId: 'executive-officer', setup: () => undefined },
+] as const)('keeps a range waiting for an offline $operator whose seat the server still holds (#596 596-A2)',
+  async ({ uid, roleId, setup }) => {
+    setup();
+    put(`sessions/s1/players/${uid}`, { ...testState.documents.get(`sessions/s1/players/${uid}`)!, connected: false });
+    put(`sessions/s1/seats/${roleId}`, { roleId, status: 'claimed', holderUid: uid });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+      decisionSummary: { range: { range: 'long-range', status: 'pending', actors: [{ uid, connected: false }] } } });
+  });
+
 // #596 review S4: the #628 review nit, in a range that still waits. While a
 // support holder's choice keeps the range open, a seated Admiral away from the
 // AEGIS console is named as absent, not as an Admiral the fleet never had.
