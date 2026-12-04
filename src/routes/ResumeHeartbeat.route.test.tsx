@@ -322,7 +322,7 @@ const unavailable = () => Object.assign(new Error('backend unreachable'), { code
 const reconnectFirst = () =>
   Object.assign(new Error('Reconnect to the session first.'), { code: 'functions/permission-denied' });
 
-async function silentOutage(id: string) {
+async function silentOutage(id: string, { heldHeartbeats = false } = {}) {
   let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
   vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
     handlers = next;
@@ -349,7 +349,12 @@ async function silentOutage(id: string) {
     }, 50);
     return accept(data);
   };
+  // Held heartbeats get no reply until the network returns, when each is refused.
+  const held: (() => void)[] = [];
   stationLossServer.handlers.refreshPresence = () => {
+    if (!server.reachable && heldHeartbeats) {
+      return new Promise((_resolve, reject) => { held.push(() => reject(reconnectFirst())); });
+    }
     if (!server.reachable) throw unavailable();
     throw reconnectFirst();
   };
@@ -361,7 +366,7 @@ async function silentOutage(id: string) {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
   }
   expect(resumeStarts).toHaveLength(3);
-  return { handlers: () => handlers, server, resumeStarts, random };
+  return { handlers: () => handlers, server, resumeStarts, random, held };
 }
 
 it('starts one resume at the next tick when the first heartbeat after a silent outage is refused', async () => {
@@ -442,5 +447,24 @@ it('keeps the 16, 32 then 64 s pace while the server answers every heartbeat and
     expect(heartbeats().length).toBeGreaterThanOrEqual(15);
   } finally {
     random.mockRestore();
+  }
+}, 30_000);
+
+it('starts one resume at the next tick when a heartbeat held through a silent outage is answered at the return', async () => {
+  const outage = await silentOutage('bf1-held-heartbeat', { heldHeartbeats: true });
+  try {
+    // Only one heartbeat left the browser: it was still open at every later heartbeat.
+    expect(outage.held).toHaveLength(1);
+    outage.server.reachable = true;
+    const answeredAt = Date.now();
+    await act(async () => { outage.held.splice(0).forEach((refuse) => refuse()); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+
+    expect(outage.resumeStarts).toHaveLength(4);
+    expect(outage.resumeStarts[3]! - answeredAt).toBeLessThanOrEqual(2_000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
+  } finally {
+    outage.random.mockRestore();
   }
 }, 30_000);
