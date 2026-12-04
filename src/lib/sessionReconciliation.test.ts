@@ -461,6 +461,10 @@ describe('the berth the server names (#645 SP-O2)', () => {
     ['is for another part than the member\'s own', passenger, aboard('fleet-1', 'shepherd', ['shepherd'])],
     ['reaches a member whose role ended', { ...passenger, replacementRoleId: 'wolf-commander', replacementStatus: null },
       aboard('fleet-2', 'shepherd', ['shepherd'])],
+    // Review T1: a member awaiting a re-role still has their old role's vessel by catalog, so only the
+    // ended-role refusal keeps a late projection that names a ship of their part from being shown.
+    ['reaches a member awaiting a re-role', { ...passenger, replacementRoleId: null, replacementStatus: 'awaiting-re-role' },
+      aboard('fleet-2', 'shepherd', ['shepherd', 'quellon'])],
   ] as const)('shows no ship\'s navigation from a projection that %s', (_case, player, projection) => {
     const session = connect(player, projection);
     expect(session?.playerDiscovery).toBeUndefined();
