@@ -165,7 +165,14 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   `resumingLiveView` until the attempt settles. The view stays unverified, but
   the header shows Reconnecting rather than Offline, and the fleet panel stays
   mounted, keeping its draft and focus, with its commands held; once the
-  resume is confirmed it re-reads its notes in place.
+  resume is confirmed it re-reads its notes in place. A connect attempt waits
+  at most 15 s (`RESUME_REPLY_WAIT_MS`) for its resume reply. An attempt with
+  no reply by then ends: the view goes offline unless the listeners have
+  already returned it live and server-fresh, the resume stays outstanding for
+  the paced retry, and the abandoned call's late reply or failure is ignored.
+  The server may still apply that call and advance the connection generation;
+  the player's own snapshot carries the new generation, which is what a
+  disconnect is fenced on.
 - Presence heartbeats refresh every 10 seconds; the server expires a device
   after 45 seconds and releases only a seat still owned by that stale UID,
   keeping the player's seat pointer.
