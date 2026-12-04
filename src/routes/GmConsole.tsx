@@ -3319,18 +3319,20 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   : holder.activeConsoleRoleId === operatorRole ? 'choosing at the Battle Sheet' : 'away from the Battle Sheet';
                 return <section className="gm-event-alert" aria-label="Boarding waiting for the AEGIS reroll">
                   <p>Boarding waiting // AEGIS reroll</p>
-                  <p>{`${name}, the ${operator}, rerolls the ${dice} locked AEGIS defence ${dice === 1 ? 'die' : 'dice'} ` +
-                    `and is ${presence}.`}</p>
+                  {/* The Battle Sheet rerolls up to three dice, chosen by the operator (#596 review N2). */}
+                  <p>{`${name}, the ${operator}, ${dice === 1 ? 'chooses whether to reroll the 1 locked AEGIS defence die'
+                    : dice <= 3 ? `chooses which of the ${dice} locked AEGIS defence dice to reroll`
+                    : `chooses up to three of the ${dice} locked AEGIS defence dice to reroll`} and is ${presence}.`}</p>
                   {presence !== 'choosing at the Battle Sheet' && <>
                     <p>Boarding waits while they hold the seat, because the reroll is still theirs. When they return to
                       the Battle Sheet, they choose.</p>
                     {presence === 'offline' && <p>If they stay offline, the server releases their seat within about a
-                      minute, records the AEGIS reroll unavailable, and boarding resolves.</p>}
+                      minute, records the AEGIS reroll unavailable, and boarding goes on.</p>}
                     <p>If they have left the game, record them removed in Facilitator replacement roles, then assign
                       them a replacement role. {operatorRole === 'admiral'
-                      ? 'That frees the seat, the AEGIS reroll is recorded unavailable, and boarding resolves.'
+                      ? 'That frees the seat, the AEGIS reroll is recorded unavailable, and boarding goes on.'
                       : 'That frees the seat: an Admiral seated aboard AEGIS then takes the reroll; with none, the AEGIS ' +
-                        'reroll is recorded unavailable and boarding resolves.'}</p>
+                        'reroll is recorded unavailable and boarding goes on.'}</p>
                   </>}
                 </section>;
               })()}
