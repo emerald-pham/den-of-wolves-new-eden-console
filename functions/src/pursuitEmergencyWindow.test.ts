@@ -78,22 +78,42 @@ describe('pursuit emergency pause admission (#655)', () => {
   });
 });
 
-// #660 AC2: a legacy window stores no paused list, and a malformed list is unreadable. The
-// session root still says the fleet is split (its ticker keeps one stream per part), so the
-// refusal, which reaches members of every part, may not fall back to the whole-fleet lines.
-describe('pursuit emergency pause on a split fleet with no readable paused list (#660)', () => {
+// #660 AC2: the server clears the facilitator-only paused list whenever the window reaches
+// every part, so on a split fleet an absent list means every part is caught: each keeps the
+// whole-fleet lines that say what it may do. A list that is present but unreadable cannot
+// name the paused part, so while the root's ticker says the fleet is split the refusal,
+// which reaches members of every part, fails closed to the generic ruling line.
+describe('pursuit emergency pause on a split fleet by what the paused list holds (#660)', () => {
   const splitTicker = {
     split: { salt: 'split-salt', sequence: 0, parts: { 'fleet-1': {}, 'fleet-2': {} } },
   };
 
+  it('keeps the offered line for every part when no list is stored (the window reaches every part)', () => {
+    const error = refusal({ pursuitEmergencyWindow: { ...marker, status: 'offered' }, fleetTicker: splitTicker });
+    expect(error).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused until pursuit drops below 10. ' +
+        'The facilitator offered an emergency jump; take it from a Jump Drive console.',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window', windowStatus: 'offered' },
+    });
+  });
+
+  it('keeps the awaiting line for every part when no list is stored (the window reaches every part)', () => {
+    const error = refusal({ pursuitEmergencyWindow: marker, fleetTicker: splitTicker });
+    expect(error).toMatchObject({
+      code: 'failed-precondition',
+      message: 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.',
+      details: { commandError: 'invalid-phase', reason: 'pursuit-emergency-window' },
+    });
+  });
+
   it.each([
-    ['no list', 'offered', undefined],
-    ['no list', 'awaiting-gm-decision', undefined],
-    ['a malformed list', 'offered', ['aegis', 'not-a-ship']],
-  ] as const)('holds every part with the generic split pause given %s (window %s)', (_label, status, storedList) => {
+    ['a list naming an unknown ship', ['aegis', 'not-a-ship']],
+    ['an empty list', []],
+  ] as const)('holds every part with the generic split pause given %s', (_label, storedList) => {
     const error = refusal({
-      pursuitEmergencyWindow: { ...marker, status }, fleetTicker: splitTicker,
-      ...(storedList ? { pursuitEmergencyPausedShipIds: [...storedList] } : {}),
+      pursuitEmergencyWindow: { ...marker, status: 'offered' }, fleetTicker: splitTicker,
+      pursuitEmergencyPausedShipIds: [...storedList],
     });
     expect(error).toMatchObject({
       code: 'failed-precondition',
