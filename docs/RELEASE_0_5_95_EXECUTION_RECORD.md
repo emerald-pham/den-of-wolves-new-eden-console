@@ -30,8 +30,10 @@ Exact-commit CI, deployment and live-site gameplay are not part of this record.
   server-recorded Press holder read that brief, and the client helper names
   it.
 - **No offline flicker on resume (#666 follow-up).** Returning to the console
-  or reloading it no longer flips the view offline and unmounts the fleet
-  panel. A resume's connection generation is no longer treated as an actor
+  or reloading it no longer flips the view offline, and a reload no longer
+  unmounts the fleet panel mid-session. A tab return still hides the fleet
+  panel for about 2 s while the resume connects from cache; that window is
+  tracked on #666 and is not fixed in 0.5.95. A resume's connection generation is no longer treated as an actor
   change, a restarted listener inherits the actor an earlier listener
   confirmed (only to skip a withdrawal, never to raise freshness), and the
   player's own brief refusal and the setup-receipt refusal no longer count as
@@ -123,9 +125,13 @@ No changelog line for #668, #669 phase 1 (invisible while the gate is off) or
 | Release security review (`origin/main..` release head) | pending | pending | Launched by the coordinator on the release head |
 | Release typography review (built candidate against live 0.5.94) | pending | pending | Launched by the coordinator on the release head |
 
-The polish lane changes CSS, `TurnStartAnnouncement` and focus handling, not
-shared session state, callables, rules or deployment, so it needs no risk
-review; its independent typography reviews cover it. The release security
+The polish lane changes CSS, `TurnStartAnnouncement`, focus handling and the
+client side of the GM sign-in (`AppHeader`, `CycleBriefingGmAccess`,
+`CycleBriefingClearanceView`, `loginGmAccess` tagging `permission-denied` in
+`src/lib/sessionService.ts`, the "not accepted" message in
+`src/lib/commandErrors.ts`, and a class name on `EscapeRepairNotice`). These
+only handle the reply of an unchanged callable on the client, not shared
+session state, callables, rules or deployment, so it needs no risk review; its independent typography reviews cover it. The release security
 review covers every delta after each lane's last approved head, including the
 integration merge resolutions (`src/lib/firestore.ts` took auto-merges from
 #670, #671, #596 and #666), and the release metadata. The coordinator turns
@@ -155,8 +161,12 @@ on auto-merge only after both release reviews sign off on the exact head.
    - berth keys (`memberShipIds`) not in `memberUids`;
    - berth ships not in `vesselIds`.
 
-   Remove any stray key by hand (console or Admin SDK; facilitators cannot do
-   it from the app). The parser stays strict on purpose: berths are authority
+   Scan after the Deploy run's Functions step has succeeded, and again after
+   any Functions rollback below 0.5.95: Functions update in batches after the
+   rules, so until every instance runs 0.5.95 an old `kickPlayer` can still
+   leave a stray berth, and a rollback reopens both the kick and the recast
+   defects. Remove any stray key by hand (console or Admin SDK; facilitators
+   cannot do it from the app). The parser stays strict on purpose: berths are authority
    inputs, and a lenient parse would let a stray entry pass the plan builders'
    check and be written again.
 6. **#645 casting.** Sessions already started before the deploy keep their
@@ -170,7 +180,16 @@ on auto-merge only after both release reviews sign off on the exact head.
 
 Every functional change has a failing test committed before its code, with the
 failure observed, except where stated below; the handbacks list each red
-result. **No test was skipped or deleted.**
+result. No unit, Functions or rules test was skipped or deleted. One native
+proof runner was retired (`d1200d7ea`, `scripts/pc09-ordinary-return-rebuild-proof.mjs`).
+It was pinned to an absent runtime, and the PC09 positive proof makes its
+checks: 18 of its 20 checks continue under the same names in
+`scripts/pc09-ordinary-return-rebuild-positive-proof.mjs`, including the
+private-authority denials, and the other two were renamed
+(`attackBoundShortAceLossIsDurableAndMemberVisible` to
+`firstAttackBoundShortAceLossIsDurableAndMemberVisible`, and
+`actualWingCommanderBuildAndExactHttpRetrySpendOneMaterialOnce` to
+`authenticatedHttpBuildAndExactFullReceiptRetrySpendOneMaterialOnce`).
 
 **Test history caveats (recorded, not rewritten):**
 
@@ -207,6 +226,17 @@ result. **No test was skipped or deleted.**
   - #645 `324d0d004`: CB-N1 and CB-N2; the narrowing check no longer pins p2's
     interim berth, and the comment says the projection names the ship after
     the next publication.
+- **An unchanged test failed once in the release's full unit run (release
+  security review N6).** `src/routes/StationLossChooserLinks.route.test.tsx`
+  ("still sends the abandoned station route back to the chooser after the
+  Brief link, without a station claim", `:116`) timed out on its
+  `findByRole` heading wait in the first full `npm run test:unit` on
+  `868e9d3b2` (4820 of 4821 passed), started at a 1-minute load of 4.9 that
+  rose above 20 while other lanes ran. Alone, at a load near 8, the file
+  passed 5/5 in each of three runs; the security reviewer could not
+  reproduce it either. The test is unchanged and was not edited. The full
+  unit suite is rerun under a load of 8 before landing; its result is in
+  [Release validation](#release-validation).
 - **#666 `d61fd830c`:** a type-only fix for `exactOptionalPropertyTypes`
   (TS2412 in `npm run build`), with no behaviour change and no separate test.
 
@@ -256,8 +286,10 @@ native record run on the release head and are recorded here before landing.
   are not verified here.
 - **#666.** The fix is proven in the real shell with headless Chromium on
   emulators; a physical phone was not used.
-- **#670 N7.** A first listen can still be left dead if a cast lands before
-  its refusal arrives; accepted, because the first refusal arrives within
-  milliseconds of the lobby listen.
+- **#670 N7, healed.** Healed by #666 S3 (`1e6d4ee72`): a first refusal that
+  predates a cast or replacement listens once more, quietly
+  (`src/lib/firestore.ts`, commented "(#670 N7)").
+- **#666 tab return.** A tab return still hides the fleet panel for about 2 s
+  while the resume connects from cache; tracked on #666.
 - **#645.** Live sessions corrupted before the deploy are untouched until the
   owner's scan.

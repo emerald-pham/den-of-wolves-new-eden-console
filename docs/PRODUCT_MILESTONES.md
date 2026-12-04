@@ -1841,8 +1841,9 @@ Version 0.5.95 is built as one integration branch
   (#670).
 - The Press holder can open the Press Officer brief dealt at the start, from
   Roles, through a rules branch for the server-recorded holder only (#671).
-- No live→offline flicker or panel jump when a console resumes or reloads
-  (#666 follow-up).
+- No live→offline flicker when a console resumes or reloads, and no panel
+  jump on a reload; a tab return still hides the fleet panel for about 2 s,
+  tracked on #666 (#666 follow-up).
 - Consoles no longer ask to open the airspace while a Wolf attack holds it
   (#530), and a console open across two attacks sees the second from its
   first step (#596, part).
