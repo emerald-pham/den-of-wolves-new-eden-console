@@ -1,43 +1,48 @@
 #!/usr/bin/env node
-// #596 (596-A1) rendered check in the real app shell, against a real Wolf
-// attack on this worktree's emulator row, in headless Chromium and WebKit.
+// #596 (596-A1, 596-A2) rendered check in the real app shell, against a real
+// Wolf attack on this worktree's emulator row, in headless Chromium and WebKit.
 //
 //   A. 12 players (the Admiral operates the Battle Sheet). At Long Range the
-//      Admiral drops while holding the console: every facilitator browser shows
-//      "Range waiting for an offline operator" with the replacement-role remedy.
-//      The Chromium facilitator then follows that remedy in Facilitator
-//      replacement roles (keyboard for the buttons): the section clears and the
-//      range goes on without the AEGIS weapons.
+//      Admiral's browser loses its fleet link while holding the console and its
+//      45 s lease runs out. Before the presence sweep, every facilitator browser
+//      shows "Range waiting for an offline operator", which offers no remedy the
+//      server would refuse. The sweep opens the seat: the range goes on without
+//      the AEGIS weapons, the section clears, the facilitators read "the Admiral
+//      lost their fleet link before choosing them" in "AEGIS weapons at each
+//      range", and the Admiral reads it in their own attack status on return.
 //   B. 13 players (an Executive Officer). The EO drops while holding the
-//      console: the Executive Officer copy shows. The EO reconnects, then
-//      releases the console: the range goes on and the fleet's DRADIS shows
-//      "the Executive Officer left the AEGIS console before choosing them" in
-//      the opened (Zoom) DRADIS readings. A DRADIS never lists its own ship, so
-//      the Wing Commander (Chromium), the Admiral (WebKit) and the facilitators
-//      aboard AEGIS are checked too, and the Shepherd Scientist (WebKit) aboard
-//      another ship of the group.
+//      console: the Executive Officer copy shows. The EO reconnects before the
+//      sweep (the section clears), then releases the console: the range goes on,
+//      and "the Executive Officer left the AEGIS console before choosing them"
+//      shows in the attack status of the AEGIS crew (Wing Commander, Chromium;
+//      Admiral, WebKit), in both facilitators' "AEGIS weapons at each range",
+//      and in the opened DRADIS of a member aboard another ship (Shepherd
+//      Scientist, WebKit; a DRADIS never lists its own ship).
 //
 // Each view is checked at narrow phone (320x740), wide desktop (1440x900) and
 // short landscape (844x390), each at default and 200% root text, for overflow,
 // clipped text and text contrast, and screenshotted.
 //
 // Evidence class: normal authenticated local emulator gameplay. Facilitators
-// and the two members are real browsers that join through the ordinary UI;
-// every other actor is an authenticated HTTP actor on the production callables
+// and the members are real browsers that join through the ordinary UI; every
+// other actor is an authenticated HTTP actor on the production callables
 // (scripts/pc07-authenticated-session.mjs, scripts/wolf-attack-driver.mjs).
 // Disclosed shortcuts:
 //   1. the local GM access grant (dev-only), through the app's own control;
 //   2. the driver's Team Phase clock acceleration per Coordination opening;
-//   3. the Wing Commander member's driver commands go through its page's own SDK;
+//   3. the browser members' driver commands go through their page's own SDK;
 //   4. each operator is a real browser member whose backend link is cut
-//      (Playwright routing); its real 45 s lease runs out and the compiled
-//      production `expireStalePlayers` handler is run once, since the emulator
-//      fires no schedule (scripts/pc10-3-expire-stale-players.mjs). The EO's
-//      reconnect is the app's own, and its release is Settings > Release role;
-//      the operators' attack commands go through their page's own SDK;
+//      (Playwright routing) until its real 45 s lease runs out. The facilitator
+//      summary is refreshed by an ordinary table action, the HTTP Quellon
+//      Explorer releasing and reopening their own console. The emulator fires
+//      no schedule, so the compiled production `expireStalePlayers` handler is
+//      run once where the sweep is wanted (scripts/pc10-3-expire-stale-players.mjs).
+//      Reconnects are the app's own; the EO's release is Settings > Release role;
 //   5. viewport and text size change on a live page (no per-size isMobile);
-//      native selects are set with selectOption, buttons are pressed by keyboard;
 //   6. attack state is read with the Admin SDK, read-only.
+//
+// Every expected reading is a named check; a missed one is recorded and the
+// run goes on, so one run reports all of them.
 //
 // Run: `npm run emulators:configure -- auto` (never row 6 on this machine), then
 // `node scripts/prompt-596-range-wait-render.mjs`. WebKit uses
@@ -64,7 +69,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
   const evidence = { kind: 'prompt-596-range-wait-render', sourceCommit: git('rev-parse', 'HEAD'),
     worktreeClean: git('status', '--porcelain') === '', startedAt: new Date().toISOString(),
-    views: [], checks: {}, problems: [] };
+    views: [], checks: {}, problems: [], missedChecks: [] };
   const VIEWPORTS = [
     { name: 'narrow-phone', width: 320, height: 740 },
     { name: 'desktop', width: 1440, height: 900 },
@@ -72,6 +77,11 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   ];
   const TEXT = [{ name: 'default', root: '' }, { name: '200pct', root: '32px' }];
   const WAIT = 'section[aria-label="Range waiting for an offline operator"]';
+  const WEAPONS = 'section[aria-label="AEGIS weapons at each range"]';
+  const STATUS = 'section[aria-label="Wolf attack status"]';
+  const WAIT_COPY = 'The range waits while the server still holds their seat, so a short drop never costs the fleet ' +
+    'its AEGIS weapons. If they do not reconnect, the server releases their seat within about a minute and the range ' +
+    'goes on without the AEGIS weapons. The fleet, and the operator when they return, read why.';
   let app, browsers = {}, sessions = [];
 
   /** WCAG text contrast against the first opaque background behind each text element. */
@@ -214,23 +224,33 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     await driver.until((s) => s?.currentStep === 'long-range', 'long-range');
   };
 
-  /**
-   * A genuine dropped connection: the member's browser loses the backend, its
-   * real 45 s presence lease runs out, and the compiled production
-   * `expireStalePlayers` handler runs once (the emulator fires no schedule).
-   */
-  const dropConnection = async (f, driver, member, actor) => {
+  /** A genuine drop: the member's browser loses the backend until its real 45 s presence lease runs out. */
+  const loseLink = async (f, member, actor) => {
     await member.partition();
     const playerRef = f.db.doc(`sessions/${f.sessionId}/players/${actor.localId}`);
     const lastSeen = (await playerRef.get()).get('lastSeenAt').toMillis();
     await delay(Math.max(0, lastSeen + 45_000 + 3_000 - Date.now()));
-    const output = execFileSync('node', ['scripts/pc10-3-expire-stale-players.mjs', f.sessionId],
-      { cwd: repository, encoding: 'utf8', env: process.env });
-    const after = (await playerRef.get()).data();
-    await driver.until((s) => s?.decisionSummary?.range?.actors?.length > 0 &&
-      s.decisionSummary.range.actors.every((holder) => !holder.connected), 'the facilitator summary shows the operator offline');
-    return { sweep: JSON.parse(output.trim().split('\n').at(-1)).handler, connected: after.connected,
-      keptConsole: after.activeConsoleRoleId, currentStep: (await driver.stateRef.get()).get('currentStep') };
+  };
+
+  /** An ordinary table action that refreshes the facilitator summary: the Quellon Explorer releases or reopens their console. */
+  const tableAction = (f, driver, reopen) => driver.command(f.byRole('quellon-explorer'), 'refreshPresence',
+    { activeConsoleRoleId: reopen ? 'quellon-explorer' : null });
+
+  /** The compiled production presence sweep, once (the emulator fires no schedule). */
+  const presenceSweep = (f) => JSON.parse(execFileSync('node', ['scripts/pc10-3-expire-stale-players.mjs', f.sessionId],
+    { cwd: repository, encoding: 'utf8', env: process.env }).trim().split('\n').at(-1)).handler;
+
+  const check = (name, ok, detail) => {
+    evidence.checks[name] = ok ? true : { missed: true, ...(detail === undefined ? {} : { detail }) };
+    if (!ok) evidence.missedChecks.push(name);
+    return ok;
+  };
+
+  /** Wait for a reading on a page; a reading that never comes is a missed check, not a stop. */
+  const soonOnPage = async (page, ready, timeout = 90_000) => {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) { if (await ready().catch(() => false)) return true; await delay(500); }
+    return false;
   };
 
   const untilPage = async (page, description, ready, timeout = 90_000) => {
@@ -264,64 +284,56 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     const aGm = { chromium: await openFacilitator('chromium', aJoin, 'gm-a-chromium'),
       webkit: await openFacilitator('webkit', aJoin, 'gm-a-webkit') };
     await attackToLongRange(a, aDriver, admiral);
-    evidence.checks.admiralDrop = await dropConnection(a, aDriver, admiralA, admiral);
+    await loseLink(a, admiralA, admiral);
+    await tableAction(a, aDriver, false);
+    await aDriver.until((s) => s?.decisionSummary?.range?.actors?.length > 0 &&
+      s.decisionSummary.range.actors.every((holder) => !holder.connected), 'the facilitator summary shows the Admiral offline');
+    evidence.checks.admiralBeforeSweep = { seat: (await a.db.doc(`sessions/${a.sessionId}/seats/admiral`).get()).data()?.status,
+      currentStep: (await aDriver.stateRef.get()).get('currentStep') };
     for (const engine of ['chromium', 'webkit']) {
       await sweep(aGm[engine].page, { engine, view: 'gm-admiral-offline-wait', selector: WAIT });
     }
     const aText = evidence.views.find((view) => view.view === 'gm-admiral-offline-wait').text;
-    assert.match(aText, /the Admiral, holds the AEGIS Battle Sheet and is offline/);
-    assert.match(aText, /assign them a replacement role\. The range then goes on without the AEGIS weapons\./);
-    evidence.checks.admiralWaitHasNoControls = evidence.views.filter((v) => v.view === 'gm-admiral-offline-wait')
-      .every((v) => v.controls === 0);
-    assert.equal((await aDriver.stateRef.get()).get('currentStep'), 'long-range', 'The range waits for the offline Admiral.');
+    check('admiralWaitNamesOperator', aText.includes('the Admiral, holds the AEGIS Battle Sheet and is offline'), aText);
+    check('admiralWaitSaysRangeGoesOnAfterSeatRelease', aText.includes(WAIT_COPY), aText);
+    check('admiralWaitOffersNoRefusedRemedy', !/replacement|removed/i.test(aText), aText);
+    check('admiralWaitHasNoControls', evidence.views.filter((v) => v.view === 'gm-admiral-offline-wait')
+      .every((v) => v.controls === 0));
 
-    // The remedy the section names, in the Chromium facilitator's own replacement board.
-    const page = aGm.chromium.page;
-    const board = page.getByRole('region', { name: 'Facilitator replacement roles' });
-    await board.scrollIntoViewIfNeeded();
-    await page.locator('#replacement-target').selectOption(admiral.localId);
-    await page.locator('#replacement-reason').selectOption('removed');
-    await page.locator('#replacement-reason').focus();
-    await page.keyboard.press('Tab');
-    const record = board.getByRole('button', { name: 'Record eligibility', exact: true });
-    evidence.checks.tabFromReasonReachesRecord = await record.evaluate((button) => document.activeElement === button);
-    await page.keyboard.press('Enter');
-    const status = board.locator('p[role="status"]');
-    await status.filter({ hasText: /ELIGIBILITY (RECORDED|STALE|REJECTED)/ }).waitFor({ timeout: 30_000 });
-    evidence.checks.eligibilityMessage = (await status.innerText()).trim();
-    const assign = board.getByRole('button', { name: 'Assign replacement role', exact: true });
-    await assign.and(page.locator(':enabled')).waitFor({ timeout: 30_000 });
-    const roleOptions = await page.locator('#replacement-role option').evaluateAll((options) => options.map((o) => o.value));
-    evidence.checks.replacementRoleChosen = roleOptions[0] ?? null;
-    await page.locator('#replacement-role').focus();
-    await page.keyboard.press('Tab');
-    evidence.checks.tabFromRoleReachesAssign = await assign.evaluate((button) => document.activeElement === button);
-    await page.keyboard.press('Enter');
-    await status.filter({ hasText: /ASSIGNMENT|REPLACEMENT COMMITTED/ }).waitFor({ timeout: 30_000 });
-    evidence.checks.assignmentMessage = (await status.innerText()).trim();
-    const adminAfter = (await a.db.doc(`sessions/${a.sessionId}/players/${admiral.localId}`).get()).data();
-    evidence.checks.admiralAfterRemedy = { replacementRoleId: adminAfter.replacementRoleId ?? null,
-      replacementStatus: adminAfter.replacementStatus ?? null, activeConsoleRoleId: adminAfter.activeConsoleRoleId ?? null,
-      connected: adminAfter.connected };
-    if (/REJECTED/.test(evidence.checks.assignmentMessage)) {
-      // What the server says, through the fixture facilitator's own callable, and the seat the lease expiry left.
-      const retry = await a.call(a.gm, 'assignReplacementRole', { sessionId: a.sessionId, instanceId: a.instanceId,
-        requestId: randomUUID(), targetUid: admiral.localId, replacementRoleId: evidence.checks.replacementRoleChosen,
-        expectedRevision: 1, expectedSetupRevision: (await a.session.get()).get('setupRevision') });
-      evidence.checks.remedyRefusal = { status: retry.status, message: retry.error?.message ?? null,
-        seat: (await a.db.doc(`sessions/${a.sessionId}/seats/admiral`).get()).data() ?? null,
-        currentStep: (await aDriver.stateRef.get()).get('currentStep') };
-      await page.locator('section[aria-label="Facilitator replacement roles"]').screenshot({
-        path: join(directory, 'gm-replacement-remedy-refused-chromium.png') }).catch(() => {});
-    } else {
-      await untilPage(page, 'Long Range goes on after the remedy', async () =>
-        (await aDriver.stateRef.get()).data()?.rangeDecisions?.['long-range']?.status === 'unavailable', 60_000);
-      for (const engine of ['chromium', 'webkit']) {
-        await untilPage(aGm[engine].page, 'section cleared', async () => (await aGm[engine].page.locator(WAIT).count()) === 0);
+    // The presence sweep opens the seat: the range goes on without the AEGIS weapons.
+    evidence.checks.admiralSweep = presenceSweep(a);
+    const wentOn = await soonOnPage(aGm.chromium.page, async () =>
+      (await aDriver.stateRef.get()).data()?.rangeDecisions?.['long-range']?.status === 'unavailable', 60_000);
+    const aState = (await aDriver.stateRef.get()).data();
+    const lapsedLine = 'AEGIS Long Range weapons unavailable; the Admiral lost their fleet link before choosing them';
+    check('rangeGoesOnAfterLapse', wentOn, { longRange: aState.rangeDecisions?.['long-range'] ?? null,
+      currentStep: aState.currentStep, seat: (await a.db.doc(`sessions/${a.sessionId}/seats/admiral`).get()).data()?.status });
+    check('lapsedLineRecorded', (aState.memberResults ?? []).some((r) => r.sourceId === 'aegis-weapons' &&
+      r.range === 'long-range' && r.effect === lapsedLine),
+      (aState.memberResults ?? []).filter((r) => r.sourceId === 'aegis-weapons').map((r) => r.effect));
+    for (const engine of ['chromium', 'webkit']) {
+      const gmPage = aGm[engine].page;
+      check(`admiralWaitClears-${engine}`, await soonOnPage(gmPage, async () => (await gmPage.locator(WAIT).count()) === 0, 60_000));
+      const shown = await soonOnPage(gmPage, async () =>
+        (await gmPage.locator(WEAPONS).filter({ hasText: lapsedLine }).count()) > 0, 30_000);
+      if (check(`gmReadsLapsedLine-${engine}`, shown)) {
+        await sweep(gmPage, { engine, view: 'gm-aegis-weapons-lapsed', selector: WEAPONS });
+      } else {
+        await gmPage.screenshot({ path: join(directory, `missed-gm-aegis-weapons-lapsed-${engine}.png`) });
       }
-      const aState = (await aDriver.stateRef.get()).data();
-      evidence.checks.remedy = { longRange: aState.rangeDecisions['long-range'], currentStep: aState.currentStep,
-        line: (aState.memberResults ?? []).find((r) => r.sourceId === 'aegis-weapons' && r.range === 'long-range')?.effect ?? null };
+    }
+    // The Admiral's browser finds the backend again; the app resumes on its own.
+    await admiralA.heal();
+    const back = await soonOnPage(admiralA.page, async () =>
+      (await a.db.doc(`sessions/${a.sessionId}/players/${admiral.localId}`).get()).get('connected') === true, 180_000);
+    check('admiralReconnects', back);
+    const statusShown = await soonOnPage(admiralA.page, async () =>
+      (await admiralA.page.locator(STATUS).filter({ hasText: lapsedLine }).count()) > 0, 60_000);
+    if (check('returningAdmiralReadsWhy-chromium', statusShown,
+      await admiralA.page.locator(STATUS).first().innerText().catch(() => null))) {
+      await sweep(admiralA.page, { engine: 'chromium', view: 'status-returning-admiral', selector: STATUS });
+    } else {
+      await admiralA.page.screenshot({ path: join(directory, 'missed-status-returning-admiral-chromium.png') });
     }
     // Session A ends here, so the one-session sweep helper can run for session B.
     for (const member of [admiralA, aGm.chromium, aGm.webkit]) await member.close();
@@ -356,65 +368,67 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     const bGm = { chromium: await openFacilitator('chromium', bJoin, 'gm-b-chromium'),
       webkit: await openFacilitator('webkit', bJoin, 'gm-b-webkit') };
     await attackToLongRange(b, bDriver, eo);
-    evidence.checks.eoDrop = await dropConnection(b, bDriver, eoB, eo);
+    await loseLink(b, eoB, eo);
+    await tableAction(b, bDriver, false);
+    await bDriver.until((s) => s?.decisionSummary?.range?.actors?.length > 0 &&
+      s.decisionSummary.range.actors.every((holder) => !holder.connected), 'the facilitator summary shows the EO offline');
     for (const engine of ['chromium', 'webkit']) {
       await sweep(bGm[engine].page, { engine, view: 'gm-eo-offline-wait', selector: WAIT });
     }
     const bText = evidence.views.find((view) => view.view === 'gm-eo-offline-wait').text;
-    assert.match(bText, /the Executive Officer, holds the AEGIS Battle Sheet and is offline/);
-    assert.match(bText, /An Admiral seated aboard AEGIS then takes the Battle Sheet; with none, the range goes on without the AEGIS weapons\./);
+    check('eoWaitNamesOperator', bText.includes('the Executive Officer, holds the AEGIS Battle Sheet and is offline'), bText);
+    check('eoWaitSaysRangeGoesOnAfterSeatRelease', bText.includes(WAIT_COPY), bText);
+    check('eoWaitOffersNoRefusedRemedy', !/replacement|removed/i.test(bText), bText);
 
-    // The EO's own browser finds the backend again and the app reconnects on its own.
+    // The EO's own browser finds the backend again before the sweep; the app reconnects on its own.
     await eoB.heal();
-    await untilPage(eoB.page, 'the EO reconnects', async () => (await bDriver.stateRef.get()).data()?.decisionSummary?.range?.actors
-      ?.some((actor) => actor.connected) === true, 180_000);
+    // The summary refreshes on table actions; the Quellon Explorer reopens and releases their console until it does.
+    let reopen = true;
+    await untilPage(eoB.page, 'the EO reconnects', async () => {
+      await tableAction(b, bDriver, reopen); reopen = !reopen; await delay(5_000);
+      return (await bDriver.stateRef.get()).data()?.decisionSummary?.range?.actors?.some((actor) => actor.connected) === true;
+    }, 180_000);
     for (const engine of ['chromium', 'webkit']) {
-      await untilPage(bGm[engine].page, 'section cleared on reconnect', async () => (await bGm[engine].page.locator(WAIT).count()) === 0);
+      check(`reconnectClearsSection-${engine}`, await soonOnPage(bGm[engine].page,
+        async () => (await bGm[engine].page.locator(WAIT).count()) === 0, 60_000));
     }
-    evidence.checks.reconnectClearsSection = true;
     assert.equal((await bDriver.stateRef.get()).get('currentStep'), 'long-range', 'The returning EO still holds the range.');
     // The EO steps away from the Battle Sheet with the app's own Settings > Release role.
     await eoB.page.getByRole('button', { name: /settings/i }).first().click();
     await eoB.page.getByRole('button', { name: 'Release role', exact: true }).click();
     await bDriver.until((s) => s?.rangeDecisions?.['long-range']?.status === 'unavailable', 'Long Range goes on after the release');
     const bState = (await bDriver.stateRef.get()).data();
-    const line = (bState.memberResults ?? []).find((r) => r.sourceId === 'aegis-weapons' && r.range === 'long-range')?.effect;
-    assert.equal(line, 'AEGIS Long Range weapons unavailable; the Executive Officer left the AEGIS console before choosing them');
-    evidence.checks.releaseLine = line;
+    const line = 'AEGIS Long Range weapons unavailable; the Executive Officer left the AEGIS console before choosing them';
+    check('releaseLineRecorded', (bState.memberResults ?? []).some((r) => r.sourceId === 'aegis-weapons' &&
+      r.range === 'long-range' && r.effect === line));
 
-    // The fleet's line, wherever it renders: the DRADIS readings, which the compact
-    // plot hides, so each page opens the DRADIS with its own Zoom control first.
-    const lineItem = '.ship-plot[data-expanded="true"] .wolf-attack-dradis__result:has-text("left the AEGIS console before choosing them")';
-    const readout = '.ship-plot[data-expanded="true"] .wolf-attack-dradis';
-    for (const [engine, member, view] of [['chromium', wing, 'member-wing-commander'], ['webkit', admiralB, 'member-admiral'],
-      ['webkit', scientist, 'member-shepherd-scientist'], ['chromium', bGm.chromium, 'gm'], ['webkit', bGm.webkit, 'gm']]) {
-      const zoom = member.page.getByRole('button', { name: 'Zoom into DRADIS panel' }).first();
-      evidence.checks[`dradisZoom-${view}-${engine}`] = await zoom.count() > 0;
-      if (await zoom.count()) { await zoom.scrollIntoViewIfNeeded(); await zoom.focus(); await member.page.keyboard.press('Enter'); }
-      const found = await (async () => { try {
-        await untilPage(member.page, `${view} line`, async () => await member.page.locator(lineItem).first().isVisible().catch(() => false), 60_000);
-        return true; } catch { return false; } })();
-      evidence.checks[`fleetLine-${view}-${engine}`] = found;
-      if (!found) continue;
-      await sweep(member.page, { engine, view: `fleet-line-${view}`, selector: readout });
-      await member.page.locator(lineItem).first().scrollIntoViewIfNeeded();
-      await member.page.locator(lineItem).first().screenshot({ path: join(directory, `fleet-line-${view}-${engine}-item.png`) });
-      evidence.checks[`fleetLineText-${view}-${engine}`] = (await member.page.locator(lineItem).first().innerText()).replace(/\s+/g, ' ');
-      const close = member.page.getByRole('button', { name: 'Close DRADIS' }).first();
-      if (await close.count()) await close.click();
-    }
-    // The Wolf attack status panel's list (members' console): what it shows for the same result.
-    for (const [engine, member, view] of [['chromium', wing, 'member-wing-commander'], ['webkit', admiralB, 'member-admiral']]) {
-      const status = member.page.locator('section[aria-label="Wolf attack status"]');
-      if (await status.count()) {
-        evidence.checks[`statusPanel-${view}-${engine}`] = (await status.first().innerText()).replace(/\s+/g, ' ').slice(0, 800);
-        await sweep(member.page, { engine, view: `status-panel-${view}`, selector: 'section[aria-label="Wolf attack status"]' });
+    // The AEGIS crew's own attack status, and the facilitators' AEGIS weapons list.
+    for (const [engine, member, view, selector] of [['chromium', wing, 'status-wing-commander', STATUS],
+      ['webkit', admiralB, 'status-admiral', STATUS], ['chromium', bGm.chromium, 'gm-aegis-weapons-release', WEAPONS],
+      ['webkit', bGm.webkit, 'gm-aegis-weapons-release', WEAPONS]]) {
+      const shown = await soonOnPage(member.page, async () =>
+        (await member.page.locator(selector).filter({ hasText: line }).count()) > 0, 60_000);
+      if (check(`${view}-reads-line-${engine}`, shown,
+        await member.page.locator(selector).first().innerText().catch(() => null))) {
+        await sweep(member.page, { engine, view, selector });
+      } else {
+        await member.page.screenshot({ path: join(directory, `missed-${view}-${engine}.png`) });
       }
+    }
+    // A member aboard another ship reads it in the opened DRADIS (a DRADIS never lists its own ship).
+    const lineItem = `.ship-plot[data-expanded="true"] .wolf-attack-dradis__result:has-text("${line.split('; ')[1]}")`;
+    const zoom = scientist.page.getByRole('button', { name: 'Zoom into DRADIS panel' }).first();
+    if (await zoom.count()) { await zoom.scrollIntoViewIfNeeded(); await zoom.focus(); await scientist.page.keyboard.press('Enter'); }
+    if (check('dradis-shepherd-scientist-reads-line-webkit', await soonOnPage(scientist.page,
+      async () => await scientist.page.locator(lineItem).first().isVisible(), 60_000))) {
+      await sweep(scientist.page, { engine: 'webkit', view: 'fleet-line-member-shepherd-scientist',
+        selector: '.ship-plot[data-expanded="true"] .wolf-attack-dradis' });
     }
     evidence.browserErrors = Object.fromEntries([...Object.entries(bGm)]
       .map(([engine, m]) => [`b-gm-${engine}`, m.errors])
       .concat([['eo', eoB.errors], ['wing', wing.errors], ['admiralB', admiralB.errors], ['scientist', scientist.errors]]));
-    evidence.result = evidence.problems.length ? 'rendered-problems' : 'pass';
+    evidence.result = evidence.missedChecks.length ? 'missed-checks'
+      : evidence.problems.length ? 'rendered-problems' : 'pass';
   } catch (error) {
     evidence.result = `fail: ${error instanceof Error ? error.stack : String(error)}`;
     const last = sessions.at(-1);

@@ -4744,14 +4744,15 @@ it.each([
   }
 });
 
-// #596 (596-A1): a range waits for a Battle Sheet operator who still holds the
-// console while offline, so the facilitator is told who the range waits for,
-// why it waits, and how to go on if that player has left the game.
+// #596 (596-A1, 596-A2): a range waits for a Battle Sheet operator who still
+// holds the console while offline, so the facilitator is told who the range
+// waits for, why, and that it goes on by itself once the server releases their
+// seat. It offers no replacement remedy: the server refuses one for a player
+// whose seat it opened, and before that the operator can still return.
 it.each([
-  ['executive-officer', 'Executive Officer', 'An Admiral seated aboard AEGIS then takes the Battle Sheet; with ' +
-    'none, the range goes on without the AEGIS weapons.'],
-  ['admiral', 'Admiral', 'The range then goes on without the AEGIS weapons.'],
-] as const)('#596 says a range waits for the offline %s and how to go on without them', async (operatorRole, operatorName, remedy) => {
+  ['executive-officer', 'Executive Officer'],
+  ['admiral', 'Admiral'],
+] as const)('#596 says a range waits for the offline %s and goes on once their seat is released', async (operatorRole, operatorName) => {
   const activeSession = useSessionStore.getState().session;
   if (!activeSession) throw new Error('Expected the test session.');
   useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
@@ -4783,11 +4784,38 @@ it.each([
   const wait = await screen.findByRole('region', { name: 'Range waiting for an offline operator' });
   expect(wait).toHaveTextContent('Range waiting // long range');
   expect(wait).toHaveTextContent(`Mira, the ${operatorName}, holds the AEGIS Battle Sheet and is offline.`);
-  expect(wait).toHaveTextContent('The range waits for them to reconnect, so a dropped connection never costs the ' +
-    'fleet its AEGIS weapons.');
-  expect(wait).toHaveTextContent('If they have left the game, record them removed in Facilitator replacement ' +
-    `roles, then assign them a replacement role. ${remedy}`);
-  expect(screen.getByRole('region', { name: 'Facilitator replacement roles' })).toBeVisible();
+  expect(wait).toHaveTextContent('The range waits while the server still holds their seat, so a short drop never ' +
+    'costs the fleet its AEGIS weapons.');
+  expect(wait).toHaveTextContent('If they do not reconnect, the server releases their seat within about a minute ' +
+    'and the range goes on without the AEGIS weapons. The fleet, and the operator when they return, read why.');
+  expect(wait).not.toHaveTextContent('replacement');
+});
+
+// #596 (596-A1, 596-A2): the facilitator reads what happened to the AEGIS
+// weapons at each range, in the attack module, not only in the private receipt.
+it('#596 shows the facilitator why the AEGIS weapons did not fire at a range', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const effect = 'AEGIS Long Range weapons unavailable; the Admiral lost their fleet link before choosing them';
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 8, preparationRevision: 2, currentStep: 'medium-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      memberResults: [{ status: 'committed', range: 'long-range', sourceId: 'aegis-weapons', targetId: 'aegis',
+        bearing: null, contactReference: 'AEGIS weapons', effect, outcome: { damage: 0 },
+        serverTime: '2026-09-24T19:58:00.000Z' }],
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const weapons = await screen.findByRole('region', { name: 'AEGIS weapons at each range' });
+  expect(weapons).toHaveTextContent(`Long range // ${effect}`);
 });
 
 // #596: a connected operator choosing at the console, or a range with no AEGIS

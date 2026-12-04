@@ -79,6 +79,24 @@ describe('Wolf range release result', () => {
   });
 });
 
+// #596 (596-A1, 596-A2): the AEGIS crew reads why their weapons did not fire at
+// a range, in their own attack status, not only another ship's DRADIS.
+describe('AEGIS weapons unavailable at a range', () => {
+  it.each([
+    'AEGIS Long Range weapons unavailable; the Executive Officer left the AEGIS console before choosing them',
+    'AEGIS Long Range weapons unavailable; the Admiral lost their fleet link before choosing them',
+  ])('says %s', (effect) => {
+    render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'medium-range', range: 'medium',
+      results: [
+        { range: 'long', sourceId: 'aegis-weapons', targetId: 'aegis', bearing: null, contactReference: 'AEGIS weapons',
+          effect, outcome: { damage: 0 }, serverTime: '2026-10-04T09:58:00.000Z' },
+      ] }} />);
+    const results = screen.getByRole('list', { name: 'Committed attack results' });
+    expect(results).toHaveTextContent(effect);
+    expect(results).not.toHaveTextContent('aegis-weapons');
+  });
+});
+
 // Table parity (A4): the AEGIS Battle Sheet goes to the battle table with the
 // AEGIS (Player's Guide, "Wolf Attacks"; AEGIS Battle Sheet). A part without the
 // AEGIS fights without it, and its attack view says why. The reader's own part
