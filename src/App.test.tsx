@@ -3040,8 +3040,9 @@ describe('App held cycle briefing', () => {
     expect(hold.closest('[inert]')).toBeNull();
     expect(hold.contains(document.activeElement)).toBe(true);
 
-    act(() => useSessionStore.getState().setSession({ ...held,
-      turnPhase: { ...held.turnPhase!, timerPause: undefined } } as GameSession));
+    const resumed = { ...held.turnPhase! };
+    delete resumed.timerPause;
+    act(() => useSessionStore.getState().setSession({ ...held, turnPhase: resumed }));
     expect(header).not.toHaveAttribute('inert');
     expect(content).not.toHaveAttribute('inert');
   });
