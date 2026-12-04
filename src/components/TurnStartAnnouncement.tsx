@@ -57,8 +57,11 @@ function isOnScreen(element: HTMLElement): boolean {
 /**
  * Give focus to the routed screen's heading, as a landmark, when nothing else can take it: the
  * first heading on screen, so the page does not jump; otherwise the first heading, brought into view.
- * Panels that open just after release (the fleet workspace loads above the routed screen) can then
- * push it below the fold: until the reader acts or moves focus, bring it back into view once.
+ * Panels above the routed screen can then mount, unmount and mount again as the connection settles
+ * (the fleet workspace hides while the snapshot is not live, issue 666). The page body is pinned at
+ * full height, so follow DOM changes as well as resizes: whenever the heading leaves the screen, in
+ * either direction, bring it back, until the reader acts, focus moves, or the heading has stayed put
+ * for a few seconds.
  */
 function focusConsoleLandmark(): void {
   const candidates = [...document.querySelectorAll<HTMLElement>('main h1, main h2'), ...document.querySelectorAll<HTMLElement>('main')]
@@ -67,20 +70,27 @@ function focusConsoleLandmark(): void {
   if (!landmark) return;
   if (!landmark.hasAttribute('tabindex')) landmark.setAttribute('tabindex', '-1');
   landmark.focus({preventScroll: true});
-  const reveal = () => landmark.scrollIntoView?.({block: 'center'});
-  if (!isOnScreen(landmark)) { reveal(); return; }
-  if (typeof ResizeObserver === 'undefined') return;
-  const inputs = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
-  const stop = () => {
-    observer.disconnect();
-    for (const input of inputs) removeEventListener(input, stop, true);
+  const top = () => landmark.getBoundingClientRect().top;
+  let last = NaN;
+  let settled: ReturnType<typeof setTimeout> | undefined;
+  const check = () => {
+    if (document.activeElement !== landmark) return stop();
+    if (!isOnScreen(landmark)) landmark.scrollIntoView?.({block: 'center'});
+    if (top() === last) return;
+    last = top(); clearTimeout(settled); settled = setTimeout(stop, 3000);
   };
-  const observer = new ResizeObserver(() => {
-    if (document.activeElement !== landmark) stop();
-    else if (!isOnScreen(landmark)) { stop(); reveal(); }
-  });
-  observer.observe(document.body);
+  const inputs = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
+  const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(check);
+  const resizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);
+  const longest = setTimeout(stop, 15000);
+  function stop(): void {
+    mutations?.disconnect(); resizes?.disconnect(); clearTimeout(settled); clearTimeout(longest);
+    for (const input of inputs) removeEventListener(input, stop, true);
+  }
+  mutations?.observe(document.body, {childList: true, subtree: true});
+  resizes?.observe(document.body);
   for (const input of inputs) addEventListener(input, stop, true);
+  check();
 }
 
 /** As claimGmInstance refuses: a member seated or cast at a core station plays it, not the facilitator. */
