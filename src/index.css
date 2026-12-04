@@ -6897,6 +6897,9 @@ body {
   /* Maintenance action words (REFUELLING, RECLAMATION) stay whole on a 320px
      phone: the button text stops growing at 6vw, above its default size. */
   .maintenance-controls .cic-action-button { font-size: min(0.72rem, 6vw); }
+  /* At 200% text on a 320px phone the resource column is about 205px: the crew's ruling note
+     stops at 8vw, where FACILITATOR: keeps its colon at SF Mono's width (ticket 617). */
+  .ship-counter-ruling { font-size: min(0.875rem, 8vw); }
   /* Ship-system values (OPERATIONAL, MAINTENANCE) and maintenance choice labels
      (CONSTRUCTION BAY, WATER RECLAMATION) stop at 7.5vw, where a 12-letter word
      still fits a 320px phone in the widest monospace face (SF Mono). */
