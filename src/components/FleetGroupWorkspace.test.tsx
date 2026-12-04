@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import FleetGroupWorkspace from './FleetGroupWorkspace';
 import { useSessionStore } from '@/store/useSessionStore';
+import { ClientGuardError } from '@/lib/clientGuardError';
+import { CommandFailure } from '@/lib/commandClient';
 const mocks = vi.hoisted(() => ({ read: vi.fn(), send: vi.fn(), confirm: vi.fn(), readNavigation: vi.fn(), share: vi.fn(), transferTaxi: vi.fn(),
   roster: [{ uid: 'crew-1', displayName: 'Pilot Mira', role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'quellon-engineer' }] }));
 vi.mock('@/lib/fleetGroupService', () => ({ createCurrentFleetGroupActions: () => ({
@@ -236,6 +238,60 @@ it('does not open a panel it never showed live, or for another group, while a re
     useSessionStore.getState().setMe({ ...me, fleetGroupId: 'fleet-3' });
   });
   expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
+});
+
+// #666 review S1: a note sent just before leaving the tab can have its reply land while the panel is held.
+// The server committed it, but the service's post-commit liveness guard throws a client guard error because
+// the view is not live. At base the panel remounted and dropped that error silently; a held panel must drop
+// it too, or it tells the player a committed note was not sent. A server refusal still shows.
+function holdForResume() {
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+}
+function endResume() {
+  act(() => {
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setConnection('live');
+  });
+}
+
+it('does not report a committed note as unsent when its reply lands while the panel is held', async () => {
+  let settle: (error: unknown) => void = () => undefined;
+  mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledWith('Stay together.'));
+
+  holdForResume();
+  mocks.read.mockResolvedValue({ groupId: 'fleet-2', messages: [
+    { id: 'r1', actorUid: 'bob', text: 'Hold here.', sentAt: '2026-09-30T10:00:00Z' },
+    { id: 'r2', actorUid: 'alice', text: 'Stay together.', sentAt: '2026-09-30T10:05:00Z' }] });
+  await act(async () => { settle(new ClientGuardError('Wait for the live server session and current fleet group.')); });
+  endResume();
+
+  expect(await screen.findByText('Stay together.', { selector: 'p, li, span, div' })).toBeVisible();
+  expect(screen.queryByText('Wait for the live server session and current fleet group.')).toBeNull();
+});
+
+// Guard, not red: only the client's own liveness guard is dropped while held. A refusal from the server
+// arriving during the hold is still the player's to see.
+it('still shows a server refusal that arrives while the panel is held', async () => {
+  let settle: (error: unknown) => void = () => undefined;
+  mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalled());
+
+  holdForResume();
+  await act(async () => { settle(new CommandFailure({ kind: 'conflict', message: 'Your fleet group changed.' } as never)); });
+  endResume();
+  expect(await screen.findByText('Your fleet group changed.')).toBeVisible();
 });
 
 // #645 S3: an ended role (the Wolf Commander, or dead and awaiting a re-role) no longer serves a ship,
