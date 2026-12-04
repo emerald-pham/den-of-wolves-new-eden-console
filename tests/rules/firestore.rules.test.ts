@@ -371,6 +371,99 @@ describe('role-private brief boundary', () => {
     await assertFails(getDoc(doc(as('alice'), `${SESSION}/roleBriefs/alice`)));
   });
 
+  // #671: claiming the Press seat clears assignedRoleId, and the server records
+  // the holder in session.pressHolderUid. The brief startGame deals to that
+  // holder must open for them, and for nobody else.
+  it('lets only the current Press holder read the press-officer brief dealt to them', async () => {
+    const pressBrief = {
+      type: 'role-brief', sessionId: 's1', assignmentUid: 'press', visibleToUids: ['press'],
+      roleId: 'press-officer', roleName: 'Press Officer', vesselName: 'SNN Press Shuttle',
+      text: 'Report the fleet.', commonRules: 'Keep this private.', setupRevision: 1,
+    };
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), { phase: 'active', pressHolderUid: 'press' });
+      await updateDoc(doc(db, `${SESSION}/players/press`), { assignedRoleId: null });
+      await setDoc(doc(db, `${SESSION}/players/press2`), {
+        uid: 'press2', role: 'player', displayName: 'Second Press', seatId: null,
+        fleetGroupId: 'fleet-1', connected: true, activeConsoleRoleId: null,
+      });
+      await setDoc(doc(db, `${SESSION}/roleBriefs/press`), pressBrief);
+    });
+    const pressBriefPath = `${SESSION}/roleBriefs/press`;
+
+    // The holder the server recorded reads the brief dealt to them.
+    await assertSucceeds(getDoc(doc(as('press'), pressBriefPath)));
+    // Nobody else does: another player, the facilitator, an observer, a
+    // stranger or a signed-out client.
+    await assertFails(getDoc(doc(as('alice'), pressBriefPath)));
+    await assertFails(getDoc(doc(as('press2'), pressBriefPath)));
+    await assertFails(getDoc(doc(as('gm1'), pressBriefPath)));
+    await assertFails(getDoc(doc(as('observer'), pressBriefPath)));
+    await assertFails(getDoc(doc(as('stranger'), pressBriefPath)));
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), pressBriefPath)));
+
+    // Holding the Press never opens a brief for any other role.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), pressBriefPath), { roleId: 'admiral' });
+    });
+    await assertFails(getDoc(doc(as('press'), pressBriefPath)));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), pressBriefPath), pressBrief);
+    });
+
+    // A holder whose replacement is pending has no current role authority.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), `${SESSION}/players/press`), { replacementStatus: 'awaiting-re-role' });
+    });
+    await assertFails(getDoc(doc(as('press'), pressBriefPath)));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), `${SESSION}/players/press`), { replacementStatus: null });
+    });
+    await assertSucceeds(getDoc(doc(as('press'), pressBriefPath)));
+
+    // A table that turned the Press off has no Press holder.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), SESSION), { pressEnabled: false });
+    });
+    await assertFails(getDoc(doc(as('press'), pressBriefPath)));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), SESSION), { pressEnabled: deleteField() });
+    });
+
+    // A replaced holder: the server now records another player as the Press
+    // holder, even while the old player's own record still names the console.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), { pressHolderUid: 'press2' });
+      await updateDoc(doc(db, `${SESSION}/players/press2`), { activeConsoleRoleId: 'press-officer' });
+    });
+    await assertFails(getDoc(doc(as('press'), pressBriefPath)));
+    await assertFails(getDoc(doc(as('press2'), pressBriefPath)));
+
+    // A released holder: the console and the server's holder record are cleared.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), { pressHolderUid: null });
+      await updateDoc(doc(db, `${SESSION}/players/press`), { activeConsoleRoleId: null });
+    });
+    await assertFails(getDoc(doc(as('press'), pressBriefPath)));
+
+    // The server's holder record alone is not enough without the Press console.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), SESSION), { pressHolderUid: 'press' });
+    });
+    await assertFails(getDoc(doc(as('press'), pressBriefPath)));
+
+    // Nor is the console without the server's holder record.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), { pressHolderUid: deleteField() });
+      await updateDoc(doc(db, `${SESSION}/players/press`), { activeConsoleRoleId: 'press-officer' });
+    });
+    await assertFails(getDoc(doc(as('press'), pressBriefPath)));
+  });
+
   it('keeps historical loyalty documents stored but denies every pending-holder private projection', async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
