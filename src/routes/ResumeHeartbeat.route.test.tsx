@@ -398,7 +398,7 @@ it('starts one resume at the next tick when the listener is denied after a silen
     outage.server.reachable = true;
     outage.server.resume = 'refuse';
     const deniedAt = Date.now();
-    act(() => outage.handlers()?.onError?.());
+    act(() => outage.handlers()?.onError?.('denied'));
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
 
     expect(outage.resumeStarts).toHaveLength(4);
@@ -510,5 +510,42 @@ it('keeps the backed-off pace after the resume started by the first answer also 
     expect(outage.resumeStarts[4]! - outage.resumeStarts[3]!).toBeLessThan(66_000);
   } finally {
     outage.random.mockRestore();
+  }
+}, 30_000);
+
+// The rendered BF1 check found this: the member read gives up after 15 s and reports a listener
+// error, which is no answer from the server. Through a silent outage it must not start a resume.
+it('keeps the backed-off pace through a silent outage in which the member read keeps failing', async () => {
+  let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+  vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
+    handlers = next;
+    return vi.fn();
+  });
+  stationLossServer.reset();
+  const own = { ...scientistSession, id: 'bf1-stalled-read' };
+  const ownMember = { ...returningScientist, sessionId: own.id };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  const resumeStarts: number[] = [];
+  stationLossServer.handlers.resumeSession = () => {
+    resumeStarts.push(Date.now());
+    return new Promise(() => undefined);
+  };
+  stationLossServer.handlers.refreshPresence = () => { throw unavailable(); };
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  try {
+    render(<App />);
+    for (let second = 1; second <= 120; second += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      if (second % 15 === 0) act(() => handlers?.onError?.());
+    }
+    const gaps = resumeStarts.slice(1).map((at, index) => at - resumeStarts[index]!);
+    expect(gaps).toHaveLength(3);
+    [16_000, 32_000, 64_000].forEach((pace, index) => {
+      expect(gaps[index]).toBeGreaterThanOrEqual(pace);
+      expect(gaps[index]).toBeLessThan(pace + 2_000);
+    });
+  } finally {
+    random.mockRestore();
   }
 }, 30_000);
