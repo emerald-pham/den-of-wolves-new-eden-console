@@ -275,6 +275,19 @@ return rebuild proof pinned to an absent runtime is retired (`d1200d7ea`).
 - #530 O1: a server-authored airspace hold flag instead of ticker evidence.
 - #668 N5, N6 (optional test hardening).
 
+## Render baseline v26
+
+The P637 landing gzip ceiling rises from 496,370 (v25) to 497,937 bytes. The
+release head `47cab303a`, built with `VITE_CASTING_ENABLED=1`, measures
+495,964 gzip bytes locally (495,959 on the first run of the same build;
+1,828,136 raw, 34 chunks, largest 340,131). That is 406 bytes under v25, below
+the brief's ~600-byte threshold, and the CI host gzips about 473 bytes larger
+(v25), so CI would fail v25. The ceiling is the local figure plus 473 plus the
+usual 1,500-byte margin. The raw ceiling (22,322 bytes clear) and every timing
+budget are unchanged; see `docs/RENDER_PERFORMANCE_BASELINES.md`. If CI still
+fails on gzip, recalibrate on the CI-host figure from the failing assertion,
+plus 1,500.
+
 ## Release validation
 
 Pending: the CI mirror, P637 render performance, the browser gates and the S9
