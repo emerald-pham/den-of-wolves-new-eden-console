@@ -174,6 +174,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { parseMaintenanceCycle } from './shipStateProjection';
 import { parseMemberNebulaLoss, parseShipActionClosures } from './shipActionClosures';
 import { entityId, parseEntityId } from '@/types/identifiers';
+import { pressHolderBriefRoleId } from './pressHolderBrief';
 import {
   acceptServerSessionAuthority,
   comparableSessionCursor,
@@ -4145,7 +4146,7 @@ export function subscribeSessionState(
         } else if (acceptServerSessionAuthority(
           sessionSnapshotAuthority, session, raisedCursor, false, true, true,
         )) {
-          handlers.onSession(session);
+          deliverSession(session);
           handlers.onSessionFreshness?.(true);
         } else {
           onError();
@@ -4326,7 +4327,7 @@ export function subscribeSessionState(
             // writer did not advance its timestamp. A changed callable cursor fences it.
             // It began after the last accepted payload, so it is current (#623 S13).
             if (acceptServerSessionAuthority(sessionSnapshotAuthority, session, undefined, false, true, true)) {
-              handlers.onSession(session);
+              deliverSession(session);
               startSeats(readerFleetPartShipIds(session),
                 typeof response.assignedRoleId === 'string' ? response.assignedRoleId : null);
               memberSessionConfirmed = true;
@@ -4408,13 +4409,29 @@ export function subscribeSessionState(
       unsubscribeRoleBrief();
     };
   };
+  // #671: claiming the Press clears assignedRoleId, and startGame deals the
+  // Press holder's brief without touching their player record. For the Press
+  // holder alone, the session reaching play is therefore part of the key, so a
+  // refused listen restarts once when the start deals the brief.
+  let roleBriefSessionInPlay = false;
+  let roleBriefPlayer: Player | undefined;
   const restartRoleBriefListenerForAssignment = (player: Player) => {
+    roleBriefPlayer = player;
     currentRoleBriefAssignment = [
       player.role, player.assignedRoleId ?? '', player.replacementRoleId ?? '', player.replacementStatus ?? '',
+      roleBriefSessionInPlay ? pressHolderBriefRoleId(player) ?? '' : '',
     ].join(':');
     if (!handlers.onRoleBrief || !roleBriefListenerBroken ||
         currentRoleBriefAssignment === roleBriefRefusedAssignment) return;
     startRoleBriefListener();
+  };
+  const deliverSession = (session: GameSession, fromCache = false) => {
+    handlers.onSession(session);
+    if (fromCache) return;
+    const inPlay = !['lobby', 'casting', 'briefing'].includes(session.phase);
+    if (inPlay === roleBriefSessionInPlay) return;
+    roleBriefSessionInPlay = inPlay;
+    if (roleBriefPlayer) restartRoleBriefListenerForAssignment(roleBriefPlayer);
   };
   const unsubscribes = [
     sessionDocument ? onSnapshot(sessionDocument, { includeMetadataChanges: true }, (snapshot) => {
@@ -4463,7 +4480,7 @@ export function subscribeSessionState(
             return;
           }
         }
-        handlers.onSession(session);
+        deliverSession(session, fromCache);
         if (fromCache) {
           handlers.onSessionFreshness?.(false);
         } else {
