@@ -1868,3 +1868,41 @@ floor and the #645 owner scan), the test history and the native
 rerun-or-waiver record are in the
 [0.5.95 execution record](RELEASE_0_5_95_EXECUTION_RECORD.md). Exact-commit
 CI, deployment and gameplay on the live site are not yet verified.
+
+### Release 0.5.96 candidate — 2026-12-04
+
+Version 0.5.96 is built as one integration branch
+(`integration/release-0596-20261204`) on the live 0.5.95 release. It ships:
+
+- The facilitator's live Wolf attack view, blank after the staged steps since
+  about 2026-10-04, is back, and a range goes on without an AEGIS operator
+  who released the console or whose seat the server opened after their lease
+  lapsed; the GM console says whom a range waits for (#596).
+- The cycle briefing releases players within about a second of the clear,
+  and within about 20 s on a stalled read; a tab return shows Reconnecting and
+  keeps the fleet panel; a resume waits at most 15 s and backs off while
+  unanswered (#666).
+- Ships, charts and candidates follow the role: starting navigation for every
+  cast player, re-role berths, ended roles withheld from their former part,
+  and taxi passengers and craft captains given their part's view (#645).
+- Split fleets: per-part candidate revisions (#669 phase 2, deployed after
+  0.5.95 so the rollback floor is 0.5.95) and per-part candidate reveals on a
+  partition, taxi, placement or join (#669).
+- A late Press claim is dealt the Press Officer brief, and the Press console
+  keeps the Press on return (#671).
+- Facilitator lanes can be shared, handed off, dropped and picked up; no false
+  "fleet service" notice when a facilitator joins; the P.D.F. relay record
+  reads for the first time (#672).
+- Large text on narrow phones and the `/brief` links (#617).
+- Not in 0.5.96: the #596 boarding wait, for 0.5.97.
+
+The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
+
+Every lane's independent risk review approved, some after a changes-requested
+round; the not-test-first items, the base-versus-fixed runners and the
+review-added pins are recorded as such. Per-lane heads, the reviews, the
+deploy and rollback notes (the #669 floor, the #645 rules-with-Functions
+rollback, the #672 relay and #666 notes), the test history and the native
+rerun-or-waiver record are in the
+[0.5.96 execution record](RELEASE_0_5_96_EXECUTION_RECORD.md). Exact-commit
+CI, deployment and gameplay on the live site are not yet verified.
