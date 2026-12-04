@@ -2289,8 +2289,8 @@ function captureBriefListeners() {
   }) as never);
   const all = (path: string) => listeners.filter((listener) => listener.path === path);
   const latest = (path: string) => all(path).at(-1);
-  const player = (fields: Record<string, unknown>) => latest('sessions/s1/players/u1')?.next({
-    metadata: { fromCache: false },
+  const player = (fields: Record<string, unknown>, fromCache = false) => latest('sessions/s1/players/u1')?.next({
+    metadata: { fromCache },
     exists: () => true,
     get: (field: string) => field === 'connected' ? true : fields[field],
     data: () => ({ role: 'player', connected: true, ...fields }),
@@ -2382,6 +2382,87 @@ it('delivers a replacement role brief to a player already on the page, without a
     expect(onRoleBrief).toHaveBeenLastCalledWith(null);
   } finally {
     // An aborted test must not leave a live subscription for the next one.
+    stop();
+    restoreDoc();
+  }
+});
+
+// Characterization tests added at the #670 risk review (S1). Each pins one
+// safeguard of the brief-listener restart that the first two tests left free.
+function subscribeBriefOnly(onRoleBrief: ReturnType<typeof vi.fn>, onError: ReturnType<typeof vi.fn>) {
+  return subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onRoleBrief, onError,
+  });
+}
+
+it('reports only the first brief refusal as a listener error; a restarted refusal stays quiet', () => {
+  const { latest, player, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(vi.fn(), onError);
+    // The first listen's refusal keeps its existing report.
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // A restarted listen that is refused is the expected "not dealt yet" and
+    // must not take the whole session out of live.
+    player({ assignedRoleId: null });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // Any other failure of a restarted listen still reports.
+    player({ assignedRoleId: 'shepherd-scientist' });
+    latest(briefPath)?.fail({ code: 'unavailable' });
+    expect(onError).toHaveBeenCalledTimes(2);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+it('stops a refused brief listener when it restarts and ignores that listener\'s late snapshots', () => {
+  const { latest, player, brief, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(onRoleBrief, vi.fn());
+    player({ assignedRoleId: null });
+    const refused = latest(briefPath);
+    refused?.fail({ code: 'permission-denied' });
+    player({ assignedRoleId: 'shepherd-scientist' });
+    const restarted = latest(briefPath);
+    expect(restarted).not.toBe(refused);
+    expect(refused?.stop).toHaveBeenCalled();
+
+    onRoleBrief.mockClear();
+    refused?.next(brief('wolf-commander', 'Wolf Commander'));
+    expect(onRoleBrief).not.toHaveBeenCalled();
+    restarted?.next(brief('shepherd-scientist', 'Scientist'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({ roleId: 'shepherd-scientist' }));
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+it('opens no brief listener for a cached player snapshot, only for the server one', () => {
+  const { all, latest, player, restoreDoc } = captureBriefListeners();
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  let stop: () => void = () => undefined;
+  try {
+    stop = subscribeBriefOnly(vi.fn(), vi.fn());
+    player({ assignedRoleId: null });
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    const listens = all(briefPath).length;
+
+    player({ assignedRoleId: 'shepherd-scientist' }, true);
+    expect(all(briefPath).length).toBe(listens);
+    player({ assignedRoleId: 'shepherd-scientist' });
+    expect(all(briefPath).length).toBe(listens + 1);
+  } finally {
     stop();
     restoreDoc();
   }
