@@ -3044,14 +3044,15 @@ body {
    and Settings stay uncovered at 200% text. --app-header-height is the header's
    own measured height; the header sits max(0.75rem, safe area) from the top.
    On a screen too short for that, the region still keeps a third of it
-   (ticket 617). */
+   (ticket 617). This top-down clearance is not the bottom-up
+   --cic-notice-clearance that CicNotice publishes on the root. */
 .cic-notice-region {
-  --cic-notice-clearance: max(5rem,
+  --cic-notice-top-clearance: max(5rem,
     calc(max(0.75rem, env(safe-area-inset-top)) + var(--app-header-height, 0px)));
 }
 .cic-notice-region:has(> * + *) {
   max-height: max(33dvh,
-    calc(100dvh - max(1rem, env(safe-area-inset-bottom)) - var(--cic-notice-clearance)));
+    calc(100dvh - max(1rem, env(safe-area-inset-bottom)) - var(--cic-notice-top-clearance)));
 }
 
 .cic-notice-region:empty { display: none; }
