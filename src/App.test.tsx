@@ -1321,6 +1321,32 @@ describe('App', () => {
     }
   });
 
+  // #666 S3: a resume the client stopped waiting for is still outstanding even when the listener keeps
+  // the view live, because only an accepted resume reclaims the seat and releases the outbox. The paced
+  // retry continues until a resume is accepted.
+  it('keeps the paced resume retry going after an unresolved resume while the listener keeps the view live', async () => {
+    vi.useFakeTimers();
+    useSessionStore.getState().setIdentity(session, player);
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setConnection('live');
+    let attempts = 0;
+    vi.mocked(connectAutomatically).mockClear().mockImplementation(async (options) => {
+      attempts += 1;
+      await Promise.resolve();
+      const callbacks = options as { onResumeAccepted?: () => void; onResumeUnresolved?: () => void } | undefined;
+      // The first two attempts go unanswered; the third is accepted.
+      if (attempts <= 2) callbacks?.onResumeUnresolved?.();
+      else callbacks?.onResumeAccepted?.();
+    });
+    try {
+      render(<App />);
+      await runListenerLiveMinute();
+      expect(connectAutomatically).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.mocked(connectAutomatically).mockReset().mockResolvedValue(undefined);
+    }
+  });
+
   it('renews live presence every ten seconds', async () => {
     vi.useFakeTimers();
     useSessionStore.getState().setIdentity(session, player);
