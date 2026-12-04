@@ -360,13 +360,15 @@ it.each([
 // Its known coordinates are the host's, and the server records a share as coming from the host. A visitor
 // operates no host ship (645-SP-O2, fail closed), so only a member aboard their own role's ship is offered
 // "Share a scanned system".
+// A live craft captain holds the craft's role as a replacement role over their printed one.
 it.each([
-  ['a taxi passenger aboard the QUELLON', 'wing-commander'],
-  ['a craft captain whose craft is docked at the QUELLON', 'gorgoneion-captain'],
-])('does not offer %s the host ship\'s share', async (_member, assignedRoleId) => {
+  ['a taxi passenger aboard the QUELLON', { assignedRoleId: 'wing-commander' }],
+  ['a craft captain whose craft is docked at the QUELLON',
+    { assignedRoleId: 'dione-captain', replacementRoleId: 'gorgoneion-captain', replacementStatus: null }],
+])('does not offer %s the host ship\'s share', async (_member, role) => {
   seed();
   useSessionStore.setState(state => ({
-    me: { ...state.me!, assignedRoleId } as never,
+    me: { ...state.me!, ...role } as never,
     session: { ...state.session!, playerDiscovery: { ...state.session!.playerDiscovery!, shipId: 'quellon' } } as never,
   }));
   render(<FleetGroupWorkspace />);
