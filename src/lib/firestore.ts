@@ -1854,15 +1854,19 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
   const preTargetRing = calculationReceipt?.targetRing;
   const finalPhase = calculationReceipt?.phase;
   const finalForceField = calculationReceipt?.forceField;
+  const pursuit = typeof stagedPursuit === 'object' && stagedPursuit !== null && !Array.isArray(stagedPursuit)
+    ? stagedPursuit as Record<string, unknown> : null;
+  // #596 review S1: the server records the attacked group's pursuit
+  // (`targetGroupId`, `targetGroupValue`); a `groupValues` map is still read.
+  const validPursuit = !!pursuit && Number.isSafeInteger(pursuit.navigationRevision) &&
+    ((typeof pursuit.targetGroupId === 'string' && pursuit.targetGroupId.length > 0 &&
+      Number.isSafeInteger(pursuit.targetGroupValue)) ||
+      (typeof pursuit.groupValues === 'object' && pursuit.groupValues !== null && !Array.isArray(pursuit.groupValues)));
   const validStagedCommon = calculationReceipt?.type === 'wolf-combat-calculation-stage' &&
     calculationReceipt.version === 1 && calculationReceipt.turn === state.turn &&
     ['pre-target-force-field', 'targeting', 'long-range', 'medium-range', 'short-range', 'boarding', 'resolved'].includes(String(calculationReceipt.step)) &&
     typeof calculationReceipt.generatedAt === 'string' && Number.isFinite(Date.parse(calculationReceipt.generatedAt)) &&
-    typeof stagedPursuit === 'object' && stagedPursuit !== null && !Array.isArray(stagedPursuit) &&
-    Number.isSafeInteger((stagedPursuit as Record<string, unknown>).navigationRevision) &&
-    typeof (stagedPursuit as Record<string, unknown>).groupValues === 'object' &&
-    (stagedPursuit as Record<string, unknown>).groupValues !== null &&
-    !Array.isArray((stagedPursuit as Record<string, unknown>).groupValues) &&
+    validPursuit &&
     typeof stagedComposition === 'object' && stagedComposition !== null && !Array.isArray(stagedComposition) &&
     Array.isArray((stagedComposition as Record<string, unknown>).shipIds) &&
     typeof (stagedComposition as Record<string, unknown>).counts === 'object' &&
