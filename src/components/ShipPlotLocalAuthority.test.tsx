@@ -43,3 +43,11 @@ it('says the console ship has no local fix when the plot is of a part that does 
  expect(screen.queryByText(/not in your part of the fleet/)).not.toBeInTheDocument();
  expect(screen.getByText('QUELLON')).toBeInTheDocument();
 });
+// Review F2-NAME: the reason names the console's own ship, not the AEGIS by default.
+it('names the console\'s own ship when a Dione console reads a part without the Dione',()=>{
+ const fleet2={groupId:'fleet-2',sampledAt,navigationRevision:4,fleetPartitionRevision:1,
+  ships:[{shipId:'shepherd',fleetGroupId:'fleet-2',coordinate:'1413'}],transits:[]};
+ render(<ShipPlot hostile={false} aboard viewerId="dione" requireLocalAuthority localNavigation={fleet2} />);
+ expect(screen.getByRole('status')).toHaveTextContent('Local fix unavailable. The Dione is not in your part of the fleet.');
+ expect(screen.queryByText(/AEGIS/)).not.toBeInTheDocument();
+});
