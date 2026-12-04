@@ -4386,3 +4386,48 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// mn2: on the facilitator's starmap, each fleet part's pursuit receipt and read-only group notes
+// keep whole words on phones (FEATHERSTONEHAUGH split at 320 even at default text). The notes
+// read is a callable, so the starmap module receives the reply the callable would give.
+const POLISH_SPLIT_GROUPS = {aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2', quellon: 'fleet-2', 'refinery-124': 'fleet-2'};
+const GM_STARMAP_PARTS = gmState('gm-starmap-parts', ['.gm-starmap__group-grid'], {navigation: {shipFleetGroupIds: POLISH_SPLIT_GROUPS,
+  shipGalacticCoordinates: {aegis: '0412', dione: '0412', shepherd: '1107', quellon: '1107', 'refinery-124': '1107'},
+  pursuitGroups: {'fleet-1': 6, 'fleet-2': 9},
+  pursuitPartReceipts: {'fleet-1': {cause: 'jump', scoreBefore: 8, scoreAfter: 6, distanceBefore: 1, distanceAfter: 3, cycleRise: 0},
+    'fleet-2': {cause: 'cycle', scoreBefore: 7, scoreAfter: 9, distanceBefore: 2, distanceAfter: 2, cycleRise: 2}}}});
+const STARMAP_PART_NOTES = `(() => { const live = window.__liveState; const state = live.store()();
+  const groups = [...document.querySelectorAll('.gm-starmap__group')].map((node) => node.dataset.fleetGroupId);
+  const key = state.session.id + '/' + state.gmInstance?.id + '/' + state.session.fleetPartitionRevision + '/' + groups.join(',') + '/true';
+  const parts = [{groupId: 'fleet-1', shipIds: ['aegis', 'dione'], messages: [{id: 'n1', actorUid: 'p-admiral',
+      text: 'AEGIS holds at the jump point until the Dione finishes refuelling; Featherstonehaugh has the helm.',
+      sentAt: '2026-01-01T00:05:00.000Z'}]},
+    {groupId: 'fleet-2', shipIds: ['shepherd', 'quellon', 'refinery-124'], messages: []}];
+  for (const fiber of live.fibers()) { if (typeof fiber.type !== 'function') continue;
+    const hooks = live.stateHooks(fiber);
+    const at = hooks.findIndex((hook) => String(hook.queue.lastRenderedState).startsWith('Select a plotted ship'));
+    if (at < 0) continue;
+    hooks[at + 1].queue.dispatch({key, parts}); hooks[at + 2].queue.dispatch(''); return true; }
+  return false; })()`;
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones, the facilitator's starmap part receipts and group notes keep whole words at default and 200% text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [PHONE, '32px']]) {
+        await withConsolePage(GM_STARMAP_PARTS, viewport, async (page) => {
+          await applyLiveState(page, GM_STARMAP_PARTS.live);
+          await page.locator('.gm-starmap__group').first().waitFor({state: 'visible', timeout: 10_000});
+          assert.ok(await page.evaluate(STARMAP_PART_NOTES), 'the starmap module took the group notes reply');
+          const notes = page.locator('.gm-starmap__group-notes p');
+          await notes.first().waitFor({state: 'visible', timeout: 10_000});
+          await notes.first().scrollIntoViewIfNeeded();
+          await page.locator('.gm-starmap__group-grid').screenshot({path: `${EVIDENCE}/starmap-parts-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const split = unhyphenatedSplits(await measureWordBreaks(page,
+            '.gm-starmap__group-receipt, .gm-starmap__group-notes p, .gm-starmap__group-notes small', '.gm-starmap__group-grid'));
+          problems.push(...split.map((entry) => `${viewport.width}px ${rootFontSize}: ${shownSplit(entry)}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
