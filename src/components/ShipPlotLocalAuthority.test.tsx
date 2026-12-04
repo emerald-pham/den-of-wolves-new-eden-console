@@ -35,7 +35,7 @@ it('says the console ship has no local fix when the plot is of a part that does 
   ships:[{shipId:'shepherd',fleetGroupId:'fleet-2',coordinate:'1413'},{shipId:'quellon',fleetGroupId:'fleet-2',coordinate:'1413'}],
   transits:[]};
  const {rerender}=render(<ShipPlot hostile={false} aboard viewerId="aegis" requireLocalAuthority localNavigation={fleet2} />);
- expect(screen.getByRole('status')).toHaveTextContent(/^No local fix\. The AEGIS is not in your part\.$/);
+ expect(screen.getByRole('status')).toHaveTextContent(/^No local fix\. The AEGIS is not in your part of the fleet\.$/);
  expect(screen.queryByText('DRADIS // LOCAL PLOT')).not.toBeInTheDocument();
  expect(screen.queryByText('SHEPHERD')).not.toBeInTheDocument();
  rerender(<ShipPlot hostile={false} aboard viewerId="aegis" requireLocalAuthority localNavigation={fleet2} expanded onExpandedChange={()=>undefined} />);
@@ -52,6 +52,6 @@ it('names the console\'s own ship when a Dione console reads a part without the 
  const fleet2={groupId:'fleet-2',sampledAt,navigationRevision:4,fleetPartitionRevision:1,
   ships:[{shipId:'shepherd',fleetGroupId:'fleet-2',coordinate:'1413'}],transits:[]};
  render(<ShipPlot hostile={false} aboard viewerId="dione" requireLocalAuthority localNavigation={fleet2} />);
- expect(screen.getByRole('status')).toHaveTextContent(/^No local fix\. The Dione is not in your part\.$/);
+ expect(screen.getByRole('status')).toHaveTextContent(/^No local fix\. The Dione is not in your part of the fleet\.$/);
  expect(screen.queryByText(/AEGIS/)).not.toBeInTheDocument();
 });

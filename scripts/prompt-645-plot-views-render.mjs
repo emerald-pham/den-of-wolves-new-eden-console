@@ -48,7 +48,7 @@ const aboardCopy = (ship) => 'You are aboard the Shepherd, so this chart and shi
 // Review F5: the compact DRADIS gives each reason in short form, clear of Zoom; expanded, the full sentence.
 const DRADIS_COPY = { compact: 'No positions. Your role serves no ship.',
   expanded: 'No ship positions. Your role no longer serves a ship.' };
-const noFixCopy = (ship) => ({ compact: `No local fix. The ${ship} is not in your part.`,
+const noFixCopy = (ship) => ({ compact: `No local fix. The ${ship} is not in your part of the fleet.`,
   expanded: `Local fix unavailable. The ${ship} is not in your part of the fleet.` });
 
 async function freePort() {
