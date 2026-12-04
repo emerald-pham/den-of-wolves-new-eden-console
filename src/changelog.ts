@@ -27,6 +27,23 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 715, partial: 15, active: 0, missing: 21, blocked: 0,
     },
     changes: [
+      'Each ship\'s Deep Nebula die is now rolled in the open. Your part of the fleet sees the face each of its ships rolled and what it did, on the Deep Nebula panel and in the debrief. Only the fleet\'s Nebula preparation stays hidden until you jump.',
+      'The Deep Nebula panel, the scout report and the debrief explain Nebula preparation: each scouting mission flown into the nebula adds 1 to every ship\'s roll there, so scouting it before the fleet jumps matters.',
+      'A crew whose ship is lost in the Deep Nebula sees on its loss screen the face it rolled, the mark it needed and why it fell short, and still sees it after a reload.',
+      'The Deep Nebula panel\'s labels are larger and grow with enlarged text.',
+      'Facilitators see every Deep Nebula die face in the debrief as soon as it opens, not only after the session closes.',
+      'A player waiting for the facilitator to place them while the fleet is split sees no Deep Nebula results from any part of the fleet, in the debrief too.',
+      'Facilitators: a debrief recorded before this update keeps its Deep Nebula die faces for the facilitator only.',
+      '715 of 751 planned items are complete in the catalog snapshot used to build this release (95.21%).',
+    ],
+  },
+  {
+    version: '0.5.92',
+    implementationProgress: {
+      completed: 715, total: 751, percentage: '95.21%',
+      done: 715, partial: 15, active: 0, missing: 21, blocked: 0,
+    },
+    changes: [
       'A craft left with nobody aboard a destroyed ship, when no ship in its part of the fleet can take it, is now lost with that ship instead of stopping the next Team Phase. Consoles in that part of the fleet say which craft were lost and why.',
       'A riot, a hazard at the start of a cycle, a failed jump\'s damage and a Nebula jump are refused before any die is rolled when a craft or crew record would stop a ship from being lost, so no roll is spent or revealed.',
       'The cycle now advances past the airspace deadline while a craft is held by the crew of a lost ship. That craft stays with its holder, and the other craft park as before.',
