@@ -1708,3 +1708,104 @@ describe('C5 base and expansion Capybara isolation', () => {
     });
   });
 });
+
+// #645 (risk review O1 and N2): a started game stores a berth for every role holder. Kicking one
+// must leave the fleet group readable, so the cycle still advances on the production callables.
+describe('#645 kicking a role holder in a started game', () => {
+  beforeEach(() => mock.reset());
+
+  it('drops the kicked role holder\'s berth and still advances the cycle', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-12T16:00:00.000Z'));
+    try {
+      const composition = await composeProductionSession(8);
+      const sessionPath = `sessions/${composition.sessionId}`;
+      const groupPath = `${sessionPath}/fleetGroups/fleet-1`;
+      const kicked = composition.coreUids[3]!;
+      expect((read(groupPath) as StoredDocument).memberShipIds).toHaveProperty(kicked);
+
+      await expect(kickPlayer.run(request({
+        sessionId: composition.sessionId, instanceId: composition.startRequest.instanceId, targetUid: kicked,
+      }, composition.ownerUid))).resolves.toEqual({ targetUid: kicked });
+      expect((read(groupPath) as StoredDocument).memberShipIds).not.toHaveProperty(kicked);
+
+      await clearComposedBriefing(composition);
+      const turnOnePhase = (read(sessionPath) as StoredDocument).turnPhase as {
+        teamPhaseEndsAt: string; openAirspaceEndsAt: string;
+      };
+      const initialTime = Date.parse('2026-09-12T16:00:00.000Z');
+      for (let heartbeatAt = initialTime + 30_000; heartbeatAt < Date.parse(turnOnePhase.teamPhaseEndsAt); heartbeatAt += 30_000) {
+        vi.setSystemTime(new Date(heartbeatAt));
+        await refreshPresence.run(request({
+          sessionId: composition.sessionId, instanceId: composition.startRequest.instanceId,
+        }, composition.ownerUid));
+        await refreshPresence.run(request({ sessionId: composition.sessionId }, composition.coreUids[0]!));
+      }
+      vi.setSystemTime(new Date(Date.parse(turnOnePhase.teamPhaseEndsAt) + 1));
+      await expect(beginOpenAirspacePhase.run(request({
+        sessionId: composition.sessionId, expectedTurn: 1,
+      }, composition.coreUids[0]!))).resolves.toMatchObject({ turnPhase: { turn: 1, airspace: { state: 'lifted' } } });
+      for (let heartbeatAt = Date.parse(turnOnePhase.teamPhaseEndsAt) + 1_000;
+        heartbeatAt < Date.parse(turnOnePhase.openAirspaceEndsAt); heartbeatAt += 30_000) {
+        vi.setSystemTime(new Date(heartbeatAt));
+        await refreshPresence.run(request({
+          sessionId: composition.sessionId, instanceId: composition.startRequest.instanceId,
+        }, composition.ownerUid));
+      }
+      vi.setSystemTime(new Date(Date.parse(turnOnePhase.openAirspaceEndsAt) + 1));
+
+      await expect(advanceTurn.run(request({
+        sessionId: composition.sessionId, instanceId: composition.startRequest.instanceId,
+        requestId: 'kick-645-advance', expectedTurn: 1,
+      }, composition.ownerUid))).resolves.toMatchObject({ currentTurn: 2 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+// #645 (risk review S2): a berth must also name a ship of its group. Narrowing the roster in
+// casting drops a ship from the group; a berth stored on that ship must go with it, or every
+// later join, setup and start parses an unreadable group and the session can never start.
+describe('#645 narrowing the roster after a berth was stored on a dropped ship', () => {
+  beforeEach(() => mock.reset());
+
+  it('keeps the fleet group readable, so the next player can still join', async () => {
+    const ownerUid = 'narrow-owner';
+    const created = await createSession.run(request({
+      requestId: 'narrow-create', playerCount: 12, expansion: 'base', capybaraEnabled: true,
+    }, ownerUid));
+    const sessionId = (created.session as Record<string, unknown>).id as string;
+    const joinCode = (created.session as Record<string, unknown>).joinCode as string;
+    await joinSession.run(request({ joinCode, displayName: 'Owner' }, ownerUid));
+    await elevateToGm.run(request({ sessionId, targetUid: ownerUid }, ownerUid));
+    await loginGmAccess.run(request({ password: 'bananasplit' }, ownerUid));
+    await claimGmInstance.run(request({
+      sessionId, instanceId: 'narrow-bridge', name: 'Narrow bridge', deviceLabel: 'Test',
+    }, ownerUid));
+    await confirmSetup.run(request({
+      sessionId, instanceId: 'narrow-bridge', requestId: 'narrow-confirm-12', expectedSetupRevision: 0,
+      playerCount: 12, chartId: 'A', expansion: 'base', turnLimit: 8, dioneEnabled: true, capybaraEnabled: true,
+      activeRoleIds: recommendedRoleIds(12),
+    }, ownerUid));
+    await joinSession.run(request({ joinCode, displayName: 'Dione President' }, 'narrow-p1'));
+    await assignRole.run(request({
+      sessionId, instanceId: 'narrow-bridge', requestId: 'narrow-assign', targetUid: 'narrow-p1', roleId: 'dione-president',
+    }, ownerUid));
+    await joinSession.run(request({ joinCode, displayName: 'Second' }, 'narrow-p2'));
+    const groupPath = `sessions/${sessionId}/fleetGroups/fleet-1`;
+    expect((read(groupPath) as StoredDocument).memberShipIds).toMatchObject({ 'narrow-p1': 'dione' });
+
+    await confirmSetup.run(request({
+      sessionId, instanceId: 'narrow-bridge', requestId: 'narrow-confirm-11',
+      expectedSetupRevision: (read(`sessions/${sessionId}`) as StoredDocument).setupRevision as number,
+      playerCount: 11, chartId: 'A', expansion: 'base', turnLimit: 8, dioneEnabled: false, capybaraEnabled: true,
+      activeRoleIds: recommendedRoleIds(11),
+    }, ownerUid));
+    const narrowed = read(groupPath) as StoredDocument;
+    expect(narrowed.vesselIds).not.toContain('dione');
+    expect(Object.values((narrowed.memberShipIds ?? {}) as Record<string, string>)).not.toContain('dione');
+
+    await expect(joinSession.run(request({ joinCode, displayName: 'Third' }, 'narrow-p3'))).resolves.toBeDefined();
+  });
+});
