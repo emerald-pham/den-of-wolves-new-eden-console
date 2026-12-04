@@ -74,6 +74,14 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
  * discovered; the cursor does not read the navigation record to check that, so
  * a Ring this part worked but no longer has a discoverer for (after a split)
  * still enters, as frozen counts and flags of the part's earlier work.
+ *
+ * #669: the workspace now shows this part's own candidate revision, which the
+ * cursor leaves out too. Every commit that moves it changes one of this part's
+ * Ring sites as this view shows it, or the edition, so the cursor moves with
+ * it. The exception is a write by a build without part revisions (a
+ * rollback): every part then reads the session-wide revision, so a part may
+ * read a higher number without seeing a change. Its next request is refused
+ * as stale, and the panel re-reads on that refusal.
  */
 function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string,
   vesselIds: readonly string[]): unknown {

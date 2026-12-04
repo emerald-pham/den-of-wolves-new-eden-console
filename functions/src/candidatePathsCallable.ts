@@ -1,8 +1,8 @@
 import type { DocumentReference, DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { candidateWorkspace, parseCandidateAction, parseCandidateState, resolveCandidateAction,
-  isCandidateEdition, type CandidateAction, type CandidateActionName, type CandidateActionReply, type CandidateAuthority,
-  type CandidateCode, type CandidateEdition } from './candidatePaths';
+import { advanceEveryCandidatePartRevision, candidatePartRevision, candidateWorkspace, parseCandidateAction,
+  parseCandidateState, resolveCandidateAction, isCandidateEdition, type CandidateAction, type CandidateActionName,
+  type CandidateActionReply, type CandidateAuthority, type CandidateCode, type CandidateEdition } from './candidatePaths';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt,
   type CommandReplayAudit, type CommandWrite } from './commandReceipt';
@@ -285,7 +285,7 @@ export function createCandidateCallables(d: Dependencies) {
           preconditions: () => {
             if (world.a.phase !== 'active') precondition('The N/O rules edition can be selected only while the game is active.');
           },
-          revision: { current: world.state.revision, stale: staleRevision },
+          revision: { current: candidatePartRevision(world.state, world.a.groupId), stale: staleRevision },
         },
         fingerprint: fingerprintValue,
         label: 'candidate edition',
@@ -299,8 +299,9 @@ export function createCandidateCallables(d: Dependencies) {
             return precondition('The N/O rules edition is locked after Ring work or a Nebula long jump begins in any fleet group.');
           }
           const changed = choice.edition !== priorEdition;
-          const nextRevision = world.state.revision + (changed ? 1 : 0);
-          const nextState = changed ? { ...world.state, edition: choice.edition, revision: nextRevision } : world.state;
+          // #669: every part follows the edition, so a change moves every part's revision.
+          const nextState = changed ? { ...advanceEveryCandidatePartRevision(world.state), edition: choice.edition } : world.state;
+          const nextRevision = candidatePartRevision(nextState, world.a.groupId);
           const summary = changed ? `N/O rules edition set to ${choice.edition === 'home' ? 'Home' : 'Deluxe'}.` :
             `N/O rules edition remains ${choice.edition === 'home' ? 'Home' : 'Deluxe'}.`;
           const reply: CandidateEditionReply = { type: 'candidate-edition-result', status: 'committed',
@@ -342,7 +343,8 @@ export function createCandidateCallables(d: Dependencies) {
           wolfAttackException: attack => {
             if (record(attack) && attack.status !== 'resolved') precondition('New candidate actions require an active Coordination Phase.');
           },
-          revision: { current: world.state.revision, stale: staleRevision },
+          // #669: a member is checked against its own part's revision only.
+          revision: { current: candidatePartRevision(world.state, world.a.groupId), stale: staleRevision },
         },
         fingerprint: f,
         label: 'candidate',
@@ -454,7 +456,7 @@ export function createCandidateCallables(d: Dependencies) {
           writes.push({ kind: 'set', reference: db.doc(`${base}/candidateCalculationAudits/${command.requestId}`), fields: {
             type: 'candidate-calculation-audit', sessionId: command.sessionId, actorUid: uid,
             groupId: a.groupId, code: command.code, coordinate: command.coordinate,
-            requestId: command.requestId, revision: plan.state.revision, cycle: a.cycle,
+            requestId: command.requestId, revision: plan.reply.revision, cycle: a.cycle,
             choices: { action: command.action, ...(command.shipId ? { shipId: command.shipId } : {}),
               ...(command.trackIds ? { trackIds: command.trackIds } : {}), ...(command.amount ? { amount: command.amount } : {}),
               ...(command.shuttleId ? { shuttleId: command.shuttleId } : {}) },
@@ -462,7 +464,7 @@ export function createCandidateCallables(d: Dependencies) {
             result: plan.reply.outcome ?? 'contribution-committed', recordedAt: a.now,
           } });
           return { kind: 'commit' as const, reply: plan.reply, writes,
-            ...(auditAction ? { audit: { revision: plan.state.revision, actorRoleId: actionAuditActorRoleId(world.actor),
+            ...(auditAction ? { audit: { revision: plan.reply.revision, actorRoleId: actionAuditActorRoleId(world.actor),
               phase: 'active', detail: { choice: f.payload, result: detailJson({ ...plan.reply,
                 calculation: plan.calculation, consequences: plan.shipPatches }) } } } : {}) };
         },

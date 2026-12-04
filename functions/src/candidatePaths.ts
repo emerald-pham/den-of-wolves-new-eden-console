@@ -45,8 +45,26 @@ export interface CandidateSiteState {
   liberatedSourceId?: string; activatedAt?: string; sabotagedAt?: string;
   completed?: CandidateGroupOutcome;
 }
+/**
+ * #669: each part of a split fleet keeps its own candidate revision, so a
+ * member reads, and is checked against, a number only its own part's candidate
+ * work moves. The session-wide `revision` still advances on every commit, so a
+ * build without part revisions reads and checks it as before.
+ */
+export interface CandidatePartRevisions {
+  /**
+   * The session-wide revision this record was written at. Any other value
+   * means a build without part revisions committed since, so every part reads
+   * the session-wide revision until the next commit rewrites the record.
+   */
+  asOfRevision: number;
+  /** The revision of a part with no entry: the session-wide revision when the record began. */
+  base: number;
+  parts: Record<string, number>;
+}
 export interface CandidateState {
   revision: number; sites: Record<string, CandidateSiteState>; edition?: CandidateEdition;
+  partRevisions?: CandidatePartRevisions;
 }
 export interface CandidateResolution {
   state: CandidateState; reply: CandidateActionReply;
@@ -119,16 +137,53 @@ export function parseCandidateSite(key: string, value: unknown, edition: Candida
   return isCandidateSiteRecord(key, value, edition === 'deluxe' ? 15 : 10) ? structuredClone(value) : undefined;
 }
 
+function isPartRevisions(value: unknown): value is CandidatePartRevisions {
+  return isRecord(value) && Object.keys(value).length === 3 && counter(value.asOfRevision) && counter(value.base) &&
+    isRecord(value.parts) && Object.entries(value.parts).every(([groupId, revision]) =>
+      /^fleet-[1-9]\d*$/.test(groupId) && counter(revision));
+}
+
 export function parseCandidateState(raw: unknown): CandidateState {
   if (raw === undefined) return { revision: 0, edition: 'home', sites: {} };
   if (!isRecord(raw) || !counter(raw.revision) || !isRecord(raw.sites) ||
-      (raw.edition !== undefined && !isCandidateEdition(raw.edition))) return fail('Candidate authority is malformed.');
+      (raw.edition !== undefined && !isCandidateEdition(raw.edition)) ||
+      (raw.partRevisions !== undefined && !isPartRevisions(raw.partRevisions))) return fail('Candidate authority is malformed.');
   const edition = isCandidateEdition(raw.edition) ? raw.edition : 'home';
   const materialRequirement = edition === 'deluxe' ? 15 : 10;
   for (const [key, value] of Object.entries(raw.sites)) {
     if (!isCandidateSiteRecord(key, value, materialRequirement)) return fail('Candidate site authority is malformed.');
   }
   return { ...structuredClone(raw), edition } as unknown as CandidateState;
+}
+
+/**
+ * #669: the candidate revision of one part of the fleet. An unsplit fleet's one
+ * part always reads the session-wide revision; a part of a split fleet reads a
+ * number only its own commits (and an edition change, which every part
+ * follows) move. It never moves backwards.
+ */
+export function candidatePartRevision(state: CandidateState, groupId: string): number {
+  const record = state.partRevisions;
+  if (!record || record.asOfRevision !== state.revision) return state.revision;
+  return record.parts[groupId] ?? record.base;
+}
+
+/** #669: one part's commit advances its own revision and the session-wide one, and no other part's. */
+export function advanceCandidatePartRevision(state: CandidateState, groupId: string): CandidateState {
+  const record = state.partRevisions;
+  const current = record?.asOfRevision === state.revision ? record : undefined;
+  const revision = state.revision + 1;
+  return { ...state, revision, partRevisions: { asOfRevision: revision, base: current?.base ?? state.revision,
+    parts: { ...current?.parts, [groupId]: candidatePartRevision(state, groupId) + 1 } } };
+}
+
+/** #669: a change every part follows (the N/O edition) advances every part's revision. */
+export function advanceEveryCandidatePartRevision(state: CandidateState): CandidateState {
+  const { partRevisions: record, ...rest } = state;
+  const revision = state.revision + 1;
+  if (!record || record.asOfRevision !== state.revision) return { ...rest, revision };
+  return { ...rest, revision, partRevisions: { asOfRevision: revision, base: record.base + 1,
+    parts: Object.fromEntries(Object.entries(record.parts).map(([groupId, part]) => [groupId, part + 1])) } };
 }
 
 function siteFor(a: CandidateAuthority, state: CandidateState, code: CandidateCode, coordinate: string): CandidateSiteState {
@@ -172,7 +227,7 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
   }
   if (a.phase !== 'active' || !a.coordination) return fail('New candidate actions require an active Coordination Phase.');
   if (priorSite.completed) return fail('This candidate outcome is already committed.');
-  if (original.revision !== command.expectedRevision) return fail('Candidate revision changed; refresh the live record.');
+  if (candidatePartRevision(original, a.groupId) !== command.expectedRevision) return fail('Candidate revision changed; refresh the live record.');
   const state = structuredClone(original);
   const edition = original.edition ?? 'home';
   const ringMaterialsRequired = edition === 'deluxe' ? 15 : 10;
@@ -231,9 +286,10 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
   if (site.code === 'N' && !site.repairedAt && site.materials === ringMaterialsRequired && site.researchIds.length === 5 && site.shuttleId) {
     site.repairedAt = a.now; summary += ' Ancient Jump Ring repaired; each ship may choose a five-fuel passage.';
   }
-  state.revision += 1;
+  const advanced = advanceCandidatePartRevision(state, a.groupId);
+  state.revision = advanced.revision; state.partRevisions = advanced.partRevisions;
   const reply: CandidateActionReply = { type: 'candidate-action-result', status: 'committed',
-    sessionId: a.sessionId, requestId: command.requestId, revision: state.revision,
+    sessionId: a.sessionId, requestId: command.requestId, revision: candidatePartRevision(state, a.groupId),
     code: command.code, action: command.action, summary,
     ...(outcome ? { outcome } : {}), ...(fuelSpent === undefined ? {} : { fuelSpent, remainingFuel }) };
   if (command.action === 'ring-passage') site.ships[command.shipId!] = reply;
@@ -278,7 +334,8 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
     return edition === 'home' ? view.crossedBoxes >= 4 : view.complete;
   };
   return { type: 'candidate-workspace' as const, sessionId: a.sessionId, groupId: a.groupId,
-    cycle: a.cycle, revision: state.revision, edition, editionLocked,
+    // #669: this part's own revision; another part's commits never move it.
+    cycle: a.cycle, revision: candidatePartRevision(state, a.groupId), edition, editionLocked,
     // The Deep Nebula is shown by its own long-jump panel, never as a candidate path.
     paths: a.discovered.filter(({ code }) => code !== 'O').map(({ code, coordinate }) => {
       const site = siteFor(a, state, code, coordinate);
