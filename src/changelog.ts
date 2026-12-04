@@ -23,6 +23,23 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
   {
     version: APP_VERSION,
     implementationProgress: {
+      completed: 738, total: 751, percentage: '98.27%',
+      done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
+    },
+    changes: [
+      'A player who joins before casting now sees their private role brief (and a replacement Wolf Commander their targeting dice) as soon as it is dealt, without reloading.',
+      'The Press Officer can now open the private brief dealt at the start of the game from their Roles screen.',
+      'The console no longer flickers offline, or makes its panels jump, when you come back to it or reload it during play.',
+      'Consoles no longer try to open the airspace while a Wolf attack holds it, and consoles left open from one Wolf attack to the next now show the new attack from its first step.',
+      'Removing a player no longer stops the other crews\' ships from working for the rest of the game. Changing the player count after assigning roles no longer blocks new players from joining, and a player moved to a role on another ship before the game starts now begins on that ship.',
+      'Large text and small phones: ship cards, starmap notes, Jump Drive help and ruling notes keep whole words, pursuit 10 reads clearly red in both destination lists, and stacked notices start below the header.',
+      'The held-briefing GM sign-in matches Settings, says plainly when a password is not accepted, clears the field, and keeps focus and the transmission in view.',
+      '738 of 751 planned items are complete in the catalog snapshot used to build this release (98.27%).',
+    ],
+  },
+  {
+    version: '0.5.94',
+    implementationProgress: {
       completed: 715, total: 751, percentage: '95.21%',
       done: 715, partial: 15, active: 0, missing: 21, blocked: 0,
     },
@@ -38,7 +55,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       'The Deep Nebula loss and escape screens show their readouts as amber labels over cyan values, and Deep Nebula text is more openly spaced. On phones the facilitator\'s replacement actions have narrower padding. At every text size, the facilitator\'s lost-craft alerts open with an amber heading line, critical alerts read their remedies as sentences, receipt group headings sit a step below the panel title, and the election buttons use the console type.',
       'Facilitators: each part of the fleet\'s card on the starmap shows its pursuit receipt and its notes, read only. A typed ruling note is no longer lost when a ruling is refused, expired command text returns to its form, setup warns about an unplaced Wobbly or Ally, a split electorate needs your confirmation, and a crew\'s broken escape record can be repaired from the replacement panel. After you confirm positions, the notice names any away mission arrival a regroup retired, and why.',
       'Capybara Recycler: if a regroup clears your Boa mission choice, the Boa panel says so and why.',
-      'A held cycle briefing now tells players that the facilitator releases it. The facilitator keeps the control to clear it even after their device loses its GM link, and can sign in to GM access from the held screen.',
+      'A held cycle briefing now tells players that the facilitator releases it. The facilitator keeps the control to clear it even after their device\'s GM access lapses, and can sign in to GM access again from the held screen.',
       'Every device, each player\'s, the Commissar\'s, every captain\'s and the facilitator\'s, reloads to this version before play continues: choose Apply update, then Reload console. Until it reloads, a console on 0.5.93 shows no Wolf attack panels during an attack, and an Executive Officer on 0.5.93 cannot lock the dice, so the attack waits. A dismantling proposal pending at the update needs a decline and a fresh proposal. If the Commissar\'s Purge stays "Waiting" while the captain sees Consent recorded, the captain consents again. A candidate panel on the old version stays blank until it updates.',
       'Facilitators: a craft on a ship whose captain was swapped under 0.5.91 may still list its old owner. The current owner presses Reclaim control, or you hand the craft off.',
       '715 of 751 planned items are complete in the catalog snapshot used to build this release (95.21%).',
