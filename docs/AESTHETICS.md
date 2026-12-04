@@ -1161,7 +1161,11 @@ whole words are kept rather than relying on `hyphens: auto`: on phones, display
 headings and maintenance select text stop growing at a `vw` size that equals
 their rem size at 320px, so they never shrink at default text. Maintenance
 action button text stops at 6vw, so words such as REFUELLING stay whole on a
-320px phone at 200% text. Outside the console frame, the permissioned
+320px phone at 200% text; the maintenance cycle's own actions (BEGIN
+MAINTENANCE CYCLE) do the same with default-size padding, and its notes and
+system effects stop at 7.5vw. A short value beside a long label, such as the
+pursuit tracker's map depth (START SYSTEM), breaks only where a word cannot fit
+its line, so the label wraps first. Outside the console frame, the permissioned
 dismantling panel's gutter stops at its default-text size and its heading stops
 at 8.5vw, and a ship's capacity warning wraps under its value (an end-column
 warning keeps to the right edge, so its touch area and tooltip stay on screen).

@@ -6938,6 +6938,17 @@ body {
      still fits a 320px phone in the widest monospace face (SF Mono). */
   .aegis-system dd,
   .maintenance-controls label { font-size: min(0.875rem, 7.5vw); }
+  /* The maintenance cycle on a 320px phone at 200% text (ticket 617): its own
+     actions (BEGIN MAINTENANCE CYCLE) take the maintenance-controls action size
+     and padding, and its notes and system effects (FACILITATOR'S, MAINTENANCE,
+     REFUELLING.) stop at 7.5vw. The pursuit tracker's map depth (START SYSTEM)
+     breaks only where a word cannot fit its line, so the label beside it wraps
+     first. Each min() equals its rem value at the default root on any phone. */
+  .maintenance-systems__cycle .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(0.72rem, 6vw); }
+  .maintenance-systems .maintenance-systems__cycle > ol > li > p,
+  .aegis-system > p { font-size: min(0.875rem, 7.5vw); }
+  .maintenance-controls p { font-size: min(1rem, 7.5vw); }
+  .pursuit-tracker__metric strong { overflow-wrap: break-word; }
   .aegis-ration-table th { overflow-wrap: normal; }
   /* In the AEGIS console on a 320px phone at 200% text, the jump drive title
      (CONTROL), its coordinate readout and the Commissar purge action
