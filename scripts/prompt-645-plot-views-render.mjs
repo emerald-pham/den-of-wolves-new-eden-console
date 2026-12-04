@@ -9,7 +9,8 @@
 // with a line saying why. The console's visible Back control is checked too.
 //
 // N8: the Wolf Commander's console (/replacement/wolf-commander) mounts the console DRADIS with no
-// plot. The DRADIS says why there are no ship positions instead of only "LOCAL FIX UNAVAILABLE".
+// plot. The DRADIS says why there are no ship positions instead of only "LOCAL FIX UNAVAILABLE",
+// and (review F4) marks no fallback ship at its centre.
 //
 // Review F2: the passenger's console reads the plot of the part they stand with. The harness serves
 // that plot (the Shepherd's part) through the client's real command transport, so the console DRADIS
@@ -263,6 +264,11 @@ async function checkPassengerDradis(page, label) {
 }
 
 async function checkWolfCommander(page, label) {
+  // Review F4: an ended role's DRADIS marks no fallback ship at its centre, under the reason.
+  const centre = page.locator('.ship-plot[data-aboard="true"] .contact-plot__origin');
+  if (await centre.count() > 0) {
+    throw new Error(`${label}: the DRADIS still marks ${((await centre.first().textContent()) ?? '').trim()} at its centre.`);
+  }
   const { statusText, size } = await checkDradisReason(page, label, DRADIS_COPY);
   const back = page.getByRole('link', { name: 'Back to fleet' });
   if (!(await back.isVisible())) throw new Error(`${label}: no visible Back to fleet control.`);
