@@ -6,6 +6,7 @@ import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, ty
   type FleetTaxiShuttleId } from '@/lib/fleetGroupService';
 import type { Player } from '@/types/game';
 import FleetGroupPanel from './FleetGroupPanel';
+import { hasEndedRole } from '../../functions/src/endedRole';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
 
@@ -70,8 +71,12 @@ export default function FleetGroupWorkspace() {
   const heldForPlacement = session?.fleetPartitionRevision !== undefined &&
     me?.role === 'player' && typeof me.assignedRoleId !== 'string' && me.replacementRoleId == null &&
     typeof me.seatId !== 'string' && typeof me.activeConsoleRoleId !== 'string';
+  // #645 S3: an ended role no longer serves a ship, so the server withholds the part's positions; the
+  // panel says why and asks for none. A re-role ends it, so it is part of the key that reloads them.
+  const endedRole = me?.role === 'player' &&
+    hasEndedRole({ replacementStatus: me.replacementStatus, replacementRoleId: me.replacementRoleId });
   const audience = `${session?.id}/${me?.uid}/${me?.fleetGroupId}/${gm?.id}`;
-  const key = `${audience}/${heldForPlacement}/${ready}`;
+  const key = `${audience}/${heldForPlacement}/${endedRole}/${ready}`;
   const activeKey = useRef(key); activeKey.current = key;
   const { transport } = useCommandClient();
   const actions = useMemo(() => createCurrentFleetGroupActions(transport), [key, transport]);
@@ -84,7 +89,7 @@ export default function FleetGroupWorkspace() {
   // #623: the plot belongs to one committed navigation and fleet membership
   // revision. A jump moves the revision, so the pre-jump plot stops being
   // presented as current and a fresh sample is read.
-  const readsNavigation = ready && me?.role === 'player';
+  const readsNavigation = ready && me?.role === 'player' && !endedRole;
   const navigationKey = `${key}/${session?.playerDiscovery?.revision}/${session?.fleetPartitionRevision}`;
   const [navigationRefresh, setNavigationRefresh] = useState(0);
   const [navigationNotice, setNavigationNotice] = useState('');
@@ -170,7 +175,7 @@ export default function FleetGroupWorkspace() {
   const taxiPlayers = connectedPlayers.filter(player => player.uid !== me.uid).map(player => ({ uid: player.uid, label: player.displayName }));
   return <FleetGroupPanel groupId={me.fleetGroupId!} actorUid={me.uid} notes={notes} draft={draft} busy={busy}
     notice={notice || navigationNotice}
-    navigation={projection} scannedCoordinates={scannedCoordinates} taxiDestinations={taxiDestinations}
+    navigation={projection} positionsWithheld={endedRole} scannedCoordinates={scannedCoordinates} taxiDestinations={taxiDestinations}
     taxiShuttles={taxiShuttles} taxiPlayers={taxiPlayers} canShare={me.role === 'player' && !!projection && scannedCoordinates.length > 0}
     {...(me.role === 'player' ? { partShipIds: readerFleetPartShipIds(session) ?? null } : {})}
     onDraft={setDraft} onSend={() => void run('send')}
