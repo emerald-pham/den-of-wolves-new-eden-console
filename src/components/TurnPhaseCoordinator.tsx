@@ -4,7 +4,7 @@ import { normalizeCommandError } from '@/lib/commandErrors';
 import { beginOpenAirspacePhase } from '@/lib/sessionService';
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
-import type { WolfAttackMemberView } from '@/types/game';
+import type { FleetTickerMessage, GameSession, WolfAttackMemberView } from '@/types/game';
 
 /**
  * A failed handoff retries with bounded backoff (5 s, 10 s, 20 s, 40 s, then 60 s)
@@ -80,8 +80,8 @@ export default function TurnPhaseCoordinator() {
     setExhaustedKey(null);
   }, [connection]);
 
-  const attackLocked = attack?.sessionId === sessionId && attack?.turn === phase?.turn &&
-    attack?.status === 'declared';
+  const attackLocked = (attack?.sessionId === sessionId && attack?.turn === phase?.turn &&
+    attack?.status === 'declared') || (!!phase && declarationHoldsAirspace(session, phase.turn));
 
   useEffect(() => {
     if (
@@ -109,6 +109,7 @@ export default function TurnPhaseCoordinator() {
       const latestAttack = currentAttack.current;
       if (latestAttack && latestAttack.sessionId === sessionId && latestAttack.turn === phase.turn &&
         latestAttack.status === 'declared') return;
+      if (declarationHoldsAirspace(latest.session, phase.turn)) return;
       const remainingRetry = (retryAfter.current.get(key) ?? 0) - Date.now();
       if (remainingRetry > 0) { retry = window.setTimeout(start, remainingRetry); return; }
       retryAfter.current.delete(key);
@@ -170,6 +171,26 @@ export default function TurnPhaseCoordinator() {
     );
   }
   return null;
+}
+
+/**
+ * A Wolf attack declaration restricts the airspace and publishes its `wolf-attack:<cycle>` ticker
+ * entry in the same session write; every later lift publishes a newer airspace entry. The attack
+ * view that locks this console is a separate document and can arrive after that snapshot, so the
+ * console reads the declaration from the session it already holds (#530). While the cycle's latest
+ * airspace entry is the declaration's, the server's attack hold would refuse the handoff.
+ */
+function declarationHoldsAirspace(session: GameSession | null, turn: number): boolean {
+  const ticker = session?.fleetTicker;
+  if (!ticker) return false;
+  const airspaceEntry = new RegExp(
+    `^(?:airspace:${turn}:(?:restricted|lifted)|wolf-attack:${turn}|wolf-attack-airspace-reopened:${turn})$`);
+  let latest: FleetTickerMessage | undefined;
+  for (const message of [ticker.current, ...ticker.queued, ...ticker.draining]) {
+    if (message?.source === 'automatic' && airspaceEntry.test(message.sourceId ?? '') &&
+      (!latest || message.sequence > latest.sequence)) latest = message;
+  }
+  return latest?.sourceId === `wolf-attack:${turn}`;
 }
 
 /**
