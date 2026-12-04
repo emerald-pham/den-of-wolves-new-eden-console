@@ -565,7 +565,7 @@ describe('the discovery projection of a member held for placement (#654)', () =>
   });
 
   it('gives a placed late joiner their ship\'s part as before', () => {
-    expect(playerDiscoveryProjection(player({ fleetGroupId: 'fleet-2', replacementRoleId: 'shepherd-captain' }),
+    expect(playerDiscoveryProjection(player({ fleetGroupId: 'fleet-2', replacementRoleId: 'rosal-militia-leader' }),
       withParts({ 'fleet-1': 2, 'fleet-2': 7 }), 4, ['shepherd'], reveals, 'newcomer'))
       .toMatchObject({ groupId: 'fleet-2', fleetGroupVesselIds: ['shepherd'], pursuitValue: 7, candidateReveals: reveals });
   });
