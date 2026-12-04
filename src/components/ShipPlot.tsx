@@ -55,6 +55,7 @@ export default function ShipPlot({
   turnPhase,
   localNavigation,
   requireLocalAuthority = false,
+  positionsWithheld = false,
   showGmEffects = true,
   layout = 'ship',
   expanded: controlledExpanded,
@@ -75,6 +76,8 @@ export default function ShipPlot({
   turnPhase?: GameSession['turnPhase'] | undefined;
   localNavigation?: LocalDradisNavigation | undefined;
   requireLocalAuthority?: boolean;
+  /** #645 N8: the member's role ended, so the server gives it no plot; the DRADIS says why. */
+  positionsWithheld?: boolean;
   /** Isolated prepared review surfaces must never expose live GM commands. */
   showGmEffects?: boolean;
   /** GM embeds the same plot in its perspective panel while retaining its own expansion state. */
@@ -224,6 +227,12 @@ export default function ShipPlot({
         aria-label="DRADIS contacts lost during FTL transit"
       >
         DRADIS // CONTACTS LOST // FTL TRANSIT
+      </span>}
+      {aboard && positionsWithheld && requireLocalAuthority && !localNavigation && !jumpInProgress && <span
+        className="ship-plot__jump-status ship-plot__withheld-status"
+        role="status"
+      >
+        No ship positions. Your role no longer serves a ship.
       </span>}
       {aboard ? (
         <>

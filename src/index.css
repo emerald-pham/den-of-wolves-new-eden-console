@@ -4171,6 +4171,13 @@ body {
   transform: translate(-50%, -50%);
 }
 
+/* #645 N8: why an ended role's console DRADIS shows no ship positions. A sentence, so it is set at
+   the 0.75rem label size rather than the decorative 0.58rem DRADIS chrome. */
+.ship-plot__withheld-status {
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .jump-drive__speed-bank span,
   .jump-drive__blind-digits,
