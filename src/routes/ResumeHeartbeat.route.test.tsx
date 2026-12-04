@@ -598,6 +598,9 @@ it.each([
     gaps.forEach((gap, index) => {
       if (index > 0 && gap < 32_000 && index + 1 < gaps.length) expect(gaps[index + 1]).toBeGreaterThanOrEqual(64_000);
     });
+    // SR1 re-check SM2: each paced resume re-arms one answer-started resume, so every step after the first
+    // holds exactly one, 16 s after its paced resume (deterministic with Math.random 0.5).
+    expect(gaps).toEqual([16_000, 16_000, 64_000, 16_000, 64_000]);
   } finally {
     random.mockRestore();
   }
