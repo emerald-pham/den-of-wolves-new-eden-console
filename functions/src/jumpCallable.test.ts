@@ -2361,7 +2361,7 @@ describe('jump refusals during a split fleet\'s pursuit emergency with no readab
     ['no list', undefined, 'offered', true],
     ['a malformed list', ['aegis', 'not-a-ship'], 'offered', false],
     ['a malformed list', ['aegis', 'not-a-ship'], 'offered', true],
-  ] as const)('gives the other part the generic split pause with %s %j (window %s, emergency %s)',
+  ] as const)('gives the other part the generic split pause with %s (stored list %j, window %s, emergency %s)',
     async (_label, storedList, status, emergency) => {
       legacySplitWindow(status, storedList ? [...storedList] : undefined);
       mock.grantedShipId = 'dione';
@@ -2389,6 +2389,50 @@ describe('jump refusals during a split fleet\'s pursuit emergency with no readab
       message: 'Jump actions are paused until pursuit drops below 10. Only the offered emergency jump is allowed.',
     });
     expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  // Risk review S3: a kick on a split fleet can leave a berth whose uid is no longer a member
+  // (#645), so the other part's record does not parse. The readable stored list then names the
+  // paused part, and neither part's lines may change, nor anything be written.
+  describe('when a fleet-group record does not parse (a kicked member\'s berth left behind)', () => {
+    const kickedBerthWindow = () => {
+      legacySplitWindow('offered', ['aegis']);
+      mock.fleetGroups = [
+        { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+        { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'],
+          memberUids: [], memberShipIds: { 'kicked-u2': 'dione' } },
+      ];
+    };
+
+    it.each([false, true])('gives the other part the generic split pause (emergency %s)', async (emergency) => {
+      kickedBerthWindow();
+      mock.grantedShipId = 'dione';
+      const refusal = await jumpShip.run(request({
+        ...data, shipId: 'dione', requestId: `kicked-berth-other-part-${emergency}`,
+        destination: '5143', ...(emergency ? { emergency: true } : {}),
+      })).then(() => undefined, (error: unknown) => error);
+
+      expect(refusal).toMatchObject({
+        code: 'failed-precondition',
+        message: 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.',
+        details: expect.objectContaining({ commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true }),
+      });
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalled();
+    });
+
+    it('still tells the paused part only the offered emergency jump is allowed', async () => {
+      kickedBerthWindow();
+      mock.grantedShipId = 'aegis';
+      await expect(jumpShip.run(request({
+        ...data, requestId: 'kicked-berth-paused-part-plain-jump', destination: '5143',
+      }))).rejects.toMatchObject({
+        code: 'failed-precondition',
+        message: 'Jump actions are paused until pursuit drops below 10. Only the offered emergency jump is allowed.',
+      });
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalled();
+    });
   });
 });
 
