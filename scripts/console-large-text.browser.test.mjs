@@ -4431,3 +4431,60 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// mn3: the facilitator's pursuit emergency window marks the destinations an emergency jump
+// would leave at pursuit 10 in red text that reads at least 4.5:1 on its panel (it was 4.40:1).
+const POLISH_DESTINATIONS = [
+  {coordinate: '0113', pursuitValue: 7}, {coordinate: '0214', pursuitValue: 7}, {coordinate: '0412', pursuitValue: 7},
+  {coordinate: '1107', pursuitValue: 8}, {coordinate: '2104', pursuitValue: 8}, {coordinate: '3311', pursuitValue: 9},
+  {coordinate: '0000', pursuitValue: 10},
+];
+const GM_EMERGENCY_WINDOW = gmState('gm-emergency', ['section[aria-label="Pursuit emergency decision"]'], {navigation: {
+  pursuitGroups: {'fleet-1': 10},
+  pursuitEmergencyWindowAuthority: {type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3,
+    openedAt: STAMP, navigationRevision: 4, groupIds: ['fleet-1']},
+  pursuitEmergencyDestinations: {dione: POLISH_DESTINATIONS, 'refinery-124': POLISH_DESTINATIONS.slice(2),
+    shepherd: POLISH_DESTINATIONS.slice(1, 5)},
+  shipJumpStates: {shepherd: {emergencyJumpUsed: true}}}});
+
+// The lowest contrast of each matching label's colour against what is painted under it, read
+// with the label's own text hidden.
+async function labelContrasts(page, selector) {
+  const labels = await page.evaluate((selector) => [...document.querySelectorAll(selector)]
+    .filter((label) => label.getBoundingClientRect().width > 2)
+    .map((label, index) => {
+      label.dataset.contrastProbe = String(index);
+      const box = label.getBoundingClientRect();
+      return {index, text: label.textContent.trim(), color: getComputedStyle(label).color,
+        clip: {x: box.left + scrollX, y: box.top + scrollY, width: Math.max(1, box.width), height: Math.max(1, box.height)}};
+    }), selector);
+  const results = [];
+  for (const label of labels) {
+    const [r, g, b] = label.color.replace(/^color\(srgb/, '').match(/[\d.]+/g).slice(0, 3)
+      .map((value) => Number(value) * (label.color.startsWith('color(srgb') ? 255 : 1));
+    await page.evaluate((index) => { document.querySelector(`[data-contrast-probe="${index}"]`).style.color = 'transparent'; }, label.index);
+    const pixels = decodePng(await page.screenshot({clip: label.clip, fullPage: true}));
+    await page.evaluate((index) => { document.querySelector(`[data-contrast-probe="${index}"]`).style.color = ''; }, label.index);
+    results.push({text: label.text, color: label.color, lowest: Math.min(...pixels.map((pixel) => contrast([r, g, b], pixel)))});
+  }
+  return results;
+}
+
+test('the facilitator\'s pursuit emergency window shows its pursuit 10 destinations in red text that reads at least 4.5:1 (#617)', async () => {
+  const problems = [];
+  let checked = 0;
+  for (const rootFontSize of ['16px', '32px']) {
+    await withConsolePage(GM_EMERGENCY_WINDOW, PHONE, async (page) => {
+      await applyLiveState(page, GM_EMERGENCY_WINDOW.live);
+      const window = page.locator('section[aria-label="Pursuit emergency decision"]');
+      await window.waitFor({state: 'visible', timeout: 10_000});
+      await window.screenshot({path: `${EVIDENCE}/gm-emergency-window-390-root${parseInt(rootFontSize, 10)}.png`});
+      for (const label of await labelContrasts(page, '.emergency-destinations__row[data-at-limit="true"] dt')) {
+        checked += 1;
+        if (label.lowest < MIN_TEXT_CONTRAST) problems.push(`${rootFontSize}: "${label.text}" in ${label.color} reaches ${label.lowest.toFixed(2)}:1`);
+      }
+    }, {rootFontSize});
+  }
+  assert.ok(checked > 0, 'the window shows a pursuit 10 label');
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
