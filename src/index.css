@@ -4191,6 +4191,15 @@ body {
   pointer-events: none;
 }
 
+/* Ticket 645 (F5): compact, the short reason keeps above the Zoom control at 320px and 200% text. */
+.ship-plot[data-expanded='false'] .ship-plot__withheld-status {
+  top: 0.4rem;
+  right: 0.5rem;
+  left: 0.5rem;
+  padding: 0.2rem 0.35rem;
+  line-height: 1.3;
+}
+
 /* Expanded, Close DRADIS holds the top corner: the reason takes the coordinate readout's place
    under it, across the plot. */
 .ship-plot[data-expanded='true'] .ship-plot__withheld-status {

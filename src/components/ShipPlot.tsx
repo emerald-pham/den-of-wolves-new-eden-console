@@ -179,8 +179,13 @@ export default function ShipPlot({
   // why, rather than call an empty plot around the console ship a local plot (645-SP-O2).
   const viewerOutsidePlot = requireLocalAuthority && !!localNavigation &&
     !localNavigation.ships.some(s => s.shipId === effectiveViewerId && s.fleetGroupId === localNavigation.groupId);
-  const dradisReason = withheldReason ? 'No ship positions. Your role no longer serves a ship.'
-    : viewerOutsidePlot ? `Local fix unavailable. The ${viewer?.name ?? 'AEGIS'} is not in your part of the fleet.`
+  // #645 review F5: the compact widget gives the reason in short form, clear of Zoom; expanded, in full.
+  const viewerName = viewer?.name ?? 'AEGIS';
+  const dradisReason = withheldReason
+    ? (expanded ? 'No ship positions. Your role no longer serves a ship.' : 'No positions. Your role serves no ship.')
+    : viewerOutsidePlot
+      ? (expanded ? `Local fix unavailable. The ${viewerName} is not in your part of the fleet.`
+        : `No local fix. The ${viewerName} is not in your part.`)
       : undefined;
   const viewerOrigin = fleetOriginFor(effectiveViewerId);
   const jumpInProgress = jumpTransitionId === jumpTransition?.id;
