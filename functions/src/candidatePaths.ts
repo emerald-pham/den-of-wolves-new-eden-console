@@ -49,19 +49,21 @@ export interface CandidateSiteState {
  * #669, risk review 669 S1: the one switch for writing per-part candidate
  * revisions, and a two-phase rollout.
  *
- * 0.5.95 ships it OFF. Every 0.5.95 callable reads and checks a
- * `partRevisions` record if one exists, but nothing writes one, so 0.5.95
- * behaves exactly as the base, and a mix of 0.5.94 and 0.5.95 instances in a
- * deploy or rollback window computes the same number from the same state.
+ * 0.5.95 shipped it OFF. Every 0.5.95 callable reads and checks a
+ * `partRevisions` record if one exists, but writes none, so 0.5.95 behaved
+ * exactly as the base, and a mix of 0.5.94 and 0.5.95 instances in a deploy
+ * or rollback window computed the same number from the same state.
  *
- * The follow-up release after 0.5.95 (0.5.96 or later, once 0.5.95 is live
- * everywhere) turns it ON. From that release on, roll back no further than
- * 0.5.95: a build before 0.5.95 checks the session-wide revision directly and
- * would disagree with the per-part reads (S1).
+ * #669 phase 2 turns it ON, in a release deployed only after 0.5.95 is live
+ * everywhere, never in the same deploy. A mix of that release and 0.5.95
+ * computes every number from the stored record the same way. From this
+ * release on, 0.5.95 is the rollback floor: a build before 0.5.95 checks the
+ * session-wide revision directly and would disagree with the per-part reads,
+ * stalling a split fleet's Ring work in the window (S1).
  *
- * Tests turn it on only through `createCandidateCallables`' `partRevisionWrites`.
+ * Tests set it explicitly only through `createCandidateCallables`' `partRevisionWrites`.
  */
-export const CANDIDATE_PART_REVISION_WRITES = false;
+export const CANDIDATE_PART_REVISION_WRITES = true;
 
 /**
  * #669: each part of a split fleet keeps its own candidate revision, so a
@@ -194,7 +196,7 @@ export function candidatePartRevision(state: CandidateState, groupId: string): n
 /**
  * #669: one part's commit advances the session-wide revision. With per-part
  * writes on it also advances that part's own revision and no other part's;
- * with them off (0.5.95) it does exactly what the base does, and a record left
+ * with them off (as 0.5.95 shipped) it does exactly what the base does, and a record left
  * by a writing build stays behind, so every part reads the session-wide revision.
  */
 export function advanceCandidatePartRevision(state: CandidateState, groupId: string,

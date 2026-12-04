@@ -154,6 +154,9 @@ describe('Y1 Ring passage recovery under Firestore emulator contention', () => {
 describe('#669 split-fleet Ring contention in the Firestore emulator', () => {
   const partHandlers = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
     requireShipAuthority: async () => undefined, serverTimestamp: () => FieldValue.serverTimestamp(), partRevisionWrites: true });
+  /** 0.5.95 as deployed, with the write gate off; the default `handlers` follow the release's gate. */
+  const offHandlers = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
+    requireShipAuthority: async () => undefined, serverTimestamp: () => FieldValue.serverTimestamp(), partRevisionWrites: false });
   type CandidateHandlers = typeof handlers;
   const ACTOR: Record<string, { uid: string; groupId: string; shipId: string }> = {
     A1: { uid: 'admiral', groupId: 'fleet-1', shipId: 'aegis' },
@@ -217,9 +220,9 @@ describe('#669 split-fleet Ring contention in the Firestore emulator', () => {
   });
 
   it('with per-part writes off, as 0.5.95 ships, commits one of three racers across both parts and writes no per-part record', async () => {
-    const reads = [await readAs(handlers, 'A1'), await readAs(handlers, 'A2'), await readAs(handlers, 'B1')];
+    const reads = [await readAs(offHandlers, 'A1'), await readAs(offHandlers, 'A2'), await readAs(offHandlers, 'B1')];
     expect(reads).toEqual([3, 3, 3]);
-    const outcomes = await Promise.all([contribute(handlers, 'A1', 3), contribute(handlers, 'A2', 3), contribute(handlers, 'B1', 3)]);
+    const outcomes = await Promise.all([contribute(offHandlers, 'A1', 3), contribute(offHandlers, 'A2', 3), contribute(offHandlers, 'B1', 3)]);
 
     expect(outcomes.filter(outcome => outcome.kind === 'resolved')).toEqual([
       { kind: 'resolved', value: expect.objectContaining({ status: 'committed', revision: 4 }) }]);
@@ -227,6 +230,6 @@ describe('#669 split-fleet Ring contention in the Firestore emulator', () => {
     const stored = (await read('serverState/candidates'))!;
     expect(stored.revision).toBe(4);
     expect(stored).not.toHaveProperty('partRevisions');
-    expect([await readAs(handlers, 'A1'), await readAs(handlers, 'B1')]).toEqual([4, 4]);
+    expect([await readAs(offHandlers, 'A1'), await readAs(offHandlers, 'B1')]).toEqual([4, 4]);
   });
 });
