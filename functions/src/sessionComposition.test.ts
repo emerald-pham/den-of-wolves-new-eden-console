@@ -1763,3 +1763,49 @@ describe('#645 kicking a role holder in a started game', () => {
     }
   });
 });
+
+// #645 (risk review S2): a berth must also name a ship of its group. Narrowing the roster in
+// casting drops a ship from the group; a berth stored on that ship must go with it, or every
+// later join, setup and start parses an unreadable group and the session can never start.
+describe('#645 narrowing the roster after a berth was stored on a dropped ship', () => {
+  beforeEach(() => mock.reset());
+
+  it('keeps the fleet group readable, so the next player can still join', async () => {
+    const ownerUid = 'narrow-owner';
+    const created = await createSession.run(request({
+      requestId: 'narrow-create', playerCount: 12, expansion: 'base', capybaraEnabled: true,
+    }, ownerUid));
+    const sessionId = (created.session as Record<string, unknown>).id as string;
+    const joinCode = (created.session as Record<string, unknown>).joinCode as string;
+    await joinSession.run(request({ joinCode, displayName: 'Owner' }, ownerUid));
+    await elevateToGm.run(request({ sessionId, targetUid: ownerUid }, ownerUid));
+    await loginGmAccess.run(request({ password: 'bananasplit' }, ownerUid));
+    await claimGmInstance.run(request({
+      sessionId, instanceId: 'narrow-bridge', name: 'Narrow bridge', deviceLabel: 'Test',
+    }, ownerUid));
+    await confirmSetup.run(request({
+      sessionId, instanceId: 'narrow-bridge', requestId: 'narrow-confirm-12', expectedSetupRevision: 0,
+      playerCount: 12, chartId: 'A', expansion: 'base', turnLimit: 8, dioneEnabled: true, capybaraEnabled: true,
+      activeRoleIds: recommendedRoleIds(12),
+    }, ownerUid));
+    await joinSession.run(request({ joinCode, displayName: 'Dione President' }, 'narrow-p1'));
+    await assignRole.run(request({
+      sessionId, instanceId: 'narrow-bridge', requestId: 'narrow-assign', targetUid: 'narrow-p1', roleId: 'dione-president',
+    }, ownerUid));
+    await joinSession.run(request({ joinCode, displayName: 'Second' }, 'narrow-p2'));
+    const groupPath = `sessions/${sessionId}/fleetGroups/fleet-1`;
+    expect((read(groupPath) as StoredDocument).memberShipIds).toMatchObject({ 'narrow-p1': 'dione' });
+
+    await confirmSetup.run(request({
+      sessionId, instanceId: 'narrow-bridge', requestId: 'narrow-confirm-11',
+      expectedSetupRevision: (read(`sessions/${sessionId}`) as StoredDocument).setupRevision as number,
+      playerCount: 11, chartId: 'A', expansion: 'base', turnLimit: 8, dioneEnabled: false, capybaraEnabled: true,
+      activeRoleIds: recommendedRoleIds(11),
+    }, ownerUid));
+    const narrowed = read(groupPath) as StoredDocument;
+    expect(narrowed.vesselIds).not.toContain('dione');
+    expect(Object.values((narrowed.memberShipIds ?? {}) as Record<string, string>)).not.toContain('dione');
+
+    await expect(joinSession.run(request({ joinCode, displayName: 'Third' }, 'narrow-p3'))).resolves.toBeDefined();
+  });
+});
