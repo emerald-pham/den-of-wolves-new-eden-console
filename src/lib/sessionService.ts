@@ -107,6 +107,7 @@ import { attackTimerInterventionPhase, type WolfAttackTimerIntervention } from '
 import {
   commandErrorCode,
   isRateLimitedCommandError,
+  GM_ACCESS_PASSWORD_REFUSED_REASON,
   normalizeCommandError,
 } from './commandErrors';
 
@@ -3176,7 +3177,12 @@ export async function loginGmAccess(password: string): Promise<CommandDispositio
     }
     useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now());
     return 'applied';
-  } catch (cause) {
+  } catch (caught) {
+    // loginGmAccess refuses a wrong password, and only that, with permission-denied (#666 n9, N9):
+    // tag it so the hold and Settings say plainly that the password was not accepted.
+    const cause = (errorCode(caught) ?? '').replace(/^functions\//, '') === 'permission-denied'
+      ? Object.assign(new Error('GM access password refused.', {cause: caught}),
+        {code: 'permission-denied', details: {reason: GM_ACCESS_PASSWORD_REFUSED_REASON}}) : caught;
     useSessionStore.getState().setCommunicationError(interception(cause));
     throw cause;
   }
