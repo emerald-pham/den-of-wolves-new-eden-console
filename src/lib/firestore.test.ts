@@ -2697,6 +2697,82 @@ it('opens no further listen when the Press holder\'s restarted listen after the 
   }
 });
 
+// #671: a Press holder who was disconnected when the game started is not dealt
+// the brief then; the server deals it when they next open the Press console. That
+// deal changes nothing the listener watches, so the Press claim that dealt it
+// reopens a refused own-brief listen, once per claim.
+function refusedAfterTheStart(onRoleBrief: ReturnType<typeof vi.fn>, onError: ReturnType<typeof vi.fn>,
+    listeners: ReturnType<typeof captureBriefListeners>, fields: Record<string, unknown>) {
+  const { latest } = listeners;
+  const stop = subscribeBriefOnly(onRoleBrief, onError);
+  latest('sessions/s1')?.next(pressSessionSnapshot('lobby', 100));
+  listeners.player(fields);
+  latest('sessions/s1/roleBriefs/u1')?.fail({ code: 'permission-denied' });
+  // The start deals nothing to a holder it did not see connected, so the restarted listen is refused too.
+  latest('sessions/s1')?.next(pressSessionSnapshot('active', 101));
+  latest('sessions/s1/roleBriefs/u1')?.fail({ code: 'permission-denied' });
+  return stop;
+}
+
+it('delivers a Press holder\'s brief dealt when they open the Press console after missing the start, without a reload', async () => {
+  const { reopenRoleBriefAfterPressClaim } = await import('./firestore');
+  const listeners = captureBriefListeners();
+  const { all, latest, brief, restoreDoc } = listeners;
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onRoleBrief = vi.fn();
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    stop = refusedAfterTheStart(onRoleBrief, onError, listeners, { assignedRoleId: null, activeConsoleRoleId: 'press-officer' });
+    const listens = all(briefPath).length;
+
+    // Opening the Press console deals the brief; the accepted claim reopens the listen once.
+    reopenRoleBriefAfterPressClaim();
+    expect(all(briefPath).length).toBe(listens + 1);
+    latest(briefPath)?.next(brief('press-officer', 'Press Officer'));
+    expect(onRoleBrief).toHaveBeenLastCalledWith(expect.objectContaining({
+      assignmentUid: 'u1', roleId: 'press-officer',
+    }));
+
+    // A later claim while the listen is live opens nothing.
+    reopenRoleBriefAfterPressClaim();
+    expect(all(briefPath).length).toBe(listens + 1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
+it('opens no brief listen on a Press claim for a player with no brief assignment, and does not loop on a refusal', async () => {
+  const { reopenRoleBriefAfterPressClaim } = await import('./firestore');
+  const listeners = captureBriefListeners();
+  const { all, latest, restoreDoc } = listeners;
+  const briefPath = 'sessions/s1/roleBriefs/u1';
+  const onError = vi.fn();
+  let stop: () => void = () => undefined;
+  try {
+    // An uncast player off the Press console has no brief to wait for.
+    stop = refusedAfterTheStart(vi.fn(), onError, listeners, { assignedRoleId: null, activeConsoleRoleId: null });
+    const uncastListens = all(briefPath).length;
+    reopenRoleBriefAfterPressClaim();
+    expect(all(briefPath).length).toBe(uncastListens);
+    stop();
+
+    // A holder whose reopened listen is refused again (nothing was dealt) waits for the next claim.
+    stop = refusedAfterTheStart(vi.fn(), onError, listeners, { assignedRoleId: null, activeConsoleRoleId: 'press-officer' });
+    const listens = all(briefPath).length;
+    reopenRoleBriefAfterPressClaim();
+    latest(briefPath)?.fail({ code: 'permission-denied' });
+    latest('sessions/s1')?.next(pressSessionSnapshot('active', 102));
+    listeners.player({ assignedRoleId: null, activeConsoleRoleId: 'press-officer', lastSeenAt: 'later' });
+    expect(all(briefPath).length).toBe(listens + 1);
+  } finally {
+    stop();
+    restoreDoc();
+  }
+});
+
 // #671 review S1: a real Press holder is a member, so the session (and the
 // start of play) reaches them only through the current-member read feed.
 function pressMemberFeed() {
