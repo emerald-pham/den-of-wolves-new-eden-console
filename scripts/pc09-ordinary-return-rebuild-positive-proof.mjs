@@ -84,12 +84,23 @@ function sanitizeDiagnosticText(value) {
   return String(value).replace(/https?:\/\/[^\s"'<>]+/g, url => sanitizeEndpoint(url))
     .replace(/\/sessions\/[^/?\s]+/g, '/sessions/<redacted>');
 }
+// The action log is declared after the browsers join, so an early refusal reads no step.
+function lastActionName() {
+  try { return actions.at(-1)?.name ?? null; } catch { return null; }
+}
 function observeBrowserPage(page, actor) {
   page.on('response', response => {
     if (response.status() < 400) return;
     const request = response.request();
-    browserHttpErrors.push({ actor, status: response.status(), method: request.method(),
-      resourceType: request.resourceType(), endpoint: sanitizeEndpoint(response.url()) });
+    const row = { actor, status: response.status(), method: request.method(),
+      resourceType: request.resourceType(), endpoint: sanitizeEndpoint(response.url()),
+      // #530: which runner step the refusal followed, and the callable's own refusal.
+      afterAction: lastActionName() };
+    browserHttpErrors.push(row);
+    response.json().then(body => {
+      if (body?.error) row.callableError = { status: String(body.error.status ?? ''),
+        message: sanitizeDiagnosticText(body.error.message ?? '') };
+    }, () => {});
   });
   page.on('requestfailed', request => browserRequestFailures.push({ actor, method: request.method(),
     resourceType: request.resourceType(), endpoint: sanitizeEndpoint(request.url()),
