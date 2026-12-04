@@ -5507,6 +5507,17 @@ describe('every ship of a caught part can take its own emergency jump in one off
       expect(gmView?.pursuitEmergencyWindow).not.toHaveProperty('heldAtLimitShipIds');
     });
 
+    // Re-review R1 (native P6): the AEGIS jumps seven out, so the part is at 3 with credit 7; the Dione then
+    // jumps to the Level 5 Planet and is held at 10. The facilitator must still see the Dione at 10, beside
+    // the Icebreaker, rather than its distance-based 3 + 7 - 4 = 6.
+    it('order P6: keeps the held Dione in the facilitator\'s list of ships at 10 beside the Icebreaker', async () => {
+      const outcomes = await playEmergencyJumps([['aegis', '1836'], ['dione', '6964']]);
+      expect(outcomes).toEqual([undefined, undefined]);
+      const gmView = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/gmDiscovery/current')?.[1] as
+        { pursuitEmergencyDestinations?: Record<string, unknown> } | undefined;
+      expect(Object.keys(gmView?.pursuitEmergencyDestinations ?? {}).sort()).toEqual(['dione', 'icebreaker']);
+    });
+
     it('order P3: the Dione goes to the Level 5 Planet first, then the AEGIS and the Icebreaker seven systems out', async () => {
       const outcomes = await playEmergencyJumps([['dione', '6964'], ['aegis', '1836'], ['icebreaker', '1836']]);
       expect(outcomes.slice(0, 2)).toEqual([undefined, undefined]);
