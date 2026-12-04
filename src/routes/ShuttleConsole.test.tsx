@@ -712,7 +712,8 @@ it('lets a non-GM Press holder release authority through a keyboard return', asy
     </MemoryRouter>,
   );
 
-  const back = screen.getByRole('button', { name: /back to independent stations/i });
+  // #671: the release control says plainly that it releases the Press.
+  const back = screen.getByRole('button', { name: 'Release the Press' });
   back.focus();
   expect(back).toHaveFocus();
   await user.keyboard('{Enter}');
