@@ -724,3 +724,52 @@ describe('the pursuit site rule in the reader\'s own discovery projection (#655)
       .not.toHaveProperty('pursuitSiteRule');
   });
 });
+
+// #665: a ship left in the caught system at pursuit 10 sees, for each system an emergency
+// jump can reach, the pursuit that jump would leave it at. Only its own ship's list reaches
+// a member, and the Level 5 Planet's "no reduction" shows only where the ship already knows
+// that system (the player chart is unlabelled).
+describe('emergency jump destinations in a member projection (#665)', () => {
+  // The AEGIS took its emergency jump one system out; the Dione and the Icebreaker are still at 0000.
+  const caught = navigationState({
+    shipGalacticCoordinates: { aegis: '5143', dione: '0000', icebreaker: '0000', shepherd: '1413' },
+    pursuitGroups: { 'fleet-1': 9, 'fleet-2': 4 },
+  }, ['aegis', 'dione', 'icebreaker', 'shepherd']);
+  const partShips = ['aegis', 'dione', 'icebreaker'];
+  const expectedFromStart = [
+    ['5143', 9], ['1413', 9], ['9997', 8], ['6837', 8], ['0488', 8], ['6931', 7], ['4454', 7],
+    ['4753', 6], ['1096', 6], ['6964', 6], ['2580', 5], ['3068', 5], ['0853', 5], ['6943', 5],
+    ['6798', 4], ['8378', 4], ['1964', 4], ['1380', 3], ['1836', 3], ['0408', 3], ['4888', 3],
+  ].map(([coordinate, pursuitValue]) => ({ coordinate, pursuitValue }));
+
+  it('lists every reachable system with the pursuit it would leave a ship still in the caught system', () => {
+    const dione = playerDiscoveryProjection(
+      player({ fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain' }), caught, 3, partShips,
+      undefined, 'u-dione', undefined, 'A',
+    );
+    expect(dione.emergencyJumpDestinations).toEqual(expectedFromStart);
+  });
+
+  it('applies the Level 5 Planet only where the ship already knows that system', () => {
+    const scouted = recordScoutedCoordinateForShip(caught, 'dione', '6964');
+    const dione = playerDiscoveryProjection(
+      player({ fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain' }), scouted, 3, partShips,
+      undefined, 'u-dione', undefined, 'A',
+    );
+    // Chart A's Level 5 Planet is 6964: the jump does not reduce the part's pursuit of 9.
+    expect(dione.emergencyJumpDestinations).toContainEqual({ coordinate: '6964', pursuitValue: 9 });
+  });
+
+  it('gives no list to a ship that is no longer at pursuit 10, or to a member of another part', () => {
+    const aegis = playerDiscoveryProjection(
+      player({ fleetGroupId: 'fleet-1', assignedRoleId: 'admiral' }), caught, 3, partShips,
+      undefined, 'u-aegis', undefined, 'A',
+    );
+    const shepherd = playerDiscoveryProjection(
+      player({ fleetGroupId: 'fleet-2', assignedRoleId: 'shepherd-captain' }), caught, 3, ['shepherd'],
+      undefined, 'u-shepherd', undefined, 'A',
+    );
+    expect(aegis).not.toHaveProperty('emergencyJumpDestinations');
+    expect(shepherd).not.toHaveProperty('emergencyJumpDestinations');
+  });
+});

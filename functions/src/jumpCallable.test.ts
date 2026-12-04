@@ -5297,3 +5297,188 @@ describe('ship counter callables refuse a former member before the active-vessel
       expect(mock.set).not.toHaveBeenCalled();
     });
 });
+
+// #665: the rules give each ship one emergency jump per game when pursuit reaches 10.
+// While the facilitator's offer stands, every ship of the caught part that is still in
+// the caught system can take its own, in any order. One ship's jump moves the part's
+// furthest ship, but a ship left in the caught system is still at pursuit 10, so the
+// window stays open for it until it jumps or the window resolves.
+describe('every ship of a caught part can take its own emergency jump in one offered window (#665)', () => {
+  const offeredWindow = (navigationRevision: number, status: 'offered' | 'awaiting-gm-decision' = 'offered') => ({
+    type: 'pursuit-emergency-window', status, cycle: 1,
+    navigationRevision, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+  });
+  const caughtPart = () => {
+    mock.activeVesselIds = ['aegis', 'dione', 'icebreaker'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione', 'icebreaker'], memberUids: ['u1'] }];
+    mock.charges = [];
+    mock.dioneCharges = [];
+    mock.icebreakerCharges = [];
+    mock.pursuitGroups = { 'fleet-1': 10 };
+    mock.pursuitEmergencyWindow = offeredWindow(0);
+  };
+  /** The part after the AEGIS took its emergency jump one system out (pursuit 10 → 9). */
+  const afterAegisJumped = () => {
+    caughtPart();
+    mock.coordinate = '5143';
+    mock.jumpStates = { aegis: { lastJumpTurn: 1, emergencyJumpUsed: true } };
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.navigationRevision = 1;
+    mock.pursuitEmergencyWindow = offeredWindow(1);
+  };
+  const protectedNavigation = () => mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/serverState/navigation')?.[1] as Record<string, unknown> | undefined;
+
+  it('keeps the offered window open for the ships still in the caught system after the first ship jumps', async () => {
+    caughtPart();
+
+    const reply = await jumpShip.run(vesselRequest({
+      ...data, requestId: 'first-of-part', destination: '5143', emergency: true,
+    }));
+
+    expect(reply).toMatchObject({ status: 'jumped', emergency: true, shipId: 'aegis', destination: '5143',
+      pursuitEmergencyWindow: { status: 'offered', cycle: 1 } });
+    expect(reply).not.toHaveProperty('pursuitEmergencyWindowCleared');
+    expect(reply).not.toHaveProperty('gameOutcome');
+    expect(protectedNavigation()).toMatchObject({ pursuitGroups: { 'fleet-1': 9 },
+      pursuitEmergencyWindow: { status: 'offered', navigationRevision: 1, groupIds: ['fleet-1'] } });
+  });
+
+  it('lets the second and third ships of the part take their own emergency jumps in the same window', async () => {
+    afterAegisJumped();
+    mock.grantedShipId = 'dione';
+
+    const second = await jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'second-of-part', destination: '5143', emergency: true,
+    }));
+    expect(second).toMatchObject({ status: 'jumped', emergency: true, shipId: 'dione', destination: '5143',
+      pursuitEmergencyWindow: { status: 'offered', cycle: 1 } });
+    expect(second).not.toHaveProperty('gameOutcome');
+
+    // The Icebreaker is the last ship left in the caught system.
+    mock.coordinates = { dione: '5143' };
+    mock.jumpStates = { ...mock.jumpStates, dione: { lastJumpTurn: 1, emergencyJumpUsed: true } };
+    mock.navigationRevision = 2;
+    mock.pursuitEmergencyWindow = offeredWindow(2);
+    mock.grantedShipId = 'icebreaker';
+    mock.set.mockClear();
+    mock.update.mockClear();
+
+    const third = await jumpShip.run(vesselRequest({
+      ...data, shipId: 'icebreaker', requestId: 'third-of-part', destination: '9997', emergency: true,
+    }));
+    expect(third).toMatchObject({ status: 'jumped', emergency: true, shipId: 'icebreaker', destination: '9997',
+      pursuitEmergencyWindowCleared: true });
+    expect(third).not.toHaveProperty('gameOutcome');
+    // The Icebreaker is the part's furthest ship, two systems out: 10 - 2 = 8.
+    expect(protectedNavigation()).toMatchObject({ pursuitGroups: { 'fleet-1': 8 } });
+    expect(protectedNavigation()).not.toHaveProperty('pursuitEmergencyWindow');
+  });
+
+  it('still refuses a ship that already used its emergency jump', async () => {
+    afterAegisJumped();
+    await expect(jumpShip.run(vesselRequest({
+      ...data, requestId: 'aegis-again', destination: '9997', emergency: true,
+    }))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a ship of the part that is not in the caught system', async () => {
+    caughtPart();
+    // The Dione is two systems out, so the part's pursuit credits it: the AEGIS and the
+    // Icebreaker, at the start, are at 10, and the Dione is at 8.
+    mock.coordinates = { dione: '9997' };
+    mock.pursuitGroups = { 'fleet-1': 8 };
+    mock.grantedShipId = 'dione';
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-not-caught', destination: '6931', emergency: true,
+    }))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('still refuses the wrong actor, a stale window and a decision that is not yet an offer', async () => {
+    afterAegisJumped();
+    // The facilitator's console grant is for the AEGIS, not the Dione.
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-wrong-grant', destination: '5143', emergency: true,
+    }))).rejects.toMatchObject({ code: 'permission-denied' });
+
+    mock.grantedShipId = 'dione';
+    mock.pursuitEmergencyWindow = offeredWindow(0);
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-stale-window', destination: '5143', emergency: true,
+    }))).rejects.toMatchObject({ code: 'failed-precondition', details: expect.objectContaining({ commandError: 'stale-revision' }) });
+
+    mock.pursuitEmergencyWindow = offeredWindow(1);
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-stale-revision', destination: '5143', emergency: true,
+      expectedRevision: 4,
+    }))).resolves.toMatchObject({ status: 'stale', shipId: 'dione' });
+
+    mock.pursuitEmergencyWindow = offeredWindow(1, 'awaiting-gm-decision');
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-before-offer', destination: '5143', emergency: true,
+    }))).rejects.toMatchObject({ code: 'failed-precondition',
+      message: 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  // The rules end the game when pursuit reaches 10 and no emergency jump is taken. Whether one
+  // caught part ends the whole game is an open owner question, so ships still in the caught
+  // system when the window resolves keep today's fail-closed outcome: the game ends in failure.
+  it('ends the game in failure when the facilitator ends the window with ships still in the caught system', async () => {
+    afterAegisJumped();
+    const decline = await advanceTurn.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'decline-with-ships-left', expectedTurn: 1,
+      overridePhaseTimer: true, pursuitEmergencyDecision: 'decline', expectedPursuitNavigationRevision: 1,
+    }));
+    expect(decline).toMatchObject({ phase: 'failure',
+      gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 1, navigationRevision: 1 } });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      phase: 'failure', pursuitEmergencyWindow: 'delete-field' }));
+  });
+
+  it('ends the game in failure when the last eligible ship jumps and a ship that cannot jump is left in the caught system', async () => {
+    afterAegisJumped();
+    // The Icebreaker spent its emergency jump earlier in the game.
+    mock.jumpStates = { ...mock.jumpStates, icebreaker: { emergencyJumpUsed: true } };
+    mock.grantedShipId = 'dione';
+
+    const reply = await jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'last-eligible-of-part', destination: '5143', emergency: true,
+    }));
+
+    expect(reply).toMatchObject({ status: 'jumped', shipId: 'dione',
+      gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 1 } });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      phase: 'failure', gameOutcome: expect.objectContaining({ cause: 'pursuit-limit' }) }));
+  });
+});
+
+// #665: the facilitator's emergency window shows, for each ship still at pursuit 10, the
+// pursuit each destination would leave it at. The facilitator holds the labelled chart.
+it('gives the facilitator each caught ship\'s emergency destinations after a ship of its part jumped (#665)', async () => {
+  mock.activeVesselIds = ['aegis', 'dione', 'icebreaker'];
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione', 'icebreaker'], memberUids: ['u1'] }];
+  mock.charges = [];
+  mock.pursuitGroups = { 'fleet-1': 10 };
+  mock.pursuitEmergencyWindow = {
+    type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+    navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+  };
+
+  await jumpShip.run(vesselRequest({ ...data, requestId: 'first-of-part-gm-view', destination: '5143', emergency: true }));
+
+  const gmView = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/gmDiscovery/current')?.[1] as
+    { pursuitEmergencyDestinations?: Record<string, Array<{ coordinate: string; pursuitValue: number }>> } | undefined;
+  expect(Object.keys(gmView?.pursuitEmergencyDestinations ?? {}).sort()).toEqual(['dione', 'icebreaker']);
+  expect(gmView?.pursuitEmergencyDestinations?.dione).toHaveLength(21);
+  expect(gmView?.pursuitEmergencyDestinations?.dione).toEqual(expect.arrayContaining([
+    { coordinate: '5143', pursuitValue: 9 }, { coordinate: '1836', pursuitValue: 3 },
+    // Chart A's Level 5 Planet: the jump does not reduce the part's pursuit.
+    { coordinate: '6964', pursuitValue: 9 },
+  ]));
+});
