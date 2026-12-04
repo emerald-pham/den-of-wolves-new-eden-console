@@ -1060,7 +1060,7 @@ describe('An ended role reads no part\'s candidate workspace (#645)', () => {
       memberUids: ['admiral', 'captain', 'gm', 'ended'] });
 
     const outcome = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'ended'))
-      .then(workspace => ({ read: workspace }), (error: { code: string; message: string }) => error);
+      .then((workspace: unknown) => ({ read: workspace }), (error: { code: string; message: string }) => error);
 
     expect(outcome).toMatchObject({ code: 'permission-denied' });
     expect(JSON.stringify(outcome)).not.toMatch(new RegExp(`${RING}|${RING_TITLE}|aegis|shepherd`, 'i'));

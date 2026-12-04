@@ -1163,7 +1163,7 @@ describe('An ended role reads no part\'s Deep Nebula workspace (#645)', () => {
     seedEnded(fields);
 
     const outcome = await getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'ended-1'))
-      .then(workspace => ({ read: workspace }), (error: { code: string; message: string }) => error);
+      .then((workspace: unknown) => ({ read: workspace }), (error: { code: string; message: string }) => error);
 
     expect(outcome).toMatchObject({ code: 'permission-denied' });
     expect(JSON.stringify(outcome)).not.toMatch(new RegExp(`${NEBULA}|aegis|dione`, 'i'));
