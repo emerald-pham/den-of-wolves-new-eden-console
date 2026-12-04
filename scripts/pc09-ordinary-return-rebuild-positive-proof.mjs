@@ -783,7 +783,20 @@ async function resolveFollowupAttack(turn, { commander, captain, wing, eo, ace }
     expectedRevision: cnc.revision });
   const laterRanges = [];
   for (const range of ['long-range', 'medium-range', 'short-range']) {
-    await until(state => state?.currentStep === range, `cycle ${turn} ${range}`);
+    const reached = await until(state => state?.currentStep === range || state?.rangeDecisions?.[range],
+      `cycle ${turn} ${range}`);
+    // #530: when the first attack's dice damaged every AEGIS weapon for this range, its reactor
+    // cannot charge one, no one has a choice, and the server resolves the range at once.
+    const automatic = reached.currentStep !== range ? reached.rangeDecisions[range] : undefined;
+    if (automatic) {
+      assert.equal(automatic.actorUid, 'server', `The cycle ${turn} ${range} decision is the server's own.`);
+      assert.ok(['auto-passed', 'auto-resolved', 'unavailable'].includes(automatic.status),
+        `The cycle ${turn} ${range} decision is automatic: ${automatic.status}.`);
+      assert.deepEqual(automatic.weaponActionIds ?? [], [], 'An automatic range fires no AEGIS weapon.');
+      const damaged = (await session.get()).get('shipDamage')?.aegis?.damagedSystemIds ?? [];
+      laterRanges.push({ range, automatic: automatic.status, aegisDamagedSystemIds: damaged });
+      continue;
+    }
     if (range === 'short-range') {
       await commitShortAceLoss({ turn, wing, ace, expectedCountBefore: 3 });
     }
