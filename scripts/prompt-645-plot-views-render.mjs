@@ -45,8 +45,11 @@ const STAMP = '2026-12-04T12:00:00.000Z';
 const ENGINE = process.env.PROMPT_645_ENGINE === 'webkit' ? 'webkit' : 'chromium';
 const aboardCopy = (ship) => 'You are aboard the Shepherd, so this chart and ship log show the Shepherd. ' +
   `The ${ship} is in another part of the fleet.`;
-const DRADIS_COPY = 'No ship positions. Your role no longer serves a ship.';
-const noFixCopy = (ship) => `Local fix unavailable. The ${ship} is not in your part of the fleet.`;
+// Review F5: the compact DRADIS gives each reason in short form, clear of Zoom; expanded, the full sentence.
+const DRADIS_COPY = { compact: 'No positions. Your role serves no ship.',
+  expanded: 'No ship positions. Your role no longer serves a ship.' };
+const noFixCopy = (ship) => ({ compact: `No local fix. The ${ship} is not in your part.`,
+  expanded: `Local fix unavailable. The ${ship} is not in your part of the fleet.` });
 
 async function freePort() {
   const server = createServer();
@@ -266,6 +269,7 @@ async function checkDradisReason(page, label, copy) {
     });
     if (covered.length > 0) throw new Error(`${label}: Zoom covers "${covered.join(' ')}" of the compact DRADIS reason.`);
   }
+  await plot.screenshot({ path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-compact.png`) });
   // Expanded, the reason still shows and keeps clear of Close DRADIS and the coordinate readout.
   await plot.locator('.ship-plot__toggle').first().click();
   const close = page.getByRole('button', { name: 'Close DRADIS' });
@@ -292,7 +296,7 @@ async function checkDradisReason(page, label, copy) {
 async function checkPassengerDradis(page, label, view) {
   const reads = await page.evaluate(() => window.__p645PlotReads);
   if (!(reads > 0)) throw new Error(`${label}: the console never read the part's plot, so the DRADIS was not checked with one.`);
-  return checkDradisReason(page, label, { compact: noFixCopy(view.shipName), expanded: noFixCopy(view.shipName) });
+  return checkDradisReason(page, label, noFixCopy(view.shipName));
 }
 
 async function checkWolfCommander(page, label) {
@@ -301,7 +305,7 @@ async function checkWolfCommander(page, label) {
   if (await centre.count() > 0) {
     throw new Error(`${label}: the DRADIS still marks ${((await centre.first().textContent()) ?? '').trim()} at its centre.`);
   }
-  const { statusText, size } = await checkDradisReason(page, label, { compact: DRADIS_COPY, expanded: DRADIS_COPY });
+  const { statusText, size } = await checkDradisReason(page, label, DRADIS_COPY);
   const back = page.getByRole('link', { name: 'Back to fleet' });
   if (!(await back.isVisible())) throw new Error(`${label}: no visible Back to fleet control.`);
   return { statusText, size };

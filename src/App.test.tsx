@@ -2817,7 +2817,8 @@ describe('App', () => {
 
     const { container } = render(<App />);
 
-    expect(await screen.findByText('No ship positions. Your role no longer serves a ship.')).toBeInTheDocument();
+    // Compact, the reason is in its short form (review F5).
+    expect(await screen.findByText('No positions. Your role serves no ship.')).toBeInTheDocument();
     expect(screen.queryByText('DRADIS // LOCAL FIX UNAVAILABLE')).not.toBeInTheDocument();
     expect(container.querySelector('.ship-plot')).toHaveAttribute('data-aboard', 'true');
   });
