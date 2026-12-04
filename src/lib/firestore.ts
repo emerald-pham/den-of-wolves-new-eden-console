@@ -1917,6 +1917,7 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
     ? undefined
     : wolfAttackDecisionSummary(state.decisionSummary);
   const resolutionBlocker = wolfAttackResolutionBlocker(state.resolutionBlocker);
+  const pendingAegisReroll = pendingAegisBoardingReroll(state);
   const attackNumber = state.attackNumber === undefined ? 1 : state.attackNumber;
   const previousAttackId = typeof state.previousAttackId === 'string' &&
     /^wolf-attack-[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(state.previousAttackId)
@@ -1993,7 +1994,26 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
     ...(decisionSummary ? { decisionSummary } : {}),
     ...(resolutionBlocker ? { resolutionBlocker } : {}),
     memberResults: memberResults as readonly unknown[],
+    ...(pendingAegisReroll ? { pendingAegisBoardingReroll: pendingAegisReroll } : {}),
   };
+}
+
+/**
+ * #596 (596-A3): the AEGIS boarding reroll the attack waits for, read from the
+ * server's locked defence and reroll records. Anything malformed reads as no
+ * wait, so it never hides the attack.
+ */
+function pendingAegisBoardingReroll(state: Record<string, unknown>): { lockedDice: number } | undefined {
+  if (state.status !== 'declared' || state.currentStep !== 'boarding' || !Array.isArray(state.boardingLockedDefence)) {
+    return undefined;
+  }
+  const aegis = state.boardingLockedDefence.find((entry: unknown) =>
+    typeof entry === 'object' && entry !== null && (entry as Record<string, unknown>).target === 'aegis') as
+    Record<string, unknown> | undefined;
+  const lockedDice = Array.isArray(aegis?.lockedRolls) ? aegis.lockedRolls.length : 0;
+  const rerolls = state.boardingRerollChoices;
+  const rerolled = typeof rerolls === 'object' && rerolls !== null && (rerolls as Record<string, unknown>).aegis !== undefined;
+  return lockedDice > 0 && !rerolled ? { lockedDice } : undefined;
 }
 
 /** #611: the server's private record of why an automatic attack step is held. */
