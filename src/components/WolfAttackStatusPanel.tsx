@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import type { WolfAttackMemberView } from '@/types/game';
+import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
@@ -14,6 +15,12 @@ const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   boarding: 'Boarding Action',
   resolved: 'Attack complete',
 };
+
+/** A server timestamp may wrap after its date on a narrow screen, never inside its time (ticket 617). */
+function wrappableTime(time: string): ReactNode {
+  const at = time.indexOf('T');
+  return at < 0 ? time : <>{time.slice(0, at + 1)}<wbr />{time.slice(at + 1)}</>;
+}
 
 function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome']): string {
   const values: string[] = [];
@@ -81,6 +88,16 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
         <time dateTime={view.deadlineAt}>{view.deadlineAt}</time>
       </p>
       {aegisWithOtherPart && <p className="wolf-attack-status__threats">{AEGIS_WITH_OTHER_PART}</p>}
+      {view.contacts && view.contacts.length > 0 && <>
+        <h3 className="wolf-attack-status__subhead">Wolf ships on the battle table</h3>
+        <WolfContactList contacts={view.contacts}
+          range={view.currentStep.endsWith('-range') ? view.currentStep : null} />
+      </>}
+      {/* Batch D risk review 4, D4-4: a range passed with nothing to roll locks no dice, so no heading. */}
+      {view.lockedDice?.some(({ dice }) => dice.length > 0) && <>
+        <h3 className="wolf-attack-status__subhead">Dice rolled at each range</h3>
+        <WolfLockedDiceList lockedDice={view.lockedDice} />
+      </>}
       {view.remainingThreatCount !== undefined && view.returningThreatCount !== undefined &&
         <p className="wolf-attack-status__threats" aria-label="Remaining Wolf threat count">
           {view.remainingThreatCount} remaining hostile ship{view.remainingThreatCount === 1 ? '' : 's'}
@@ -95,7 +112,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
                 <span>{result.sourceId} → {result.contactReference}</span>
                 <span>{formatOutcome(result.outcome)}</span>
               </>}
-              <small>Committed {result.serverTime}</small>
+              <small>Committed {wrappableTime(result.serverTime)}</small>
             </li>
           ))}
         </ol>

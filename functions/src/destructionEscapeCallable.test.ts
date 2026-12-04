@@ -133,3 +133,41 @@ it('marks authoritative holders of the destroyed ship and revokes their console 
     gameOutcome: expect.objectContaining({ cause: 'total-fleet-loss', cycle: 0 }),
   }));
 });
+
+// Review 8 re-review N10 (#620, the N9 rule): a re-roled player serves only on the
+// replacement role's ship, so these assert directly who a committed loss marks.
+it('marks a re-roled player only for the replacement role\'s ship, never the Wolf Commander, and an un-re-roled player for either role ship', async () => {
+  const marked = {
+    status: 'pending', shipId: 'aegis', destructionEventId: 'damage-destroyed-aegis', revision: 1,
+  };
+  mock.players = [
+    // First seated on the AEGIS, now the Quellon's Doctor: the AEGIS loss is not theirs.
+    { id: 'reroled-off-aegis', fields: { role: 'player', connected: true, assignedRoleId: 'admiral',
+      activeConsoleRoleId: 'admiral', seatId: null, replacementRoleId: 'doctor', replacementStatus: null } },
+    // First seated on the Dione, now the AEGIS's Comms Officer: the AEGIS loss is theirs.
+    { id: 'reroled-onto-aegis', fields: { role: 'player', connected: true, assignedRoleId: 'dione-captain',
+      activeConsoleRoleId: null, seatId: null, replacementRoleId: 'comms-officer', replacementStatus: null } },
+    // The Wolf Commander has no ship, whatever their first seat was.
+    { id: 'wolf-commander', fields: { role: 'player', connected: true, assignedRoleId: 'admiral',
+      activeConsoleRoleId: 'admiral', seatId: null, replacementRoleId: 'wolf-commander', replacementStatus: null } },
+    // Never re-roled: the AEGIS is theirs through either role field.
+    { id: 'assigned-aegis', fields: { role: 'player', connected: true, assignedRoleId: 'admiral',
+      activeConsoleRoleId: 'dione-captain', seatId: 'admiral' } },
+    { id: 'console-aegis', fields: { role: 'player', connected: true, assignedRoleId: 'dione-captain',
+      activeConsoleRoleId: 'admiral', seatId: 'dione-captain' } },
+  ];
+
+  await expect(addShipDamage.run(request({
+    sessionId: 's1', shipId: 'aegis', instanceId: 'bridge',
+    requestId: 'destroy-aegis-reroled', expectedRevision: 0,
+  }))).resolves.toMatchObject({ destroyed: true, revision: 1 });
+
+  const markedPlayers = mock.update.mock.calls
+    .filter(([, fields]) => (fields as Record<string, unknown>).escapeState !== undefined)
+    .map(([ref, fields]) => [(ref as { path: string }).path, (fields as Record<string, unknown>).escapeState]);
+  expect(markedPlayers).toEqual([
+    ['sessions/s1/players/reroled-onto-aegis', marked],
+    ['sessions/s1/players/assigned-aegis', marked],
+    ['sessions/s1/players/console-aegis', marked],
+  ]);
+});

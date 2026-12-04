@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { writeFile } from 'node:fs/promises';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const evidencePath = process.env.PC07_SPLIT_EVIDENCE_PATH;
 assert.ok(evidencePath, 'An external evidence path is required.');
@@ -96,9 +97,7 @@ try {
   await command(gm, 'assignReplacementRole', { instanceId, requestId: randomUUID(), targetUid: comms.localId,
     replacementRoleId: 'comms-officer', expectedRevision: eligibility.revision, expectedSetupRevision: eligibility.setupRevision });
   await command(comms, 'refreshPresence', { activeConsoleRoleId: null });
-  const clock = (await session.get()).get('turnPhase');
-  await session.update({ turnPhase: { ...clock, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600000).toISOString() } });
+  await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 600000 }));
   await command(wing, 'beginOpenAirspacePhase', { expectedTurn: 1 });
   const origin = (await navigationRef.get()).get('shipGalacticCoordinates').aegis;
   const nearby = STAR_CHART_COORDINATES.find(coordinate => coordinate !== origin && jumpDistanceBetween(origin, coordinate) === 1);
@@ -201,9 +200,7 @@ try {
   await denied(f.byRole('quellon-engineer'), 'runMaintenance', { shipId: 'icebreaker', action: 'begin',
     requestId: randomUUID(), expectedRevision: (await session.get()).get('maintenanceCycles').icebreaker.revision });
   checks.splitTeamsKeepOneCycleAndRejectForeignShipMaintenance = true;
-  const team = (await session.get()).get('turnPhase');
-  await session.update({ turnPhase: { ...team, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600000).toISOString() } });
+  await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 600000 }));
   await command(wing, 'beginOpenAirspacePhase', { expectedTurn: 2 });
   await move('refinery-124', distant);
   await partition();

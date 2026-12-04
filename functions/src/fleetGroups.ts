@@ -14,7 +14,15 @@ export interface FleetGroupRecord {
   readonly memberShipIds?: Readonly<Record<string, string>>;
   /** Historical group IDs whose already-authorized communications remain in this lineage. */
   readonly mergedGroupIds?: readonly string[];
+  /**
+   * Mission starts the fleet this part split from had made when it split (#620, D7R-N1): its
+   * ships played those sites, so the part keeps that history, but not the parent's later starts.
+   * Server-only away-mission authority, never a communication audience.
+   */
+  readonly inheritedMissionStartIds?: readonly string[];
 }
+
+export const INHERITED_START_ID = /^arrival-fleet-[1-9][0-9]*-[ABC]-[0-9]{4}(-cycle-[0-9]+)?$/;
 
 /**
  * Resolve the only legal audience for ordinary player communication. A
@@ -73,10 +81,14 @@ export function fleetGroupRecord(value: unknown): FleetGroupRecord | undefined {
       raw.memberUids.some((entry) => typeof entry !== 'string') ||
       (raw.memberShipIds !== undefined && (typeof raw.memberShipIds !== 'object' || raw.memberShipIds === null || Array.isArray(raw.memberShipIds))) ||
       (raw.mergedGroupIds !== undefined && (!Array.isArray(raw.mergedGroupIds) ||
-        raw.mergedGroupIds.some((entry) => typeof entry !== 'string' || !/^fleet-[1-9][0-9]*$/.test(entry))))) return undefined;
+        raw.mergedGroupIds.some((entry) => typeof entry !== 'string' || !/^fleet-[1-9][0-9]*$/.test(entry)))) ||
+      (raw.inheritedMissionStartIds !== undefined && (!Array.isArray(raw.inheritedMissionStartIds) ||
+        raw.inheritedMissionStartIds.some((entry) => typeof entry !== 'string' || !INHERITED_START_ID.test(entry))))) return undefined;
   try {
     const mergedGroupIds = raw.mergedGroupIds === undefined || (Array.isArray(raw.mergedGroupIds) && raw.mergedGroupIds.length === 0)
       ? undefined : uniqueStrings(raw.mergedGroupIds as string[], 'lineage');
+    const inheritedMissionStartIds = Array.isArray(raw.inheritedMissionStartIds) && raw.inheritedMissionStartIds.length > 0
+      ? uniqueStrings(raw.inheritedMissionStartIds as string[], 'inherited mission history') : undefined;
     const rawMemberShipIds = raw.memberShipIds as Record<string, unknown> | undefined;
     const memberShipIds = rawMemberShipIds === undefined ? undefined : Object.fromEntries(
       Object.entries(rawMemberShipIds).map(([uid, shipId]) => {
@@ -96,6 +108,7 @@ export function fleetGroupRecord(value: unknown): FleetGroupRecord | undefined {
         : uniqueStrings(raw.memberUids as string[], 'members'),
       ...(memberShipIds && Object.keys(memberShipIds).length ? { memberShipIds } : {}),
       ...(mergedGroupIds?.length ? { mergedGroupIds } : {}),
+      ...(inheritedMissionStartIds?.length ? { inheritedMissionStartIds } : {}),
     };
   } catch {
     return undefined;

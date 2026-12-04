@@ -1045,3 +1045,13 @@ describe('A member held for placement mid-split reads no part\'s candidate revea
     expect(JSON.stringify(other)).not.toContain(RING);
   });
 });
+
+describe('#623 candidate paths advance the changed ship\'s action revision', () => {
+  it('advances the vessel action revision of the contributing ship only (#623)', async () => {
+    seedRingRepairCrew();
+    documents.get('sessions/s1')!.vesselActionRevisions = { aegis: 4, shepherd: 9 };
+    await expect(handlers.execute(request(ringAction('ring-materials-revision', 0,
+      { action: 'contribute-materials', shipId: 'aegis', amount: 4 })))).resolves.toMatchObject({ status: 'committed' });
+    expect(documents.get('sessions/s1')!.vesselActionRevisions).toEqual({ aegis: 5, shepherd: 9 });
+  });
+});

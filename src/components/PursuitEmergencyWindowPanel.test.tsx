@@ -66,3 +66,15 @@ it('retries the exact same decision request after an uncertain response', async 
   expect(advanceTurn).toHaveBeenCalledTimes(2);
   expect(vi.mocked(advanceTurn).mock.calls[0]?.[0]).toEqual(vi.mocked(advanceTurn).mock.calls[1]?.[0]);
 });
+
+// #665 review 9 N5: a caught ship with no one aboard who can jump it holds the window open, so
+// the panel says so and names the facilitator's two ways out.
+it('says when no one aboard a caught ship can jump it (#665 N5)', () => {
+  const destinations = { aegis: [{ coordinate: '5143', pursuitValue: 9 }], dione: [{ coordinate: '5143', pursuitValue: 9 }] };
+  render(<PursuitEmergencyWindowPanel active window={{ ...windowState, status: 'offered' }}
+    destinations={destinations} shipFleetGroupIds={{ aegis: 'fleet-1', dione: 'fleet-1' }} crewedShipIds={['aegis']} />);
+
+  expect(screen.getByRole('group', { name: 'Dione at pursuit 10' }))
+    .toHaveTextContent('No crew aboard // take its console or end the pursuit-limit run.');
+  expect(screen.getByRole('group', { name: 'AEGIS at pursuit 10' })).not.toHaveTextContent(/no crew aboard/i);
+});

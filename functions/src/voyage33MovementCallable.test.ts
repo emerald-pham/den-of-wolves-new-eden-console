@@ -472,3 +472,27 @@ describe('Voyage 33-0 movement callable adapter', () => {
     expect(db.documents.get(movementPath)).toMatchObject({ movementState: { revision: 1 } });
   });
 });
+
+// #660: a caller without the host's authority learns nothing about the
+// session's phase, Demo mode or Voyage admission; the authority refusal comes first.
+describe('jumpVoyage33 refuses a caller without host authority before the session state (#660)', () => {
+  it.each([
+    ['live Coordination', {}],
+    ['the single-player demo', { singlePlayerDemo: { status: 'active', finalCycle: 1 } }],
+    ['a lobby session', { phase: 'lobby' }],
+    ['a debrief session', { phase: 'debrief' }],
+    ['a session with no Voyage admission', { voyage33Admission: undefined, admittedVesselIds: [] }],
+  ] as const)('during %s', async (_label, overrides) => {
+    const { db, callables } = seed(overrides);
+    await expect(callables.jumpVoyage33(request(jumpRequest, 'u2'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Active ship authority required.',
+    });
+    expect(db.writes).toHaveLength(0);
+  });
+});
+
+it('advances the vessel action revision of the Voyage 33-0 host only when its jump spends host fuel (#623)', async () => {
+  const { db, callables } = seed({ vesselActionRevisions: { aegis: 4, dione: 9 } });
+  await expect(callables.jumpVoyage33(request(jumpRequest))).resolves.toMatchObject({ status: 'jumped', fuelSpent: 1 });
+  expect(db.documents.get(sessionPath)?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});

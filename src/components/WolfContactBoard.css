@@ -1,0 +1,27 @@
+/* Issue 659: Wolf ship cards and locked AEGIS dice. Square hairline rows, bone copy,
+   cyan measured values (docs/AESTHETICS.md, calculation receipts). */
+.wolf-contact-board {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--cic-rule);
+}
+
+.wolf-contact-board li {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+  padding: 0.5rem 0.65rem;
+  border-top: 1px solid var(--cic-rule);
+  color: var(--cic-ink);
+  font: 0.875rem/1.5 var(--cic-mono);
+  overflow-wrap: anywhere;
+}
+
+.wolf-contact-board li:first-child { border-top: 0; }
+.wolf-contact-board li[data-destroyed='true'] { color: var(--cic-muted); }
+.wolf-contact-board__effect { color: var(--cic-cyan); }
+.wolf-contact-board--dice li { color: var(--cic-cyan); }

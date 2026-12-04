@@ -234,6 +234,10 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   }
   result.pressClaimed = root.pressClaimed === true || typeof root.pressHolderUid === 'string';
   for (const key of MEMBER_VESSEL_MAP_FIELDS) result[key] = selectedMap(root[key], ships);
+  // #620 (table parity C4): a facilitator's public counter-ruling note reaches only the ruled ship's part.
+  const rulingNotes = selectedMap(root.shipCounterRulingNotes, ships);
+  if (Object.keys(rulingNotes).length > 0) result.shipCounterRulingNotes = rulingNotes;
+  else delete result.shipCounterRulingNotes;
   result.smallShipStates = selectedMap(smallShips, ships);
   if (scope.groupId !== 'gm') { result.populationAlerts = {};result.unrestAlerts = {}; }
   for (const key of CRAFT_MAP_FIELDS) result[key] = selectedMap(root[key], craft);

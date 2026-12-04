@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createPc07AuthenticatedSession} from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 /** Real local commands compose maintenance, transit and declaration. Only the
  * disposable clock is accelerated; no resources, dice or attack results seed. */
@@ -21,8 +22,7 @@ export async function createPc07AttackHttpSession({beforeDeclaration,playerCount
   }
   assert.equal((await session.get()).get('shuttleFuelled').starlight,true,'Normal printed bay refuels Starlight');
   const wing=f.byRole('wing-commander');assert.ok(wing);
-  const phase=(await session.get()).get('turnPhase');
-  await session.update({turnPhase:{...phase,teamPhaseEndsAt:new Date(Date.now()-1000).toISOString(),openAirspaceEndsAt:new Date(Date.now()+600000).toISOString()}});
+  await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 600000 }));
   ok(await call(wing,'beginOpenAirspacePhase',{sessionId,expectedTurn:1}),'open Coordination');
   const departureId=randomUUID();
   ok(await call(wing,'requestShuttleDeparture',{sessionId,requestId:departureId,shuttleId:'starlight',destinationShipId:'icebreaker',expectedControlRevision:0,expectedCycle:1}),'local departure');

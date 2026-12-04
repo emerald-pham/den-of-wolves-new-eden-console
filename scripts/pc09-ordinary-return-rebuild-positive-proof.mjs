@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 // This proof never starts emulators or mutates hidden attack, inventory, dice,
 // or client-owned game authority. Its only direct fixture write advances
@@ -352,11 +353,9 @@ async function capturePredicateInputs(state, sessionState) {
   }, null, 2) + '\n');
 }
 async function open(cycle) {
-  const phase = (await session.get()).get('turnPhase');
   // Accelerate only this disposable clock; dice, roles, resources and results
   // are obtained through normal authenticated game commands.
-  await session.update({ turnPhase: { ...phase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600000).toISOString() } });
+  await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 600000 }));
   await command(f.byRole('wing-commander'), 'beginOpenAirspacePhase', { expectedTurn: cycle });
 }
 async function replace(actor, role) {

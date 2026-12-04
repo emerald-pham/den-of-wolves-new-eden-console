@@ -271,6 +271,40 @@ it('explains a jump deeper, a held score and a capped track in plain words', () 
     '+2 for the new cycle. The track stops at 10.');
 });
 
+// Table parity E3 (#659): the countdown, the score and the end state each say
+// their cause. The track rises 2 a cycle, so the countdown is cycles until 10 (#655 wording).
+it('explains what moves the track, what it brings and when 10 arrives with no progress', () => {
+  render(
+    <PursuitTracker currentTurn={3} shipId="aegis" shipName="AEGIS" shipCoordinate="1413"
+      pursuitDistance={1} pursuitValue={5} />,
+  );
+
+  const rule = screen.getByRole('note', { name: 'How the pursuit track moves' });
+  expect(rule).toHaveTextContent(/rises 2 each cycle/i);
+  expect(rule).toHaveTextContent(/drops 1 for each system between your furthest ship and the start system/i);
+  expect(rule).toHaveTextContent(/more Wolf ships join each attack/i);
+  expect(rule).toHaveTextContent(/at 10 the Wolves surround this part of the fleet/i);
+  expect(rule).toHaveTextContent(/without jump progress it reaches 10 in 3 cycles/i);
+});
+
+it('holds the track at a pending emergency decision instead of game over while the facilitator decides', () => {
+  const { rerender } = render(
+    <PursuitTracker currentTurn={5} shipId="aegis" shipName="AEGIS" shipCoordinate="0000"
+      pursuitValue={10} emergencyWindowStatus="awaiting-gm-decision" />,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('DECISION PENDING // EMERGENCY JUMP');
+  expect(tracker).not.toHaveTextContent('GAME OVER');
+
+  rerender(
+    <PursuitTracker currentTurn={5} shipId="aegis" shipName="AEGIS" shipCoordinate="0000"
+      pursuitValue={10} emergencyWindowStatus="offered" />,
+  );
+  expect(tracker).toHaveTextContent('EMERGENCY JUMP OFFERED');
+  expect(tracker).not.toHaveTextContent('GAME OVER');
+});
+
 // Table parity: the track's rule sits beside the readout (Player's Guide, "Pursuit Track").
 it('says how the track moves beside the countdown', () => {
   render(

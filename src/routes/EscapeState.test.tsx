@@ -157,6 +157,17 @@ it('shows the lost crew the face it rolled, the Home mark it missed and why the 
   expect(document.body).not.toHaveTextContent(/modifier|threshold|total|\+\d/i);
 });
 
+// Table parity E6 (#659): the lost crew's roll names Nebula preparation, so the
+// screen says what it is and why its value stays hidden.
+it('explains Nebula preparation beside the lost crew\'s roll without its value (#659)', () => {
+  lostInNebula({ shipId: 'aegis', face: 2, edition: 'home' });
+  renderRoute();
+
+  const note = screen.getByRole('note', { name: 'Nebula preparation' });
+  expect(note).toHaveTextContent(/each scouting mission flown into the Deep Nebula adds 1 to every ship.s roll there/i);
+  expect(note).toHaveTextContent(/the facilitator keeps the fleet.s count hidden.*Wolf agent could lie about scanning/i);
+});
+
 it('names the Deluxe mark of 8, where earlier losses add nothing (#613)', () => {
   lostInNebula({ shipId: 'aegis', face: 3, edition: 'deluxe' });
   renderRoute();
@@ -178,4 +189,32 @@ it('shows no face for another ship\'s loss, or before the face reaches the conso
   lostInNebula(undefined);
   renderRoute();
   expect(screen.queryByText(/rolled/)).not.toBeInTheDocument();
+});
+
+// Review 8 N2 (#620): the crew member reads why their escape screen came back.
+it('tells the crew member this cycle that the facilitator repaired their escape record, and what it is now', () => {
+  useSessionStore.getState().setSession({ ...session, currentTurn: 2 } as never);
+  useSessionStore.getState().setMe({ ...player, escapeRepair: { requestId: 'repair-1', outcome: 'restored',
+    shipId: 'aegis', replaced: '{}', actorUid: 'gm1', cycle: 2, recordedAt: '2026-12-03T14:00:00.000Z' } } as never);
+  renderRoute();
+  expect(screen.getByRole('status', { name: 'Escape record repair' })).toHaveTextContent(
+    'The facilitator repaired your escape record in Cycle 2. It is back to your escape from the AEGIS.');
+});
+
+it('says nothing of a repair from an earlier cycle', () => {
+  useSessionStore.getState().setSession({ ...session, currentTurn: 3 } as never);
+  useSessionStore.getState().setMe({ ...player, escapeRepair: { requestId: 'repair-1', outcome: 'restored',
+    shipId: 'aegis', replaced: '{}', actorUid: 'gm1', cycle: 2, recordedAt: '2026-12-03T14:00:00.000Z' } } as never);
+  renderRoute();
+  expect(screen.queryByRole('status', { name: 'Escape record repair' })).toBeNull();
+});
+
+// Re-review N12 (#620): the line names the vessel as the console does, not its raw id.
+it('names the vessel in the facilitator\'s repair line, not its stored id', () => {
+  useSessionStore.getState().setSession({ ...session, currentTurn: 2 } as never);
+  useSessionStore.getState().setMe({ ...player, escapeRepair: { requestId: 'repair-1', outcome: 'restored',
+    shipId: 'refinery-124', replaced: '{}', actorUid: 'gm1', cycle: 2, recordedAt: '2026-12-03T14:00:00.000Z' } } as never);
+  renderRoute();
+  expect(screen.getByRole('status', { name: 'Escape record repair' })).toHaveTextContent(
+    'The facilitator repaired your escape record in Cycle 2. It is back to your escape from the Refinery 124.');
 });

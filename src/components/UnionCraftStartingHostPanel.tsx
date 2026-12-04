@@ -23,6 +23,10 @@ export function UnionCraftStartingHostPanelView({ craftId, hostShipIds, currentH
     <h3 className="gm-console__section-title">{name} starting host</h3>
     <p>Choose its starting dock. Its confirmed Union engineer receives control when play begins.</p>
     <p>Saved host: {currentHostId ? findShip(currentHostId)?.name ?? currentHostId : 'Not chosen'}</p>
+    {!currentHostId && <p role="note" aria-label={`${name} placement`}>
+      {name} has no starting host. Choose {hostShipIds.map(id => findShip(id)?.name ?? id).join(' or ')} below and save it
+      before you start production. Start is still allowed, but an unplaced {name} stays out of play.
+    </p>}
     <label>{name} starting host <select aria-label={`${name} starting host`} value={selected} disabled={disabled || busy}
       onChange={event => setSelected(event.target.value)}>
       <option value="">Choose a host</option>

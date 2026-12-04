@@ -1,5 +1,8 @@
 import { ClientGuardError } from './clientGuardError';
+import { captainConsentBasis, commissarConsentBasis } from './commissarPurgeAuthority';
 import { memberConsoleRepairLedger, memberRedactedCraftUse, memberSessionProjection } from '../../functions/src/memberSession';
+import { parseShipCounterRulingNotes } from '../../functions/src/counterRulingNotes';
+import { isEscapeRecordId, parsePlayerEscapeState } from '../../functions/src/escapeState';
 import { parseAwayMissionLifecyclePublicState } from './awayMissionLifecycleService';
 import {
   collection,
@@ -26,7 +29,7 @@ import { emulatorPorts, useEmulators } from './firebaseConfig';
 import { parsePdfEscortWingMemberView } from './pdfEscortWingProjection';
 import { parsePresidentialElectionProjection, parsePresidentialOfficesProjection } from './presidentialElectionProjection';
 import { parseVoyage33MovementState } from '../../functions/src/voyage33Movement';
-import { isWolfAttackMemberView } from '../../functions/src/wolfAttackAudience';
+import { isWolfAttackMemberView, knownWolfAttackMemberViewFields } from '../../functions/src/wolfAttackAudience';
 import { readerFleetPartShipIds } from './fleetPart';
 import {
   ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION,
@@ -36,6 +39,7 @@ import {
 } from '../../functions/src/actionAudit';
 import type {
   PursuitGroupChange,
+  EmergencyJumpDestination,
   CommissarPurgeAuthority,
   CandidateReveal,
   CandidatePlanCheckpoint,
@@ -70,6 +74,7 @@ import type {
   PlayerDiscoveryProjection,
   PlayerCandidateDisposition,
   PlayerEscapeState,
+  EscapeRecordRepairNote,
   SystemHistory,
   SystemHistoryEntry,
   SystemHistoryForShip,
@@ -119,6 +124,8 @@ import type {
   VipCardName,
   VipHand,
 } from '@/types/game';
+import { STAR_CHART_COORDINATES } from '../../functions/src/starChartGraph';
+import { isFleetShipId } from '../../functions/src/shipConfetti';
 import { parseDiseaseOutbreak, isCrisisDeliveryPressure, isCrisisKind, ZEALOTRY_RESPONSE_ACTIONS, CIVIL_UNREST_SHIP_IDS,
   APPROACHING_VESSEL_RESPONSE_CHOICES, APPROACHING_VESSEL_COORDINATION_ACTIONS,
   type CrisisReport, type CrisisStateProjection, type CrisisStateName, type ZealotryResponse,
@@ -518,7 +525,8 @@ function commissarPurgeAuthority(
           (!ledger && !captainRoleId)) return [];
       return [[parsedId, ledger
         ? { turn: entryTurn, revision: entryRevision }
-        : { turn: entryTurn, captainRoleId, vesselRevision: entryRevision }]];
+        : { turn: entryTurn, captainRoleId, vesselRevision: entryRevision,
+          ...commissarConsentBasis(item?.unrest, item?.survivors) }]];
     });
     return entries.length === Object.keys(stored).length ? Object.fromEntries(entries) : undefined;
   };
@@ -538,6 +546,7 @@ function commissarPurgeAuthority(
     ...(typeof raw.consented === 'boolean' ? { consented: raw.consented } : {}),
     ...(turn !== undefined ? { consentTurn: turn } : {}),
     ...(vesselRevision !== undefined ? { consentVesselRevision: vesselRevision } : {}),
+    ...(raw.role === 'captain' ? captainConsentBasis(raw.consentUnrest, raw.consentSurvivors) : {}),
     ...(usedThisTurn !== undefined ? { usedThisTurn } : {}),
     ...(consents ? { consents } : {}),
     ...(ledger ? { ledger } : {}),
@@ -2202,6 +2211,7 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
   const ownHistory = systemHistoryForShip(raw?.systemHistory);
   const projectedPursuitValue = nonNegativeInteger(raw?.pursuitValue);
   const pursuitChange = pursuitChangeValue(raw?.pursuitChange);
+  const emergencyJumpDestinations = emergencyJumpDestinationsValue(raw?.emergencyJumpDestinations);
   const candidateReveals = raw?.candidateReveals === undefined
     ? undefined
     : candidateRevealValues(raw.candidateReveals);
@@ -2222,11 +2232,26 @@ function playerDiscoveryProjection(value: unknown): PlayerDiscoveryProjection | 
     ...(raw?.pursuitSiteRule === 'holds' || raw?.pursuitSiteRule === 'no-reduction'
       ? { pursuitSiteRule: raw.pursuitSiteRule }
       : {}),
+    ...(emergencyJumpDestinations ? { emergencyJumpDestinations } : {}),
     navigationLogs: shipId ? logs[shipId] ?? [] : [],
     ...(ownHistory ? { systemHistory: ownHistory } : {}),
     ...(candidateReveals !== undefined ? { candidateReveals } : {}),
     revision,
   };
+}
+
+/** #665: well-formed emergency destinations only; undefined when none is left. */
+function emergencyJumpDestinationsValue(value: unknown): EmergencyJumpDestination[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const destinations = value.flatMap((entry) => {
+    const raw = recordValue(entry);
+    if (!raw || Object.keys(raw).some((key) => key !== 'coordinate' && key !== 'pursuitValue') ||
+        typeof raw.coordinate !== 'string' || !STAR_CHART_COORDINATES.includes(raw.coordinate) ||
+        !Number.isSafeInteger(raw.pursuitValue) || (raw.pursuitValue as number) < 0 ||
+        (raw.pursuitValue as number) > 10) return [];
+    return [{ coordinate: raw.coordinate, pursuitValue: raw.pursuitValue as number }];
+  });
+  return destinations.length > 0 ? destinations : undefined;
 }
 
 /** Table parity C1: the own part's pursuit receipt; anything malformed shows no receipt. */
@@ -2279,7 +2304,8 @@ function organiserSiteProjection(value: unknown): OrganiserSiteProjection | unde
 export type GmDiscoveryProjection = Pick<GameSession,
   'shipGalacticCoordinates' | 'shipNavigationLogs' | 'organiserSites' | 'organiserSystems' |
   'organiserSystemHistory' | 'pursuitDistances' | 'pursuitGroups' | 'shipFleetGroupIds' |
-  'candidatePlanCheckpoint' | 'pursuitEmergencyWindowAuthority'> & {
+  'candidatePlanCheckpoint' | 'pursuitEmergencyWindowAuthority' | 'pursuitPartReceipts' |
+  'pursuitEmergencyDestinations'> & {
     /** Current server navigation revision used by authoritative facilitator reads. */
     readonly navigationRevision?: number;
     readonly voyage33Movement?: Voyage33MovementState;
@@ -2330,6 +2356,20 @@ function gmDiscoveryProjection(value: unknown, expectedSessionId: string): GmDis
       return parsedShipId && parsedGroupId ? [[parsedShipId, parsedGroupId]] : [];
     },
   ));
+  // #620: each part's last pursuit recalculation, for the facilitator only.
+  const pursuitPartReceipts = Object.fromEntries(Object.entries(recordValue(raw.pursuitPartReceipts) ?? {}).flatMap(
+    ([groupId, change]) => {
+      const parsed = /^fleet-[1-9][0-9]*$/.test(groupId) ? pursuitChangeValue(change) : undefined;
+      return parsed ? [[groupId, parsed]] : [];
+    },
+  ));
+  // #665: each caught ship's emergency destinations, for the facilitator only.
+  const pursuitEmergencyDestinations = Object.fromEntries(Object.entries(
+    recordValue(raw.pursuitEmergencyDestinations) ?? {}).flatMap(([shipId, destinations]) => {
+    const parsedShipId = isFleetShipId(shipId) ? shipId : undefined;
+    const parsed = emergencyJumpDestinationsValue(destinations);
+    return parsedShipId && parsed ? [[parsedShipId, parsed]] : [];
+  }));
   const navigationRevision = nonNegativeInteger(raw.revision);
   return {
     ...(navigationRevision !== undefined ? { navigationRevision } : {}),
@@ -2349,6 +2389,8 @@ function gmDiscoveryProjection(value: unknown, expectedSessionId: string): GmDis
     ...(emergencyWindowAuthority ? {
       pursuitEmergencyWindowAuthority: emergencyWindowAuthority,
     } : {}),
+    ...(Object.keys(pursuitPartReceipts).length > 0 ? { pursuitPartReceipts } : {}),
+    ...(Object.keys(pursuitEmergencyDestinations).length > 0 ? { pursuitEmergencyDestinations } : {}),
     ...(movementState ? { voyage33Movement: movementState } : {}),
     voyage33MovementAuthority,
   };
@@ -2938,6 +2980,12 @@ function shuttleControl(value: unknown): NonNullable<GameSession['shuttleControl
       revision: raw.revision as number,
     }]];
   }));
+}
+
+/** #620: the facilitator's public counter-ruling notes; a malformed note is dropped. */
+function shipCounterRulingNotesField(value: unknown): Pick<GameSession, 'shipCounterRulingNotes'> {
+  const notes = parseShipCounterRulingNotes(value);
+  return Object.keys(notes).length > 0 ? { shipCounterRulingNotes: notes } : {};
 }
 
 /** #630: the facilitator's record of craft lost with destroyed ships; malformed entries are dropped. */
@@ -3725,6 +3773,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     ...(currentHighwallMining ? { highwallMining: currentHighwallMining } : {}),
     retainedShuttles: retained,
     lostShuttles: lostShuttles(data.lostShuttles),
+    ...shipCounterRulingNotesField(data.shipCounterRulingNotes),
     attackScrapPickups: attackScrapPickups(data.attackScrapPickups),
     ...boaReclamationPendingField(data.boaReclamationPending),
     ...(quarantine ? { quarantineDocking: quarantine } : {}),
@@ -3758,6 +3807,9 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
   };
   const scope = recordValue(data.memberSessionScope);
   if (scope) {
+    // #623: the server's per-part change signal; anything else is ignored.
+    const cursor = typeof data.memberSessionCursor === 'string' && /^[0-9a-f]{64}$/.test(data.memberSessionCursor)
+      ? data.memberSessionCursor : undefined;
     const vesselIds = parseEntityIdArray('vessel', scope.vesselIds);
     const craftIds = parseEntityIdArray('shuttle', scope.craftIds);
     if (typeof scope.groupId !== 'string' || !/^(fleet-[1-9][0-9]*|gm)$/.test(scope.groupId) || !vesselIds || !craftIds) {
@@ -3770,6 +3822,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     // scope carries no split marker, and the Press scope names no vessels, so
     // the second projection cannot rebuild it.
     if (session.broadcastAudience) projected.broadcastAudience = session.broadcastAudience;
+    if (cursor) projected.memberSessionCursor = cursor;
     // 613-A-parity: the server attached this reader's own lost ship's open die
     // face after its projection; the local projection has no copy to rebuild it.
     if (session.currentMemberNebulaLoss) projected.currentMemberNebulaLoss = session.currentMemberNebulaLoss;
@@ -3801,6 +3854,24 @@ function candidateDispositionFrom(value: unknown): { candidateDisposition: Playe
       !Number.isSafeInteger(raw.cycle) || (raw.cycle as number) < 1) return undefined;
   return { candidateDisposition: { code: raw.code as PlayerCandidateDisposition['code'],
     outcome: raw.outcome as PlayerCandidateDisposition['outcome'], cycle: raw.cycle as number } };
+}
+
+/** Review 8 N2 (#620): the facilitator's last escape record repair, or nothing when it does not read. */
+function escapeRecordRepairNoteFrom(value: unknown): EscapeRecordRepairNote | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const note = value as Record<string, unknown>;
+  const shipId = note.shipId === undefined ? undefined : parseEntityId('vessel', note.shipId);
+  if (typeof note.requestId !== 'string' || (note.outcome !== 'restored' && note.outcome !== 'cleared') ||
+      (note.outcome === 'restored') !== (shipId !== undefined) ||
+      typeof note.replaced !== 'string' || note.replaced.length > 300 ||
+      typeof note.actorUid !== 'string' || !Number.isSafeInteger(note.cycle) || (note.cycle as number) < 1 ||
+      typeof note.recordedAt !== 'string' || !Number.isFinite(Date.parse(note.recordedAt))) {
+    return undefined;
+  }
+  return {
+    requestId: note.requestId, outcome: note.outcome, ...(shipId ? { shipId } : {}),
+    replaced: note.replaced, actorUid: note.actorUid, cycle: note.cycle as number, recordedAt: note.recordedAt,
+  };
 }
 
 function playerFrom(
@@ -3839,20 +3910,14 @@ function playerFrom(
     ? optionalIso(data.lastSeenAt)
     : undefined;
   const parsedLastSeenAtValid = lastSeenAtPresent && parsedLastSeenAt !== undefined;
-  const parsedEscapeState = data.escapeState && typeof data.escapeState === 'object' &&
-    !Array.isArray(data.escapeState) &&
-    (data.escapeState.status === 'pending' || data.escapeState.status === 'fled') &&
-    typeof data.escapeState.shipId === 'string' &&
-    typeof data.escapeState.destructionEventId === 'string' &&
-    Number.isSafeInteger(data.escapeState.revision) && data.escapeState.revision >= 1
-    ? {
-      status: data.escapeState.status,
-      shipId: parseEntityId('vessel', data.escapeState.shipId),
-      destructionEventId: parseEntityId('event', data.escapeState.destructionEventId),
-      revision: data.escapeState.revision,
-      ...(typeof data.escapeState.fleeRequestId === 'string'
-        ? { fleeRequestId: data.escapeState.fleeRequestId } : {}),
-    } : undefined;
+  // Review 8 N1 (#620): the server's own parser, so the roster flags exactly the
+  // records the server refuses and the facilitator can repair.
+  const parsedEscapeState = parsePlayerEscapeState(data.escapeState);
+  const escapeStateMalformed = data.escapeState != null && parsedEscapeState === undefined;
+  const malformedShipId = escapeStateMalformed && typeof data.escapeState === 'object' &&
+    !Array.isArray(data.escapeState) && isEscapeRecordId(data.escapeState.shipId)
+    ? parseEntityId('vessel', data.escapeState.shipId) : undefined;
+  const escapeRepair = escapeRecordRepairNoteFrom(data.escapeRepair);
   return {
     uid: entityId('player', uid),
     sessionId: entityId('session', sessionId),
@@ -3869,8 +3934,12 @@ function playerFrom(
       ? { activeConsoleRoleId: parsedReplacementStatus === null ? parsedConsoleId : null }
       : {}),
     ...(parsedFleetGroupId !== undefined ? { fleetGroupId: parsedFleetGroupId } : {}),
-    ...(parsedEscapeState?.shipId && parsedEscapeState.destructionEventId
-      ? { escapeState: parsedEscapeState as PlayerEscapeState } : {}),
+    ...(parsedEscapeState
+      ? { escapeState: parsedEscapeState as PlayerEscapeState }
+      : escapeStateMalformed
+        ? { escapeStateMalformed: true as const, ...(malformedShipId ? { escapeStateMalformedShipId: malformedShipId } : {}) }
+        : {}),
+    ...(escapeRepair ? { escapeRepair } : {}),
     ...(candidateDispositionFrom(data.candidateDisposition) ?? {}),
     ...(typeof data.connected === 'boolean' ? { connected: data.connected } : {}),
     ...(includeLastSeenAt && lastSeenAtPresent
@@ -4060,7 +4129,7 @@ export function subscribeSessionState(
           }
           handlers.onSessionFreshness?.(true);
         } else if (acceptServerSessionAuthority(
-          sessionSnapshotAuthority, session, raisedCursor, false, true,
+          sessionSnapshotAuthority, session, raisedCursor, false, true, true,
         )) {
           handlers.onSession(session);
           handlers.onSessionFreshness?.(true);
@@ -4231,7 +4300,8 @@ export function subscribeSessionState(
             const session = sessionFrom(sessionId, data);
             // This serialized transaction read confirms current content even if a legacy
             // writer did not advance its timestamp. A changed callable cursor fences it.
-            if (acceptServerSessionAuthority(sessionSnapshotAuthority, session, undefined, false, true)) {
+            // It began after the last accepted payload, so it is current (#623 S13).
+            if (acceptServerSessionAuthority(sessionSnapshotAuthority, session, undefined, false, true, true)) {
               handlers.onSession(session);
               startSeats(readerFleetPartShipIds(session),
                 typeof response.assignedRoleId === 'string' ? response.assignedRoleId : null);
@@ -4295,7 +4365,13 @@ export function subscribeSessionState(
             sessionSnapshotAuthority,
             session,
             cursor,
-          )) return;
+          )) {
+            // A later server snapshot the lifecycle fence refused is either a
+            // delayed one or the server's own lowered phase revision (#623 S13).
+            // A fresh server read decides, instead of freezing until the cycle ends.
+            confirmAmbiguousSession();
+            return;
+          }
         }
         handlers.onSession(session);
         if (fromCache) {
@@ -5549,8 +5625,10 @@ export function subscribeWolfAttackMemberView(
           return;
         }
         failures = 0;
-        const valid = value !== null && rawRevision !== undefined && isWolfAttackMemberView(value) &&
-          value.sessionId === sessionId;
+        // F2: drop top-level fields a newer server added; known fields keep their exact checks.
+        const known = value === null ? null : knownWolfAttackMemberViewFields(value);
+        const valid = known !== null && rawRevision !== undefined && isWolfAttackMemberView(known) &&
+          known.sessionId === sessionId;
         if (!valid) {
           latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision ?? 0);
           invalidatedThroughRevision = Math.max(invalidatedThroughRevision ?? 0, latestRawRevision);
@@ -5564,7 +5642,7 @@ export function subscribeWolfAttackMemberView(
           return;
         }
         invalidatedThroughRevision = undefined;
-        onView(value as WolfAttackMemberView);
+        onView(known as WolfAttackMemberView);
       },
       () => {
         if (!subscribed) return;

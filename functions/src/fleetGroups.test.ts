@@ -50,3 +50,13 @@ describe('fleet-group identity', () => {
     expect(SCOUT_TAXI_COMMUNICATION_PATH).toBe('scout-taxi-authority');
   });
 });
+
+// #620 polish (D7P-N1): inherited history holds only canonical arrival start ids.
+it('rejects a fleet group whose inherited mission history holds anything but an arrival start id', () => {
+  const group = { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] };
+  expect(fleetGroupRecord({ ...group, inheritedMissionStartIds: ['arrival-fleet-1-A-6837', 'arrival-fleet-1-A-8378-cycle-4'] }))
+    .toMatchObject({ inheritedMissionStartIds: ['arrival-fleet-1-A-6837', 'arrival-fleet-1-A-8378-cycle-4'] });
+  for (const bad of ['arrival-fleet-1-bogus', 'mission-arrival-fleet-1-A-6837', 'arrival-fleet-1-A-6837/x', 'arrival-fleet-0-A-6837']) {
+    expect(fleetGroupRecord({ ...group, inheritedMissionStartIds: [bad] })).toBeUndefined();
+  }
+});

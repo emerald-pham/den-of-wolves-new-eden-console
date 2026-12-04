@@ -397,8 +397,48 @@ it('waits for the facilitator offer before enabling pursuit-10 emergency jump', 
   renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'awaiting-gm-decision' });
 
   expect(screen.getByRole('status', { name: 'Pursuit emergency decision' }))
-    .toHaveTextContent(/waiting for the facilitator to offer/i);
+    .toHaveTextContent(/the facilitator decides whether to offer an emergency jump/i);
   expect(screen.queryByRole('button', { name: /emergency jump to/i })).not.toBeInTheDocument();
+});
+
+// Table parity E7 (#659): the facilitator may decline, which ends the game, so
+// the waiting line must not promise an offer.
+it('says the pursuit emergency offer is the facilitator\'s choice and what a decline does', () => {
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'awaiting-gm-decision' });
+
+  const decision = screen.getByRole('status', { name: 'Pursuit emergency decision' });
+  expect(decision).toHaveTextContent(/pursuit track reached 10/i);
+  expect(decision).toHaveTextContent(/if the facilitator declines, the game ends in failure/i);
+  expect(decision).not.toHaveTextContent(/waiting for the facilitator to offer/i);
+});
+
+// Table parity E2 (#659): the emergency jump states its printed cost and limit
+// beside the button, and why it is open now.
+it('describes the emergency jump cost, its once-per-game limit and the pursuit offer that opened it', () => {
+  renderConsole({ fuel: 4, pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered' });
+
+  const button = screen.getByRole('button', { name: /emergency jump to/i });
+  expect(button).toHaveAccessibleDescription(/once per game for this ship/i);
+  expect(button).toHaveAccessibleDescription(/no drive charge/i);
+  expect(button).toHaveAccessibleDescription(/spends all 4 fuel aboard/i);
+  expect(button).toHaveAccessibleDescription(/damages the jump drive/i);
+  expect(button).toHaveAccessibleDescription(/half of the ship.s other undamaged consoles, rounded up/i);
+  expect(button).toHaveAccessibleDescription(/facilitator offered it because the pursuit track reached 10/i);
+});
+
+it('says a failed jump opened the emergency jump', () => {
+  renderConsole({ lastFailureRequestId: 'jump-failure' });
+
+  expect(screen.getByRole('button', { name: /emergency jump to/i }))
+    .toHaveAccessibleDescription(/open because this ship.s last jump failed/i);
+});
+
+it('says why the emergency jump is refused once this ship has used it', () => {
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered', emergencyJumpUsed: true });
+
+  expect(screen.queryByRole('button', { name: /emergency jump to/i })).not.toBeInTheDocument();
+  expect(screen.getByRole('note', { name: 'Emergency jump' }))
+    .toHaveTextContent(/this ship has already used its one emergency jump this game/i);
 });
 
 it('does not show a pursuit-10 emergency action before a facilitator offer exists', () => {
@@ -591,7 +631,7 @@ it('keeps players waiting until the facilitator offers the pursuit emergency jum
   } as Partial<ComponentProps<typeof JumpDriveConsole>>);
 
   expect(screen.getByRole('status', { name: /pursuit emergency/i }))
-    .toHaveTextContent(/waiting for the facilitator to offer an emergency jump/i);
+    .toHaveTextContent(/the facilitator decides whether to offer an emergency jump/i);
   expect(screen.queryByRole('button', { name: /emergency jump to/i })).not.toBeInTheDocument();
 });
 
@@ -621,4 +661,52 @@ it('describes hidden server selection instead of coordinate confirmation in blin
   const launch = screen.getByRole('button', { name: 'Blind jump' });
   expect(launch).toHaveAccessibleDescription(/arm blind jump.*server chooses.*hidden until/i);
   expect(launch).not.toHaveAccessibleDescription(/confirm the destination|lock the destination/i);
+});
+
+// #659 (risk review 6 N3): once the facilitator offers the emergency jump, the server
+// refuses every ordinary or blind jump on the paused part until pursuit drops below
+// 10. The ordinary launch says so beside it instead of staying enabled.
+it('refuses the ordinary jump while the emergency jump offer stands, and says why', async () => {
+  const user = userEvent.setup();
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered' });
+
+  await user.click(screen.getByRole('button', { name: 'Increase coordinate digit 1' }));
+  await user.click(screen.getByRole('button', { name: /lock destination coordinates/i }));
+  fireEvent.change(screen.getByRole('slider', { name: /jump drive power/i }), { target: { value: '100' } });
+
+  const launch = screen.getByRole('button', { name: 'Jump to 1000' });
+  expect(launch).toBeDisabled();
+  expect(launch).toHaveAccessibleDescription(
+    /ordinary and blind jumps are refused until pursuit drops below 10; only the offered emergency jump can launch/i,
+  );
+  expect(screen.getByRole('button', { name: /emergency jump to 1000/i })).toBeEnabled();
+});
+
+it('keeps the ordinary jump refused during the offer even after this ship used its emergency jump', async () => {
+  const user = userEvent.setup();
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered', emergencyJumpUsed: true });
+
+  await user.click(screen.getByRole('button', { name: 'Increase coordinate digit 1' }));
+  await user.click(screen.getByRole('button', { name: /lock destination coordinates/i }));
+  fireEvent.change(screen.getByRole('slider', { name: /jump drive power/i }), { target: { value: '100' } });
+
+  expect(screen.getByRole('button', { name: 'Jump to 1000' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Jump to 1000' }))
+    .toHaveAccessibleDescription(/ordinary and blind jumps are refused until pursuit drops below 10/i);
+});
+
+// #665 review 9 N7: a crew member's list applies the Level 5 Planet only to systems the ship
+// already knows, so the console says unexplored systems show the usual reduction, naming none.
+it('qualifies a crew member\'s emergency destinations for unexplored systems without naming any (#665 N7)', () => {
+  const destinations = [{ coordinate: '5143', pursuitValue: 9 }, { coordinate: '6964', pursuitValue: 6 }];
+  const crew = renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered',
+    emergencyDestinations: destinations, emergencyDestinationsFromCrewChart: true });
+  expect(screen.getByRole('group', { name: 'Pursuit after an emergency jump' }))
+    .toHaveTextContent('Unexplored systems show the usual reduction.');
+  crew.unmount();
+
+  // The facilitator's list comes from the labelled chart, so it carries no such qualifier.
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered', emergencyDestinations: destinations });
+  expect(screen.getByRole('group', { name: 'Pursuit after an emergency jump' }))
+    .not.toHaveTextContent(/unexplored/i);
 });

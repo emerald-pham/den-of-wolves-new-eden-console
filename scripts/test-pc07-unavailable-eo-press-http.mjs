@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const evidencePath = process.env.PC07_UNAVAILABLE_EVIDENCE_PATH;
 const uiDirectory = process.env.PC07_PRESS_UI_DIR;
@@ -52,9 +53,7 @@ async function until(predicate, label) {
   throw Error(`Automatic unavailable attack did not reach ${label}.`);
 }
 async function open(cycle) {
-  const phase = (await session.get()).get('turnPhase');
-  await session.update({ turnPhase: { ...phase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600000).toISOString() } });
+  await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 600000 }));
   await command(f.byRole('wing-commander'), 'beginOpenAirspacePhase', { expectedTurn: cycle });
 }
 async function maintenance(cycle) {

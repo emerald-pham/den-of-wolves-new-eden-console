@@ -7,7 +7,7 @@ import {
   type CommandWrite,
 } from './commandReceipt';
 import { missionCardForCode } from './missionCards';
-import { laterCycleMissionOpportunityIds, missionOpportunityDocumentPath, missionStartDocumentPaths,
+import { laterCycleMissionOpportunityIds, lineageMissionStartIds, missionOpportunityDocumentPath, missionStartDocumentPaths,
   parseStoredMissionOpportunity, type MissionOpportunityEligibility } from './missionEligibility';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
 import { isActiveSessionMember, requireSignedInUid } from './actor';
@@ -18,6 +18,7 @@ import {
 import type { FleetGroupRecord } from './fleetGroups';
 import type {
   BoaMissionReclamationChoiceReply,
+  BoaMissionReclamationClearedChoice,
   BoaMissionReclamationLapsedChoice,
   BoaMissionReclamationLapseReason,
   BoaMissionReclamationTaskOpportunity,
@@ -26,6 +27,8 @@ import type {
 
 export type {
   BoaMissionReclamationChoiceReply,
+  BoaMissionReclamationClearedChoice,
+  BoaMissionReclamationClearReason,
   BoaMissionReclamationLapsedChoice,
   BoaMissionReclamationLapseReason,
   BoaMissionReclamationTaskOpportunity,
@@ -193,6 +196,22 @@ function parseOpportunity(snapshot: BoaMissionReclamationCallableSnapshot,
   }
 }
 
+/** The absorbed parts in a fleet group's lineage (#620), from its stored record. */
+function groupLineage(group: BoaMissionReclamationCallableSnapshot): readonly string[] {
+  const lineage = group.get('mergedGroupIds');
+  return Array.isArray(lineage) ? lineage.filter((id): id is string => typeof id === 'string' && GROUP_ID.test(id)) : [];
+}
+
+/**
+ * The mission history a fleet group's lineage holds for the deal (#620): its absorbed parts and
+ * the starts inherited when it split off. Inherited history is never a communication audience.
+ */
+function groupMissionHistory(group: BoaMissionReclamationCallableSnapshot) {
+  const inherited = group.get('inheritedMissionStartIds');
+  return { mergedGroupIds: groupLineage(group), inheritedMissionStartIds: Array.isArray(inherited)
+    ? inherited.filter((id): id is string => typeof id === 'string') : [] };
+}
+
 function requireBoaActor(
   session: BoaMissionReclamationCallableSnapshot,
   actor: BoaMissionReclamationCallableSnapshot,
@@ -309,10 +328,11 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
           }
           return read as unknown as QuerySnapshot;
         }, sessionId, session), { playerUid: actorUid }, { shipIds: ['capybara'] }, FLEET_PART_CONSOLE_REFUSAL);
-        const [navigation, opportunitiesRead, choicesRead] = await Promise.all([
+        const [navigation, opportunitiesRead, choicesRead, clearancesRead] = await Promise.all([
           transaction.get(dependencies.db.doc(`sessions/${sessionId}/serverState/navigation`)),
           transaction.get(dependencies.db.collection(`sessions/${sessionId}/missionOpportunities`)),
           boaChoices.readChoices(rawTransaction as BoaChoiceTransaction, sessionId),
+          boaChoices.readClearances(rawTransaction as BoaChoiceTransaction, sessionId),
         ]);
         const navigationSnapshot = requireDocument(navigation, 'Current navigation');
         if (!navigationSnapshot.exists || !isRecord(navigationSnapshot.get('shipGalacticCoordinates'))) {
@@ -320,7 +340,20 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
         }
         const coordinates = navigationSnapshot.get('shipGalacticCoordinates') as Data;
         const opportunityDocs = requireQuery(opportunitiesRead).docs;
-        if (!choicesRead) fail('failed-precondition', 'The mission opportunity workspace is unavailable.');
+        if (!choicesRead || !clearancesRead) fail('failed-precondition', 'The mission opportunity workspace is unavailable.');
+        // #620: the Recycler's own picks a fleet regroup cleared this cycle, with the reason. Parts of a
+        // split fleet may not communicate (D7-S3): the lineage condition keeps the line inside the part
+        // that holds that system. The coordinate condition only keeps it to the system Boa is at, so the
+        // Recycler's own part also sees it only there; the facilitator's notice reports it either way.
+        const lineage = new Set([context.groupId, ...groupLineage(context.group)]);
+        const clearedChoices: BoaMissionReclamationClearedChoice[] = clearancesRead.flatMap((clearance) => {
+          const definition = missionCardForCode(clearance.siteCode);
+          return clearance.actorUid === actorUid && clearance.clearedCycle === context.cycle && definition &&
+            lineage.has(clearance.groupId) && coordinates[context.hostShipId] === clearance.coordinate ? [{
+            missionOpportunityId: clearance.opportunityId, siteName: definition.name, coordinate: clearance.coordinate,
+            taskOpportunityId: clearance.taskOpportunityId, reason: clearance.reason,
+          }] : [];
+        });
         const choicesById = choicesRead;
         const recordedIds = new Set(opportunityDocs.filter(({ exists }) => exists).map(({ id }) => id));
         const lapsedChoices: BoaMissionReclamationLapsedChoice[] = [];
@@ -334,7 +367,12 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
           return [{ opportunity, definition }];
         });
         const started = await Promise.all(local.map(async ({ opportunity }) =>
-          (await Promise.all(missionStartDocumentPaths(sessionId, opportunity.id).map(async (path) =>
+          (await Promise.all([
+            ...missionStartDocumentPaths(sessionId, opportunity.id),
+            // #620 (D7-S2): a start by a part in this group's lineage holds the site, as at the deal.
+            ...lineageMissionStartIds(opportunity, groupMissionHistory(context.group), context.cycle).map((id) =>
+              missionStartDocumentPaths(sessionId, id)[0]),
+          ].map(async (path) =>
             requireDocument(await transaction.get(dependencies.db.doc(path)), 'The mission-start record'))))
             .some(({ exists }) => exists)));
         const opportunities = local.flatMap(({ opportunity, definition }, index) => {
@@ -376,7 +414,7 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
         return {
           status: 'available', sessionId, actorUid, groupId: context.groupId,
           hostShipId: context.hostShipId, controlRevision: context.controlRevision,
-          cycle: context.cycle, opportunities, lapsedChoices,
+          cycle: context.cycle, opportunities, lapsedChoices, clearedChoices,
         };
       });
     },
@@ -523,6 +561,14 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
               ), 'A later mission opportunity')));
             if (later.some(({ exists }) => exists)) {
               fail('failed-precondition', 'A later visit to this location supersedes that opportunity. Refresh the Boa workspace.');
+            }
+            // #620 (D7-S2): the deal refuses a site a part in this group's lineage already started.
+            const lineageStarts = await Promise.all(lineageMissionStartIds(opportunity, groupMissionHistory(current.group), current.cycle)
+              .map(async (id) => requireDocument(await transaction.get(
+                dependencies.db.doc(missionStartDocumentPaths(command.sessionId, id)[0]),
+              ), 'The mission-start receipt')));
+            if (lineageStarts.some(({ exists }) => exists)) {
+              fail('failed-precondition', 'This fleet already started that location’s away mission. Refresh the Boa workspace.');
             }
             const definition = missionCardForCode(opportunity.siteCode);
             const task = definition?.opportunities.find(({ id }) => id === command.taskOpportunityId);

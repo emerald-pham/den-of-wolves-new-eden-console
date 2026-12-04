@@ -700,3 +700,20 @@ describe('Endeavour Team research writer', () => {
     }
   });
 });
+
+// #660: a caller with no player record learns nothing about the session's phase.
+it.each(['active', 'lobby', 'debrief', 'closed'])(
+  'refuses a non-member\'s research workspace read the same way in a %s session (#660)', async (phase) => {
+    mock.documents.get('sessions/s1')!.phase = phase;
+    await expect(readEndeavourResearchWorkspace.run(request({ sessionId: 's1' }, 'intruder'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the current connected Shepherd Scientist may resolve Endeavour research.',
+    });
+  });
+
+it('advances the vessel action revision of the Shepherd only when research spends its ore (#623)', async () => {
+  (mock.documents.get('sessions/s1') as Fields).vesselActionRevisions = { shepherd: 4, aegis: 9 };
+  await expect(advanceEndeavourResearchTrack.run(request({
+    ...command, requestId: 'research-ore-revision', funding: 'shepherd-ore',
+  }))).resolves.toMatchObject({ status: 'committed', oreCost: 5 });
+  expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ shepherd: 5, aegis: 9 });
+});

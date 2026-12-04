@@ -64,7 +64,7 @@ test('the named proof preflight runs only its maintained source contracts', () =
   // join the always-on preflight; the reinspection suite evaluates browser
   // modules through vm.SourceTextModule, which needs --experimental-vm-modules.
   assert.equal(packageJson.scripts['test:proof-preflight'],
-    'node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs');
+    'node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs');
 });
 
 test('tooling and shared UI selector risks use the existing unit gate and bounded browser smoke', () => {

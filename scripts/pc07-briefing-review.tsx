@@ -10,7 +10,9 @@ useSessionStore.getState().setIdentity({id:'local-briefing',name:'Local fixture'
  ownerUid:'fixture',createdAt:pausedAt,updatedAt:pausedAt,turnStartAnnouncement:{turn:2,survivorPopulation:242500},
  turnPhase:{turn:2,teamPhaseEndsAt:new Date(Date.now()+300000).toISOString(),openAirspaceEndsAt:new Date(Date.now()+1200000).toISOString(),
   airspace:{state:'restricted',tickerActive:true,pressAccess:false},timerPause:{reason:'turn-interstitial',window:'restricted',remainingMs:300000,pausedAt}}},
-{uid:'fixture',sessionId:'local-briefing',displayName:'Local participant',role:'player',seatId:null,joinedAt:pausedAt});
+{uid:'fixture',sessionId:'local-briefing',displayName:'Local facilitator',role:'gm',seatId:null,joinedAt:pausedAt});
+// The clear control is the facilitator's (#666): this layout fixture is the current GM claim.
+useSessionStore.getState().setGmInstance({id:'local-gm',sessionId:'local-briefing',uid:'fixture',name:'Local facilitator',deviceLabel:'Fixture',claimedAt:pausedAt});
 useSessionStore.setState(state => ({session: {...state.session!, currentTurn: cycle,
  turnStartAnnouncement: {...state.session!.turnStartAnnouncement!, turn: cycle},
  turnPhase: {...state.session!.turnPhase!, turn: cycle}}}));

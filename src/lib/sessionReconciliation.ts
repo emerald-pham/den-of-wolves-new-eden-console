@@ -278,6 +278,8 @@ function applyPendingGmDiscovery(draft: Draft): void {
       delete next.gmNavigationRevision;
     }
     if (!navigationProjection.candidatePlanCheckpoint) delete next.candidatePlanCheckpoint;
+    if (!navigationProjection.pursuitPartReceipts) delete next.pursuitPartReceipts;
+    if (!navigationProjection.pursuitEmergencyDestinations) delete next.pursuitEmergencyDestinations;
     if (!navigationProjection.pursuitEmergencyWindowAuthority || !pursuitEmergencyAuthorityMatches(next)) {
       delete next.pursuitEmergencyWindowAuthority;
     }

@@ -28,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const script = 'node scripts/test-pc10-6-ring-v1.emulator.mjs';
 if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
@@ -114,9 +115,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
     it('V1 #116: Ring discovery, repair, fuel, passage and the far-side sabotage reach the displayed debrief', async () => {
       // Prepared inputs, then the ordinary Coordination opening (movement is a Coordination action).
       await f.db.doc(`sessions/${f.sessionId}/serverState/endeavourResearch`).set(Object.fromEntries(TRACKS.map(track => [track, 4])));
-      const clock = (await f.session.get()).get('turnPhase');
-      await f.session.update({ turnPhase: { ...clock, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-        openAirspaceEndsAt: new Date(Date.now() + 900_000).toISOString() } });
+      await f.session.update(endedTeamPhaseClock((await f.session.get()).data(), { openAirspaceMs: 900_000 }));
       f.ok(await f.call(f.byRole('wing-commander'), 'beginOpenAirspacePhase', { sessionId: f.sessionId, expectedTurn: 1 }), 'beginOpenAirspacePhase');
       record('beginOpenAirspacePhase');
       // Facilitator movement to the Ring: the server records Shepherd's own arrival discovery.

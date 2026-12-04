@@ -2,6 +2,7 @@ import { createCastingCommands } from './castingCompanionCallable';
 import { getAuth as castingAdminAuth } from 'firebase-admin/auth';
 import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
 import { holdTurnAdvancePhase } from './turnInterstitial';
+import { counterRulingNoteKey, parseShipCounterRulingNotes } from './counterRulingNotes';
 import { isUnplacedSplitJoiner, parsedMemberSessionDetails } from './memberSession';
 import { commitTerminal, safeGameOutcome, type CandidateDebriefInput } from './sessionDebrief';
 import { createSessionDebriefCommands } from './sessionDebriefCallable';
@@ -10,12 +11,16 @@ import { createTurnInterstitialHandler } from './turnInterstitialCallable';
 import { createUnionCraftStartingHostHandler } from './unionCraftSetupCallable';
 import { requireAttackAwareEmergencyTimerPauseRequest } from './wolfAttackTimerRequest';
 import { captureMaintenanceUndo, restoreMaintenanceUndo, type MaintenanceUndoField } from './maintenanceRollback';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 import { projectMaintenanceEvent } from './maintenanceEvent';
 import { canOperateRole, shipForRole } from './crewAccess';
 import {
+  escapeRecordOutsideReRole,
+  escapeRepairHeldShipIds,
   escapeStateForDestruction,
   fleePlayerEscapeState,
   parsePlayerEscapeState,
+  planEscapeRecordRepair,
   type PlayerEscapeState,
 } from './escapeState';
 import { advanceMaintenance, chargeableConsoleIds, MAINTENANCE_RULES, emptyMaintenanceCycle, parseMaintenanceCycle, rerollMaintenanceUnrest, type MaintenanceCycle } from './maintenance';
@@ -200,6 +205,7 @@ import {
   requireTurnAdvanceRequest,
   requireShipConfettiRequest,
   requireShipCounterBatchRequest,
+  type ShipCounterBatchRequest,
   requireShipCounterRequest,
   requireFighterWingCountRequest,
   requireFighterBuildRequest,
@@ -270,6 +276,7 @@ import {
 import {
   adjustPursuitForMovement,
   advancePursuitForCycle,
+  emergencyJumpDestinations,
   isValidPursuitAuthority,
   navigationState,
   navigationStateDocumentPath,
@@ -277,7 +284,9 @@ import {
   playerShipId,
   pursuitGroups,
   recordScoutedCoordinateForShip,
+  shipPursuitValue,
   writePlayerDiscoveryProjection,
+  type EmergencyJumpDestination,
   type NavigationState,
 } from './navigationProjection';
 import {
@@ -304,10 +313,13 @@ import {
   firstArrivalMissionOpportunity,
   laterCycleMissionOpportunityIds,
   legacyCycleRepeatableMissionOpportunity,
+  lineageMissionStartIds,
   missionOpportunityDocumentPath,
+  missionRetirements,
   parseStoredMissionOpportunity,
   partitionPendingMissionOpportunities,
   type MissionOpportunityEligibility,
+  type MissionRetirementReason,
 } from './missionEligibility';
 import { expireTurnScopedResources } from './turnTransition';
 import {
@@ -790,8 +802,13 @@ import {
   gorgoneionWolfRangeActions,
   highwallWolfRangeActions,
   aegisWolfRangeActions,
+  aegisWolfRangeUnavailableWeapons,
   wolfAttackNextStep,
+  wolfRangeActionChoiceOption,
+  isWolfRangeActionChoiceOption,
+  type AegisRangeWeaponUnavailable,
   type WolfAttackLifecycleStep,
+  type WolfRangeActionChoiceOption,
 } from './wolfAttackLifecycle';
 import {
   applyWolfCommanderRerolls,
@@ -1086,13 +1103,13 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
     if (!delivery) throw new HttpsError('failed-precondition', 'Mission rewards cannot be delivered safely.');
     const plannedDelivery = delivery;
     return () => {
-      tx.update(db.doc(`sessions/${sessionId}`), {
+      tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, {
         [`shipResources.${shipId}`]: plannedDelivery.inventory,
         [`shipSurvivors.${shipId}`]: plannedDelivery.population,
         [`shipMissionMinerals.${shipId}`]: plannedDelivery.minerals,
         ...(boaDelivery ? { 'shuttleCargo.boa': boaDelivery.boaScrapCargo } : {}),
         updatedAt: FieldValue.serverTimestamp(),
-      });
+      }));
       tx.create(receiptRef, {
         missionId, shipId, revision: nextRecord.revision, deltas: plannedDelivery.deltas,
         ...(boaDelivery ? { boaScrapAwarded: boaDelivery.boaScrapAwarded, boaScrapCargo: boaDelivery.boaScrapCargo } : {}),
@@ -2401,9 +2418,24 @@ function playerAuthoritativeVesselIds(player: DocumentSnapshot): readonly string
   return [...new Set(vesselIds.filter((vesselId): vesselId is string => vesselId !== undefined))];
 }
 
+/**
+ * Review 8 N9 (#620): the ships whose loss is this player's escape. A re-roled
+ * player serves on the replacement role's ship (none for the Wolf Commander),
+ * so a later loss of their first ship is not theirs; the escape repair uses the
+ * same rule.
+ */
+function playerEscapeShipIds(player: DocumentSnapshot): readonly string[] {
+  const replacementRoleId = player.get('replacementRoleId');
+  return escapeRepairHeldShipIds({
+    replacementStatus: player.get('replacementStatus'),
+    replacementRoleId,
+    replacementShipId: typeof replacementRoleId === 'string' ? replacementRoleFor(replacementRoleId)?.vesselId : undefined,
+    roleShipIds: [shipForRole(player.get('assignedRoleId')), shipForRole(player.get('activeConsoleRoleId'))],
+  });
+}
+
 function playerHoldsDestroyedShip(player: DocumentSnapshot, shipId: string): boolean {
-  return player.exists && player.get('role') === 'player' &&
-    playerAuthoritativeVesselIds(player).includes(shipId);
+  return player.exists && player.get('role') === 'player' && playerEscapeShipIds(player).includes(shipId);
 }
 
 function markPlayersForShipEscape(
@@ -2522,10 +2554,12 @@ function gmNavigationProjectionFields(navigation: NavigationState): Record<strin
   // The credited distances (#629) stay in the protected navigation authority.
   const fields = navigationProjectionFields(navigation);
   delete fields.pursuitGroupDistances;
-  // Table parity C1: each part's pursuit receipt reaches only that part's members.
+  // Table parity C1: each part's pursuit receipt reaches only that part's members
+  // under its member name; the facilitator reads every part's receipt (#620).
   delete fields.pursuitGroupChanges;
   return {
     ...fields,
+    pursuitPartReceipts: navigation.pursuitGroupChanges ?? FieldValue.delete(),
     missionExploredCoordinatesByUid:
       navigation.missionExploredCoordinatesByUid ?? FieldValue.delete(),
     scoutedCoordinatesByShip: navigation.scoutedCoordinatesByShip ?? FieldValue.delete(),
@@ -3049,10 +3083,11 @@ async function missionOpportunityForMovement(
   sourceTransitionId: string,
 ): Promise<MissionOpportunityEligibility | undefined> {
   let opportunity: MissionOpportunityEligibility | undefined;
+  const group = movementFleetGroup(groups, shipId);
   try {
     opportunity = firstArrivalMissionOpportunity({
       chart,
-      group: movementFleetGroup(groups, shipId),
+      group,
       coordinates: navigationBeforeMove.shipGalacticCoordinates,
       systemHistory: navigationBeforeMove.systemHistory,
       movedShipId: shipId,
@@ -3068,6 +3103,12 @@ async function missionOpportunityForMovement(
     );
   }
   if (!opportunity) return undefined;
+  // #620 (risk review 7): a merged fleet gets exactly what an unsplit fleet would, so a site a
+  // part of its lineage already started (J and K: this cycle) opens no second arrival.
+  const lineageStarts = await Promise.all(
+    lineageMissionStartIds(opportunity, group, cycle).map((id) =>
+      tx.get(db.doc(`sessions/${sessionId}/missionStartSnapshots/${id}`))));
+  if (lineageStarts.some((start) => start.exists)) return undefined;
   const legacyOpportunity = legacyCycleRepeatableMissionOpportunity(opportunity);
   if (legacyOpportunity) {
     const legacyStored = await tx.get(db.doc(
@@ -3406,7 +3447,7 @@ function currentPursuitEmergencyProjection(
   if (!window || window.cycle !== snapshots.sessionSnapshot.get('currentTurn') ||
       window.navigationRevision !== snapshots.navigationSnapshot.get('revision') ||
       window.navigationRevision !== revision) return undefined;
-  const groupIds = pursuitEmergencyGroupIds(navigation, fleetGroups);
+  const groupIds = pursuitEmergencyWindowGroupIds(snapshots.sessionSnapshot, navigation, fleetGroups, window);
   return groupIds.length > 0 && isDeepStrictEqual(groupIds, [...window.groupIds].sort())
     ? window : undefined;
 }
@@ -3457,6 +3498,33 @@ function navigationWithMissionCraftCommitments(
     : withoutOldProjection;
 }
 
+function withoutHeldAtLimit(window: PursuitEmergencyWindow): PursuitEmergencyWindow {
+  const projected = { ...window };
+  delete projected.heldAtLimitShipIds;
+  return projected;
+}
+
+/**
+ * #665: for the facilitator, which holds the labelled chart, each ship in play at pursuit 10
+ * and the pursuit each emergency destination would leave it at. Undefined when there is none.
+ */
+function facilitatorEmergencyJumpDestinations(
+  navigation: NavigationState,
+  fleetGroups: readonly FleetGroupRecord[],
+  chart: 'A' | 'B' | 'C',
+  session: Pick<DocumentSnapshot, 'get'> | undefined,
+  heldAtLimitShipIds: readonly string[] = [],
+): Record<string, readonly EmergencyJumpDestination[]> | undefined {
+  const leftPlay = session ? shipLeftPlayForSession(session) : () => false;
+  // Re-review R1: a ship the open window holds at 10 (Level 5 Planet) stays in the facilitator's list.
+  const entries = fleetGroups.flatMap((group) => group.vesselIds
+    .filter((shipId) => !leftPlay(shipId) &&
+      (shipPursuitValue(navigation, group, shipId, heldAtLimitShipIds.includes(shipId)) ?? 0) >= 10)
+    .map((shipId) => [shipId, emergencyJumpDestinations(navigation, group, shipId, chart)] as const)
+    .filter(([, destinations]) => destinations.length > 0));
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 function publishDiscoveryProjections(
   tx: DomainWriter,
   sessionId: string,
@@ -3481,10 +3549,14 @@ function publishDiscoveryProjections(
     ? navigationWithMissionCraftCommitments(navigation, projectionSession, activeVesselIds) : navigation;
   const facilitatorMissionCommitments = projectionSession
     ? missionCommittedCraftIdsForFacilitator(projectionSession, activeVesselIds) : undefined;
+  const facilitatorEmergencyDestinations = facilitatorEmergencyJumpDestinations(
+    navigation, fleetGroups, chart, projectionSession, currentWindow?.heldAtLimitShipIds);
   const gmProjection = {
     ...gmNavigationProjectionFields(projectionNavigation),
     ...(facilitatorMissionCommitments !== undefined ? { missionCommittedCraftIds: facilitatorMissionCommitments } : {}),
-    pursuitEmergencyWindow: currentWindow ?? FieldValue.delete(),
+    // The held-at-limit list is server-only; the facilitator's window keeps its six fields.
+    pursuitEmergencyWindow: currentWindow ? withoutHeldAtLimit(currentWindow) : FieldValue.delete(),
+    pursuitEmergencyDestinations: facilitatorEmergencyDestinations ?? FieldValue.delete(),
     knownSystems: allDiscoverySystems(),
     pursuitDistances: pursuitDistancesForCoordinates(navigation.shipGalacticCoordinates),
     organiserSites: organiserSitesForChart(chart),
@@ -3642,6 +3714,14 @@ type StoredCommissarPurgeConsent = Readonly<{
   captainUid: string;
   captainRoleId: string;
   vesselRevision: number;
+  /**
+   * #623: the ship's unrest and survivors when the captain consented. A
+   * consent stored with them holds while both are unchanged, so a resource or
+   * damage write to the ship does not end it; one stored without them (before
+   * this change) stays bound to its vessel revision.
+   */
+  unrest?: number;
+  survivors?: number;
 }>;
 
 type StoredCommissarPurgeLedger = Readonly<{
@@ -3662,13 +3742,49 @@ function commissarPurgeConsents(value: unknown): Record<string, StoredCommissarP
         typeof consent.captainUid !== 'string' || consent.captainUid.length === 0 ||
         typeof consent.captainRoleId !== 'string' || consent.captainRoleId.length === 0 ||
         !Number.isSafeInteger(consent.vesselRevision) || (consent.vesselRevision as number) < 0) return [];
+    const basis = commissarConsentBasis(consent.unrest, consent.survivors);
     return [[shipId, {
       turn: consent.turn as number,
       captainUid: consent.captainUid,
       captainRoleId: consent.captainRoleId,
       vesselRevision: consent.vesselRevision as number,
+      ...basis,
     }]];
   }));
+}
+
+/** Both purge inputs as non-negative safe integers, or neither. */
+function commissarConsentBasis(unrest: unknown, survivors: unknown): { unrest: number; survivors: number } | Record<string, never> {
+  return Number.isSafeInteger(unrest) && (unrest as number) >= 0 &&
+    Number.isSafeInteger(survivors) && (survivors as number) >= 0
+    ? { unrest: unrest as number, survivors: survivors as number } : {};
+}
+
+/** The ship's current purge inputs, in the form a consent stores them (#623). */
+function currentCommissarConsentBasis(session: DocumentSnapshot, shipId: string) {
+  return commissarConsentBasis(
+    shipUnrest(session.get('shipUnrest'))[shipId],
+    populationForShip(shipId, session.get('shipSurvivors')),
+  );
+}
+
+/**
+ * #623: a consent still covers the ship when the unrest and survivors the purge
+ * reads are those the captain consented at. A consent stored before this
+ * change carries neither and stays bound to its vessel revision. Turn and
+ * captain are checked by each caller.
+ */
+function commissarConsentStillHolds(
+  consent: StoredCommissarPurgeConsent,
+  session: DocumentSnapshot,
+  shipId: string,
+  currentRevision: number,
+): boolean {
+  if (consent.unrest === undefined || consent.survivors === undefined) {
+    return consent.vesselRevision === currentRevision;
+  }
+  const current = currentCommissarConsentBasis(session, shipId);
+  return current.unrest === consent.unrest && current.survivors === consent.survivors;
 }
 
 function commissarPurgeLedger(value: unknown): Record<string, StoredCommissarPurgeLedger> {
@@ -4282,13 +4398,18 @@ function nextConnectionGeneration(player: DocumentSnapshot): number {
   return (current as number) + 1;
 }
 
+/** Where the facilitator repairs an unreadable escape record (#620). */
+const ESCAPE_RECORD_REPAIR_REMEDY =
+  'A facilitator can fix it with Repair escape record in the GM console\'s Assign replacement role panel.';
+
 function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeState | undefined {
   const raw = player.get('escapeState');
   const parsed = parsePlayerEscapeState(raw);
   if (raw !== undefined && raw !== null && !parsed) {
+    // Review 8 N5 (#620): the refusal names the facilitator's repair, the only remedy.
     throw commandError(
       'failed-precondition',
-      'This player escape state is malformed; refresh the live session before trying again.',
+      `This crew member's escape record cannot be read. ${ESCAPE_RECORD_REPAIR_REMEDY}`,
       'malformed-input',
     );
   }
@@ -4852,6 +4973,42 @@ function pursuitEmergencyGroupIds(
 }
 
 /**
+ * #665: the ships in play still at pursuit 10 in a part an open window names. When one
+ * ship of a caught part takes its emergency jump deeper, the part's score follows its
+ * furthest ship, but a ship left in the caught system is still at 10 (`shipPursuitValue`).
+ * It keeps the window open until it takes its own emergency jump or the window resolves.
+ * Outside a window no ship is read on its own: the part's score decides.
+ */
+function pursuitEmergencyCaughtShips(
+  session: Pick<DocumentSnapshot, 'get'>,
+  navigation: NavigationState,
+  fleetGroups: readonly FleetGroupRecord[],
+  window: Pick<PursuitEmergencyWindow, 'groupIds' | 'heldAtLimitShipIds'> | undefined,
+): ReadonlyMap<string, string> {
+  if (!window) return new Map();
+  const leftPlay = shipLeftPlayForSession(session);
+  const held = new Set(window.heldAtLimitShipIds ?? []);
+  return new Map(fleetGroups.filter((group) => window.groupIds.includes(group.id)).flatMap((group) =>
+    group.vesselIds
+      .filter((shipId) => !leftPlay(shipId) &&
+        (shipPursuitValue(navigation, group, shipId, held.has(shipId)) ?? 0) >= 10)
+      .map((shipId) => [shipId, group.id] as const)));
+}
+
+/** The window's identity: the parts at 10, and (#665) the parts it names that still hold a ship at 10. */
+function pursuitEmergencyWindowGroupIds(
+  session: Pick<DocumentSnapshot, 'get'>,
+  navigation: NavigationState,
+  fleetGroups: readonly FleetGroupRecord[],
+  window: Pick<PursuitEmergencyWindow, 'groupIds' | 'heldAtLimitShipIds'> | undefined,
+): string[] {
+  return [...new Set([
+    ...pursuitEmergencyGroupIds(navigation, fleetGroups),
+    ...pursuitEmergencyCaughtShips(session, navigation, fleetGroups, window).values(),
+  ])].sort();
+}
+
+/**
  * The at-limit groups that still threaten the fleet: a group whose ships have
  * all left play never causes a pursuit failure or an emergency decision (#604).
  * The emergency window keeps `pursuitEmergencyGroupIds` as its identity.
@@ -4860,13 +5017,18 @@ function pursuitThreatGroupIds(
   session: Pick<DocumentSnapshot, 'get'>,
   navigation: NavigationState,
   fleetGroups: readonly FleetGroupRecord[],
+  window?: Pick<PursuitEmergencyWindow, 'groupIds' | 'heldAtLimitShipIds'>,
 ): string[] {
   const closures = session.get('shipActionClosures');
   const damage = shipDamage(session.get('shipDamage'));
   const leftPlay = new Set(fleetGroups
     .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds, (shipId) => damage[shipId]?.destroyed === true))
     .map((group) => group.id));
-  return pursuitEmergencyGroupIds(navigation, fleetGroups).filter((groupId) => !leftPlay.has(groupId));
+  // #665: a part the window names still threatens the fleet while a ship of it in play is at 10.
+  return [...new Set([
+    ...pursuitEmergencyGroupIds(navigation, fleetGroups).filter((groupId) => !leftPlay.has(groupId)),
+    ...pursuitEmergencyCaughtShips(session, navigation, fleetGroups, window).values(),
+  ])].sort();
 }
 
 function pursuitEmergencyEligibleVessels(
@@ -4875,8 +5037,11 @@ function pursuitEmergencyEligibleVessels(
   fleetGroups: readonly FleetGroupRecord[],
   cycle: number,
   emergencyJumpShipId?: string,
+  window?: Pick<PursuitEmergencyWindow, 'groupIds' | 'heldAtLimitShipIds'>,
 ): string[] {
   const atRiskGroups = new Set(pursuitEmergencyGroupIds(navigation, fleetGroups));
+  // #665: a ship left in the caught system of a part the window names is still at 10.
+  const caughtShips = pursuitEmergencyCaughtShips(session, navigation, fleetGroups, window);
   const vesselGroups = new Map(fleetGroups.flatMap((group) =>
     group.vesselIds.map((shipId) => [shipId, group.id] as const)));
   const jumpStates = shipJumpStates(session.get('shipJumpStates'));
@@ -4885,7 +5050,8 @@ function pursuitEmergencyEligibleVessels(
   return activeVesselIdsForSession(session).filter((shipId) => {
     // The ship whose emergency jump this movement was has spent it, though
     // `session` predates that write.
-    if (shipId === emergencyJumpShipId || !atRiskGroups.has(vesselGroups.get(shipId) ?? '')) return false;
+    if (shipId === emergencyJumpShipId ||
+        (!atRiskGroups.has(vesselGroups.get(shipId) ?? '') && !caughtShips.has(shipId))) return false;
     const state = jumpStates[shipId] ?? {};
     // The emergency jump is once per game per ship, regardless of fuel or
     // charge: an ordinary jump earlier this cycle does not exclude it (b2fix4
@@ -4908,12 +5074,13 @@ function pursuitEmergencyDecisionAfterMovement(
   emergencyJumpShipId: string | undefined,
   existingWindow?: PursuitEmergencyWindow,
 ): { readonly window?: PursuitEmergencyWindow; readonly terminal: boolean; readonly cleared: boolean } {
-  const groupIds = pursuitEmergencyGroupIds(navigation, fleetGroups);
-  if (pursuitThreatGroupIds(session, navigation, fleetGroups).length === 0) {
+  // #665: an open window stays open while a ship of a part it names is still at 10.
+  const groupIds = pursuitEmergencyWindowGroupIds(session, navigation, fleetGroups, existingWindow);
+  if (pursuitThreatGroupIds(session, navigation, fleetGroups, existingWindow).length === 0) {
     return { terminal: false, cleared: existingWindow !== undefined };
   }
   const eligible = pursuitEmergencyEligibleVessels(
-    session, navigation, fleetGroups, cycle, emergencyJumpShipId,
+    session, navigation, fleetGroups, cycle, emergencyJumpShipId, existingWindow,
   );
   if (eligible.length === 0) return { terminal: true, cleared: existingWindow !== undefined };
   return {
@@ -4926,6 +5093,8 @@ function pursuitEmergencyDecisionAfterMovement(
       navigationRevision,
       groupIds,
       openedAt: existingWindow?.openedAt ?? occurredAt,
+      ...(existingWindow?.heldAtLimitShipIds?.length
+        ? { heldAtLimitShipIds: [...existingWindow.heldAtLimitShipIds] } : {}),
     },
   };
 }
@@ -5093,7 +5262,12 @@ function updatedTurnState(
   return updateTurnStateForPhase(phase, current);
 }
 
-/** Backfill a missing entity only at a real Team-to-Coordination boundary. */
+/**
+ * Backfill a missing entity only at a real Team-to-Coordination boundary. An
+ * entity that is present but out of context (a clock moved without it) still
+ * carries the highest revision any browser accepted, so the rebuilt entity
+ * continues past it: the phase revision never moves backwards (#623, S13).
+ */
 function phaseTransitionTurnState(
   session: DocumentSnapshot,
   phase: ActiveTurnPhase,
@@ -5111,7 +5285,8 @@ function phaseTransitionTurnState(
   }
   const maxTurn = sessionTurnLimit(session);
   if (!maxTurn || phase.airspace.state !== 'lifted') return undefined;
-  return turnStateForPhase(phase, maxTurn, 2, phase.teamPhaseEndsAt);
+  const storedRevision = turnStateState(session.get('turnState'))?.phaseRevision ?? 0;
+  return turnStateForPhase(phase, maxTurn, Math.max(2, storedRevision + 1), phase.teamPhaseEndsAt);
 }
 
 function advanceTurnInTransaction(
@@ -7341,6 +7516,11 @@ export const startGame = onCall<{
           pursuitGroupChanges: FieldValue.delete(),
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
+        // The facilitator's per-part receipts belong to the scores they were recorded with (#620).
+        // Cleared first, so the starting projection below is the document's last write.
+        writes.set(gmDiscoveryProjectionRef(start.sessionId), {
+          pursuitPartReceipts: FieldValue.delete(),
+        }, { mergeFields: ['pursuitPartReceipts'] });
         writes.set(gmDiscoveryProjectionRef(start.sessionId), {
           pursuitGroups: initialPursuitGroups,
           shipFleetGroupIds: Object.fromEntries(initialGroup.vesselIds.map((shipId) => [shipId, initialGroup.id])),
@@ -7765,8 +7945,8 @@ function requireCrewEscapeRecordsReadable(players: readonly DocumentSnapshot[], 
     const name = cleanName(player.get('displayName'), 'A crew member', 40);
     throw commandError(
       'failed-precondition',
-      `${name}'s escape record is malformed, so ${shipName} cannot be lost with them aboard. ` +
-        'It must be repaired before this can be tried again; nothing was rolled.',
+      `${name}'s escape record cannot be read, so ${shipName} cannot be lost with them aboard. ` +
+        `${ESCAPE_RECORD_REPAIR_REMEDY.slice(0, -1)}; nothing was rolled.`,
       'conflict',
     );
   }
@@ -8725,11 +8905,11 @@ export const transferShuttleCargoCommand = onCall<{
           writes: [{
             kind: 'update',
             reference: sessionRef,
-            fields: {
+            fields: withVesselStateRevisions(session, {
               [`shipResources.${result.hostShipId}`]: result.shipInventory,
               [`shuttleCargo.${data.shuttleId}`]: result.shuttleInventory,
               updatedAt: FieldValue.serverTimestamp(),
-            },
+            }),
           }],
           audit: {
             revision: auditBinding.revision,
@@ -9037,12 +9217,12 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`maintenanceCycles.${result.hostShipId}`]: result.maintenanceCycle,
               [`serviceShuttleRecharges.${data.shuttleId}`]: result.ledger,
               [`shipResources.${result.hostShipId}`]: result.resources,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'service-shuttle-recharge',
               envelope: buildAuthoritativeEventEnvelope({
@@ -9372,12 +9552,12 @@ export const repairConsolesFromBlacksmith = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               [`shipResources.${result.hostShipId}.materials`]: result.materials,
               blacksmithRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'blacksmith-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -9674,12 +9854,12 @@ export const repairConsolesFromPhilia = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               [`shipResources.${result.hostShipId}.materials`]: result.materials,
               philiaRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'philia-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -9867,12 +10047,12 @@ export const repairConsolesFromMacaw = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               'shipResources.capybara.scrap': result.scrap,
               macawRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'macaw-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -10101,12 +10281,12 @@ export const recycleWithBoa = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipResources.${result.hostShipId}.${result.resourceId}`]: result.resources[result.resourceId],
               'shuttleCargo.boa': result.boaCargo,
               boaRecycling: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'boa-recycling',
               envelope: buildAuthoritativeEventEnvelope({
@@ -10377,12 +10557,12 @@ export const repairConsolesFromChacau = onCall(async request => {
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               [`shipDamage.${result.hostShipId}`]: result.damage,
               [`shipResources.${result.hostShipId}.materials`]: result.materials,
               chacauRepairs: result.ledger,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'chacau-repair',
               envelope: buildAuthoritativeEventEnvelope({
@@ -10725,11 +10905,11 @@ export const upgradeEndeavourFieldTargets = onCall<{
           kind: 'commit',
           reply,
           writes: [
-            { kind: 'update', reference: sessionRef, fields: {
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
               ...resourceUpdates,
               ...upgradeUpdates,
               updatedAt: FieldValue.serverTimestamp(),
-            } },
+            }) },
             { kind: 'set', reference: upgradeStateRef, fields: result.state },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'endeavour-field-upgrade',
@@ -12096,6 +12276,18 @@ export const dealPrivateInitialCards = onCall<{
           throw commandError(
             'failed-precondition',
             'The recorded opportunity group is no longer at its source coordinate.',
+            'conflict',
+          );
+        }
+        // #620 (risk review 7): a merged fleet gets exactly what an unsplit fleet would, so a start
+        // by any part in this group's lineage holds the site (J and K: from this arrival's cycle on).
+        const lineageStarts = await Promise.all(
+          lineageMissionStartIds(opportunity, opportunityGroup, dealCycle).map((id) =>
+            tx.get(db.doc(`sessions/${command.sessionId}/missionStartSnapshots/${id}`))));
+        if (lineageStarts.some((start) => start.exists)) {
+          throw commandError(
+            'failed-precondition',
+            'This fleet already started this system’s away mission in a part that has since rejoined it.',
             'conflict',
           );
         }
@@ -19226,6 +19418,52 @@ export const readFleetGroupMessages = onCall(async request => {
     return { groupId: group.id, messages };
   });
 });
+/**
+ * #620: while the fleet is split, players may not communicate between its parts
+ * (Facilitator's Guide, split fleet). Facilitators are not players and stand at
+ * every table, so a verified facilitator reads each current part's group notes,
+ * read-only. Authority is checked before any part or note is read.
+ */
+export const readFacilitatorFleetGroupNotes = onCall(async request => {
+  const uid = requireSignedInUid(request.auth);
+  const raw = request.data;
+  if (!isRecord(raw) || Object.keys(raw).some(key => !['sessionId', 'instanceId'].includes(key)) ||
+      typeof raw.sessionId !== 'string' || !/^[\w-]{1,128}$/.test(raw.sessionId) ||
+      !isCanonicalRequestId(raw.instanceId)) {
+    throw new HttpsError('invalid-argument', 'Invalid facilitator group notes request.');
+  }
+  const sessionId = raw.sessionId;
+  const instanceId = raw.instanceId as string;
+  return db.runTransaction(async tx => {
+    const { session } = await withMissingSessionAsFacilitatorRefusal(() =>
+      requireFacilitatorInstance(tx, sessionId, uid, instanceId));
+    // Review 8 N4: the facilitator reads the parts' notes during the ruling they make.
+    requireActiveGameplayPhase(session, true);
+    const [players, groupSnapshots] = await Promise.all([
+      tx.get(db.collection(`sessions/${sessionId}/players`)),
+      tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
+    ]);
+    const groups = [...movementPursuitFleetGroups(activeVesselIdsForSession(session), groupSnapshots, players)]
+      .sort((a, b) => Number(a.id.slice('fleet-'.length)) - Number(b.id.slice('fleet-'.length)));
+    const parts = await Promise.all(groups.map(async group => {
+      const historyGroupIds = [...(group.mergedGroupIds ?? []), group.id];
+      const snapshots = await Promise.all(historyGroupIds.map(groupId =>
+        tx.get(db.doc(`sessions/${sessionId}/fleetGroupMessages/${groupId}`))));
+      let notes: FleetGroupNote[];
+      try {
+        notes = snapshots.flatMap((snapshot, index) => storedGroupNotes(snapshot, historyGroupIds[index]!));
+      } catch {
+        // Review 8 N7: one part's damaged notes do not hide the other parts.
+        return { groupId: group.id, shipIds: [...group.vesselIds], messages: [], notesUnavailable: true as const };
+      }
+      const messages = [...new Map(notes.map(note => [note.id, note])).values()]
+        .sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt)).slice(-20);
+      return { groupId: group.id, shipIds: [...group.vesselIds], messages };
+    }));
+    return { parts };
+  }, { readOnly: true });
+});
+
 /** Every way a caller fails the active-member path keeps the refusal group notes already give. */
 const GROUP_NOTE_MEMBER_WORDING = politicsActorWording(
   'An active session member is required.',
@@ -19599,6 +19837,8 @@ export const readFleetGroupNavigation = onCall(async request => {
     throw new HttpsError('permission-denied', 'A current session member is required.');
   }
   await enforceExpensiveCallableRateLimit(db, { callableName: 'readFleetGroupNavigation', sessionId: data.sessionId, uid });
+  // The sample commits nothing: a read-only transaction keeps one consistent
+  // snapshot without locking the session root and every player record (#623).
   return db.runTransaction(async tx => {
     const [session, actor, navigationSnapshot, players, groupSnapshots] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}`)),
@@ -19719,7 +19959,7 @@ export const readFleetGroupNavigation = onCall(async request => {
     return { groupId: group.id, navigationRevision: data.expectedNavigationRevision,
       fleetPartitionRevision: partitionRevision as number, sampledAt, ships, transits, dockedShuttles,
       dockedFighterWings };
-  });
+  }, { readOnly: true });
 });
 
 /** One authorized courier round trip; this never opens ordinary cross-group reads. */
@@ -20203,10 +20443,10 @@ export const sendScoutTaxiTransfer = onCall(async request => {
           [route.anchorShipId]: { ...inventories![route.anchorShipId]!, fuel: plan.sourceFuel },
           [route.target.shipId]: { ...inventories![route.target.shipId]!, fuel: plan.targetFuel },
         } : undefined;
-        writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}`), fields: {
+        writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}`), fields: withVesselStateRevisions(session, {
           fleetPartitionRevision: partitionNextRevision,
           ...(nextInventories ? { shipResources: nextInventories } : {}), updatedAt: FieldValue.serverTimestamp(),
-        } });
+        }) });
         if (plan.kind === 'players') {
           for (const passengerUid of plan.playerUids) {
             writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}/players/${passengerUid}`),
@@ -20304,12 +20544,43 @@ function partitionedBroadcastFields(
     : { fleetTicker, pressDispatch: { dispatches, revision: current.revision + 1 } };
 }
 
-interface FleetPartitionReply { readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[] }
+/**
+ * #620: one arrival the partition retired, for the facilitator's notice. The
+ * Recycler's chosen task stays out of it, as on the deal preview.
+ */
+interface FleetPartitionRetiredArrival {
+  readonly retiredOpportunityId: string;
+  readonly keptOpportunityId: string;
+  readonly fromGroupId: string;
+  readonly groupId: string;
+  readonly coordinate: string;
+  readonly siteCode: string;
+  readonly siteName: string;
+  readonly sourceShipId: string;
+  readonly sourceCycle: number;
+  readonly reason: MissionRetirementReason;
+  readonly boaPick: 'none' | 'carried' | 'cleared';
+}
+interface FleetPartitionReply {
+  readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[];
+  /** Present only when the partition retired an arrival (#620); older receipts lack it. */
+  readonly retiredArrivals?: readonly FleetPartitionRetiredArrival[];
+}
+function isFleetPartitionRetiredArrival(value: unknown): value is FleetPartitionRetiredArrival {
+  return isRecord(value) && typeof value.retiredOpportunityId === 'string' && typeof value.keptOpportunityId === 'string' &&
+    typeof value.fromGroupId === 'string' && typeof value.groupId === 'string' && typeof value.coordinate === 'string' &&
+    typeof value.siteCode === 'string' && typeof value.siteName === 'string' && typeof value.sourceShipId === 'string' &&
+    Number.isSafeInteger(value.sourceCycle) &&
+    (value.reason === 'group-holds-arrival' || value.reason === 'site-mission-started') &&
+    (value.boaPick === 'none' || value.boaPick === 'carried' || value.boaPick === 'cleared');
+}
 function isFleetPartitionReply(value: unknown): value is FleetPartitionReply {
-  return isRecord(value) && Object.keys(value).every(key => ['status', 'navigationRevision', 'groupIds'].includes(key)) &&
+  return isRecord(value) && Object.keys(value).every(key => ['status', 'navigationRevision', 'groupIds', 'retiredArrivals'].includes(key)) &&
     value.status === 'committed' && Number.isSafeInteger(value.navigationRevision) && (value.navigationRevision as number) >= 0 &&
     Array.isArray(value.groupIds) && value.groupIds.length > 0 && new Set(value.groupIds).size === value.groupIds.length &&
-    value.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id));
+    value.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id)) &&
+    (value.retiredArrivals === undefined || (Array.isArray(value.retiredArrivals) && value.retiredArrivals.length > 0 &&
+      value.retiredArrivals.every(isFleetPartitionRetiredArrival)));
 }
 
 /** Confirm physical partitions from server coordinates; the browser cannot assign groups or pursuit. */
@@ -20383,22 +20654,49 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           return { uid: player.id, groupId: player.get('fleetGroupId') as string, shipId };
         });
         let plan: ReturnType<typeof planFleetPartition>;
-        try { plan = planFleetPartition(navigation, groups, members, activeVesselIds, shipLeftPlayForSession(session)); }
+        try {
+          plan = planFleetPartition(navigation, groups, members, activeVesselIds, shipLeftPlayForSession(session),
+            new Set(missionStarts.docs.map(record => record.id)));
+        }
         catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Fleet partition authority is malformed.', 'conflict'); }
         let missionMigrations: ReturnType<typeof partitionPendingMissionOpportunities>;
+        let retirements: ReturnType<typeof missionRetirements>;
         try {
+          const opportunityRecords = opportunities.docs.map(record => ({ id: record.id, value: record.data() }));
+          const startedIds = new Set(missionStarts.docs.map(record => record.id));
           missionMigrations = partitionPendingMissionOpportunities(data.sessionId, lockedNavigationChart(session),
             session.get('currentTurn') as number,
-            opportunities.docs.map(record => ({ id: record.id, value: record.data() })),
-            new Set(missionStarts.docs.map(record => record.id)), plan.groups, plan.navigation.shipGalacticCoordinates);
+            opportunityRecords, startedIds, plan.groups, plan.navigation.shipGalacticCoordinates);
+          retirements = missionRetirements(opportunityRecords, startedIds, missionMigrations, plan.groups);
         } catch (error) {
           throw commandError('failed-precondition', error instanceof Error ? error.message : 'Pending mission authority is malformed.', 'conflict');
         }
-        // A pending Boa choice moves with its partitioned arrival.
-        const boaChoiceMigrations = await boaChoices.readMigrations(tx, data.sessionId, missionMigrations);
+        // A pending Boa choice moves with its partitioned arrival; one on a retired
+        // arrival carries over to the arrival its site keeps, or is cleared (#620).
+        const boaChoiceMigrations = await boaChoices.readMigrations(tx, data.sessionId, missionMigrations.map(migration => {
+          if ('opportunity' in migration) return migration;
+          const retirement = retirements.find(entry => entry.fromId === migration.fromId);
+          const kept = retirement?.kept;
+          return { ...migration, ...(retirement ? { groupId: retirement.groupId } : {}),
+            ...(kept ? { kept: { id: kept.id, groupId: kept.groupId, sourceCycle: kept.sourceCycle } } : {}) };
+        }));
         if (boaChoiceMigrations.status === 'malformed') {
           throw commandError('failed-precondition', 'A pending Boa mission choice is malformed.', 'conflict');
         }
+        const carriedPicks = boaChoiceMigrations.carried ?? [];
+        const clearedPicks = boaChoiceMigrations.cleared ?? [];
+        const boaPickFor = (fromId: string) =>
+          carriedPicks.find(pick => pick.fromId === fromId) ?? clearedPicks.find(pick => pick.fromId === fromId);
+        const retiredArrivalFor = (retirement: (typeof retirements)[number]): FleetPartitionRetiredArrival => ({
+          retiredOpportunityId: retirement.fromId, keptOpportunityId: retirement.retiredInto,
+          fromGroupId: retirement.retired.groupId, groupId: retirement.groupId,
+          coordinate: retirement.retired.coordinate, siteCode: retirement.retired.siteCode,
+          siteName: missionCardForCode(retirement.retired.siteCode)?.name ?? retirement.retired.siteCode,
+          sourceShipId: retirement.retired.sourceShipId, sourceCycle: retirement.retired.sourceCycle,
+          reason: retirement.reason,
+          boaPick: carriedPicks.some(pick => pick.fromId === retirement.fromId) ? 'carried'
+            : clearedPicks.some(pick => pick.fromId === retirement.fromId) ? 'cleared' : 'none',
+        });
         const shuttleAudienceChanges: { readonly shuttleId: string; readonly fromGroupId: string; readonly toGroupId: string }[] = [];
         for (let index = 0; index < shuttleIds.length; index += 1) {
           const shuttleId = shuttleIds[index]!;
@@ -20440,6 +20738,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
         if (changed) {
           const boaChoiceSessionFields = boaChoices.applyMigrations(writes, data.sessionId, boaChoiceMigrations, {
             timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
+            requestId: data.requestId, cycle: session.get('currentTurn') as number,
           });
           // Re-basing a part on its own distance can raise it to 10 (#629). That
           // part gets the same decision as a move or jump (b2fix4 finding 5). The
@@ -20518,6 +20817,24 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
               createdAt: FieldValue.serverTimestamp(),
             });
           }
+          if (missionMigrations.length > 0) {
+            // #620 (R8-S2): what the partition did to each pending arrival, kept server-side by request id.
+            writes.create(db.doc(`sessions/${data.sessionId}/serverState/fleetPartitions/missionRecords/${data.requestId}`), {
+              type: 'fleet-partition-mission-record', sessionId: data.sessionId, requestId: data.requestId,
+              actorUid: uid, cycle: session.get('currentTurn') as number, navigationRevision: revision,
+              moved: missionMigrations.flatMap(migration => 'opportunity' in migration
+                ? [{ fromId: migration.fromId, toId: migration.opportunity.id, groupId: migration.opportunity.groupId }] : []),
+              retired: retirements.map(retirement => {
+                const pick = boaPickFor(retirement.fromId);
+                return {
+                  ...retiredArrivalFor(retirement),
+                  sourceTransitionId: retirement.retired.sourceTransitionId,
+                  ...(pick ? { boaPickActorUid: pick.actorUid, boaPickTaskId: pick.taskOpportunityId } : {}),
+                };
+              }),
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          }
           if (shuttleAudienceChanges.length > 0) writes.create(
             db.doc(`sessions/${data.sessionId}/fleetGroupTransitPartitionAudits/${data.requestId}`), {
               type: 'fleet-group-transit-partition-audit', sessionId: data.sessionId, requestId: data.requestId,
@@ -20526,7 +20843,8 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
               createdAt: FieldValue.serverTimestamp(),
             });
         }
-        const result: FleetPartitionReply = { status: 'committed', navigationRevision: revision, groupIds: plan.groups.map(group => group.id) };
+        const result: FleetPartitionReply = { status: 'committed', navigationRevision: revision, groupIds: plan.groups.map(group => group.id),
+          ...(retirements.length > 0 ? { retiredArrivals: retirements.map(retiredArrivalFor) } : {}) };
         return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
@@ -20563,9 +20881,12 @@ function publicMemberSessionSource(sessionSnap: DocumentSnapshot, sessionId: str
   // Table parity C2: the member filter keeps only the reader's own part's lost craft. A malformed record shows none.
   let lostShuttles: LostShuttles = {};
   try { lostShuttles = parseLostShuttles(sessionSnap.get('lostShuttles')); } catch { lostShuttles = {}; }
+  // #620: the member filter keeps only the counter-ruling notes of the reader part's ships.
+  const shipCounterRulingNotes = parseShipCounterRulingNotes(sessionSnap.get('shipCounterRulingNotes'));
   return {
     id: sessionId,
     ...(Object.keys(lostShuttles).length > 0 ? { lostShuttles } : {}),
+    ...(Object.keys(shipCounterRulingNotes).length > 0 ? { shipCounterRulingNotes } : {}),
     name: typeof sessionSnap.get('name') === 'string' ? sessionSnap.get('name') : '',
     joinCode: typeof sessionSnap.get('joinCode') === 'string' ? sessionSnap.get('joinCode') : '',
     phase: typeof sessionSnap.get('phase') === 'string' ? sessionSnap.get('phase') : '',
@@ -22613,7 +22934,13 @@ export const jumpShip = onCall<{
         if (change.emergency) requireMovementPursuitAuthority(storedNavigation, session);
         const currentGroup = emergencyGroups.find((group) => group.vesselIds.includes(change.shipId));
         const pursuitValue = currentGroup ? currentNavigation.pursuitGroups[currentGroup.id] : undefined;
-        const pursuitEmergencyEligible = pursuitValue !== undefined && pursuitValue >= 10;
+        // #665: while the window names this ship's part, the ship's own pursuit decides, so
+        // every ship of a caught part still in the caught system can take its own jump.
+        const shipPursuit = currentGroup && emergencyWindow?.groupIds.includes(currentGroup.id)
+          ? shipPursuitValue(currentNavigation, currentGroup, change.shipId,
+            emergencyWindow.heldAtLimitShipIds?.includes(change.shipId) === true) : undefined;
+        const pursuitEmergencyEligible = (pursuitValue !== undefined && pursuitValue >= 10) ||
+          (shipPursuit !== undefined && shipPursuit >= 10);
         if (change.emergency && !change.failureRequestId &&
             (!pursuitEmergencyEligible || emergencyWindow?.status !== 'offered')) {
           throw commandError('failed-precondition',
@@ -22800,9 +23127,16 @@ export const jumpShip = onCall<{
               emergencyGroups, change.shipId, move.destination, chart,
               currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000',
             );
+            // Review 9 S1 (recorded assumption, literal rule): an emergency jump to the Level 5 Planet
+            // does not reduce the Pursuit Track, so the ship stays at 10 until the window resolves.
+            const landedOnLevelFivePlanet = organiserSitesForChart(chart)[move.destination]?.code === 'G';
+            const decisionWindow = emergencyWindow && landedOnLevelFivePlanet
+              ? { ...emergencyWindow, heldAtLimitShipIds: [...new Set([
+                ...(emergencyWindow.heldAtLimitShipIds ?? []), change.shipId])].sort() }
+              : emergencyWindow;
             const emergencyDecision = pursuitEmergencyDecisionAfterMovement(
               session, nextNavigation, emergencyGroups, currentTurn, navigationRevision,
-              now.toISOString(), change.shipId, emergencyWindow,
+              now.toISOString(), change.shipId, decisionWindow,
             );
             // An ending the damage committed is final: no window reopens play over it (srvfix3 finding 3).
             const emergencyDamageTerminal = damageConsequences.gameOutcome !== undefined;
@@ -24407,7 +24741,8 @@ export const advanceTurn = onCall<{
             throw commandError('failed-precondition', 'There is no current pursuit emergency decision to resolve.', 'conflict');
           }
           // The module has compared the window's navigation revision.
-          const currentGroupIds = pursuitEmergencyGroupIds(authority.navigation, authority.fleetGroups);
+          const currentGroupIds = pursuitEmergencyWindowGroupIds(
+            session, authority.navigation, authority.fleetGroups, existingEmergencyWindow);
           if (currentGroupIds.length === 0 ||
               currentGroupIds.join('\u0000') !== [...existingEmergencyWindow.groupIds].sort().join('\u0000')) {
             throw commandError('failed-precondition', 'The pursuit emergency window no longer matches the live groups.', 'stale-revision');
@@ -24420,7 +24755,8 @@ export const advanceTurn = onCall<{
           };
           // Every group the window named has since left play (server review 2, #607):
           // pursuit threatens no one, so either decision closes the window and play goes on.
-          if (pursuitThreatGroupIds(session, authority.navigation, authority.fleetGroups).length === 0) {
+          if (pursuitThreatGroupIds(session, authority.navigation, authority.fleetGroups,
+            existingEmergencyWindow).length === 0) {
             const activePhase = turnPhaseState(session.get('turnPhase'));
             if (!activePhase || activePhase.turn !== existingEmergencyWindow.cycle) {
               throw commandError('failed-precondition', 'No valid current server phase is available for the emergency decision.', 'invalid-phase');
@@ -24462,6 +24798,7 @@ export const advanceTurn = onCall<{
           }
           if (pursuitEmergencyEligibleVessels(
             session, authority.navigation, authority.fleetGroups, existingEmergencyWindow.cycle,
+            undefined, existingEmergencyWindow,
           ).length === 0) return committed(finishAsFailure());
           const offeredWindow: PursuitEmergencyWindow = { ...existingEmergencyWindow, status: 'offered' };
           const publicOfferedWindow = publicPursuitEmergencyWindow(offeredWindow);
@@ -24645,8 +24982,9 @@ export const startSinglePlayerDemo = onCall<{
       );
     }
     const marker = { status: 'active' as const, finalCycle: 1 as const };
-    // A demo is usually started by a lone non-GM player, and only the GM can clear a
-    // briefing hold, so the demo's transmission plays and releases itself.
+    // A demo is usually started by a lone player with no facilitator device. The server
+    // accepts a clear from any member, but consoles show the clear control only to
+    // facilitator devices (#666), so the demo's transmission plays and releases itself.
     const airspaceClosureHandled = false;
     const holdBriefingForFacilitator = false;
     const result = advanceTurnInTransaction(
@@ -28293,11 +28631,28 @@ function isAegisBattleSheetOperatorRoleId(value: unknown): value is AegisBattleS
   return value === 'executive-officer' || value === 'admiral';
 }
 
-/** The refusal a caller hears when they do not hold the console that operates the Battle Sheet now. */
+/** The refusal a member hears when they do not hold the console that operates the Battle Sheet now. */
 function aegisBattleSheetConsoleRefusal(operatorRoleId: AegisBattleSheetOperatorRoleId): string {
   return operatorRoleId === 'admiral'
     ? 'The active AEGIS Admiral console is required while no Executive Officer is seated.'
     : 'The active AEGIS Executive Officer console is required.';
+}
+
+/**
+ * The one refusal a caller who is not an active player hears from the Battle
+ * Sheet, so it cannot learn whether an Executive Officer is seated (#660).
+ */
+const AEGIS_BATTLE_SHEET_RECORD_REFUSAL = 'The active AEGIS Battle Sheet console is required.';
+
+/** Record-level denials hear the fixed refusal; only a member off the console hears which console operates it now. */
+function aegisBattleSheetDenials(
+  operatorRoleId: AegisBattleSheetOperatorRoleId,
+): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  return {
+    ...politicsActorWording(AEGIS_BATTLE_SHEET_RECORD_REFUSAL,
+      ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role']),
+    'not-console-holder': aegisBattleSheetConsoleRefusal(operatorRoleId),
+  };
 }
 
 function currentWolfAegisBattleSheetOperators(
@@ -30223,7 +30578,7 @@ async function reconcileWolfAttackBoarding(
     });
   }
 
-  tx.update(db.doc(`sessions/${sessionId}`), sessionPatch);
+  tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, sessionPatch));
   if (pStationRepeat?.status === 'repeat') {
     const windowRef = db.doc(`sessions/${sessionId}/wolfAttackWindow/current`);
     const preparationRef = db.doc(`sessions/${sessionId}/wolfAttackPreparation/current`);
@@ -30637,7 +30992,8 @@ export const refreshWolfAttackDecisionSummaryOnPlayerChange = onDocumentWritten(
     if (!after) return;
     const relevant = [
       'connected', 'kickedAt', 'replacementRoleId', 'replacementStatus', 'activeConsoleRoleId',
-      'assignedRoleId', 'seatId', 'fleetGroupId',
+      // Review 8 N3 (#620): an unreadable escape record can hold an attack; its repair wakes it.
+      'assignedRoleId', 'seatId', 'fleetGroupId', 'escapeState',
     ] as const;
     if (before && relevant.every((key) => JSON.stringify(before[key]) === JSON.stringify(after[key]))) return;
     const sessionId = event.params.sessionId;
@@ -31285,8 +31641,11 @@ function requireAegisBattleSheetOperatorPlayer(
   uid: string,
   operatorRoleId: AegisBattleSheetOperatorRoleId,
 ): void {
-  if (!callerRecordMeets(['active-player', 'player-role'], player, uid) ||
-      player.get('activeConsoleRoleId') !== operatorRoleId ||
+  // #660: the record check first, with one fixed refusal; only a member hears which console operates it.
+  if (!callerRecordMeets(['active-player', 'player-role'], player, uid)) {
+    throw new HttpsError('permission-denied', AEGIS_BATTLE_SHEET_RECORD_REFUSAL);
+  }
+  if (player.get('activeConsoleRoleId') !== operatorRoleId ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== operatorRoleId) {
     throw new HttpsError('permission-denied', aegisBattleSheetConsoleRefusal(operatorRoleId));
   }
@@ -31408,9 +31767,10 @@ function aegisWolfRangeConsoleAdmission(
   attack: DocumentSnapshot,
 ) {
   return {
-    ...boundConsoleAdmission(uid, player, roleId, roleId === 'wing-commander'
-      ? 'The active AEGIS Wing Commander console is required.'
-      : aegisBattleSheetConsoleRefusal(roleId)),
+    ...(roleId === 'wing-commander'
+      ? boundConsoleAdmission(uid, player, roleId, 'The active AEGIS Wing Commander console is required.')
+      // #660: an outsider hears one fixed refusal; only a member hears which console operates the Battle Sheet.
+      : { actor: coreConsoleActor(uid, player, roleId), denialWording: aegisBattleSheetDenials(roleId) }),
     // After the console: a pending replacement, then an escaping player, then the berth, as before.
     authorize: () => requireAegisAttackBerth(tx, sessionId, player, uid, attack),
   };
@@ -32544,7 +32904,7 @@ export const applyAegisCommandAndControl = onCall<{
       admission: {
         action: 'applyAegisCommandAndControl',
         actor: coreConsoleActor(uid, player, operatorRoleId),
-        denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
+        denialWording: aegisBattleSheetDenials(operatorRoleId),
         authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid, state),
         preconditions: () => {
           requireActiveGameplayPhase(session);
@@ -32728,7 +33088,7 @@ export const passAegisCommandAndControl = onCall<{
       admission: {
         action: 'passAegisCommandAndControl',
         actor: coreConsoleActor(uid, player, operatorRoleId),
-        denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
+        denialWording: aegisBattleSheetDenials(operatorRoleId),
         authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid, state),
         preconditions: () => {
           requireActiveGameplayPhase(session);
@@ -32990,7 +33350,7 @@ export const commitAegisEnrichedWarheadChoice = onCall<{
       admission: {
         action: 'commitAegisEnrichedWarheadChoice',
         actor: coreConsoleActor(uid, player, operatorRoleId),
-        denialWording: consoleHolderDenials(aegisBattleSheetConsoleRefusal(operatorRoleId)),
+        denialWording: aegisBattleSheetDenials(operatorRoleId),
         authorize: () => requireAegisAttackBerth(tx, change.sessionId, player, uid, state),
         preconditions: () => requireUsableShip(session, 'aegis'),
         wolfAttackException: () => { startInputs(); },
@@ -33059,7 +33419,9 @@ type WolfRangeActionChoiceView = Readonly<{
   range: WolfCombatRange;
   choiceStatus: 'pending' | 'targets-required' | 'committed';
   deadlineAt: string;
-  eligibleActions: readonly Readonly<{ actionId: string; sourceId: string; range: WolfCombatRange }>[];
+  eligibleActions: readonly WolfRangeActionChoiceOption[];
+  /** #659 E4: why each AEGIS Battle Sheet weapon is not offered now. */
+  unavailableWeapons: readonly AegisRangeWeaponUnavailable[];
   hitSlots: readonly Readonly<{ actionId: string; count: number; damagePerHit: number }>[];
   contacts: readonly Readonly<{
     contactId: string; targetShipId: string; available: boolean; requiredCoverageDamage?: number | null;
@@ -33597,6 +33959,8 @@ function requireWolfRangeState(
   receipt: WolfTargetingReceipt;
   roster: readonly WolfCombatShip[];
   actions: readonly WolfRangeAction[];
+  /** #659 E4: why each Battle Sheet weapon is not offered at this range. */
+  unavailableWeapons: readonly AegisRangeWeaponUnavailable[];
 }> {
   requireActiveGameplayPhase(session);
   if (!state.exists || state.get('type') !== 'wolf-attack-state' || state.get('status') !== 'declared' ||
@@ -33644,7 +34008,7 @@ function requireWolfRangeState(
   // #648: AEGIS in another part of a split fleet fires no weapons in this attack.
   if (!wolfAttackDefends(state, 'aegis')) {
     return { attackId, turn: turn as number, revision: revision as number, deadlineAt, receipt,
-      roster: effectiveRoster, actions: [] };
+      roster: effectiveRoster, actions: [], unavailableWeapons: [] };
   }
   const damageRoot = session.get('shipDamage');
   const rawDamage = isRecord(damageRoot) ? damageRoot.aegis : undefined;
@@ -33675,6 +34039,12 @@ function requireWolfRangeState(
     upgrades: (rawUpgrades ?? []) as string[],
     enrichedWarheads: currentAegisEnrichedWarheads(state) === 'enriched',
   });
+  const unavailableWeapons = aegisWolfRangeUnavailableWeapons({
+    range,
+    charges: rawDamage.destroyed ? [] : cycle!.charges,
+    damagedSystemIds: rawDamage.damagedSystemIds as string[],
+    destroyed: rawDamage.destroyed,
+  });
   return {
     attackId,
     turn: turn as number,
@@ -33683,6 +34053,7 @@ function requireWolfRangeState(
     receipt,
     roster: effectiveRoster,
     actions,
+    unavailableWeapons,
   };
 }
 
@@ -33766,7 +34137,8 @@ function wolfRangeChoiceView(
   return {
     type: 'wolf-range-action-choice-view', sessionId, turn: inputs.turn, revision: inputs.revision,
     currentStep: range, range, choiceStatus: status, deadlineAt: inputs.deadlineAt,
-    eligibleActions: eligibleActions.map(({ actionId, sourceId, range: actionRange }) => ({ actionId, sourceId, range: actionRange })),
+    eligibleActions: eligibleActions.map(wolfRangeActionChoiceOption),
+    unavailableWeapons: inputs.unavailableWeapons.map(({ sourceId, reason }) => ({ sourceId, reason })),
     hitSlots: slots,
     contacts: presentedContacts,
   };
@@ -33776,8 +34148,17 @@ function rangeChoiceViewIsSafe(value: unknown): value is WolfRangeActionChoiceVi
   if (!isRecord(value)) return false;
   const allowed = new Set([
     'type', 'sessionId', 'turn', 'revision', 'currentStep', 'range', 'choiceStatus', 'deadlineAt',
-    'eligibleActions', 'hitSlots', 'contacts',
+    'eligibleActions', 'unavailableWeapons', 'hitSlots', 'contacts',
   ]);
+  // Batch D risk review 3, N4: each offered action is checked field by field.
+  const safeActions = Array.isArray(value.eligibleActions) && isWolfCombatRange(value.range) &&
+    value.eligibleActions.every((raw) => isWolfRangeActionChoiceOption(raw, value.range as WolfCombatRange)) &&
+    new Set(value.eligibleActions.map((raw) => (raw as WolfRangeActionChoiceOption).actionId)).size ===
+      value.eligibleActions.length;
+  const safeUnavailable = Array.isArray(value.unavailableWeapons) && value.unavailableWeapons.every((raw) =>
+    isRecord(raw) && Object.keys(raw).length === 2 &&
+    (raw.sourceId === 'aegis-missile-launchers' || raw.sourceId === 'aegis-point-defence-lasers') &&
+    ['no-action-at-range', 'uncharged', 'damaged', 'destroyed'].includes(String(raw.reason)));
   const safeHitSlots = Array.isArray(value.hitSlots) && value.hitSlots.every((raw) => isRecord(raw) &&
     Object.keys(raw).length === 3 && typeof raw.actionId === 'string' && raw.actionId.length > 0 &&
     Number.isSafeInteger(raw.count) && (raw.count as number) >= 0 &&
@@ -33796,7 +34177,7 @@ function rangeChoiceViewIsSafe(value: unknown): value is WolfRangeActionChoiceVi
     typeof value.sessionId === 'string' && isWolfCombatRange(value.range) && value.currentStep === value.range &&
     (value.choiceStatus === 'pending' || value.choiceStatus === 'targets-required' || value.choiceStatus === 'committed') &&
     Number.isSafeInteger(value.turn) && Number.isSafeInteger(value.revision) &&
-    typeof value.deadlineAt === 'string' && Array.isArray(value.eligibleActions) && safeHitSlots &&
+    typeof value.deadlineAt === 'string' && safeActions && safeUnavailable && safeHitSlots &&
     safeContacts && !needsShortCoverage;
 }
 
@@ -35108,6 +35489,10 @@ export const getWolfRangeSupportActionChoice = onCall<{
       tx.get(db.collection(`sessions/${sessionId}/players`)), tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    // #660: a caller with no active player record hears the holder refusal before any session state.
+    if (!callerRecordMeets(['active-player', 'player-role'], player, uid)) {
+      throw new HttpsError('permission-denied', `The current ${sourceId} support holder is required.`);
+    }
     const inputs = requireWolfRangeState(session, attack, range);
     const availability = wolfRangeSupportAvailability({ session, attack, players: players.docs,
       fleetGroups: fleetGroups.docs, range, turn: inputs.turn, roster: inputs.roster,
@@ -36410,8 +36795,9 @@ export const commitWolfBoardingDefenceChoice = onCall<{
           attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
           targetShipId, securityTeams, currentStep: 'boarding',
         };
-        writes.update(sessionRef, { [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
-          updatedAt: FieldValue.serverTimestamp() });
+        writes.update(sessionRef, withVesselStateRevisions(session, {
+          [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
+          updatedAt: FieldValue.serverTimestamp() }));
         writes.update(stateRef, {
           revision: nextRevision,
           boardingDefenceChoices: {
@@ -36642,13 +37028,16 @@ function boardingSpecialConsoleHolderUid(
 function boardingSpecialDenialWording(
   kind: unknown, source: unknown, battleSheetOperator: AegisBattleSheetOperatorRoleId,
 ): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  const aegisReroll = kind === 'reroll' && source === 'aegis';
   const refusal = kind === 'commander' ? 'Only the active Wolf Commander player may use this action.'
     : kind === 'commander-ruling' ? FACILITATOR_INSTANCE_REQUIRED
-    : kind === 'reroll' && source === 'aegis' ? aegisBattleSheetConsoleRefusal(battleSheetOperator)
+    // #660: an outsider hears one fixed Battle Sheet refusal, whether or not an Executive Officer is seated.
+    : aegisReroll ? AEGIS_BATTLE_SHEET_RECORD_REFUSAL
     : 'An active player with current boarding authority is required.';
   return {
     ...Object.fromEntries((['kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-gm-role',
       'not-console-holder', 'not-verified-facilitator'] as const).map((denial) => [denial, refusal])),
+    ...(aegisReroll ? { 'not-console-holder': aegisBattleSheetConsoleRefusal(battleSheetOperator) } : {}),
     'missing-player': 'Join the session first.',
   };
 }
@@ -38451,7 +38840,7 @@ export const resolveWolfConsoleSabotage = onCall<{
       mode: consequence.mode,
       updatedAt: FieldValue.serverTimestamp(),
     };
-    writes.update(sessionRef, { [`shipDamage.${targetShipId}`]: consequence.state });
+    writes.update(sessionRef, withVesselStateRevisions(session, { [`shipDamage.${targetShipId}`]: consequence.state }));
     writes.update(loyaltyRef, { payload: { ...loyaltyPayload, suspicion: clue.newSuspicion } });
     writes.set(censusRef, {
       type: 'loyalty-census',
@@ -40521,6 +40910,154 @@ export const fleeDestroyedShip = onCall<{
   });
 });
 
+type EscapeRecordRepairResult = Readonly<{
+  status: 'committed';
+  sessionId: string;
+  requestId: string;
+  targetUid: string;
+  outcome: 'restored' | 'cleared';
+  escapeState?: PlayerEscapeState;
+  /** Review 8 N2: the unreadable record this repair replaced, bounded. */
+  replaced: string;
+}>;
+
+const ESCAPE_REPAIR_REPLACED_LIMIT = 300;
+
+function isEscapeRecordRepairResult(
+  value: unknown, sessionId: string, requestId: string, targetUid: string,
+): value is EscapeRecordRepairResult {
+  return isRecord(value) && value.status === 'committed' && value.sessionId === sessionId &&
+    value.requestId === requestId && value.targetUid === targetUid &&
+    typeof value.replaced === 'string' && value.replaced.length <= ESCAPE_REPAIR_REPLACED_LIMIT &&
+    ((value.outcome === 'cleared' && value.escapeState === undefined) ||
+      (value.outcome === 'restored' && parsePlayerEscapeState(value.escapeState) !== undefined));
+}
+
+/** The replaced record as bounded text the facilitator can read back (review 8 N2). */
+function replacedEscapeRecordText(raw: unknown): string {
+  let text: string;
+  try {
+    text = JSON.stringify(raw) ?? String(raw);
+  } catch {
+    text = String(raw);
+  }
+  return text.slice(0, ESCAPE_REPAIR_REPLACED_LIMIT);
+}
+
+/**
+ * #620 review 8 N8 (#660): a missing session is refused exactly as a caller who
+ * is not a live facilitator, so neither facilitator tool tells a signed-in
+ * account whether a session id exists.
+ */
+async function withMissingSessionAsFacilitatorRefusal<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof HttpsError && error.code === 'not-found') {
+      throw new HttpsError('permission-denied', FACILITATOR_INSTANCE_REQUIRED);
+    }
+    throw error;
+  }
+}
+
+/**
+ * #620 (from batch C #630/#624): a verified facilitator repairs a crew member's
+ * malformed escape record, which otherwise refuses every action that reads it.
+ * The facilitator is checked before the record is read; the repair is one
+ * write in this transaction, and a record that already reads is left alone.
+ * A facilitator recovery tool, it also runs during a ruling pause (review 8 N4).
+ */
+export const repairCrewEscapeRecord = onCall<{
+  sessionId?: unknown;
+  instanceId?: unknown;
+  requestId?: unknown;
+  targetUid?: unknown;
+}>(async (request) => {
+  const uid = commandCallerUid(request.auth);
+  const raw = request.data;
+  if (!isRecord(raw) ||
+      Object.keys(raw).some((key) => !['sessionId', 'instanceId', 'requestId', 'targetUid'].includes(key)) ||
+      !isCanonicalRequestId(raw.sessionId) || !isCanonicalRequestId(raw.instanceId) ||
+      !isCanonicalRequestId(raw.requestId) || !isCanonicalRequestId(raw.targetUid)) {
+    throw new HttpsError('invalid-argument', 'An escape record repair names its session, facilitator connection, request and player.');
+  }
+  const repair = {
+    sessionId: raw.sessionId as string, instanceId: raw.instanceId as string,
+    requestId: raw.requestId as string, targetUid: raw.targetUid as string,
+  };
+  const targetRef = db.doc(`sessions/${repair.sessionId}/players/${repair.targetUid}`);
+  const fingerprint: CommandFingerprint = {
+    action: 'repair-crew-escape-record', sessionId: repair.sessionId, requestId: repair.requestId,
+    actorUid: uid, instanceId: repair.instanceId, expectedRevision: null, payload: { targetUid: repair.targetUid },
+  };
+  return db.runTransaction(async (tx): Promise<EscapeRecordRepairResult> => {
+    const authority = await withMissingSessionAsFacilitatorRefusal(() =>
+      readFacilitatorActor(tx, repair.sessionId, uid, repair.instanceId));
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'repairCrewEscapeRecord',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireActiveGameplayPhase(authority.session, true),
+      },
+      fingerprint,
+      label: 'escape record repair',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is EscapeRecordRepairResult =>
+        isEscapeRecordRepairResult(value, repair.sessionId, repair.requestId, repair.targetUid),
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
+      step: async (): Promise<CommandStepResult<EscapeRecordRepairResult>> => {
+        const target = await tx.get(targetRef);
+        if (!target.exists || target.get('role') !== 'player') {
+          throw commandError('failed-precondition', 'That crew member is not in this session.', 'conflict');
+        }
+        const stored = target.get('escapeState');
+        const readable = parsePlayerEscapeState(stored);
+        const replacementRoleId = target.get('replacementRoleId');
+        // Re-review N11: a readable record for a ship a re-roled crew member does not hold is repairable too.
+        const notTheirs = readable !== undefined && escapeRecordOutsideReRole({
+          replacementStatus: target.get('replacementStatus'), replacementRoleId,
+          replacementShipId: typeof replacementRoleId === 'string' ? replacementRoleFor(replacementRoleId)?.vesselId : undefined,
+        }, readable);
+        if (stored === undefined || stored === null || (readable !== undefined && !notTheirs)) {
+          throw commandError('failed-precondition',
+            'This crew member\'s escape record already reads correctly. Nothing was changed.', 'conflict');
+        }
+        const damage = shipDamage(authority.session.get('shipDamage'));
+        // Review 8 S1: a re-roled player holds only the replacement role's ship.
+        const lostShipIds = playerEscapeShipIds(target).filter((shipId) => damage[shipId]?.destroyed === true);
+        const plan = planEscapeRecordRepair(stored, lostShipIds, `facilitator-repair-${repair.requestId}`);
+        if (plan.outcome === 'unclear') {
+          throw commandError(
+            'failed-precondition',
+            'This crew member holds more than one lost ship, so the escape to restore is unclear. Nothing was changed.',
+            'conflict',
+          );
+        }
+        const next = plan.outcome === 'restored' ? plan.escapeState : null;
+        const replaced = replacedEscapeRecordText(stored);
+        const writes = recordCommandWrites();
+        writes.update(targetRef, {
+          escapeState: next,
+          // Review 8 N2: what the facilitator replaced, and the line the crew member reads.
+          escapeRepair: {
+            requestId: repair.requestId, outcome: plan.outcome, ...(next ? { shipId: next.shipId } : {}),
+            replaced, actorUid: uid, cycle: sessionTurn(authority.session.get('currentTurn')),
+            recordedAt: new Date().toISOString(),
+          },
+        });
+        const base = { status: 'committed' as const, sessionId: repair.sessionId, requestId: repair.requestId,
+          targetUid: repair.targetUid, replaced };
+        const reply: EscapeRecordRepairResult = next
+          ? { ...base, outcome: 'restored', escapeState: next }
+          : { ...base, outcome: 'cleared' };
+        return { kind: 'commit', reply, writes: writes.writes };
+      },
+    });
+    return reply;
+  });
+});
+
 /** Renew the short server-side lease that distinguishes live devices from ghosts. */
 export const refreshPresence = onCall<{
   sessionId?: string; activeConsoleRoleId?: string | null; instanceId?: string;
@@ -41746,9 +42283,12 @@ async function activeCaptainForShip(
 
 function commissarPurgeProjectionRevision(
   session: DocumentSnapshot,
+  inViewerPart: (shipId: string) => boolean,
   revisions?: Readonly<Record<string, number>>,
 ): number {
-  return Math.max(0, ...activeVesselIdsForSession(session).map((shipId) =>
+  // #623 risk review N4: only the viewer's own part of a split fleet, so another
+  // part's ship writes never show through this member-readable number.
+  return Math.max(0, ...activeVesselIdsForSession(session).filter(inViewerPart).map((shipId) =>
     revisions?.[shipId] ?? vesselActionRevision(session, shipId)));
 }
 
@@ -41761,10 +42301,10 @@ function commissarPurgeAuthorityProjection(
 ): Record<string, unknown> | null {
   if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], player, new Date()) ||
       player.get('replacementStatus') != null) return null;
-  const revision = commissarPurgeProjectionRevision(session, revisions);
   // #649: while the fleet is split, a purge view shows only ships in the viewer's own part.
   const inViewerPart = (shipId: string) =>
     admitFleetPart(fleetParts, { playerUid: player.id }, { shipIds: [shipId] }).admitted;
+  const revision = commissarPurgeProjectionRevision(session, inViewerPart, revisions);
   if (player.get('replacementRoleId') === 'commissar' && player.get('activeConsoleRoleId') === null) {
     return {
       type: 'commissar-purge-authority',
@@ -41776,6 +42316,7 @@ function commissarPurgeAuthorityProjection(
           turn: consent.turn,
           captainRoleId: consent.captainRoleId,
           vesselRevision: consent.vesselRevision,
+          ...commissarConsentBasis(consent.unrest, consent.survivors),
         }])),
       ledger: Object.fromEntries(Object.entries(state.ledger).filter(([shipId]) => inViewerPart(shipId))),
     };
@@ -41793,7 +42334,7 @@ function commissarPurgeAuthorityProjection(
   const currentRevision = revisions?.[shipId] ?? vesselActionRevision(session, shipId);
   const currentConsent = consent?.captainUid === player.id &&
     consent.captainRoleId === roleId && consent.turn === currentTurn &&
-    consent.vesselRevision === currentRevision ? consent : undefined;
+    commissarConsentStillHolds(consent, session, shipId, currentRevision) ? consent : undefined;
   return {
     type: 'commissar-purge-authority',
     sessionId: session.id,
@@ -41805,6 +42346,8 @@ function commissarPurgeAuthorityProjection(
       consented: true,
       consentTurn: currentConsent.turn,
       consentVesselRevision: currentConsent.vesselRevision,
+      ...(currentConsent.unrest !== undefined && currentConsent.survivors !== undefined
+        ? { consentUnrest: currentConsent.unrest, consentSurvivors: currentConsent.survivors } : {}),
     } : { consented: false }),
     usedThisTurn: state.ledger[shipId]?.turn === currentTurn,
   };
@@ -42294,7 +42837,11 @@ async function readShipCounterCommand(
 ): Promise<ShipCounterCommand> {
   if (!isResourceShipId(shipId)) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
   const command = await readFacilitatorActor(tx, sessionId, uid, instanceId);
-  if (!activeVesselIdsForSession(command.session).includes(shipId)) {
+  // The active roster follows the session's mode, so a caller who is not an
+  // active member (no record, kicked, disconnected or stale) is left to the
+  // action's own admission, which refuses it whatever the ship (#660).
+  if (playerRecordMeets(['active-player'], command.player, new Date()) &&
+      !activeVesselIdsForSession(command.session).includes(shipId)) {
     throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
   }
   return command;
@@ -42616,13 +43163,17 @@ export const consentCommissarPurge = onCall<{
         const existing = consents[consent.shipId];
         const alreadyConsented = existing?.turn === sessionTurn(session.get('currentTurn')) &&
           existing.captainUid === uid &&
-          existing.captainRoleId === captainRoleId && existing.vesselRevision === currentRevision;
+          existing.captainRoleId === captainRoleId &&
+          existing.unrest !== undefined && commissarConsentStillHolds(existing, session, consent.shipId, currentRevision) &&
+          // #623 R-N1: a repeat consent re-records the live revision, which a 0.5.92 Commissar tab still compares.
+          existing.vesselRevision === currentRevision;
         if (!alreadyConsented) {
           consents[consent.shipId] = {
             turn: sessionTurn(session.get('currentTurn')),
             captainUid: uid,
             captainRoleId,
             vesselRevision: currentRevision,
+            ...currentCommissarConsentBasis(session, consent.shipId),
           };
           writes.set(commissarPurgeStateRef(consent.sessionId), {
             type: 'commissar-purge-state',
@@ -42719,8 +43270,9 @@ export const applyCommissarPurge = onCall<{
         if (!storedConsent || storedConsent.turn !== currentTurn ||
             storedConsent.captainUid !== captain.uid ||
             storedConsent.captainRoleId !== captain.roleId ||
-            storedConsent.vesselRevision !== currentRevision) {
-          throw commandError('failed-precondition', 'The current captain must consent at this vessel revision.', 'conflict');
+            !commissarConsentStillHolds(storedConsent, session, purge.shipId, currentRevision)) {
+          throw commandError('failed-precondition',
+            'The current captain must consent at this ship\'s current unrest and survivors.', 'conflict');
         }
 
         const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
@@ -44103,6 +44655,35 @@ export const adjustShipPopulation = onCall<{
  * GM counter inputs can arrive as a short ordered run. The transaction applies
  * each click in sequence so threshold alerts cannot be lost by netting changes.
  */
+/**
+ * #620 (table parity C4): the session patch for a counter ruling's public note. A noted ruling
+ * that moved the counter stores the facilitator's own text for the ship's part to read beside
+ * that counter; a later ruling on the same counter without a note withdraws the older note,
+ * which no longer explains the number shown.
+ */
+function counterRulingNotePatch(
+  session: DocumentSnapshot,
+  change: ShipCounterBatchRequest,
+  delta: number,
+): Record<string, unknown> {
+  const key = counterRulingNoteKey(change.counter, change.counter === 'resource' ? change.resourceId : undefined);
+  const path = `shipCounterRulingNotes.${change.shipId}.${key}`;
+  if (change.publicNote !== undefined && delta !== 0) {
+    return { [path]: {
+      counter: change.counter,
+      ...(change.counter === 'resource' ? { resourceId: change.resourceId } : {}),
+      change: delta,
+      note: change.publicNote,
+      cycle: sessionTurn(session.get('currentTurn')),
+    } };
+  }
+  const stored = session.get('shipCounterRulingNotes') as unknown;
+  const shipNotes = typeof stored === 'object' && stored !== null
+    ? (stored as Record<string, unknown>)[change.shipId] : undefined;
+  return typeof shipNotes === 'object' && shipNotes !== null && Object.hasOwn(shipNotes, key)
+    ? { [path]: FieldValue.delete() } : {};
+}
+
 export const applyShipCounterSteps = onCall<{
   sessionId: string;
   instanceId: string;
@@ -44110,6 +44691,7 @@ export const applyShipCounterSteps = onCall<{
   counter: string;
   resourceId?: string;
   steps: number[];
+  publicNote?: string;
   requestId?: string;
   expectedRevision: number;
 }>(async (request) => {
@@ -44132,8 +44714,12 @@ export const applyShipCounterSteps = onCall<{
   const fingerprint = vesselActionFingerprint(
     'counter-batch', change.sessionId, identity.requestId, uid, change.instanceId,
     identity.expectedRevision ?? null,
-    { shipId: change.shipId, counter: change.counter, steps: change.steps.join(','), ...(change.counter === 'resource' ? { resourceId: change.resourceId } : {}) },
+    { shipId: change.shipId, counter: change.counter, steps: change.steps.join(','), ...(change.counter === 'resource' ? { resourceId: change.resourceId } : {}),
+      ...(change.publicNote !== undefined ? { publicNote: change.publicNote } : {}) },
   );
+  // #620: the note the facilitator wrote, or the withdrawal of an older one on this counter.
+  const rulingNote = (session: DocumentSnapshot, before: number, after: number): Record<string, unknown> =>
+    counterRulingNotePatch(session, change, after - before);
   let recordedAt: string | undefined;
   return db.runTransaction(async (tx) => {
     const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
@@ -44214,6 +44800,7 @@ export const applyShipCounterSteps = onCall<{
           const result = applyResourceSteps(current, change.steps);
           writes.update(sessionRef, {
             [`shipResources.${change.shipId}.${change.resourceId}`]: result.amount,
+            ...rulingNote(session, current, result.amount),
             ...vesselActionRevisionPatch(change.shipId, revision),
             updatedAt: FieldValue.serverTimestamp(),
           });
@@ -44251,6 +44838,7 @@ export const applyShipCounterSteps = onCall<{
           }
           writes.update(sessionRef, {
             [`shipUnrest.${change.shipId}`]: result.amount,
+            ...rulingNote(session, current, result.amount),
             unrestAlerts: nextAlerts,
             ...shipMutinyTransitionPatch(session, change.shipId,
               current, result.amount, new Date().toISOString()),
@@ -44305,6 +44893,7 @@ export const applyShipCounterSteps = onCall<{
         }
         writes.update(sessionRef, {
           [`shipSurvivors.${change.shipId}`]: result.amount,
+          ...rulingNote(session, population, result.amount),
           [`shipUnrest.${change.shipId}`]: nextUnrest,
           populationAlerts: nextAlerts,
           unrestAlerts: nextUnrestAlerts,
@@ -45367,9 +45956,25 @@ export const requestScout = onCall<{
       tx.get(wolfAttackStateDoc(sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    // Session gates refused a retry too, so they stay before the receipt.
-    if (session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Scouting requests require active gameplay.', 'invalid-phase');
+    // #660: the session gates run in the envelope's authorize step, after the
+    // caller is admitted, so a non-member learns nothing about the session's
+    // phase, and before the receipt, so a retry is refused too.
+    let rosters: ReturnType<typeof strictScoutRosters> | undefined;
+    try {
+      rosters = strictScoutRosters(session);
+    } catch {
+      rosters = undefined;
+    }
+    // Holding the printed scout entitlement is this action's console.
+    let entitlement: ScoutEntitlement | undefined;
+    if (rosters) {
+      try {
+        entitlement = requireScoutEntitlement({
+          requestedEntitlementId: entitlementId, ...scoutActorFields(actor), ...rosters,
+        });
+      } catch {
+        entitlement = undefined;
+      }
     }
     // The entitlement's anchor and receiving ships keep their open airspace while
     // a Wolf attack holds another part of a split fleet (#651); none is known
@@ -45387,47 +45992,58 @@ export const requestScout = onCall<{
         return [];
       }
     };
-    requireActionPhase(session, 'scouting', 'player', turnPhaseForShips(session, wolfAttack, scoutShipIds()));
-    const cycle = session.get('currentTurn');
-    const turnPhase = session.get('turnPhase');
-    if (!Number.isSafeInteger(cycle) || (cycle as number) < 1 || !isRecord(turnPhase) ||
-        turnPhase.turn !== cycle) {
-      throw commandError('failed-precondition', 'The current scouting cycle is unavailable.', 'invalid-phase');
-    }
-    const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
-    const fleetParts = await readFleetParts(tx, sessionId, session);
-    const cadenceRef = scoutCadenceRef(sessionId, cycle as number, entitlementId);
-    const cadenceSnapshot = await tx.get(cadenceRef);
-    let cadence: ReturnType<typeof parseScoutCadence>;
-    try {
-      cadence = parseScoutCadence(
-        cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
-        sessionId, entitlementId, cycle as number,
-      );
-    } catch {
-      throw commandError('failed-precondition', 'The current scout cadence is unavailable or malformed.', 'malformed-input');
-    }
-    // Holding the printed scout entitlement is this action's console.
-    let entitlement: ScoutEntitlement | undefined;
-    try {
-      entitlement = requireScoutEntitlement({
-        requestedEntitlementId: entitlementId, ...scoutActorFields(actor), activeRoleIds, activeVesselIds,
-      });
-    } catch {
-      entitlement = undefined;
-    }
+    type ScoutGates = Readonly<{
+      cycle: number;
+      activeRoleIds: readonly string[];
+      activeVesselIds: readonly string[];
+      cadenceRef: DocumentReference;
+      cadenceSnapshot: DocumentSnapshot;
+      cadence: ReturnType<typeof parseScoutCadence>;
+    }>;
+    let gates: ScoutGates | undefined;
+    // The session gates, in the order they always ran; the cadence is read here.
+    const readScoutGates = async (): Promise<ScoutGates> => {
+      if (session.get('phase') !== 'active') {
+        throw commandError('failed-precondition', 'Scouting requests require active gameplay.', 'invalid-phase');
+      }
+      requireActionPhase(session, 'scouting', 'player', turnPhaseForShips(session, wolfAttack, scoutShipIds()));
+      const cycle = session.get('currentTurn');
+      const turnPhase = session.get('turnPhase');
+      if (!Number.isSafeInteger(cycle) || (cycle as number) < 1 || !isRecord(turnPhase) ||
+          turnPhase.turn !== cycle) {
+        throw commandError('failed-precondition', 'The current scouting cycle is unavailable.', 'invalid-phase');
+      }
+      const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
+      const cadenceRef = scoutCadenceRef(sessionId, cycle as number, entitlementId);
+      const cadenceSnapshot = await tx.get(cadenceRef);
+      let cadence: ReturnType<typeof parseScoutCadence>;
+      try {
+        cadence = parseScoutCadence(
+          cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
+          sessionId, entitlementId, cycle as number,
+        );
+      } catch {
+        throw commandError('failed-precondition', 'The current scout cadence is unavailable or malformed.', 'malformed-input');
+      }
+      return { cycle: cycle as number, activeRoleIds, activeVesselIds, cadenceRef, cadenceSnapshot, cadence };
+    };
     const fingerprint: CommandFingerprint = {
       action: 'request-scout', sessionId, requestId, actorUid: uid,
       instanceId: null, expectedRevision: null,
-      payload: { entitlementId, targetCoordinate, cycle: cycle as number },
+      // The authorize step checks this cycle before the receipt compares it.
+      payload: { entitlementId, targetCoordinate, cycle: session.get('currentTurn') as number },
     };
     const connected = 'Only a connected player may request scouting.';
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'requestScout',
-        actor: { uid, player: actor, consoleHolderUid: entitlement ? uid : undefined, now: new Date() },
-        authorize: () => {
+        // With no readable roster the entitlement is unknown, so a member is
+        // refused by the roster gate in authorize, as before (#660).
+        actor: { uid, player: actor, consoleHolderUid: entitlement || !rosters ? uid : undefined, now: new Date() },
+        authorize: async () => {
           requirePlayerReplacementSettled(actor);
+          gates = await readScoutGates();
+          const fleetParts = await readFleetParts(tx, sessionId, session);
           // #647: a scout entitlement's console works only from its anchor ship's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [entitlement!.anchorShipId] },
             FLEET_PART_CONSOLE_REFUSAL);
@@ -45461,6 +46077,7 @@ export const requestScout = onCall<{
       receiptWrite: 'create',
       step: (): CommandStepResult<ScoutRequestReply> => {
         const held = entitlement!;
+        const { cycle, activeRoleIds, activeVesselIds, cadenceRef, cadenceSnapshot, cadence } = gates!;
         const rawCoordinates = navigation.exists ? navigation.get('shipGalacticCoordinates') : undefined;
         if (!isRecord(rawCoordinates) || Object.keys(rawCoordinates).length !== activeVesselIds.length ||
             activeVesselIds.some((shipId) =>
@@ -45474,7 +46091,7 @@ export const requestScout = onCall<{
         let scan: AuthorizedScoutScan;
         try {
           scan = authorizeCurrentScoutScan({
-            entitlementId, cycle: cycle as number, targetCoordinate, ...scoutActorFields(actor),
+            entitlementId, cycle, targetCoordinate, ...scoutActorFields(actor),
             activeRoleIds, activeVesselIds,
             shipGalacticCoordinates: rawCoordinates, cadence,
             maintenanceCycles: session.get('maintenanceCycles'),
@@ -45485,7 +46102,7 @@ export const requestScout = onCall<{
         }
         const committed: ScoutRequestReply = {
           status: 'requested', resolution: 'pending', requestId, sessionId,
-          cycle: cycle as number, entitlementId: held.id, source: held.source,
+          cycle, entitlementId: held.id, source: held.source,
           ownerRoleId: held.ownerRoleId, anchorShipId: held.anchorShipId,
           receivingShipId,
           targetCoordinate,
@@ -45506,6 +46123,7 @@ export const requestScout = onCall<{
     });
     if (outcome !== 'replayed') return reply;
     const held = entitlement!;
+    const { cycle, cadence } = gates!;
     if (reply.sessionId !== sessionId || reply.requestId !== requestId ||
         reply.cycle !== cycle || reply.entitlementId !== held.id ||
         reply.source !== held.source || reply.ownerRoleId !== held.ownerRoleId ||
@@ -46454,12 +47072,7 @@ export const setSmallShipDocking = onCall<{
     const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
     const { session, player } = command;
     const prior = await tx.get(requestRef);
-    const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    requireSmallShipMode(session, id);
     const parsedCurrent = storedSmallShipState(session, id);
-    if (hasStoredSmallShipState(session, id) && !parsedCurrent) {
-      throw commandError('failed-precondition', 'The stored small-ship state is malformed. Refresh the session before operating it.', 'conflict');
-    }
     const current = parsedCurrent ?? emptySmallShipState(id);
     // An undock replay arrives after the current state has already cleared its
     // host. Keep the original authority read bound to the committed receipt so
@@ -46468,19 +47081,32 @@ export const setSmallShipDocking = onCall<{
       ? prior.get('authorityHostId') as string
       : (isRecord(prior.get('reply')) && typeof prior.get('reply')?.hostShipId === 'string'
         ? prior.get('reply')?.hostShipId as string : undefined);
-    const authorityHost = data.docked ? data.hostShipId : (priorAuthorityHost ?? current.hostShipId);
-    if (!authorityHost || !isResourceShipId(authorityHost) ||
-        !activeVesselIdsForSession(session).includes(authorityHost)) {
-      throw commandError('failed-precondition', 'Small ships must dock with an active fleet host.', 'conflict');
-    }
+    const requestedHost = data.docked ? data.hostShipId : (priorAuthorityHost ?? current.hostShipId);
+    // Both are set by authorize, which runs before anything else reads them.
+    let authorityHost!: string;
+    let fleetParts!: Awaited<ReturnType<typeof readFleetParts>>;
     // GM authority is validated before replay, so a receipt cannot disclose
     // another session's result. A completed command remains replayable after
     // its docking window advances; phase validation belongs to fresh writes.
+    // The craft's mode, stored state and host run in authorize, after the
+    // caller is admitted, so a non-member learns none of them (#660).
     const { reply: result } = await runCommandReceipt(tx, db, {
       ...smallShipReceipt(uid, data.sessionId, data.requestId, fingerprint, () => ({ authorityHostId: authorityHost })),
       admission: {
         action: 'setSmallShipDocking',
         actor: facilitatorAdmissionActor(uid, command),
+        authorize: async () => {
+          requireSmallShipMode(session, id);
+          if (hasStoredSmallShipState(session, id) && !parsedCurrent) {
+            throw commandError('failed-precondition', 'The stored small-ship state is malformed. Refresh the session before operating it.', 'conflict');
+          }
+          if (!requestedHost || !isResourceShipId(requestedHost) ||
+              !activeVesselIdsForSession(session).includes(requestedHost)) {
+            throw commandError('failed-precondition', 'Small ships must dock with an active fleet host.', 'conflict');
+          }
+          authorityHost = requestedHost;
+          fleetParts = await readFleetParts(tx, data.sessionId, session);
+        },
         preconditions: () => {
           requireMissionMovementAvailable(session, [id, authorityHost]);
           if (isSmallShipInMutiny(current)) {
@@ -46741,11 +47367,11 @@ export const runSmallShipMaintenance = onCall<{
             data.requestId, 'small-ship-maintenance', result.state.hostShipId ?? undefined),
         };
         const writes = recordCommandWrites();
-        writes.update(sessionRef, {
+        writes.update(sessionRef, withVesselStateRevisions(session, {
           [`smallShipStates.${id}`]: result.state,
           [`shipResources.${state.hostShipId}`]: result.hostResources,
           updatedAt: FieldValue.serverTimestamp(),
-        });
+        }));
         if (result.state.population !== state.population) {
           writePressLogEvent(writes, data.sessionId, buildSurvivorChangePressLogEntry({
             sourceId: `small-ship-maintenance:${data.requestId}`,
@@ -47071,11 +47697,11 @@ export const runVoyage33Maintenance = onCall<{
             result.state.cycle.revision, parsed.requestId, 'voyage-33-maintenance', result.state.hostShipId ?? undefined),
         };
         const writes = recordCommandWrites();
-        writes.update(sessionRef, {
+        writes.update(sessionRef, withVesselStateRevisions(session, {
           voyage33Maintenance: result.state,
           [`shipResources.${hostShipId}`]: result.hostResources,
           updatedAt: FieldValue.serverTimestamp(),
-        });
+        }));
         if (result.state.population !== state.population) {
           writePressLogEvent(writes, parsed.sessionId, buildSurvivorChangePressLogEntry({
             sourceId: `voyage-33-maintenance:${parsed.requestId}`,
@@ -47367,12 +47993,12 @@ export const runVulcanAdditionalLabour = onCall<{
             data.requestId, 'vulcan-additional-labour', vulcan().hostShipId ?? undefined),
         };
         const writes = recordCommandWrites();
-        writes.update(sessionRef, {
+        writes.update(sessionRef, withVesselStateRevisions(session, {
           [`smallShipStates.vulcan.cycle`]: result.sourceCycle,
           [`maintenanceCycles.${data.targetShipId}`]: result.targetCycle,
           [`shipResources.${data.targetShipId}`]: result.targetResources,
           updatedAt: FieldValue.serverTimestamp(),
-        });
+        }));
         writes.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'maintenance',
           envelope: buildAuthoritativeEventEnvelope({
@@ -48014,7 +48640,10 @@ export const runMaintenance = onCall<{
           data.requestId, 'maintenance'),
       };
       writes.set(undoRef, { turn: currentTurn, entries });
-      writes.update(ref, { ...patch, ...terminalPatch, updatedAt: FieldValue.serverTimestamp() });
+      // The revision advance stays outside the captured undo patch: a rollback
+      // advances it again instead of restoring it (#623).
+      writes.update(ref, withVesselStateRevisions(snapshot,
+        { ...patch, ...terminalPatch, updatedAt: FieldValue.serverTimestamp() }));
       if (result.population !== population) {
         writePressLogEvent(writes, data.sessionId, buildSurvivorChangePressLogEntry({
           sourceId: `maintenance:${data.requestId}`,
@@ -49276,17 +49905,52 @@ function isElectionCommandReply(value: unknown): value is Record<string, unknown
     ['scheduled', 'open', 'tie-pending', 'resolved', 'no-winner'].includes(String(value.state));
 }
 
+/**
+ * #620: while the fleet is split, ballots come only from the part holding the
+ * Dione (#649), so a voter in another part cannot vote until the parts rejoin.
+ * The rules are silent on elections during a split and the procedure is the
+ * table's own decision, so the facilitator is asked rather than refused
+ * outright: nothing is fixed until they confirm, as with the vacancy decision.
+ */
+function requireSplitElectorateDecision(
+  fleetParts: Awaited<ReturnType<typeof readFleetParts>>,
+  electorate: readonly string[],
+  voters: readonly ElectionEligibleVoter[],
+  namesByUid: Readonly<Record<string, string>>,
+): void {
+  const waiting = electorate.filter(voterUid =>
+    !admitFleetPart(fleetParts, { playerUid: voterUid }, { shipIds: ['dione'] }).admitted);
+  if (waiting.length === 0) return;
+  const shipByUid = new Map(voters.map(voter => [voter.uid, voter.shipId]));
+  const named = waiting.map(voterUid => {
+    const shipId = shipByUid.get(voterUid) ?? '';
+    const ship = (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId;
+    return `${namesByUid[voterUid] ?? 'Fleet member'}${ship ? ` (${ship})` : ''}`;
+  });
+  const list = named.length === 1 ? named[0]! : `${named.slice(0, -1).join(', ')} and ${named.at(-1)!}`;
+  const explanation = `While the fleet is split, only the part of the fleet with the Dione can vote. ${list} ` +
+    `${named.length === 1 ? 'is' : 'are'} in another part and cannot vote until the parts rejoin. Nothing is fixed ` +
+    'yet: confirm to fix this electorate anyway, or choose voters from the Dione\'s part.';
+  throw new HttpsError('failed-precondition', explanation, {
+    commandError: 'conflict', resolutionRequired: 'split-electorate', explanation,
+  });
+}
+
 /** Freeze roster-derived voting policy once, before the first ballot exists. */
 export const configurePresidentialElection = onCall<{
   sessionId?: unknown; instanceId?: unknown; requestId?: unknown; expectedRevision?: unknown; policy?: unknown;
+  confirmSplitElectorate?: unknown;
 }>(async request => {
   const uid = commandCallerUid(request.auth), raw = request.data;
   const base = electionRequestBase(raw, 'election policy');
-  if (!isRecord(raw) || Object.keys(raw).some(key => !['sessionId','instanceId','requestId','expectedRevision','policy'].includes(key)) ||
-      typeof raw.instanceId !== 'string' || !/^[\w-]{1,128}$/.test(raw.instanceId) || !isRecord(raw.policy)) {
+  if (!isRecord(raw) || Object.keys(raw).some(key =>
+    !['sessionId','instanceId','requestId','expectedRevision','policy','confirmSplitElectorate'].includes(key)) ||
+      typeof raw.instanceId !== 'string' || !/^[\w-]{1,128}$/.test(raw.instanceId) || !isRecord(raw.policy) ||
+      (raw.confirmSplitElectorate !== undefined && raw.confirmSplitElectorate !== true)) {
     throw new HttpsError('invalid-argument', 'Invalid election policy request.');
   }
-  const data = { ...base, instanceId: raw.instanceId, policy: raw.policy };
+  const data = { ...base, instanceId: raw.instanceId, policy: raw.policy,
+    confirmSplitElectorate: raw.confirmSplitElectorate === true };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const electionRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current`);
   const auditRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current/audit/${data.requestId}`);
@@ -49332,7 +49996,10 @@ export const configurePresidentialElection = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isElectionCommandReply,
       unboundRecords: [auditRef.path],
-      step: (): CommandStepResult<Record<string, unknown>> => {
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        // #620 review-2 S2: the fleet's parts are read only for an admitted facilitator's new
+        // command, so a stranger never learns whether the partition record is malformed.
+        const fleetParts = await readFleetParts(tx, data.sessionId, session);
         const writes = recordCommandWrites();
         const voters = electionRoster(players.docs, session);
         const policy = normalizeElectionPolicy(data.policy, voters, sessionTurn(session.get('currentTurn')));
@@ -49346,6 +50013,9 @@ export const configurePresidentialElection = onCall<{
           const name = profileByUid.get(candidateUid)?.get('displayName');
           return [candidateUid, typeof name === 'string' && name.trim() ? cleanName(name, 'Fleet member', 40) : 'Fleet member'];
         }));
+        if (!data.confirmSplitElectorate) {
+          requireSplitElectorateDecision(fleetParts, policy.eligibleVoterUids, voters, candidateNamesByUid);
+        }
         const stored: StoredPresidentialElection = { type: 'presidential-election', sessionId: data.sessionId,
           revision: 1, state: 'scheduled', policy, candidateIdsByUid, candidateNamesByUid };
         const projection = publicElectionProjection(stored);
@@ -50373,7 +51043,9 @@ export const rollbackMaintenance = onCall<{
             change.expectedRevision + 1, change.requestId, 'maintenance-rollback'),
         };
         const writes = recordCommandWrites();
-        writes.update(ref, { ...Object.fromEntries(Object.entries(patch).map(([field, value]) => [field, value === undefined ? FieldValue.delete() : value])), updatedAt: FieldValue.serverTimestamp() });
+        // A restore advances the ship's action revision again: a change and its
+        // rollback never return to a revision a dismantling consent observed (#623).
+        writes.update(ref, withVesselStateRevisions(session, { ...Object.fromEntries(Object.entries(patch).map(([field, value]) => [field, value === undefined ? FieldValue.delete() : value])), updatedAt: FieldValue.serverTimestamp() }));
         writes.set(undoRef, { turn: undo.get('turn'), entries: entries.slice(0, -1) });
         writes.set(db.doc(`sessions/${change.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'maintenance-rollback',

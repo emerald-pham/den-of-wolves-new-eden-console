@@ -200,3 +200,61 @@ it('keeps the craft lost with the reader part’s destroyed ship through the cli
   expect(onSession.mock.lastCall![0].lostShuttles).toEqual(lostShuttles);
   stop();
 });
+
+// #620 (table parity C4): the server kept only the counter-ruling notes of the reader part's
+// ships; the client's second projection keeps them, and a malformed note shows nothing.
+it('keeps the reader part\'s counter-ruling notes through the client projection', async () => {
+  listeners.length = 0;
+  const aegisNote = { counter: 'unrest', change: 1, note: 'Shore leave was cancelled.', cycle: 2 };
+  // #620 review-2 S1: a population ruling is stored as its survivor change.
+  const aegisPopulationNote = { counter: 'population', change: -500, note: 'The infirmary was overrun.', cycle: 2 };
+  const call = vi.fn().mockResolvedValue({ data: {
+    type: 'current-member-session', sessionId: 'split-notes', actorUid: 'u1', groupId: 'fleet-1',
+    connectionGeneration: 1, assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral',
+    session: { name: 'Table', joinCode: '4008', phase: 'active', currentTurn: 2, playerCount: 8,
+      activeRoleIds: recommendedRoleIds(8), ownerUid: 'gm', createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z', fleetPartitionRevision: 1,
+      activeVesselIds: ['aegis', 'dione', 'shepherd'],
+      shipCounterRulingNotes: {
+        aegis: { unrest: aegisNote, population: aegisPopulationNote,
+          fuel: { counter: 'resource', resourceId: 'fuel', change: 0, note: 'x', cycle: 2 } },
+        dione: { unrest: { counter: 'unrest', change: 1, note: 'Another part.', cycle: 2 } },
+      },
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis'], craftIds: [] },
+      shuttleDockings: [], shuttleVisitLog: [] },
+  } });
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  const onSession = vi.fn();
+  const stop = subscribeSessionState('split-notes', 'u1', { sessionReadAudience: 'member',
+    onSession, onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn() });
+  await vi.waitFor(() => expect(onSession).toHaveBeenCalled());
+
+  expect(onSession.mock.lastCall![0].shipCounterRulingNotes).toEqual({
+    aegis: { unrest: aegisNote, population: aegisPopulationNote },
+  });
+  stop();
+});
+
+it('#623 keeps the server per-part change cursor through the client projection', async () => {
+  // The DRADIS hook and the candidate workspace follow this cursor instead of
+  // the session root's updatedAt, so it must reach the painted session.
+  listeners.length = 0;
+  const cursor = 'a'.repeat(64);
+  const call = vi.fn().mockResolvedValue({ data: {
+    type: 'current-member-session', sessionId: 'split-cursor', actorUid: 'u1', groupId: 'fleet-1',
+    connectionGeneration: 1, assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral',
+    session: { name: 'Table', joinCode: '4008', phase: 'active', currentTurn: 2, playerCount: 8,
+      activeRoleIds: recommendedRoleIds(8), ownerUid: 'gm', createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z', fleetPartitionRevision: 1, memberSessionCursor: cursor,
+      activeVesselIds: ['aegis', 'dione', 'shepherd'], broadcastAudience: { vesselIds: ['aegis', 'dione'] },
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis', 'dione'], craftIds: [] },
+      shuttleDockings: [], shuttleVisitLog: [] },
+  } });
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  const onSession = vi.fn();
+  const stop = subscribeSessionState('split-cursor', 'u1', { sessionReadAudience: 'member',
+    onSession, onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn() });
+  await vi.waitFor(() => expect(onSession).toHaveBeenCalled());
+  expect(onSession.mock.lastCall![0].memberSessionCursor).toBe(cursor);
+  stop();
+});

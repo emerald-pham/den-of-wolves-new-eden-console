@@ -39,10 +39,33 @@ async function fixture() {
   return { directory, filePath: resolve(directory, 'coordination.json') };
 }
 
+// coordination begin reads the branch of the process's working directory and refuses main or a detached
+// HEAD, so a test that begins an entry runs inside its own fixture checkout on a named lane branch (#530),
+// whatever the branch of the checkout running the suite.
+async function inLaneCheckout<T>(directory: string, run: () => Promise<T>, branch = 'tooling/registry-fixture'): Promise<T> {
+  const git = (...args: string[]) => execFileAsync('git', args, { cwd: directory });
+  await git('init', '-b', 'main');
+  await git('config', 'user.email', 'runtime@example.test');
+  await git('config', 'user.name', 'Runtime Test');
+  await writeFile(resolve(directory, 'README.md'), 'fixture\n');
+  await writeFile(resolve(directory, '.gitignore'), 'coordination.json*\n');
+  await git('add', 'README.md', '.gitignore');
+  await git('commit', '-m', 'fixture');
+  if (branch === 'HEAD') await git('switch', '--detach');
+  else if (branch !== 'main') await git('switch', '-c', branch);
+  const original = process.cwd();
+  process.chdir(directory);
+  try {
+    return await run();
+  } finally {
+    process.chdir(original);
+  }
+}
+
 function releaseSnapshot(changedFiles: readonly string[], branchSha = 'validated-branch') {
   return {
     // eslint-disable-next-line no-restricted-syntax -- one rev-parse per release snapshot
-    branchName: execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repositoryDirectory, encoding: 'utf8' }).trim(),
+    branchName: execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: process.cwd(), encoding: 'utf8' }).trim(),
     branchSha,
     mainSha: 'main-sha',
     originMainSha: 'main-sha',
@@ -196,33 +219,35 @@ describe('simplified coordination registry', () => {
       portCheck: async () => true,
     };
     try {
-      await mkdir(starter);
-      await mkdir(secondRun);
-      const allocated = await reserveAvailableConfiguredEmulatorSlot({ ...allocation, worktree: starter });
-      expect(allocated.slot).toBe(3);
+      await inLaneCheckout(directory, async () => {
+        await mkdir(starter);
+        await mkdir(secondRun);
+        const allocated = await reserveAvailableConfiguredEmulatorSlot({ ...allocation, worktree: starter });
+        expect(allocated.slot).toBe(3);
 
-      // An unrelated worker registers before the starter launches anything:
-      // the starter has no coordination entry and no process reservation yet.
-      const foreign = await beginCoordinationEntry(filePath, {
-        intent: 'unrelated foreign registration',
-        'work-type': 'tooling',
-      });
-      const second = await reserveAvailableConfiguredEmulatorSlot({
-        ...allocation,
-        preferredSlot: allocated.slot,
-        worktree: secondRun,
-      });
-      expect(second.slot).toBe(4);
-      const afterBegin = parseCoordinationState(await readFile(filePath, 'utf8'));
-      expect(afterBegin.configurations.find((configuration) => configuration.slot === 3))
-        .toMatchObject({ id: allocated.id, worktree: starter });
+        // An unrelated worker registers before the starter launches anything:
+        // the starter has no coordination entry and no process reservation yet.
+        const foreign = await beginCoordinationEntry(filePath, {
+          intent: 'unrelated foreign registration',
+          'work-type': 'tooling',
+        });
+        const second = await reserveAvailableConfiguredEmulatorSlot({
+          ...allocation,
+          preferredSlot: allocated.slot,
+          worktree: secondRun,
+        });
+        expect(second.slot).toBe(4);
+        const afterBegin = parseCoordinationState(await readFile(filePath, 'utf8'));
+        expect(afterBegin.configurations.find((configuration) => configuration.slot === 3))
+          .toMatchObject({ id: allocated.id, worktree: starter });
 
-      // Once the starter's worktree no longer exists, the next unrelated
-      // update may still retire its abandoned row.
-      await rm(starter, { recursive: true, force: true });
-      await amendCoordinationEntry(filePath, { id: foreign.id, resources: 'pt4-fixture-resource' });
-      const afterRemoval = parseCoordinationState(await readFile(filePath, 'utf8'));
-      expect(afterRemoval.configurations.map((configuration) => configuration.id)).toEqual([second.id]);
+        // Once the starter's worktree no longer exists, the next unrelated
+        // update may still retire its abandoned row.
+        await rm(starter, { recursive: true, force: true });
+        await amendCoordinationEntry(filePath, { id: foreign.id, resources: 'pt4-fixture-resource' });
+        const afterRemoval = parseCoordinationState(await readFile(filePath, 'utf8'));
+        expect(afterRemoval.configurations.map((configuration) => configuration.id)).toEqual([second.id]);
+      });
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -456,6 +481,22 @@ describe('simplified coordination registry', () => {
     }
   });
 
+  it('refuses to begin coordination work on main or a detached HEAD, and registers nothing', async () => {
+    for (const [branch, refusal] of [['main', /refuses to register work directly on main/],
+      ['HEAD', /requires an attached branch/]] as const) {
+      const { directory, filePath } = await fixture();
+      try {
+        await inLaneCheckout(directory, async () => {
+          await expect(beginCoordinationEntry(filePath, { intent: `begin on ${branch}`, 'work-type': 'tooling' }))
+            .rejects.toThrow(refusal);
+          await expect(readFile(filePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+        }, branch);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
+  });
+
   it('runs validation outside the coordination lock and records a simple result', async () => {
     const { directory, filePath } = await fixture();
     let runnerStarted: () => void = () => undefined;
@@ -463,40 +504,42 @@ describe('simplified coordination registry', () => {
     let releaseRunner: () => void = () => undefined;
     const runnerReleased = new Promise<void>((resolvePromise) => { releaseRunner = resolvePromise; });
     try {
-      const started = await beginCoordinationEntry(filePath, {
-        intent: 'short lock validation',
-        'work-type': 'tooling',
-        scope: 'scripts/runtime.mjs',
-      });
-      const release = releaseSnapshot(['scripts/runtime.mjs']);
-      const validation = validateCoordinationEntry(filePath, {
-        id: started.id,
-        release,
-        commandRunner: async () => {
-          runnerStarted();
-          await runnerReleased;
-        },
-      });
-      await runnerReady;
+      await inLaneCheckout(directory, async () => {
+        const started = await beginCoordinationEntry(filePath, {
+          intent: 'short lock validation',
+          'work-type': 'tooling',
+          scope: 'scripts/runtime.mjs',
+        });
+        const release = releaseSnapshot(['scripts/runtime.mjs']);
+        const validation = validateCoordinationEntry(filePath, {
+          id: started.id,
+          release,
+          commandRunner: async () => {
+            runnerStarted();
+            await runnerReleased;
+          },
+        });
+        await runnerReady;
 
-      // While the runner works, no coordination lock file exists, so another
-      // command reserves at once. This reads the lock itself rather than racing
-      // the reservation against a wall-clock budget, which load could exhaust.
-      await expect(readFile(`${filePath}.lock`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-      const reservation = await reserveConfiguredEmulatorSlot({
-        filePath,
-        slot: 0,
-        worktree: repositoryDirectory,
-        ports: [5600],
-        portCheck: async () => true,
+        // While the runner works, no coordination lock file exists, so another
+        // command reserves at once. This reads the lock itself rather than racing
+        // the reservation against a wall-clock budget, which load could exhaust.
+        await expect(readFile(`${filePath}.lock`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+        const reservation = await reserveConfiguredEmulatorSlot({
+          filePath,
+          slot: 0,
+          worktree: repositoryDirectory,
+          ports: [5600],
+          portCheck: async () => true,
+        });
+        await releaseConfiguredEmulatorSlot(reservation, filePath);
+        releaseRunner();
+        const completed = await validation;
+        expect(completed.validation?.passed).toBe(true);
+        expect(completed.validation?.commitSha).toBe('validated-branch');
+        expect(completed.validation?.profile.kind).toBe('tooling');
+        expect(completed.validation?.outcomes.length).toBeGreaterThan(0);
       });
-      await releaseConfiguredEmulatorSlot(reservation, filePath);
-      releaseRunner();
-      const completed = await validation;
-      expect(completed.validation?.passed).toBe(true);
-      expect(completed.validation?.commitSha).toBe('validated-branch');
-      expect(completed.validation?.profile.kind).toBe('tooling');
-      expect(completed.validation?.outcomes.length).toBeGreaterThan(0);
     } finally {
       releaseRunner();
       await rm(directory, { recursive: true, force: true });
@@ -506,7 +549,6 @@ describe('simplified coordination registry', () => {
   it('binds security-governance validation and finish to an approved exact-HEAD GPT-6.1 Sol receipt', async () => {
     const { directory, filePath } = await fixture();
     const commitSha = 'a'.repeat(40);
-    const release = releaseSnapshot(['security/threat-model.json'], commitSha);
     const receipt = {
       version: 1,
       kind: 'independent-security-review',
@@ -518,47 +560,50 @@ describe('simplified coordination registry', () => {
       reviewedAt: '2026-09-19T17:30:00.000Z',
     };
     try {
-      const started = await beginCoordinationEntry(filePath, {
-        intent: 'security governance receipt',
-        'work-type': 'tooling',
-      });
-      await expect(validateCoordinationEntry(filePath, {
-        id: started.id,
-        release,
-        'independent-review': 'looks good',
-        commandRunner: async () => undefined,
-      })).rejects.toThrow(/structured JSON receipt/);
-      await expect(validateCoordinationEntry(filePath, {
-        id: started.id,
-        release,
-        'independent-review': JSON.stringify({ ...receipt, commitSha: 'b'.repeat(40) }),
-        commandRunner: async () => undefined,
-      })).rejects.toThrow(/approve exact HEAD/);
-      await expect(validateCoordinationEntry(filePath, {
-        id: started.id,
-        release,
-        'independent-review': JSON.stringify({ ...receipt, reviewerModel: 'gpt-5.6-terra' }),
-        commandRunner: async () => undefined,
-      })).rejects.toThrow(/GPT-6.1 Sol xhigh/);
+      await inLaneCheckout(directory, async () => {
+        const release = releaseSnapshot(['security/threat-model.json'], commitSha);
+        const started = await beginCoordinationEntry(filePath, {
+          intent: 'security governance receipt',
+          'work-type': 'tooling',
+        });
+        await expect(validateCoordinationEntry(filePath, {
+          id: started.id,
+          release,
+          'independent-review': 'looks good',
+          commandRunner: async () => undefined,
+        })).rejects.toThrow(/structured JSON receipt/);
+        await expect(validateCoordinationEntry(filePath, {
+          id: started.id,
+          release,
+          'independent-review': JSON.stringify({ ...receipt, commitSha: 'b'.repeat(40) }),
+          commandRunner: async () => undefined,
+        })).rejects.toThrow(/approve exact HEAD/);
+        await expect(validateCoordinationEntry(filePath, {
+          id: started.id,
+          release,
+          'independent-review': JSON.stringify({ ...receipt, reviewerModel: 'gpt-5.6-terra' }),
+          commandRunner: async () => undefined,
+        })).rejects.toThrow(/GPT-6.1 Sol xhigh/);
 
-      const completed = await validateCoordinationEntry(filePath, {
-        id: started.id,
-        release,
-        'independent-review': JSON.stringify(receipt),
-        commandRunner: async () => undefined,
+        const completed = await validateCoordinationEntry(filePath, {
+          id: started.id,
+          release,
+          'independent-review': JSON.stringify(receipt),
+          commandRunner: async () => undefined,
+        });
+        expect(completed.validation?.review).toEqual(receipt);
+        const recordedValidation = completed.validation;
+        if (!recordedValidation) throw new Error('security validation was not recorded');
+        const releaseWithProfile = { ...release, validationProfile: recordedValidation.profile };
+        expect(() => validateReleaseCompletion({
+          entry: { ...completed, validation: { ...recordedValidation, review: 'looks good' } },
+          release: releaseWithProfile,
+        })).toThrow(/structured JSON receipt/);
+        expect(() => validateReleaseCompletion({
+          entry: completed,
+          release: releaseWithProfile,
+        })).not.toThrow();
       });
-      expect(completed.validation?.review).toEqual(receipt);
-      const recordedValidation = completed.validation;
-      if (!recordedValidation) throw new Error('security validation was not recorded');
-      const releaseWithProfile = { ...release, validationProfile: recordedValidation.profile };
-      expect(() => validateReleaseCompletion({
-        entry: { ...completed, validation: { ...recordedValidation, review: 'looks good' } },
-        release: releaseWithProfile,
-      })).toThrow(/structured JSON receipt/);
-      expect(() => validateReleaseCompletion({
-        entry: completed,
-        release: releaseWithProfile,
-      })).not.toThrow();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -567,18 +612,20 @@ describe('simplified coordination registry', () => {
   it('runs a diff check for an unchanged candidate instead of recording an empty pass', async () => {
     const { directory, filePath } = await fixture();
     try {
-      const started = await beginCoordinationEntry(filePath, {
-        intent: 'unchanged validation',
-        'work-type': 'tooling',
+      await inLaneCheckout(directory, async () => {
+        const started = await beginCoordinationEntry(filePath, {
+          intent: 'unchanged validation',
+          'work-type': 'tooling',
+        });
+        const commands: string[] = [];
+        const completed = await validateCoordinationEntry(filePath, {
+          id: started.id,
+          release: releaseSnapshot([]),
+          commandRunner: async (command) => { commands.push(command); },
+        });
+        expect(completed.validation?.profile.kind).toBe('no-changes');
+        expect(commands).toEqual(['git diff --check']);
       });
-      const commands: string[] = [];
-      const completed = await validateCoordinationEntry(filePath, {
-        id: started.id,
-        release: releaseSnapshot([]),
-        commandRunner: async (command) => { commands.push(command); },
-      });
-      expect(completed.validation?.profile.kind).toBe('no-changes');
-      expect(commands).toEqual(['git diff --check']);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -587,39 +634,41 @@ describe('simplified coordination registry', () => {
   it('rejects reuse for a dirty candidate and verifies a clean landed finish', async () => {
     const { directory, filePath } = await fixture();
     try {
-      const started = await beginCoordinationEntry(filePath, { intent: 'finish lifecycle', 'work-type': 'tooling' });
-      const release = releaseSnapshot(['scripts/runtime.mjs']);
-      const validated = await validateCoordinationEntry(filePath, {
-        id: started.id,
-        release,
-        commandRunner: async () => undefined,
-      });
-      await expect(validateCoordinationEntry(filePath, {
-        id: started.id,
-        release: { ...release, worktreeClean: false },
-        commandRunner: async () => { throw new Error('dirty candidate was executed'); },
-      })).rejects.toThrow(/clean branch/);
+      await inLaneCheckout(directory, async () => {
+        const started = await beginCoordinationEntry(filePath, { intent: 'finish lifecycle', 'work-type': 'tooling' });
+        const release = releaseSnapshot(['scripts/runtime.mjs']);
+        const validated = await validateCoordinationEntry(filePath, {
+          id: started.id,
+          release,
+          commandRunner: async () => undefined,
+        });
+        await expect(validateCoordinationEntry(filePath, {
+          id: started.id,
+          release: { ...release, worktreeClean: false },
+          commandRunner: async () => { throw new Error('dirty candidate was executed'); },
+        })).rejects.toThrow(/clean branch/);
 
-      const packageJson = JSON.parse(await readFile(resolve(repositoryDirectory, 'package.json'), 'utf8'));
-      const changelogSource = await readFile(resolve(repositoryDirectory, 'src/changelog.ts'), 'utf8');
-      const currentChangelog = parseChangelogSnapshot(changelogSource, packageJson.version);
-      const finished = await finishCoordinationEntry(filePath, {
-        id: started.id,
-        outcome: 'landed',
-        release: {
-          ...release,
-          branchSha: validated.validation?.commitSha ?? 'validated-branch',
-          branchVersion: packageJson.version,
-          mainVersion: packageJson.version,
-          branchLockVersion: packageJson.version,
-          mainLockVersion: packageJson.version,
-          branchChangelog: currentChangelog,
-          mainChangelog: currentChangelog,
-        },
+        const packageJson = JSON.parse(await readFile(resolve(repositoryDirectory, 'package.json'), 'utf8'));
+        const changelogSource = await readFile(resolve(repositoryDirectory, 'src/changelog.ts'), 'utf8');
+        const currentChangelog = parseChangelogSnapshot(changelogSource, packageJson.version);
+        const finished = await finishCoordinationEntry(filePath, {
+          id: started.id,
+          outcome: 'landed',
+          release: {
+            ...release,
+            branchSha: validated.validation?.commitSha ?? 'validated-branch',
+            branchVersion: packageJson.version,
+            mainVersion: packageJson.version,
+            branchLockVersion: packageJson.version,
+            mainLockVersion: packageJson.version,
+            branchChangelog: currentChangelog,
+            mainChangelog: currentChangelog,
+          },
+        });
+        expect(finished.status).toBe('complete');
+        expect(finished.outcome).toBe('landed');
+        expect(finished.pushed).toBe(true);
       });
-      expect(finished.status).toBe('complete');
-      expect(finished.outcome).toBe('landed');
-      expect(finished.pushed).toBe(true);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

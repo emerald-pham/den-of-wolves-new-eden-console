@@ -171,3 +171,21 @@ it('#610 reopens the member view after its listener ends with an error and shows
     vi.useRealTimers();
   }
 });
+
+// Batch D risk review 3, F2: a newer server may add a top-level field to the
+// member view before this tab reloads. The tab drops the field it does not know
+// and keeps showing the attack, instead of losing the whole attack state. Known
+// fields keep their exact checks, so a private field inside a result still
+// withdraws the view.
+it('drops an unknown top-level field from a newer server and keeps the attack visible (F2)', () => {
+  const { callbacks, onView } = capture();
+  callbacks[0]?.(snapshot({ ...memberView, revision: 5, futureBoard: { cards: 3 } }));
+  expect(onView).toHaveBeenLastCalledWith({ ...memberView, revision: 5 });
+  expect(onView.mock.lastCall?.[0]).not.toHaveProperty('futureBoard');
+
+  callbacks[0]?.(snapshot({ ...memberView, revision: 6, futureBoard: { cards: 3 }, results: [{ range: 'long',
+    sourceId: 'aegis-missile-launchers', targetId: 'contact-1', bearing: null, contactReference: 'Wolf contact 1',
+    effect: 'long range AEGIS weapon hit', outcome: { damage: 2 }, serverTime: memberView.serverTime,
+    actorUid: 'private-actor' }] }));
+  expect(onView).toHaveBeenLastCalledWith(null);
+});

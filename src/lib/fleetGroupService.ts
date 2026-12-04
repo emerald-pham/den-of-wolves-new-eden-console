@@ -14,6 +14,12 @@ export interface FleetGroupContext {
 }
 export interface FleetGroupNote { readonly id: string; readonly actorUid: string; readonly text: string; readonly sentAt: string }
 export interface FleetGroupNotes { readonly groupId: string; readonly messages: readonly FleetGroupNote[] }
+/** #620: one part of a split fleet as the facilitator reads it: its ships and its group notes. */
+export interface FacilitatorPartNotes {
+  readonly groupId: string; readonly shipIds: readonly string[]; readonly messages: readonly FleetGroupNote[];
+  /** Review 8 N7 (#620): this part's stored notes could not be read; the other parts still show. */
+  readonly notesUnavailable?: true;
+}
 export interface FleetKnownSystemShareReply {
   readonly status: 'committed'; readonly requestId: string; readonly groupId: string;
   readonly coordinate: string; readonly recipientShipIds: readonly string[]; readonly navigationRevision: number;
@@ -38,6 +44,28 @@ export interface FleetGroupNavigationProjection {
     readonly currentPosition: Readonly<{ x: number; y: number; z: number }>;
     readonly sampledAt: string; readonly destinationShipId: string; readonly arrivesAt: string }[];
 }
+/** #620: one pending mission arrival a confirmed partition retired, as the facilitator's notice names it. */
+export interface FleetPartitionRetiredArrival {
+  readonly retiredOpportunityId: string; readonly keptOpportunityId: string;
+  readonly fromGroupId: string; readonly groupId: string;
+  readonly coordinate: string; readonly siteCode: string; readonly siteName: string;
+  readonly sourceShipId: string; readonly sourceCycle: number;
+  readonly reason: 'group-holds-arrival' | 'site-mission-started';
+  readonly boaPick: 'none' | 'carried' | 'cleared';
+}
+export interface FleetPartitionReply {
+  readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[];
+  readonly retiredArrivals?: readonly FleetPartitionRetiredArrival[];
+}
+function isRetiredArrival(value: unknown): value is FleetPartitionRetiredArrival {
+  return record(value) && typeof value.retiredOpportunityId === 'string' && typeof value.keptOpportunityId === 'string' &&
+    typeof value.fromGroupId === 'string' && typeof value.groupId === 'string' && /^\d{4}$/.test(String(value.coordinate)) &&
+    typeof value.siteCode === 'string' && typeof value.siteName === 'string' && typeof value.sourceShipId === 'string' &&
+    Number.isSafeInteger(value.sourceCycle) &&
+    (value.reason === 'group-holds-arrival' || value.reason === 'site-mission-started') &&
+    (value.boaPick === 'none' || value.boaPick === 'carried' || value.boaPick === 'cleared');
+}
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 type Transport = (name: string, payload: Record<string, unknown>) => Promise<unknown>;
 export type FleetTaxiPayload = Readonly<{ kind: 'players'; playerUids: readonly string[] }> | Readonly<{ kind: 'fuel'; units: 1 | 2 }>;
 export type FleetTaxiShuttleId = 'starlight' | 'hummingbird';
@@ -45,7 +73,6 @@ type Action = 'sendFleetGroupMessage' | 'relayPdfColonelNews' | 'confirmFleetPar
 export interface PdfNewsRelayReply {
   readonly status: 'committed'; readonly groupId: string; readonly messageId: string; readonly handedToPress: boolean;
 }
-const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const rejected = new Set(['aborted', 'already-exists', 'failed-precondition', 'invalid-argument', 'not-found',
   'out-of-range', 'permission-denied', 'resource-exhausted', 'unauthenticated', 'unimplemented']);
 
@@ -137,6 +164,16 @@ function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigat
     dockedFighterWings };
 }
 
+function strictGroupNotes(value: unknown): readonly FleetGroupNote[] {
+  if (!Array.isArray(value) || value.length > 20 ||
+      value.some(note => !record(note) || typeof note.id !== 'string' || typeof note.actorUid !== 'string' ||
+        typeof note.text !== 'string' || !note.text.trim() || note.text.length > 240 || typeof note.sentAt !== 'string' ||
+        !Number.isFinite(Date.parse(note.sentAt)))) throw new ClientGuardError('Current group notes are unavailable.');
+  return value.map(note => {
+    const entry = note as FleetGroupNote; return { id: entry.id, actorUid: entry.actorUid, text: entry.text, sentAt: entry.sentAt };
+  });
+}
+
 /** A refused read reaches the player as normalised copy, never as the server text. */
 async function safeRead(pending: Promise<unknown>): Promise<unknown> {
   try { return await pending; } catch (error) { throw new CommandFailure(normalizeCommandError(error)); }
@@ -208,7 +245,9 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
                 : Array.isArray(reply.playerUids) && isDeepEqualStrings(reply.playerUids, (attempt.payload.payload as Record<string, unknown>)?.playerUids))
           : Number.isSafeInteger(reply.navigationRevision) && (reply.navigationRevision as number) >= 0 && Array.isArray(reply.groupIds) &&
             reply.groupIds.length > 0 && new Set(reply.groupIds).size === reply.groupIds.length &&
-            reply.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id)));
+            reply.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id)) &&
+            (reply.retiredArrivals === undefined ||
+              (Array.isArray(reply.retiredArrivals) && reply.retiredArrivals.every(isRetiredArrival))));
       if (!valid) throw new ClientGuardError('The group action result is uncertain. Retry the exact action.');
       attempts.delete(action); guard(context); return reply;
     })();
@@ -226,7 +265,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       const data = { text: text.trim(), handToPress };
       return await invoke('relayPdfColonelNews', JSON.stringify(data), data) as PdfNewsRelayReply;
     },
-    confirmPartition: async () => invoke('confirmFleetPartition'),
+    confirmPartition: async () => await invoke('confirmFleetPartition') as FleetPartitionReply,
     share: async (coordinate: string, recipientShipIds: 'all' | readonly string[]) => {
       if (!/^\d{4}$/.test(coordinate) || (recipientShipIds !== 'all' &&
           (!recipientShipIds.length || new Set(recipientShipIds).size !== recipientShipIds.length ||
@@ -257,13 +296,38 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       const context = current();
       const reply = await safeRead(transport('readFleetGroupMessages', { sessionId: context.sessionId, expectedGroupId: context.groupId }));
       guard(context);
-      if (!record(reply) || reply.groupId !== context.groupId || !Array.isArray(reply.messages) || reply.messages.length > 20 ||
-          reply.messages.some(note => !record(note) || typeof note.id !== 'string' || typeof note.actorUid !== 'string' ||
-            typeof note.text !== 'string' || !note.text.trim() || note.text.length > 240 || typeof note.sentAt !== 'string' ||
-            !Number.isFinite(Date.parse(note.sentAt)))) throw new ClientGuardError('Current group notes are unavailable.');
-      return { groupId: context.groupId, messages: reply.messages.map(note => {
-        const value = note as FleetGroupNote; return { id: value.id, actorUid: value.actorUid, text: value.text, sentAt: value.sentAt };
-      }) };
+      if (!record(reply) || reply.groupId !== context.groupId) throw new ClientGuardError('Current group notes are unavailable.');
+      return { groupId: context.groupId, messages: strictGroupNotes(reply.messages) };
+    },
+    /** #620: a verified facilitator reads every current part's group notes, read-only. */
+    readFacilitatorNotes: async (): Promise<readonly FacilitatorPartNotes[]> => {
+      const context = current();
+      if (context.role !== 'gm' || !context.gmInstanceId) {
+        throw new ClientGuardError('Only the current facilitator reads every part\'s group notes.');
+      }
+      const reply = await safeRead(transport('readFacilitatorFleetGroupNotes',
+        { sessionId: context.sessionId, instanceId: context.gmInstanceId }));
+      guard(context);
+      if (!record(reply) || !Array.isArray(reply.parts) || reply.parts.length > 16) {
+        throw new ClientGuardError('Current group notes are unavailable.');
+      }
+      const parts = reply.parts.map(part => {
+        if (!record(part) || typeof part.groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(part.groupId) ||
+            !Array.isArray(part.shipIds) || part.shipIds.some(id => typeof id !== 'string')) {
+          throw new ClientGuardError('Current group notes are unavailable.');
+        }
+        if (part.notesUnavailable === true) {
+          if (!Array.isArray(part.messages) || part.messages.length !== 0) {
+            throw new ClientGuardError('Current group notes are unavailable.');
+          }
+          return { groupId: part.groupId, shipIds: [...part.shipIds as string[]], messages: [], notesUnavailable: true as const };
+        }
+        return { groupId: part.groupId, shipIds: [...part.shipIds as string[]], messages: strictGroupNotes(part.messages) };
+      });
+      if (new Set(parts.map(part => part.groupId)).size !== parts.length) {
+        throw new ClientGuardError('Current group notes are unavailable.');
+      }
+      return parts;
     },
     readNavigation: async (viewerShipId?: string): Promise<FleetGroupNavigationProjection> => {
       const context = current();

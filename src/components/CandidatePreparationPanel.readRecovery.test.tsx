@@ -68,3 +68,27 @@ it('does not repeat a refused read', async () => {
   await elapse(600);
   expect(service.read).toHaveBeenCalledTimes(1);
 });
+
+// #623: the workspace re-read on every session-root write, including writes to
+// the other part of a split fleet. It now follows the member's per-part cursor.
+it('does not read the workspace again when only another part of the session was written', async () => {
+  service.read.mockResolvedValue(workspace);
+  const touch = (updatedAt: string, memberSessionCursor: string) => act(() => {
+    const next = { ...useSessionStore.getState().session!, updatedAt, memberSessionCursor };
+    useSessionStore.setState({ session: next });
+  });
+  touch('2026-10-03T01:00:00.000Z', 'part-a');
+  render(<CandidatePreparationPanel />);
+  await elapse(0);
+  expect(service.read).toHaveBeenCalledTimes(1);
+
+  touch('2026-10-03T01:00:01.000Z', 'part-a');
+  touch('2026-10-03T01:00:02.000Z', 'part-a');
+  await elapse(1_000);
+  expect(service.read).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('heading', { name: 'Ancient Jump Ring' })).toBeInTheDocument();
+
+  touch('2026-10-03T01:00:03.000Z', 'part-b');
+  await elapse(0);
+  expect(service.read).toHaveBeenCalledTimes(2);
+});

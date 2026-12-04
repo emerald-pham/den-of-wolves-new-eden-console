@@ -28,6 +28,7 @@
 // `{ status, result | error }` reply shape.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 export function createWolfAttackDriver(f, { call = f.call, log = console.log } = {}) {
   const { db, session, sessionId, gm, instanceId, ok } = f;
@@ -56,11 +57,9 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
     throw new Error(`Automatic attack did not reach ${label}.`);
   }
   async function open(cycle) {
-    const phase = (await session.get()).get('turnPhase');
     // Accelerate only this disposable clock; dice, roles, resources and results
     // are obtained through normal authenticated game commands.
-    await session.update({ turnPhase: { ...phase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-      openAirspaceEndsAt: new Date(Date.now() + 600000).toISOString() } });
+    await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 600000 }));
     await command(f.byRole('wing-commander'), 'beginOpenAirspacePhase', { expectedTurn: cycle });
   }
   async function replace(actor, role) {

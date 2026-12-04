@@ -26,6 +26,7 @@ import { fleetDebriefExplanation, fleetEnding, type NebulaAttemptRecord } from '
 import type { CandidateDebriefInput } from './sessionDebrief';
 import { CANDIDATE_ENGINEERING_SHUTTLES, parseCandidateCraftReservations,
   reserveCandidateEngineeringCraft } from './candidateAvailability';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type Fields = Record<string, unknown>;
 type Request = { data: unknown; auth?: { uid: string } | null };
@@ -440,7 +441,8 @@ export function createCandidateCallables(d: Dependencies) {
           const writes: CommandWrite[] = [{ kind: 'set', reference: db.doc(`${base}/serverState/candidates`), fields: plan.state }];
           // Always move the header (#602): a member's open panel re-reads when `updatedAt` changes, and a
           // research contribution changes only serverState/candidates. The timestamp carries no candidate content.
-          writes.push({ kind: 'update', reference: db.doc(base), fields: { ...patch, updatedAt: d.serverTimestamp() } });
+          writes.push({ kind: 'update', reference: db.doc(base),
+            fields: withVesselStateRevisions(world.session, { ...patch, updatedAt: d.serverTimestamp() }) });
           for (const player of world.players) {
             const ship = shipForRole(boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')));
             if (ship && dispositionShips.has(ship) && player.get('role') === 'player') {

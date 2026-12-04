@@ -7,12 +7,14 @@ const mock = vi.hoisted(() => {
   const snapshot = (path: string) => ({ ...ref(path), ref: ref(path), exists: documents.has(path),
     data: () => documents.get(path), get: (field: string) => documents.get(path)?.[field] });
   const writes = vi.fn();
+  const reads = vi.fn();
   const transactions = vi.fn();
-  const runTransaction = async (callback: (tx: unknown) => Promise<unknown>) => {
-    transactions();
+  const runTransaction = async (callback: (tx: unknown) => Promise<unknown>, options?: unknown) => {
+    transactions(options);
     const queued: Array<[string, Fields]> = [];
     const result = await callback({ get: async (target: { path: string; collection?: boolean }) => {
       if (queued.length) throw new Error('Native Firestore forbids reads after writes');
+      reads(target.path);
       return target.collection ? { docs: [...documents.keys()].filter(path => path.startsWith(`${target.path}/`) &&
         !path.slice(target.path.length + 1).includes('/')).map(snapshot) } : snapshot(target.path);
     }, set: (target: { path: string }, value: Fields) => queued.push([target.path, value]),
@@ -27,7 +29,7 @@ const mock = vi.hoisted(() => {
     queued.forEach(([path, value]) => { writes(path, value); documents.set(path, value); });
     return result;
   };
-  return { documents, writes, transactions, db: { doc: ref, collection: (path: string) => ({ path, collection: true }), runTransaction } };
+  return { documents, writes, reads, transactions, db: { doc: ref, collection: (path: string) => ({ path, collection: true }), runTransaction } };
 });
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({ getFirestore: () => mock.db,
@@ -42,6 +44,7 @@ import * as callables from './index';
 const calls = callables as unknown as { sendScoutTaxiCourier: { run: (request: unknown) => Promise<unknown> };
   sendScoutTaxiTransfer: { run: (request: unknown) => Promise<unknown> };
   readFleetGroupMessages: { run: (request: unknown) => Promise<unknown> };
+  readFacilitatorFleetGroupNotes: { run: (request: unknown) => Promise<unknown> };
   sendFleetGroupMessage: { run: (request: unknown) => Promise<unknown> };
   requestScout: { run: (request: unknown) => Promise<unknown> };
   shareKnownSystemDetails: { run: (request: unknown) => Promise<unknown> };
@@ -52,7 +55,7 @@ const request = (value: Fields = data, uid = 'explorer') => ({ data: value, auth
 const put = (path: string, value: Fields) => mock.documents.set(path, value);
 
 beforeEach(() => {
-  mock.documents.clear(); mock.writes.mockClear(); mock.transactions.mockClear();
+  mock.documents.clear(); mock.writes.mockClear(); mock.reads.mockClear(); mock.transactions.mockClear();
   put('sessions/s1', { phase: 'active', currentTurn: 3, chartId: 'A', chartSelectionLocked: true,
     activeRoleIds: ['wing-commander', 'quellon-explorer', 'shepherd-scientist'], activeVesselIds: ['aegis', 'quellon', 'shepherd'],
     fighterWingCounts: { 'fighter-wing-alpha': { count: 4, revision: 0 }, 'fighter-wing-bravo': { count: 0, revision: 0 } },
@@ -203,6 +206,30 @@ it('atomically taxis fuel only between current groups and reconciles an exact re
   expect(await call()).toMatchObject({ status: 'replayed', requestId: 'transfer-1' });
   expect(mock.writes).not.toHaveBeenCalled();
   expect(committedWrites).toBeGreaterThan(0);
+});
+
+it('advances the vessel action revision of the two fuel-taxi ships only (#623)', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  Object.assign(session, { fleetPartitionRevision: 1, maintenanceCycles: {
+    quellon: { turn: 3, step: 7, revision: 1, results: {}, charges: [], refuelled: ['hummingbird'] },
+  }, shuttleFuelled: { hummingbird: true }, shipResources: {
+    aegis: { ore: 0, fuel: 4, food: 10, water: 8, materials: 12, securityTeams: 9 },
+    quellon: { ore: 0, fuel: 4, food: 10, water: 8, materials: 12, securityTeams: 2 },
+    shepherd: { ore: 0, fuel: 1, food: 10, water: 8, materials: 12, securityTeams: 2 },
+  }, vesselActionRevisions: { aegis: 9, quellon: 4, shepherd: 6 } });
+  Object.assign(mock.documents.get('sessions/s1/serverState/navigation')!, { shipGalacticCoordinates: {
+    aegis: '0000', quellon: '0000', shepherd: '5143',
+  } });
+
+  expect(await calls.sendScoutTaxiTransfer.run(request(transferData, 'explorer')))
+    .toMatchObject({ status: 'committed', kind: 'fuel' });
+
+  // This fake stores an update's dotted paths as literal keys; fold them onto the map.
+  const stored = mock.documents.get('sessions/s1')!;
+  const revisions = { ...(stored.vesselActionRevisions as Fields), ...Object.fromEntries(Object.entries(stored)
+    .filter(([key]) => key.startsWith('vesselActionRevisions.'))
+    .map(([key, value]) => [key.slice('vesselActionRevisions.'.length), value])) };
+  expect(revisions).toEqual({ aegis: 9, quellon: 5, shepherd: 7 });
 });
 
 it('taxis fuel between ships a Wolf attack spares, and holds a taxi into the attacked part (#651)', async () => {
@@ -558,4 +585,100 @@ it('lets the facilitator read and send their own group\'s notes while split, and
       message: 'Group notes open once the facilitator gives you a role in your part of the fleet.' });
   await expect(calls.sendFleetGroupMessage.run(request({ sessionId: 's1', expectedGroupId: 'fleet-1',
     requestId: 'held-note-1', text: 'Hello?' }, 'newcomer'))).rejects.toMatchObject({ code: 'permission-denied' });
+});
+
+// #620: while the fleet is split, players may not communicate between its parts
+// (Facilitator's Guide, split fleet). Facilitators are not players and stand at
+// every table, so the facilitator reads each part's group notes, read-only.
+function seedFacilitatorPartNotes() {
+  seedSplitNavigation();
+  put('sessions/s1/players/gm', { role: 'gm', connected: true, fleetGroupId: 'fleet-1' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm', 'wing'],
+    memberShipIds: { wing: 'aegis' } });
+  put('sessions/s1/gmInstances/gm-1', { uid: 'gm', connected: true, lastSeenAt: new Date() });
+  put('sessions/s1/fleetGroupMessages/fleet-1', { groupId: 'fleet-1', messages: [
+    { id: 'note-aegis', actorUid: 'wing', text: 'AEGIS holds at the jump point.', sentAt: '2026-01-01T00:01:00.000Z' }] });
+  put('sessions/s1/fleetGroupMessages/fleet-2', { groupId: 'fleet-2', messages: [
+    { id: 'note-quellon', actorUid: 'explorer', text: 'Quellon scans 5143 next.', sentAt: '2026-01-01T00:02:00.000Z' }] });
+}
+
+it('gives the facilitator every part\'s group notes, each under its own ships, and writes nothing (#620)', async () => {
+  seedFacilitatorPartNotes();
+  await expect(calls.readFacilitatorFleetGroupNotes.run(request({ sessionId: 's1', instanceId: 'gm-1' }, 'gm')))
+    .resolves.toEqual({ parts: [
+      { groupId: 'fleet-1', shipIds: ['aegis'], messages: [
+        { id: 'note-aegis', actorUid: 'wing', text: 'AEGIS holds at the jump point.', sentAt: '2026-01-01T00:01:00.000Z' }] },
+      { groupId: 'fleet-2', shipIds: ['quellon', 'shepherd'], messages: [
+        { id: 'note-quellon', actorUid: 'explorer', text: 'Quellon scans 5143 next.', sentAt: '2026-01-01T00:02:00.000Z' }] },
+    ] });
+  expect(mock.writes).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['a crew member', 'wing', { sessionId: 's1', instanceId: 'gm-1' }],
+  ['a facilitator presenting another facilitator\'s connection', 'gm', { sessionId: 's1', instanceId: 'gm-other' }],
+] as const)('refuses %s every part\'s notes before reading any part (#620)', async (_label, uid, payload) => {
+  seedFacilitatorPartNotes();
+  put('sessions/s1/gmInstances/gm-other', { uid: 'someone-else', connected: true, lastSeenAt: new Date() });
+  await expect(calls.readFacilitatorFleetGroupNotes.run(request(payload, uid)))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.reads.mock.calls.map(([path]) => path).filter(path =>
+    String(path).includes('fleetGroupMessages') || String(path).endsWith('/fleetGroups') || String(path).endsWith('/players')))
+    .toEqual([]);
+});
+
+it('gives the facilitator a merged part\'s earlier notes with its own, oldest first (#620 review 8 N6)', async () => {
+  seedFacilitatorPartNotes();
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['gm', 'wing'],
+    memberShipIds: { wing: 'aegis' }, mergedGroupIds: ['fleet-3'] });
+  put('sessions/s1/fleetGroupMessages/fleet-3', { groupId: 'fleet-3', messages: [
+    { id: 'note-earlier', actorUid: 'wing', text: 'Before the merge.', sentAt: '2026-01-01T00:00:30.000Z' }] });
+  const reply = await calls.readFacilitatorFleetGroupNotes.run(request({ sessionId: 's1', instanceId: 'gm-1' }, 'gm')) as {
+    parts: Array<{ groupId: string; messages: Array<{ id: string }> }> };
+  expect(reply.parts[0]).toMatchObject({ groupId: 'fleet-1' });
+  expect(reply.parts[0]!.messages.map(note => note.id)).toEqual(['note-earlier', 'note-aegis']);
+});
+
+// Review 8 N7: one part's damaged notes are marked unavailable; the other parts still show.
+it('marks only the part whose stored notes are malformed as unavailable (#620 review 8 N7)', async () => {
+  seedFacilitatorPartNotes();
+  put('sessions/s1/fleetGroupMessages/fleet-2', { groupId: 'fleet-2', messages: 'not a list' });
+  await expect(calls.readFacilitatorFleetGroupNotes.run(request({ sessionId: 's1', instanceId: 'gm-1' }, 'gm')))
+    .resolves.toEqual({ parts: [
+      { groupId: 'fleet-1', shipIds: ['aegis'], messages: [
+        { id: 'note-aegis', actorUid: 'wing', text: 'AEGIS holds at the jump point.', sentAt: '2026-01-01T00:01:00.000Z' }] },
+      { groupId: 'fleet-2', shipIds: ['quellon', 'shepherd'], messages: [], notesUnavailable: true },
+    ] });
+});
+
+// Review 8 N4: during a split-fleet ruling pause the facilitator still reads the notes they rule on.
+it('gives the facilitator every part\'s notes during a split-fleet ruling pause (#620 review 8 N4)', async () => {
+  seedFacilitatorPartNotes();
+  Object.assign(mock.documents.get('sessions/s1')!, { pursuitEmergencyWindow: {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3, openedAt: '2026-09-06T12:10:07.000Z' } });
+  await expect(calls.readFacilitatorFleetGroupNotes.run(request({ sessionId: 's1', instanceId: 'gm-1' }, 'gm')))
+    .resolves.toMatchObject({ parts: [{ groupId: 'fleet-1' }, { groupId: 'fleet-2' }] });
+});
+
+// Review 8 N8 (#660): a missing session is refused exactly as a crew member is,
+// so the refusal never tells anyone whether a session exists.
+it('refuses a missing session exactly as it refuses a crew member every part\'s notes (#660)', async () => {
+  seedFacilitatorPartNotes();
+  const crew = await calls.readFacilitatorFleetGroupNotes.run(request({ sessionId: 's1', instanceId: 'gm-1' }, 'wing'))
+    .catch((error: unknown) => error);
+  const missing = await calls.readFacilitatorFleetGroupNotes.run(
+    request({ sessionId: 'nowhere', instanceId: 'gm-1' }, 'stranger')).catch((error: unknown) => error);
+  expect(missing).toMatchObject({ code: 'permission-denied' });
+  expect((missing as Error).message).toBe((crew as Error).message);
+});
+
+// #623 (capy F2/F3): every member browser samples this plot every five seconds.
+// The read commits nothing, so it must take no locks on the session root and
+// every player record, which made concurrent writers wait at a full table.
+it('samples the fleet plot in a read-only transaction', async () => {
+  seedSplitNavigation();
+  mock.transactions.mockClear();
+  await calls.readFleetGroupNavigation.run(request({ sessionId: 's1', requestId: 'nav-read-only',
+    expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-2' }));
+  expect(mock.transactions.mock.calls.at(-1)).toEqual([{ readOnly: true }]);
 });

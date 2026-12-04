@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { isUnplacedSplitJoiner, memberSessionProjection, memberSessionScope } from './memberSession';
@@ -15,6 +16,57 @@ function wire(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(wire);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, wire(entry)]));
   return value;
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([key, entry]) => [key, canonical(entry)]));
+  }
+  return value;
+}
+
+/**
+ * #623: this member's change signal. A digest of exactly the session this
+ * reader receives, without the root's write time, plus (risk review 5, D5-1)
+ * this reader's own part's candidate sites and the candidate edition, which
+ * its candidate panel shows but the session does not carry. It moves only
+ * when something the reader can see changes. Writes to another part of a
+ * split fleet, or to fields this reader never sees, leave it unchanged; it is
+ * computed from nothing outside this reader's own projection and its own
+ * part's candidate work, so it cannot reveal another part's state or how
+ * often it is written.
+ */
+export function memberSessionCursor(session: Record<string, unknown>, partCandidates?: unknown): string {
+  const { updatedAt: _ignored, memberSessionCursor: _previous, ...visible } = session;
+  void _ignored; void _previous;
+  const input = partCandidates === undefined ? visible : { session: visible, partCandidates };
+  return createHash('sha256').update(JSON.stringify(canonical(input))).digest('hex');
+}
+
+function withMemberSessionCursor(session: Record<string, unknown>, partCandidates?: unknown): Record<string, unknown> {
+  return { ...session, memberSessionCursor: memberSessionCursor(session, partCandidates) };
+}
+
+/**
+ * Risk review 5, D5-1: the candidate work this reader's panel shows but the
+ * session does not carry. A research contribution (#602) or the edition choice
+ * (#606) writes only serverState/candidates, so the cursor digests this part's
+ * own sites and the edition. The other part's sites and the session-wide
+ * candidate revision stay out, so the cursor still says nothing about the other
+ * part. None of this is returned to the reader.
+ */
+function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string): unknown {
+  if (!candidates.exists) return { edition: 'home', sites: [] };
+  const raw = candidates.data();
+  const sites = raw && typeof raw.sites === 'object' && raw.sites !== null && !Array.isArray(raw.sites)
+    ? Object.entries(raw.sites as Record<string, unknown>) : undefined;
+  if (!sites) return { unreadable: true };
+  return { edition: raw?.edition ?? 'home', sites: sites
+    .filter(([, site]) => typeof site === 'object' && site !== null && (site as { groupId?: unknown }).groupId === groupId)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)) };
 }
 
 interface DebriefReaderScope {
@@ -56,7 +108,7 @@ function withReaderDebrief(session: DocumentSnapshot, projected: Record<string, 
  * and the reader's audience-filtered debrief. No operational, private or join
  * state survives closure into this read.
  */
-function closedHistorySession(session: DocumentSnapshot, sessionId: string, scope: DebriefReaderScope) {
+function closedHistorySession(session: DocumentSnapshot, sessionId: string, scope: DebriefReaderScope, readAt: string) {
   const projected = memberSessionProjection({ id: sessionId, gameOutcome: session.get('gameOutcome') }, scope);
   const debriefSnapshot = readerDebrief(session, scope);
   const integer = (key: string) => Number.isSafeInteger(session.get(key)) ? { [key]: session.get(key) as number } : {};
@@ -68,7 +120,8 @@ function closedHistorySession(session: DocumentSnapshot, sessionId: string, scop
     currentTurn: Number.isSafeInteger(session.get('currentTurn')) ? session.get('currentTurn') : 0,
     ...integer('turnLimit'), ...integer('playerCount'),
     ...(session.get('createdAt') !== undefined ? { createdAt: session.get('createdAt') } : {}),
-    ...(session.get('updatedAt') !== undefined ? { updatedAt: session.get('updatedAt') } : {}),
+    ...(session.get('updatedAt') !== undefined
+      ? { updatedAt: scope.groupId === 'gm' ? session.get('updatedAt') : readAt } : {}),
     ...(projected.gameOutcome !== undefined ? { gameOutcome: projected.gameOutcome } : {}),
     ...(debriefSnapshot ? { debriefSnapshot } : {}),
   }) as Record<string, unknown>;
@@ -119,9 +172,11 @@ function fleetSplitScope(groupValues: readonly unknown[], groupId: string) {
  * session and player documents, so every concurrent member read made writers
  * such as `resumeSession` wait and, under load, fail with a lock timeout.
  */
-export function createCurrentMemberSessionReader({ db, projectSession }: {
+export function createCurrentMemberSessionReader({ db, projectSession, now = () => new Date() }: {
   readonly db: Firestore;
   readonly projectSession: (source: DocumentSnapshot, sessionId: string) => Record<string, unknown>;
+  /** The server clock, read once per member read (#623). */
+  readonly now?: () => Date;
 }) {
   return async (request: { readonly auth?: { readonly uid: string }; readonly data?: unknown }) => {
     if (!request.auth?.uid) throw new HttpsError('unauthenticated', 'Sign in before reading this session.');
@@ -133,6 +188,7 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
     const sessionId = data.sessionId;
     const actorUid = request.auth.uid;
     return db.runTransaction(async tx => {
+      const readAt = now().toISOString();
       const [session, actor, groups, departures, election, ballot] = await Promise.all([
         tx.get(db.doc(`sessions/${sessionId}`)),
         tx.get(db.doc(`sessions/${sessionId}/players/${actorUid}`)),
@@ -176,7 +232,7 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
           type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
           connectionGeneration: actor.get('connectionGeneration') ?? 1,
           assignedRoleId: null, activeConsoleRoleId: null,
-          session: closedHistorySession(session, sessionId, scope),
+          session: closedHistorySession(session, sessionId, scope, readAt),
         };
       }
       if (!Array.isArray(scope.vesselIds)) throw new HttpsError('failed-precondition', 'Session roster is unavailable.');
@@ -198,7 +254,20 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
       const nebulaLoss = lostShipId
         ? memberNebulaLoss(await tx.get(db.doc(`sessions/${sessionId}/serverState/nebulaJumps`)), lostShipId)
         : undefined;
-      const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid'),
+      // Candidate work commits only while the game is active, and the panel
+      // reads its workspace only then; a phase change moves the projection itself.
+      const partCandidates = scope.groupId === 'gm' || awaitingPlacement || session.get('phase') !== 'active' ? undefined
+        : partCandidateCursorInput(await tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)), scope.groupId);
+      // #623: the root's updatedAt is the latest write anywhere in the session,
+      // the other part's included while split, so only the facilitator reads
+      // it. A member's read carries the time of this read instead: it says
+      // nothing about any write, and 0.5.91/0.5.92 tabs still order their
+      // join/resume replies by this field (a reply without it is refused once
+      // they hold one). Members follow `memberSessionCursor` for changes.
+      const source = projectSession(session, sessionId);
+      const raw = { ...source,
+        ...(scope.groupId === 'gm' || source.updatedAt === undefined ? {} : { updatedAt: readAt }),
+        pressHolderUid: session.get('pressHolderUid'),
         ...(session.get('dradisContactGroupId') !== undefined
           ? { dradisContactGroupId: session.get('dradisContactGroupId') } : {}),
         ...(pursuitEmergencyGroupIds ? { pursuitEmergencyGroupIds } : {}) };
@@ -212,7 +281,8 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         connectionGeneration: actor.get('connectionGeneration') ?? 1,
         assignedRoleId: actor.get('assignedRoleId') ?? null,
         activeConsoleRoleId: actor.get('activeConsoleRoleId') ?? null,
-        session: nebulaLoss ? { ...projected, currentMemberNebulaLoss: nebulaLoss } : projected,
+        session: withMemberSessionCursor(nebulaLoss ? { ...projected, currentMemberNebulaLoss: nebulaLoss } : projected,
+          partCandidates),
       };
     }, { readOnly: true });
   };

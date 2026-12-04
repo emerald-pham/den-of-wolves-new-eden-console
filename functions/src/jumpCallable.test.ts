@@ -54,7 +54,8 @@ const mock = vi.hoisted(() => ({
     id: 'fleet-1',
     vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'],
     memberUids: ['u1'],
-  }] as Array<{ id: string; vesselIds: string[]; memberUids: string[]; memberShipIds?: Record<string,string> }>,
+  }] as Array<{ id: string; vesselIds: string[]; memberUids: string[]; memberShipIds?: Record<string,string>;
+    mergedGroupIds?: string[]; inheritedMissionStartIds?: string[] }>,
   players: [{ id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } }] as Array<{
     id: string; fields: Record<string, unknown>;
   }>,
@@ -377,6 +378,10 @@ beforeEach(() => {
     if (path === 'sessions/s1/missionStartSnapshots') return {
       docs: mock.startedOpportunityIds.map(id => ({ exists: true, id })),
     };
+    if (path.startsWith('sessions/s1/missionStartSnapshots/')) {
+      const id = path.split('/').at(-1)!;
+      return { exists: mock.startedOpportunityIds.includes(id), id, data: () => undefined, get: () => undefined };
+    }
     const shuttleDepartureMatch = path.match(/^sessions\/s1\/shuttleDepartures\/([^/]+)$/);
     if (shuttleDepartureMatch) {
       const fields = mock.shuttleDepartures[shuttleDepartureMatch[1]!];
@@ -828,7 +833,9 @@ it('adjusts protected pursuit from the server chart depth through facilitator mo
 });
 
 // Table parity C1: the jump's pursuit receipt is kept in the protected navigation
-// authority and reaches the jumping part's members, never the GM projection document.
+// authority and reaches the jumping part's members. The member field never lands on the
+// GM projection document, which carries the facilitator's own copy as
+// `pursuitPartReceipts` (#620).
 it('keeps the jump\'s pursuit receipt server-side and gives it to the part\'s own members', async () => {
   mock.coordinate = '0000';
   await expect(jumpShip.run(vesselRequest({
@@ -842,6 +849,24 @@ it('keeps the jump\'s pursuit receipt server-side and gives it to the part\'s ow
   for (const [path, fields] of mock.set.mock.calls) {
     if (String(path).includes('gmDiscovery')) expect(JSON.stringify(fields)).not.toContain('pursuitGroupChanges');
   }
+});
+
+// #620 (table parity C1, facilitator side): the facilitator sees each part's
+// last pursuit recalculation, so the GM projection carries every part's receipt
+// under its own field; no member projection gains anything.
+it('gives the facilitator\'s projection each part\'s pursuit receipt', async () => {
+  mock.coordinate = '0000';
+  await expect(jumpShip.run(vesselRequest({
+    ...data, requestId: 'pursuit-receipt-gm', destination: '5143',
+  }))).resolves.toMatchObject({ status: 'jumped', destination: '5143' });
+  const receipt = { cause: 'jump', scoreBefore: 2, scoreAfter: 1, distanceBefore: 0, distanceAfter: 1, cycleRise: 0 };
+  expect(mock.set.mock.calls.find(([path]) => path === 'sessions/s1/gmDiscovery/current')?.[1])
+    .toMatchObject({ pursuitPartReceipts: { 'fleet-1': receipt } });
+  expect(mock.setOptions).toHaveBeenCalledWith('sessions/s1/gmDiscovery/current', expect.objectContaining({
+    mergeFields: expect.arrayContaining(['pursuitPartReceipts']),
+  }));
+  const member = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/playerDiscoveries/u1')?.[1];
+  expect(JSON.stringify(member)).not.toContain('pursuitPartReceipts');
 });
 
 it.each(['move', 'jump'] as const)('keeps immutable mission reward knowledge after %s and does not grant it to another UID', async transition => {
@@ -1009,6 +1034,71 @@ it('creates one group-scoped mission opportunity on first arrival and exposes it
       sourceTransitionId: 'navigation-mission-first-arrival', sourceCycle: 1,
     }),
   );
+});
+
+// #620 risk review 7 (coordinator ruling): a merged lineage gets exactly what an
+// unsplit fleet would, so a site any part of its lineage started opens no second
+// arrival (J and K: none in a cycle the lineage already attempted it).
+describe('a merged fleet arriving where its lineage already played (#620, D7-S2)', () => {
+  it('opens no arrival at a site a part absorbed into the group already started', async () => {
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, mergedGroupIds: ['fleet-2'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-1413'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'lineage-played-arrival', destination: '1413',
+    }))).resolves.not.toHaveProperty('missionOpportunityId');
+    expect(mock.set.mock.calls.some(([path]) =>
+      String(path).startsWith('sessions/s1/missionOpportunities/'))).toBe(false);
+  });
+
+  it('opens no Unstable Star arrival in a cycle an absorbed part already attempted it', async () => {
+    mock.currentTurn = 2;
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, mergedGroupIds: ['fleet-2'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-8378-cycle-2'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'lineage-played-star', destination: '8378',
+    }))).resolves.not.toHaveProperty('missionOpportunityId');
+    expect(mock.set.mock.calls.some(([path]) =>
+      String(path).startsWith('sessions/s1/missionOpportunities/'))).toBe(false);
+  });
+
+  it('opens an Unstable Star arrival when the absorbed part attempted it only in an earlier cycle', async () => {
+    mock.currentTurn = 2;
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, mergedGroupIds: ['fleet-2'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-8378-cycle-1'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'lineage-earlier-star', destination: '8378',
+    }))).resolves.toMatchObject({ missionOpportunityId: 'arrival-fleet-1-A-8378-cycle-2' });
+  });
+});
+
+// #620 polish (D7P-N1): the writer reads what a part inherited when it split off,
+// and an inherited Unstable Star attempt closes only its own cycle.
+describe('a split-off part arriving where its parent fleet already played (#620, D7R-N1)', () => {
+  it('opens no arrival at a site the parent fleet had started', async () => {
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, inheritedMissionStartIds: ['arrival-fleet-2-A-1413'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-1413'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'inherited-played-arrival', destination: '1413',
+    }))).resolves.not.toHaveProperty('missionOpportunityId');
+  });
+
+  it('opens no Unstable Star arrival in the cycle the parent fleet attempted it', async () => {
+    mock.currentTurn = 2;
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, inheritedMissionStartIds: ['arrival-fleet-2-A-8378-cycle-2'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-8378-cycle-2'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'inherited-star-same-cycle', destination: '8378',
+    }))).resolves.not.toHaveProperty('missionOpportunityId');
+  });
+
+  it('opens an Unstable Star arrival in the cycle after the parent fleet attempted it', async () => {
+    mock.currentTurn = 2;
+    mock.fleetGroups[0] = { ...mock.fleetGroups[0]!, inheritedMissionStartIds: ['arrival-fleet-2-A-8378-cycle-1'] };
+    mock.startedOpportunityIds = ['arrival-fleet-2-A-8378-cycle-1'];
+    await expect(moveShipToLocation.run(vesselRequest({
+      ...data, requestId: 'inherited-star-next-cycle', destination: '8378',
+    }))).resolves.toMatchObject({ missionOpportunityId: 'arrival-fleet-1-A-8378-cycle-2' });
+  });
 });
 
 it('commits one mission, attack, and discovery when Firestore retries an arrival transaction', async () => {
@@ -1968,6 +2058,81 @@ it('accepts a pursuit-10 emergency jump without a charge or fuel and damages the
     'sessions/s1/events/ship-jump-emergency-at-pursuit-ten',
     expect.objectContaining({ type: 'ship-jump', outcome: 'emergency', shipId: 'aegis' }),
   );
+});
+
+// Review 8 re-review B1 (#620): the emergency jump draws ceil(n/2) of n eligible consoles,
+// so its damage can never destroy the ship (shipDamage destroys only on an empty deck).
+// Nothing is lost, so neither broken craft custody nor an unreadable crew escape record
+// may refuse it: during the pursuit-emergency window the facilitator cannot reclaim a
+// craft, and refusing here would leave only the failing decline.
+describe('the offered emergency jump commits whatever its crew and craft records say (#620, review 8 B1)', () => {
+  function offerEmergencyJump(): void {
+    mock.charges = [];
+    mock.fuel = 0;
+    mock.pursuitGroups = { 'fleet-1': 10 };
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+      navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+    };
+  }
+
+  function expectJumpedWithNobodyMarked(result: unknown): void {
+    expect(result).toMatchObject({ status: 'jumped', emergency: true, shipId: 'aegis', damage: { destroyed: false } });
+    expect(mock.randomInt).toHaveBeenCalled();
+    const escapeWrites = mock.update.mock.calls.filter(([, fields]) =>
+      Object.keys((fields ?? {}) as Record<string, unknown>).some((key) => key.includes('escapeState')));
+    expect(escapeWrites).toEqual([]);
+  }
+
+  it('commits with a departed owner\'s craft docked aboard', async () => {
+    offerEmergencyJump();
+    mock.fleetGroups = [{ id: 'fleet-1',
+      vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u1', 'wing'] }];
+    mock.activeRoleIds = ['admiral', 'wing-commander'];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'wing', fields: { role: 'player', connected: false, fleetGroupId: 'fleet-1', displayName: 'Starbuck',
+        assignedRoleId: null, activeConsoleRoleId: null, seatId: null } },
+    ];
+    mock.shuttleFields = {
+      shuttleDockings: [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }],
+      shuttleControl: { starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander',
+        ownerUid: 'wing', holderUid: 'wing', revision: 1 } },
+    };
+    mock.update.mockClear();
+    mock.set.mockClear();
+    mock.randomInt.mockClear();
+
+    const result = await jumpShip.run(vesselRequest({
+      ...data, requestId: 'emergency-departed-owner-craft', destination: '5143', emergency: true,
+    }));
+
+    expectJumpedWithNobodyMarked(result);
+    const sessionWrites = mock.update.mock.calls.filter(([path]) => path === 'sessions/s1');
+    for (const [, fields] of sessionWrites) {
+      expect(Object.keys(fields as Record<string, unknown>).filter((key) => key.startsWith('shuttleControl'))).toEqual([]);
+    }
+  });
+
+  it('commits with a crew member\'s escape record unreadable', async () => {
+    offerEmergencyJump();
+    mock.fleetGroups = [{ id: 'fleet-1',
+      vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u1', 'xo'] }];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'xo', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', displayName: 'Kara',
+        assignedRoleId: 'executive-officer', escapeState: { status: 'pending' } } },
+    ];
+    mock.update.mockClear();
+    mock.set.mockClear();
+    mock.randomInt.mockClear();
+
+    const result = await jumpShip.run(vesselRequest({
+      ...data, requestId: 'emergency-unreadable-escape', destination: '5143', emergency: true,
+    }));
+
+    expectJumpedWithNobodyMarked(result);
+  });
 });
 
 it('ignores forged emergency-jump damage cards and replays the server-drawn cards', async () => {
@@ -3002,6 +3167,24 @@ it.each([
   expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
     'shipResources.icebreaker.fuel': expect.any(Number),
   }));
+});
+
+it('advances the vessel action revision of the jumping Icebreaker only, once, when its Ram Scoop adds ore (#623)', async () => {
+  mock.icebreakerCharges = ['jump-drive', 'ram-scoop'];
+  mock.grantedShipId = 'icebreaker';
+
+  await expect(jumpShip.run(vesselRequest({
+    sessionId: 's1', instanceId: 'bridge', shipId: 'icebreaker',
+    requestId: 'ram-scoop-revision', destination: '5143',
+  }))).resolves.toMatchObject({ status: 'jumped', ramScoopOreGain: 10 });
+
+  const sessionPatch = mock.update.mock.calls
+    .filter(([path]) => path === 'sessions/s1')
+    .find(([, fields]) => (fields as Record<string, unknown>)['shipResources.icebreaker.ore'] === 10)?.[1] as
+      Record<string, unknown>;
+  expect(Object.fromEntries(Object.entries(sessionPatch)
+    .filter(([key]) => key.startsWith('vesselActionRevisions'))))
+    .toEqual({ 'vesselActionRevisions.icebreaker': 1 });
 });
 
 it('adds the server-owned Ram Scoop upgrade bonus to the successful jump award', async () => {
@@ -4865,6 +5048,138 @@ describe('the cycle holds while a fleet group has ships in more than one system 
   });
 });
 
+// #620 (risk review 8, R8-S1, R8-S2, R8-S3): when parts rejoin at a printed mission
+// system, the confirmation names each retired arrival and why, keeps that in a record
+// keyed by its request id, and settles a Recycler's Boa pick on the retired arrival.
+describe('regrouped fleets and mission arrivals (#620)', () => {
+  const recordPath = (requestId: string) => `sessions/s1/serverState/fleetPartitions/missionRecords/${requestId}`;
+  const arrival = (groupId: string, sourceShipId: string, sourceCycle: number) => ({
+    type: 'mission-opportunity', status: 'available', sessionId: 's1', id: `arrival-${groupId}-A-6837`, groupId,
+    chart: 'A', coordinate: '6837', siteCode: 'D', sourceShipId, sourceTransitionId: `jump-${sourceShipId}-arrival`,
+    sourceCycle,
+  });
+  const pick = (opportunityId: string, groupId: string, sourceCycle: number, task: string) => ({
+    type: 'boa-mission-reclamation-choice', schemaVersion: 1, status: 'selected', sessionId: 's1',
+    opportunityId, groupId, chart: 'A', coordinate: '6837', siteCode: 'D', sourceCycle,
+    actorUid: 'boa-player', actorRoleId: 'capybara-recycler', opportunityTaskId: task, controlRevision: 2,
+    revision: 1, requestId: `boa-${task}`, updatedAt: 'earlier' });
+  const choicePath = (id: string) => `sessions/s1/boaMissionReclamationChoices/${id}`;
+  const shepherd = 'arrival-fleet-2-A-6837';
+  const aegis = 'arrival-fleet-1-A-6837';
+  /** The AEGIS (fleet-1) and the Shepherd alone (fleet-2) meet at 6837; the rest of the fleet waits at 1413. */
+  const meetAt6837 = () => {
+    mock.currentTurn = 4;
+    mock.fleetPartitionRevision = 1;
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+      { id: 'fleet-3', vesselIds: ['dione', 'icebreaker', 'quellon', 'refinery-124'], memberUids: [] }];
+    mock.pursuitGroups = { 'fleet-1': 3, 'fleet-2': 4, 'fleet-3': 2 };
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.coordinate = '6837';
+    mock.coordinates = { shepherd: '6837', dione: '1413', icebreaker: '1413', quellon: '1413', 'refinery-124': '1413' };
+  };
+  const confirm = (requestId: string) => (jumpCallables as unknown as {
+    confirmFleetPartition: { run: (request: unknown) => Promise<unknown> };
+  }).confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', requestId, expectedNavigationRevision: 0 }));
+
+  // #620 polish (D7P-N1): the confirm feeds the split the session's starts, and a split-off
+  // part keeps only those of the fleet it left.
+  it('writes the parent fleet\'s starts, and no other group\'s, onto a part split off at the confirm', async () => {
+    meetAt6837();
+    mock.coordinates = { ...mock.coordinates, dione: '5143' };
+    mock.startedOpportunityIds = ['arrival-fleet-3-A-1413', 'arrival-fleet-2-A-5143'];
+
+    await expect(confirm('split-history')).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.set).toHaveBeenCalledWith('sessions/s1/fleetGroups/fleet-4', expect.objectContaining({
+      vesselIds: ['icebreaker', 'quellon', 'refinery-124'], inheritedMissionStartIds: ['arrival-fleet-3-A-1413'] }));
+    expect(mock.set).toHaveBeenCalledWith('sessions/s1/fleetGroups/fleet-3',
+      expect.not.objectContaining({ inheritedMissionStartIds: expect.anything() }));
+  });
+
+  it('names the retired duplicate arrival and why, and keeps it in a record keyed by the request id', async () => {
+    meetAt6837();
+    mock.partitionOpportunities = [arrival('fleet-1', 'aegis', 3), arrival('fleet-2', 'shepherd', 4)];
+
+    await expect(confirm('regroup-6837')).resolves.toEqual({ status: 'committed', navigationRevision: 1,
+      groupIds: ['fleet-1', 'fleet-3'], retiredArrivals: [{
+        retiredOpportunityId: shepherd, keptOpportunityId: aegis, fromGroupId: 'fleet-2', groupId: 'fleet-1',
+        coordinate: '6837', siteCode: 'D', siteName: 'Abandoned Explorer Outpost', sourceShipId: 'shepherd',
+        sourceCycle: 4, reason: 'group-holds-arrival', boaPick: 'none' }] });
+    expect(mock.set).toHaveBeenCalledWith(recordPath('regroup-6837'), expect.objectContaining({
+      type: 'fleet-partition-mission-record', sessionId: 's1', requestId: 'regroup-6837', actorUid: 'u1',
+      cycle: 4, navigationRevision: 1,
+      retired: [expect.objectContaining({ retiredOpportunityId: shepherd, keptOpportunityId: aegis,
+        reason: 'group-holds-arrival', sourceShipId: 'shepherd', sourceTransitionId: 'jump-shepherd-arrival',
+        sourceCycle: 4, boaPick: 'none' })],
+    }));
+  });
+
+  it('retires the surviving group\'s own arrival at a site the absorbed part already played', async () => {
+    meetAt6837();
+    mock.partitionOpportunities = [arrival('fleet-2', 'shepherd', 3), arrival('fleet-1', 'aegis', 4)];
+    mock.startedOpportunityIds = [shepherd];
+
+    await expect(confirm('regroup-played')).resolves.toMatchObject({ retiredArrivals: [{
+      retiredOpportunityId: aegis, keptOpportunityId: shepherd, fromGroupId: 'fleet-1', groupId: 'fleet-1',
+      sourceShipId: 'aegis', reason: 'site-mission-started', boaPick: 'none' }] });
+    expect(mock.delete).toHaveBeenCalledWith(`sessions/s1/missionOpportunities/${aegis}`);
+    expect(mock.delete).not.toHaveBeenCalledWith(`sessions/s1/missionOpportunities/${shepherd}`);
+  });
+
+  it('carries a Recycler\'s pick on the retired arrival to the kept arrival, which has none', async () => {
+    meetAt6837();
+    mock.partitionOpportunities = [arrival('fleet-1', 'aegis', 3), arrival('fleet-2', 'shepherd', 4)];
+    mock.boaChoices[choicePath(shepherd)] = pick(shepherd, 'fleet-2', 4, 'D-2');
+
+    await expect(confirm('regroup-carry')).resolves.toMatchObject({
+      retiredArrivals: [{ retiredOpportunityId: shepherd, boaPick: 'carried' }] });
+    expect(mock.set).toHaveBeenCalledWith(choicePath(aegis), expect.objectContaining({
+      status: 'selected', opportunityId: aegis, groupId: 'fleet-1', sourceCycle: 3, opportunityTaskId: 'D-2',
+      migratedFromOpportunityId: shepherd, updatedAt: 'server-time' }));
+    expect(mock.delete).toHaveBeenCalledWith(choicePath(shepherd));
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      [`boaReclamationPending.${shepherd}`]: 'delete-field', [`boaReclamationPending.${aegis}`]: true }));
+  });
+
+  it('keeps the kept arrival\'s own pick and leaves the Recycler a line saying the other was cleared', async () => {
+    meetAt6837();
+    mock.partitionOpportunities = [arrival('fleet-1', 'aegis', 3), arrival('fleet-2', 'shepherd', 4)];
+    mock.boaChoices[choicePath(shepherd)] = pick(shepherd, 'fleet-2', 4, 'D-2');
+    mock.boaChoices[choicePath(aegis)] = pick(aegis, 'fleet-1', 3, 'D-1');
+
+    await expect(confirm('regroup-clear')).resolves.toMatchObject({
+      retiredArrivals: [{ retiredOpportunityId: shepherd, boaPick: 'cleared' }] });
+    expect(mock.set).not.toHaveBeenCalledWith(choicePath(aegis), expect.anything());
+    expect(mock.delete).toHaveBeenCalledWith(choicePath(shepherd));
+    expect(mock.set).toHaveBeenCalledWith(`sessions/s1/boaMissionReclamationClearedChoices/${shepherd}`, {
+      type: 'boa-mission-reclamation-cleared-choice', sessionId: 's1', opportunityId: shepherd,
+      keptOpportunityId: aegis, actorUid: 'boa-player', opportunityTaskId: 'D-2', chart: 'A', coordinate: '6837',
+      siteCode: 'D', groupId: 'fleet-1', reason: 'kept-arrival-has-choice', clearedCycle: 4,
+      clearedByRequestId: 'regroup-clear', clearedAt: 'server-time' });
+    expect(mock.set).toHaveBeenCalledWith(recordPath('regroup-clear'), expect.objectContaining({
+      retired: [expect.objectContaining({ boaPick: 'cleared', boaPickActorUid: 'boa-player', boaPickTaskId: 'D-2' })] }));
+  });
+
+  it('clears a pick on an arrival retired into a mission the absorbed part already started', async () => {
+    meetAt6837();
+    mock.partitionOpportunities = [arrival('fleet-2', 'shepherd', 3), arrival('fleet-1', 'aegis', 4)];
+    mock.startedOpportunityIds = [shepherd];
+    mock.boaChoices[choicePath(aegis)] = pick(aegis, 'fleet-1', 4, 'D-3');
+
+    await expect(confirm('regroup-played-pick')).resolves.toMatchObject({
+      retiredArrivals: [{ retiredOpportunityId: aegis, boaPick: 'cleared' }] });
+    expect(mock.delete).toHaveBeenCalledWith(choicePath(aegis));
+    expect(mock.set).toHaveBeenCalledWith(`sessions/s1/boaMissionReclamationClearedChoices/${aegis}`,
+      expect.objectContaining({ keptOpportunityId: shepherd, groupId: 'fleet-1', reason: 'site-mission-started',
+        opportunityTaskId: 'D-3' }));
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      [`boaReclamationPending.${aegis}`]: 'delete-field' }));
+  });
+});
+
 // #115 (P635): a new jump or chart move names the vessel revision it was written against.
 it.each([
   ['jumpShip', () => jumpShip.run(request({ ...data, requestId: 'no-revision-jump', destination: '5143' }))],
@@ -4875,4 +5190,380 @@ it.each([
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #660: the active-vessel roster follows the session's mode (Capybara and the
+// player count), so a caller with no player record must get the same refusal
+// for a ship the session runs and for one it does not.
+describe('ship counter callables refuse a non-member before the active-vessel check (#660)', () => {
+  beforeEach(() => {
+    const base = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (ref: unknown) => {
+      const path = typeof ref === 'string' ? ref : String((ref as { path?: unknown }).path ?? '');
+      if (path === 'sessions/s1/players/outsider') {
+        return { exists: false, id: 'outsider', ref: { path }, get: () => undefined, data: () => undefined };
+      }
+      return base(ref);
+    });
+  });
+
+  const base = { sessionId: 's1', instanceId: 'gm1', expectedRevision: 0 };
+  const calls = [
+    ['moveShipToLocation', { destination: '5143' }],
+    ['jumpShip', { destination: '5143' }],
+    ['attemptNebulaJump', {}],
+    ['setShipConsoleLock', { locked: true }],
+    ['adjustShipResource', { resourceId: 'food', delta: 1 }],
+    ['adjustShipUnrest', { delta: 1 }],
+    ['dismissUnrestAlert', {}],
+    ['addShipDamage', {}],
+    ['adjustShipPopulation', { delta: 1 }],
+    ['applyShipCounterSteps', { counter: 'resource', resourceId: 'fuel', steps: [1] }],
+    ['dismissPopulationAlert', {}],
+    ['repairAllShipDamage', {}],
+    ['rollbackMaintenance', {}],
+  ] as const;
+
+  it.each(calls)('%s', async (name, fields) => {
+    const callable = (jumpCallables as unknown as Record<string, { run(request: unknown): Promise<unknown> }>)[name]!;
+    const refusal = async (shipId: string) => {
+      try {
+        await callable.run(request({ ...base, ...fields, shipId, requestId: `outsider-${name}-${shipId}` }, 'outsider'));
+      } catch (error) {
+        const { code, message } = error as { code?: unknown; message?: unknown };
+        return { code, message };
+      }
+      throw new Error(`${name} admitted a non-member.`);
+    };
+    const active = await refusal('dione');
+    expect(active.code).toBe('permission-denied');
+    await expect(refusal('capybara')).resolves.toEqual(active);
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+});
+
+// #660 risk review 1, N1: a kicked or disconnected former member is not a
+// session member either, so it hears the same refusal for a ship the session
+// runs and for one it does not.
+describe('ship counter callables refuse a former member before the active-vessel check (#660)', () => {
+  const formerRecords = [
+    ['kicked', { uid: 'former', role: 'player', connected: true, assignedRoleId: 'dione-captain',
+      kickedAt: '2026-09-30T16:00:00.000Z' }],
+    ['disconnected', { uid: 'former', role: 'player', connected: false, assignedRoleId: 'dione-captain' }],
+  ] as const;
+  const base = { sessionId: 's1', instanceId: 'gm1', expectedRevision: 0 };
+  const calls = [
+    ['moveShipToLocation', { destination: '5143' }],
+    ['jumpShip', { destination: '5143' }],
+    ['attemptNebulaJump', {}],
+    ['setShipConsoleLock', { locked: true }],
+    ['adjustShipResource', { resourceId: 'food', delta: 1 }],
+    ['adjustShipUnrest', { delta: 1 }],
+    ['dismissUnrestAlert', {}],
+    ['addShipDamage', {}],
+    ['adjustShipPopulation', { delta: 1 }],
+    ['applyShipCounterSteps', { counter: 'resource', resourceId: 'fuel', steps: [1] }],
+    ['dismissPopulationAlert', {}],
+    ['repairAllShipDamage', {}],
+    ['rollbackMaintenance', {}],
+  ] as const;
+
+  it.each(formerRecords.flatMap(([state, record]) => calls.map(([name, fields]) => [name, state, record, fields] as const)))(
+    '%s refuses a %s former member', async (name, _state, record, fields) => {
+      const baseGet = mock.get.getMockImplementation()!;
+      mock.get.mockImplementation(async (ref: unknown) => {
+        const path = typeof ref === 'string' ? ref : String((ref as { path?: unknown }).path ?? '');
+        if (path === 'sessions/s1/players/former') {
+          return { exists: true, id: 'former', ref: { path }, get: (field: string) => (record as Record<string, unknown>)[field],
+            data: () => ({ ...record }) };
+        }
+        return baseGet(ref);
+      });
+      const callable = (jumpCallables as unknown as Record<string, { run(request: unknown): Promise<unknown> }>)[name]!;
+      const refusal = async (shipId: string) => {
+        try {
+          await callable.run(request({ ...base, ...fields, shipId, requestId: `former-${name}-${shipId}` }, 'former'));
+        } catch (error) {
+          const { code, message } = error as { code?: unknown; message?: unknown };
+          return { code, message };
+        }
+        throw new Error(`${name} admitted a former member.`);
+      };
+      const active = await refusal('dione');
+      expect(active.code).toBe('permission-denied');
+      await expect(refusal('capybara')).resolves.toEqual(active);
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalled();
+    });
+});
+
+// #665: the rules give each ship one emergency jump per game when pursuit reaches 10.
+// While the facilitator's offer stands, every ship of the caught part that is still in
+// the caught system can take its own, in any order. One ship's jump moves the part's
+// furthest ship, but a ship left in the caught system is still at pursuit 10, so the
+// window stays open for it until it jumps or the window resolves.
+describe('every ship of a caught part can take its own emergency jump in one offered window (#665)', () => {
+  const offeredWindow = (navigationRevision: number, status: 'offered' | 'awaiting-gm-decision' = 'offered') => ({
+    type: 'pursuit-emergency-window', status, cycle: 1,
+    navigationRevision, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+  });
+  const caughtPart = () => {
+    mock.activeVesselIds = ['aegis', 'dione', 'icebreaker'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione', 'icebreaker'], memberUids: ['u1'] }];
+    mock.charges = [];
+    mock.dioneCharges = [];
+    mock.icebreakerCharges = [];
+    mock.pursuitGroups = { 'fleet-1': 10 };
+    mock.pursuitEmergencyWindow = offeredWindow(0);
+  };
+  /** The part after the AEGIS took its emergency jump one system out (pursuit 10 → 9). */
+  const afterAegisJumped = () => {
+    caughtPart();
+    mock.coordinate = '5143';
+    mock.jumpStates = { aegis: { lastJumpTurn: 1, emergencyJumpUsed: true } };
+    mock.pursuitGroups = { 'fleet-1': 9 };
+    mock.navigationRevision = 1;
+    mock.pursuitEmergencyWindow = offeredWindow(1);
+  };
+  const protectedNavigation = () => mock.set.mock.calls.find(([path]) =>
+    path === 'sessions/s1/serverState/navigation')?.[1] as Record<string, unknown> | undefined;
+
+  it('keeps the offered window open for the ships still in the caught system after the first ship jumps', async () => {
+    caughtPart();
+
+    const reply = await jumpShip.run(vesselRequest({
+      ...data, requestId: 'first-of-part', destination: '5143', emergency: true,
+    }));
+
+    expect(reply).toMatchObject({ status: 'jumped', emergency: true, shipId: 'aegis', destination: '5143',
+      pursuitEmergencyWindow: { status: 'offered', cycle: 1 } });
+    expect(reply).not.toHaveProperty('pursuitEmergencyWindowCleared');
+    expect(reply).not.toHaveProperty('gameOutcome');
+    expect(protectedNavigation()).toMatchObject({ pursuitGroups: { 'fleet-1': 9 },
+      pursuitEmergencyWindow: { status: 'offered', navigationRevision: 1, groupIds: ['fleet-1'] } });
+  });
+
+  it('lets the second and third ships of the part take their own emergency jumps in the same window', async () => {
+    afterAegisJumped();
+    mock.grantedShipId = 'dione';
+
+    const second = await jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'second-of-part', destination: '5143', emergency: true,
+    }));
+    expect(second).toMatchObject({ status: 'jumped', emergency: true, shipId: 'dione', destination: '5143',
+      pursuitEmergencyWindow: { status: 'offered', cycle: 1 } });
+    expect(second).not.toHaveProperty('gameOutcome');
+
+    // The Icebreaker is the last ship left in the caught system.
+    mock.coordinates = { dione: '5143' };
+    mock.jumpStates = { ...mock.jumpStates, dione: { lastJumpTurn: 1, emergencyJumpUsed: true } };
+    mock.navigationRevision = 2;
+    mock.pursuitEmergencyWindow = offeredWindow(2);
+    mock.grantedShipId = 'icebreaker';
+    mock.set.mockClear();
+    mock.update.mockClear();
+
+    const third = await jumpShip.run(vesselRequest({
+      ...data, shipId: 'icebreaker', requestId: 'third-of-part', destination: '9997', emergency: true,
+    }));
+    expect(third).toMatchObject({ status: 'jumped', emergency: true, shipId: 'icebreaker', destination: '9997',
+      pursuitEmergencyWindowCleared: true });
+    expect(third).not.toHaveProperty('gameOutcome');
+    // The Icebreaker is the part's furthest ship, two systems out: 10 - 2 = 8.
+    expect(protectedNavigation()).toMatchObject({ pursuitGroups: { 'fleet-1': 8 } });
+    expect(protectedNavigation()).not.toHaveProperty('pursuitEmergencyWindow');
+  });
+
+  it('still refuses a ship that already used its emergency jump', async () => {
+    afterAegisJumped();
+    await expect(jumpShip.run(vesselRequest({
+      ...data, requestId: 'aegis-again', destination: '9997', emergency: true,
+    }))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a ship of the part that is not in the caught system', async () => {
+    caughtPart();
+    // The Dione is two systems out, so the part's pursuit credits it: the AEGIS and the
+    // Icebreaker, at the start, are at 10, and the Dione is at 8.
+    mock.coordinates = { dione: '9997' };
+    mock.pursuitGroups = { 'fleet-1': 8 };
+    mock.grantedShipId = 'dione';
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-not-caught', destination: '6931', emergency: true,
+    }))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('still refuses the wrong actor, a stale window and a decision that is not yet an offer', async () => {
+    afterAegisJumped();
+    // The facilitator's console grant is for the AEGIS, not the Dione.
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-wrong-grant', destination: '5143', emergency: true,
+    }))).rejects.toMatchObject({ code: 'permission-denied' });
+
+    mock.grantedShipId = 'dione';
+    mock.pursuitEmergencyWindow = offeredWindow(0);
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-stale-window', destination: '5143', emergency: true,
+    }))).rejects.toMatchObject({ code: 'failed-precondition', details: expect.objectContaining({ commandError: 'stale-revision' }) });
+
+    mock.pursuitEmergencyWindow = offeredWindow(1);
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-stale-revision', destination: '5143', emergency: true,
+      expectedRevision: 4,
+    }))).resolves.toMatchObject({ status: 'stale', shipId: 'dione' });
+
+    mock.pursuitEmergencyWindow = offeredWindow(1, 'awaiting-gm-decision');
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-before-offer', destination: '5143', emergency: true,
+    }))).rejects.toMatchObject({ code: 'failed-precondition',
+      message: 'Jump actions are paused until the facilitator resolves the pursuit emergency decision.' });
+    expect(mock.update).not.toHaveBeenCalled();
+    // The stale reply is recorded as its request's receipt, as for any vessel action; nothing else is written.
+    expect(mock.set.mock.calls.map(([path]) => path)).toEqual(['sessions/s1/commandReceipts/dione-stale-revision']);
+  });
+
+  // The rules end the game when pursuit reaches 10 and no emergency jump is taken. Whether one
+  // caught part ends the whole game is an open owner question, so ships still in the caught
+  // system when the window resolves keep today's fail-closed outcome: the game ends in failure.
+  it('ends the game in failure when the facilitator ends the window with ships still in the caught system', async () => {
+    afterAegisJumped();
+    const decline = await advanceTurn.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'decline-with-ships-left', expectedTurn: 1,
+      overridePhaseTimer: true, pursuitEmergencyDecision: 'decline', expectedPursuitNavigationRevision: 1,
+    }));
+    expect(decline).toMatchObject({ phase: 'failure',
+      gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 1, navigationRevision: 1 } });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      phase: 'failure', pursuitEmergencyWindow: 'delete-field' }));
+  });
+
+  it('refuses a ship still in the caught system that spent its emergency jump earlier in the game, and admits it otherwise (review 9 N1)', async () => {
+    caughtPart();
+    mock.grantedShipId = 'dione';
+    // The Dione is still at 0000 with the part, so it is at 10 and would be eligible.
+    mock.jumpStates = { dione: { emergencyJumpUsed: true } };
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-spent-earlier', destination: '5143', emergency: true,
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: 'This ship has already used its emergency jump.' });
+    expect(mock.update).not.toHaveBeenCalled();
+
+    mock.jumpStates = {};
+    await expect(jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'dione-not-spent', destination: '5143', emergency: true,
+    }))).resolves.toMatchObject({ status: 'jumped', emergency: true, shipId: 'dione' });
+  });
+
+  // Review 9 S1, coordinator ruling (recorded assumption, literal rule, fail-closed): the rules card for
+  // the Level 5 Planet says "This jump does not reduce the Pursuit Track". A caught ship whose emergency
+  // jump lands there stays at 10 for the window, whatever order the part's ships jump in, so the same
+  // choices end the game in failure in either order (no ordinary jump is allowed while the window is open).
+  describe('the Level 5 Planet keeps a caught ship at 10 in every jump order (review 9 S1)', () => {
+    const playEmergencyJumps = async (order: ReadonlyArray<readonly [string, string]>) => {
+      caughtPart();
+      const outcomes: Array<Record<string, unknown> | undefined> = [];
+      for (const [index, [shipId, destination]] of order.entries()) {
+        mock.grantedShipId = shipId;
+        mock.set.mockClear();
+        mock.update.mockClear();
+        const reply = await jumpShip.run(vesselRequest({
+          ...data, shipId, requestId: `order-${order.map(([id]) => id).join('-')}-${index}`, destination, emergency: true,
+        })) as Record<string, unknown>;
+        expect(reply).toMatchObject({ status: 'jumped', emergency: true, shipId, destination });
+        outcomes.push(reply.gameOutcome as Record<string, unknown> | undefined);
+        if (reply.gameOutcome) break;
+        const navigation = protectedNavigation();
+        mock.pursuitGroups = navigation?.pursuitGroups as Record<string, number>;
+        mock.navigationRevision = navigation?.revision as number;
+        mock.pursuitEmergencyWindow = navigation?.pursuitEmergencyWindow as typeof mock.pursuitEmergencyWindow;
+        if (shipId === 'aegis') mock.coordinate = destination;
+        else mock.coordinates = { ...mock.coordinates, [shipId]: destination };
+        mock.jumpStates = { ...mock.jumpStates, [shipId]: { lastJumpTurn: 1, emergencyJumpUsed: true } };
+      }
+      return outcomes;
+    };
+
+    it('order P2: the AEGIS and the Icebreaker go seven systems out first, then the Dione to the Level 5 Planet', async () => {
+      const outcomes = await playEmergencyJumps([['aegis', '1836'], ['icebreaker', '1836'], ['dione', '6964']]);
+      expect(outcomes.slice(0, 2)).toEqual([undefined, undefined]);
+      expect(outcomes[2]).toMatchObject({ type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 1 });
+    });
+
+    it('records the held ship in the protected window only, never in the facilitator\'s projection', async () => {
+      caughtPart();
+      mock.grantedShipId = 'dione';
+      await jumpShip.run(vesselRequest({
+        ...data, shipId: 'dione', requestId: 'dione-to-level-five', destination: '6964', emergency: true,
+      }));
+      expect(protectedNavigation()?.pursuitEmergencyWindow).toMatchObject({
+        status: 'offered', groupIds: ['fleet-1'], heldAtLimitShipIds: ['dione'] });
+      const gmView = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/gmDiscovery/current')?.[1] as
+        { pursuitEmergencyWindow?: Record<string, unknown> } | undefined;
+      expect(gmView?.pursuitEmergencyWindow).toBeDefined();
+      expect(gmView?.pursuitEmergencyWindow).not.toHaveProperty('heldAtLimitShipIds');
+    });
+
+    // Re-review R1 (native P6): the AEGIS jumps seven out, so the part is at 3 with credit 7; the Dione then
+    // jumps to the Level 5 Planet and is held at 10. The facilitator must still see the Dione at 10, beside
+    // the Icebreaker, rather than its distance-based 3 + 7 - 4 = 6.
+    it('order P6: keeps the held Dione in the facilitator\'s list of ships at 10 beside the Icebreaker', async () => {
+      const outcomes = await playEmergencyJumps([['aegis', '1836'], ['dione', '6964']]);
+      expect(outcomes).toEqual([undefined, undefined]);
+      const gmView = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/gmDiscovery/current')?.[1] as
+        { pursuitEmergencyDestinations?: Record<string, unknown> } | undefined;
+      expect(Object.keys(gmView?.pursuitEmergencyDestinations ?? {}).sort()).toEqual(['dione', 'icebreaker']);
+    });
+
+    it('order P3: the Dione goes to the Level 5 Planet first, then the AEGIS and the Icebreaker seven systems out', async () => {
+      const outcomes = await playEmergencyJumps([['dione', '6964'], ['aegis', '1836'], ['icebreaker', '1836']]);
+      expect(outcomes.slice(0, 2)).toEqual([undefined, undefined]);
+      expect(outcomes[2]).toMatchObject({ type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 1 });
+    });
+  });
+
+  it('ends the game in failure when the last eligible ship jumps and a ship that cannot jump is left in the caught system', async () => {
+    afterAegisJumped();
+    // The Icebreaker spent its emergency jump earlier in the game.
+    mock.jumpStates = { ...mock.jumpStates, icebreaker: { emergencyJumpUsed: true } };
+    mock.grantedShipId = 'dione';
+
+    const reply = await jumpShip.run(vesselRequest({
+      ...data, shipId: 'dione', requestId: 'last-eligible-of-part', destination: '5143', emergency: true,
+    }));
+
+    expect(reply).toMatchObject({ status: 'jumped', shipId: 'dione',
+      gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: 1 } });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      phase: 'failure', gameOutcome: expect.objectContaining({ cause: 'pursuit-limit' }) }));
+  });
+});
+
+// #665: the facilitator's emergency window shows, for each ship still at pursuit 10, the
+// pursuit each destination would leave it at. The facilitator holds the labelled chart.
+it('gives the facilitator each caught ship\'s emergency destinations after a ship of its part jumped (#665)', async () => {
+  mock.activeVesselIds = ['aegis', 'dione', 'icebreaker'];
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione', 'icebreaker'], memberUids: ['u1'] }];
+  mock.charges = [];
+  mock.pursuitGroups = { 'fleet-1': 10 };
+  mock.pursuitEmergencyWindow = {
+    type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+    navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+  };
+
+  await jumpShip.run(vesselRequest({ ...data, requestId: 'first-of-part-gm-view', destination: '5143', emergency: true }));
+
+  const gmView = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/gmDiscovery/current')?.[1] as
+    { pursuitEmergencyDestinations?: Record<string, Array<{ coordinate: string; pursuitValue: number }>> } | undefined;
+  expect(Object.keys(gmView?.pursuitEmergencyDestinations ?? {}).sort()).toEqual(['dione', 'icebreaker']);
+  expect(gmView?.pursuitEmergencyDestinations?.dione).toHaveLength(21);
+  expect(gmView?.pursuitEmergencyDestinations?.dione).toEqual(expect.arrayContaining([
+    { coordinate: '5143', pursuitValue: 9 }, { coordinate: '1836', pursuitValue: 3 },
+    // Chart A's Level 5 Planet: the jump does not reduce the Pursuit Track, so the Dione stays at 10
+    // (review 9 S1, literal rule), not the part's 9.
+    { coordinate: '6964', pursuitValue: 10 },
+  ]));
 });

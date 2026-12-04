@@ -194,3 +194,21 @@ it('gives a member held for placement none of the holding part\'s die faces afte
   expect(placed.debriefSnapshot).toMatchObject({ candidate: { groups: [{
     rolls: [{ id: 'aegis', result: 'success' }, { id: 'aegis-die', face: 5, result: 'success' }] }] } });
 });
+
+// Risk review 5, D5-10: the change cursor digests the reader's own part's
+// candidate sites (D5-1), but never for a member held for placement. Otherwise a
+// held joiner's cursor would move with the holding part's research, a timing
+// signal from a part the holding area keeps them out of (#654).
+it('keeps a held joiner\'s change cursor still when the holding part\'s site gains research', async () => {
+  const site = (researchIds: string[]) => ({ code: 'N', coordinate: '6798', groupId: 'fleet-1',
+    materials: 0, researchIds, ships: {}, reactors: {} });
+  records['sessions/s1/serverState/candidates'] = { revision: 3, edition: 'home', sites: { 'fleet-1:6798': site([]) } };
+  const held = (await read(request('newcomer'))).session.memberSessionCursor;
+  const member = (await read(request('press'))).session.memberSessionCursor;
+
+  records['sessions/s1/serverState/candidates'] = { revision: 4, edition: 'home',
+    sites: { 'fleet-1:6798': site(['reactor']) } };
+
+  expect((await read(request('press'))).session.memberSessionCursor).not.toBe(member);
+  expect((await read(request('newcomer'))).session.memberSessionCursor).toBe(held);
+});

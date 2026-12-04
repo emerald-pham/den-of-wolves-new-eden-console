@@ -85,6 +85,72 @@ it('tells the Recycler when their choice lapsed at the deal and the mission was 
   expect(notice).toHaveTextContent(/dealt without the Boa adjustment/);
 });
 
+// #620: a fleet regroup retired the arrival the Recycler had picked a task on, and the
+// pick could not carry over to the one away mission the regrouped fleet keeps there.
+it('tells the Recycler when a regroup cleared their choice, and why', async () => {
+  workspaceReplies.push(workspace({ clearedChoices: [
+    { missionOpportunityId: 'arrival-fleet-2-A-5143', siteName: 'Asterion', coordinate: '5143',
+      taskOpportunityId: 'L-2', reason: 'kept-arrival-has-choice' },
+    { missionOpportunityId: 'arrival-fleet-3-A-5143', siteName: 'Asterion', coordinate: '5143',
+      taskOpportunityId: 'L-1', reason: 'site-mission-started' },
+  ] }));
+  renderPanel();
+  const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
+  const kept = await within(panel).findByText(/L-2 choice for Asterion \/\/ 5143 was cleared/);
+  expect(kept).toHaveTextContent(/keeps one away mission at this system/);
+  expect(kept).toHaveTextContent(/already has a Boa choice/);
+  const started = within(panel).getByText(/L-1 choice for Asterion \/\/ 5143 was cleared/);
+  expect(started).toHaveTextContent(/already started this system’s away mission/);
+});
+
+// #620 risk review 7 (D7-S3, D7-N2): the line names the system rather than "here",
+// and an Unstable Star or other every-cycle site is closed for this cycle only.
+it('names where a regroup cleared the Recycler’s choice, and limits an every-cycle site to this cycle', async () => {
+  workspaceReplies.push(workspace({ clearedChoices: [
+    { missionOpportunityId: 'arrival-fleet-2-A-8378-cycle-3', siteName: 'Unstable Star', coordinate: '8378',
+      taskOpportunityId: 'J-1', reason: 'site-mission-started' },
+    { missionOpportunityId: 'arrival-fleet-3-A-5143', siteName: 'Asterion', coordinate: '5143',
+      taskOpportunityId: 'L-1', reason: 'site-mission-started' },
+  ] }));
+  renderPanel();
+  const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
+  const star = await within(panel).findByText(/J-1 choice for Unstable Star \/\/ 8378 was cleared/);
+  expect(star).toHaveTextContent(/no second one is dealt this cycle\.$/);
+  expect(star).not.toHaveTextContent(/\bhere\b/);
+  const outpost = within(panel).getByText(/L-1 choice for Asterion \/\/ 5143 was cleared/);
+  expect(outpost).toHaveTextContent(/no second one is dealt\.$/);
+  expect(outpost).not.toHaveTextContent(/\bhere\b/);
+});
+
+// #620 risk review 7 (D7R-N3): "this cycle" closes the system, not the Boa choice.
+it('puts this cycle on the kept Unstable Star mission, not on its Boa choice', async () => {
+  workspaceReplies.push(workspace({ clearedChoices: [
+    { missionOpportunityId: 'arrival-fleet-2-A-8378-cycle-3', siteName: 'Unstable Star', coordinate: '8378',
+      taskOpportunityId: 'J-2', reason: 'kept-arrival-has-choice' },
+  ] }));
+  renderPanel();
+  const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
+  const line = await within(panel).findByText(/J-2 choice for Unstable Star \/\/ 8378 was cleared/);
+  expect(line).toHaveTextContent(/keeps one away mission at this system this cycle, which already has a Boa choice\.$/);
+});
+
+// #620 polish (D7P-N2): the regroup may have happened at another system than the one
+// the line names, so the line does not place it.
+it('does not place the regroup at the system whose choice was cleared', async () => {
+  workspaceReplies.push(workspace({ clearedChoices: [
+    { missionOpportunityId: 'arrival-fleet-2-A-6837', siteName: 'Abandoned Explorer Outpost', coordinate: '6837',
+      taskOpportunityId: 'D-2', reason: 'kept-arrival-has-choice' },
+    { missionOpportunityId: 'arrival-fleet-1-A-5143', siteName: 'Asterion', coordinate: '5143',
+      taskOpportunityId: 'L-1', reason: 'site-mission-started' },
+  ] }));
+  renderPanel();
+  const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
+  for (const line of [await within(panel).findByText(/D-2 choice for Abandoned Explorer Outpost/),
+    within(panel).getByText(/L-1 choice for Asterion/)]) {
+    expect(line).toHaveTextContent(/was cleared because ships regrouped and the fleet /);
+  }
+});
+
 it('shows only the current fleet’s mission tasks and binds the pre-deal choice to server revisions', async () => {
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });

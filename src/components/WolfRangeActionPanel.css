@@ -98,6 +98,20 @@
 
 .wolf-range-action__choice input { width: 20px; height: 20px; accent-color: var(--cic-cyan); }
 
+/* Issue 659 E4: each weapon's dice, threshold and damage beside its choice. */
+.wolf-range-action__choice-text { display: grid; gap: 0.15rem; min-width: 0; overflow-wrap: anywhere; }
+.wolf-range-action__profile { color: var(--cic-cyan); }
+
+.wolf-range-action__unavailable {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--cic-muted);
+  font: 0.875rem/1.5 var(--cic-mono);
+  overflow-wrap: anywhere;
+}
+
 .wolf-range-action__target-list { display: grid; gap: 0.7rem; }
 
 .wolf-range-action__target-choice {
@@ -137,6 +151,10 @@
   .wolf-range-action__status { justify-self: start; }
   .wolf-range-action__target-choice { grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
   .wolf-range-action__buttons { display: grid; grid-template-columns: minmax(0, 1fr); }
+  /* And the choice gutters, so MISSILE LAUNCHERS keeps whole words there (ticket 617). */
+  .wolf-range-action__choices,
+  .wolf-range-action__target-group { padding: min(0.75rem, 12px); }
+  .wolf-range-action__choice { gap: min(0.65rem, 10.4px); }
 }
 
 @media (max-height: 560px) and (orientation: landscape) {

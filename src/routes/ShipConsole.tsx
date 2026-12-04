@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import LostCraftNotice from '@/components/LostCraftNotice';
+import { useScrollableTabStop } from '@/hooks/useScrollableTabStop';
 import { useConsoleStationEntry } from '@/lib/useConsoleStationEntry';
 import { createPortal } from 'react-dom';
 import { Link, Navigate, useParams } from 'react-router-dom';
@@ -33,13 +34,14 @@ import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { ConsoleAccessContext } from '@/lib/consoleAccess';
 import { JUMP_FLASH_MS } from '@/lib/jumpDrive';
 import { projectShipState } from '@/lib/shipStateProjection';
-import type { Player, DamageDraw } from '@/types/game';
+import type { Player, DamageDraw, ShipCounterRulingNote } from '@/types/game';
 import DioneVipCards from '@/components/DioneVipCards';
 import CommissarPurgePanel from '@/components/CommissarPurgePanel';
 import DioneMaliadesLaunch from '@/components/DioneMaliadesLaunch';
 import SameTableTradeWorkspace from '@/components/SameTableTradeWorkspace';
 import PermissionedDismantlingPanel from '@/components/PermissionedDismantlingPanel';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
+import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
 
 type ConfettiStyle = CSSProperties & Record<`--${string}`, string | number>;
 const CONFETTI_PIECES = Array.from({ length: 48 }, (_, index) => ({
@@ -74,6 +76,7 @@ function currentTableShipForPlayer(player: Player): string | undefined {
 }
 
 export default function ShipConsole({ observer = false }: { observer?: boolean }) {
+  const instrumentsRail = useScrollableTabStop<HTMLElement>();
   const { shipId, roleId } = useParams();
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
@@ -219,6 +222,14 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
   const resources = shipState?.resources;
   const population = shipState?.population;
   const unrest = shipState?.unrest ?? 0;
+  // #620 (table parity C4): the facilitator's public note on a counter ruling, for this cycle only.
+  const rulingNotes = ship && session
+    ? Object.values(session.shipCounterRulingNotes?.[ship.id] ?? {}).filter((note) =>
+      note.cycle === session.currentTurn)
+    : [];
+  // Mirrors the server's mutiny admission (functions/src/mutiny.ts isShipInMutiny).
+  const mutiny = ship ? session?.shipMutinies?.[ship.id] : undefined;
+  const inMutiny = mutiny?.status === 'active' || (unrest >= 8 && mutiny?.status !== 'resolved');
   const hasConsoleWorkspace = Boolean(ship && consoleRole && ship.roles.some(role => role.id === consoleRole.id));
   const canClaimConsoleRole = Boolean(
     session && me && mode === 'console' && ship && consoleRole && validRole && roleEnabled &&
@@ -665,6 +676,11 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
                   );
                 })}
               </ul>}
+              {!hideResources && RESOURCE_DEFINITIONS.map((resource) => {
+                const note = rulingNotes.find((entry) =>
+                  entry.counter === 'resource' && entry.resourceId === resource.id);
+                return note && <CounterRulingNote key={resource.id} label={resource.label} note={note} />;
+              })}
             </section>
           )}
           <section
@@ -675,18 +691,27 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
             <p className="ship-resources__eyebrow">Census // tracked conditions</p>
             {hideCensus ? <p>Unrest and population // hidden from ship view</p> : <>
               {population !== undefined && <PopulationTrack shipId={ship.id} population={population} />}
+              {rulingNotes.filter((note) => note.counter === 'population').map((note) =>
+                <CounterRulingNote key="population" label="Survivor Population" note={note} />)}
               <div className="ship-census__counter" aria-label={`Civil Unrest: ${unrest}`}>
                 <span className="resource-label">
                   <ResourceIcon id="unrest" label="Civil Unrest" />
                   <OverflowTicker text="Civil Unrest" />
                 </span>
-                {unrest > 7 ? (
+                {inMutiny ? (
+                  <div className="ship-unrest__failure" role="status" aria-label={`${ship.name} mutiny`}>
+                    <strong>Mutiny // unrest {unrest}</strong>
+                    <span>At unrest 8 the crew mutinies: this ship can't act until the facilitator installs a new captain. The facilitator then lowers unrest by 1 to 3.</span>
+                  </div>
+                ) : unrest > 7 ? (
                   <div className="ship-unrest__failure">
-                    <strong>Unrest telemetry failure</strong>
-                    <span>Reading exceeds rated maximum // console functions nominal</span>
+                    <strong>Unrest {unrest} // new captain in command</strong>
+                    <span>The ship can act again, but any further rise in unrest starts a new mutiny.</span>
                   </div>
                 ) : <strong>{unrest} / 7</strong>}
               </div>
+              {rulingNotes.filter((note) => note.counter === 'unrest').map((note) =>
+                <CounterRulingNote key="unrest" label="Civil Unrest" note={note} />)}
             </>}
           </section>
         </div>
@@ -707,8 +732,9 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
         </section>
       </section>
       {/* #655 mn3: on a desktop with enlarged text the rail scrolls on its own, so it takes
-          keyboard focus (Safari's Option-Tab skips a scroller that does not). */}
-      <aside className="ship-console__instruments" tabIndex={0} aria-label={`${ship.name} instruments`}>
+          keyboard focus (Safari's Option-Tab skips a scroller that does not); #617: only there. */}
+      <aside className="ship-console__instruments" ref={instrumentsRail.ref} tabIndex={instrumentsRail.tabIndex}
+        aria-label={`${ship.name} instruments`}>
         <PursuitTracker
           currentTurn={session.currentTurn ?? 1}
           shipId={ship.id}
@@ -856,5 +882,14 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
       )}
     </main>
     </ConsoleAccessContext.Provider>
+  );
+}
+
+/** #620: the facilitator's own words for the crew, beside the counter they ruled on. */
+function CounterRulingNote({ label, note }: { readonly label: string; readonly note: ShipCounterRulingNote }) {
+  return (
+    <p className="ship-counter-ruling" role="note" aria-label={`Facilitator ruling on ${label}`}>
+      Facilitator: {label} {counterRulingChangeText(note)} — {note.note}
+    </p>
   );
 }

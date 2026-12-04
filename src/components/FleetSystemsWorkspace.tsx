@@ -18,6 +18,7 @@ import type { ShipConsoleProjection } from '@/lib/shipStateProjection';
 import { capybaraRationSchedule, isSupportedShipPopulation } from '@/data/shipPopulation';
 import PresidentWorkspace from './PresidentWorkspace';
 import { AegisMaintenanceSystems } from './AegisConsoleWorkspace';
+import { emergencyJumpConsoleDestinations } from '@/lib/emergencyJumpConsoleDestinations';
 
 // Split only explicit rule headings; phrases such as “damaged jumps” stay intact.
 function systemEffectRows(effect: string) {
@@ -115,6 +116,8 @@ export default function FleetSystemsWorkspace({
             : session?.pursuitGroups?.[session.shipFleetGroupIds?.[ship.id] ?? ''] }
           : {})}
         pursuitEmergencyWindowStatus={session?.pursuitEmergencyWindow?.status}
+        emergencyDestinations={emergencyJumpConsoleDestinations(session, ship.id)?.destinations}
+        emergencyDestinationsFromCrewChart={emergencyJumpConsoleDestinations(session, ship.id)?.fromCrewChart === true}
         demoMode={session?.singlePlayerDemo !== undefined}
       />}
       <dl><div className="aegis-system__condition">

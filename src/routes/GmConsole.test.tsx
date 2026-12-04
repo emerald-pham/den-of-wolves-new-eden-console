@@ -19,6 +19,7 @@ import { createCommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import type { FacilitatorFeedListeners } from '@/lib/facilitatorFeed';
+import { readSessionDraft, writeSessionDraft } from '@/lib/sessionDraftStorage';
 import GmConsole from './GmConsole';
 
 const ORGANISER_SYSTEMS = Object.fromEntries(LEGACY_SYSTEMS.map((system, index) => [
@@ -1016,6 +1017,72 @@ it('records a durable facilitator rule call for a selected player', async () => 
     audience: 'gm-only',
   });
   expect(await within(panel).findByRole('status')).toHaveTextContent(/rule call applied/i);
+});
+
+// #620 (from #616): an expired queued facilitator text command returns its text
+// to the facilitator's own form; nothing is sent until the facilitator sends it again.
+const facilitatorDraft = (scope: string) => ({ kind: 'facilitator-text-draft', sessionId: 's1', uid: 'u1', scope });
+
+it('refills the census note form from an expired queued census note, without sending it (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({ revision: 7, entries: [{ uid: 'u2', kind: 'wolf-agent', suspicion: 10 }] });
+  writeSessionDraft(facilitatorDraft('census-note:u2'), { note: 'Watch the transfer window' });
+  streamInstances([local]);
+  renderConsole();
+
+  const census = await screen.findByRole('region', { name: 'Private loyalty census' });
+  await waitFor(() => expect(within(census).getByLabelText('Facilitator note for u2')).toHaveValue('Watch the transfer window'));
+  expect(readSessionDraft(facilitatorDraft('census-note:u2'), (value) => value)).toBeNull();
+  expect(setFacilitatorCensusNote).not.toHaveBeenCalled();
+});
+
+it('refills the rule call form from an expired queued rule call, without sending it (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  writeSessionDraft(facilitatorDraft('rule-call'), { ambiguity: 'Does docking happen first?',
+    source: 'Facilitator reference', decision: 'Use the printed docking state.', audience: 'selected-player',
+    recipientUid: 'u2' });
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Facilitator rule call' });
+  await waitFor(() => expect(within(panel).getByLabelText('Decision')).toHaveValue('Use the printed docking state.'));
+  expect(within(panel).getByLabelText('Question or ambiguity')).toHaveValue('Does docking happen first?');
+  expect(within(panel).getByLabelText('Source or reference')).toHaveValue('Facilitator reference');
+  expect(within(panel).getByLabelText('Audience')).toHaveValue('selected-player');
+  expect(readSessionDraft(facilitatorDraft('rule-call'), (value) => value)).toBeNull();
+  expect(authorFacilitatorRuleCall).not.toHaveBeenCalled();
+});
+
+it('refills the Wolf Cult intelligence form from an expired queued delivery, without sending it (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({ revision: 7, entries: [
+    { uid: 'u2', kind: 'wolf-cult', suspicion: 15 }, { uid: 'u3', kind: 'wolf-agent', suspicion: 0 },
+  ] });
+  writeSessionDraft(facilitatorDraft('wolf-cult-intelligence'), { fortressCoordinate: '4454',
+    suppliesCoordinate: '1964', agentUid: 'u3', codeWord: 'NIGHTFALL' });
+  streamInstances([local]);
+  renderConsole();
+
+  const delivery = await screen.findByRole('region', { name: /Wolf Cult intelligence delivery/i });
+  await waitFor(() => expect(within(delivery).getByLabelText('Code word')).toHaveValue('NIGHTFALL'));
+  expect(within(delivery).getByLabelText('Active Wolf fortress coordinate')).toHaveValue('4454');
+  expect(within(delivery).getByLabelText('Abandoned supplies coordinate')).toHaveValue('1964');
+  expect(readSessionDraft(facilitatorDraft('wolf-cult-intelligence'), (value) => value)).toBeNull();
+  expect(deliverWolfCultIntelligence).not.toHaveBeenCalled();
+});
+
+it('refills the Arbour vision form from an expired queued call, without sending it (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({ revision: 7, entries: [{ uid: 'u2', kind: 'universal-arbour', suspicion: 10 }] });
+  writeSessionDraft(facilitatorDraft('arbour-vision'), { targetUid: 'u2', kind: 'danger', text: 'There is danger at the relay.' });
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Universal Arbour facilitator call' });
+  await waitFor(() => expect(within(panel).getByLabelText('Facilitator call')).toHaveValue('There is danger at the relay.'));
+  expect(within(panel).getByLabelText('Call type')).toHaveValue('danger');
+  expect(readSessionDraft(facilitatorDraft('arbour-vision'), (value) => value)).toBeNull();
+  expect(authorUniversalArbourVision).not.toHaveBeenCalled();
 });
 
 it('records only the Cycle 6 candidate plan presence marker', async () => {
@@ -2531,6 +2598,112 @@ it('updates a GM counter immediately and sends rapid changes in one ordered batc
   }
 });
 
+// #620 (table parity C4): the facilitator may write a public note for the crew; it travels with the
+// next counter ruling on that ship, and the field clears once the ruling is sent.
+it('sends a written crew note with the next counter ruling on that ship, then clears it (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) useSessionStore.getState().setSession({
+    ...activeSession,
+    shipResources: {
+      ...INITIAL_SHIP_RESOURCES,
+      dione: { ...INITIAL_SHIP_RESOURCES.dione!, fuel: 6 },
+    },
+  });
+  renderConsole();
+  const fleet = await screen.findByRole('region', { name: /fleet resource controls/i });
+  const dione = within(fleet).getByRole('group', { name: 'Dione resource controls' });
+  fireEvent.click(within(fleet).getByRole('button', { name: /ship numbers write mode/i }));
+  const note = within(dione).getByRole('textbox', { name: 'Public note for the Dione crew (optional)' });
+  fireEvent.change(note, { target: { value: 'A coolant leak vented the reserve.' } });
+  // #620 review-2 N7: queued only once the field exists, so a failed lookup cannot leave this
+  // reply for the next test.
+  vi.mocked(applyShipCounterSteps).mockResolvedValueOnce({
+    amount: 5, alertRaised: false, revision: 1, idempotencyKey: 'k', auditId: 'a', actorUid: 'u1',
+    actorRoleId: null, vesselId: 'dione', turn: 1, phase: 'active',
+  } as never);
+
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(within(dione).getByRole('button', { name: /decrease strytium fuel/i }));
+    await act(async () => { vi.advanceTimersByTime(250); });
+  } finally {
+    vi.useRealTimers();
+  }
+
+  expect(applyShipCounterSteps).toHaveBeenCalledWith(
+    'dione', { counter: 'resource', resourceId: 'fuel' }, [-1], 'A coolant leak vented the reserve.',
+  );
+  await waitFor(() => expect(note).toHaveValue(''));
+});
+
+// #620 review-2 S1/N1/N2: the facilitator's field clears only once the crew really has the
+// note. A ruling that moved nothing stores no note, and a refused send stores nothing, so the
+// typed note stays for the next ruling instead of vanishing unsent.
+async function sendDioneFuelRulingWithNote(reply: () => Promise<unknown>): Promise<HTMLElement> {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) useSessionStore.getState().setSession({
+    ...activeSession,
+    shipResources: { ...INITIAL_SHIP_RESOURCES, dione: { ...INITIAL_SHIP_RESOURCES.dione!, fuel: 6 } },
+  });
+  renderConsole();
+  const fleet = await screen.findByRole('region', { name: /fleet resource controls/i });
+  const dione = within(fleet).getByRole('group', { name: 'Dione resource controls' });
+  fireEvent.click(within(fleet).getByRole('button', { name: /ship numbers write mode/i }));
+  const note = within(dione).getByRole('textbox', { name: 'Public note for the Dione crew (optional)' });
+  fireEvent.change(note, { target: { value: 'A coolant leak vented the reserve.' } });
+  vi.mocked(applyShipCounterSteps).mockImplementationOnce(reply as never);
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(within(dione).getByRole('button', { name: /decrease strytium fuel/i }));
+    await act(async () => { vi.advanceTimersByTime(250); });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(applyShipCounterSteps).toHaveBeenCalledWith(
+    'dione', { counter: 'resource', resourceId: 'fuel' }, [-1], 'A coolant leak vented the reserve.',
+  );
+  return note;
+}
+
+it('keeps the written crew note when the ruling sent with it moved nothing (#620)', async () => {
+  const note = await sendDioneFuelRulingWithNote(async () => ({
+    amount: 6, alertRaised: false, revision: 1, idempotencyKey: 'k', auditId: 'a', actorUid: 'u1',
+    actorRoleId: null, vesselId: 'dione', turn: 1, phase: 'active',
+  }));
+  await waitFor(() => expect(note).toHaveValue('A coolant leak vented the reserve.'));
+});
+
+it('keeps the written crew note when the ruling is refused before it is sent (#620)', async () => {
+  const note = await sendDioneFuelRulingWithNote(async () => {
+    throw new Error('An active GM instance is required.');
+  });
+  await waitFor(() => expect(note).toHaveValue('A coolant leak vented the reserve.'));
+});
+
+it('shows the facilitator the note each crew is reading this cycle (#620)', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 3,
+    shipCounterRulingNotes: { dione: {
+      population: { counter: 'population', change: -5000, note: 'The infirmary was overrun.', cycle: 3 },
+      unrest: { counter: 'unrest', change: 1, note: 'An old grievance.', cycle: 2 },
+    } },
+  });
+  renderConsole();
+  const fleet = await screen.findByRole('region', { name: /fleet resource controls/i });
+  const dione = within(fleet).getByRole('group', { name: 'Dione resource controls' });
+  expect(within(dione).getByRole('note', { name: 'What the Dione crew reads' }))
+    .toHaveTextContent('Survivor Population −5,000 survivors — The infirmary was overrun.');
+  expect(within(dione).queryByText(/An old grievance/)).not.toBeInTheDocument();
+});
+
 it('keeps stale GM counter steps for an explicit retry against the refreshed value', async () => {
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);
@@ -3418,6 +3591,25 @@ it('exposes ordinary production start and retires caller-controlled Wolf assignm
   expect(start).toBeEnabled();
   await user.click(start);
   expect(setupControls().getByRole('button', { name: 'ARE YOU SURE? // ADVANCE TO CYCLE 1' })).toBeInTheDocument();
+});
+
+it('names an unplaced Wobbly in the production start panel and still allows start (#620)', async () => {
+  const user = userEvent.setup();
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) {
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'casting', currentTurn: 0, setupConfirmed: true,
+      setupRevision: 4, activeRoleIds: [...recommendedRoleIds(8), 'joint-engineering-quellon-refinery'],
+      activeVesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd'], shuttleDockings: [] });
+  }
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  await user.click(await setupToggle());
+  const start = screen.getByRole('group', { name: 'Ordinary production start' });
+  expect(within(start).getByRole('note', { name: 'Wobbly placement' })).toHaveTextContent(
+    'Wobbly has no starting host. Choose Quellon or Refinery 124 below and save it before you start production.');
+  expect(within(start).getByRole('button', { name: /start production/i })).toBeEnabled();
 });
 
 it('commits ordinary production only on the second click and renders the private receipt', async () => {
@@ -4493,12 +4685,63 @@ it('#635 names the absent operator holding locked dice and the replacement role 
   expect(hold).toHaveTextContent('Mira, the Executive Officer, holds these locked dice and is offline.');
   expect(hold).toHaveTextContent('Release range stays closed while they hold the seat, because the choice of ' +
     'targets is still theirs. When they return to the Battle Sheet, they assign the dice.');
+  // Batch C risk review 4, R4-N1: freeing the Executive Officer's seat hands the
+  // Battle Sheet to an Admiral seated aboard AEGIS, if there is one, so the
+  // remedy no longer promises that Release range opens.
   expect(hold).toHaveTextContent('If they have left the game, record them removed in Facilitator replacement ' +
-    'roles, then assign them a replacement role. That frees the seat and opens Release range here.');
+    'roles, then assign them a replacement role. That frees the seat: an Admiral seated aboard AEGIS then takes ' +
+    'the Battle Sheet and assigns these dice; with none, Release range opens here.');
   expect(hold).toHaveTextContent('Kick works only on a connected player.');
   expect(within(hold).queryByRole('button', { name: 'Release range' })).toBeNull();
   expect(screen.queryByRole('region', { name: 'Range release' })).toBeNull();
   expect(screen.getByRole('region', { name: 'Facilitator replacement roles' })).toBeVisible();
+});
+
+// Batch C risk review 4, R4-N1: with an Admiral seated aboard AEGIS, freeing the
+// absent Executive Officer's seat makes the Admiral the Battle Sheet operator
+// (#628), so Release range stays closed. The remedy says what happens instead.
+// An absent Admiral has no successor, so freeing their seat does open the release.
+it.each([
+  ['executive-officer', 'Executive Officer', 'That frees the seat: an Admiral seated aboard AEGIS then takes the ' +
+    'Battle Sheet and assigns these dice; with none, Release range opens here.'],
+  ['admiral', 'Admiral', 'That frees the seat and opens Release range here.'],
+] as const)('R4-N1 says what freeing an absent %s\'s seat does to the locked dice', async (operatorRole, operatorName, remedy) => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([
+      { uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: operatorRole,
+        assignedRoleId: operatorRole, activeConsoleRoleId: operatorRole, connected: false,
+        joinedAt: '2026-01-01T00:01:00.000Z' },
+      { uid: 'admiral-1', sessionId: 's1', displayName: 'Tove', role: 'player', seatId: 'admiral',
+        assignedRoleId: 'admiral', activeConsoleRoleId: null, connected: true, joinedAt: '2026-01-01T00:02:00.000Z' },
+    ].filter((player) => operatorRole === 'executive-officer' || player.uid === 'operator-1') as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: operatorRole, commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'long-range', status: 'targets-required', actors: [{ uid: 'operator-1', connected: false }],
+          actionCount: 1, selectedActionCount: 1, reason: 'lock-holder-away' } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Range held for an absent operator' });
+  expect(hold).toHaveTextContent(`Mira, the ${operatorName}, holds these locked dice and is offline.`);
+  expect(hold).toHaveTextContent(remedy);
+  if (operatorRole === 'executive-officer') {
+    expect(hold).not.toHaveTextContent('That frees the seat and opens Release range here.');
+  }
 });
 
 // #630: craft lost with a destroyed ship are recorded only on the GM-only
@@ -4546,6 +4789,156 @@ it('#630 names the role-reassignment remedy for a craft retained by crew of a lo
   expect(retained).toHaveTextContent(
     'Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.');
 });
+
+// #620 (from batch C #630/#624): a crew member's escape record that no longer
+// reads refuses every action that reads it, replacement roles included. The
+// facilitator repairs it from the replacement panel through the server.
+// Review 8 N2/N3: the confirming press says which result the repair will have,
+// and the result names the control that wakes a Wolf attack held on the record.
+it('#620 offers the facilitator a confirmed repair for a crew member\'s unreadable escape record', async () => {
+  const user = userEvent.setup();
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2,
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: true } } } as never);
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([
+      { uid: 'u5', sessionId: 's1', displayName: 'Reporter', role: 'player', seatId: null,
+        assignedRoleId: 'dione-captain', activeConsoleRoleId: null, connected: true,
+        joinedAt: '2026-01-01T00:01:00.000Z', escapeStateMalformed: true },
+      { uid: 'u6', sessionId: 's1', displayName: 'Pilot', role: 'player', seatId: null,
+        assignedRoleId: 'admiral', activeConsoleRoleId: null, connected: true,
+        joinedAt: '2026-01-01T00:01:00.000Z' },
+    ] as never);
+    return vi.fn();
+  });
+  commandTransport.handle((callable, payload) => {
+    if (callable !== 'repairCrewEscapeRecord') throw new Error(`No in-memory reply for ${callable}.`);
+    return { status: 'committed', sessionId: 's1', requestId: payload.requestId, targetUid: 'u5', outcome: 'restored',
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 },
+      replaced: '{"status":"pending","revision":"two"}' };
+  });
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  const target = within(panel).getByRole('combobox', { name: 'Player record' });
+  await user.selectOptions(target, 'u6');
+  expect(within(panel).queryByRole('button', { name: /repair escape record/i })).toBeNull();
+
+  await user.selectOptions(target, 'u5');
+  expect(panel).toHaveTextContent(
+    "Reporter's escape record cannot be read, so their replacement role and escape choice are refused.");
+  await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
+  expect(repairCalls()).toEqual([]);
+  await user.click(within(panel).getByRole('button', {
+    name: 'ARE YOU SURE? // Return Reporter to the escape choice for the Dione' }));
+
+  expect(await within(panel).findByText(
+    'Escape record repaired // Reporter returns to the escape choice for the Dione. ' +
+    'If a Wolf attack was held on this record, it rechecks now; if it stays held, use Re-check attack.')).toBeVisible();
+  expect(repairCalls()).toEqual([
+    { sessionId: 's1', instanceId: 'local-1', requestId: expect.any(String), targetUid: 'u5' },
+  ]);
+});
+
+describe('#620 review 8: the escape record repair preview and record', () => {
+  const showPlayer = (player: Record<string, unknown>, shipDamage: Record<string, unknown>) => {
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 3, shipDamage } as never);
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([{ uid: 'u5', sessionId: 's1', displayName: 'Reporter', role: 'player', seatId: null,
+        activeConsoleRoleId: null, connected: true, joinedAt: '2026-01-01T00:01:00.000Z', ...player }] as never);
+      return vi.fn();
+    });
+    renderConsole();
+  };
+  const destroyed = { damagedSystemIds: [], destroyed: true };
+
+  it('previews clearing a re-roled player whose new ship is in play (S1)', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain', replacementRoleId: 'doctor', replacementStatus: null,
+      escapeStateMalformed: true, escapeStateMalformedShipId: 'dione' }, { dione: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
+    expect(within(panel).getByRole('button', {
+      name: "ARE YOU SURE? // Clear Reporter's escape record: no lost ship is still theirs" })).toBeVisible();
+  });
+
+  it('does not offer a repair the server would refuse as unclear', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain', activeConsoleRoleId: 'admiral', escapeStateMalformed: true },
+      { dione: destroyed, aegis: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    expect(panel).toHaveTextContent(
+      'Reporter holds more than one lost ship and the record names neither, so the repair cannot tell which escape to restore.');
+    expect(within(panel).getByRole('button', { name: 'Repair escape record' })).toBeDisabled();
+  });
+
+  // Re-review N11: a record the old rule wrote for a re-roled player's first ship reads
+  // correctly but is not theirs, so the facilitator can clear it.
+  it('offers to clear a readable record for a re-roled player\'s first ship (N11)', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain', replacementRoleId: 'wolf-commander', replacementStatus: null,
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-12', revision: 1 } },
+    { dione: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    expect(panel).toHaveTextContent(
+      "Reporter's escape record is for the Dione, which is not theirs since their replacement role.");
+    await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
+    expect(within(panel).getByRole('button', {
+      name: "ARE YOU SURE? // Clear Reporter's escape record: no lost ship is still theirs" })).toBeVisible();
+  });
+
+  it('previews the return to the replacement role\'s lost ship for a leftover first-ship record (N13)', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain', replacementRoleId: 'doctor', replacementStatus: null,
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-12', revision: 1 } },
+    { dione: destroyed, quellon: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
+    expect(within(panel).getByRole('button', {
+      name: 'ARE YOU SURE? // Return Reporter to the escape choice for the Quellon' })).toBeVisible();
+  });
+
+  it('offers no repair for a re-roled player\'s record for their replacement role\'s lost ship (N11)', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain', replacementRoleId: 'doctor', replacementStatus: null,
+      escapeState: { status: 'pending', shipId: 'quellon', destructionEventId: 'riot-12', revision: 1 } },
+    { dione: destroyed, quellon: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    expect(within(panel).queryByRole('button', { name: 'Repair escape record' })).toBeNull();
+  });
+
+  it('shows the facilitator the last repair: when, what it did and the record it replaced (N2)', async () => {
+    const user = userEvent.setup();
+    showPlayer({ assignedRoleId: 'dione-captain',
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 },
+      escapeRepair: { requestId: 'repair-1', outcome: 'restored', shipId: 'dione',
+        replaced: '{"status":"pending","revision":"two"}', actorUid: 'gm-2', cycle: 3,
+        recordedAt: '2026-12-03T14:00:00.000Z' } }, { dione: destroyed });
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
+    expect(panel).toHaveTextContent(
+      'Escape record repaired in Cycle 3 // returned to the escape choice for the Dione. ' +
+      'Replaced record: {"status":"pending","revision":"two"}');
+    expect(within(panel).getByRole('region', { name: 'Decision attribution' }))
+      .toHaveTextContent('Decision actor // facilitator // gm-2');
+    expect(within(panel).queryByRole('button', { name: 'Repair escape record' })).toBeNull();
+  });
+});
+
+const repairCalls = () =>
+  commandTransport.calls.filter((call) => call.callable === 'repairCrewEscapeRecord').map(({ payload }) => payload);
 
 it('ignores a late Long Range receipt after the active GM instance changes', async () => {
   const user = userEvent.setup();

@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const script = 'node scripts/test-pc10-3-reconnect.emulator.mjs';
 if (await enterReconnectRow({ script, kind: 'pc10-3-reconnect' })) {
@@ -75,9 +76,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-reconnect' })) {
         await member.until('live member after ordinary join and casting', s => live(s) && s.sessionId === f.sessionId);
       }
       // Coordination opens cargo and movement. Only this disposable deadline is edited.
-      const clock = (await f.session.get()).get('turnPhase');
-      await f.session.update({ turnPhase: { ...clock, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-        openAirspaceEndsAt: new Date(Date.now() + 600_000).toISOString() } });
+      await f.session.update(endedTeamPhaseClock((await f.session.get()).data(), { openAirspaceMs: 600_000 }));
       await command(f.byRole('wing-commander'), 'beginOpenAirspacePhase', { expectedTurn: 1 });
     });
 

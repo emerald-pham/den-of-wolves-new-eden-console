@@ -4,9 +4,9 @@ import {
   pursuitDistanceForCoordinate,
   pursuitStatusForScore,
 } from '@/data/pursuit';
-import type { PursuitSiteRule } from '@/types/game';
+import type { PursuitGroupChange, PursuitSiteRule } from '@/types/game';
 import LiveChangeRegion from './LiveChangeRegion';
-import type { PursuitGroupChange } from '@/types/game';
+import { pursuitChangeReceipt } from '@/lib/pursuitReceipt';
 
 interface PursuitTrackerProps {
   readonly currentTurn: number;
@@ -31,45 +31,6 @@ interface PursuitTrackerProps {
    * The copy says "this system" and never names it.
    */
   readonly pursuitSiteRule?: PursuitSiteRule | undefined;
-}
-
-const CHANGE_CAUSES: Record<PursuitGroupChange['cause'], string> = {
-  cycle: 'cycle start',
-  jump: 'ship movement',
-  split: 'fleet split',
-};
-
-function systems(count: number): string {
-  return `${count} ${count === 1 ? 'system' : 'systems'}`;
-}
-
-/**
- * Table parity C1 (Player's Guide, Pursuit Track): +2 at each cycle start, and the change in the part's
- * distance from 0000, as the assistant facilitator would read the track's arithmetic out.
- */
-function pursuitChangeReceipt(change: PursuitGroupChange): string {
-  const parts = [`Last change // ${CHANGE_CAUSES[change.cause]}: ${change.scoreBefore} → ${change.scoreAfter}.`];
-  if (change.hold === 'ion-nebula') parts.push('No rise: your whole part of the fleet is in the Ion Nebula.');
-  if (change.hold === 'no-ship-in-play') parts.push('No change: no ship of your part of the fleet is still in play.');
-  if (change.cycleRise === 2) parts.push('+2 for the new cycle.');
-  const gained = change.distanceAfter - change.distanceBefore;
-  if (gained > 0 && change.levelFivePlanet) {
-    parts.push(`Your part of the fleet now counts ${systems(change.distanceAfter)} from 0000, up from ` +
-      `${change.distanceBefore}, but a jump into the Level 5 Planet never lowers the track.`);
-  } else if (gained > 0) {
-    parts.push(`−${gained}: your part of the fleet now counts ${systems(change.distanceAfter)} from 0000, ` +
-      `up from ${change.distanceBefore}.`);
-  } else if (gained < 0) {
-    parts.push(`+${-gained}: your part of the fleet now counts ${systems(change.distanceAfter)} from 0000, ` +
-      `down from ${change.distanceBefore}${change.shipLeftPlay
-        ? ', because a ship that counted toward it has left play.' : '.'}`);
-  }
-  const counted = change.levelFivePlanet ? 0 : -gained;
-  const unclamped = change.scoreBefore + (change.hold ? 0 : change.cycleRise + counted);
-  if (!change.hold && unclamped !== change.scoreAfter) {
-    parts.push(`The track stops at ${change.scoreAfter}.`);
-  }
-  return parts.join(' ');
 }
 
 const TRACK_SEGMENTS = Array.from({ length: MAX_PURSUIT }, (_, index) => index);
@@ -170,10 +131,13 @@ export default function PursuitTracker({
         </p>
       )}
       {hasAuthoritativeValue && emergencyWindow === undefined && pursuitScore < MAX_PURSUIT && !holding && (
-        <p className="pursuit-tracker__basis">
+        <p className="pursuit-tracker__basis" role="note" aria-label="How the pursuit track moves">
           Rises 2 each cycle and drops 1 for each system between your furthest ship and the start system
           {pursuitSiteRule === 'no-reduction' ? ', but a jump into this system does not reduce it' : ''}.
           {' '}Without jump progress it reaches 10 in {failureCountdownLabel}.
+          {/* Table parity E3 (#659): what the score brings and what 10 means. */}
+          {' '}The higher it is, the more Wolf ships join each attack. At {MAX_PURSUIT} the Wolves surround this
+          {' '}part of the fleet and the game ends in failure unless the facilitator offers an emergency jump.
         </p>
       )}
 

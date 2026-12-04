@@ -849,3 +849,237 @@ describe('Macaw deliberate dismantling', () => {
     expect(store.committedWrites).toHaveLength(writes);
   });
 });
+
+// #660: a caller with no player record learns nothing about the session's phase
+// or about any proposal, consent or inbox; the non-member refusal comes first.
+describe('permissioned dismantling refuses a non-member the same way whatever the session phase (#660)', () => {
+  type Callables = ReturnType<typeof createPermissionedDismantlingCallables>;
+  const ids = { sessionId: SESSION_ID, proposalId: PROPOSAL_ID, consentId: CONSENT_ID };
+  const calls: ReadonlyArray<readonly [string, (callables: Callables) => Promise<unknown>, string]> = [
+    ['propose', (c) => c.proposePermissionedDismantling({ ...proposeRequest(), auth: { uid: 'outsider' } }),
+      'A connected active player is required to operate this engineering craft.'],
+    ['consent', (c) => c.consentToPermissionedDismantling(consentRequest('outsider')),
+      'Only a different active player currently assigned to the target ship may consent.'],
+    ['decline', (c) => c.declinePermissionedDismantling(request('outsider', {
+      sessionId: SESSION_ID, proposalId: PROPOSAL_ID,
+    })), 'Only a different active player currently assigned to the target ship may decline.'],
+    ['revoke', (c) => c.revokePermissionedDismantlingConsent(request('outsider', ids)),
+      'Only the player who granted this consent may revoke it.'],
+    ['apply', (c) => c.applyPermissionedDismantling({ ...applyRequest(), auth: { uid: 'outsider' } }),
+      'Only the original engineering-craft proposer may apply this dismantling.'],
+  ];
+
+  it.each(['active', 'lobby', 'debrief', 'closed'].flatMap((phase) =>
+    calls.map(([name, call, message]) => [name, phase, call, message] as const)))(
+    '%s in a %s session', async (_name, phase, call, message) => {
+      const store = seededStore();
+      const callables = createPermissionedDismantlingCallables(dependencies(store));
+      await callables.proposePermissionedDismantling(proposeRequest());
+      await callables.consentToPermissionedDismantling(consentRequest());
+      store.records.get(paths().session)!.phase = phase;
+      const before = store.committedWrites.length;
+      await expect(call(callables)).rejects.toMatchObject({ code: 'permission-denied', message });
+      expect(store.committedWrites).toHaveLength(before);
+    });
+});
+
+// #660 risk review 1, N2: with no proposal, consent or inbox stored, a caller
+// with no player record still hears only its own refusal, so it cannot probe
+// whether a proposal exists.
+describe('permissioned dismantling refuses a non-member the same way with no proposal stored (#660)', () => {
+  type Callables = ReturnType<typeof createPermissionedDismantlingCallables>;
+  const ids = { sessionId: SESSION_ID, proposalId: PROPOSAL_ID, consentId: CONSENT_ID };
+  const calls: ReadonlyArray<readonly [string, (callables: Callables) => Promise<unknown>, string]> = [
+    ['propose', (c) => c.proposePermissionedDismantling({ ...proposeRequest(), auth: { uid: 'outsider' } }),
+      'A connected active player is required to operate this engineering craft.'],
+    ['consent', (c) => c.consentToPermissionedDismantling(consentRequest('outsider')),
+      'Only a different active player currently assigned to the target ship may consent.'],
+    ['decline', (c) => c.declinePermissionedDismantling(request('outsider', {
+      sessionId: SESSION_ID, proposalId: PROPOSAL_ID,
+    })), 'Only a different active player currently assigned to the target ship may decline.'],
+    ['revoke', (c) => c.revokePermissionedDismantlingConsent(request('outsider', ids)),
+      'Only the player who granted this consent may revoke it.'],
+    ['apply', (c) => c.applyPermissionedDismantling({ ...applyRequest(), auth: { uid: 'outsider' } }),
+      'Only the original engineering-craft proposer may apply this dismantling.'],
+  ];
+
+  it.each(['active', 'lobby', 'debrief', 'closed'].flatMap((phase) =>
+    calls.map(([name, call, message]) => [name, phase, call, message] as const)))(
+    '%s in a %s session', async (_name, phase, call, message) => {
+      const store = seededStore();
+      store.records.get(paths().session)!.phase = phase;
+      const callables = createPermissionedDismantlingCallables(dependencies(store));
+      await expect(call(callables)).rejects.toMatchObject({ code: 'permission-denied', message });
+      expect(store.committedWrites).toHaveLength(0);
+    });
+});
+
+// #660 risk review 1, N1: a kicked or disconnected former member is not a
+// session member, so propose, consent and decline refuse it before the
+// session's phase or any proposal, as they refuse a caller with no record.
+describe('propose, consent and decline refuse a former member before the session phase (#660)', () => {
+  type Callables = ReturnType<typeof createPermissionedDismantlingCallables>;
+  const formerPath = 'sessions/' + SESSION_ID + '/players/former';
+  const calls: ReadonlyArray<readonly [string, (callables: Callables) => Promise<unknown>, string]> = [
+    ['propose', (c) => c.proposePermissionedDismantling({ ...proposeRequest(), auth: { uid: 'former' } }),
+      'A connected active player is required to operate this engineering craft.'],
+    ['consent', (c) => c.consentToPermissionedDismantling(consentRequest('former')),
+      'Only a different active player currently assigned to the target ship may consent.'],
+    ['decline', (c) => c.declinePermissionedDismantling(request('former', {
+      sessionId: SESSION_ID, proposalId: PROPOSAL_ID,
+    })), 'Only a different active player currently assigned to the target ship may decline.'],
+  ];
+  const formerRecords: ReadonlyArray<readonly [string, Fields]> = [
+    ['kicked', { ...activePlayer('dione-captain'), kickedAt: '2026-09-30T16:00:00.000Z' }],
+    ['disconnected', { ...activePlayer('dione-captain'), connected: false }],
+  ];
+
+  it.each(['lobby', 'debrief', 'closed'].flatMap((phase) => formerRecords.flatMap(([state, record]) =>
+    calls.map(([name, call, message]) => [name, state, phase, record, call, message] as const))))(
+    '%s refuses a %s former member in a %s session', async (_name, _state, phase, record, call, message) => {
+      const store = seededStore();
+      const callables = createPermissionedDismantlingCallables(dependencies(store));
+      await callables.proposePermissionedDismantling(proposeRequest());
+      store.records.set(formerPath, record);
+      store.records.get(paths().session)!.phase = phase;
+      const before = store.committedWrites.length;
+      await expect(call(callables)).rejects.toMatchObject({ code: 'permission-denied', message });
+      expect(store.committedWrites).toHaveLength(before);
+    });
+});
+
+// #623 (capy F1): at a full table the session root is written constantly, so a
+// consent bound to the session's updatedAt went stale on any unrelated write.
+// A current session keeps a per-ship action revision; the consent is bound to
+// the target ship's own values and that revision instead.
+describe('#623 dismantling consent is bound to the target ship, not the whole session', () => {
+  function scopedStore(): FakeStore {
+    const store = seededStore();
+    const session = store.records.get(paths().session)!;
+    session.vesselActionRevisions = { dione: 3, icebreaker: 7 };
+    session.shipResources = { ...(session.shipResources as Fields),
+      icebreaker: { ore: 2, fuel: 4, food: 9, water: 9, materials: 1, securityTeams: 1 } };
+    return store;
+  }
+  function unrelatedWrite(store: FakeStore, version: string): void {
+    const session = store.records.get(paths().session)!;
+    // Another crew's action on another ship, and a presence-driven root write.
+    session.shipResources = { ...(session.shipResources as Fields),
+      icebreaker: { ore: 2, fuel: 3, food: 9, water: 9, materials: 1, securityTeams: 1 } };
+    session.vesselActionRevisions = { ...(session.vesselActionRevisions as Fields), icebreaker: 8 };
+    session.fleetTicker = { revision: version };
+    session.updatedAt = version;
+  }
+
+  it('grants consent after an unrelated session write between proposal and consent', async () => {
+    const store = scopedStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    unrelatedWrite(store, 'session-v2');
+
+    await expect(callables.consentToPermissionedDismantling(consentRequest())).resolves.toMatchObject({
+      status: 'consented', consentId: CONSENT_ID, targetRevision: 0,
+    });
+  });
+
+  it('applies after an unrelated session write between consent and apply', async () => {
+    const store = scopedStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+    unrelatedWrite(store, 'session-v2');
+
+    await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({
+      status: 'applied', targetShipId: 'dione', targetRevision: 1, materialsAfter: 8,
+    });
+  });
+
+  it('still refuses as stale after a target ship action changed the target and reverted it', async () => {
+    const store = scopedStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+    const session = store.records.get(paths().session)!;
+    // A Dione action spends fuel, a later one restores it: the values match again.
+    session.shipResources = { ...(session.shipResources as Fields),
+      dione: { ore: 0, fuel: 2, food: 13, water: 14, materials: 5, securityTeams: 2 } };
+    session.vesselActionRevisions = { ...(session.vesselActionRevisions as Fields), dione: 4 };
+    session.shipResources = { ...(session.shipResources as Fields),
+      dione: { ore: 0, fuel: 3, food: 13, water: 14, materials: 5, securityTeams: 2 } };
+    session.vesselActionRevisions = { ...(session.vesselActionRevisions as Fields), dione: 5 };
+    session.updatedAt = 'session-v3';
+    const before = store.committedWrites.length;
+
+    await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({
+      status: 'stale', expectedTargetRevision: 0, currentTargetRevision: 1,
+    });
+    expect(store.committedWrites).toHaveLength(before);
+  });
+
+  it('still refuses as stale when the target damage changed after consent', async () => {
+    const store = scopedStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+    const session = store.records.get(paths().session)!;
+    session.shipDamage = { dione: { damagedSystemIds: ['storage', 'hydroponics'], destroyed: false } };
+    session.updatedAt = 'session-v2';
+
+    await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({
+      status: 'stale', expectedTargetRevision: 0, currentTargetRevision: 1,
+    });
+  });
+});
+
+// Risk review 5, D5-2 (coordinator decision): consent to dismantle is given for
+// the cycle it was asked in. Bound to the target ship's own revision, it had
+// outlived the cycle and changes by writers that do not advance that revision.
+// A new cycle now makes the proposal and its consent stale, as a whole-session
+// write did before #623.
+describe('#623 D5-2 dismantling consent does not survive a cycle change', () => {
+  function cycleStore(): FakeStore {
+    const store = seededStore();
+    const session = store.records.get(paths().session)!;
+    session.vesselActionRevisions = { dione: 3 };
+    session.currentTurn = 1;
+    return store;
+  }
+  function nextCycle(store: FakeStore): void {
+    const session = store.records.get(paths().session)!;
+    session.currentTurn = 2;
+    session.updatedAt = 'session-cycle-2';
+  }
+
+  it('refuses consent after the cycle changed since the proposal', async () => {
+    const store = cycleStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    nextCycle(store);
+
+    await expect(callables.consentToPermissionedDismantling(consentRequest()))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+  });
+
+  it('returns stale for an apply after the cycle changed since the consent, writing nothing', async () => {
+    const store = cycleStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+    nextCycle(store);
+    const before = store.committedWrites.length;
+
+    await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({
+      status: 'stale', expectedTargetRevision: 0, currentTargetRevision: 1,
+    });
+    expect(store.committedWrites).toHaveLength(before);
+  });
+
+  it('still applies within the same cycle', async () => {
+    const store = cycleStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+
+    await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({ status: 'applied' });
+  });
+});

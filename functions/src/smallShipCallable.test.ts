@@ -1162,3 +1162,96 @@ it('tags a small craft\'s Press entry with the ship it is docked at (#654)', asy
   expect(pressWrites).toHaveLength(1);
   expect(pressWrites[0]?.[1]).toMatchObject({ vesselId: 'gorgoneion', audienceShipId: 'aegis' });
 });
+
+// #660: a caller with no player record learns nothing about the session's
+// small-ship mode, stored craft state or active hosts; the membership refusal comes first.
+describe('setSmallShipDocking refuses a non-member before the session\'s mode or craft state (#660)', () => {
+  beforeEach(() => {
+    const base = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (path: string) => path === 'sessions/s1/players/outsider'
+      ? snapshot({}, false)
+      : base(path));
+  });
+
+  const cases: ReadonlyArray<readonly [string, () => void, Readonly<Record<string, unknown>>]> = [
+    ['an enabled craft', () => undefined, {}],
+    ['the expansion Capybara mode', () => { mock.session.expansion = 'capybara'; }, { smallShipId: 'capybara-small' }],
+    ['a disabled base Capybara', () => { mock.session.capybaraEnabled = false; }, { smallShipId: 'capybara-small' }],
+    ['malformed stored craft state', () => {
+      mock.session.smallShipStates = { gorgoneion: { ...emptySmallShipState('gorgoneion'), population: 'spoofed' } };
+    }, {}],
+    ['a host that is not active', () => undefined, { hostShipId: 'dione' }],
+  ];
+  it.each(cases)('during %s', async (_label, arrange, patch) => {
+    arrange();
+    await expect(setSmallShipDocking.run(request({
+      ...dockingBase, requestId: 'dock-outsider', ...patch,
+    }, 'outsider'))).rejects.toMatchObject({ code: 'permission-denied', message: 'Join the session first.' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+});
+
+// #623: the vessel action revisions the committed session write leaves stored.
+function storedVesselRevisions(seed: Record<string, number>): Record<string, number> {
+  const stored = { ...seed };
+  for (const [path, patch] of mock.update.mock.calls as Array<[string, Record<string, unknown>]>) {
+    if (path !== 'sessions/s1') continue;
+    if (patch.vesselActionRevisions && typeof patch.vesselActionRevisions === 'object') {
+      Object.assign(stored, patch.vesselActionRevisions);
+    }
+    for (const [key, value] of Object.entries(patch)) {
+      if (key.startsWith('vesselActionRevisions.')) stored[key.slice('vesselActionRevisions.'.length)] = value as number;
+    }
+  }
+  return stored;
+}
+
+it('advances the vessel action revision of the small craft\'s host ship only (#623)', async () => {
+  const baseState = emptySmallShipState('capybara-small', 'aegis');
+  const revisions = { aegis: 4, dione: 9 };
+  mock.session = {
+    activeVesselIds: ['aegis', 'dione'], phase: 'active', currentTurn: 1,
+    turnPhase: { turn: 1, airspace: { state: 'restricted' } },
+    expansion: 'base', capybaraEnabled: true,
+    shipResources: {
+      aegis: { ore: 0, fuel: 4, food: 3, water: 2, materials: 1, securityTeams: 2 },
+      dione: { ore: 0, fuel: 3, food: 2, water: 4, materials: 0, securityTeams: 2 },
+    },
+    smallShipStates: { 'capybara-small': {
+      ...baseState,
+      cycle: { ...baseState.cycle, step: 5, revision: 5, turn: 1, charges: ['water-reclimator', 'hydroponics'] },
+    } },
+    vesselActionRevisions: revisions,
+  };
+  await expect(runSmallShipMaintenance.run(request({
+    ...maintenanceBase, smallShipId: 'capybara-small', action: 'production',
+    expectedRevision: 5, requestId: 'capybara-small-vessel-revision', productionConsoleId: 'water-reclimator',
+  }))).resolves.toMatchObject({ status: 'committed', result: { hostResources: { water: 6 } } });
+  expect(storedVesselRevisions(revisions)).toEqual({ aegis: 5, dione: 9 });
+});
+
+it('advances the vessel action revision of the Additional Labour target ship only (#623)', async () => {
+  const revisions = { aegis: 9, dione: 4 };
+  mock.session = {
+    activeVesselIds: ['aegis', 'dione'], phase: 'active', currentTurn: 1,
+    turnPhase: { turn: 1, airspace: { state: 'lifted' } },
+    shipResources: {
+      aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 },
+      dione: { ore: 0, fuel: 3, food: 2, water: 4, materials: 0, securityTeams: 2 },
+    },
+    shipDamage: {},
+    smallShipStates: { vulcan: {
+      ...emptySmallShipState('vulcan', 'aegis'),
+      cycle: { step: 5, revision: 0, turn: 1, results: {}, charges: ['additional-labour-1', 'additional-labour-2'] },
+    } },
+    maintenanceCycles: { dione: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] } },
+    vesselActionRevisions: revisions,
+  };
+  await expect(runVulcanAdditionalLabour.run(request({
+    sessionId: 's1', requestId: 'vulcan-labour-vessel-revision', instanceId: 'gm1',
+    expectedRevision: 0, targetExpectedRevision: 0,
+    sourceConsoleId: 'additional-labour-1', targetShipId: 'dione', targetConsoleId: 'hydroponics',
+  }))).resolves.toMatchObject({ status: 'committed', targetShipId: 'dione' });
+  expect(storedVesselRevisions(revisions)).toEqual({ aegis: 9, dione: 5 });
+});

@@ -11,7 +11,7 @@ The versioned budgets live in
 | Surface | Budget |
 | --- | ---: |
 | Complete application JavaScript, raw | 1,850,458 bytes |
-| Complete application JavaScript, gzip | 491,219 bytes |
+| Complete application JavaScript, gzip | 496,370 bytes |
 | Largest JavaScript chunk | 512,000 bytes |
 | Landing startup, p95 of five cold contexts | 2,500 ms |
 | Role Select startup from a cached session, p95 of five cold contexts | 2,500 ms |
@@ -380,3 +380,36 @@ emitted CSS identical to main. The limit sat inside the range a single revision
 produces across the runner pool, so it could fail a correct commit. A future
 calibration should either pin the runner hardware or gate on a statistic that
 does not depend on it.
+
+Baseline version 24 raises only the landing gzip JavaScript ceiling, from
+491,219 to 494,632 bytes, for the batch D (0.5.94) player-facing copy and
+code. The 0.5.94 release candidate `2c94fa3d7` measured 493,132 gzip bytes,
+1,913 over version 23, and the #617 notice repair head on
+`ticket/617-notice-cap` measured 493,130 gzip bytes and 1,820,258 raw bytes
+across 34 landing chunks. The new ceiling is 1,500 bytes above the higher of
+the two. The growth is new code in the landing graph, such as the Jump Drive
+console changes and the escape-record repair notice on the eagerly loaded
+escape route; batch D adds no static import of a lazily loaded module. The raw
+ceiling still holds, 30,200 bytes clear, and stays at 1,850,458 bytes. The
+largest chunk, startup, render-update and mobile-frame budgets are unchanged.
+These are local Node 22.12 Chromium measurements, not CI-host or production
+telemetry.
+
+Baseline version 25 raises only the landing gzip JavaScript ceiling, from
+494,632 to 496,370 bytes, because version 24 was calibrated on a local machine
+and the CI host measures the same bundle larger. GitHub Actions run
+`47303591244` (Node 22.23.5 on Linux) measured 494,870 gzip bytes for the
+0.5.94 release head `4348390c4` and failed version 24. The same head built
+locally (Node 22.12 on macOS) measures 494,397 gzip bytes and 1,823,627 raw
+bytes across 34 landing chunks, both with `VITE_CASTING_ENABLED=1`, as CI
+builds, and without it: the flag reaches only the casting entry, not the
+landing graph. The 473-byte gap is the host's gzip, not different JavaScript.
+The component harness bundle has the same content hash and raw size (1,253.65
+kB) on both hosts, yet gzips to 328.69 kB on CI and 327.29 kB locally. The new
+ceiling is 1,500 bytes above the CI-host measurement, the same margin as
+version 24. The raw ceiling stays at 1,850,458 bytes, 26,831 bytes clear, and
+the largest chunk, startup, render-update and mobile-frame budgets are
+unchanged. From now on, a calibration builds with `VITE_CASTING_ENABLED=1`, as
+CI does, and takes its gzip figure from the CI host: the failing assertion or
+the `render-performance-p637` artifact. A local gzip reading runs about 0.1%
+low.

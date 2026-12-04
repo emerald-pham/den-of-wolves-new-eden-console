@@ -140,6 +140,42 @@ describe('Wolf range contact guidance DTO', () => {
     ],
   };
 
+  // #659 E4: the operator's view carries each weapon's profile and why a Battle Sheet weapon is not offered.
+  it('keeps each weapon\'s dice profile and the reasons a Battle Sheet weapon is not offered (#659 E4)', async () => {
+    const pendingMedium = {
+      type: 'wolf-range-action-choice-view', sessionId: 's1', turn: 1, revision: 9,
+      currentStep: 'medium-range', range: 'medium-range', choiceStatus: 'pending', deadlineAt: '2026-10-03T12:10:00.000Z',
+      eligibleActions: [{ actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers',
+        range: 'medium-range', dice: { count: 4, successAt: 5, damagePerHit: 1 }, maxTargets: 4 }],
+      unavailableWeapons: [{ sourceId: 'aegis-point-defence-lasers', reason: 'uncharged' }],
+      hitSlots: [], contacts: [{ contactId: 'contact-1', targetShipId: 'aegis', available: true }],
+    };
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: pendingMedium }));
+    await expect(getWolfRangeActionChoice()).resolves.toMatchObject({
+      eligibleActions: [{ actionId: 'aegis-missile-launchers-medium', sourceId: 'aegis-missile-launchers',
+        range: 'medium-range', dice: { count: 4, successAt: 5, damagePerHit: 1 }, maxTargets: 4 }],
+      unavailableWeapons: [{ sourceId: 'aegis-point-defence-lasers', reason: 'uncharged' }],
+    });
+
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: { ...pendingMedium,
+      eligibleActions: [{ ...pendingMedium.eligibleActions[0], dice: { count: 4, successAt: 5, damagePerHit: 1, rolls: [6] } }] } }));
+    await expect(getWolfRangeActionChoice()).rejects.toThrow(/invalid Wolf range choice view/i);
+  });
+
+  // Batch D risk review 3, F2: a newer server may add a top-level field to the
+  // range view before this tab reloads. The tab drops it and keeps the choice
+  // open, instead of refusing the whole view; known fields keep their exact checks.
+  it('drops an unknown top-level field from a newer server and keeps the choice (F2)', async () => {
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: { ...shortAssignmentView, futureHint: 'reload' } }));
+    const view = await getWolfRangeActionChoice();
+    expect(view).toMatchObject({ range: 'short-range', choiceStatus: 'targets-required' });
+    expect(view).not.toHaveProperty('futureHint');
+
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: { ...shortAssignmentView, futureHint: 'reload',
+      hitSlots: [{ actionId: 'highwall-short-range', count: 1, damagePerHit: 3, rolls: [5] }] } }));
+    await expect(getWolfRangeActionChoice()).rejects.toThrow(/invalid Wolf range choice view/i);
+  });
+
   it('accepts public damage guidance for Wing-first Short assignments', async () => {
     const callable = callableReturning({ data: shortAssignmentView });
     vi.mocked(httpsCallable).mockReturnValue(callable);
@@ -4849,6 +4885,28 @@ it('sends one ordered counter batch and applies only the server-confirmed amount
   expect(result).toMatchObject({ amount: 8, alertRaised: false, revision: 1, idempotencyKey: expect.any(String) });
 });
 
+// #620: the facilitator's public note travels with the ruling only when one was written.
+it('sends the facilitator\'s public note with a counter batch only when one is written', async () => {
+  useSessionStore.getState().setIdentity({
+    ...session,
+    shipResources: { dione: { ore: 0, fuel: 6, food: 0, water: 0, materials: 0, securityTeams: 0 } },
+  }, { ...player, role: 'gm' });
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance({
+    id: 'gm1', sessionId: 's1', uid: 'u1', name: 'GM', deviceLabel: 'Test', claimedAt: 'now',
+  });
+  const call = Object.assign(vi.fn(async (payload: Record<string, unknown>) =>
+    counterBatchResponse(payload, { amount: 5, appliedSteps: [-1] })), { stream: vi.fn() });
+  vi.mocked(httpsCallable).mockReturnValue(call as never);
+
+  await applyShipCounterSteps('dione', { counter: 'resource', resourceId: 'fuel' }, [-1], 'A coolant leak.');
+  expect(call).toHaveBeenLastCalledWith(expect.objectContaining({ publicNote: 'A coolant leak.' }));
+
+  await applyShipCounterSteps('dione', { counter: 'resource', resourceId: 'fuel' }, [-1]);
+  expect(call.mock.lastCall?.[0]).not.toHaveProperty('publicNote');
+});
+
 it.each([
   ['resource', { counter: 'resource', resourceId: 'fuel' } as const, 7],
   ['unrest', { counter: 'unrest' } as const, 8],
@@ -5726,6 +5784,32 @@ describe('Commissar authority refresh ownership', () => {
       }
     },
   );
+
+  it('keeps the unrest and survivors the refreshed captain view was consented at (#623 R-N4)', async () => {
+    useSessionStore.getState().setMe({
+      ...useSessionStore.getState().me!, replacementRoleId: null, activeConsoleRoleId: 'admiral',
+    });
+    const projection = {
+      type: 'commissar-purge-authority', sessionId: 's1', role: 'captain', revision: 4,
+      captainRoleId: 'admiral', shipId: 'aegis', consented: true, consentTurn: 1,
+      consentVesselRevision: 0, consentUnrest: 2, consentSurvivors: 3000, usedThisTurn: false,
+    };
+    vi.mocked(httpsCallable).mockReturnValue(Object.assign(vi.fn(async () => ({ data: projection })), { stream: vi.fn() }));
+    await expect(refreshCommissarPurgeAuthority()).resolves.toMatchObject({
+      role: 'captain', consentVesselRevision: 0, consentUnrest: 2, consentSurvivors: 3000,
+    });
+  });
+
+  it('keeps the unrest and survivors the refreshed Commissar view was consented at (#623)', async () => {
+    const projection = {
+      type: 'commissar-purge-authority', sessionId: 's1', role: 'commissar', revision: 4, ledger: {},
+      consents: { aegis: { turn: 1, captainRoleId: 'admiral', vesselRevision: 0, unrest: 2, survivors: 3000 } },
+    };
+    vi.mocked(httpsCallable).mockReturnValue(Object.assign(vi.fn(async () => ({ data: projection })), { stream: vi.fn() }));
+    await expect(refreshCommissarPurgeAuthority()).resolves.toMatchObject({
+      consents: { aegis: { turn: 1, captainRoleId: 'admiral', vesselRevision: 0, unrest: 2, survivors: 3000 } },
+    });
+  });
 });
 
 

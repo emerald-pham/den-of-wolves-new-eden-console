@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 import {createPc07AuthenticatedSession} from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 const f=await createPc07AuthenticatedSession('PC07 authenticated airspace boundaries');
 const{db,session,sessionId,call,ok,gm,instanceId}=f;
 const wing=f.byRole('wing-commander'),crew=f.byRole('icebreaker-miner');
@@ -12,8 +13,7 @@ try{
  await denied(wing,'requestShuttleDeparture',departure);
  await denied(wing,'beginOpenAirspacePhase',{sessionId,expectedTurn:1});
  // Accelerate this disposable emulator clock only; gameplay commands remain normal Auth/HTTP.
- const phase=(await session.get()).get('turnPhase');
- await session.update({turnPhase:{...phase,teamPhaseEndsAt:new Date(Date.now()-1000).toISOString(),openAirspaceEndsAt:new Date(Date.now()+600000).toISOString()}});
+ await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 600000 }));
  const [a,b]=await Promise.all([call(wing,'beginOpenAirspacePhase',{sessionId,expectedTurn:1}),call(crew,'beginOpenAirspacePhase',{sessionId,expectedTurn:1})]);
  assert.equal(ok(a,'open').turnPhase.airspace.state,'lifted');assert.equal(ok(b,'competing open').turnPhase.airspace.state,'lifted');
  const opened=await db.collection(`sessions/${sessionId}/events`).where('type','==','airspace-opened').get();assert.equal(opened.size,1);

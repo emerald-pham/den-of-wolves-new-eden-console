@@ -98,6 +98,17 @@
   .primary-status__field:nth-child(odd) {
     border-inline-start: 0;
   }
+
+  /* On a phone at 200% text the readout keeps whole words (FACILITATOR,
+     AUTHORITY): the field inset stops at its default-text size and the value
+     at 4.5vw, above its default size on any phone (ticket 617). */
+  .primary-status__field {
+    padding-inline: min(0.5rem, 8px);
+  }
+
+  .primary-status__field dd {
+    font-size: min(0.7rem, 4.5vw);
+  }
 }
 
 @media (max-height: 42rem) and (min-width: 48.01rem) {

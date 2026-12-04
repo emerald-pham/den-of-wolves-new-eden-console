@@ -204,6 +204,22 @@ it('lets the GM reassign a replacement holder after the holder leaves a destroye
   );
 });
 
+// Review 8 N5 (#620): the refusal leads the facilitator to the repair that fixes it.
+it('refuses a replacement over an unreadable escape record, naming the facilitator\'s repair', async () => {
+  mock.session.activeVesselIds = ['aegis', 'dione'];
+  mock.target = { ...mock.target, replacementRoleId: 'vip-host', activeConsoleRoleId: null,
+    escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'damage-destroyed-dione', revision: 'two' } };
+  mock.players = [{ id: 'gm-1', fields: mock.actor }, { id: 'player-1', fields: mock.target }];
+  mock.eligibility = { eligible: true, reason: 'dead', revision: 1 };
+
+  await expect(assignReplacementRole.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'replacement-unreadable-escape',
+    targetUid: 'player-1', replacementRoleId: 'wolf-commander', expectedRevision: 1, expectedSetupRevision: 4,
+  }))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: expect.stringMatching(/escape record cannot be read.*Repair escape record/) });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('does not reassign an escaped replacement holder back onto the destroyed vessel', async () => {
   mock.session.activeVesselIds = ['aegis', 'dione'];
   mock.target = {

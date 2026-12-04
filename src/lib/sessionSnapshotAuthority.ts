@@ -247,6 +247,7 @@ function sessionLifecycleCursor(
 function acceptsSessionLifecycleSnapshot(
   previous: SessionLifecycleCursor | undefined,
   next: SessionLifecycleCursor,
+  confirmedCurrentRead = false,
 ): boolean {
   if (!previous) return true;
 
@@ -258,7 +259,13 @@ function acceptsSessionLifecycleSnapshot(
     return false;
   }
   if (next.currentTurn < previous.currentTurn) return false;
-  if (next.currentTurn === previous.currentTurn && previous.phaseRevision !== undefined &&
+  // A read the server answered after the accepted snapshot is current by
+  // construction, so a lower same-cycle revision or airspace in it is the
+  // server's own state (a clock moved without its turn entity, #623 S13), not a
+  // delayed snapshot. Accept it rather than refusing every snapshot until the
+  // cycle ends; the cycle and the phase-transition rules still apply.
+  const sameCycleOrderApplies = !confirmedCurrentRead;
+  if (sameCycleOrderApplies && next.currentTurn === previous.currentTurn && previous.phaseRevision !== undefined &&
       next.phaseRevision !== undefined && next.phaseRevision < previous.phaseRevision) return false;
 
   if (previous.phase && next.phase && previous.phase !== next.phase) {
@@ -278,7 +285,7 @@ function acceptsSessionLifecycleSnapshot(
   // the canonical phase revision. Legacy/malformed clocks still cannot reopen
   // an earlier Team projection solely because their timestamp changed.
   if (
-    next.currentTurn === previous.currentTurn &&
+    sameCycleOrderApplies && next.currentTurn === previous.currentTurn &&
     previous.phase === 'active' && next.phase === 'active' &&
     previous.airspaceState !== undefined && next.airspaceState !== undefined &&
     next.airspaceState < previous.airspaceState &&
@@ -289,13 +296,18 @@ function acceptsSessionLifecycleSnapshot(
   return true;
 }
 
-/** Accept a session payload while preserving lifecycle monotonicity. */
+/**
+ * Accept a session payload while preserving lifecycle monotonicity.
+ * `confirmedCurrentRead` marks a server read that began after the last accepted
+ * payload (the member feed's serialized read or a listener confirmation read).
+ */
 export function acceptServerSessionAuthority(
   authority: SessionSnapshotAuthority,
   session: GameSession,
   cursor: ServerAuthorityCursor | undefined,
   allowEqualCursor = false,
   allowUnversioned = false,
+  confirmedCurrentRead = false,
 ): boolean {
   if (!acceptsServerAuthorityCursor(
     authority.hasServerSessionAuthority,
@@ -305,7 +317,7 @@ export function acceptServerSessionAuthority(
     allowUnversioned,
   )) return false;
   const nextLifecycle = sessionLifecycleCursor(session, authority.latestSessionLifecycle);
-  if (!acceptsSessionLifecycleSnapshot(authority.latestSessionLifecycle, nextLifecycle)) return false;
+  if (!acceptsSessionLifecycleSnapshot(authority.latestSessionLifecycle, nextLifecycle, confirmedCurrentRead)) return false;
   authority.hasServerSessionAuthority = true;
   authority.authorityVersion = sessionSnapshotAuthorityVersion(authority) + 1;
   authority.latestSessionLifecycle = nextLifecycle;

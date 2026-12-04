@@ -222,3 +222,56 @@ it('expires a queued action held long after the connection returned', async () =
   expect(grievanceCalls().filter(({ data }) => data.requestId === 'req-grievance-6')).toEqual([]);
   expect(useSessionStore.getState().pendingCommands).toEqual([]);
 });
+
+// #620 (from #616): the facilitator's queued text commands have a form too. An
+// expired one returns what the facilitator typed to that form, never sent, and
+// the notice names the command and the form.
+it.each([
+  {
+    kind: 'setFacilitatorCensusNote', label: 'census note', form: 'census note form', scope: 'census-note:u2',
+    payload: { targetUid: 'u2', note: 'Watch the transfer window' },
+    draft: { note: 'Watch the transfer window' },
+  },
+  {
+    kind: 'authorFacilitatorRuleCall', label: 'rule call', form: 'rule call form', scope: 'rule-call',
+    payload: { ambiguity: 'Docking first?', source: 'Facilitator reference', decision: 'Printed state.',
+      audience: 'selected-player', recipientUid: 'u2' },
+    draft: { ambiguity: 'Docking first?', source: 'Facilitator reference', decision: 'Printed state.',
+      audience: 'selected-player', recipientUid: 'u2' },
+  },
+  {
+    kind: 'deliverWolfCultIntelligence', label: 'Wolf Cult intelligence', form: 'Wolf Cult intelligence form',
+    scope: 'wolf-cult-intelligence',
+    payload: { fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid: 'u3', codeWord: 'NIGHTFALL' },
+    draft: { fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid: 'u3', codeWord: 'NIGHTFALL' },
+  },
+  {
+    kind: 'authorArbourVision', label: 'Arbour vision', form: 'Arbour vision form', scope: 'arbour-vision',
+    payload: { targetUid: 'u2', kind: 'danger', text: 'There is danger at the relay.' },
+    draft: { targetUid: 'u2', kind: 'danger', text: 'There is danger at the relay.' },
+  },
+] as const)('returns an expired queued $label to the facilitator\'s form and says so (#620)', async (
+  { kind, label, form, scope, payload, draft },
+) => {
+  const sessionId = `expiry-facilitator-${kind}`;
+  const own = { ...session, id: sessionId };
+  const ownMember = { ...member, sessionId };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  useSessionStore.getState().enqueueCommand({
+    id: `facilitator-${kind}`, kind,
+    payload: { sessionId, instanceId: 'local-1', requestId: `req-${kind}`, expectedRevision: 3, ...payload },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  } as Parameters<ReturnType<typeof useSessionStore.getState>['enqueueCommand']>[0]);
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  vi.advanceTimersByTime(20_000);
+  server.handlers.resumeSession = () => ({ session: { ...own, updatedAt: new Date().toISOString() }, player: ownMember });
+  await connectAutomatically();
+
+  expect(server.calls.filter(({ name }) => name === kind)).toEqual([]);
+  expect(readSessionDraft({ kind: 'facilitator-text-draft', sessionId, uid: ownMember.uid, scope },
+    (value) => value)).toEqual(draft);
+  expect(useSessionStore.getState().communicationError?.message)
+    .toBe(`Your queued ${label} expired before the connection returned and was not sent. Its text is back in the ${form}; review the live state and send it again if it is still needed.`);
+});

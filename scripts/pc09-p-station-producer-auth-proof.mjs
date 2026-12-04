@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createRequire } from 'node:module';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const evidencePath = process.env.PC09_P_PRODUCER_EVIDENCE_PATH;
 assert.ok(evidencePath, 'Set an external evidence path for this disposable authenticated proof.');
@@ -89,12 +90,7 @@ async function maintenanceCycleOne() {
 
 async function openAirspaceCycleOne() {
   const { session, byRole } = fixture;
-  const phase = (await session.get()).get('turnPhase');
-  await session.update({ turnPhase: {
-    ...phase,
-    teamPhaseEndsAt: new Date(Date.now() - 1_000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 10 * 60_000).toISOString(),
-  } });
+  await session.update(endedTeamPhaseClock((await session.get()).data(), { openAirspaceMs: 10 * 60_000 }));
   await accepted(byRole('wing-commander'), 'beginOpenAirspacePhase', { expectedTurn: 1 });
 }
 

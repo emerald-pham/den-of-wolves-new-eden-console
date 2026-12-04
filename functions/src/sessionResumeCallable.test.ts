@@ -206,6 +206,8 @@ function prepareResume(
       return snapshot(marker && typeof marker === 'object' ? marker as Record<string, unknown> : {}, marker !== undefined);
     }
     if (path === 'sessions/s1/serverState/voyage33Movement') return snapshot({}, false);
+    // #623 D5-1: an active member read also digests its own part's candidate state.
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
     throw new Error('Unexpected read: ' + path);
   });
   return { playerData, sessionData };

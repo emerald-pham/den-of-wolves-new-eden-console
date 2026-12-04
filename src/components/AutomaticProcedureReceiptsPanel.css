@@ -19,11 +19,12 @@
   padding-top: 1rem;
 }
 
-/* An audience heading labels structure, so it is amber, set above the receipt titles. */
+/* An audience heading labels structure, so it is amber, set above the receipt titles
+   and a step below the panel title (ticket 617). */
 .automatic-receipts-panel .automatic-receipts-panel__group > h4 {
   margin: 0 0 0.5rem;
   color: var(--cic-amber);
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
@@ -86,6 +87,15 @@
 @media (max-width: 480px) {
   .automatic-receipts-panel__receipt dl > div {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* On a phone at 200% text the audience headings keep whole words
+   (PROCEDURES, FACILITATOR): they stop at 4.5vw, above their default size on
+   any phone (ticket 617). */
+@media (max-width: 42rem) {
+  .automatic-receipts-panel .automatic-receipts-panel__group > h4 {
+    font-size: min(0.75rem, 4.5vw);
   }
 }
 

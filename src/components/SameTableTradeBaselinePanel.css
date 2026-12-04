@@ -150,3 +150,14 @@
     animation: none;
   }
 }
+
+/* Ticket 617: on a phone at 200% text the panel's inset stops at its default-text size,
+   and its heading (TABLETOP, BASELINE) and count labels (MATERIALS) stop where their
+   longest word fits in SF Mono; each vw value is at least the rem size on a 320px phone. */
+@media (max-width: 42rem) {
+  .same-table-trade-baseline { padding: clamp(min(0.8rem, 12.8px), 2vw, min(1.1rem, 17.6px)); }
+  .same-table-trade-baseline h2 { font-size: min(0.9rem, 7vw); }
+  .same-table-trade-baseline__target-field > label,
+  .same-table-trade-baseline__count-field > label { font-size: min(0.68rem, 4vw); }
+  .same-table-trade-baseline__count-grid { gap: min(0.7rem, 11.2px); }
+}

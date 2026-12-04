@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -440,6 +440,36 @@ it('shows same-table trading from an active replacement role station', async () 
   });
 });
 
+// Table parity E3 (#659): while the facilitator rules on the pursuit emergency,
+// the ship's own tracker must not already read game over.
+it('holds this part\'s pursuit tracker at the facilitator\'s emergency decision', () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 5,
+    playerDiscovery: {
+      groupId: 'fleet-1', shipId: 'capybara', currentCoordinate: '0000',
+      knownCoordinates: ['0000'], knownSystems: { 'system-01': '0000' },
+      pursuitDistance: 0, pursuitValue: 10, navigationLogs: [], revision: 1,
+    },
+    pursuitEmergencyWindow: {
+      type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 5,
+      openedAt: { seconds: 0, nanoseconds: 0 } as never,
+    },
+  });
+
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara']}>
+      <Routes><Route path="/ships/:shipId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('DECISION PENDING // EMERGENCY JUMP');
+  expect(tracker).not.toHaveTextContent('GAME OVER');
+});
+
 it('places the pursuit tracker beneath shipboard DRADIS and uses this ship position', () => {
   const activeSession = useSessionStore.getState().session;
   if (!activeSession) throw new Error('Expected the test session.');
@@ -709,20 +739,119 @@ it('tracks civil unrest read-only under census with the resource visual language
   expect(adjustShipUnrest).not.toHaveBeenCalled();
 });
 
-it('breaks the unrest dial when the authoritative value is above seven', () => {
+// #620 (table parity C4): a facilitator's public note on a counter ruling is read beside that
+// counter for the ruling's cycle; an earlier cycle's note and a hidden census show none.
+it('reads the facilitator\'s public note beside the counter it rules on, for this cycle only', () => {
   const session = useSessionStore.getState().session;
   if (!session) throw new Error('Expected the test session.');
-  useSessionStore.getState().setSession({ ...session, shipUnrest: { capybara: 8 } });
+  useSessionStore.getState().setSession({
+    ...session,
+    currentTurn: 3,
+    shipUnrest: { capybara: 4 },
+    shipCounterRulingNotes: { capybara: {
+      unrest: { counter: 'unrest', change: 1, note: 'Shore leave was cancelled.', cycle: 3 },
+      fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'An old leak.', cycle: 2 },
+    } },
+  });
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara/roles/capybara-captain']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const census = screen.getByRole('region', { name: 'Capybara census' });
+  expect(within(census).getByRole('note', { name: 'Facilitator ruling on Civil Unrest' }))
+    .toHaveTextContent('Facilitator: Civil Unrest +1 — Shore leave was cancelled.');
+  expect(within(screen.getByRole('region', { name: 'Capybara resource stores' }))
+    .queryByRole('note')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Hide unrest and population' }));
+  expect(within(census).queryByRole('note')).not.toBeInTheDocument();
+});
+
+// #620 review-2 S1: a population ruling is stored as the survivors it moved, so the crew reads
+// that figure in the same grouped form as the survivor track, not a bare step count.
+it('reads a facilitator population note as the survivors the ruling moved', () => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...session,
+    currentTurn: 3,
+    shipSurvivors: { capybara: 18_500 },
+    shipCounterRulingNotes: { capybara: {
+      population: { counter: 'population', change: -1500, note: 'The infirmary was overrun.', cycle: 3 },
+    } },
+  });
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara/roles/capybara-captain']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  expect(within(screen.getByRole('region', { name: 'Capybara census' }))
+    .getByRole('note', { name: 'Facilitator ruling on Survivor Population' }))
+    .toHaveTextContent('Facilitator: Survivor Population −1,500 survivors — The infirmary was overrun.');
+});
+
+// Table parity E1 (#659): at unrest 8 the server refuses every ship action as a
+// mutiny, so the census must say so and name the way out, never "nominal".
+it('breaks the unrest dial into a mutiny notice when the authoritative value is above seven', () => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...session,
+    shipUnrest: { capybara: 8 },
+    shipMutinies: { capybara: { status: 'active', revision: 1, triggerUnrest: 8, triggeredAt: '2026-12-03T00:00:00.000Z' } },
+  });
   const { container } = render(
     <MemoryRouter initialEntries={['/ships/capybara']}>
       <Routes><Route path="/ships/:shipId" element={<ShipConsole />} /></Routes>
     </MemoryRouter>,
   );
 
-  expect(screen.getByRole('region', { name: 'Capybara census' })).toHaveTextContent(
-    /unrest telemetry failure.*exceeds rated maximum.*console functions nominal/i,
-  );
+  const census = screen.getByRole('region', { name: 'Capybara census' });
+  const notice = within(census).getByRole('status', { name: 'Capybara mutiny' });
+  expect(notice).toHaveTextContent(/mutiny.*unrest 8/i);
+  expect(notice).toHaveTextContent(/this ship can.t act until the facilitator installs a new captain/i);
+  expect(census).not.toHaveTextContent(/console functions nominal/i);
   expect(container.querySelector('.ship-console')).toHaveAttribute('data-unrest-critical', 'true');
+});
+
+it('reads unrest 8 as a mutiny before the server has written the mutiny record', () => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...session, shipUnrest: { capybara: 9 } });
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara']}>
+      <Routes><Route path="/ships/:shipId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  expect(screen.getByRole('status', { name: 'Capybara mutiny' }))
+    .toHaveTextContent(/can.t act until the facilitator installs a new captain/i);
+});
+
+it('says a new captain holds command when unrest stays above seven after a recovered mutiny', () => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...session,
+    shipUnrest: { capybara: 9 },
+    shipMutinies: { capybara: {
+      status: 'resolved', revision: 2, triggerUnrest: 10, triggeredAt: '2026-12-03T00:00:00.000Z',
+      reduction: 1, recoveredAt: '2026-12-03T00:10:00.000Z',
+    } },
+  });
+  render(
+    <MemoryRouter initialEntries={['/ships/capybara']}>
+      <Routes><Route path="/ships/:shipId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  const census = screen.getByRole('region', { name: 'Capybara census' });
+  expect(within(census).queryByRole('status', { name: 'Capybara mutiny' })).not.toBeInTheDocument();
+  expect(census).toHaveTextContent(/new captain.*any further rise in unrest starts a new mutiny/i);
+  expect(census).not.toHaveTextContent(/console functions nominal/i);
 });
 
 it('shows Dione docking history with the SNN shuttle and its shuttleport', () => {

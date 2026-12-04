@@ -1351,6 +1351,76 @@ describe('dealPrivateInitialCards', () => {
     expect(mock.update).not.toHaveBeenCalled();
   });
 
+  // #620 risk review 7 (coordinator ruling): a merged lineage gets exactly what
+  // an unsplit fleet would, whatever group number survives and whenever a
+  // partition was confirmed.
+  it('refuses a second mission at a site a part absorbed into this group already started (#620, D7-S2)', async () => {
+    mock.fleetGroups[0]!.fields.mergedGroupIds = ['fleet-2'];
+    mock.missionStartSnapshots['arrival-fleet-2-A-5143'] = { type: 'away-mission-start-snapshot' };
+    await expect(dealPrivateInitialCards.run(request(command))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a site the parent fleet had played before this part split off (#620, D7R-N1)', async () => {
+    mock.fleetGroups[0]!.fields.inheritedMissionStartIds = ['arrival-fleet-3-A-5143'];
+    mock.missionStartSnapshots['arrival-fleet-3-A-5143'] = { type: 'away-mission-start-snapshot' };
+    await expect(dealPrivateInitialCards.run(request(command))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('deals a site that only a group outside this lineage started (#620, D7-S2)', async () => {
+    mock.fleetGroups[0]!.fields.mergedGroupIds = ['fleet-2'];
+    mock.missionStartSnapshots['arrival-fleet-3-A-5143'] = { type: 'away-mission-start-snapshot' };
+    await expect(dealPrivateInitialCards.run(request(command))).resolves.toMatchObject({ status: 'committed' });
+  });
+
+  describe('one Unstable Star attempt per cycle across a merged lineage (#620, D7-S1)', () => {
+    const older = {
+      ...defaultOpportunity,
+      id: 'arrival-fleet-1-A-8378-cycle-3', coordinate: '8378', siteCode: 'J',
+      sourceShipId: 'aegis', sourceTransitionId: 'jump-entry-3', sourceCycle: 3,
+    };
+    const atCycle4 = () => {
+      mock.fleetGroups[0]!.fields.mergedGroupIds = ['fleet-2'];
+      mock.missionOpportunities = { [older.id]: older };
+      mock.navigationState.shipGalacticCoordinates = Object.fromEntries(
+        activeVesselIds.map((vesselId) => [vesselId, '8378']),
+      );
+      sessionFields.currentTurn = 4;
+      (sessionFields.turnPhase as Record<string, unknown>).turn = 4;
+      (sessionFields.turnState as Record<string, unknown>).currentTurn = 4;
+      (sessionFields.turnState as Record<string, unknown>).phaseRevision = 4;
+    };
+    const dealOlder = () => dealPrivateInitialCards.run(request({
+      ...command, opportunityId: older.id, coordinate: '8378', sourceCycle: 3,
+      expectedCycle: 4, expectedPhaseRevision: 4,
+    }));
+
+    it('refuses an older arrival once an absorbed part attempted the site this cycle (P2a)', async () => {
+      atCycle4();
+      mock.missionStartSnapshots['arrival-fleet-2-A-8378-cycle-4'] = { type: 'away-mission-start-snapshot' };
+      await expect(dealOlder()).rejects.toMatchObject({ code: 'failed-precondition' });
+      expect(mock.create).not.toHaveBeenCalled();
+      expect(mock.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses an arrival an absorbed part already attempted in the same cycle', async () => {
+      atCycle4();
+      mock.missionStartSnapshots['arrival-fleet-2-A-8378-cycle-3'] = { type: 'away-mission-start-snapshot' };
+      await expect(dealOlder()).rejects.toMatchObject({ code: 'failed-precondition' });
+      expect(mock.create).not.toHaveBeenCalled();
+    });
+
+    it('deals an older arrival when the absorbed part attempted the site only in an earlier cycle', async () => {
+      atCycle4();
+      mock.missionStartSnapshots['arrival-fleet-2-A-8378-cycle-2'] = { type: 'away-mission-start-snapshot' };
+      await expect(dealOlder()).resolves.toMatchObject({ status: 'committed' });
+    });
+  });
+
   it('returns a stale revision receipt without starting a mission or dealing cards', async () => {
     await expect(dealPrivateInitialCards.run(request({ ...command, expectedPhaseRevision: 2 })))
       .resolves.toMatchObject({
@@ -1563,6 +1633,18 @@ describe('production mission exploration application', () => {
       await expect(commitAwayMissionLifecycleCommand.run(dropOff)).resolves.toMatchObject({ status: 'committed' });
       expect(mock.update).toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1' }),
         expect.objectContaining({ 'shipResources.aegis': expect.any(Object) }));
+    });
+
+    it('leaves the drop-off ship\'s action revision unchanged when the rewards change none of its resources (#623)', async () => {
+      // This fixture's rewards are exploration only: the delivery rewrites the
+      // ship's inventory with its current values, which must not stale a consent.
+      const dropOff = await resolvedMissionAwaitingDropOff();
+      mock.documents['sessions/s1'] = { ...sessionFields, vesselActionRevisions: { aegis: 4, icebreaker: 9 } };
+      await expect(commitAwayMissionLifecycleCommand.run(dropOff)).resolves.toMatchObject({ status: 'committed' });
+      const delivery = (mock.update.mock.calls as [{ path: string }, Record<string, unknown>][])
+        .find(([ref, patch]) => ref.path === 'sessions/s1' && 'shipResources.aegis' in patch)?.[1];
+      expect(delivery).toBeDefined();
+      expect(Object.keys(delivery!).filter(key => key.startsWith('vesselActionRevisions'))).toEqual([]);
     });
 
     it.each(['ring', 'nebula'] as const)(

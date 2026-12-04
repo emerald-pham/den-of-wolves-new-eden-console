@@ -19,6 +19,7 @@ import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
 import { turnPhaseState } from './turnZero';
 import { serviceRechargeResourceState } from './serviceShuttleRecharge';
 import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type Fields = Record<string, unknown>;
 type BuildCommand = Readonly<{
@@ -264,10 +265,10 @@ export const buildEndeavourScienceDevice = onCall<Fields>(CALLABLE_RUNTIME_OPTIO
           reply: result,
           writes: [
             {
-              kind: 'update', reference: sessionRef, fields: {
+              kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, {
                 'shipResources.shepherd.materials': built.shepherdMaterials,
                 updatedAt: FieldValue.serverTimestamp(),
-              },
+              }),
             },
             { kind: 'set', reference: constructionRef, fields: { ...built.state } },
             {

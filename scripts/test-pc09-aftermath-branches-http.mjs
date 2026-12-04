@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const evidencePath = process.env.PC09_AFTER_BRANCH_EVIDENCE_PATH ?? '/tmp/pc09-aftermath-row4.json';
 const requiredBranches = (process.env.PC09_AFTER_BRANCHES ??
@@ -297,11 +298,8 @@ try {
     { keepAlive: true, expansion: 'capybara', joinPressPlayer });
   const eo = f.byRole('executive-officer'), wing = f.byRole('wing-commander');
   const admiral = f.byRole('admiral'), commander = f.byRole('shepherd-scientist'), warrior = f.byRole('quellon-captain');
-  const firstTurn = (await f.session.get()).get('turnPhase');
   const setupCycle = (await f.session.get()).get('currentTurn');
-  await f.session.update({ turnPhase: { ...firstTurn,
-    teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 900_000).toISOString() } });
+  await f.session.update(endedTeamPhaseClock((await f.session.get()).data(), { openAirspaceMs: 900_000 }));
   await command(wing, 'beginOpenAirspacePhase', { expectedTurn: setupCycle });
   for (const smallShipId of ['gorgoneion', ...(needsBranch('warrior-salvage') ? ['warrior'] : [])]) {
     await command(f.gm, 'setSmallShipDocking', { instanceId: f.instanceId, requestId: randomUUID(), smallShipId,
@@ -338,9 +336,7 @@ try {
   await maintainSmallShip('gorgoneion',admiral,['missile-array','force-field-projector']);
   if (needsBranch('warrior-salvage')) await maintainSmallShip('warrior',warrior,['salvage-drones']);
   current = (await f.session.get()).data();
-  await f.session.update({ turnPhase: { ...current.turnPhase,
-    teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 900_000).toISOString() } });
+  await f.session.update(endedTeamPhaseClock(current, { openAirspaceMs: 900_000 }));
   await command(wing,'beginOpenAirspacePhase',{expectedTurn:attackTurn});
   current = (await f.session.get()).data();
   if (needsBranch('boa-scrap')) {

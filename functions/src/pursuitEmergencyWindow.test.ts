@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
+import { isPursuitEmergencyWindowAuthority, requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 
 const marker = {
   type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3,
@@ -75,5 +75,21 @@ describe('pursuit emergency pause admission (#655)', () => {
       details: { commandError: 'invalid-phase', reason: 'fleet-ruling-pause', fleetSplit: true },
     });
     expect((error as { details: Record<string, unknown> }).details).not.toHaveProperty('windowStatus');
+  });
+});
+
+// Review 9 S1: the protected window may name the caught ships held at pursuit 10 by an
+// emergency jump to the Level 5 Planet. Only fleet ships, listed once each, are accepted.
+describe('the protected window\'s held-at-limit ships (#665 review 9 S1)', () => {
+  const authority = { ...marker, status: 'offered', navigationRevision: 4, groupIds: ['fleet-1'] };
+  it('accepts a window without the list, or with a list of distinct fleet ships', () => {
+    expect(isPursuitEmergencyWindowAuthority(authority)).toBe(true);
+    expect(isPursuitEmergencyWindowAuthority({ ...authority, heldAtLimitShipIds: ['dione'] })).toBe(true);
+  });
+  it('refuses an empty, repeated or unknown held-at-limit list', () => {
+    expect(isPursuitEmergencyWindowAuthority({ ...authority, heldAtLimitShipIds: [] })).toBe(false);
+    expect(isPursuitEmergencyWindowAuthority({ ...authority, heldAtLimitShipIds: ['dione', 'dione'] })).toBe(false);
+    expect(isPursuitEmergencyWindowAuthority({ ...authority, heldAtLimitShipIds: ['not-a-ship'] })).toBe(false);
+    expect(isPursuitEmergencyWindowAuthority({ ...authority, heldAtLimitShipIds: 'dione' })).toBe(false);
   });
 });

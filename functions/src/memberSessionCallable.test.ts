@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
 
@@ -309,4 +309,100 @@ it('keeps a DRADIS contact and pursuit marker named for an absorbed part visible
   const { session } = await read(request());
   expect(session).toHaveProperty('dradisContactTriggeredAt');
   expect(session.pursuitEmergencyWindow).toEqual(marker);
+});
+
+// #623: members re-sampled DRADIS and re-read the candidate workspace on every
+// write to the session root, including writes to the other part of a split
+// fleet and writes that changed nothing they can see. The reader returns a
+// per-part change cursor derived only from this member's own projection, so it
+// moves when their part changes and says nothing about how often the other part
+// is written.
+it('#623 returns a change cursor that moves with the member’s own part and not with the other part', async () => {
+  Object.assign(records['sessions/s1']!, { updatedAt: '2026-10-03T01:00:00.000Z' });
+  const first = (await read(request())).session.memberSessionCursor;
+  expect(first).toEqual(expect.any(String));
+
+  // Another part's ship and an unrelated root touch: nothing this member sees changes.
+  for (let write = 1; write <= 3; write += 1) {
+    Object.assign(records['sessions/s1']!, { updatedAt: `2026-10-03T01:00:0${write}.000Z`,
+      shipResources: { aegis: { fuel: 90 - write }, shepherd: { fuel: 3 } } });
+    expect((await read(request())).session.memberSessionCursor).toBe(first);
+  }
+
+  // The member's own ship changes: the cursor moves.
+  Object.assign(records['sessions/s1']!, { updatedAt: '2026-10-03T01:00:09.000Z',
+    shipResources: { aegis: { fuel: 87 }, shepherd: { fuel: 2 } } });
+  const own = (await read(request())).session.memberSessionCursor;
+  expect(own).toEqual(expect.any(String));
+  expect(own).not.toBe(first);
+});
+
+// #623: the session root's updatedAt is the time of the latest write anywhere
+// in the session, the other part's included while the fleet is split. A member
+// keeps the per-part cursor as its change signal. Its read carries the time of
+// the read instead, which tells it nothing about any write: tabs of 0.5.91 and
+// 0.5.92 still order their join/resume replies by this field, and refuse a
+// reply without it once they hold one. Only the facilitator, who sees every
+// part, still reads the root's write time.
+it('#623 gives a member the time of its read instead of the session root write time; the facilitator keeps the write time', async () => {
+  const readAt = createCurrentMemberSessionReader({ db, projectSession, now: () => new Date('2026-10-03T02:00:00.000Z') });
+  Object.assign(records['sessions/s1']!, { updatedAt: '2026-10-03T01:00:07.000Z' });
+  records['sessions/s1/players/gm1'] = { connected: true, role: 'gm' };
+
+  const member = await readAt(request());
+  expect(member.session.updatedAt).toBe('2026-10-03T02:00:00.000Z');
+  expect(member.session.memberSessionCursor).toMatch(/^[0-9a-f]{64}$/);
+  expect((await readAt(request(undefined, 'gm1'))).session.updatedAt).toBe('2026-10-03T01:00:07.000Z');
+
+  closeFixture();
+  expect((await readAt(request())).session.updatedAt).toBe('2026-10-03T02:00:00.000Z');
+  records['sessions/s1/players/gm1'] = { connected: false, role: 'gm' };
+  expect((await readAt(request(undefined, 'gm1'))).session.updatedAt).toBe('2026-10-03T01:00:07.000Z');
+});
+
+// Risk review 5, D5-1: a research contribution (#602) or the facilitator's N/O
+// edition choice (#606) writes only serverState/candidates and the root's
+// updatedAt, so the cursor of the projection alone did not move and an open
+// candidate panel kept its old blockers. The cursor also covers this reader's
+// own part's candidate sites and the edition, never the other part's sites or
+// the session-wide candidate revision, and none of it enters the session.
+describe('#623 D5-1 the change cursor follows this part’s candidate work', () => {
+  const site = (groupId: string, coordinate: string, researchIds: string[] = []) => ({ code: 'N', coordinate, groupId,
+    materials: 0, researchIds, ships: {}, reactors: {} });
+  beforeEach(() => {
+    records['sessions/s1/serverState/candidates'] = { revision: 3, edition: 'home', sites: {
+      'fleet-2:6798': site('fleet-2', '6798'), 'fleet-1:6798': site('fleet-1', '6798') } };
+  });
+  const cursor = async () => (await read(request())).session.memberSessionCursor;
+  const candidates = () => records['sessions/s1/serverState/candidates'] as {
+    revision: number; edition: string; sites: Record<string, ReturnType<typeof site>> };
+
+  it('moves when this part contributes research', async () => {
+    const before = await cursor();
+    Object.assign(candidates(), { revision: 4 });
+    candidates().sites['fleet-2:6798'] = site('fleet-2', '6798', ['reactor']);
+    expect(await cursor()).not.toBe(before);
+  });
+
+  it('moves when the facilitator changes the edition', async () => {
+    const before = await cursor();
+    Object.assign(candidates(), { revision: 4, edition: 'deluxe' });
+    expect(await cursor()).not.toBe(before);
+  });
+
+  it('does not move for the other part’s candidate work or the shared revision', async () => {
+    const before = await cursor();
+    for (let write = 1; write <= 3; write += 1) {
+      Object.assign(candidates(), { revision: 3 + write });
+      candidates().sites['fleet-1:6798'] = site('fleet-1', '6798', Array.from({ length: write }, (_, i) => `lab-${i}`));
+      candidates().sites[`fleet-1:14${write}3`] = site('fleet-1', `14${write}3`);
+      expect(await cursor()).toBe(before);
+    }
+  });
+
+  it('adds no candidate state to the session it returns', async () => {
+    const session = (await read(request())).session;
+    expect(JSON.stringify(session)).not.toContain('researchIds');
+    expect(session).not.toHaveProperty('candidates');
+  });
 });

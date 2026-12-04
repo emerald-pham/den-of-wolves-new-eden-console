@@ -330,6 +330,8 @@ it('omits a valid-shaped turn entity when it disagrees with the current phase or
     if (path === 'sessions/s1/wolfAttackState/current') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/navigation') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/voyage33Movement') return snapshot({}, false);
+    // #623 D5-1: an active member read also digests its own part's candidate state.
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
     throw new Error(`Unexpected read: ${path}`);
   });
 
@@ -363,6 +365,8 @@ it('projects only the public fleet ticker fields on join', async () => {
     if (path === 'sessions/s1/wolfAttackState/current') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/navigation') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/voyage33Movement') return snapshot({}, false);
+    // #623 D5-1: an active member read also digests its own part's candidate state.
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
     throw new Error(`Unexpected read: ${path}`);
   });
 
@@ -403,6 +407,8 @@ it('does not project a retained Press shuttle as docked when legacy docking fiel
     if (path === 'sessions/s1/wolfAttackState/current') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/navigation') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/voyage33Movement') return snapshot({}, false);
+    // #623 D5-1: an active member read also digests its own part's candidate state.
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
     throw new Error(`Unexpected read: ${path}`);
   });
 
@@ -447,6 +453,8 @@ it('recovers an active legacy press dispatch from an old authoritative drain on 
     if (path === 'sessions/s1/wolfAttackState/current') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/navigation') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/voyage33Movement') return snapshot({}, false);
+    // #623 D5-1: an active member read also digests its own part's candidate state.
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
     throw new Error(`Unexpected read: ${path}`);
   });
 
@@ -481,6 +489,8 @@ it('keeps a legacy inactive alert streamless until its server command writes a d
     if (path === 'sessions/s1/wolfAttackState/current') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/navigation') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/voyage33Movement') return snapshot({}, false);
+    // #623 D5-1: an active member read also digests its own part's candidate state.
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
     throw new Error(`Unexpected read: ${path}`);
   });
 
@@ -554,6 +564,8 @@ it('returns only the public session projection when the persisted root has priva
     if (path === 'sessions/s1/wolfAttackState/current') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/navigation') return snapshot({}, false);
     if (path === 'sessions/s1/serverState/voyage33Movement') return snapshot({}, false);
+    // #623 D5-1: an active member read also digests its own part's candidate state.
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
     throw new Error(`Unexpected read: ${path}`);
   });
 
@@ -1069,6 +1081,8 @@ it('sanitizes nested operational data on live refresh before applying the curren
       snapshot({ id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u1'] }),
     ] };
     if (path === 'sessions/s1/shuttleDepartures') return { docs: [] };
+    // #623 D5-1: an active member read also digests its own part's candidate state.
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
     throw new Error(`Unexpected read: ${path}`);
   });
   const response = await getCurrentMemberSession.run({ auth: { uid: 'u1' }, data: { sessionId: 's1' } } as CallableRequest<{ sessionId: string }>) as { session: Record<string, unknown> };
@@ -1109,6 +1123,8 @@ it('retains only the current in-transit craft’s local history without inventin
       snapshot({ id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u1'] }),
     ] };
     if (path === 'sessions/s1/shuttleDepartures') return { docs: [{ ...snapshot({ status: 'in-transit', fleetGroupId: 'fleet-2' }), id: 'starlight' }] };
+    // #623 D5-1: an active member read also digests its own part's candidate state.
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
     throw new Error(`Unexpected read: ${path}`);
   });
   const response = await getCurrentMemberSession.run({ auth: { uid: 'u1' }, data: { sessionId: 's1' } } as CallableRequest<{ sessionId: string }>) as { session: Record<string, unknown> };
@@ -1139,6 +1155,8 @@ it('projects carried attack Scrap pickups to the damaged ship’s fleet group on
       snapshot({ id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u1'] }),
     ] };
     if (path === 'sessions/s1/shuttleDepartures') return { docs: [] };
+    // #623 D5-1: an active member read also digests its own part's candidate state.
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
     throw new Error(`Unexpected read: ${path}`);
   });
   const response = await getCurrentMemberSession.run({ auth: { uid: 'u1' }, data: { sessionId: 's1' } } as CallableRequest<{ sessionId: string }>) as { session: Record<string, unknown> };
@@ -1185,6 +1203,8 @@ it('tells only the destroyed ship’s own part which craft were lost with it', a
           true, 'fleet-2'),
       ] };
       if (path === 'sessions/s1/shuttleDepartures') return { docs: [] };
+      // #623 D5-1: an active member read also digests its own part's candidate state.
+      if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
       throw new Error(`Unexpected read: ${path}`);
     });
     return (await getCurrentMemberSession.run({ auth: { uid: 'u1' }, data: { sessionId: 's1' } } as
@@ -1196,6 +1216,54 @@ it('tells only the destroyed ship’s own part which craft were lost with it', a
   });
   expect((await readAs('fleet-1', 'shepherd-captain')).lostShuttles).toEqual({
     'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', destroyedHostShipId: 'dione', lostAt },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #620 (table parity C4): a facilitator's public note on a counter ruling is read beside
+// that ship's counter. While the fleet is split only the ship's own part reads it, and a
+// malformed note shows nothing rather than a partial record.
+it('gives a facilitator counter-ruling note only to the ruled ship\'s part', async () => {
+  const roles = [...recommendedRoleIds(18)];
+  const vessels = activeVesselIdsForRoles(roles);
+  const aegisNote = { counter: 'unrest', change: 1, note: 'Shore leave was cancelled.', cycle: 2 };
+  // #620 review-2 S1: a population ruling is stored as its survivor change.
+  const dionePopulationNote = { counter: 'population', change: -5000, note: 'The infirmary was overrun.', cycle: 2 };
+  const fields = { name: 'Table one', joinCode: '482109', phase: 'active', currentTurn: 2,
+    playerCount: 18, chartId: 'A', expansion: 'base', turnLimit: 8,
+    activeRoleIds: roles, activeVesselIds: vessels, shuttleDockings: [],
+    shipCounterRulingNotes: {
+      aegis: { unrest: aegisNote },
+      dione: { fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak.', cycle: 2 },
+        population: dionePopulationNote },
+      shepherd: { unrest: { counter: 'unrest', change: 1, note: '', cycle: 2 } },
+    },
+  };
+  const readAs = async (groupId: 'fleet-1' | 'fleet-2', roleId: string) => {
+    mock.get.mockImplementation(({ path }: { path: string }) => {
+      if (path === 'sessions/s1') return snapshot(fields);
+      if (path === 'sessions/s1/players/u1') return snapshot({ connected: true, role: 'player',
+        fleetGroupId: groupId, assignedRoleId: roleId, activeConsoleRoleId: roleId });
+      if (path === 'sessions/s1/fleetGroups') return { docs: [
+        snapshot({ id: 'fleet-1', vesselIds: vessels.filter(id => id !== 'aegis'),
+          memberUids: groupId === 'fleet-1' ? ['u1'] : ['foreign'] }, true, 'fleet-1'),
+        snapshot({ id: 'fleet-2', vesselIds: ['aegis'], memberUids: groupId === 'fleet-2' ? ['u1'] : ['foreign'] },
+          true, 'fleet-2'),
+      ] };
+      if (path === 'sessions/s1/shuttleDepartures') return { docs: [] };
+      // #623 D5-1: an active member read also digests its own part's candidate state.
+      if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
+      throw new Error(`Unexpected read: ${path}`);
+    });
+    return (await getCurrentMemberSession.run({ auth: { uid: 'u1' }, data: { sessionId: 's1' } } as
+      CallableRequest<{ sessionId: string }>) as { session: Record<string, unknown> }).session;
+  };
+
+  expect((await readAs('fleet-2', 'admiral')).shipCounterRulingNotes).toEqual({ aegis: { unrest: aegisNote } });
+  expect((await readAs('fleet-1', 'shepherd-captain')).shipCounterRulingNotes).toEqual({
+    dione: { fuel: { counter: 'resource', resourceId: 'fuel', change: -2, note: 'A coolant leak.', cycle: 2 },
+      population: dionePopulationNote },
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();

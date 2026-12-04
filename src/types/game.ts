@@ -1,4 +1,6 @@
 import type { AwayMissionPublicState } from '../lib/awayMissionLifecycleService';
+import type { ShipCounterRulingNote, ShipCounterRulingNotes } from '../../functions/src/counterRulingNotes';
+export type { ShipCounterRulingNote, ShipCounterRulingNotes };
 import type { MaliadesOperationalView } from '../../functions/src/maliadesOperationalView';
 /**
  * Shared shapes for the companion console.
@@ -222,6 +224,11 @@ export interface PlayerDiscoveryProjection {
    * ship is at the Level 5 Planet. Server-owned.
    */
   readonly pursuitSiteRule?: PursuitSiteRule;
+  /**
+   * #665: while this member's own ship is at pursuit 10, each system an emergency jump
+   * can reach and the pursuit that jump would leave this ship at. Server-owned.
+   */
+  readonly emergencyJumpDestinations?: readonly EmergencyJumpDestination[];
   readonly navigationLogs: readonly ShipNavigationLogEntry[];
   readonly systemHistory?: SystemHistoryForShip;
   /** Arrival-derived N/O/P identities discovered by this player's current group. */
@@ -230,6 +237,12 @@ export interface PlayerDiscoveryProjection {
 }
 
 export type PursuitSiteRule = 'holds' | 'no-reduction';
+
+/** One system an emergency jump can reach, and the pursuit it would leave the jumping ship at (#665). */
+export interface EmergencyJumpDestination {
+  readonly coordinate: GalacticCoordinate;
+  readonly pursuitValue: number;
+}
 
 export interface OrganiserSiteProjection {
   readonly code: string;
@@ -805,9 +818,58 @@ export interface WolfAttackMemberView {
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
   readonly results: readonly WolfAttackMemberResult[];
+  /** #659 E5: the Wolf ship cards, published to the attacked part while declared; targetless before Targeting (N5). */
+  readonly contacts?: readonly WolfAttackMemberContact[];
+  /** #659 C3-L: the faces of each range locked so far, while declared; never before a lock. */
+  readonly lockedDice?: readonly WolfAttackMemberLockedRange[];
+}
+
+export type WolfAttackContactDestructionEffect =
+  | Readonly<{ kind: 'no-effect' }>
+  | Readonly<{ kind: 'target-damage'; amount: number }>
+  | Readonly<{ kind: 'cannot-take-damage' }>;
+
+export interface WolfAttackMemberContact {
+  readonly contactId: string;
+  readonly wolfShipId: string;
+  /** Absent on every card before Targeting, while the Force Field is chosen (batch D N5). */
+  readonly targetShipId?: string;
+  readonly damageCapacity: number;
+  readonly damageLeft: number;
+  readonly destroyed: boolean;
+  readonly rangeEffect?: Readonly<{ canBeDamaged: boolean; ifDestroyed: WolfAttackContactDestructionEffect }>;
+}
+
+export interface WolfAttackMemberLockedRoll {
+  readonly actionId: string;
+  readonly sourceId: string;
+  readonly faces: readonly number[];
+  readonly hits: number;
+  readonly damagePerHit: number;
+}
+
+export interface WolfAttackMemberLockedRange {
+  readonly range: 'long' | 'medium' | 'short';
+  readonly dice: readonly WolfAttackMemberLockedRoll[];
 }
 
 export type WolfAttackRange = 'long-range' | 'medium-range' | 'short-range';
+
+/** #659 E4: a range action as the operator chooses it, with its dice or fixed damage. */
+export type WolfRangeActionOption = Readonly<{
+  actionId: string;
+  sourceId: string;
+  range: WolfAttackRange;
+  dice?: Readonly<{ count: number; successAt: number; damagePerHit: number }>;
+  fixedDamage?: number;
+  maxTargets?: number;
+}>;
+
+/** #659 E4: why an AEGIS Battle Sheet weapon is not offered now. */
+export type WolfRangeWeaponUnavailable = Readonly<{
+  sourceId: 'aegis-missile-launchers' | 'aegis-point-defence-lasers';
+  reason: 'no-action-at-range' | 'uncharged' | 'damaged' | 'destroyed';
+}>;
 
 /** Executive Officer-only safe range view; it contains no dice faces or force composition. */
 export interface WolfRangeActionChoiceView {
@@ -819,7 +881,9 @@ export interface WolfRangeActionChoiceView {
   readonly range: WolfAttackRange;
   readonly choiceStatus: 'pending' | 'targets-required' | 'committed';
   readonly deadlineAt: string;
-  readonly eligibleActions: readonly Readonly<{ actionId: string; sourceId: string; range: WolfAttackRange }>[];
+  readonly eligibleActions: readonly WolfRangeActionOption[];
+  /** #659 E4: absent from an older server. */
+  readonly unavailableWeapons?: readonly WolfRangeWeaponUnavailable[];
   readonly hitSlots: readonly Readonly<{ actionId: string; count: number; damagePerHit?: number }>[];
   readonly contacts: readonly Readonly<{
     contactId: string; targetShipId: string; available: boolean; requiredCoverageDamage?: number | null;
@@ -1707,6 +1771,12 @@ export interface PdfEscortWingMemberView {
 export interface GameSession {
   /** Server-filtered current read; legacy defaults must not widen this operational subset. */
   readonly memberSessionScope?: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly craftIds: readonly string[] };
+  /**
+   * #623: the member read's per-part change signal, a digest of exactly what
+   * this reader receives without the root's write time. Absent on facilitator
+   * and listener reads, which fall back to `updatedAt`.
+   */
+  readonly memberSessionCursor?: string;
   readonly fleetPartitionRevision?: number;
   /** Server-owned Cycle 1 cap for the optional single-player Demo. */
   readonly singlePlayerDemo?: {
@@ -1792,6 +1862,11 @@ export interface GameSession {
   /** #630: craft lost with destroyed ships, from the GM-only session document. */
   readonly lostShuttles?: Readonly<Record<string, LostShuttleEntry>>;
   /**
+   * #620 (table parity C4): the facilitator's public note on a counter ruling, by ship and counter
+   * key (resource id, 'unrest' or 'population'). A member reads only its own part's ships.
+   */
+  readonly shipCounterRulingNotes?: ShipCounterRulingNotes;
+  /**
    * Facilitator-only deal-preview flag: mission opportunities with a pending
    * Boa reclamation choice. It never names the chosen task, and member
    * projections never carry it.
@@ -1872,6 +1947,8 @@ export interface GameSession {
   readonly shipJumpTransitions?: ShipJumpTransitions;
   /** Server-owned pursuit value per initial fleet group. */
   readonly pursuitGroups?: Readonly<Record<string, number>>;
+  /** #620: each part's last pursuit recalculation, from the facilitator's projection only. */
+  readonly pursuitPartReceipts?: Readonly<Record<string, PursuitGroupChange>>;
   /** Active-GM decision gate for the printed optional pursuit emergency jump. */
   readonly pursuitEmergencyWindow?: PursuitEmergencyWindow;
   /**
@@ -1882,6 +1959,8 @@ export interface GameSession {
   readonly fleetPausedForRulingElsewhere?: true;
   /** Facilitator-only decision authority received from the protected organiser projection. */
   readonly pursuitEmergencyWindowAuthority?: PursuitEmergencyWindowAuthority;
+  /** #665: facilitator-only, each ship at pursuit 10 and the pursuit each emergency destination leaves it at. */
+  readonly pursuitEmergencyDestinations?: Readonly<Record<string, readonly EmergencyJumpDestination[]>>;
   /** Facilitator-only server mapping from each plotted ship to its fleet group. */
   readonly shipFleetGroupIds?: Readonly<Record<string, GroupId>>;
   /** Facilitator-only pursuit depth by plotted ship. */
@@ -2060,11 +2139,16 @@ export interface CommissarPurgeAuthority {
   readonly consented?: boolean;
   readonly consentTurn?: number;
   readonly consentVesselRevision?: number;
+  /** #623: the ship's unrest and survivors at consent; absent on a consent stored before 0.5.93. */
+  readonly consentUnrest?: number;
+  readonly consentSurvivors?: number;
   readonly usedThisTurn?: boolean;
   readonly consents?: Readonly<Record<string, {
     readonly turn: number;
     readonly captainRoleId: string;
     readonly vesselRevision: number;
+    readonly unrest?: number;
+    readonly survivors?: number;
   }>>;
   readonly ledger?: Readonly<Record<string, {
     readonly turn: number;
@@ -2495,6 +2579,18 @@ export interface ShipActionClosure {
 
 export type PlayerEscapeStatus = 'pending' | 'fled';
 
+/** #620 review 8 N2: what a facilitator's escape record repair did, on the player record. */
+export interface EscapeRecordRepairNote {
+  readonly requestId: string;
+  readonly outcome: 'restored' | 'cleared';
+  readonly shipId?: VesselId;
+  /** The unreadable record it replaced, bounded by the server. */
+  readonly replaced: string;
+  readonly actorUid: string;
+  readonly cycle: number;
+  readonly recordedAt: string;
+}
+
 /** Server-owned transition after the player's authoritative ship is destroyed. */
 export interface PlayerEscapeState {
   readonly status: PlayerEscapeStatus;
@@ -2531,6 +2627,12 @@ export interface Player {
   /** Server-owned group identity used to scope the current operational roster; group documents remain private. */
   readonly fleetGroupId?: GroupId | null;
   readonly escapeState?: PlayerEscapeState;
+  /** #620: a stored escape record is present but no longer reads; the facilitator can repair it. */
+  readonly escapeStateMalformed?: true;
+  /** #620 review 8: the ship an unreadable record still names, for the repair's preview. */
+  readonly escapeStateMalformedShipId?: VesselId;
+  /** #620 review 8 N2: the facilitator's last repair of this player's escape record. */
+  readonly escapeRepair?: EscapeRecordRepairNote;
   /** This player's own committed candidate result, written by the server for their ship's crew. */
   readonly candidateDisposition?: PlayerCandidateDisposition;
   readonly joinedAt: Timestamp;

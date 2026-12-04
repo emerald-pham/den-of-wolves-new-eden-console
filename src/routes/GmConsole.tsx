@@ -26,6 +26,7 @@ import PursuitTracker from '@/components/PursuitTracker';
 import { pursuitSiteRuleForShip } from '@/data/pursuit';
 import JumpFailureAdjudicationPanel from '@/components/JumpFailureAdjudicationPanel';
 import PursuitEmergencyWindowPanel from '@/components/PursuitEmergencyWindowPanel';
+import { shipForRole } from '../../functions/src/crewAccess';
 import LiveChangeRegion from '@/components/LiveChangeRegion';
 import DecisionAttribution from '@/components/DecisionAttribution';
 import RoleConsoleTemplate from '@/components/RoleConsoleTemplate';
@@ -39,9 +40,13 @@ import { normalizeDisplayName } from '@/lib/displayName';
 import { nextGmClockUpdate } from '@/lib/gmClock';
 import { sessionSnapshotAuthorityFor, sessionSnapshotAuthorityVersion } from '@/lib/sessionSnapshotAuthority';
 import { RESOURCE_DEFINITIONS, resourcesForShip, type ResourceId } from '@/data/resources';
+import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
 import { AEGIS_FIGHTER_WING_CAPACITY, FIGHTER_WING_IDS } from '@/data/aegisConsoles';
 import { consoleSabotageTargetsForShip } from '@/data/consoleSabotageTargets';
-import { SHIPS, SMALL_SHIPS } from '@/data/ships';
+import { findVessel, SHIPS, SMALL_SHIPS } from '@/data/ships';
+import {
+  escapeRecordRepairReason, previewEscapeRecordRepair, repairCrewEscapeRecord,
+} from '@/lib/escapeRecordRepairService';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import { ORIGIN_GALACTIC_COORDINATE } from '@/data/ships';
 import { activeFleetShipIds, CONSOLE_ROLES, DEFAULT_ACTIVE_ROLE_IDS } from '@/data/roles';
@@ -113,6 +118,7 @@ import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { FLEET_PARTITION_HOLD, isFleetPartitionHold, normalizeCommandError } from '@/lib/commandErrors';
 import { unconfirmedFleetPartitionGroupIds } from '@/lib/fleetPartitionWarning';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { caughtErrorMessage } from '@/lib/commandClient';
 import {
   resetSessionWaiver,
   SESSION_WAIVER_RESET_EVENT,
@@ -140,6 +146,15 @@ import type {
   FacilitatorRuleCall,
 } from '@/types/game';
 import type { WolfAttackThreatWindowOptions } from '@/lib/sessionService';
+import { clearSessionDraft, readSessionDraft } from '@/lib/sessionDraftStorage';
+import {
+  facilitatorTextDraft,
+  parseArbourVisionDraft,
+  parseCensusNoteDraft,
+  parseRuleCallDraft,
+  parseWolfCultIntelligenceDraft,
+  type FacilitatorTextDraftScope,
+} from '@/lib/facilitatorTextDraft';
 
 import {
   CRISIS_KINDS,
@@ -222,6 +237,12 @@ const WOLF_PREPARATION_MODIFIERS: readonly { id: WolfAttackPreparationModifierId
   { id: 'wolf-commander-boarding-lead', label: 'Wolf Commander // boarding lead' },
 ];
 
+// A slash compound (Engineering/service) may break after its slash, never inside a word.
+function breakAfterSlash(label: string): ReactNode {
+  const at = label.search(/\w\/\w/);
+  return at < 0 ? label : <>{label.slice(0, at + 2)}<wbr />{label.slice(at + 2)}</>;
+}
+
 interface PlayerRoleGroup {
   readonly id: string;
   readonly label: string;
@@ -249,6 +270,8 @@ interface StagedCounter {
   readonly staleRevision?: number | undefined;
   readonly staleSnapshotVersion?: number | undefined;
   readonly retryBlock?: 'alert' | 'refresh' | undefined;
+  /** #620: the facilitator's public note for the crew, taken from the ship's note field at send. */
+  readonly publicNote?: string;
 }
 
 interface CounterDraftOwner {
@@ -350,14 +373,16 @@ function hasAuthoritativeCounterAlert(
 
 function sendStagedCounter(staged: StagedCounter): Promise<ShipCounterBatchResult | null> {
   const { target, steps } = staged;
+  const note = staged.publicNote ? [staged.publicNote] as const : [] as const;
   if (target.counter === 'resource') {
     return applyShipCounterSteps(
       target.shipId,
       { counter: 'resource', resourceId: target.resourceId },
       steps,
+      ...note,
     );
   }
-  return applyShipCounterSteps(target.shipId, { counter: target.counter }, steps);
+  return applyShipCounterSteps(target.shipId, { counter: target.counter }, steps, ...note);
 }
 
 function ShipRoleGroups({ roles, renderRole }: ShipRoleGroupsProps) {
@@ -511,6 +536,10 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const [replacementRevision, setReplacementRevision] = useState(0);
   const [replacementSetupRevision, setReplacementSetupRevision] = useState(0);
   const [replacementMessage, setReplacementMessage] = useState<string | null>(null);
+  // #620: a confirmed repair of a crew member's escape record that no longer reads.
+  const [escapeRepairConfirmUid, setEscapeRepairConfirmUid] = useState<string | null>(null);
+  const [escapeRepairBusy, setEscapeRepairBusy] = useState(false);
+  const [escapeRepairMessage, setEscapeRepairMessage] = useState<string | null>(null);
   const [replacementDecisionAttribution, setReplacementDecisionAttribution] = useState<{
     readonly actorUid: string;
     readonly recordedAt: string;
@@ -656,6 +685,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     initialCounterDraftOwner ? restoreDetachedCounterDrafts(initialCounterDraftOwner) : {});
   const stagedCountersRef = useRef<Readonly<Record<string, StagedCounter>>>(stagedCounters);
   const counterTimers = useRef(new Map<string, number>());
+  // #620: per ship, the facilitator's optional public note for the next counter ruling.
+  const [crewNotes, setCrewNotes] = useState<Readonly<Record<string, string>>>({});
+  const crewNotesRef = useRef<Readonly<Record<string, string>>>(crewNotes);
+  const setCrewNote = (shipId: string, text: string): void => {
+    crewNotesRef.current = { ...crewNotesRef.current, [shipId]: text };
+    setCrewNotes(crewNotesRef.current);
+  };
   const [thresholdHolds, setThresholdHolds] = useState<Readonly<Record<string, CounterTarget>>>({});
   const [setupOpen, setSetupOpen] = useState(false);
   const [dradisExpanded, setDradisExpanded] = useState(false);
@@ -924,7 +960,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     normalizeDisplayName(left.displayName).localeCompare(normalizeDisplayName(right.displayName)));
   const replacementCandidates = allPlayers
     .filter((player) => player.role === 'player' &&
-      (!player.replacementRoleId || player.escapeState !== undefined))
+      (!player.replacementRoleId || player.escapeState !== undefined || player.escapeStateMalformed === true))
     .sort((left, right) => normalizeDisplayName(left.displayName).localeCompare(normalizeDisplayName(right.displayName)));
   const replacementEligibilityByUid = new Map(
     replacementEligibility
@@ -1165,6 +1201,45 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         ? current
         : arbourVisionRecipientUids[0]!);
   }, [arbourVisionRecipientUids]);
+
+  // #620 (from #616): an expired queued facilitator text command returns here as
+  // a draft for this session and facilitator; restoring refills the form only.
+  const pendingCommandCount = pendingCommands.length;
+  useEffect(() => {
+    if (!sessionId || !me?.uid || me.role !== 'gm') return;
+    const take = <T,>(scope: FacilitatorTextDraftScope, parse: (value: unknown) => T | null): T | null => {
+      const draft = facilitatorTextDraft(sessionId, me.uid, scope);
+      const restored = readSessionDraft(draft, parse);
+      if (restored) clearSessionDraft(draft);
+      return restored;
+    };
+    for (const entry of loyaltyCensus?.entries ?? []) {
+      const census = take(`census-note:${entry.uid}`, parseCensusNoteDraft);
+      if (census) setCensusNotes((current) => ({ ...current, [entry.uid]: census.note }));
+    }
+    const ruleCall = take('rule-call', parseRuleCallDraft);
+    if (ruleCall) {
+      setRuleCallAmbiguity(ruleCall.ambiguity);
+      setRuleCallSource(ruleCall.source);
+      setRuleCallDecision(ruleCall.decision);
+      setRuleCallAudience(ruleCall.audience);
+      setRuleCallRecipientUid(ruleCall.recipientUid ?? '');
+    }
+    const wolfCult = take('wolf-cult-intelligence', parseWolfCultIntelligenceDraft);
+    if (wolfCult) {
+      setWolfCultFortressCoordinate(wolfCult.fortressCoordinate);
+      setWolfCultSuppliesCoordinate(wolfCult.suppliesCoordinate);
+      if (wolfAgentRecipients.some((entry) => entry.uid === wolfCult.agentUid)) setWolfCultAgentUid(wolfCult.agentUid);
+      setWolfCultCodeWord(wolfCult.codeWord);
+    }
+    const arbour = take('arbour-vision', parseArbourVisionDraft);
+    if (arbour) {
+      if (arbourVisionRecipientUids.includes(arbour.targetUid)) setArbourVisionTargetUid(arbour.targetUid);
+      setArbourVisionKind(arbour.kind);
+      setArbourVisionText(arbour.text);
+    }
+  }, [arbourVisionRecipientUids, loyaltyCensus?.entries, me?.role, me?.uid, pendingCommandCount, sessionId,
+    wolfAgentRecipients]);
 
   useEffect(() => {
     if (!wolfAttackPreparation) return;
@@ -1446,6 +1521,30 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     }
   }
 
+  async function repairEscapeRecord(target: { readonly uid: string; readonly displayName?: string }): Promise<void> {
+    if (escapeRepairConfirmUid !== target.uid) {
+      setEscapeRepairConfirmUid(target.uid);
+      setEscapeRepairMessage(null);
+      return;
+    }
+    setEscapeRepairConfirmUid(null);
+    setEscapeRepairBusy(true);
+    const name = normalizeDisplayName(target.displayName);
+    try {
+      const result = await repairCrewEscapeRecord(commands.transport, target.uid);
+      const ship = findVessel(result.shipId)?.name ?? result.shipId;
+      // Review 8 N3: a Wolf attack held on this record rechecks on the repair; name the control if it does not move.
+      setEscapeRepairMessage(`${result.outcome === 'restored'
+        ? `Escape record repaired // ${name} returns to the escape choice for the ${ship}.`
+        : `Escape record repaired // ${name} holds no lost ship, so the record was cleared.`} ` +
+        'If a Wolf attack was held on this record, it rechecks now; if it stays held, use Re-check attack.');
+    } catch (error) {
+      setEscapeRepairMessage(caughtErrorMessage(error, 'The escape record repair was refused. Refresh the roster and try again.'));
+    } finally {
+      setEscapeRepairBusy(false);
+    }
+  }
+
   async function commitReplacement(): Promise<void> {
     if (!replacementTargetUid || !replacementRoleId) return;
     setReplacementBusy(true);
@@ -1489,12 +1588,26 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     const timer = counterTimers.current.get(key);
     if (timer !== undefined) window.clearTimeout(timer);
     counterTimers.current.delete(key);
-    const sending = { ...queued, sending: true };
+    // #620: a note written for this ship travels with this ruling; a retry keeps the one it took.
+    const shipId = queued.target.shipId;
+    const typedNote = queued.publicNote === undefined ? crewNotesRef.current[shipId]?.trim() : undefined;
+    const sending: StagedCounter = { ...queued, sending: true, ...(typedNote ? { publicNote: typedNote } : {}) };
+    if (typedNote) setCrewNote(shipId, '');
+    // #620 review-2 S1/N1/N2: the field stays clear only once the crew really has the note. The
+    // server stores a note only with a committed ruling that moved the counter, so a refused or
+    // zero-change send puts the typed note back, unless the facilitator typed anew. A stale reply
+    // keeps the note on the staged steps, which a retry sends.
+    const restoreUnpublishedNote = (): void => {
+      if (typedNote && !crewNotesRef.current[shipId]?.trim()) setCrewNote(shipId, typedNote);
+    };
     removeDetachedCounterDraft(submittedOwner, key);
     replaceStagedCounters({ ...stagedCountersRef.current, [key]: sending });
     void (async () => {
       try {
         const result = await sendStagedCounter(sending);
+        if (!result || (result.status !== 'stale' && result.amount === sending.baseAmount)) {
+          restoreUnpublishedNote();
+        }
         if (result?.alertRaised) {
           setThresholdHolds((holds) => ({ ...holds, [key]: sending.target }));
         }
@@ -1531,6 +1644,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
           }
         }
       } catch {
+        restoreUnpublishedNote();
         if (sending.stale) {
           const latest = useSessionStore.getState();
           const currentAmount = latest.session
@@ -3059,7 +3173,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                           [id]: event.target.checked,
                         }))}
                       />
-                      <span>{label}</span>
+                      <span>{breakAfterSlash(label)}</span>
                     </label>
                   ))}
                 </div>
@@ -3150,8 +3264,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     these locked dice and is {offline ? 'offline' : 'away from the Battle Sheet'}.</p>
                   <p>Release range stays closed while they hold the seat, because the choice of targets is still
                     theirs. When they return to the Battle Sheet, they assign the dice.</p>
+                  {/* Batch C risk review 4, R4-N1: an Admiral seated aboard AEGIS takes the Battle Sheet (#628). */}
                   <p>If they have left the game, record them removed in Facilitator replacement roles, then assign
-                    them a replacement role. That frees the seat and opens Release range here.</p>
+                    them a replacement role. {summary.battleSheetOperator === 'admiral'
+                    ? 'That frees the seat and opens Release range here.'
+                    : 'That frees the seat: an Admiral seated aboard AEGIS then takes the Battle Sheet and assigns ' +
+                      'these dice; with none, Release range opens here.'}</p>
                   <p>Kick works only on a connected player.</p>
                 </section>;
               })()}
@@ -3559,7 +3677,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
               currentCycle={session?.currentTurn ?? 1}
               ballotSubmitted={session?.currentMemberBallotSubmitted === true}
               facilitatorVoters={electionVoters}
-              onConfigurePolicy={configurePresidentialElection}
+              onConfigurePolicy={(policy, decision) => configurePresidentialElection(policy, undefined, decision)}
               onCastBallot={castPresidentialBallot}
               onResolveElection={resolvePresidentialElection}
             />
@@ -3717,6 +3835,45 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       <img src={ship.flag} alt={`${ship.name} flag`} />
                       <h3>{ship.name}</h3>
                     </header>
+                    <div className="gm-fleet-resource-ship__note">
+                      <label htmlFor={`${ship.id}-crew-note`}>Public note for the {ship.name} crew (optional)</label>
+                      <input
+                        id={`${ship.id}-crew-note`}
+                        type="text"
+                        maxLength={240}
+                        value={crewNotes[ship.id] ?? ''}
+                        disabled={!shipNumberWrite}
+                        aria-describedby={`${ship.id}-crew-note-hint`}
+                        onChange={(event) => setCrewNote(ship.id, event.target.value)}
+                      />
+                      <p id={`${ship.id}-crew-note-hint`}>
+                        Sent with this ship&apos;s next counter change; its part reads it this cycle. Keep sabotage hidden.
+                      </p>
+                      {(() => {
+                        // #620 review-2 N1: what this ship's crew reads now, as stored by the server.
+                        const crewReads = Object.values(session?.shipCounterRulingNotes?.[ship.id] ?? {})
+                          .filter((entry) => entry.cycle === session?.currentTurn);
+                        return crewReads.length > 0 && (
+                          <div
+                            className="gm-fleet-resource-ship__crew-reads"
+                            role="note"
+                            aria-label={`What the ${ship.name} crew reads`}
+                          >
+                            <p>Crew reads this cycle:</p>
+                            {crewReads.map((entry) => {
+                              const target: CounterTarget = entry.counter === 'resource'
+                                ? { counter: 'resource', shipId: ship.id, resourceId: entry.resourceId }
+                                : { counter: entry.counter, shipId: ship.id };
+                              return (
+                                <p key={counterKey(target)}>
+                                  {counterTargetLabel(target)} {counterRulingChangeText(entry)} — {entry.note}
+                                </p>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+                    </div>
                     <h4 className="gm-fleet-resource-ship__category">Resource stores</h4>
                     <ul>
                       {RESOURCE_DEFINITIONS.map((resource) => {
@@ -4528,6 +4685,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       setReplacementSetupRevision(session.setupRevision ?? 0);
                       setReplacementDecisionAttribution(null);
                       setReplacementMessage(null);
+                      setEscapeRepairConfirmUid(null);
+                      setEscapeRepairMessage(null);
                     }}
                   >
                     <option value="">Select a player</option>
@@ -4535,6 +4694,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       <option key={player.uid} value={player.uid}>
                         {normalizeDisplayName(player.displayName)}
                         {player.escapeState ? ` // ESCAPE ${player.escapeState.status.toUpperCase()}` : ''}
+                        {player.escapeStateMalformed ? ' // ESCAPE RECORD UNREADABLE' : ''}
                         {player.connected === false ? ' // offline' : ''}
                       </option>
                     ))}
@@ -4583,6 +4743,68 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <p className="gm-player-roster__note" role="status" aria-live="polite">
                   {replacementMessage ?? 'No eligibility decision recorded for the selected player.'}
                 </p>
+                {(() => {
+                  const target = replacementCandidates.find((player) => player.uid === replacementTargetUid);
+                  const repairReason = target ? escapeRecordRepairReason(target) : undefined;
+                  if (!repairReason && !target?.escapeRepair && !escapeRepairMessage) return null;
+                  const name = normalizeDisplayName(target?.displayName);
+                  const confirming = !!target && escapeRepairConfirmUid === target.uid;
+                  // Review 8 N2: the confirming press says which result the server's repair will have.
+                  const plan = repairReason && target ? previewEscapeRecordRepair(target, session.shipDamage) : undefined;
+                  const shipName = (shipId: string) => findVessel(shipId)?.name ?? shipId;
+                  const preview = plan?.outcome === 'restored'
+                    ? `Return ${name} to the escape choice for the ${shipName(plan.escapeState.shipId)}`
+                    : `Clear ${name}'s escape record: no lost ship is still theirs`;
+                  const lastRepair = target?.escapeRepair;
+                  return (
+                    <div className="gm-escape-repair">
+                      {repairReason && target && <>
+                        {repairReason === 'unreadable' ? (
+                          <p className="gm-player-roster__hint">
+                            {name}&apos;s escape record cannot be read, so their replacement role and escape choice are
+                            refused. Repair rebuilds it on the server: a crew member who still holds a lost ship returns
+                            to that ship&apos;s escape choice; anyone else has the record cleared.
+                          </p>
+                        ) : (
+                          <p className="gm-player-roster__hint">
+                            {name}&apos;s escape record is for the {shipName(target.escapeState?.shipId ?? '')}, which is
+                            not theirs since their replacement role. Repair clears it on the server, or returns them to
+                            the escape choice for their replacement role&apos;s ship if that ship was lost.
+                          </p>
+                        )}
+                        {plan?.outcome === 'unclear' && (
+                          <p className="gm-player-roster__note">
+                            {name} holds more than one lost ship and the record names neither, so the repair cannot
+                            tell which escape to restore.
+                          </p>
+                        )}
+                        <button
+                          className={`gm-casting-board__action cic-action-button${confirming ? ' cic-action-button--confirm' : ''}`}
+                          type="button"
+                          disabled={escapeRepairBusy || plan?.outcome === 'unclear'}
+                          onBlur={() => setEscapeRepairConfirmUid(null)}
+                          onKeyDown={(event) => { if (event.key === 'Escape') setEscapeRepairConfirmUid(null); }}
+                          onClick={() => void repairEscapeRecord(target)}
+                        >
+                          {escapeRepairBusy ? 'Repairing…' : confirming ? `ARE YOU SURE? // ${preview}` : 'Repair escape record'}
+                        </button>
+                      </>}
+                      {lastRepair && !repairReason && <>
+                        <p className="gm-player-roster__note">
+                          Escape record repaired in Cycle {lastRepair.cycle} // {lastRepair.outcome === 'restored' && lastRepair.shipId
+                            ? `returned to the escape choice for the ${shipName(lastRepair.shipId)}.`
+                            : 'cleared: no lost ship was still theirs.'} Replaced record: {lastRepair.replaced}
+                        </p>
+                        <DecisionAttribution
+                          source="Facilitator escape record repair"
+                          actorUid={lastRepair.actorUid}
+                          recordedAt={lastRepair.recordedAt}
+                        />
+                      </>}
+                      {escapeRepairMessage && <p className="gm-player-roster__note" role="status">{escapeRepairMessage}</p>}
+                    </div>
+                  );
+                })()}
                 {replacementDecisionAttribution && (
                   <DecisionAttribution
                     source="Facilitator replacement decision"
@@ -5351,7 +5573,14 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         <PursuitEmergencyWindowPanel active={Boolean(
           isGm && local && session?.phase === 'active' &&
           sessionSnapshotFreshness === 'server' && connection === 'live',
-        )} window={session?.pursuitEmergencyWindowAuthority} />
+        )} window={session?.pursuitEmergencyWindowAuthority}
+          destinations={session?.pursuitEmergencyDestinations} shipFleetGroupIds={session?.shipFleetGroupIds}
+          shipJumpStates={session?.shipJumpStates}
+          crewedShipIds={allPlayers.flatMap((player) => {
+            const shipId = player.role !== 'gm' && isCurrentActivePlayer(player)
+              ? shipForRole(player.activeConsoleRoleId) : undefined;
+            return shipId ? [shipId] : [];
+          })} />
       </aside>
       {dradisModalOpen && createPortal(
         <>

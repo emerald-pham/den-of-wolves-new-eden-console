@@ -29,6 +29,7 @@ import { parseEndeavourFieldUpgradeState } from './endeavourFieldUpgrades';
 import { parseEndeavourEcmDeviceState } from './endeavourEcmDevice';
 import { endeavourScienceDeviceBuildCost, parseEndeavourScienceDevicesState } from './endeavourScienceDevices';
 import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type RecordValue = Record<string, unknown>;
 
@@ -324,10 +325,11 @@ export const readEndeavourResearchWorkspace = onCall<{ sessionId?: unknown }>(
         tx.get(constructionRef), tx.get(ecmRef),
       ]);
       if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      // #660: the Scientist is authorized before the phase is read, so a non-member learns nothing about it.
+      const authority = await requireCurrentScientist(tx, session, actor, sessionId, uid);
       if (session.get('phase') !== 'active') {
         throw new HttpsError('failed-precondition', 'Endeavour research is available only during active gameplay.');
       }
-      const authority = await requireCurrentScientist(tx, session, actor, sessionId, uid);
       return readPrivateState(sessionId, session, research, cadence, fieldUpgrades, construction, ecm,
         authority.shepherdOre, authority.shepherdMaterials);
     });
@@ -509,7 +511,7 @@ export const advanceEndeavourResearchTrack = onCall<{
             kind: 'commit',
             reply,
             writes: [
-              { kind: 'update', reference: sessionRef, fields: updates },
+              { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, updates) },
               { kind: 'set', reference: researchRef, fields: result.progress },
               { kind: 'set', reference: cadenceRef, fields: { ...result.state } },
             ],

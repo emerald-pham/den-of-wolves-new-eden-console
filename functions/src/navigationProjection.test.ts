@@ -724,3 +724,69 @@ describe('the pursuit site rule in the reader\'s own discovery projection (#655)
       .not.toHaveProperty('pursuitSiteRule');
   });
 });
+
+// #665: a ship left in the caught system at pursuit 10 sees, for each system an emergency
+// jump can reach, the pursuit that jump would leave it at. Only its own ship's list reaches
+// a member, and the Level 5 Planet's "no reduction" shows only where the ship already knows
+// that system (the player chart is unlabelled).
+describe('emergency jump destinations in a member projection (#665)', () => {
+  // The AEGIS took its emergency jump one system out; the Dione and the Icebreaker are still at 0000.
+  const caught = navigationState({
+    shipGalacticCoordinates: { aegis: '5143', dione: '0000', icebreaker: '0000', shepherd: '1413' },
+    pursuitGroups: { 'fleet-1': 9, 'fleet-2': 4 },
+  }, ['aegis', 'dione', 'icebreaker', 'shepherd']);
+  const partShips = ['aegis', 'dione', 'icebreaker'];
+  const expectedFromStart = [
+    ['5143', 9], ['1413', 9], ['9997', 8], ['6837', 8], ['0488', 8], ['6931', 7], ['4454', 7],
+    ['4753', 6], ['1096', 6], ['6964', 6], ['2580', 5], ['3068', 5], ['0853', 5], ['6943', 5],
+    ['6798', 4], ['8378', 4], ['1964', 4], ['1380', 3], ['1836', 3], ['0408', 3], ['4888', 3],
+  ].map(([coordinate, pursuitValue]) => ({ coordinate, pursuitValue }));
+
+  it('lists every reachable system with the pursuit it would leave a ship still in the caught system', () => {
+    const dione = playerDiscoveryProjection(
+      player({ fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain' }), caught, 3, partShips,
+      undefined, 'u-dione', undefined, 'A',
+    );
+    expect(dione.emergencyJumpDestinations).toEqual(expectedFromStart);
+  });
+
+  it('applies the Level 5 Planet only where the ship already knows that system', () => {
+    const scouted = recordScoutedCoordinateForShip(caught, 'dione', '6964');
+    const dione = playerDiscoveryProjection(
+      player({ fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain' }), scouted, 3, partShips,
+      undefined, 'u-dione', undefined, 'A',
+    );
+    // Chart A's Level 5 Planet is 6964. Review 9 S1 (literal rule, fail-closed): "This jump does not
+    // reduce the Pursuit Track", so a caught ship's emergency jump there leaves it at 10, not the part's 9.
+    expect(dione.emergencyJumpDestinations).toContainEqual({ coordinate: '6964', pursuitValue: 10 });
+  });
+
+  it('keeps a caught ship at 10 for the known Level 5 Planet even inside the part\'s credited distance (review 9 S1)', () => {
+    // Order P2: the AEGIS and the Icebreaker already jumped seven systems out, so the part is at 3 and
+    // credits 7. The Dione is still at 0000, at 3 + 7 - 0 = 10. The Level 5 Planet (6964) is 4 out,
+    // inside the credit, so the part-level rule would give it 3 + 7 - 4 = 6; the jump reduces nothing.
+    const p2 = recordScoutedCoordinateForShip(navigationState({
+      shipGalacticCoordinates: { aegis: '1836', dione: '0000', icebreaker: '1836' },
+      pursuitGroups: { 'fleet-1': 3 }, pursuitGroupDistances: { 'fleet-1': 7 },
+    }, ['aegis', 'dione', 'icebreaker']), 'dione', '6964');
+    const dione = playerDiscoveryProjection(
+      player({ fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain' }), p2, 3, partShips,
+      undefined, 'u-dione', undefined, 'A',
+    );
+    expect(dione.emergencyJumpDestinations).toContainEqual({ coordinate: '6964', pursuitValue: 10 });
+    expect(dione.emergencyJumpDestinations).toContainEqual({ coordinate: '4753', pursuitValue: 6 });
+  });
+
+  it('gives no list to a ship that is no longer at pursuit 10, or to a member of another part', () => {
+    const aegis = playerDiscoveryProjection(
+      player({ fleetGroupId: 'fleet-1', assignedRoleId: 'admiral' }), caught, 3, partShips,
+      undefined, 'u-aegis', undefined, 'A',
+    );
+    const shepherd = playerDiscoveryProjection(
+      player({ fleetGroupId: 'fleet-2', assignedRoleId: 'shepherd-captain' }), caught, 3, ['shepherd'],
+      undefined, 'u-shepherd', undefined, 'A',
+    );
+    expect(aegis).not.toHaveProperty('emergencyJumpDestinations');
+    expect(shepherd).not.toHaveProperty('emergencyJumpDestinations');
+  });
+});

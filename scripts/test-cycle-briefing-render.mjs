@@ -50,5 +50,74 @@ try {
   assert.equal(result.samples.some(x=>x.selector==='.turn-interstitial-clear button'),result.actor==='gm','clearance visibility must follow real actor role');
   for(const sample of result.samples){assert.ok(sample.width>0&&sample.height>0);assert.ok(sample.paintedFonts.length>0,'actual painted font required');assert.match(sample.family,/monospace/);assert.ok(sample.ancestorOpacity.every(value=>value==='1'),'steady-state text must be fully opaque');}
  }
- console.log(`PASS 6 production-built consumer renders; actual painted font evidence: ${evidence}`);
+ // #666: with 200% text on a narrow phone the held transmission outgrows its row beside the hold panel.
+ // It must scroll under the reader's finger, and a tap on the held screen must land on the held screen,
+ // never on the console the opaque hold hides.
+ for(const actor of ['gm','player']) {
+  const context=await browser.newContext({viewport:{width:320,height:740},reducedMotion:'reduce'});
+  await context.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
+  const page=await context.newPage();
+  await page.clock.install();
+  await page.goto(`http://127.0.0.1:${port}/scripts/fixtures/cycle-briefing.html?actor=${actor}`);
+  await page.getByText('FLEET LINK AUTHORIZED',{exact:true}).waitFor();
+  await page.clock.runFor(25_000);
+  await page.evaluate(()=>{document.documentElement.style.fontSize='200%';return document.fonts.ready;});
+  const held=page.locator('.turn-interstitial-layout > .intrusion--fleet');
+  const box=await held.boundingBox();
+  const before=await held.evaluate(el=>({overflows:el.scrollHeight>el.clientHeight,top:el.scrollTop}));
+  assert.ok(before.overflows,`${actor}: the 200% held transmission must outgrow its row for this check`);
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await page.mouse.wheel(0,400);
+  await page.waitForFunction(()=>document.querySelector('.turn-interstitial-layout > .intrusion--fleet').scrollTop>0,null,{timeout:2000}).catch(()=>{});
+  const after=await held.evaluate(el=>el.scrollTop);
+  const hit=await page.evaluate(([x,y])=>Boolean(document.elementFromPoint(x,y)?.closest('.turn-interstitial-layout')),[box.x+box.width/2,box.y+box.height/2]);
+  // The margin beside the hold panel belongs to the hold itself, not to the transmission or the panel.
+  const panel=await page.locator('.turn-interstitial-layout > :is(.turn-interstitial-clear, .turn-interstitial-notice)').boundingBox();
+  const edgeHit=await page.evaluate(([x,y])=>Boolean(document.elementFromPoint(x,y)?.closest('.turn-interstitial-layout')),[2,panel.y+panel.height/2]);
+  await page.screenshot({path:join(evidence,`${actor}-320x740-200-held-scroll.png`)});
+  await context.close();
+  assert.ok(after>before.top,`${actor}: the held transmission scrolls under the reader's finger at 200% text`);
+  assert.ok(hit,`${actor}: a tap on the held transmission lands on the held screen, not the hidden console`);
+  assert.ok(edgeHit,`${actor}: a tap in the margin beside the hold panel lands on the held screen, not the hidden console`);
+ }
+ // #666: a held device without facilitator authority must reach GM access sign-in from the hold itself,
+ // because the hold covers Settings and GM join. Every control of the opened sign-in must be reachable.
+ let signInChecks=0;
+ for(const viewport of [{width:320,height:740},{width:390,height:844},{width:844,height:390}]) {
+  for(const text of ['100%','200%']) {
+   const context=await browser.newContext({viewport,reducedMotion:'reduce'});
+   await context.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
+   const page=await context.newPage();
+   await page.clock.install();
+   await page.goto(`http://127.0.0.1:${port}/scripts/fixtures/cycle-briefing.html?actor=player`);
+   await page.getByText('FLEET LINK AUTHORIZED',{exact:true}).waitFor();
+   await page.clock.runFor(25_000);
+   await page.evaluate(size=>{document.documentElement.style.fontSize=size;return document.fonts.ready;},text);
+   const hold=page.getByRole('region',{name:'Cycle briefing hold',exact:true});
+   const disclosure=hold.getByRole('button',{name:'Facilitator GM access',exact:true});
+   await disclosure.focus();
+   await page.keyboard.press('Enter');
+   const label=`player-${viewport.width}x${viewport.height}-${text.replace('%','pct')}`;
+   assert.equal(await disclosure.getAttribute('aria-expanded'),'true',`${label}: the keyboard opens facilitator GM access`);
+   // A refused sign-in adds its reason under the form; it must stay reachable too. The fixture
+   // blocks every outside host, so this placeholder never reaches a service.
+   const password=hold.getByLabel('GM access password',{exact:true});
+   await password.fill('fixture-refused-sign-in');
+   await password.press('Enter');
+   const refusal=hold.getByRole('alert');
+   // The page clock is installed, so advance it while the refused sign-in settles.
+   for(let tick=0;tick<120&&await refusal.count()===0;tick+=1) await page.clock.runFor(1_000);
+   await refusal.waitFor({timeout:5_000});
+   for(const control of [disclosure,password,hold.getByRole('button',{name:'Authorize GM access',exact:true}),refusal]) {
+    await control.scrollIntoViewIfNeeded();
+    const reach=await control.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+     return {name:el.getAttribute('aria-label')??el.textContent,topmost:hit===el||el.contains(hit),inViewport:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth};});
+    assert.ok(reach.topmost&&reach.inViewport,`${label}: held GM access sign-in control must be reachable: ${JSON.stringify(reach)}`);
+   }
+   await page.screenshot({path:join(evidence,`${label}-held-gm-access.png`)});
+   await context.close();
+   signInChecks+=1;
+  }
+ }
+ console.log(`PASS 6 production-built consumer renders, 2 held 200% scroll checks and ${signInChecks} held GM access sign-in reach checks; actual painted font evidence: ${evidence}`);
 }finally{await browser?.close();await server?.httpServer.close();await rm(output,{recursive:true,force:true});}

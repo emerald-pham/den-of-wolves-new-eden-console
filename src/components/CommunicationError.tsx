@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import CicNotice from '@/components/CicNotice';
 import { useSessionStore } from '@/store/useSessionStore';
 import {
-  normalizeCommandError,
+  commandErrorForDisplay,
   QUEUED_COMMAND_AFTER_CHANGE_NOT_COMPLETED,
   QUEUED_COMMAND_NOT_COMPLETED,
 } from '@/lib/commandErrors';
@@ -25,7 +25,7 @@ export default function CommunicationError() {
   }, [clear, error]);
 
   if (!error) return null;
-  const display = normalizeCommandError(error);
+  const display = commandErrorForDisplay(error);
   const timeout = display.code === 'Wolf Intercepted Request Timeout';
 
   return (

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { REPLACEMENT_ROLE_CATALOG, replacementRoleAvailableForSession } from './replacementRoles';
+import { REPLACEMENT_ROLE_CATALOG, REPLACEMENT_ELIGIBILITY_REASONS, replacementRoleAvailableForSession } from './replacementRoles';
+import {
+  REPLACEMENT_ROLE_CATALOG as SERVER_REPLACEMENT_ROLE_CATALOG,
+  REPLACEMENT_ELIGIBILITY_REASONS as SERVER_REPLACEMENT_ELIGIBILITY_REASONS,
+} from '../../functions/src/replacementRoles';
 
 const aegis = ['aegis'];
 const dockedGorgoneion = {
@@ -85,4 +89,12 @@ describe('GM replacement role presentation', () => {
       expansion: 'base', capybaraEnabled: false,
     })).toBe(false);
   });
+});
+
+// #620 re-review 2 N14: the console previews the escape repair from its own copy of
+// the replacement-role catalog, and the server repairs from its copy. Any drift
+// (a role's ship, kind or name) would preview one outcome and commit another.
+it('keeps the console\'s replacement-role catalog identical to the server\'s', () => {
+  expect(REPLACEMENT_ROLE_CATALOG).toEqual(SERVER_REPLACEMENT_ROLE_CATALOG);
+  expect(REPLACEMENT_ELIGIBILITY_REASONS).toEqual(SERVER_REPLACEMENT_ELIGIBILITY_REASONS);
 });

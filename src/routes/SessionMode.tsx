@@ -17,6 +17,7 @@ import CandidateRevealPanel from '@/components/CandidateRevealPanel';
 import { markDeliberateStationChoice } from '@/lib/stationReselect';
 import { shipActionClosureFor } from '@/lib/shipActionClosures';
 import { awaitsFleetPlacement } from '@/lib/fleetPart';
+import EscapeRepairNotice from '@/components/EscapeRepairNotice';
 
 /** The server's own refusal while a member waits to be placed (#654). */
 const PRESS_HELD_REASON = 'Press opens once the facilitator places you in your part of the fleet.';
@@ -206,6 +207,7 @@ export function FleetRoster({
         <p className="eyebrow">{sessionName}</p>
         <h1 className="role-select__title">Stations and consoles</h1>
         <p className="role-select__lede">Choose, enter, or view a station.</p>
+        <EscapeRepairNotice />
         {pressHeldForPlacement && (
           // Table parity (A2): the held member's ticker and roster are empty by design (#654).
           <p className="fleet-roster__held cic-frame" role="status" aria-label="Awaiting placement">

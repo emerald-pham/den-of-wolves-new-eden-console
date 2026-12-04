@@ -4157,6 +4157,35 @@ it.each(['captain', 'commissar'] as const)(
   },
 );
 
+it('keeps the unrest and survivors each private Commissar view was consented at (#623)', () => {
+  const { callbacks } = captureSessionListener();
+  const onAuthority = vi.fn();
+  subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+    onCommissarPurgeAuthority: onAuthority,
+  });
+  const authorityPath = callbacks[3];
+  authorityPath?.({
+    exists: () => true, metadata: { fromCache: false },
+    data: () => ({
+      type: 'commissar-purge-authority', sessionId: 's1', role: 'captain',
+      captainRoleId: 'icebreaker-captain', shipId: 'icebreaker', revision: 4, consented: true,
+      consentTurn: 1, consentVesselRevision: 0, consentUnrest: 2, consentSurvivors: 40000, usedThisTurn: false,
+    }),
+  });
+  authorityPath?.({
+    exists: () => true, metadata: { fromCache: false },
+    data: () => ({
+      type: 'commissar-purge-authority', sessionId: 's1', role: 'commissar', revision: 4, ledger: {},
+      consents: { icebreaker: { turn: 1, captainRoleId: 'icebreaker-captain', vesselRevision: 0, unrest: 2, survivors: 40000 } },
+    }),
+  });
+  expect(onAuthority).toHaveBeenNthCalledWith(1, expect.objectContaining({ consentUnrest: 2, consentSurvivors: 40000 }));
+  expect(onAuthority).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    consents: { icebreaker: { turn: 1, captainRoleId: 'icebreaker-captain', vesselRevision: 0, unrest: 2, survivors: 40000 } },
+  }));
+});
+
 it('rejects a delayed older server snapshot in the same lifecycle window', () => {
   const { callbacks } = captureSessionListener();
   const onSession = vi.fn();
@@ -4611,6 +4640,26 @@ it('does not hydrate the organiser map from cache or a callback after read autho
   expect(onGmDiscovery).not.toHaveBeenCalled();
 });
 
+// #620 (table parity C1, facilitator side): the facilitator reads each part's last
+// pursuit recalculation; a malformed receipt is dropped rather than shown.
+it('carries each part\'s pursuit receipt from the GM navigation projection and drops a malformed one', () => {
+  const { callbacks } = captureSessionListener();
+  const onGmDiscovery = vi.fn();
+  subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+    onGmDiscovery,
+  });
+  const cycle = { cause: 'cycle', scoreBefore: 3, scoreAfter: 5, distanceBefore: 1, distanceAfter: 1, cycleRise: 2 };
+  callbacks[2]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    sessionId: 's1', shipGalacticCoordinates: { aegis: '5143' }, shipNavigationLogs: { aegis: [] },
+    knownSystems: {}, organiserSites: {}, pursuitDistances: { aegis: 1 },
+    pursuitGroups: { 'fleet-1': 5, 'fleet-2': 4 }, shipFleetGroupIds: { aegis: 'fleet-1' }, revision: 8,
+    pursuitPartReceipts: { 'fleet-1': cycle, 'fleet-2': { ...cycle, cause: 'rumour' } },
+  }) });
+
+  expect(onGmDiscovery.mock.lastCall?.[0]?.pursuitPartReceipts).toEqual({ 'fleet-1': cycle });
+});
+
 it('accepts Voyage only from a complete, session-scoped GM navigation projection', () => {
   const { callbacks } = captureSessionListener();
   const onGmDiscovery = vi.fn();
@@ -4862,6 +4911,48 @@ it('hydrates only a known pursuit site rule from the private member discovery pr
     expect(onPlayerDiscovery.mock.lastCall?.[0]).not.toHaveProperty('pursuitSiteRule');
   }
   stop();
+});
+
+// #665: a caught ship's own emergency destinations reach its crew, and every caught ship's
+// reach the facilitator; a malformed entry is dropped rather than shown.
+it('hydrates the reader\'s own emergency destinations and drops malformed entries (#665)', () => {
+  const { callbacks } = captureSessionListener();
+  const onPlayerDiscovery = vi.fn();
+  const stop = subscribeSessionState('emergency-member', 'emergency-reader', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onPlayerDiscovery,
+    onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+  });
+  callbacks[2]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    groupId: 'fleet-1', shipId: 'shepherd', revision: 3, currentCoordinate: '0000',
+    fleetGroupVesselIds: ['aegis', 'shepherd'], knownCoordinates: ['0000'], knownSystems: {}, navigationLogs: [],
+    pursuitValue: 9, emergencyJumpDestinations: [
+      { coordinate: '1836', pursuitValue: 3 }, { coordinate: '9999', pursuitValue: 3 },
+      { coordinate: '5143', pursuitValue: 11 }, { coordinate: '1413', pursuitValue: 9, extra: true },
+    ],
+  }) });
+  expect(onPlayerDiscovery.mock.lastCall?.[0]?.emergencyJumpDestinations).toEqual([{ coordinate: '1836', pursuitValue: 3 }]);
+  stop();
+});
+
+it('carries each caught ship\'s emergency destinations from the GM navigation projection (#665)', () => {
+  const { callbacks } = captureSessionListener();
+  const onGmDiscovery = vi.fn();
+  subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn(),
+    onGmDiscovery,
+  });
+  callbacks[2]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    sessionId: 's1', shipGalacticCoordinates: { aegis: '5143', shepherd: '0000' }, shipNavigationLogs: { aegis: [] },
+    knownSystems: {}, organiserSites: {}, pursuitDistances: { aegis: 1, shepherd: 0 },
+    pursuitGroups: { 'fleet-1': 9 }, shipFleetGroupIds: { aegis: 'fleet-1', shepherd: 'fleet-1' }, revision: 8,
+    pursuitEmergencyDestinations: {
+      shepherd: [{ coordinate: '1836', pursuitValue: 3 }, { coordinate: 'nope', pursuitValue: 3 }],
+      'not-a-ship': [{ coordinate: '1836', pursuitValue: 3 }],
+    },
+  }) });
+  expect(onGmDiscovery.mock.lastCall?.[0]?.pursuitEmergencyDestinations).toEqual({
+    shepherd: [{ coordinate: '1836', pursuitValue: 3 }],
+  });
 });
 
 it('hydrates only a valid local mission craft allowlist from the private member discovery projection', () => {
@@ -5302,6 +5393,67 @@ it('publishes an unchanged GM roster when reconnect changes only snapshot metada
   expect(onPlayers).toHaveBeenLastCalledWith([
     expect.objectContaining({ uid: 'current-player', displayName: 'Current' }),
   ]);
+});
+
+// #620: an escape record the console cannot read is not dropped silently from the
+// facilitator's roster: it is marked, so the facilitator can repair it.
+it('marks a stored escape record that no longer reads on the GM roster, and only that one', () => {
+  const callbacks: Array<(snapshot: unknown) => void> = [];
+  vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, callback: unknown) => {
+    callbacks.push(callback as (snapshot: unknown) => void);
+    return vi.fn();
+  }) as never);
+  const onPlayers = vi.fn();
+  subscribeSessionPlayers('escape-records', onPlayers, vi.fn());
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    docs: [
+      { id: 'malformed', data: () => ({ role: 'player', displayName: 'Malformed',
+        escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 'two' } }) },
+      { id: 'readable', data: () => ({ role: 'player', displayName: 'Readable',
+        escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 } }) },
+      { id: 'cleared', data: () => ({ role: 'player', displayName: 'Cleared', escapeState: null }) },
+    ],
+  });
+  const [malformed, readable, cleared] = onPlayers.mock.lastCall?.[0] as Record<string, unknown>[];
+  expect(malformed).toMatchObject({ uid: 'malformed', escapeStateMalformed: true });
+  expect(malformed).not.toHaveProperty('escapeState');
+  expect(readable).toMatchObject({ uid: 'readable', escapeState: { status: 'pending', shipId: 'dione' } });
+  expect(readable).not.toHaveProperty('escapeStateMalformed');
+  expect(cleared).not.toHaveProperty('escapeStateMalformed');
+});
+
+// Review 8 N1/N2 (#620): the roster reads escape records with the server's own
+// parser, and carries the facilitator's last repair of one.
+it('flags exactly the escape records the server refuses and carries the last repair', () => {
+  const callbacks: Array<(snapshot: unknown) => void> = [];
+  vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, callback: unknown) => {
+    callbacks.push(callback as (snapshot: unknown) => void);
+    return vi.fn();
+  }) as never);
+  const onPlayers = vi.fn();
+  subscribeSessionPlayers('escape-parity', onPlayers, vi.fn());
+  const fled = { status: 'fled', shipId: 'dione', destructionEventId: 'riot-9', revision: 2 };
+  const repair = { requestId: 'repair-1', outcome: 'restored', shipId: 'dione', replaced: '{"status":"fled"}',
+    actorUid: 'gm-1', cycle: 3, recordedAt: '2026-12-03T14:00:00.000Z' };
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    docs: [
+      { id: 'null-flee', data: () => ({ role: 'player', displayName: 'Null flee',
+        escapeState: { ...fled, fleeRequestId: null } }) },
+      { id: 'named-ship', data: () => ({ role: 'player', displayName: 'Named ship',
+        escapeState: { status: 'pending', shipId: 'quellon', revision: 'two' } }) },
+      { id: 'repaired', data: () => ({ role: 'player', displayName: 'Repaired', escapeState: fled, escapeRepair: repair }) },
+      { id: 'bad-repair', data: () => ({ role: 'player', displayName: 'Bad repair', escapeRepair: { outcome: 'restored' } }) },
+    ],
+  });
+  const [nullFlee, namedShip, repaired, badRepair] = onPlayers.mock.lastCall?.[0] as Record<string, unknown>[];
+  expect(nullFlee).toMatchObject({ escapeStateMalformed: true });
+  expect(nullFlee).not.toHaveProperty('escapeState');
+  // The repair's preview needs the ship an unreadable record still names.
+  expect(namedShip).toMatchObject({ escapeStateMalformed: true, escapeStateMalformedShipId: 'quellon' });
+  expect(repaired).toMatchObject({ escapeState: fled, escapeRepair: repair });
+  expect(badRepair).not.toHaveProperty('escapeRepair');
 });
 
 it('keeps pending re-role history but strips every stale active authority pointer', () => {

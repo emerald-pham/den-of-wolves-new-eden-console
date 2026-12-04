@@ -1850,6 +1850,14 @@ export const ACTION_ADMISSION = {
     callSite: 'Read-only private research workspace for the core-seated Shepherd Scientist ' +
       'holding Endeavour in the Shepherd fleet group; session must be active; no GM path.',
   },
+  readFacilitatorFleetGroupNotes: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read only; a current GM of the session with a live facilitator instance reads every current ' +
+      "part's group notes (#620); no player path. Authority is checked before any part or note is read.",
+  },
   readFleetGroupMessages: {
     actor: [['active-player']],
     wolfAttack: 'allowed',
@@ -2109,6 +2117,15 @@ export const ACTION_ADMISSION = {
     actorAfterReceipt: 'The Refinery 124 Engineer, assigned and on console, then the Chacau holder, each refused ' +
       'with the failed-precondition conflict a new repair always gave, before any stale reply; a former holder ' +
       'still reads back a repair they committed.',
+  },
+  repairCrewEscapeRecord: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Active gameplay only; the target must be a player whose stored escape record no longer parses (#620). ' +
+      'A record that reads, or none, is refused unchanged. The repair returns a holder of a lost ship to its ' +
+      'escape choice and clears the record of anyone else; no player path.',
   },
   repairConsolesFromMacaw: {
     actor: [['active-player', 'player-role', 'console-holder']],

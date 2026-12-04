@@ -341,6 +341,18 @@ it('clears every credited pursuit distance when it sets the starting pursuit (#6
   );
 });
 
+// #620: the facilitator's per-part pursuit receipts belong to the scores they were recorded with too.
+it('clears the facilitator\'s pursuit receipts when it sets the starting pursuit (#620)', async () => {
+  await startGame.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'start-gm-receipts', expectedSetupRevision: 0,
+  }));
+  expect(mock.set).toHaveBeenCalledWith(
+    expect.objectContaining({ path: 'sessions/s1/gmDiscovery/current' }),
+    expect.objectContaining({ pursuitPartReceipts: 'delete-field' }),
+    { mergeFields: expect.arrayContaining(['pursuitPartReceipts']) },
+  );
+});
+
 it('starts a fully staffed roster in one transaction with locked setup, Turn 1, and pursuit 2', async () => {
   await expect(startGame.run(request({
     sessionId: 's1', instanceId: 'bridge', requestId: 'start-1', expectedSetupRevision: 0,

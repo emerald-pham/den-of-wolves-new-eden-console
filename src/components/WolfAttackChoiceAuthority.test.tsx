@@ -367,3 +367,22 @@ it('preserves choice drafts on same-revision refreshes and resets them when auth
   rangeRerender.rerender(<WolfRangeActionPanelView view={{ ...rangeView, revision: 5 }} onUseActions={vi.fn()} onPass={vi.fn()} onAssignTargets={vi.fn()} />);
   expect(screen.getByRole('checkbox', { name: /missile launchers/i })).not.toBeChecked();
 });
+
+// #659 E5 / C3-L: the operator's panel reads the Wolf cards and locked faces from the
+// attacked part's member view, beside the server's target choices.
+it('shows the attacked part\'s Wolf cards and locked faces beside the operator\'s target choices (#659)', async () => {
+  connectPlayer({ assignedRoleId: 'executive-officer', replacementRoleId: null, activeConsoleRoleId: 'executive-officer' });
+  mocks.getRange.mockReset().mockResolvedValue({ ...rangeView, choiceStatus: 'targets-required',
+    hitSlots: [{ actionId: 'aegis-missile-launchers-medium', count: 1, damagePerHit: 1 }] });
+  render(<WolfRangeActionPanel />);
+  publish({ ...mediumRange,
+    contacts: [{ contactId: 'contact-1', wolfShipId: 'wolf-cruiser', targetShipId: 'aegis', damageCapacity: 3,
+      damageLeft: 3, destroyed: false, rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 1 } } }],
+    lockedDice: [{ range: 'medium', dice: [{ actionId: 'aegis-missile-launchers-medium',
+      sourceId: 'aegis-missile-launchers', faces: [5, 1, 2, 3], hits: 1, damagePerHit: 1 }] }] });
+
+  expect(await screen.findByRole('option', { name: 'Wolf contact 1 — Wolf Cruiser, 3 of 3 damage left — attacking AEGIS' }))
+    .toHaveValue('contact-1');
+  expect(screen.getByRole('list', { name: 'Locked dice' }))
+    .toHaveTextContent('Missile launchers rolled 5, 1, 2, 3: 1 hit of 1 damage.');
+});

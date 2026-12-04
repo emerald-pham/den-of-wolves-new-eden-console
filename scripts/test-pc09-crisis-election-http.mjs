@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const evidenceDirectory = process.env.PC09_EVIDENCE_DIR;
 const baseUrl = process.env.PC09_UI_URL;
@@ -630,12 +631,7 @@ try {
   assert.equal(capClosed.state, 'closed');
 
   activeStage = 'Coordination visit, next-Team announcement, and reconnect';
-  const phaseBeforeClockChange = (await fixture.session.get()).get('turnPhase');
-  const acceleratedPhase = {
-    ...phaseBeforeClockChange,
-    teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-  };
-  await fixture.session.update({ turnPhase: acceleratedPhase });
+  await fixture.session.update(endedTeamPhaseClock((await fixture.session.get()).data()));
   setupDisclosure.clockAcceleration.push('Moved Cycle 1 Team deadline just past before beginOpenAirspacePhase to exercise election finalization and the Coordination visit.');
   await invoke(captain, 'beginOpenAirspacePhase', { expectedTurn: 1 });
   const coordinationRoot = (await fixture.session.get()).data();
@@ -732,6 +728,13 @@ try {
   assert.equal((await fixture.session.get()).get('pendingTeamAnnouncements'), undefined,
     'The committed next-Team announcement consumes the pending outbox once.');
   checks.formalCrisisAndElectionOutcomesPublishedAtNextTeamStart = true;
+
+  // #666: the Cycle 2 briefing holds the table and makes the routed screen inert, so
+  // release it first, as the other runners do, before the President uses the office.
+  const cycle2Hold = (await fixture.session.get()).get('turnPhase').timerPause;
+  assert.equal(cycle2Hold?.reason, 'turn-interstitial', 'The Cycle 2 briefing holds the table.');
+  await invoke(captain, 'clearTurnAdvanceInterstitial', { requestId: requestId(), expectedCycle: 2,
+    expectedPausedAt: cycle2Hold.pausedAt });
 
   activeStage = 'authenticated President and election routes with keyboard return';
   await member(captain);

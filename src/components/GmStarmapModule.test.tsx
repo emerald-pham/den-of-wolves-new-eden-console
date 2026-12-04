@@ -1,10 +1,13 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import type { GameSession } from '@/types/game';
 import GmStarmapModule from './GmStarmapModule';
 import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
 import { STAR_CHART_SYSTEMS as LEGACY_SYSTEMS, siteForCoordinate } from '@/data/starChart';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 
 const ORGANISER_SYSTEMS = Object.fromEntries(LEGACY_SYSTEMS.map((system, index) => [
   `system-${String(index + 1).padStart(2, '0')}`, system.coordinate,
@@ -142,6 +145,111 @@ it('shows the GM each authoritative split group without merging location or purs
   expect(second).toHaveTextContent('6798');
   expect(second).toHaveTextContent('7 / 10');
   expect(status).toHaveTextContent('Ordinary communications remain within each group');
+});
+
+it('gives the GM each part\'s pursuit distance and last change with its cause, and hides a stale one (#620)', () => {
+  render(<GmStarmapModule session={{
+    ...session,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipGalacticCoordinates: { aegis: '5143', dione: '6798', shepherd: '6798' },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', shepherd: 'fleet-2' },
+    pursuitGroups: { 'fleet-1': 3, 'fleet-2': 7 },
+    pursuitPartReceipts: {
+      'fleet-1': {
+        cause: 'jump', scoreBefore: 5, scoreAfter: 3, distanceBefore: 1, distanceAfter: 3, cycleRise: 0,
+      },
+      'fleet-2': {
+        cause: 'cycle', scoreBefore: 4, scoreAfter: 6, distanceBefore: 2, distanceAfter: 2, cycleRise: 2,
+      },
+    },
+  } as unknown as GameSession} />);
+
+  const status = screen.getByRole('region', { name: 'GM fleet group status' });
+  const first = within(status).getByRole('region', { name: 'FLEET-1 status' });
+  expect(first).toHaveTextContent('Pursuit distance3 systems from 0000');
+  expect(first).toHaveTextContent(
+    'Last change // ship movement: 5 → 3. −2: this part of the fleet now counts 3 systems from 0000, up from 1.',
+  );
+  const second = within(status).getByRole('region', { name: 'FLEET-2 status' });
+  expect(second).toHaveTextContent('7 / 10');
+  expect(second).not.toHaveTextContent('Last change');
+});
+
+// #620: the rules restrict players, not facilitators, from talking between the
+// parts of a split fleet, so the facilitator reads each part's group notes beside
+// that part's ships. The facilitator view is read-only: it sends nothing.
+it('shows the facilitator each part\'s group notes beside that part\'s ships, read-only (#620)', async () => {
+  const splitSession = {
+    ...session,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipGalacticCoordinates: { aegis: '5143', dione: '6798', shepherd: '6798' },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', shepherd: 'fleet-2' },
+    pursuitGroups: { 'fleet-1': 4, 'fleet-2': 7 },
+    fleetPartitionRevision: 1,
+  } as unknown as GameSession;
+  useSessionStore.getState().reset();
+  onTestFinished(() => useSessionStore.getState().reset());
+  useSessionStore.setState({ session: splitSession,
+    me: { uid: 'gm', sessionId: 's1', role: 'gm', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id: 'bridge', sessionId: 's1', uid: 'gm' } as never,
+    connection: 'live', sessionSnapshotFreshness: 'server' });
+  const transport = createInMemoryCommandTransport((callable) => {
+    if (callable !== 'readFacilitatorFleetGroupNotes') throw new Error(`No in-memory reply for ${callable}.`);
+    return { parts: [
+      { groupId: 'fleet-1', shipIds: ['aegis'], messages: [
+        { id: 'n1', actorUid: 'wing', text: 'AEGIS holds at the jump point.', sentAt: '2026-09-30T10:00:00.000Z' }] },
+      { groupId: 'fleet-2', shipIds: ['dione', 'shepherd'], messages: [
+        { id: 'n2', actorUid: 'captain', text: 'Dione needs water before the next jump.', sentAt: '2026-09-30T10:01:00.000Z' }] },
+    ] };
+  });
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <GmStarmapModule session={splitSession} />
+  </CommandClientContext.Provider>);
+
+  const status = screen.getByRole('region', { name: 'GM fleet group status' });
+  const first = within(status).getByRole('region', { name: 'FLEET-1 status' });
+  const second = within(status).getByRole('region', { name: 'FLEET-2 status' });
+  expect(await within(first).findByText('AEGIS holds at the jump point.')).toBeVisible();
+  expect(within(first).queryByText('Dione needs water before the next jump.')).toBeNull();
+  expect(within(second).getByText('Dione needs water before the next jump.')).toBeVisible();
+  expect(within(second).queryByText('AEGIS holds at the jump point.')).toBeNull();
+  expect(within(status).queryByRole('textbox')).toBeNull();
+  expect(transport.calls).toEqual([
+    { callable: 'readFacilitatorFleetGroupNotes', payload: { sessionId: 's1', instanceId: 'bridge' } },
+  ]);
+});
+
+// Review 8 N7 (#620): a part whose stored notes cannot be read says so; the others still show.
+it('marks only the part whose notes cannot be read, and still shows the other part\'s notes', async () => {
+  const splitSession = {
+    ...session,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipGalacticCoordinates: { aegis: '5143', dione: '6798', shepherd: '6798' },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', shepherd: 'fleet-2' },
+    pursuitGroups: { 'fleet-1': 4, 'fleet-2': 7 },
+    fleetPartitionRevision: 1,
+  } as unknown as GameSession;
+  useSessionStore.getState().reset();
+  onTestFinished(() => useSessionStore.getState().reset());
+  useSessionStore.setState({ session: splitSession,
+    me: { uid: 'gm', sessionId: 's1', role: 'gm', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id: 'bridge', sessionId: 's1', uid: 'gm' } as never,
+    connection: 'live', sessionSnapshotFreshness: 'server' });
+  const transport = createInMemoryCommandTransport(() => ({ parts: [
+    { groupId: 'fleet-1', shipIds: ['aegis'], messages: [
+      { id: 'n1', actorUid: 'wing', text: 'AEGIS holds at the jump point.', sentAt: '2026-09-30T10:00:00.000Z' }] },
+    { groupId: 'fleet-2', shipIds: ['dione', 'shepherd'], messages: [], notesUnavailable: true },
+  ] }));
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <GmStarmapModule session={splitSession} />
+  </CommandClientContext.Provider>);
+
+  const status = screen.getByRole('region', { name: 'GM fleet group status' });
+  const first = within(status).getByRole('region', { name: 'FLEET-1 status' });
+  const second = within(status).getByRole('region', { name: 'FLEET-2 status' });
+  expect(await within(first).findByText('AEGIS holds at the jump point.')).toBeVisible();
+  expect(within(second).getByText(
+    'This part\'s stored group notes cannot be read.')).toBeVisible();
 });
 
 it('removes a destroyed selected ship while keeping living movement choices and fallback', async () => {

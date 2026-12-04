@@ -13,6 +13,12 @@ export interface PursuitEmergencyWindowMarker {
 export interface PursuitEmergencyWindowAuthority extends PursuitEmergencyWindowMarker {
   readonly navigationRevision: number;
   readonly groupIds: readonly string[];
+  /**
+   * #665 review 9 S1 (recorded assumption, literal rule): the caught ships whose emergency jump
+   * in this window landed on the Level 5 Planet. "This jump does not reduce the Pursuit Track",
+   * so each stays at pursuit 10 until the window resolves. Server-only: never projected.
+   */
+  readonly heldAtLimitShipIds?: readonly string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -33,10 +39,13 @@ export function isPursuitEmergencyWindowMarker(value: unknown): value is Pursuit
 }
 
 export function isPursuitEmergencyWindowAuthority(value: unknown): value is PursuitEmergencyWindowAuthority {
-  return isRecord(value) && Object.keys(value).length === 6 &&
+  const held = isRecord(value) ? value.heldAtLimitShipIds : undefined;
+  return isRecord(value) && Object.keys(value).length === (Object.hasOwn(value, 'heldAtLimitShipIds') ? 7 : 6) &&
     Object.keys(value).every((key) => [
-      'type', 'status', 'cycle', 'openedAt', 'navigationRevision', 'groupIds',
+      'type', 'status', 'cycle', 'openedAt', 'navigationRevision', 'groupIds', 'heldAtLimitShipIds',
     ].includes(key)) && markerFieldsAreValid(value) &&
+    (held === undefined || (Array.isArray(held) && held.length > 0 && new Set(held).size === held.length &&
+      held.every((id) => typeof id === 'string' && isFleetShipId(id)))) &&
     Number.isSafeInteger(value.navigationRevision) && (value.navigationRevision as number) >= 0 &&
     Array.isArray(value.groupIds) && value.groupIds.length > 0 &&
     value.groupIds.every((id) => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id)) &&

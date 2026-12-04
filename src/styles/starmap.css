@@ -577,6 +577,59 @@
   color: var(--cic-ink);
 }
 
+/* Ticket 620: each part's last pursuit recalculation, read as the same calculation receipt the part sees. */
+.gm-starmap__group-receipt {
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--cic-rule);
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* Ticket 620: each part's group notes on the facilitator's part card, read only. */
+.gm-starmap__notes-controls {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+}
+
+.gm-starmap__notes-hint,
+.gm-starmap__group-notes p {
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.gm-starmap__group-notes {
+  display: grid;
+  gap: 0.4rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--cic-rule);
+}
+
+.gm-starmap__group-notes h5 {
+  margin: 0;
+  color: var(--cic-amber);
+  font: 0.75rem/1.4 var(--cic-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.gm-starmap__group-notes ul {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gm-starmap__group-notes small {
+  color: var(--cic-muted);
+  font: 0.75rem/1.4 var(--cic-mono);
+}
+
 .ship-navigation-workspace {
   display: grid;
   gap: 1rem;
@@ -793,4 +846,13 @@
 [data-motion='reduce'] .starmap__scanline,
 [data-motion='reduce'] .starmap__link--selected {
   animation: none;
+}
+
+/* Ticket 617: on a phone at 200% text a node's coordinate (UNKNOWN) and code (START) stop
+   where they fit its square, with its inset at the default-text size; each vw value is at
+   least the rem size on a 320px phone, so default text is unchanged. */
+@media (max-width: 42rem) {
+  .starmap__node { padding: min(0.3rem, 4.8px); }
+  .starmap__node-coordinate { font-size: min(0.6875rem, 3.5vw); }
+  .starmap__node-code { font-size: min(0.82rem, 4.2vw); }
 }

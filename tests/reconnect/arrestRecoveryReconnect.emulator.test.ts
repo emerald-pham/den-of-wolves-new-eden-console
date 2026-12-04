@@ -160,9 +160,15 @@ describe('F3 arrest and deadline recovery', () => {
 
   it('F3.2 after the missed deadline leaves only a reasoned facilitator resolution, recorded once', async () => {
     // Elapsed-time fixture: the server-owned Team Phase deadline has passed.
-    // Only the end time moves into the past; the server then lifts airspace.
-    await asFixture(async (firestore) => updateDoc(doc(firestore, path), {
-      'turnPhase.teamPhaseEndsAt': new Date(Date.now() - 1_000).toISOString() }));
+    // Only the end time moves into the past, with the turn entity's end so that entity stays
+    // in context (#613); the server then lifts airspace.
+    await asFixture(async (firestore) => {
+      const reference = doc(firestore, path);
+      const stored = (await getDoc(reference)).data() ?? {};
+      const teamPhaseEndsAt = new Date(Date.now() - 1_000).toISOString();
+      await updateDoc(reference, { turnPhase: { ...stored.turnPhase, teamPhaseEndsAt },
+        ...(stored.turnState ? { turnState: { ...stored.turnState, endsAt: teamPhaseEndsAt } } : {}) });
+    });
     expect(await gmCall('beginOpenAirspacePhase', { expectedTurn: 4 }))
       .toMatchObject({ ok: true, result: { turnPhase: { airspace: { state: 'lifted' } } } });
     await memberGoesOffline();

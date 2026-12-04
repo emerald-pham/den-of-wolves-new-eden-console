@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { applyCommissarPurge, consentCommissarPurge, refreshCommissarPurgeAuthority } from '@/lib/sessionService';
+import { commissarConsentHolds } from '@/lib/commissarPurgeAuthority';
 import { findShip } from '@/data/ships';
 import { shipActionClosureFor } from '@/lib/shipActionClosures';
 import { shipActionClosureStatus } from '@/lib/shipActionClosureStatus';
@@ -46,12 +47,16 @@ export default function CommissarPurgePanel({ shipId, closureStated = false }: {
   const target = commissar ? targetShipId : shipId;
   const targetName = findShip(target)?.name ?? target;
   const currentTurn = session?.currentTurn ?? 0;
-  const revision = session?.vesselActionRevisions?.[target] ?? 0;
   const consent = authority?.role === 'commissar' ? authority.consents?.[target] : undefined;
+  // #623: a consent outlasts the ship's resource and damage writes; it ends when unrest or survivors change.
   const consented = captain
     ? authority?.role === 'captain' && authority.shipId === shipId && authority.consented === true &&
-      authority.consentTurn === currentTurn && authority.consentVesselRevision === revision
-    : Boolean(consent && consent.turn === currentTurn && consent.vesselRevision === revision);
+      authority.consentTurn === currentTurn && session !== null && commissarConsentHolds({
+        vesselRevision: authority.consentVesselRevision,
+        unrest: authority.consentUnrest,
+        survivors: authority.consentSurvivors,
+      }, session, shipId)
+    : Boolean(consent && consent.turn === currentTurn && session && commissarConsentHolds(consent, session, target));
   const usedThisTurn = authority?.role === 'commissar'
     ? authority.ledger?.[target]?.turn === currentTurn
     : authority?.role === 'captain' && authority.shipId === shipId && authority.usedThisTurn === true;
@@ -128,7 +133,7 @@ export default function CommissarPurgePanel({ shipId, closureStated = false }: {
             : usedThisTurn
               ? `${targetName} has already used its purge this cycle.`
               : consented
-                ? `Consent recorded for ${targetName} at vessel revision ${revision}.`
+                ? `Consent recorded for ${targetName} this cycle.`
                 : `Waiting for ${targetName} captain consent.`}
       </p>
       {captain ? (

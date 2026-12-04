@@ -68,6 +68,7 @@ import {
   getWolfEscortRangeActionChoice,
   commitWolfEscortRangeActionChoice,
   getAegisEnrichedWarheadChoice,
+  getAegisCommandAndControl,
   commitAegisEnrichedWarheadChoice,
   assignWolfRangeTargets,
   getAegisFighterWingLaunch,
@@ -2393,6 +2394,30 @@ it('offers current Highwall, Gorgoneion and Boa choices through private actor vi
     .rejects.toMatchObject({ code: 'permission-denied' });
 });
 
+// #660 risk review 1, S2: a caller with no player record hears the holder
+// refusal before the session phase, a pursuit pause or the open attack range.
+it.each(['highwall', 'gorgoneion-missile-array', 'boa'] as const)(
+  'refuses a stranger the %s support choice with one refusal in the lobby, with no attack, at an open range and in a pursuit pause (#660)',
+  async (sourceId) => {
+    admitRangeSupportChoices();
+    const session = testState.documents.get('sessions/s1')!;
+    const attackPath = 'sessions/s1/wolfAttackState/current';
+    const ask = () => getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId, range: 'short-range' }, 'stranger'));
+    const refusal = { code: 'permission-denied', message: `The current ${sourceId} support holder is required.` };
+
+    await expect(ask()).rejects.toMatchObject(refusal);
+    put('sessions/s1', { ...session, pursuitEmergencyWindow: { type: 'pursuit-emergency-window',
+      status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-10-02T12:05:00.000Z' } });
+    await expect(ask()).rejects.toMatchObject(refusal);
+    put('sessions/s1', session);
+    testState.documents.delete(attackPath);
+    await expect(ask()).rejects.toMatchObject(refusal);
+    put('sessions/s1', { ...session, phase: 'lobby' });
+    await expect(ask()).rejects.toMatchObject(refusal);
+    expect(testState.update).not.toHaveBeenCalled();
+    expect(testState.set).not.toHaveBeenCalled();
+  });
+
 it('accepts an admitted replacement Gorgoneion Captain outside the core setup role roster', async () => {
   admitRangeSupportChoices();
   const session = testState.documents.get('sessions/s1')!;
@@ -3531,6 +3556,36 @@ it.each(['pdf-escort-fighter-wing', 'fighter-wing-alpha'])('excludes the survivi
   expect([...testState.documents]).toEqual(saved);
 });
 
+// Batch D risk review 3, N1: a Commander dial stays private until its range commits.
+// A Fighter Ace acting after the dial persists a roster that already carries it,
+// so the attacked part must still see the contact's committed target until then.
+it('keeps a pending Commander dial off the attacked part\'s contact cards after a Fighter Ace acts (N1)', async () => {
+  const f = admitCurrentAce();
+  const project = () => projectWolfAttackMemberView({ sessionId: 's1',
+    state: testState.documents.get(f.path), serverTime: new Date().toISOString() });
+  const committedTarget = project().contacts?.[10]?.targetShipId;
+  expect(committedTarget).toEqual(expect.any(String));
+  const dial = await applyWolfCommanderRangeTargetAdjustment.run(request({ sessionId: 's1', requestId: 'commander-before-ace-n1',
+    attackId: 'wolf-attack-test-1', expectedTurn: 1, expectedRevision: 4, range: 'medium-range', rosterIndex: 10, delta: 1 }, 'wolf-commander'));
+  expect(dial.toTarget).not.toBe(committedTarget);
+  await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
+  await commitPdfFighterAceCombat.run(request(f.actionPayload(), 'ace-current'));
+  expect((testState.documents.get(f.path)!.combatRoster as Array<Fields>)[10]).toMatchObject({ target: dial.toTarget });
+
+  const afterAce = project();
+  expect(afterAce.contacts?.[10]).toMatchObject({ contactId: 'contact-11', targetShipId: committedTarget });
+  expect(JSON.stringify(afterAce)).not.toMatch(/commander-before-ace-n1|wolf-commander/);
+
+  for (const [sourceId, uid] of [['fighter-wing-alpha', 'wc-1'], ['pdf-escort-fighter-wing', 'colonel-1'], ['maliades', 'engineer-1']]) {
+    const handler = sourceId === 'fighter-wing-alpha' ? commitWolfFighterRangeActionChoice : commitWolfEscortRangeActionChoice;
+    await handler.run(request({ sessionId: 's1', sourceId, range: 'medium-range', requestId: `n1-pass-${sourceId}`,
+      expectedTurn: 1, expectedRevision: testState.documents.get(f.path)!.revision, actions: [] }, uid));
+  }
+  await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'n1-medium-lock', expectedTurn: 1,
+    expectedRevision: testState.documents.get(f.path)!.revision, range: 'medium-range', actionIds: [] }));
+  expect(project().contacts?.[10]).toMatchObject({ contactId: 'contact-11', targetShipId: dial.toTarget });
+});
+
 it('rejects an Ace action using a fighter already committed to ordinary range combat', async () => {
   const f = admitCurrentAce();
   await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
@@ -3838,6 +3893,66 @@ it('refuses any other AEGIS role the Battle Sheet when the Admiral operates it (
     expectedTurn: 1, expectedRevision: 4, choice: 'pass' }, 'wc-1'))).rejects.toMatchObject({ code: 'permission-denied' });
   expect(testState.update).not.toHaveBeenCalled();
 });
+
+// #660 risk review 1, S3: a caller who is not an active player hears one fixed
+// Battle Sheet refusal, so it cannot learn whether an Executive Officer is
+// seated; a member off the console still hears which console operates it now.
+const battleSheetCallables = [
+  ['getAegisCommandAndControl', () => getAegisCommandAndControl, { sessionId: 's1' }],
+  ['applyAegisCommandAndControl', () => applyAegisCommandAndControl, { sessionId: 's1', requestId: 'sheet-cnc',
+    expectedTurn: 1, expectedRevision: 4, rosterIndex: 0 }],
+  ['passAegisCommandAndControl', () => passAegisCommandAndControl, { sessionId: 's1', requestId: 'sheet-cnc-pass',
+    expectedTurn: 1, expectedRevision: 4 }],
+  ['getAegisEnrichedWarheadChoice', () => getAegisEnrichedWarheadChoice, { sessionId: 's1' }],
+  ['commitAegisEnrichedWarheadChoice', () => commitAegisEnrichedWarheadChoice, { sessionId: 's1',
+    requestId: 'sheet-enrich', expectedTurn: 1, expectedRevision: 4, choice: 'pass' }],
+  ['getWolfRangeActionChoice', () => getWolfRangeActionChoice, { sessionId: 's1' }],
+  ['commitWolfRangeActionChoice', () => commitWolfRangeActionChoice, { sessionId: 's1', requestId: 'sheet-range',
+    expectedTurn: 1, expectedRevision: 4, range: 'long-range', actionIds: [] }],
+  ['assignWolfRangeTargets', () => assignWolfRangeTargets, { sessionId: 's1', requestId: 'sheet-assign',
+    expectedTurn: 1, expectedRevision: 4, range: 'long-range',
+    assignments: [{ actionId: 'aegis-missile-launchers-long', contactIds: ['contact-1'] }] }],
+  ['commitWolfBoardingSpecialChoice', () => commitWolfBoardingSpecialChoice, { sessionId: 's1',
+    requestId: 'sheet-reroll', expectedTurn: 1, expectedRevision: 4,
+    choice: { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: [] } }],
+] as const;
+
+const battleSheetOutsiders = [
+  ['a caller with no player record', 'stranger', undefined],
+  ['a kicked former member', 'former-member', { uid: 'former-member', role: 'player', connected: true,
+    assignedRoleId: 'quartermaster', fleetGroupId: 'fleet-1', kickedAt: '2026-10-02T11:00:00.000Z' }],
+  ['a disconnected member', 'away-member', { uid: 'away-member', role: 'player', connected: false,
+    assignedRoleId: 'quartermaster', fleetGroupId: 'fleet-1' }],
+] as const;
+
+it.each(battleSheetCallables.flatMap(([name, handler, data]) =>
+  battleSheetOutsiders.map(([who, uid, record]) => [name, who, handler, data, uid, record] as const)))(
+  '%s refuses %s with one refusal whether or not an Executive Officer is seated (#660)',
+  async (name, _who, handler, data, uid, record) => {
+    if (record) put(`sessions/s1/players/${uid}`, record);
+    const refusalWithExecutiveOfficer = await handler().run(request(data, uid)).then(() => undefined, (error: Error & { code: string }) =>
+      ({ code: error.code, message: error.message }));
+    admiralOperatesBattleSheet();
+    const refusalWithAdmiral = await handler().run(request(data, uid)).then(() => undefined, (error: Error & { code: string }) =>
+      ({ code: error.code, message: error.message }));
+    expect(refusalWithExecutiveOfficer).toEqual({ code: 'permission-denied',
+      message: name === 'commitWolfBoardingSpecialChoice' && !record ? 'Join the session first.'
+        : 'The active AEGIS Battle Sheet console is required.' });
+    expect(refusalWithAdmiral).toEqual(refusalWithExecutiveOfficer);
+    expect(testState.update).not.toHaveBeenCalled();
+  });
+
+it.each(battleSheetCallables.filter(([name]) => name !== 'commitWolfBoardingSpecialChoice'))(
+  '%s still tells a member off the console which console operates the Battle Sheet now (#660)',
+  async (_name, handler, data) => {
+    seatAegisPlayer('wc-1', 'wing-commander');
+    await expect(handler().run(request(data, 'wc-1'))).rejects.toMatchObject({ code: 'permission-denied',
+      message: 'The active AEGIS Executive Officer console is required.' });
+    admiralOperatesBattleSheet();
+    await expect(handler().run(request(data, 'wc-1'))).rejects.toMatchObject({ code: 'permission-denied',
+      message: 'The active AEGIS Admiral console is required while no Executive Officer is seated.' });
+    expect(testState.update).not.toHaveBeenCalled();
+  });
 
 it('hands the Battle Sheet to the Admiral once the Executive Officer seat is vacated mid-attack (#628)', async () => {
   seatAegisPlayer('admiral-1', 'admiral');
@@ -4188,4 +4303,45 @@ it('refuses a Fighter Ace action whose source Wing Commander took a replacement 
   await expect(commitPdfFighterAceCombat.run(request(f.actionPayload(), 'ace-current')))
     .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/source commander/i) });
   expect([...testState.documents]).toEqual(saved);
+});
+
+// #659 C3-L: through the real range callables, the attacked part's projection shows
+// the contact cards from declaration and the AEGIS dice only once they are locked.
+it('#659 the attacked part sees contact cards before the lock and the locked faces only after it', async () => {
+  const before = projectWolfAttackMemberView({ sessionId: 's1',
+    state: testState.documents.get('sessions/s1/wolfAttackState/current'), serverTime: new Date().toISOString() });
+  expect(before.contacts?.[0]).toEqual({ contactId: 'contact-1', wolfShipId: 'wolf-fighter-wing',
+    targetShipId: expect.any(String), damageCapacity: 1, damageLeft: 1, destroyed: false,
+    rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'no-effect' } } });
+  expect(before.contacts).toHaveLength(15);
+  expect(before).not.toHaveProperty('lockedDice');
+
+  await commitWolfRangeActionChoice.run(request({
+    sessionId: 's1', requestId: 'lock-long-659', expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+  }));
+  const after = projectWolfAttackMemberView({ sessionId: 's1',
+    state: testState.documents.get('sessions/s1/wolfAttackState/current'), serverTime: new Date().toISOString() });
+  expect(after.lockedDice).toEqual([{ range: 'long', dice: [{ actionId: 'aegis-missile-launchers-long',
+    sourceId: 'aegis-missile-launchers', faces: [], hits: 1, damagePerHit: 3 }] }]);
+  expect(JSON.stringify(after)).not.toMatch(/xo-1|lock-long-659/);
+});
+
+// #659 E4: the operator's range view carries each weapon's dice, threshold and
+// damage, and the reason a Battle Sheet weapon is not offered now.
+it('#659 tells the operator each weapon\'s profile and why a Battle Sheet weapon is not offered', async () => {
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view.eligibleActions).toEqual([{ actionId: 'aegis-missile-launchers-long', sourceId: 'aegis-missile-launchers',
+    range: 'long-range', fixedDamage: 3, maxTargets: 1 }]);
+  expect(view.unavailableWeapons).toEqual([{ sourceId: 'aegis-point-defence-lasers', reason: 'no-action-at-range' }]);
+
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: {
+    ...(session.maintenanceCycles as Fields).aegis as Fields, charges: [] } } });
+  const uncharged = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(uncharged.eligibleActions).toEqual([]);
+  expect(uncharged.unavailableWeapons).toEqual([
+    { sourceId: 'aegis-missile-launchers', reason: 'uncharged' },
+    { sourceId: 'aegis-point-defence-lasers', reason: 'no-action-at-range' },
+  ]);
 });

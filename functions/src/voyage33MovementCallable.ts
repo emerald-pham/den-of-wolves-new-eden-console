@@ -23,6 +23,7 @@ import {
   parseVoyage33MaintenanceState,
   type Voyage33MaintenanceState,
 } from './voyage33Maintenance';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type Data = Record<string, unknown>;
 type MovementDatabase = Pick<Firestore, 'doc' | 'runTransaction'>;
@@ -741,11 +742,13 @@ export function createVoyage33MovementCallables(dependencies: Voyage33MovementCa
         await requireMovementActor(dependencies, tx, parsed.sessionId, uid, storedHost, parsed.instanceId);
         return replay;
       }
+      const hostShipId = parsed.hostShipId;
+      // #660: the host's authority is checked before the admission, phase and Demo
+      // gates, as dockVoyage33 does, so a caller without it learns none of them.
+      await requireMovementActor(dependencies, tx, parsed.sessionId, uid, hostShipId, parsed.instanceId);
       requireAdmission(session, parsed.sessionId);
       const currentTurn = requireLiveSessionPhase(session, 'coordination');
       const maintenance = maintenanceStateFromSession(session);
-      const hostShipId = parsed.hostShipId;
-      await requireMovementActor(dependencies, tx, parsed.sessionId, uid, hostShipId, parsed.instanceId);
       const movementStorage = resolveMovementStorage(session, movementSnapshot);
       const movement = movementStorage.movementState;
       if (!movement) precondition('Voyage 33-0 must be docked and have a valid movement state before jumping.');
@@ -849,7 +852,7 @@ export function createVoyage33MovementCallables(dependencies: Voyage33MovementCa
         updatedAt,
       };
       if (jumped) patch[`shipResources.${hostShipId}`] = result.hostResources;
-      tx.update(sessionRef, patch);
+      tx.update(sessionRef, withVesselStateRevisions(session, patch));
       writeReceipt(tx, receiptRef, expected, reply, hostShipId, dependencies.serverTimestamp);
       writeSharedReceipt(tx, sharedReceiptRef, sharedExpected, reply, dependencies.serverTimestamp);
       return reply;

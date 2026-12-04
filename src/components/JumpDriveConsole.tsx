@@ -14,6 +14,8 @@ import {
 } from '@/lib/jumpDrive';
 import { useConsoleAccess } from '@/lib/consoleAccess';
 import { DemoJumpUnavailableToast } from './DemoJumpUnavailableToast';
+import EmergencyDestinationList from './EmergencyDestinationList';
+import type { EmergencyJumpDestination } from '@/types/game';
 
 interface Props {
   readonly shipId: string;
@@ -30,6 +32,14 @@ interface Props {
   readonly lastFailureRequestId?: string | undefined;
   readonly pursuitValue?: number | undefined;
   readonly pursuitEmergencyWindowStatus?: 'awaiting-gm-decision' | 'offered' | undefined;
+  /**
+   * #665: while this ship is at pursuit 10, each reachable system and the pursuit an
+   * emergency jump there would leave it at. Present after another ship of its part jumped
+   * and lowered the part's pursuit, because this ship is still in the caught system.
+   */
+  readonly emergencyDestinations?: readonly EmergencyJumpDestination[] | undefined;
+  /** #665 N7: the list is the crew's own, so unexplored systems show the usual reduction. */
+  readonly emergencyDestinationsFromCrewChart?: boolean;
   readonly presentationOnly?: boolean | undefined;
   readonly demoMode?: boolean | undefined;
 }
@@ -76,6 +86,8 @@ export default function JumpDriveConsole({
   lastFailureRequestId,
   pursuitValue,
   pursuitEmergencyWindowStatus,
+  emergencyDestinations,
+  emergencyDestinationsFromCrewChart = false,
   presentationOnly = false,
   demoMode = false,
 }: Props) {
@@ -169,9 +181,25 @@ export default function JumpDriveConsole({
 
   const blocked = !presentationOnly && (!access.writable || consoleLocked);
   const exactEmergencyRetry = attempt?.emergency === true;
+  // #665: this ship's own pursuit decides. Its server-owned destination list is present
+  // only while it is still at 10, even after another ship of its part jumped.
+  const shipAtPursuitLimit = (pursuitValue !== undefined && pursuitValue >= 10) ||
+    (emergencyDestinations?.length ?? 0) > 0;
+  const pursuitEmergencyOffered = shipAtPursuitLimit && pursuitEmergencyWindowStatus === 'offered';
+  const lockedDestinationPursuit = locked && !blindMode
+    ? emergencyDestinations?.find(({ coordinate }) => coordinate === destination)?.pursuitValue : undefined;
+  const showEmergencyDestinations = !blindMode && !emergencyJumpUsed && pursuitEmergencyWindowStatus !== undefined &&
+    (emergencyDestinations?.length ?? 0) > 0;
   const emergencyAvailable = !blindMode && (exactEmergencyRetry || (!emergencyJumpUsed &&
-    ((pursuitValue !== undefined && pursuitValue >= 10 && pursuitEmergencyWindowStatus === 'offered') ||
-      Boolean(lastFailureRequestId))));
+    (pursuitEmergencyOffered || Boolean(lastFailureRequestId))));
+  const emergencyRefusedAsUsed = emergencyJumpUsed && !exactEmergencyRetry &&
+    (pursuitEmergencyOffered || pursuitEmergencyWindowStatus === 'awaiting-gm-decision' || Boolean(lastFailureRequestId));
+  // #659 N3: while the offer stands the server refuses a new ordinary or blind jump.
+  // An uncertain earlier request may still be confirmed with the same request id.
+  const ordinaryRefusedByOffer = pursuitEmergencyOffered && attempt === null;
+  const emergencyCause = exactEmergencyRetry ? '' : pursuitEmergencyOffered
+    ? ' The facilitator offered it because the pursuit track reached 10.'
+    : lastFailureRequestId ? ' It is open because this ship\u2019s last jump failed.' : '';
   const disabled = blocked || pending || (lockoutActive && !attempt);
   const editingDisabled = presentationOnly ? pending : blocked || pending || attempt !== null ||
     (lockoutActive && !emergencyAvailable);
@@ -204,7 +232,8 @@ export default function JumpDriveConsole({
 
   async function submitJump(emergency = false): Promise<void> {
     if (presentationOnly || blocked || pending || !locked ||
-        (emergency ? !emergencyAvailable || blindMode : disabled || (!attempt && (power < 100 || !charged)))) return;
+        (emergency ? !emergencyAvailable || blindMode
+          : disabled || ordinaryRefusedByOffer || (!attempt && (power < 100 || !charged)))) return;
     let request = attempt;
     if (!request) {
       try {
@@ -289,7 +318,8 @@ export default function JumpDriveConsole({
 
       {pursuitEmergencyWindowStatus === 'awaiting-gm-decision' && !exactEmergencyRetry && (
         <p className="jump-drive__notice" role="status" aria-label="Pursuit emergency decision">
-          Pursuit emergency // waiting for the facilitator to offer an emergency jump.
+          Pursuit emergency // the pursuit track reached 10 and Wolf forces surround this part of the fleet.
+          {' '}The facilitator decides whether to offer an emergency jump. If the facilitator declines, the game ends in failure.
         </p>
       )}
 
@@ -411,16 +441,53 @@ export default function JumpDriveConsole({
       <p className="jump-drive__blind-help decision-guidance" id={`${id}-route-help`}>{blindMode
         ? 'The server chooses a connected system; its coordinates remain hidden until the result is confirmed.'
         : 'Use a printed system reachable by a short, medium or long jump; the cost bands above show the fuel required. An invalid route causes a one-hour integrity lock. Confirm the destination before launch.'}</p>
+      {ordinaryRefusedByOffer && (
+        <p className="jump-drive__blind-help decision-guidance" id={`${id}-offered-refusal`} role="note"
+          aria-label="Ordinary jump refused">
+          Ordinary jump refused // the facilitator offered an emergency jump, so ordinary and blind jumps are refused
+          {' '}until pursuit drops below 10; only the offered emergency jump can launch.
+        </p>
+      )}
       <button
-        aria-describedby={`${id}-sequence-help ${id}-route-help`}
+        aria-describedby={`${id}-sequence-help ${id}-route-help${ordinaryRefusedByOffer ? ` ${id}-offered-refusal` : ''}`}
         ref={launchRef}
         className="cic-action-button jump-drive__launch"
         type="button"
-        disabled={presentationOnly || disabled || !locked || attempt?.emergency === true ||
+        disabled={presentationOnly || disabled || !locked || attempt?.emergency === true || ordinaryRefusedByOffer ||
           (!attempt && (power < 100 || !charged))}
         onClick={() => void submitJump()}
       >{pending ? blindMode ? 'Blind jumping…' : 'Jumping…' : attempt?.emergency ? 'Emergency jump pending' : attempt ? attempt.blind ? 'Retry blind-jump confirmation' : 'Retry jump confirmation' : blindMode ? 'Blind jump' : `Jump to ${destination}`}</button>
+      {emergencyRefusedAsUsed && (
+        <p className="jump-drive__blind-help decision-guidance" role="note" aria-label="Emergency jump">
+          Emergency jump // this ship has already used its one emergency jump this game.
+        </p>
+      )}
+      {emergencyAvailable && !blindMode && (
+        <p className="jump-drive__blind-help decision-guidance" id={`${id}-emergency-help`}>
+          Emergency jump // once per game for this ship; no drive charge is needed. Lock a system a short, medium or
+          {' '}long jump away. It spends all {fuel} fuel aboard, damages the jump drive, then damages half of the
+          {' '}ship{'\u2019'}s other undamaged consoles, rounded up, by damage card draw.{emergencyCause}
+        </p>
+      )}
+      {showEmergencyDestinations && (
+        <div className="jump-drive__emergency-pursuit decision-guidance" role="group"
+          aria-label="Pursuit after an emergency jump">
+          <p>
+            Pursuit after an emergency jump // this ship is still at pursuit 10. Each system shows the pursuit
+            {' '}this ship would be at after an emergency jump there.
+            {emergencyDestinationsFromCrewChart && ' Unexplored systems show the usual reduction.'}
+          </p>
+          {lockedDestinationPursuit !== undefined && (
+            <p className="jump-drive__emergency-pursuit-locked">
+              Locked destination {destination} // pursuit {lockedDestinationPursuit}
+            </p>
+          )}
+          <EmergencyDestinationList label="Emergency destinations by resulting pursuit"
+            destinations={emergencyDestinations ?? []} />
+        </div>
+      )}
       {emergencyAvailable && !blindMode && <button
+        aria-describedby={`${id}-emergency-help`}
         ref={emergencyLaunchRef}
         className="cic-action-button jump-drive__launch jump-drive__emergency"
         type="button"

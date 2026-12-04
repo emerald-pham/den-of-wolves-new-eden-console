@@ -97,6 +97,10 @@ describe('useSessionStore', () => {
       organiserSites: { '8378': { code: 'J', name: 'Private site', candidate: false, summary: 'Secret' } },
       organiserSystemHistory: {}, pursuitDistances: { dione: 6 },
       pursuitGroups: { 'fleet-2': 7 }, shipFleetGroupIds: { dione: 'fleet-2' },
+      // #620 review-2 S3: every part's pursuit receipt is facilitator-only.
+      pursuitPartReceipts: { 'fleet-2': {
+        cause: 'cycle' as const, scoreBefore: 4, scoreAfter: 6, distanceBefore: 2, distanceAfter: 2, cycleRise: 2 as const,
+      } },
       shipGalacticCoordinates: { aegis: '0000', dione: '8378' },
       shipNavigationLogs: { aegis: [], dione: [] },
       candidatePlanCheckpoint: { cycle: 6 as const, planExists: true, checkedAt: '2026-09-22T12:00:00.000Z' },
@@ -109,7 +113,7 @@ describe('useSessionStore', () => {
     const assertNoPrivateNavigation = (value: GameSession) => {
       for (const key of [
         'playerDiscovery', 'shipGalacticCoordinates', 'shipNavigationLogs', 'organiserSystems',
-        'organiserSites', 'organiserSystemHistory', 'pursuitDistances', 'pursuitGroups',
+        'organiserSites', 'organiserSystemHistory', 'pursuitDistances', 'pursuitGroups', 'pursuitPartReceipts',
         'shipFleetGroupIds', 'candidatePlanCheckpoint', 'currentGroupCandidateReveals', 'voyage33Movement',
       ]) {
         expect(value).not.toHaveProperty(key);

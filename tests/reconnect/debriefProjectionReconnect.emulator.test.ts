@@ -93,7 +93,11 @@ describe('L2.4 debrief projection reconnect', () => {
       // Gameplay actions stay closed for the returning member and for other players.
       const gameplayClosed = { ok: false, status: 'FAILED_PRECONDITION',
         message: expect.stringMatching(/^Scouting requests require active gameplay\./) };
-      expect(await callAsMember('requestScout', scout('member-after-debrief'))).toMatchObject(gameplayClosed);
+      // The returning Wing Commander does not hold the Endeavour scout entitlement, so
+      // since #660 its console-holder refusal comes before the phase gate, in any phase.
+      expect(await callAsMember('requestScout', scout('member-after-debrief'))).toMatchObject({ ok: false,
+        status: 'PERMISSION_DENIED',
+        message: expect.stringMatching(/^The current player does not hold that printed scout entitlement\./) });
       // Even the entitled Endeavour owner cannot scout once the game is in debrief.
       expect(await callAs(scientist, 'requestScout', scout('scientist-after-debrief'))).toMatchObject(gameplayClosed);
       // Exact replay of the final advance returns the stored result and does not advance again.

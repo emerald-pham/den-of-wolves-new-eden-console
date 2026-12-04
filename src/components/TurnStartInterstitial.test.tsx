@@ -88,3 +88,70 @@ it('does not expose clearance when a player first reconnects to a held briefing'
   expect(screen.queryByRole('button', {name:'Clear cycle briefing // resume clock'})).not.toBeInTheDocument();
   expect(screen.getByText('CYCLE 2')).toBeInTheDocument();
 });
+
+// #666: a held screen without the clear control says who releases it, or the table reads it as frozen.
+it('tells a player on a held briefing that the facilitator clears it', () => {
+  useSessionStore.getState().setMe({...useSessionStore.getState().me!,role:'player',uid:'p1'});
+  useSessionStore.getState().setGmInstance(null);
+  render(<TurnStartAnnouncement />);
+  const notice = screen.getByRole('region', {name:'Cycle briefing hold'});
+  expect(notice.closest('[aria-hidden="true"]')).toBeNull();
+  expect(notice).toHaveTextContent('Cycle clock held // the facilitator clears this briefing to resume the clock. Stand by.');
+  act(() => useSessionStore.getState().setSession({...useSessionStore.getState().session!,
+    turnPhase:{...phase,timerPause:undefined} as never}));
+  expect(screen.queryByRole('region', {name:'Cycle briefing hold'})).not.toBeInTheDocument();
+});
+
+// #666: a failed GM recovery drops this device's local claim while the server keeps the member a facilitator.
+// The server admits any active member to the clear, so the facilitator keeps the control rather than the table stalling.
+it('keeps the clear control for a facilitator member whose device lost its local GM claim', async () => {
+  useSessionStore.getState().setGmInstance(null);
+  render(<TurnStartAnnouncement />);
+  const clear = screen.getByRole('button',{name:'Clear cycle briefing // resume clock'});
+  expect(clear).toBeEnabled();
+  expect(screen.queryByRole('region', {name:'Cycle briefing hold'})).not.toBeInTheDocument();
+  await act(async () => fireEvent.click(clear));
+  expect(clears()).toEqual([{sessionId:'s1',expectedCycle:2,expectedPausedAt:phase.timerPause.pausedAt,requestId:expect.any(String)}]);
+});
+
+// #666: the held overlay covers GM join, so a facilitator on a fresh device who logged in to GM access
+// before joining could not reach the clear control. That device is the facilitator's; the server admits the member.
+it('gives the clear control to a member device logged in to GM access before it joined', async () => {
+  useSessionStore.getState().setMe({...useSessionStore.getState().me!,role:'player',uid:'fresh'});
+  useSessionStore.getState().setGmInstance(null);
+  useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now() - 60_000);
+  render(<TurnStartAnnouncement />);
+  const clear = screen.getByRole('button',{name:'Clear cycle briefing // resume clock'});
+  await act(async () => fireEvent.click(clear));
+  expect(clears()).toHaveLength(1);
+});
+
+// #666 review 10 N2: the GM-access branch shows the control only to a device with no local GM claim,
+// no pending recovery, unexpired access, and a member record for this session.
+it.each([
+  ['a claim held by another uid', () => useSessionStore.getState().setGmInstance({id:'gm-instance',sessionId:'s1',uid:'foreign',name:'GM',claimedAt:'',deviceLabel:'test'})],
+  ['a claim for another session', () => useSessionStore.getState().setGmInstance({id:'gm-instance',sessionId:'other',uid:'fresh',name:'GM',claimedAt:'',deviceLabel:'test'})],
+  ['a GM recovery pending', () => useSessionStore.getState().setGmRecoveryPending(true)],
+  ['expired GM access', () => useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now() - 7 * 24 * 60 * 60 * 1000 - 1)],
+  ['a member record for another session', () => useSessionStore.getState().setMe({...useSessionStore.getState().me!, sessionId:'other'})],
+] as const)('keeps the clear control from a GM-access device with %s', (_case, arrange) => {
+  useSessionStore.getState().setMe({...useSessionStore.getState().me!,role:'player',uid:'fresh'});
+  useSessionStore.getState().setGmInstance(null);
+  useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now() - 60_000);
+  arrange();
+  render(<TurnStartAnnouncement />);
+  expect(screen.queryByRole('button',{name:'Clear cycle briefing // resume clock'})).not.toBeInTheDocument();
+});
+
+// #666 review 10 N1: claimGmInstance refuses a member seated or cast in a core station, so a
+// GM-access device seated at the table is a player there, not the facilitator.
+it.each([
+  ['seated at a core station', {seatId:'admiral'}],
+  ['cast to a core station', {assignedRoleId:'admiral'}],
+] as const)('keeps the clear control from a GM-access member %s', (_case, station) => {
+  useSessionStore.getState().setMe({...useSessionStore.getState().me!,role:'player',uid:'fresh',...station});
+  useSessionStore.getState().setGmInstance(null);
+  useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now() - 60_000);
+  render(<TurnStartAnnouncement />);
+  expect(screen.queryByRole('button',{name:'Clear cycle briefing // resume clock'})).not.toBeInTheDocument();
+});

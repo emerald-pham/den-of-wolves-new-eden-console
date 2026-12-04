@@ -4,6 +4,7 @@ import { fleeDestroyedShip } from '@/lib/sessionService';
 import { useSessionStore } from '@/store/useSessionStore';
 import { shipActionClosureFor } from '@/lib/shipActionClosures';
 import type { MemberNebulaLoss } from '@/types/game';
+import EscapeRepairNotice from '@/components/EscapeRepairNotice';
 
 /**
  * What the crew's open Deep Nebula die did (613-A-parity): the face, the
@@ -74,7 +75,14 @@ export default function EscapeState() {
               ? 'Your printed identity, survivor record, escape pods, and assigned craft remain available for endgame evaluation.'
               : 'Your printed identity remains retained. Ship consoles and station claims are suspended while you leave the destroyed ship.'}
         </p>
+        <EscapeRepairNotice />
         {nebulaRoll && <p className="role-select__lede">{nebulaLossRoll(shipName, nebulaRoll)}</p>}
+        {nebulaRoll && (
+          <p className="role-select__lede" role="note" aria-label="Nebula preparation">
+            Nebula preparation // each scouting mission flown into the Deep Nebula adds 1 to every ship{'\u2019'}s roll there.
+            {' '}The facilitator keeps the fleet{'\u2019'}s count hidden, because a Wolf agent could lie about scanning.
+          </p>
+        )}
         <dl className="session-mode__readouts">
           <div><dt>{nebulaLoss ? 'Lost ship' : 'Destroyed ship'}</dt><dd>{shipName}</dd></div>
           {nebulaRoll && <div><dt>Die rolled</dt><dd>{nebulaRoll.face}</dd></div>}

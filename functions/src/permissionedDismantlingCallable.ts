@@ -12,7 +12,7 @@ import {
   shuttleDockingsAreKnownAndUnique,
   shuttleHostIsAllowed,
 } from './craftOwnership';
-import { playerRecordMeets, requireSignedInUid } from './actor';
+import { isActiveSessionMember, playerRecordMeets, requireSignedInUid } from './actor';
 import { isResourceShipId, type ShipResourceInventory } from './resources';
 import { ROLE_IDS } from './roleConfiguration';
 import { parseShuttleControl } from './shuttleControl';
@@ -32,6 +32,7 @@ import {
   resolvePermissionedDismantling,
   type PermissionedDismantlingProposal,
 } from './permissionedDismantling';
+import { withVesselStateRevisions } from './vesselStateRevisions';
 
 type Data = Record<string, unknown>;
 
@@ -213,29 +214,44 @@ interface StoredConsent extends PermissionedDismantlingProposal {
   readonly consumedByUid?: string;
 }
 
-interface StoredTargetState {
+type StoredTargetState = {
   readonly type: 'permissioned-dismantling-target-state';
   readonly sessionId: string;
   readonly targetShipId: string;
   readonly revision: number;
   readonly fingerprint: string;
-  readonly observedSessionUpdatedAt: unknown;
   readonly updatedAt: unknown;
-}
+} & ({ readonly observedSessionUpdatedAt: unknown } | { readonly observedVesselActionRevision: number });
+
+/**
+ * The version a target revision observed besides the target's values. A
+ * current session keeps a per-ship action revision that the ship actions in
+ * index.ts advance, so the consent is bound to the target ship alone and
+ * survives unrelated session writes (#623). A legacy session without that
+ * revision falls back to the whole session's updatedAt, as before.
+ *
+ * Every writer of a ship's damage or resources advances that revision in the
+ * same write (`withVesselStateRevisions`), so a change that a later write
+ * reverts still stales the consent: the revision never returns to an observed
+ * value. The fingerprint also carries the cycle, so no consent outlives its
+ * cycle (risk review 5, D5-2).
+ */
+type ObservedTargetVersion =
+  | { readonly kind: 'vessel'; readonly revision: number }
+  | { readonly kind: 'session'; readonly updatedAt: unknown };
 
 /**
  * This callable's private revision is paired with a fingerprint of the target
- * damage and resource ledgers and the session's updatedAt version. The
- * fingerprint catches changed target values; updatedAt also catches a target
- * change that is later reverted before apply. Session mutations must continue
- * to advance updatedAt, as the existing server callables do.
+ * damage and resource ledgers and the observed target version. The
+ * fingerprint catches changed target values; the version also catches a target
+ * change that is later reverted before apply.
  */
 interface CurrentTargetState {
   readonly damage: ShipDamageState;
   readonly resources: ShipResourceInventory;
   readonly revision: number;
   readonly fingerprint: string;
-  readonly observedSessionUpdatedAt: unknown;
+  readonly observed: ObservedTargetVersion;
   readonly stateExists: boolean;
   readonly stateNeedsRefresh: boolean;
 }
@@ -286,9 +302,8 @@ const CONSENT_BASE_KEYS = [
   'targetShipId', 'targetConsoleId', 'targetRevision',
   'controlRevision', 'status', 'createdAt',
 ] as const;
-const TARGET_STATE_KEYS = [
-  'type', 'sessionId', 'targetShipId', 'revision', 'fingerprint',
-  'observedSessionUpdatedAt', 'updatedAt',
+const TARGET_STATE_BASE_KEYS = [
+  'type', 'sessionId', 'targetShipId', 'revision', 'fingerprint', 'updatedAt',
 ] as const;
 const APPLY_REPLY_KEYS = [
   'status', 'sessionId', 'requestId', 'proposalId', 'consentId', 'targetShipId',
@@ -479,6 +494,27 @@ function currentTargetPlayer(
   return currentTargetShipId(player, activeRoleIds) === targetShipId;
 }
 
+/**
+ * The session exists and the caller has a player record in it. A caller with no
+ * record is refused, with the action's own actor refusal, before the phase or any
+ * proposal is read, so it learns nothing about either (#660). Revoke and apply
+ * use it: a granter or proposer who has since left keeps the refusals they had.
+ */
+function requireSessionMember(session: DocumentSnapshot, actor: DocumentSnapshot, nonMemberDenial: string): void {
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  if (!actor.exists) denied(nonMemberDenial);
+}
+
+/**
+ * As `requireSessionMember`, for propose, consent and decline, which only an
+ * active player may take: a kicked, disconnected or stale former member is not
+ * a member either, so it hears the same refusal before the phase (#660).
+ */
+function requireActiveSessionMember(session: DocumentSnapshot, actor: DocumentSnapshot, nonMemberDenial: string): void {
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  if (!actor.exists || !isActiveSessionMember(actor)) denied(nonMemberDenial);
+}
+
 function requireActiveSession(session: DocumentSnapshot): void {
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   if (session.get('phase') !== 'active') {
@@ -550,8 +586,10 @@ function currentCraftControlRevision(input: Readonly<{
   return control.revision;
 }
 
-function targetFingerprint(damage: ShipDamageState, resources: ShipResourceInventory): string {
+function targetFingerprint(damage: ShipDamageState, resources: ShipResourceInventory, cycle: unknown): string {
   const canonical = {
+    // D5-2: consent is given for the cycle it was asked in.
+    cycle: Number.isSafeInteger(cycle) ? cycle : null,
     damagedSystemIds: [...damage.damagedSystemIds],
     destroyed: damage.destroyed,
     resources: {
@@ -586,14 +624,54 @@ function parseStoredTargetState(
   sessionId: string,
   targetShipId: string,
 ): StoredTargetState {
-  if (!isRecord(value) || !exactKeys(value, TARGET_STATE_KEYS) ||
+  const sessionScoped = isRecord(value) &&
+    exactKeys(value, [...TARGET_STATE_BASE_KEYS, 'observedSessionUpdatedAt']) &&
+    isSessionVersion(value.observedSessionUpdatedAt);
+  const vesselScoped = isRecord(value) &&
+    exactKeys(value, [...TARGET_STATE_BASE_KEYS, 'observedVesselActionRevision']) &&
+    isVesselActionRevision(value.observedVesselActionRevision);
+  if (!isRecord(value) || (!sessionScoped && !vesselScoped) ||
       value.type !== 'permissioned-dismantling-target-state' ||
       value.sessionId !== sessionId || value.targetShipId !== targetShipId ||
       !Number.isSafeInteger(value.revision) || (value.revision as number) < 0 ||
-      !isHash(value.fingerprint) || !isSessionVersion(value.observedSessionUpdatedAt)) {
+      !isHash(value.fingerprint)) {
     precondition('The private permissioned-dismantling target revision is malformed.');
   }
   return value as unknown as StoredTargetState;
+}
+
+function isVesselActionRevision(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+/** The target ship's own action revision, or the session version for a legacy session. */
+function observedTargetVersion(session: DocumentSnapshot, targetShipId: string): ObservedTargetVersion {
+  const revisions = session.get('vesselActionRevisions');
+  if (isRecord(revisions) && isVesselActionRevision(revisions[targetShipId])) {
+    return { kind: 'vessel', revision: revisions[targetShipId] };
+  }
+  const updatedAt = session.get('updatedAt');
+  if (!isSessionVersion(updatedAt)) {
+    precondition('The active session revision is unavailable or malformed.');
+  }
+  return { kind: 'session', updatedAt };
+}
+
+function storedObservedVersion(stored: StoredTargetState): ObservedTargetVersion {
+  return 'observedVesselActionRevision' in stored
+    ? { kind: 'vessel', revision: stored.observedVesselActionRevision }
+    : { kind: 'session', updatedAt: stored.observedSessionUpdatedAt };
+}
+
+function sameObservedVersion(left: ObservedTargetVersion, right: ObservedTargetVersion): boolean {
+  if (left.kind === 'vessel' && right.kind === 'vessel') return left.revision === right.revision;
+  return left.kind === 'session' && right.kind === 'session' && sameSessionVersion(left.updatedAt, right.updatedAt);
+}
+
+function observedVersionFields(observed: ObservedTargetVersion) {
+  return observed.kind === 'vessel'
+    ? { observedVesselActionRevision: observed.revision }
+    : { observedSessionUpdatedAt: observed.updatedAt };
 }
 
 function readCurrentTargetState(
@@ -607,20 +685,17 @@ function readCurrentTargetState(
   if (!damage || !resources) {
     precondition('The target damage or resource state is unavailable or malformed.');
   }
-  const observedSessionUpdatedAt = session.get('updatedAt');
-  if (!isSessionVersion(observedSessionUpdatedAt)) {
-    precondition('The active session revision is unavailable or malformed.');
-  }
-  const fingerprint = targetFingerprint(damage, resources);
+  const observed = observedTargetVersion(session, targetShipId);
+  const fingerprint = targetFingerprint(damage, resources, session.get('currentTurn'));
   if (!stateSnapshot.exists) {
     return {
-      damage, resources, fingerprint, revision: 0, observedSessionUpdatedAt,
+      damage, resources, fingerprint, revision: 0, observed,
       stateExists: false, stateNeedsRefresh: true,
     };
   }
   const stored = parseStoredTargetState(stateSnapshot.data(), sessionId, targetShipId);
   const changed = stored.fingerprint !== fingerprint ||
-    !sameSessionVersion(stored.observedSessionUpdatedAt, observedSessionUpdatedAt);
+    !sameObservedVersion(storedObservedVersion(stored), observed);
   if (changed && stored.revision === Number.MAX_SAFE_INTEGER) {
     precondition('The target ship revision cannot advance safely.');
   }
@@ -628,7 +703,7 @@ function readCurrentTargetState(
     damage,
     resources,
     fingerprint,
-    observedSessionUpdatedAt,
+    observed,
     revision: changed ? stored.revision + 1 : stored.revision,
     stateExists: true,
     stateNeedsRefresh: changed,
@@ -650,7 +725,7 @@ function syncTargetState(
     targetShipId,
     revision: current.revision,
     fingerprint: current.fingerprint,
-    observedSessionUpdatedAt: current.observedSessionUpdatedAt,
+    ...observedVersionFields(current.observed),
     updatedAt: serverTimestamp(),
   };
   if (current.stateExists) tx.set(stateRef, value);
@@ -994,6 +1069,7 @@ export function createPermissionedDismantlingCallables(
       const [session, actor, proposalSnapshot, targetStateSnapshot, inboxSnapshot] = await Promise.all([
         tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef), tx.get(targetStateRef), tx.get(inboxRef),
       ]);
+      requireActiveSessionMember(session, actor, 'A connected active player is required to operate this engineering craft.');
       requireActiveSession(session);
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
@@ -1117,6 +1193,7 @@ export function createPermissionedDismantlingCallables(
       const [session, actor, proposalSnapshot, consentSnapshot] = await Promise.all([
         tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef), tx.get(consentRef),
       ]);
+      requireActiveSessionMember(session, actor, 'Only a different active player currently assigned to the target ship may consent.');
       requireActiveSession(session);
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
@@ -1247,6 +1324,7 @@ export function createPermissionedDismantlingCallables(
       const [session, actor, proposalSnapshot] = await Promise.all([
         tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef),
       ]);
+      requireActiveSessionMember(session, actor, 'Only a different active player currently assigned to the target ship may decline.');
       requireActiveSession(session);
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
@@ -1306,13 +1384,15 @@ export function createPermissionedDismantlingCallables(
     const actorUid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const command = requireRevokeCommand(request.data);
     const sessionRef = doc(db, 'sessions/' + command.sessionId);
+    const actorRef = doc(db, 'sessions/' + command.sessionId + '/players/' + actorUid);
     const proposalRef = doc(db, proposalPath(command.sessionId, command.proposalId));
     const consentRef = doc(db, consentPath(command.sessionId, command.consentId));
     return db.runTransaction(async (rawTx) => {
       const tx = rawTx as Transaction;
-      const [session, proposalSnapshot, consentSnapshot] = await Promise.all([
-        tx.get(sessionRef), tx.get(proposalRef), tx.get(consentRef),
+      const [session, actor, proposalSnapshot, consentSnapshot] = await Promise.all([
+        tx.get(sessionRef), tx.get(actorRef), tx.get(proposalRef), tx.get(consentRef),
       ]);
+      requireSessionMember(session, actor, 'Only the player who granted this consent may revoke it.');
       requireActiveSession(session);
       const proposal = proposalRecord(proposalSnapshot.data() ?? {});
       const consent = consentRecord(consentSnapshot.data() ?? {});
@@ -1372,6 +1452,7 @@ export function createPermissionedDismantlingCallables(
         tx.get(sessionRef), tx.get(proposerRef), tx.get(proposalRef),
         tx.get(consentRef), tx.get(receiptRef),
       ]);
+      requireSessionMember(session, proposer, 'Only the original engineering-craft proposer may apply this dismantling.');
       requireActiveSession(session);
       const timestamp = now();
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
@@ -1454,6 +1535,10 @@ export function createPermissionedDismantlingCallables(
       const target = readCurrentTargetState(
         session, targetStateSnapshot, command.sessionId, proposal.targetShipId,
       );
+      const macaw = isMacawDismantling(proposal);
+      // The Macaw's live Coordination window is checked before staleness: outside
+      // it the request is refused outright, whatever the target revision (D5-2).
+      const macawCycle = macaw ? requireMacawCoordinationCycle(session, timestamp) : undefined;
       if (target.revision !== proposal.targetRevision ||
           target.fingerprint !== proposal.targetFingerprint ||
           target.revision !== command.expectedTargetRevision) {
@@ -1468,12 +1553,11 @@ export function createPermissionedDismantlingCallables(
         };
       }
 
-      const macaw = isMacawDismantling(proposal);
       let macawRepairs: ReturnType<typeof recordMacawSalvageUse> | undefined;
       let capybaraScrap: number | undefined;
-      if (macaw) {
+      if (macawCycle !== undefined) {
         capybaraScrap = currentCapybaraScrap(session);
-        const cycle = requireMacawCoordinationCycle(session, timestamp);
+        const cycle = macawCycle;
         const ledger = parseMacawRepairLedger(session.get('macawRepairs'));
         const fuelled = session.get('shuttleFuelled');
         if (!ledger || !isRecord(fuelled)) {
@@ -1515,7 +1599,7 @@ export function createPermissionedDismantlingCallables(
       if (target.revision === Number.MAX_SAFE_INTEGER) {
         precondition('The target ship revision cannot advance safely.');
       }
-      const nextFingerprint = targetFingerprint(result.targetDamage, result.targetResources);
+      const nextFingerprint = targetFingerprint(result.targetDamage, result.targetResources, session.get('currentTurn'));
       const appliedAt = serverTimestamp();
       const reply: PermissionedDismantlingApplyReply = {
         status: 'applied',
@@ -1532,7 +1616,10 @@ export function createPermissionedDismantlingCallables(
       };
       const rewardAfter = macaw ? result.capybaraScrapAfter : result.targetResources.materials;
 
-      tx.update(sessionRef, {
+      // Like every writer of a ship's damage or resources, the apply advances
+      // the action revision of each ship it changes: the target, and the
+      // Capybara when its Scrap ledger is a different ship (#623).
+      const sessionPatch = withVesselStateRevisions(session, {
         ['shipDamage.' + proposal.targetShipId]: result.targetDamage,
         // A host-target result already carries the Scrap gain in its own inventory.
         ['shipResources.' + proposal.targetShipId]: result.targetResources,
@@ -1542,12 +1629,23 @@ export function createPermissionedDismantlingCallables(
         ...(macaw ? { macawRepairs } : {}),
         updatedAt: appliedAt,
       });
-      tx.update(targetStateRef, {
+      tx.update(sessionRef, sessionPatch);
+      // The target state observes the revision this write leaves the target
+      // at; a legacy session without one observes this write's own updatedAt.
+      const appliedRevision = sessionPatch[`vesselActionRevisions.${proposal.targetShipId}`];
+      const appliedObserved: ObservedTargetVersion = typeof appliedRevision === 'number'
+        ? { kind: 'vessel', revision: appliedRevision }
+        : target.observed.kind === 'vessel' ? target.observed : { kind: 'session', updatedAt: appliedAt };
+      const appliedState: StoredTargetState = {
+        type: 'permissioned-dismantling-target-state',
+        sessionId: command.sessionId,
+        targetShipId: proposal.targetShipId,
         revision: target.revision + 1,
         fingerprint: nextFingerprint,
-        observedSessionUpdatedAt: appliedAt,
+        ...observedVersionFields(appliedObserved),
         updatedAt: appliedAt,
-      });
+      };
+      tx.set(targetStateRef, appliedState);
       tx.update(proposalRef, {
         status: 'applied',
         appliedByUid: actorUid,

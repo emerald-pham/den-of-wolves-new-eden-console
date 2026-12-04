@@ -85,6 +85,13 @@
     gap: 0.6rem;
   }
 
+  /* At 200% text on a 360px phone each result keeps whole words (FACILITATOR):
+     its insets and text stop at their default size on a 320px phone (ticket 617). */
+  .wolf-attack-status__results li { padding: min(0.65rem, 10.4px) min(0.75rem, 12px); }
+  .wolf-attack-status__results li,
+  .wolf-attack-status__results strong,
+  .wolf-attack-status__results small { font-size: min(0.875rem, 4.375vw); }
+
   .wolf-attack-status__phase {
     justify-self: start;
   }
@@ -109,4 +116,13 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Issue 659: headings for the Wolf ship cards and the locked AEGIS dice. */
+.wolf-attack-status__subhead {
+  margin: 0;
+  color: var(--cic-amber);
+  font: 600 0.875rem/1.4 var(--cic-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }

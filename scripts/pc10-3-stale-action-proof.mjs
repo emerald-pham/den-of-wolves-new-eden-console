@@ -35,6 +35,7 @@ import {
 } from 'firebase/firestore';
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 /** The exact stale-envelope keys `src/lib/shuttleCargoService.ts` accepts. */
 export const CARGO_STALE_ENVELOPE_KEYS = Object.freeze([
@@ -228,9 +229,7 @@ export async function moveToReplacementRole(f, client, replacementRoleId) {
  */
 export async function openCoordinationPhase(f) {
   const current = (await f.session.get()).data();
-  await f.session.update({ turnPhase: { ...current.turnPhase,
-    teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600_000).toISOString() } });
+  await f.session.update(endedTeamPhaseClock(current, { openAirspaceMs: 600_000 }));
   f.ok(await f.call(f.byRole('wing-commander'), 'beginOpenAirspacePhase',
     { sessionId: f.sessionId, expectedTurn: current.currentTurn }), 'open Coordination');
   return { clockAcceleration: 'Team Phase deadline moved to the past by the fixture before beginOpenAirspacePhase.' };

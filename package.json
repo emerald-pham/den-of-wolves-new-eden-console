@@ -1,7 +1,7 @@
 {
   "name": "den-of-wolves-new-eden-console",
   "private": true,
-  "version": "0.5.93",
+  "version": "0.5.94",
   "type": "module",
   "description": "Den of Wolves: New Eden Unofficial Companion Console",
   "engines": {
@@ -17,6 +17,7 @@
     "typecheck": "tsc -b && npm run typecheck:functions-tests",
     "typecheck:functions-tests": "tsc -p scripts/tsconfig.functions-tests.json",
     "lint": "eslint . --ext .ts,.tsx",
+    "lint:scripts": "eslint scripts --ext .mjs",
     "test": "vitest run --project unit --project functions",
     "test:unit": "vitest run --project unit",
     "test:functions": "npm run typecheck:functions-tests && vitest run --project functions",
@@ -32,7 +33,7 @@
     "test:pc10-3:mission-reconnect": "node scripts/test-pc10-3-mission-reconnect.emulator.mjs",
     "test:pc10-3:attack-reconnect": "node scripts/test-pc10-3-attack-reconnect.emulator.mjs",
     "test:pc10-6:nebula": "node scripts/test-pc10-6-nebula.emulator.mjs",
-    "test:proof-preflight": "node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs",
+    "test:proof-preflight": "node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs",
     "proofs:affected": "node scripts/proofs-affected.mjs",
     "test:proof-redalert-browser": "node --test scripts/proof-tooling-redalert.browser.test.mjs",
     "test:pc10-1:emulator": "npm run emulators:configure -- auto && node scripts/test-pc10-scientist-fieldwork.emulator.mjs && node scripts/test-pc10-1-candidate-discovery.emulator.mjs && node scripts/test-pc10-1-fieldwork-reload-reconnect.emulator.mjs",

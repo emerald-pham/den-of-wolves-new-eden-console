@@ -117,3 +117,165 @@ describe('Wolf attack on a part without the AEGIS', () => {
     expect(screen.getByRole('region', { name: 'Wolf attack status' })).not.toHaveTextContent('AEGIS is not with');
   });
 });
+
+// #659 E5 / C3-L: the attacked part reads the Wolf cards on the battle table and the
+// AEGIS dice once they are locked, beside the attack status.
+describe('Wolf contact cards and locked faces for the attacked part (#659)', () => {
+  // The resolved fixture's survivor counts belong only to a resolved view.
+  const unresolved: Record<string, unknown> = { ...view };
+  delete unresolved.remainingThreatCount;
+  delete unresolved.returningThreatCount;
+  const declared: WolfAttackMemberView = {
+    ...(unresolved as unknown as WolfAttackMemberView), status: 'declared', currentStep: 'medium-range', range: 'medium', results: [],
+    contacts: [
+      { contactId: 'contact-1', wolfShipId: 'wolf-cruiser', targetShipId: 'icebreaker', damageCapacity: 3,
+        damageLeft: 2, destroyed: false, rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 1 } } },
+      { contactId: 'contact-2', wolfShipId: 'wolf-battlestation', targetShipId: 'aegis', damageCapacity: 6,
+        damageLeft: 6, destroyed: false, rangeEffect: { canBeDamaged: true, ifDestroyed: { kind: 'target-damage', amount: 3 } } },
+    ],
+  };
+
+  it('lists each contact\'s type, target, damage left and effect at this range', () => {
+    render(<WolfAttackStatusView view={declared} />);
+    const board = screen.getByRole('list', { name: 'Wolf contacts' });
+    expect(board).toHaveTextContent('Wolf contact 1 — Wolf Cruiser — attacking ICEBREAKER — 2 of 3 damage left');
+    expect(board).toHaveTextContent('If destroyed at Medium Range: 1 damage to ICEBREAKER.');
+    expect(board).toHaveTextContent('Wolf contact 2 — Wolf Battlestation — attacking AEGIS — 6 of 6 damage left');
+    expect(screen.queryByRole('list', { name: 'Locked dice' })).not.toBeInTheDocument();
+  });
+
+  it('says a Battlestation cannot take damage at Short Range', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', contacts: [{
+      ...declared.contacts![1]!, rangeEffect: { canBeDamaged: false, ifDestroyed: { kind: 'cannot-take-damage' } } }] }} />);
+    expect(screen.getByRole('list', { name: 'Wolf contacts' })).toHaveTextContent('Cannot take damage at Short Range.');
+  });
+
+  it('shows the locked faces of each locked range', () => {
+    render(<WolfAttackStatusView view={{ ...declared, lockedDice: [
+      { range: 'long', dice: [{ actionId: 'aegis-missile-launchers-long', sourceId: 'aegis-missile-launchers',
+        faces: [], hits: 1, damagePerHit: 3 }] },
+      { range: 'medium', dice: [{ actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers',
+        faces: [3, 4], hits: 1, damagePerHit: 1 }] },
+    ] }} />);
+    const dice = screen.getByRole('list', { name: 'Locked dice' });
+    expect(dice).toHaveTextContent('Long Range: Missile launchers: no dice, 1 hit of 3 damage.');
+    expect(dice).toHaveTextContent('Medium Range: Point-defence lasers rolled 3, 4: 1 hit of 1 damage.');
+  });
+
+  // Batch D risk review 3, N6: an automatic range shows the dice its own sources
+  // rolled in the open (here the Gorgoneion at Long Range), so the list is not
+  // headed as the AEGIS's own dice.
+  it('heads the faces as the dice rolled at each range, not only the AEGIS\'s (N6)', () => {
+    render(<WolfAttackStatusView view={{ ...declared, lockedDice: [
+      { range: 'long', dice: [{ actionId: 'gorgoneion-missile-array-long', sourceId: 'gorgoneion-missile-array',
+        faces: [6, 2, 3], hits: 1, damagePerHit: 1 }] },
+    ] }} />);
+    expect(screen.getByRole('heading', { name: 'Dice rolled at each range' })).toBeVisible();
+    expect(screen.queryByRole('heading', { name: /AEGIS dice/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Locked dice' }))
+      .toHaveTextContent('Long Range: Gorgoneion Missile Array rolled 6, 2, 3: 1 hit of 1 damage.');
+  });
+
+  // Batch D risk review 4, D4-4: an operator who passes a range with nothing to
+  // roll commits an empty lock. The heading appears only once a die line exists.
+  it('shows no dice heading for a passed range with nothing rolled, and shows it once a later range rolls (D4-4)', () => {
+    const { unmount } = render(<WolfAttackStatusView view={{ ...declared, lockedDice: [{ range: 'long', dice: [] }] }} />);
+    expect(screen.queryByRole('heading', { name: 'Dice rolled at each range' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Locked dice' })).not.toBeInTheDocument();
+    unmount();
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', lockedDice: [
+      { range: 'long', dice: [] },
+      { range: 'medium', dice: [{ actionId: 'aegis-point-defence-lasers-medium', sourceId: 'aegis-point-defence-lasers',
+        faces: [3, 4], hits: 1, damagePerHit: 1 }] },
+    ] }} />);
+    expect(screen.getByRole('heading', { name: 'Dice rolled at each range' })).toBeVisible();
+    expect(screen.getByRole('list', { name: 'Locked dice' }))
+      .toHaveTextContent('Medium Range: Point-defence lasers rolled 3, 4: 1 hit of 1 damage.');
+  });
+
+  // Batch D risk review 3, N7: at Short Range each fighter rolls one die, and a 1 or
+  // a 2 destroys that fighter (Fighter Wing sheet). The faces line says so; Medium
+  // Range fighter dice and other sources cost nothing.
+  it('says each Short Range fighter 1 or 2 cost a fighter, and nothing else does (N7)', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', lockedDice: [
+      { range: 'medium', dice: [{ actionId: 'aegis-alpha-wing-medium-0', sourceId: 'aegis-alpha-wing',
+        faces: [1], hits: 0, damagePerHit: 1 }] },
+      { range: 'short', dice: [
+        { actionId: 'aegis-alpha-wing-short-0', sourceId: 'aegis-alpha-wing', faces: [2], hits: 0, damagePerHit: 1 },
+        { actionId: 'aegis-alpha-wing-short-1', sourceId: 'aegis-alpha-wing', faces: [5], hits: 1, damagePerHit: 1 },
+        { actionId: 'aegis-bravo-wing-short', sourceId: 'aegis-bravo-wing', faces: [1, 2, 4, 5], hits: 2, damagePerHit: 1 },
+        { actionId: 'aegis-point-defence-lasers-short', sourceId: 'aegis-point-defence-lasers', faces: [1, 3], hits: 1,
+          damagePerHit: 1 },
+      ] },
+    ] }} />);
+    const lines = screen.getAllByRole('listitem').map((item) => item.textContent);
+    expect(lines).toContain('Medium Range: Alpha Fighter Wing rolled 1: 0 hits of 1 damage.');
+    expect(lines).toContain('Short Range: Alpha Fighter Wing rolled 2: 0 hits of 1 damage. ' +
+      'Each 1 or 2 at Short Range destroys a fighter: 1 fighter lost.');
+    expect(lines).toContain('Short Range: Alpha Fighter Wing rolled 5: 1 hit of 1 damage.');
+    expect(lines).toContain('Short Range: Bravo Fighter Wing rolled 1, 2, 4, 5: 2 hits of 1 damage. ' +
+      'Each 1 or 2 at Short Range destroys a fighter: 2 fighters lost.');
+    expect(lines).toContain('Short Range: Point-defence lasers rolled 1, 3: 1 hit of 1 damage.');
+  });
+
+  // Batch D risk review 4, D4-1: the PDF Escort Wing's fighters follow the same
+  // Short Range rule as the AEGIS wings (a 1 or 2 destroys that fighter), and the
+  // server takes the fighter, so its faces line says so too. Medium Range costs nothing.
+  it('says a PDF Escort Wing 1 or 2 at Short Range cost a fighter (D4-1)', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', lockedDice: [
+      { range: 'medium', dice: [{ actionId: 'pdf-escort-wing-medium-0', sourceId: 'pdf-escort-wing',
+        faces: [2], hits: 0, damagePerHit: 1 }] },
+      { range: 'short', dice: [
+        { actionId: 'pdf-escort-wing-short-0', sourceId: 'pdf-escort-wing', faces: [2], hits: 0, damagePerHit: 1 },
+        { actionId: 'pdf-escort-wing-short-1', sourceId: 'pdf-escort-wing', faces: [5], hits: 1, damagePerHit: 1 },
+      ] },
+    ] }} />);
+    const lines = screen.getAllByRole('listitem').map((item) => item.textContent);
+    expect(lines).toContain('Medium Range: PDF Escort Wing rolled 2: 0 hits of 1 damage.');
+    expect(lines).toContain('Short Range: PDF Escort Wing rolled 2: 0 hits of 1 damage. ' +
+      'Each 1 or 2 at Short Range destroys a fighter: 1 fighter lost.');
+    expect(lines).toContain('Short Range: PDF Escort Wing rolled 5: 1 hit of 1 damage.');
+  });
+
+  // #659 (D4-1 follow-up): the Maliades sheet costs the Maliades 1 damage for each
+  // 1, 2 or 3 at Medium Range and each 1 at Short Range, and the server applies that
+  // `selfDamage` from the locked die. The faces line says so; other faces cost nothing.
+  it('says when a Maliades face damaged the Maliades itself, at Medium and Short Range', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'short-range', range: 'short', lockedDice: [
+      { range: 'medium', dice: [{ actionId: 'maliades-medium-0', sourceId: 'maliades',
+        faces: [3], hits: 0, damagePerHit: 1 }] },
+      { range: 'short', dice: [
+        { actionId: 'maliades-short-0', sourceId: 'maliades', faces: [1], hits: 0, damagePerHit: 1 },
+        { actionId: 'maliades-short-1', sourceId: 'maliades', faces: [2], hits: 1, damagePerHit: 1 },
+      ] },
+    ] }} />);
+    const lines = screen.getAllByRole('listitem').map((item) => item.textContent);
+    expect(lines).toContain('Medium Range: Maliades rolled 3: 0 hits of 1 damage. ' +
+      'Each 1, 2 or 3 at Medium Range damages the Maliades: 1 damage to the Maliades.');
+    expect(lines).toContain('Short Range: Maliades rolled 1: 0 hits of 1 damage. ' +
+      'Each 1 at Short Range damages the Maliades: 1 damage to the Maliades.');
+    expect(lines).toContain('Short Range: Maliades rolled 2: 1 hit of 1 damage.');
+  });
+
+  it('says nothing about Maliades damage for a Medium Range hit', () => {
+    render(<WolfAttackStatusView view={{ ...declared, lockedDice: [
+      { range: 'medium', dice: [{ actionId: 'maliades-medium-0', sourceId: 'maliades',
+        faces: [4], hits: 1, damagePerHit: 1 }] },
+    ] }} />);
+    expect(screen.getByRole('list', { name: 'Locked dice' }))
+      .toHaveTextContent(/^Medium Range: Maliades rolled 4: 1 hit of 1 damage\.$/);
+  });
+
+  // Batch D risk review 3, N5: the cards are on the battle table before the
+  // Gorgoneion chooses its Force Field, but no target is known yet.
+  it('lists the Wolf cards without a target before Targeting, and says when the targets come (N5)', () => {
+    render(<WolfAttackStatusView view={{ ...declared, currentStep: 'targeting', range: null, contacts: [
+      { contactId: 'contact-1', wolfShipId: 'wolf-cruiser', damageCapacity: 3, damageLeft: 3, destroyed: false },
+      { contactId: 'contact-2', wolfShipId: 'wolf-fighter-wing', damageCapacity: 1, damageLeft: 1, destroyed: false },
+    ] as unknown as NonNullable<WolfAttackMemberView['contacts']> }} />);
+    const board = screen.getByRole('list', { name: 'Wolf contacts' });
+    expect(board).toHaveTextContent('Wolf contact 1 — Wolf Cruiser — target set at Targeting — 3 of 3 damage left');
+    expect(board).toHaveTextContent('Wolf contact 2 — Wolf Fighter Wing — target set at Targeting — 1 of 1 damage left');
+    expect(board).not.toHaveTextContent(/attacking|undefined/i);
+  });
+});

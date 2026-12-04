@@ -1,7 +1,7 @@
 import { ClientGuardError } from './clientGuardError';
 import { ensureSignedIn } from './anonymousSignIn';
 import type { AegisEnrichedWarheadView, AegisEnrichedWarheadResult } from '@/types/game';
-import { commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
+import { captainConsentBasis, commissarConsentBasis, commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
 import { auth } from './firebase';
 import { causeOutcomeUnknown, CommandFailure } from './commandClient';
 import { callableCommandTransport, type CommandTransport } from './callableCommandTransport';
@@ -14,6 +14,7 @@ import { deliberateStationChoicePending } from './stationReselect';
 import { beginStationEntry, stationEntryIsCurrent, supersedeStationEntry } from './stationEntryGeneration';
 import { writeSessionDraft } from './sessionDraftStorage';
 import { civilUnrestGrievanceDraft } from './civilUnrestGrievanceDraft';
+import { facilitatorTextDraft } from './facilitatorTextDraft';
 import type {
   FacilitatorRuleCall,
   GameSession,
@@ -43,6 +44,8 @@ import type {
   WolfAttackWindow,
   WolfAttackWindowStatus,
   WolfAttackRange,
+  WolfRangeActionOption,
+  WolfRangeWeaponUnavailable,
   WolfAttackTargetId,
   WolfRangeActionChoiceReadResult,
   WolfRangeActionChoiceResult,
@@ -1401,12 +1404,45 @@ function outboxMayReplay(): boolean {
  * Returns the notice sentence that says so, or null when it has no draft.
  */
 function returnExpiredCommandToDraft(command: PendingCommand): string | null {
-  if (command.kind !== 'submitCivilUnrestGrievance') return null;
-  const { sessionId, crisisId, affectedShipId, text, visibility } = command.payload;
   const uid = useSessionStore.getState().me?.uid;
-  if (!uid || typeof affectedShipId !== 'string' || typeof text !== 'string' || text.length === 0) return null;
-  writeSessionDraft(civilUnrestGrievanceDraft(sessionId, uid, crisisId, affectedShipId), { text, visibility });
-  return 'Its text is back in the grievance form; review the live state and send it again if it is still needed.';
+  if (!uid) return null;
+  const returned = (form: string) =>
+    `Its text is back in the ${form}; review the live state and send it again if it is still needed.`;
+  switch (command.kind) {
+    case 'submitCivilUnrestGrievance': {
+      const { sessionId, crisisId, affectedShipId, text, visibility } = command.payload;
+      if (typeof affectedShipId !== 'string' || typeof text !== 'string' || text.length === 0) return null;
+      writeSessionDraft(civilUnrestGrievanceDraft(sessionId, uid, crisisId, affectedShipId), { text, visibility });
+      return returned('grievance form');
+    }
+    // #620 (from #616): the facilitator's queued text commands return to their own forms.
+    case 'setFacilitatorCensusNote': {
+      const { sessionId, targetUid, note } = command.payload;
+      if (note.length === 0) return null;
+      writeSessionDraft(facilitatorTextDraft(sessionId, uid, `census-note:${targetUid}`), { note });
+      return returned('census note form');
+    }
+    case 'authorFacilitatorRuleCall': {
+      const { sessionId, ambiguity, source, decision, audience, recipientUid } = command.payload;
+      writeSessionDraft(facilitatorTextDraft(sessionId, uid, 'rule-call'), {
+        ambiguity, source, decision, audience, ...(recipientUid ? { recipientUid } : {}),
+      });
+      return returned('rule call form');
+    }
+    case 'deliverWolfCultIntelligence': {
+      const { sessionId, fortressCoordinate, suppliesCoordinate, agentUid, codeWord } = command.payload;
+      writeSessionDraft(facilitatorTextDraft(sessionId, uid, 'wolf-cult-intelligence'),
+        { fortressCoordinate, suppliesCoordinate, agentUid, codeWord });
+      return returned('Wolf Cult intelligence form');
+    }
+    case 'authorArbourVision': {
+      const { sessionId, targetUid, kind, text } = command.payload;
+      writeSessionDraft(facilitatorTextDraft(sessionId, uid, 'arbour-vision'), { targetUid, kind, text });
+      return returned('Arbour vision form');
+    }
+    default:
+      return null;
+  }
 }
 
 let outboxFlushInFlight: Promise<boolean> | null = null;
@@ -1821,6 +1857,8 @@ export async function applyShipCounterSteps(
   shipId: string,
   target: ShipCounterBatchTarget,
   steps: readonly CounterStep[],
+  /** #620: the facilitator's own public note for the ruled ship's crew. */
+  publicNote?: string,
 ): Promise<ShipCounterBatchResult | null> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'gm' || !store.gmInstance ||
@@ -1848,6 +1886,7 @@ export async function applyShipCounterSteps(
     requestId: commandId(),
     expectedRevision,
     ...(target.counter === 'resource' ? { resourceId: target.resourceId } : {}),
+    ...(publicNote?.trim() ? { publicNote: publicNote.trim() } : {}),
   };
   const expected: CounterBatchReplyContext = {
     sessionId, instanceId, shipId,
@@ -2386,7 +2425,8 @@ function commissarPurgeAuthorityReply(
       if (!Number.isSafeInteger(revision) || (revision as number) < 0 || (!ledger && !captainRoleId)) return [];
       return [[vesselId, ledger
         ? { turn: entry.turn as number, revision: revision as number }
-        : { turn: entry.turn as number, captainRoleId, vesselRevision: revision as number }]];
+        : { turn: entry.turn as number, captainRoleId, vesselRevision: revision as number,
+          ...commissarConsentBasis(entry.unrest, entry.survivors) }]];
     });
     return entries.length === Object.keys(source).length ? Object.fromEntries(entries) : undefined;
   };
@@ -2407,6 +2447,7 @@ function commissarPurgeAuthorityReply(
     ...(typeof raw.consented === 'boolean' ? { consented: raw.consented } : {}),
     ...(typeof raw.consentTurn === 'number' ? { consentTurn: raw.consentTurn } : {}),
     ...(typeof raw.consentVesselRevision === 'number' ? { consentVesselRevision: raw.consentVesselRevision } : {}),
+    ...(raw.role === 'captain' ? captainConsentBasis(raw.consentUnrest, raw.consentSurvivors) : {}),
     ...(typeof raw.usedThisTurn === 'boolean' ? { usedThisTurn: raw.usedThisTurn } : {}),
     ...(consents ? { consents } : {}),
     ...(ledger ? { ledger } : {}),
@@ -7435,28 +7476,46 @@ function wolfRangeActionChoiceReadReply(value: unknown): WolfRangeActionChoiceRe
       : null;
   }
   const ranges: readonly WolfAttackRange[] = ['long-range', 'medium-range', 'short-range'];
-  const allowed = new Set([
-    'type', 'sessionId', 'turn', 'revision', 'currentStep', 'range', 'choiceStatus', 'deadlineAt',
-    'eligibleActions', 'hitSlots', 'contacts',
-  ]);
-  if (Object.keys(reply).some((key) => !allowed.has(key)) ||
-      reply.type !== 'wolf-range-action-choice-view' || typeof reply.sessionId !== 'string' ||
+  // Batch D risk review 3, F2: a top-level field a newer server added is dropped,
+  // not fatal; the view below is rebuilt from the known fields, each checked exactly.
+  if (reply.type !== 'wolf-range-action-choice-view' || typeof reply.sessionId !== 'string' ||
       !Number.isSafeInteger(reply.turn) || (reply.turn as number) < 1 ||
       !Number.isSafeInteger(reply.revision) || (reply.revision as number) < 1 ||
       !ranges.includes(reply.range as WolfAttackRange) || reply.currentStep !== reply.range ||
       (reply.choiceStatus !== 'pending' && reply.choiceStatus !== 'targets-required' && reply.choiceStatus !== 'committed') ||
       typeof reply.deadlineAt !== 'string' || !Number.isFinite(Date.parse(reply.deadlineAt)) ||
       !Array.isArray(reply.eligibleActions) || !Array.isArray(reply.hitSlots) || !Array.isArray(reply.contacts)) return null;
-  const eligibleActions = reply.eligibleActions.flatMap((raw): Array<{
-    actionId: string; sourceId: string; range: WolfAttackRange;
-  }> => {
+  const eligibleActions = reply.eligibleActions.flatMap((raw): WolfRangeActionOption[] => {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [];
     const action = raw as Record<string, unknown>;
-    return typeof action.actionId === 'string' && typeof action.sourceId === 'string' &&
-      action.range === reply.range && Object.keys(action).length === 3
-      ? [{ actionId: action.actionId, sourceId: action.sourceId, range: action.range as WolfAttackRange }]
-      : [];
+    if (typeof action.actionId !== 'string' || typeof action.sourceId !== 'string' || action.range !== reply.range) return [];
+    const base = { actionId: action.actionId, sourceId: action.sourceId, range: action.range as WolfAttackRange };
+    // An older server sends only the three identity fields.
+    if (Object.keys(action).length === 3) return [base];
+    // #659 E4: dice or fixed damage, and the target limit; nothing else.
+    const dice = action.dice;
+    const validDice = typeof dice === 'object' && dice !== null && !Array.isArray(dice) &&
+      Object.keys(dice).length === 3 && [(dice as Record<string, unknown>).count,
+        (dice as Record<string, unknown>).successAt, (dice as Record<string, unknown>).damagePerHit]
+        .every((value) => Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 100);
+    const validFixed = Number.isSafeInteger(action.fixedDamage) && (action.fixedDamage as number) >= 1;
+    if (Object.keys(action).length !== 5 || !Number.isSafeInteger(action.maxTargets) ||
+        (action.maxTargets as number) < 1 || validDice === validFixed ||
+        (validDice ? Object.hasOwn(action, 'fixedDamage') : Object.hasOwn(action, 'dice'))) return [];
+    const profile = dice as Readonly<{ count: number; successAt: number; damagePerHit: number }>;
+    return [{ ...base, maxTargets: action.maxTargets as number,
+      ...(validDice ? { dice: { count: profile.count, successAt: profile.successAt, damagePerHit: profile.damagePerHit } }
+        : { fixedDamage: action.fixedDamage as number }) }];
   });
+  const reasons = ['no-action-at-range', 'uncharged', 'damaged', 'destroyed'];
+  const rawUnavailable = reply.unavailableWeapons === undefined ? [] : reply.unavailableWeapons;
+  const unavailableWeapons = Array.isArray(rawUnavailable) ? rawUnavailable.flatMap((raw): WolfRangeWeaponUnavailable[] => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [];
+    const weapon = raw as Record<string, unknown>;
+    return Object.keys(weapon).length === 2 && reasons.includes(String(weapon.reason)) &&
+      (weapon.sourceId === 'aegis-missile-launchers' || weapon.sourceId === 'aegis-point-defence-lasers')
+      ? [{ sourceId: weapon.sourceId, reason: weapon.reason as WolfRangeWeaponUnavailable['reason'] }] : [];
+  }) : null;
   const hitSlots = reply.hitSlots.flatMap((raw) => {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [];
     const slot = raw as Record<string, unknown>;
@@ -7482,7 +7541,8 @@ function wolfRangeActionChoiceReadReply(value: unknown): WolfRangeActionChoiceRe
   const shortCoverageMissing = reply.range === 'short-range' && reply.choiceStatus === 'targets-required' &&
     reply.contacts.some((raw) => typeof raw !== 'object' || raw === null || Array.isArray(raw) ||
       !Object.hasOwn(raw, 'requiredCoverageDamage'));
-  if (eligibleActions.length !== reply.eligibleActions.length || hitSlots.length !== reply.hitSlots.length ||
+  if (!unavailableWeapons || !Array.isArray(rawUnavailable) || unavailableWeapons.length !== rawUnavailable.length ||
+      eligibleActions.length !== reply.eligibleActions.length || hitSlots.length !== reply.hitSlots.length ||
       contacts.length !== reply.contacts.length || new Set(eligibleActions.map(({ actionId }) => actionId)).size !== eligibleActions.length ||
       new Set(hitSlots.map(({ actionId }) => actionId)).size !== hitSlots.length ||
       new Set(contacts.map(({ contactId }) => contactId)).size !== contacts.length ||
@@ -7494,7 +7554,7 @@ function wolfRangeActionChoiceReadReply(value: unknown): WolfRangeActionChoiceRe
     type: 'wolf-range-action-choice-view', sessionId: reply.sessionId, turn: reply.turn as number,
     revision: reply.revision as number, currentStep: reply.range as WolfAttackRange,
     range: reply.range as WolfAttackRange, choiceStatus: reply.choiceStatus, deadlineAt: reply.deadlineAt,
-    eligibleActions, hitSlots, contacts,
+    eligibleActions, ...(reply.unavailableWeapons === undefined ? {} : { unavailableWeapons }), hitSlots, contacts,
   };
 }
 

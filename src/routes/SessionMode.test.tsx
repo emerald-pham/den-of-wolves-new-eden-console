@@ -996,3 +996,23 @@ it('lets a GM reach every ship observer when command roles are disabled', () => 
   expect(screen.getByRole('link', { name: /view aegis station overview/i })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: /view refinery 124 station overview/i })).toBeInTheDocument();
 });
+
+// Review 8 N2 (#620): a cleared record lifts the escape screen, and the stations
+// screen a player returns to says why.
+it('tells a crew member this cycle that the facilitator cleared their escape record', () => {
+  useSessionStore.getState().setIdentity(
+    { id: 's1', name: 'Table one', joinCode: '4821', phase: 'active', ownerUid: 'u1', currentTurn: 4,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' } as never,
+    { uid: 'u2', sessionId: 's1', displayName: 'Player', role: 'player', seatId: null, assignedRoleId: 'admiral',
+      joinedAt: '2026-01-01T00:00:00.000Z',
+      escapeRepair: { requestId: 'repair-1', outcome: 'cleared', replaced: '{}', actorUid: 'u1', cycle: 4,
+        recordedAt: '2026-12-03T14:00:00.000Z' } } as never,
+  );
+  render(
+    <MemoryRouter initialEntries={['/console']}>
+      <Routes><Route path="/console" element={<SessionMode mode="console" />} /></Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole('status', { name: 'Escape record repair' })).toHaveTextContent(
+    'The facilitator repaired your escape record in Cycle 4. You hold no lost ship, so there is no escape to make.');
+});

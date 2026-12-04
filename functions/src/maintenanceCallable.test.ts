@@ -1555,6 +1555,23 @@ it('#630 refuses a riot before any die when a crew member\'s escape record is ma
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+// Review 8 N9 (#620): a re-roled player serves on their replacement role's ship,
+// so a later loss of their first ship is not their escape. The readiness check and
+// the escape marking share one rule, so a re-roled Admiral now serving as the
+// Quellon's Doctor does not block a riot on the AEGIS, even with an unreadable record.
+it('does not count a re-roled player\'s first ship as theirs when that ship could be lost', async () => {
+  const maintenance = riotReadinessFixture();
+  mock.discoveryPlayers[0]!.fields = { ...mock.discoveryPlayers[0]!.fields, displayName: 'Adama',
+    replacementRoleId: 'doctor', replacementStatus: null, activeConsoleRoleId: null, seatId: null,
+    escapeState: { status: 'pending' } };
+  void maintenance;
+
+  const outcome = await runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-reroled-first-ship',
+  })).then(() => undefined, (error: unknown) => error);
+  expect(String((outcome as Error | undefined)?.message ?? '')).not.toMatch(/Adama.*escape record/);
+});
+
 // #630: the begin step's environmental hazard (an Ion Nebula, an Unstable
 // Star) draws ship damage, which can destroy the ship. At a hazard location the
 // same readiness checks as the riot run before any die is drawn.
@@ -5233,4 +5250,60 @@ it('refuses a new setShipConsoleLock that omits its expected revision, before an
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #623: a maintenance write and its undo change the ship's damage-relevant
+// state, so each advances that ship's action revision; the undo never restores it.
+function vesselRevisionMaintenanceRecords() {
+  const records: Record<string, Record<string, unknown>> = {
+    'sessions/s1': { currentTurn: 1, chartId: 'A', chartSelectionLocked: true, turnPhase: { turn: 1, teamPhaseEndsAt: '2026-09-09T16:20:00.000Z', openAirspaceEndsAt: '2026-09-09T16:40:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } }, maintenanceCycles: { aegis: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] } }, shipResources: { aegis: { food: 20, water: 20, fuel: 3, materials: 0, ore: 0 }, quellon: { food: 10, water: 8, fuel: 3, materials: 0, ore: 0 } }, shipDamage: { aegis: { damagedSystemIds: ['storage'], destroyed: false } }, shipSurvivors: { aegis: 2000 }, shipUnrest: { aegis: 1 }, shuttleCargo: {}, shuttleFuelled: {}, unrestAlerts: {}, populationAlerts: {} },
+    'sessions/s1/serverState/navigation': { shipGalacticCoordinates: { aegis: '0000' } },
+    'sessions/s1/players/u1': { connected: true, role: 'gm' },
+    'sessions/s1/gmInstances/bridge': {
+      uid: 'u1', connected: true,
+      claimedAt: { toMillis: () => Date.now() }, lastSeenAt: { toMillis: () => Date.now() },
+      shipConsoleWriteGrant: { shipId: mock.grantShip, grantedAt: new Date().toISOString() },
+    },
+    'sessions/s1/gmInstances/bridge/private/shipConsoleWriteGrant': {
+      type: 'gm-ship-console-write-grant', sessionId: 's1', instanceId: 'bridge', uid: 'u1',
+      shipId: mock.grantShip, grantedAt: new Date().toISOString(),
+    },
+  };
+  const read = (record: Record<string, unknown> | undefined, key: string): unknown => key.split('.').reduce<unknown>((value, part) => value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined, record);
+  mock.get.mockImplementation(async (path: string) => ({
+    exists: Boolean(records[path]),
+    ...(path === 'sessions/s1/serverState/navigation' ? { data: () => records[path] } : {}),
+    get: (key: string) => read(records[path], key),
+  }));
+  mock.set.mockImplementation((path: string, value: Record<string, unknown>) => { records[path] = structuredClone(value); });
+  mock.update.mockImplementation((path: string, patch: Record<string, unknown>) => {
+    for (const [key, value] of Object.entries(patch)) {
+      const parts = key.split('.'); let record = records[path]!;
+      for (const part of parts.slice(0, -1)) { record[part] ??= {}; record = record[part] as Record<string, unknown>; }
+      record[parts.at(-1)!] = structuredClone(value);
+    }
+  });
+  return { records, read };
+}
+
+it('advances the vessel action revision of the maintained ship only (#623)', async () => {
+  mock.randomInt.mockImplementation((_min: number, max?: number) => max === 7 ? 1 : 0);
+  const { records, read } = vesselRevisionMaintenanceRecords();
+  await runMaintenance.run(request({ ...data, requestId: 'vessel-revision-begin' }));
+  records['sessions/s1']!.vesselActionRevisions = { aegis: 4, quellon: 9 };
+  await runMaintenance.run(request({ ...data, action: 'storage', expectedRevision: 1, requestId: 'vessel-revision-storage' }));
+  expect(read(records['sessions/s1'], 'shipResources.aegis.food')).toBe(10);
+  expect(records['sessions/s1']!.vesselActionRevisions).toEqual({ aegis: 5, quellon: 9 });
+});
+
+it('a rollback advances the vessel action revision again instead of restoring it (#623)', async () => {
+  const { rollbackMaintenance } = await import('./index');
+  mock.randomInt.mockImplementation((_min: number, max?: number) => max === 7 ? 1 : 0);
+  const { records, read } = vesselRevisionMaintenanceRecords();
+  await runMaintenance.run(request({ ...data, requestId: 'vessel-revision-rollback-begin' }));
+  records['sessions/s1']!.vesselActionRevisions = { aegis: 4, quellon: 9 };
+  await runMaintenance.run(request({ ...data, action: 'storage', expectedRevision: 1, requestId: 'vessel-revision-rollback-storage' }));
+  await rollbackMaintenance.run(request({ sessionId: 's1', shipId: 'aegis', instanceId: 'bridge', requestId: 'vessel-revision-rollback', expectedRevision: 2 }));
+  expect(read(records['sessions/s1'], 'shipResources.aegis.food')).toBe(20);
+  expect(records['sessions/s1']!.vesselActionRevisions).toEqual({ aegis: 6, quellon: 9 });
 });

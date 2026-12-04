@@ -7,6 +7,7 @@ import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const evidencePath = process.env.PC09_AUDIT_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_AUDIT_UI_URL;
@@ -251,9 +252,7 @@ try {
   const captain = f.byRole('admiral'), commander = f.byRole('shepherd-scientist');
   // Optional ships are admitted in Coordination, then the next normal Team
   // phase charges their systems. The GM explicitly defers the first window.
-  const firstPhase = (await f.session.get()).get('turnPhase');
-  await f.session.update({ turnPhase: { ...firstPhase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600_000).toISOString() } });
+  await f.session.update(endedTeamPhaseClock((await f.session.get()).data(), { openAirspaceMs: 600_000 }));
   await command(wing, 'beginOpenAirspacePhase', { expectedTurn: 1 });
   await command(f.gm, 'setSmallShipDocking', { instanceId: f.instanceId, requestId: randomUUID(),
     smallShipId: 'gorgoneion', hostShipId: 'aegis', docked: true, expectedRevision: 0 });
@@ -284,10 +283,8 @@ try {
       expectedRevision: current.get('vesselActionRevisions').aegis });
     current = await f.session.get();
   }
-  const phase = (await f.session.get()).get('turnPhase');
   // The only privileged fixture mutation accelerates this disposable clock.
-  await f.session.update({ turnPhase: { ...phase, teamPhaseEndsAt: new Date(Date.now() - 1000).toISOString(),
-    openAirspaceEndsAt: new Date(Date.now() + 600_000).toISOString() } });
+  await f.session.update(endedTeamPhaseClock((await f.session.get()).data(), { openAirspaceMs: 600_000 }));
   await command(wing, 'beginOpenAirspacePhase', { expectedTurn: attackTurn });
   const cargoSession = await f.session.get();
   const boaCargo = await exactRetry(f.byRole('capybara-recycler'), 'transferShuttleCargoCommand', {
