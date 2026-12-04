@@ -198,3 +198,31 @@ it.each([
   expect(positions).not.toHaveTextContent('1413');
   expect(positions).toHaveTextContent('Your role no longer serves a ship, so ship positions are not shown.');
 });
+
+// #645 review F1: SP-O2 keeps a visitor's discovery projection, which names the host ship they are aboard.
+// Its known coordinates are the host's, and the server records a share as coming from the host. A visitor
+// operates no host ship (645-SP-O2, fail closed), so only a member aboard their own role's ship is offered
+// "Share a scanned system".
+it.each([
+  ['a taxi passenger aboard the QUELLON', 'wing-commander'],
+  ['a craft captain whose craft is docked at the QUELLON', 'gorgoneion-captain'],
+])('does not offer %s the host ship\'s share', async (_member, assignedRoleId) => {
+  seed();
+  useSessionStore.setState(state => ({
+    me: { ...state.me!, assignedRoleId } as never,
+    session: { ...state.session!, playerDiscovery: { ...state.session!.playerDiscovery!, shipId: 'quellon' } } as never,
+  }));
+  render(<FleetGroupWorkspace />);
+
+  expect(await screen.findByRole('list', { name: 'Current group ships' })).toHaveTextContent('1413');
+  expect(screen.queryByLabelText('Scanned system to share')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Share scanned system' })).toBeNull();
+});
+it('still offers the share to crew aboard their own role\'s ship', async () => {
+  seed();
+  useSessionStore.setState(state => ({
+    session: { ...state.session!, playerDiscovery: { ...state.session!.playerDiscovery!, shipId: 'quellon' } } as never,
+  }));
+  render(<FleetGroupWorkspace />);
+  expect(await screen.findByLabelText('Scanned system to share')).toBeInTheDocument();
+});
