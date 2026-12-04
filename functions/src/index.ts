@@ -7505,9 +7505,11 @@ export const startGame = onCall<{
           loyaltySource = 'explicit-preserved';
         }
 
-        // Do not draw randomness until every start precondition has passed. The
-        // candidate is still shared across callback retries and only the first
-        // successful transaction persists it.
+        // Do not draw randomness until every start precondition above has passed. One
+        // later refusal, "Start blocked: navigation." below, is checked after the Wolf
+        // draw and this shuffle; a refusal persists neither. The candidate is still
+        // shared across callback retries and only the first successful transaction
+        // persists it.
         const missionDeckState = persistedMissionDeck ?? (candidateMissionDeck ??=
           missionDeckStateFromCards(shuffledMissionDeck()));
 
@@ -7551,7 +7553,9 @@ export const startGame = onCall<{
         }
         // CB-O1: then publish every member's full starting projection from the starting berths, as a
         // resume would, so each cast player reads their ship's navigation from cycle 1. It is the
-        // last write to each projection.
+        // last write to each projection. A malformed navigation authority refuses the start here, after
+        // the Wolf draw and the mission-deck shuffle, and the refused transaction persists neither; a
+        // missing document falls back to the legacy session fields.
         let storedStartNavigation: NavigationState;
         try { storedStartNavigation = navigationStateForSession(storedNavigation, authority.session, lockedSetup.activeVesselIds); }
         catch { throw commandError('failed-precondition', 'Start blocked: navigation.', 'conflict'); }
