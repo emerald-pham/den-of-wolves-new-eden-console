@@ -3517,7 +3517,7 @@ body {
   text-decoration: none;
 }
 
-/* The station release sits on its own line beneath the return (#671). */
+/* The station release sits on its own line beneath the return (issue 671). */
 .ship-console__release {
   display: flex;
   width: fit-content;
