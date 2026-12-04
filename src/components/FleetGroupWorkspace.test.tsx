@@ -172,3 +172,29 @@ it.each([
   expect(screen.queryByText(/until a fresh server sample arrives/)).not.toBeInTheDocument();
   expect(mocks.readNavigation).not.toHaveBeenCalled();
 });
+
+// #645 N7 (ended-role round-2 review): a role can end while the stations panel is open. A re-role
+// to Wolf Commander rewrites the member's discovery projection at the same navigation revision,
+// so only the ended state itself can clear the part's plot already on screen. A death deletes the
+// projection as well. Either way the last plot goes, and the panel says why positions are not shown.
+it.each([
+  ['re-roled to Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }, false],
+  ['killed and awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }, true],
+])('clears the part\'s plot already on screen when the member is %s', async (_state, fields, projectionDeleted) => {
+  seed(); const result = render(<FleetGroupWorkspace />);
+  const ships = await screen.findByRole('list', { name: 'Current group ships' });
+  expect(ships).toHaveTextContent('1413');
+
+  act(() => {
+    useSessionStore.setState(state => ({
+      me: { ...state.me!, ...fields } as never,
+      ...(projectionDeleted ? { session: { ...state.session!, playerDiscovery: undefined } as never } : {}),
+    }));
+  });
+  result.rerender(<FleetGroupWorkspace />);
+
+  const positions = await screen.findByRole('region', { name: 'Ship positions' });
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Current group ships' })).toBeNull());
+  expect(positions).not.toHaveTextContent('1413');
+  expect(positions).toHaveTextContent('Your role no longer serves a ship, so ship positions are not shown.');
+});
