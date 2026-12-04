@@ -3143,4 +3143,28 @@ describe('App held cycle briefing', () => {
     // The routed screen's heading is the landmark, not the whole main region.
     expect(document.activeElement?.matches('h1, h2')).toBe(true);
   });
+
+  // #666 N13: the routed screen's first heading can sit far below the fold on a phone (the
+  // station chooser under the fleet panel). Focus after release goes to a heading the reader can see.
+  it('returns focus after release to a console heading on screen rather than one below the fold', async () => {
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    const headings = [...document.querySelectorAll<HTMLElement>('main h1, main h2')];
+    expect(headings.length).toBeGreaterThan(1);
+    const [belowFold, ...rest] = headings;
+    const onScreen = rest[0]!;
+    const rect = (top: number) => ({ x: 16, y: top, top, left: 16, right: 304, bottom: top + 40, width: 288, height: 40,
+      toJSON: () => ({}) }) as DOMRect;
+    const original = Element.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === belowFold) return rect(window.innerHeight + 200);
+      if (this === onScreen) return rect(120);
+      return original.call(this);
+    });
+    try {
+      act(() => useSessionStore.getState().setSession(released()));
+      await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+      expect(document.activeElement).toBe(onScreen);
+    } finally { spy.mockRestore(); }
+  });
 });
