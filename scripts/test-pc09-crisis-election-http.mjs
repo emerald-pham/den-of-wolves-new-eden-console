@@ -729,6 +729,13 @@ try {
     'The committed next-Team announcement consumes the pending outbox once.');
   checks.formalCrisisAndElectionOutcomesPublishedAtNextTeamStart = true;
 
+  // #666: the Cycle 2 briefing holds the table and makes the routed screen inert, so
+  // release it first, as the other runners do, before the President uses the office.
+  const cycle2Hold = (await fixture.session.get()).get('turnPhase').timerPause;
+  assert.equal(cycle2Hold?.reason, 'turn-interstitial', 'The Cycle 2 briefing holds the table.');
+  await invoke(captain, 'clearTurnAdvanceInterstitial', { requestId: requestId(), expectedCycle: 2,
+    expectedPausedAt: cycle2Hold.pausedAt });
+
   activeStage = 'authenticated President and election routes with keyboard return';
   await member(captain);
   const governanceViewports = [[390, 844], [844, 390], [1440, 900]];
