@@ -4042,9 +4042,14 @@ body {
   gap: 0.15rem 0.6rem;
   align-items: baseline;
 }
-.emergency-destinations dt { flex: 0 0 6.5em; color: var(--cic-cyan-hot); font-size: 0.72rem; white-space: nowrap; }
+.emergency-destinations dt { flex: 0 0 6.5em; font-size: 0.72rem; white-space: nowrap; }
 .emergency-destinations dd { flex: 1 1 12ch; margin: 0; min-width: 0; max-width: 100%; font-size: 0.72rem; line-height: 1.45; overflow-wrap: break-word; }
-.emergency-destinations__row[data-at-limit='true'] dt { color: var(--cic-danger-text); }
+/* One colour scheme wherever the list appears (the facilitator's window and the Jump Drive): amber
+   pursuit labels, cyan coordinates, and the pursuit 10 label in threat red. The row selectors outrank
+   the console's own dt colours (.aegis-system dt:first-child) (ticket 617). */
+.emergency-destinations .emergency-destinations__row > dt { color: var(--cic-amber); }
+.emergency-destinations .emergency-destinations__row > dd { color: var(--cic-cyan); }
+.emergency-destinations .emergency-destinations__row[data-at-limit='true'] > dt { color: var(--cic-danger-text); }
 
 .jump-failure-panel {
   display: grid;
