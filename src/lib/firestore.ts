@@ -4218,6 +4218,12 @@ export function subscribeSessionState(
   let memberPlayer: Player | undefined;
   let memberSessionConfirmed = false;
   let pendingMemberDiscovery: PlayerDiscoveryProjection | undefined;
+  // This subscription's newest discovery event, if it was a fresh server
+  // projection for the current actor. A failed member read withdraws the
+  // group's candidate names until the server re-sends them, but the discovery
+  // listener re-sends nothing while it stays connected and the document is
+  // unchanged, so the next accepted read re-sends this one (#666 S2).
+  let lastServerMemberDiscovery: PlayerDiscoveryProjection | undefined;
   const publishPendingMemberDiscovery = () => {
     if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken ||
         !memberSessionConfirmed || memberActorAvailable !== true || !pendingMemberDiscovery) return;
@@ -4231,6 +4237,7 @@ export function subscribeSessionState(
     memberSessionConfirmed = false;
     sessionSnapshotAuthority.confirmedMemberActor = undefined;
     pendingMemberDiscovery = undefined;
+    lastServerMemberDiscovery = undefined;
     memberActorEpoch += 1;
     if (memberPlayer) {
       memberPlayer = { ...memberPlayer, connected: false };
@@ -4365,7 +4372,7 @@ export function subscribeSessionState(
             if (current() && actorEpoch === memberActorEpoch) {
               memberSessionConfirmed = false;
               sessionSnapshotAuthority.confirmedMemberActor = undefined;
-              pendingMemberDiscovery = undefined;
+              pendingMemberDiscovery = lastServerMemberDiscovery;
               handlers.onSessionFreshness?.(false);
               onError();
             }
@@ -4549,6 +4556,7 @@ export function subscribeSessionState(
           if (memberActorAvailable !== true || nextFingerprint !== memberActorFingerprint) {
             if (memberActorFingerprint !== undefined && nextFingerprint !== memberActorFingerprint) {
               pendingMemberDiscovery = undefined;
+              lastServerMemberDiscovery = undefined;
             }
             // A listener the App restarted after a resume inherits the actor an
             // earlier listener confirmed, so the session stays live while this
@@ -4599,6 +4607,7 @@ export function subscribeSessionState(
           // event, then deliver after both independent authorities confirm.
           pendingMemberDiscovery = memberActorAvailable === false || snapshot.metadata?.fromCache === true || !snapshot.exists()
             ? undefined : playerDiscoveryProjection(snapshot.data());
+          lastServerMemberDiscovery = pendingMemberDiscovery;
           if (!pendingMemberDiscovery) handlers.onPlayerDiscovery?.(null);
           else publishPendingMemberDiscovery();
           return;
@@ -4613,6 +4622,7 @@ export function subscribeSessionState(
       (error: { readonly code?: string }) => {
         if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
         pendingMemberDiscovery = undefined;
+        lastServerMemberDiscovery = undefined;
         if (error.code === 'permission-denied' || error.code === 'not-found') {
           handlers.onPlayerDiscovery?.(null);
           return;
