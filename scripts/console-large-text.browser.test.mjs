@@ -4886,3 +4886,27 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #666 typography review n13: the phone cap on station card names went too far. At 320 px with 200%
+// text a name read 22.4px under a 24px description, so the card's title was its smallest line.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on a 320x740 phone with 200% text, each station card's name is no smaller than its description (#666)`,
+    async () => {
+      const problems = [];
+      await withConsolePage(FULL_SESSION_ROLES, {width: 320, height: 740}, async (page) => {
+        await page.getByText('Shepherd / Icebreaker Engineer').first().waitFor({state: 'attached', timeout: 15_000});
+        const cards = await page.locator('.role-card').evaluateAll((elements) => elements.map((card) => {
+          const size = (selector) => { const part = card.querySelector(selector); return part ? parseFloat(getComputedStyle(part).fontSize) : null; };
+          return {name: card.querySelector('.role-card__name')?.textContent?.trim(), nameSize: size('.role-card__name'),
+            descriptionSize: size('.role-card__description')};
+        }));
+        assert.ok(cards.some((card) => card.name === 'Shepherd / Icebreaker Engineer'),
+          `expected the Joint Engineering Union's cards, found ${cards.map((card) => card.name).join(', ')}`);
+        for (const card of cards) {
+          if (card.nameSize === null || card.descriptionSize === null) problems.push(`${card.name}: name or description missing`);
+          else if (card.nameSize < card.descriptionSize) problems.push(`${card.name}: name ${card.nameSize}px under a ${card.descriptionSize}px description`);
+        }
+      }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser});
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
