@@ -117,3 +117,28 @@ it.each([
 
   expect(view()).toEqual({ connection: 'offline', sessionSnapshotFreshness: 'cache' });
 });
+
+// #666 review S3 (#670 N7): the first refusal used to take the view offline,
+// and the App's paced resume then reopened the brief listener. A first
+// refusal that arrives after a cast snapshot may predate the cast that dealt
+// the brief, so it now listens once more itself, and the view stays live.
+it('listens once more for the brief when the first refusal arrives after the player was cast', () => {
+  const cast = { ...lobbyJoiner, assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer',
+    connected: true };
+  const publishCast = () => nexts.get('sessions/s1/players/u1')!({ exists: () => true,
+    metadata: { fromCache: false }, data: () => cast, get: (key: string) => (cast as Record<string, unknown>)[key] });
+  publishCast();
+  // Stand-in for the member read that confirms the cast actor.
+  useSessionStore.setState({ connection: 'live', sessionSnapshotFreshness: 'server' });
+  failures.get('sessions/s1/roleBriefs/u1')!({ code: 'permission-denied' });
+
+  const briefListens = () => opened.filter(path => path === 'sessions/s1/roleBriefs/u1').length;
+  expect(briefListens()).toBe(2);
+  expect(view()).toEqual({ connection: 'live', sessionSnapshotFreshness: 'server' });
+
+  // That listen is refused under the cast it started for: no loop.
+  failures.get('sessions/s1/roleBriefs/u1')!({ code: 'permission-denied' });
+  publishCast();
+  expect(briefListens()).toBe(2);
+  expect(view()).toEqual({ connection: 'live', sessionSnapshotFreshness: 'server' });
+});
