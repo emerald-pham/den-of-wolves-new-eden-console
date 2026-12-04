@@ -10,9 +10,17 @@
 // an exact retry replays. A member who is not a facilitator is refused, and a
 // facilitator's direct client write to its instance is denied by the rules.
 //
-// Browser part: a facilitator in the ordinary app (join, local emulator GM
-// authorization, Join as GM) holds both lanes, clicks Share main facilitator,
-// and its GM console shows the other facilitator's MAIN lane as HELD.
+// The HTTP part also checks (#672 review S1) that a GM holding neither lane
+// cannot take one another live GM holds, and that once that holder leaves, a
+// third GM picks the orphaned lane up.
+//
+// Browser part, in Chromium and in WebKit: a facilitator in the ordinary app
+// (join, local emulator GM authorization, Join as GM) holds both lanes, shares
+// main with an HTTP helper and then hands it off, with its own controls, and the
+// helper leaves. The
+// console then offers Pick up main facilitator, fitted at narrow phone, wide
+// desktop and short landscape, and picking it up shows both lanes HELD.
+// GM_RESPONSIBILITY_WEBKIT_EXECUTABLE overrides the WebKit build.
 //
 // Disclosed shortcuts: the local GM access grant over HTTP for the HTTP
 // facilitators (scripts/local-gm-access.mjs). The runner writes no game
@@ -26,16 +34,20 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enterReconnectRow, repository } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/test-gm-facilitator-responsibility.emulator.mjs';
+// Playwright's own WebKit build for this checkout's Playwright, unless GM_RESPONSIBILITY_WEBKIT_EXECUTABLE names another.
+const LISTEN_CHANNEL_NOISE_LIMIT = 4;
+const WEBKIT_EXECUTABLE = process.env.GM_RESPONSIBILITY_WEBKIT_EXECUTABLE ??
+  join(homedir(), 'Library/Caches/ms-playwright/webkit-2336/pw_run.sh');
 
 if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) {
   // The browser facilitator authorizes through the app's own local emulator GM control.
   process.env.VITE_LOCAL_GM_ACCESS = '1';
-  const { chromium } = await import('playwright');
+  const { chromium, webkit } = await import('playwright');
   const { emulatorEnvironment, openReconnectMember, startEmulatorApp } = await import('./pc10-3-reconnect-harness.mjs');
   const { grantLocalGmAccess, localGmAccessConfiguration } = await import('./local-gm-access.mjs');
   const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
@@ -139,60 +151,143 @@ if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) 
     assert.equal(clientWrite.status, 403, 'A facilitator cannot write its lanes directly.');
     check('clientLaneWriteDenied', clientWrite.status);
 
-    // Browser part: the app's own facilitator holds both lanes and shares main with an HTTP facilitator.
-    const owner = await actor();
-    const second = ok(await call(owner, 'createSession', { requestId: randomUUID(), joinCodeVersion: 2,
-      name: '#672 facilitator responsibility UI' }), 'UI session create');
-    const uiSessionId = second.session.id;
-    browser = await chromium.launch({ headless: true });
-    facilitator = await openReconnectMember(browser, { uiUrl: app.url, label: 'facilitator' });
-    await facilitator.join(second.session.joinCode);
-    await facilitator.page.goto(`${app.url}/#/console`);
-    await facilitator.page.getByRole('button', { name: /settings/i }).first().click();
-    await facilitator.page.getByRole('button', { name: 'Authorize local emulator GM' }).click();
-    await facilitator.page.getByText('GM access remains authorized on this device', { exact: false }).waitFor();
-    await facilitator.page.keyboard.press('Escape');
-    await facilitator.page.getByRole('link', { name: 'GM join' }).click();
-    await facilitator.page.locator('#gm-instance-name').fill('Browser facilitator');
-    await facilitator.page.getByRole('button', { name: 'Join as GM' }).click();
-    await facilitator.until('browser facilitator joined', (s) => s.role === 'gm' && s.connection === 'live');
-    const helper = await actor();
-    await grant(helper);
-    ok(await call(helper, 'joinSession', { joinCode: second.session.joinCode, displayName: 'Helper' }), 'helper join');
-    ok(await call(helper, 'claimGmInstance', { sessionId: uiSessionId, instanceId: 'helper', name: 'Helper',
-      deviceLabel: '#672 HTTP proof' }), 'helper claim');
+    // #672 review S1: Tablet now holds both lanes, so Bridge, which holds neither, cannot take one.
+    const revisionBeforeTakeover = await setupRevision(sessionId);
+    const takeover = await call(bridge, 'setFacilitatorResponsibility', { sessionId, instanceId: 'bridge',
+      targetInstanceId: 'bridge', requestId: randomUUID(), expectedSetupRevision: revisionBeforeTakeover,
+      responsibility: 'main', mode: 'handoff' });
+    assert.equal(takeover.error?.status, 'PERMISSION_DENIED', 'A GM cannot take a lane another live GM holds.');
+    assert.equal(await setupRevision(sessionId), revisionBeforeTakeover, 'The refused takeover writes nothing.');
+    assert.deepEqual((await db.doc(`sessions/${sessionId}/gmInstances/tablet`).get()).get('responsibilities'),
+      ['main', 'assistant'], 'The holder keeps its lanes.');
+    check('takeoverRefused', takeover.error.status);
 
-    const page = facilitator.page;
-    await page.goto(`${app.url}/#/gm`);
-    const instances = page.getByRole('region', { name: 'GM instances' });
-    const helperBoard = instances.getByLabel('Helper facilitator responsibilities');
-    const ownBoard = instances.getByLabel('Browser facilitator facilitator responsibilities');
-    await helperBoard.getByText('MAIN FACILITATOR // AVAILABLE').waitFor({ timeout: 60_000 });
-    await ownBoard.getByText('MAIN FACILITATOR // HELD').waitFor();
-    const before = (await db.doc(`sessions/${uiSessionId}`).get()).get('setupRevision') ?? 0;
-    const share = instances.getByRole('button', { name: 'Share main facilitator', exact: true });
-    await share.focus();
-    await page.keyboard.press('Enter');
-    await helperBoard.getByText('MAIN FACILITATOR // HELD').waitFor({ timeout: 30_000 });
-    await ownBoard.getByText('MAIN FACILITATOR // HELD').waitFor();
-    await helperBoard.getByText('ASSISTANT FACILITATOR // AVAILABLE').waitFor();
-    const helperLanes = (await db.doc(`sessions/${uiSessionId}/gmInstances/helper`).get()).get('responsibilities');
-    assert.deepEqual(helperLanes, ['main'], 'The shared lane is stored on the helper instance.');
-    assert.equal((await db.doc(`sessions/${uiSessionId}`).get()).get('setupRevision'), before + 1);
-    const shareResponse = facilitator.callableResponses.filter((entry) => entry.name === 'setFacilitatorResponsibility');
-    assert.deepEqual(shareResponse.map((entry) => entry.httpStatus), [200], 'The browser call answered once, without error.');
-    assert.equal(await page.getByRole('alert').filter({ hasText: /responsibilit|lane|internal/i }).count(), 0);
-    check('browserShareShown', { helperLanes, httpStatuses: shareResponse.map((entry) => entry.httpStatus) });
+    // #672 review S1 and S3: once Tablet leaves, its lanes have no live holder, so Wing may pick one up.
+    const wing = await actor();
+    await grant(wing);
+    ok(await call(wing, 'joinSession', { joinCode: created.session.joinCode, displayName: 'Wing' }), 'Wing join');
+    ok(await call(wing, 'claimGmInstance', { sessionId, instanceId: 'wing', name: 'Wing', deviceLabel: '#672 HTTP proof' }), 'Wing claim');
+    ok(await call(tablet, 'releaseGmInstance', { sessionId, instanceId: 'tablet', targetInstanceId: 'tablet' }), 'Tablet release');
+    const pickup = ok(await call(wing, 'setFacilitatorResponsibility', { sessionId, instanceId: 'wing',
+      targetInstanceId: 'wing', requestId: randomUUID(), expectedSetupRevision: await setupRevision(sessionId),
+      responsibility: 'main', mode: 'share' }), 'Wing picks up the orphaned main lane');
+    assert.equal(pickup.status, 'committed');
+    assert.deepEqual(pickup.coverage, { main: ['wing'], assistant: [] }, 'Only Wing covers main; assistant stays open.');
+    check('orphanPickedUpOverHttp', pickup.coverage);
 
-    for (const viewport of [{ name: 'phone', width: 390, height: 844 }, { name: 'desktop', width: 1440, height: 900 },
-      { name: 'short-landscape', width: 844, height: 390 }]) {
-      await page.setViewportSize(viewport);
-      await instances.scrollIntoViewIfNeeded();
-      const path = join(directory, `gm-instances-${viewport.name}.png`);
-      await instances.screenshot({ path });
-      evidence.screenshots.push(path);
+    // Browser part, per engine (#672 review S3): the app's own facilitator holds both lanes, hands main to an
+    // HTTP helper with its own control, and the helper leaves. Main then has no live holder, and the
+    // facilitator's console offers to pick it up.
+    const engines = [['chromium', () => chromium.launch({ headless: true })],
+      ['webkit', () => webkit.launch({ headless: true, executablePath: WEBKIT_EXECUTABLE })]];
+    const viewports = [{ name: 'narrow-phone', width: 320, height: 740 }, { name: 'desktop', width: 1440, height: 900 },
+      { name: 'short-landscape', width: 844, height: 390 }];
+    evidence.engines = {};
+    for (const [engine, launch] of engines) {
+      browser = await launch();
+      const owner = await actor();
+      const uiCreated = ok(await call(owner, 'createSession', { requestId: randomUUID(), joinCodeVersion: 2,
+        name: `#672 facilitator responsibility UI ${engine}` }), `${engine}: UI session create`);
+      const uiSessionId = uiCreated.session.id;
+      facilitator = await openReconnectMember(browser, { uiUrl: app.url, label: `${engine} facilitator` });
+      await facilitator.join(uiCreated.session.joinCode);
+      await facilitator.page.goto(`${app.url}/#/console`);
+      await facilitator.page.getByRole('button', { name: /settings/i }).first().click();
+      await facilitator.page.getByRole('button', { name: 'Authorize local emulator GM' }).click();
+      await facilitator.page.getByText('GM access remains authorized on this device', { exact: false }).waitFor();
+      await facilitator.page.keyboard.press('Escape');
+      await facilitator.page.getByRole('link', { name: 'GM join' }).click();
+      await facilitator.page.locator('#gm-instance-name').fill('Browser facilitator');
+      await facilitator.page.getByRole('button', { name: 'Join as GM' }).click();
+      await facilitator.until('browser facilitator joined', (s) => s.role === 'gm' && s.connection === 'live');
+      const helper = await actor();
+      await grant(helper);
+      ok(await call(helper, 'joinSession', { joinCode: uiCreated.session.joinCode, displayName: 'Helper' }), `${engine}: helper join`);
+      ok(await call(helper, 'claimGmInstance', { sessionId: uiSessionId, instanceId: 'helper', name: 'Helper',
+        deviceLabel: '#672 HTTP proof' }), `${engine}: helper claim`);
+
+      const page = facilitator.page;
+      await page.goto(`${app.url}/#/gm`);
+      const instances = page.getByRole('region', { name: 'GM instances' });
+      const helperBoard = instances.getByLabel('Helper facilitator responsibilities');
+      const ownBoard = instances.getByLabel('Browser facilitator facilitator responsibilities');
+      await helperBoard.getByText('MAIN FACILITATOR // AVAILABLE').waitFor({ timeout: 60_000 });
+      await ownBoard.getByText('MAIN FACILITATOR // HELD').waitFor();
+      // Share in the real shell first (restored after #672's lane review S3), then hand off.
+      const share = instances.getByRole('button', { name: 'Share main facilitator', exact: true });
+      await share.focus();
+      await page.keyboard.press('Enter');
+      await helperBoard.getByText('MAIN FACILITATOR // HELD').waitFor({ timeout: 30_000 });
+      await ownBoard.getByText('MAIN FACILITATOR // HELD').waitFor();
+      assert.deepEqual((await db.doc(`sessions/${uiSessionId}/gmInstances/helper`).get()).get('responsibilities'), ['main'],
+        `${engine}: the shared lane is stored on the helper instance.`);
+      const handOff = instances.getByRole('button', { name: 'Hand off main facilitator', exact: true });
+      await handOff.focus();
+      await page.keyboard.press('Enter');
+      await helperBoard.getByText('MAIN FACILITATOR // HELD').waitFor({ timeout: 30_000 });
+      await ownBoard.getByText('MAIN FACILITATOR // AVAILABLE').waitFor();
+      assert.deepEqual((await db.doc(`sessions/${uiSessionId}/gmInstances/helper`).get()).get('responsibilities'), ['main'],
+        `${engine}: the handed-off lane is stored on the helper instance.`);
+
+      ok(await call(helper, 'releaseGmInstance', { sessionId: uiSessionId, instanceId: 'helper', targetInstanceId: 'helper' }),
+        `${engine}: helper leaves`);
+      await helperBoard.waitFor({ state: 'detached', timeout: 60_000 });
+      await ownBoard.getByText('MAIN FACILITATOR // AVAILABLE').waitFor();
+      const pickUp = instances.getByRole('button', { name: 'Pick up main facilitator', exact: true });
+      await pickUp.waitFor({ timeout: 15_000 });
+      const layout = [];
+      for (const viewport of viewports) {
+        await page.setViewportSize(viewport);
+        await pickUp.scrollIntoViewIfNeeded();
+        const box = await pickUp.boundingBox();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        assert.ok(box && box.x >= 0 && box.x + box.width <= viewport.width, `${engine} ${viewport.name}: the control fits the width.`);
+        assert.ok(overflow <= 0, `${engine} ${viewport.name}: no horizontal overflow (${overflow}px).`);
+        layout.push({ viewport: viewport.name, control: box, overflow });
+        const path = join(directory, `orphan-${engine}-${viewport.name}.png`);
+        await instances.screenshot({ path });
+        evidence.screenshots.push(path);
+      }
+      const revisionBefore = (await db.doc(`sessions/${uiSessionId}`).get()).get('setupRevision') ?? 0;
+      await pickUp.focus();
+      await page.keyboard.press('Enter');
+      await ownBoard.getByText('MAIN FACILITATOR // HELD').waitFor({ timeout: 30_000 });
+      await ownBoard.getByText('ASSISTANT FACILITATOR // HELD').waitFor();
+      await pickUp.waitFor({ state: 'detached' });
+      const instanceDocs = (await db.collection(`sessions/${uiSessionId}/gmInstances`).get()).docs
+        .filter((doc) => doc.id !== 'helper');
+      assert.equal(instanceDocs.length, 1, `${engine}: one browser instance remains.`);
+      assert.deepEqual([...instanceDocs[0].get('responsibilities')].sort(), ['assistant', 'main'],
+        `${engine}: the sole facilitator now holds both lanes.`);
+      assert.equal((await db.doc(`sessions/${uiSessionId}`).get()).get('setupRevision'), revisionBefore + 1);
+      const responses = facilitator.callableResponses.filter((entry) => entry.name === 'setFacilitatorResponsibility');
+      assert.deepEqual(responses.map((entry) => entry.httpStatus), [200, 200, 200], `${engine}: share, hand-off and pickup answered without error.`);
+      assert.equal(await page.getByRole('alert').filter({ hasText: /responsibilit|lane|internal/i }).count(), 0,
+        `${engine}: no responsibility alert.`);
+      for (const viewport of viewports) {
+        await page.setViewportSize(viewport);
+        await ownBoard.scrollIntoViewIfNeeded();
+        const path = join(directory, `picked-up-${engine}-${viewport.name}.png`);
+        await instances.screenshot({ path });
+        evidence.screenshots.push(path);
+      }
+      // WebKit reports a recycled Firestore listen long-poll to the emulator's other port as a page error.
+      // That is transport noise, kept in the evidence; any other page error fails the run.
+      const listenChannelNoise = (message) => engine === 'webkit' &&
+        /\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message);
+      // Every run so far saw two; a burst would mean the console is churning its listeners.
+      const noise = facilitator.errors.filter(listenChannelNoise);
+      evidence.listenChannelNoiseMessages = [...(evidence.listenChannelNoiseMessages ?? []), ...noise];
+      assert.deepEqual(facilitator.errors.filter((message) => !listenChannelNoise(message)), [], `${engine}: no page errors.`);
+      assert.ok(noise.length <= LISTEN_CHANNEL_NOISE_LIMIT,
+        `${engine}: ${noise.length} recycled listen-channel reports exceed ${LISTEN_CHANNEL_NOISE_LIMIT}.`);
+      evidence.engines[engine] = { layout, httpStatuses: responses.map((entry) => entry.httpStatus),
+        listenChannelNoise: noise.length };
+      await facilitator.close();
+      facilitator = undefined;
+      await browser.close();
+      browser = undefined;
     }
-    assert.deepEqual(facilitator.errors, [], 'No page errors.');
     evidence.result = 'passed';
   } catch (error) {
     evidence.result = 'failed';
