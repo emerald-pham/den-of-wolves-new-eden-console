@@ -3040,6 +3040,21 @@ describe('App held cycle briefing', () => {
     expect(within(hold).queryByLabelText('GM access password')).not.toBeInTheDocument();
   });
 
+  // #666 N10 follow-on: the sign-in form the reader was in is replaced by that line, so focus
+  // moves to the line instead of falling to the page body.
+  it('moves focus to the seated device\'s GM access line when it replaces the sign-in form', async () => {
+    const user = userEvent.setup();
+    live(held, { ...facilitator, role: 'player', seatId: 'admiral', assignedRoleId: 'admiral' }, null);
+    render(<App />);
+
+    await signInFromHold(user);
+
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    const line = await within(hold).findByText(/^GM access authorized\./);
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(line.contains(document.activeElement) || document.activeElement === line).toBe(true);
+  });
+
   it('keeps the hold password out of the markup and clears it when the sign-in is refused', async () => {
     const user = userEvent.setup();
     vi.mocked(loginGmAccess).mockRejectedValue(Object.assign(new Error('refused'), { code: 'functions/permission-denied' }));
