@@ -9,6 +9,7 @@ import FleetGroupPanel from './FleetGroupPanel';
 import { hasEndedRole } from '../../functions/src/endedRole';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
+import { ClientGuardError } from '@/lib/clientGuardError';
 
 const TAXI_SHUTTLES = {
   starlight: { ownerRoleId: 'wing-commander', anchorShipId: 'aegis' },
@@ -89,6 +90,9 @@ export default function FleetGroupWorkspace() {
   const shown = ready || held;
   const key = `${audienceKey}/${shown}`;
   const activeKey = useRef(key); activeKey.current = key;
+  // A command's reply can land while the panel is held (#666 review S1). Its closure predates the hold,
+  // so it reads the current held state here.
+  const heldNow = useRef(held); heldNow.current = held;
   const { transport } = useCommandClient();
   const actions = useMemo(() => createCurrentFleetGroupActions(transport), [key, transport]);
   const [loaded, setLoaded] = useState<{ key: string; notes: readonly FleetGroupNote[] } | null>(null);
@@ -183,7 +187,14 @@ export default function FleetGroupWorkspace() {
       } else {
         const reply = await actions.read(); if (activeKey.current !== key) return; setLoaded({ key, notes: reply.messages });
       }
-    } catch (error) { if (activeKey.current !== key) return; setNotice(caughtErrorMessage(error, 'Group action failed.')); }
+    } catch (error) {
+      if (activeKey.current !== key) return;
+      // The service re-checks that the view is live after the server committed. While the panel is held it
+      // is not, so that client guard says nothing about the command: drop it, as the remount at base did.
+      // A server refusal still shows, and the in-place re-read after the resume lists what was committed.
+      if (heldNow.current && error instanceof ClientGuardError) return;
+      setNotice(caughtErrorMessage(error, 'Group action failed.'));
+    }
     finally { if (activeKey.current === key) setBusy(false); }
   };
   const canConfirm = me.role === 'gm' && gm?.uid === me.uid && gm.sessionId === session.id && session.playerDiscovery?.groupId === me.fleetGroupId;
