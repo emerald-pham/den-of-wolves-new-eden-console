@@ -61,8 +61,9 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
     const fingerprint: CommandFingerprint = {action:'clear-turn-interstitial',sessionId,requestId,
       actorUid:uid,instanceId:null,expectedRevision:cycle,payload:{pausedAt}};
     return deps.db.runTransaction(async tx => {
-      const [session,player,hold,members] = await Promise.all([tx.get(sessionRef),tx.get(playerRef),tx.get(holdRef),
-        deps.connectedMemberRecords?.(tx,sessionId) ?? []]);
+      const [session,player,hold] = await Promise.all([tx.get(sessionRef),tx.get(playerRef),tx.get(holdRef)]);
+      // Only a clear of a still-held briefing can mark members; a replay or a later clear reads no member record.
+      const members = hold.get('status') === 'held' ? await deps.connectedMemberRecords?.(tx,sessionId) ?? [] : [];
       if (!session.exists) throw new HttpsError('not-found','No such session.');
       const phase = turnPhaseState(session.get('turnPhase'));
       const storedEntity = session.get('turnState');
