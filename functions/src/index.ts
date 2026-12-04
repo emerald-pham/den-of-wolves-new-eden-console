@@ -23737,6 +23737,10 @@ export const getNebulaJumpWorkspace = onCall<{
     if (!facilitator && isUnplacedSplitJoiner(player.data(), groups.docs.length > 1)) {
       throw new HttpsError('permission-denied', 'Deep Nebula results open once the facilitator gives you a role in your part of the fleet.');
     }
+    // #645 M1: an ended role no longer serves the part, so reads none of its Nebula results.
+    if (!facilitator && hasEndedRole(player.data() ?? {})) {
+      throw new HttpsError('permission-denied', 'Deep Nebula results are only for roles that serve a ship.');
+    }
     const cycle = sessionTurn(session.get('currentTurn'));
     const coordinate = nebulaCoordinateForSession(session);
     const activeVesselIds = activeVesselIdsForSession(session);
