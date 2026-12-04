@@ -1,6 +1,7 @@
 import type { DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { commandError } from './commandErrors';
+import { fleetTickerState } from './fleetTickerState';
 import { FLEET_SHIP_NAMES, isFleetShipId } from './shipConfetti';
 
 export interface PursuitEmergencyWindowMarker {
@@ -150,7 +151,12 @@ export function requirePursuitEmergencyWindowAbsent(
 ): void {
   const marker = pursuitEmergencyWindowMarker(session);
   if (!marker) return;
-  const fleetSplit = outsidePausedPart || pursuitEmergencyPausedShipIds(session) !== undefined;
+  // #660: with no readable paused list (a legacy window, or a malformed list) this
+  // session-only check cannot tell which parts the window reaches. While the root's
+  // ticker says the fleet is split, it fails closed to the split pause, even for a
+  // window that reaches every part; jumpShip reads the parts and keeps their lines.
+  const fleetSplit = outsidePausedPart || pursuitEmergencyPausedShipIds(session) !== undefined ||
+    fleetTickerState(session.get('fleetTicker')).split !== undefined;
   // The whole fleet is the part at risk only while it is unsplit, so only then
   // does the refusal follow the window's status.
   const offered = !fleetSplit && marker.status === 'offered';
