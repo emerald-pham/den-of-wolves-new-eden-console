@@ -60,8 +60,8 @@ function isOnScreen(element: HTMLElement): boolean {
  * Panels above the routed screen can then mount, unmount and mount again as the connection settles
  * (the fleet workspace hides while the snapshot is not live, issue 666). The page body is pinned at
  * full height, so follow DOM changes as well as resizes: whenever the heading leaves the screen, in
- * either direction, bring it back, until the reader acts, focus moves, or the heading has stayed put
- * for a few seconds.
+ * either direction, bring it back, until the reader acts or scrolls, focus moves, or the heading has
+ * stayed put for a few seconds.
  */
 function focusConsoleLandmark(): void {
   const candidates = [...document.querySelectorAll<HTMLElement>('main h1, main h2'), ...document.querySelectorAll<HTMLElement>('main')]
@@ -71,13 +71,23 @@ function focusConsoleLandmark(): void {
   if (!landmark.hasAttribute('tabindex')) landmark.setAttribute('tabindex', '-1');
   landmark.focus({preventScroll: true});
   const top = () => landmark.getBoundingClientRect().top;
-  let last = NaN;
+  // Where the follow last saw or put the page: the page scroll and the heading's place in the document.
+  let seen = {y: NaN, at: NaN};
+  const look = () => { seen = {y: scrollY, at: top() + scrollY}; };
+  const laidOutAgain = () => Math.abs(top() + scrollY - seen.at) > 1;
   let settled: ReturnType<typeof setTimeout> | undefined;
   const check = () => {
     if (document.activeElement !== landmark) return stop();
+    const moved = Number.isNaN(seen.at) || laidOutAgain();
     if (!isOnScreen(landmark)) landmark.scrollIntoView?.({block: 'center'});
-    if (top() === last) return;
-    last = top(); clearTimeout(settled); settled = setTimeout(stop, 3000);
+    look();
+    if (moved) { clearTimeout(settled); settled = setTimeout(stop, 3000); }
+  };
+  // A scroll the follow did not make, with the layout unchanged, is the reader's (find-in-page, a
+  // screen reader, a scrollbar drag): the page is theirs from then on.
+  const scrolled = () => {
+    if (laidOutAgain()) check();
+    else if (Math.abs(scrollY - seen.y) > 1) stop();
   };
   const inputs = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
   const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(check);
@@ -86,10 +96,12 @@ function focusConsoleLandmark(): void {
   function stop(): void {
     mutations?.disconnect(); resizes?.disconnect(); clearTimeout(settled); clearTimeout(longest);
     for (const input of inputs) removeEventListener(input, stop, true);
+    removeEventListener('scroll', scrolled);
   }
   mutations?.observe(document.body, {childList: true, subtree: true});
   resizes?.observe(document.body);
   for (const input of inputs) addEventListener(input, stop, true);
+  addEventListener('scroll', scrolled);
   check();
 }
 
