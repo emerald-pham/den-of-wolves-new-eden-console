@@ -498,7 +498,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     if (!only || only === 'C') {
       evidence.attemptsC = [];
       let heldSeen = false, rerollSeen = false;
-      for (let attempt = 1; attempt <= 3 && !rerollSeen; attempt++) {
+      for (let attempt = 1; attempt <= Number(process.env.PROMPT_596_C_ATTEMPTS ?? 3) && !rerollSeen; attempt++) {
         const record = { attempt };
         evidence.attemptsC.push(record);
         let eoC;
@@ -621,7 +621,21 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
           }
           const offlineText = evidence.views.filter((v) => v.view === 'gm-reroll-offline').at(-1)?.text ?? '';
           check('rerollOfflineSaysSweepResolves', offlineText.includes(REROLL_SWEEP), offlineText);
+          const rerollSeatRef = c.db.doc(`sessions/${c.sessionId}/seats/executive-officer`);
+          const rerollEoRef = c.db.doc(`sessions/${c.sessionId}/players/${eo.localId}`);
+          const rerollDiagnosis = async () => {
+            const [seat, player, attack] = await Promise.all([rerollSeatRef.get(), rerollEoRef.get(), cDriver.stateRef.get()]);
+            const pick = (data, keys) => Object.fromEntries(keys.map((key) => [key, data?.[key] ?? null]));
+            return { seat: pick(seat.data(), ['status', 'holderUid']),
+              eo: { ...pick(player.data(), ['connected', 'role', 'seatId', 'assignedRoleId', 'activeConsoleRoleId',
+                'replacementRoleId']), lastSeenAt: player.get('lastSeenAt')?.toMillis?.() ?? null, at: Date.now() },
+              attack: { ...pick(attack.data(), ['status', 'currentStep', 'revision']),
+                rerollChoices: Object.keys(attack.get('boardingRerollChoices') ?? {}) } };
+          };
+          evidence.checks.rerollBeforeSweep = await rerollDiagnosis();
           evidence.checks.rerollSweep = presenceSweep(c);
+          await delay(5_000);
+          evidence.checks.rerollAfterSweep = await rerollDiagnosis();
           for (const engine of ['chromium', 'webkit']) {
             check(`rerollWaitClears-${engine}`, await soonOnPage(cGm[engine].page,
               async () => (await cGm[engine].page.locator(REROLL).count()) === 0, 60_000));
