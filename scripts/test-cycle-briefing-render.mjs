@@ -71,10 +71,14 @@ try {
   await page.waitForFunction(()=>document.querySelector('.turn-interstitial-layout > .intrusion--fleet').scrollTop>0,null,{timeout:2000}).catch(()=>{});
   const after=await held.evaluate(el=>el.scrollTop);
   const hit=await page.evaluate(([x,y])=>Boolean(document.elementFromPoint(x,y)?.closest('.turn-interstitial-layout')),[box.x+box.width/2,box.y+box.height/2]);
+  // The margin beside the hold panel belongs to the hold itself, not to the transmission or the panel.
+  const panel=await page.locator('.turn-interstitial-layout > :is(.turn-interstitial-clear, .turn-interstitial-notice)').boundingBox();
+  const edgeHit=await page.evaluate(([x,y])=>Boolean(document.elementFromPoint(x,y)?.closest('.turn-interstitial-layout')),[2,panel.y+panel.height/2]);
   await page.screenshot({path:join(evidence,`${actor}-320x740-200-held-scroll.png`)});
   await context.close();
   assert.ok(after>before.top,`${actor}: the held transmission scrolls under the reader's finger at 200% text`);
   assert.ok(hit,`${actor}: a tap on the held transmission lands on the held screen, not the hidden console`);
+  assert.ok(edgeHit,`${actor}: a tap in the margin beside the hold panel lands on the held screen, not the hidden console`);
  }
  console.log(`PASS 6 production-built consumer renders and 2 held 200% scroll checks; actual painted font evidence: ${evidence}`);
 }finally{await browser?.close();await server?.httpServer.close();await rm(output,{recursive:true,force:true});}
