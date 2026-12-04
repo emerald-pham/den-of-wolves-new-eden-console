@@ -14009,8 +14009,8 @@ export const assignReplacementRole = onCall<{
           authority.session,
           storedNavigation,
           navigation,
-          placement ? (players.docs ?? []).map(player => ({ ...player, exists: player.exists, id: player.id,
-            get: (field: string) => placedGroupId(player.id, field, player.get(field)) } as DocumentSnapshot))
+          placement ? (players.docs ?? []).map(player => projectedPlayerSnapshot(assignment.sessionId, player,
+            placedGroupId(player.id, 'fleetGroupId', player.get('fleetGroupId'))))
             : players.docs ?? [],
           placement ? (fleetGroupSnapshots.docs ?? []).map(snapshot => {
             const placed = [placement.from, placement.to].find(group => group.id === snapshot.id);
