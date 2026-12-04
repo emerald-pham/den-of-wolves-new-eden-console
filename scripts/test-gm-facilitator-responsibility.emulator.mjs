@@ -22,6 +22,12 @@
 // desktop and short landscape, and picking it up shows both lanes HELD.
 // GM_RESPONSIBILITY_WEBKIT_EXECUTABLE overrides the WebKit build.
 //
+// #672 N10: the browser facilitator's page records every alert it shows from
+// before the helper joins to the end of the leg. The helper joining moves the
+// session authority while the GM console reads the private amnesty record, so
+// the run fails if that outdated read raises the fleet-service-unavailable
+// notice or the amnesty panel's alert, or if anything covers Pick up.
+//
 // Disclosed shortcuts: the local GM access grant over HTTP for the HTTP
 // facilitators (scripts/local-gm-access.mjs). The runner writes no game
 // document; it reads stored records with the Admin SDK.
@@ -41,6 +47,25 @@ import { enterReconnectRow, repository } from './pc10-3-reconnect-harness.mjs';
 const script = 'node scripts/test-gm-facilitator-responsibility.emulator.mjs';
 // Playwright's own WebKit build for this checkout's Playwright, unless GM_RESPONSIBILITY_WEBKIT_EXECUTABLE names another.
 const LISTEN_CHANNEL_NOISE_LIMIT = 4;
+// #672 N10: the false notices an outdated amnesty read raised while a second facilitator joined.
+const OUTDATED_READ_ALERT = /fleet service is temporarily unavailable|authority changed before this private view arrived/i;
+// Keeps every distinct alert text the page shows, with when it first appeared, in window.__dowAlerts.
+const recordAlerts = () => {
+  if (window.__dowAlerts) return;
+  const seen = new Set();
+  window.__dowAlerts = [];
+  const scan = () => {
+    for (const node of document.querySelectorAll('[role="alert"]')) {
+      const text = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
+      if (text && !seen.has(text)) {
+        seen.add(text);
+        window.__dowAlerts.push({ text, at: Math.round(performance.now()) });
+      }
+    }
+  };
+  new MutationObserver(scan).observe(document, { subtree: true, childList: true, characterData: true });
+  scan();
+};
 const WEBKIT_EXECUTABLE = process.env.GM_RESPONSIBILITY_WEBKIT_EXECUTABLE ??
   join(homedir(), 'Library/Caches/ms-playwright/webkit-2336/pw_run.sh');
 
@@ -192,6 +217,8 @@ if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) 
       facilitator = await openReconnectMember(browser, { uiUrl: app.url, label: `${engine} facilitator` });
       await facilitator.join(uiCreated.session.joinCode);
       await facilitator.page.goto(`${app.url}/#/console`);
+      await facilitator.page.addInitScript(recordAlerts);
+      await facilitator.page.evaluate(recordAlerts);
       await facilitator.page.getByRole('button', { name: /settings/i }).first().click();
       await facilitator.page.getByRole('button', { name: 'Authorize local emulator GM' }).click();
       await facilitator.page.getByText('GM access remains authorized on this device', { exact: false }).waitFor();
@@ -243,10 +270,20 @@ if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) 
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         assert.ok(box && box.x >= 0 && box.x + box.width <= viewport.width, `${engine} ${viewport.name}: the control fits the width.`);
         assert.ok(overflow <= 0, `${engine} ${viewport.name}: no horizontal overflow (${overflow}px).`);
+        // #672 N10: nothing, such as a notice, sits over the control's centre.
+        const covered = await pickUp.evaluate((control) => {
+          const { x, y, width, height } = control.getBoundingClientRect();
+          const top = document.elementFromPoint(x + width / 2, y + height / 2);
+          return top && (control === top || control.contains(top)) ? null : (top?.outerHTML ?? 'nothing').slice(0, 160);
+        });
+        assert.equal(covered, null, `${engine} ${viewport.name}: Pick up is not covered.`);
         layout.push({ viewport: viewport.name, control: box, overflow });
         const path = join(directory, `orphan-${engine}-${viewport.name}.png`);
         await instances.screenshot({ path });
         evidence.screenshots.push(path);
+        const shell = join(directory, `orphan-shell-${engine}-${viewport.name}.png`);
+        await page.screenshot({ path: shell });
+        evidence.screenshots.push(shell);
       }
       const revisionBefore = (await db.doc(`sessions/${uiSessionId}`).get()).get('setupRevision') ?? 0;
       await pickUp.focus();
@@ -264,6 +301,11 @@ if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) 
       assert.deepEqual(responses.map((entry) => entry.httpStatus), [200, 200, 200], `${engine}: share, hand-off and pickup answered without error.`);
       assert.equal(await page.getByRole('alert').filter({ hasText: /responsibilit|lane|internal/i }).count(), 0,
         `${engine}: no responsibility alert.`);
+      const alerts = await page.evaluate(() => window.__dowAlerts ?? null);
+      assert.ok(Array.isArray(alerts), `${engine}: the alert recorder ran.`);
+      evidence.alerts = { ...(evidence.alerts ?? {}), [engine]: alerts };
+      assert.deepEqual(alerts.filter((alert) => OUTDATED_READ_ALERT.test(alert.text)), [],
+        `${engine}: a second facilitator joining raises no outdated-read notice.`);
       for (const viewport of viewports) {
         await page.setViewportSize(viewport);
         await ownBoard.scrollIntoViewIfNeeded();
