@@ -67,7 +67,41 @@ function focusConsoleLandmark(): void {
   if (!landmark) return;
   if (!landmark.hasAttribute('tabindex')) landmark.setAttribute('tabindex', '-1');
   landmark.focus({preventScroll: true});
-  if (!visible) landmark.scrollIntoView?.({block: 'center'});
+  if (!visible) { landmark.scrollIntoView?.({block: 'center'}); return; }
+  keepLandmarkInView(landmark);
+}
+
+/** Inside the box of the viewport, ignoring anything drawn over it. */
+function isWithinViewport(element: HTMLElement): boolean {
+  const box = element.getBoundingClientRect();
+  return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
+}
+
+/**
+ * Panels that open just after release (the fleet workspace loads above the routed screen) can push
+ * the focused heading below the fold. Until the reader acts, moves focus or a few seconds pass,
+ * bring it back into view once.
+ */
+function keepLandmarkInView(landmark: HTMLElement): void {
+  if (typeof ResizeObserver === 'undefined') return;
+  const inputs = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
+  let timer = 0;
+  const stop = () => {
+    observer.disconnect();
+    window.clearTimeout(timer);
+    for (const input of inputs) window.removeEventListener(input, stop, true);
+  };
+  const observer = new ResizeObserver(() => {
+    if (document.activeElement !== landmark || !landmark.isConnected) { stop(); return; }
+    if (isWithinViewport(landmark)) return;
+    stop();
+    landmark.scrollIntoView?.({block: 'center'});
+  });
+  observer.observe(document.body);
+  const container = landmark.closest('main')?.parentElement;
+  if (container) observer.observe(container);
+  for (const input of inputs) window.addEventListener(input, stop, true);
+  timer = window.setTimeout(stop, 5000);
 }
 
 /** As claimGmInstance refuses: a member seated or cast at a core station plays it, not the facilitator. */
