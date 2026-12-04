@@ -384,11 +384,11 @@ test('all six actual runner wait predicates consume the published ordinary setup
   const writeSetup=new Function(`${setupJs};return setupWriteFields;`)()({activeRoleIds:[],activeVesselIds:[]});
   assert.deepEqual(writeSetup.activeRoleIds,[]);assert.deepEqual(writeSetup.activeVesselIds,[]);
   assert.equal(Object.hasOwn(writeSetup,'phase'),false,'Actual confirmSetup spread helper preserves lifecycle phase.');
-  assert.match(assign,/tx\.update\(sessionRef,\s*\{\s*phase: 'casting'/);assert.match(start,/phase: 'active'/);
+  assert.match(assign,/const writes = recordCommandWrites\(\)/);assert.match(assign,/writes\.update\(sessionRef,\s*\{\s*phase: 'casting'/,'assignRole commits the casting phase through its command-receipt writes (#482).');assert.match(start,/phase: 'active'/);
   const advanceStart=handlers.indexOf('function advanceTurnInTransaction('),advanceEnd=handlers.indexOf('function ',advanceStart+10);
   assert.match(handlers.slice(advanceStart,advanceEnd),/holdTurnAdvancePhase\(initialTurnPhase, phaseStartedAt\)/);
   const clearing=await readFile(resolve(root,'functions/src/turnInterstitialCallable.ts'),'utf8');
-  const clearWrite=clearing.match(/tx\.update\(sessionRef,([^;]+)\);/)?.[1];assert.ok(clearWrite);
+  const clearWrite=clearing.match(/kind: 'update', reference: sessionRef,\s*fields: (\{[\s\S]*?updatedAt[^}]*\})/)?.[1];assert.ok(clearWrite,'The briefing clear updates the session through its command-receipt write plan (#482).');
   assert.match(clearWrite,/turnPhase:resumed/);assert.doesNotMatch(clearWrite,/\bphase\s*:/,'Briefing clear changes turnPhase, not lifecycle phase.');
   const turn=pureSourceModule('functions/src/turnZero.ts'),interstitial=pureSourceModule('functions/src/turnInterstitial.ts'),serverNow=Date.parse('2026-10-08T00:00:00.000Z');
   const heldPhase=interstitial.holdTurnAdvancePhase(turn.startTurnPhase(1,serverNow),serverNow);

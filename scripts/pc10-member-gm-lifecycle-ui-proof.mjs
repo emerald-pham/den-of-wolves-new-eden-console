@@ -1,3 +1,7 @@
+// Library, not a native runner (#530): this module has no entry point. Do not
+// list it as a runner to rerun or waive; rerun the runner that imports it,
+// qualification/pc11-three-actor-trade-philia.mjs (through pc11-launch). Its
+// contracts also run in the PC11 launch preflight (pc11-live-base-contract.test.mjs).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';

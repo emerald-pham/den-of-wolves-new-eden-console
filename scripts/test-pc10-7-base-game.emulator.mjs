@@ -1285,6 +1285,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         if (outsideVoters.includes(roleId)) {
           const refused = await call(roleId, 'castPresidentialBallot', ballot);
           assert.notEqual(refused.status, 200, `${roleId} votes from outside the Dione's part while the fleet is split (#649).`);
+          // #530 N4: pin the #649 refusal itself, so a ballot refused for another reason fails here.
+          assert.equal(refused.error?.status, 'PERMISSION_DENIED', `${roleId}: ${refused.error?.message}`);
+          assert.equal(refused.error?.message,
+            'While the fleet is split, ballots are cast only in the part of the fleet with the Dione.',
+            'The server refuses an outside voter with the split-fleet ballot refusal.');
           ballots[roleId] = 'refused-other-part';
           continue;
         }

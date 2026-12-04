@@ -199,9 +199,16 @@ async function verifyPressFacts(f, press, attacks) {
   for (const fact of expected) assert.ok(events.some((event) => event.sourceId === fact.sourceId &&
     event.vesselId === fact.vesselId && event.fromPopulation === fact.fromPopulation &&
     event.toPopulation === fact.toPopulation), `Press is missing the committed damage survivor fact for ${fact.vesselId}.`);
-  const safeFields = new Set(['type', 'sourceId', 'cause', 'vesselId', 'cycle', 'recordedAt', 'fromPopulation', 'toPopulation']);
+  // #649: each stored entry also names its audience ship, the routing field the
+  // Press read rule uses while the fleet is split. For a damaged ship it is that
+  // ship (or a docked craft's active host), so it reveals nothing the entry's
+  // own vesselId does not.
+  const safeFields = new Set(['type', 'sourceId', 'cause', 'vesselId', 'cycle', 'recordedAt', 'fromPopulation',
+    'toPopulation', 'audienceShipId']);
   for (const event of events.filter(({ sourceId }) => expected.some((fact) => fact.sourceId === sourceId))) {
     assert.ok(Object.keys(event).every((key) => safeFields.has(key)), 'Press aftermath must contain only source-backed public facts.');
+    assert.equal(event.audienceShipId, event.vesselId,
+      'A damaged ship\'s Press survivor fact is routed to that ship\'s own part.');
   }
   return { count: expected.length, authenticatedPressRead: true, rawWolfDetailsExcluded: true };
 }

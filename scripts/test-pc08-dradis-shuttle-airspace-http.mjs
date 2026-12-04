@@ -708,7 +708,9 @@ try {
   const draft = await command(gm, 'transitionCrisis', { ...crisisBase, requestId: randomUUID(),
     expectedRevision: 0, state: 'draft', diseaseOutbreak: disease });
   const delivered = await command(gm, 'transitionCrisis', { ...crisisBase, requestId: randomUUID(),
-    expectedRevision: draft.revision, state: 'delivered', diseaseOutbreak: disease });
+    expectedRevision: draft.revision, state: 'delivered', diseaseOutbreak: disease,
+    // Delivery needs the facilitator's pressure policy; hold leaves Wolf pressure unchanged for this proof.
+    deliveryPressure: 'hold' });
   const quarantine = await command(gm, 'setDiseaseQuarantine', { instanceId, requestId: randomUUID(),
     action: 'activate', expectedCrisisRevision: delivered.revision, expectedQuarantineRevision: 0 });
   assert.equal(quarantine.affectedShipIds[0], 'icebreaker');
