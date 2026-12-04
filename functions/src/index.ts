@@ -29982,7 +29982,8 @@ function wolfAttackDecisionSummary(
       : { status: 'pending', reason: 'malformed-combat-roster', targets: [] };
   }
 
-  const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state);
+  const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
+    .filter((player) => !lapsedOperatorUids.has(player.id));
   let warheadStatus: 'pending' | 'enriched' | 'passed' | 'unavailable' = 'unavailable';
   try { warheadStatus = currentAegisEnrichedWarheads(state) ??
     (currentStep === WOLF_ATTACK_DECLARATION_STEP && warheadOwners.length > 0 &&
@@ -30871,8 +30872,10 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     if (state.get('currentStep') === WOLF_ATTACK_DECLARATION_STEP) {
       let warheadStatus: ReturnType<typeof currentAegisEnrichedWarheads>;
       try { warheadStatus = currentAegisEnrichedWarheads(state); } catch { return; }
+      // #596 (596-A3): an operator whose seat the server opened after their lease lapsed is not waited for.
       const warheadOwner = sessionActiveRoleIds(session).includes(battleSheetOperator) &&
-        currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state).length > 0;
+        currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state)
+          .some((player) => !lapsedOperatorUids.has(player.id));
       if (!warheadStatus && warheadOwner && aegisEnrichedWarheadAvailable(session, turn as number, state)) return;
       const currentCalculation = state.get('calculationReceipt');
       const forceFieldChoice = state.get('forceFieldChoice');
