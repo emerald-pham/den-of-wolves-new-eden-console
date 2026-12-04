@@ -6209,6 +6209,33 @@ function setupRevision(session: DocumentSnapshot): number {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : 0;
 }
 
+/**
+ * Deal one holder's private role brief. The start deals every holder's with
+ * this writer, and a Press claimed after the start deals the same generic
+ * Press Officer brief with it (#671). Returns false when the role has no brief.
+ */
+function dealRoleBrief(
+  writer: Pick<DomainWriter, 'set'>,
+  sessionId: string,
+  holderUid: string,
+  roleId: string,
+  revision: number,
+  setup: { readonly expansion: string; readonly activeRoleIds: readonly string[] },
+): boolean {
+  const privateBrief = serializedRoleBrief(sessionId, holderUid, roleId, revision, {
+    capybaraExpansion: setup.expansion === 'capybara',
+    activeRoleIds: setup.activeRoleIds,
+  });
+  if (!privateBrief) return false;
+  writer.set(db.doc(`sessions/${sessionId}/roleBriefs/${holderUid}`), privateBrief);
+  return true;
+}
+
+/** Whether startGame has dealt the briefs: the session is in play or past it. */
+function sessionHasStarted(session: DocumentSnapshot): boolean {
+  return ['active', 'success', 'failure', 'debrief'].includes(String(session.get('phase')));
+}
+
 function requireCastingWindow(session: DocumentSnapshot): void {
   if (session.get('configurationLocked') === true ||
       !['lobby', 'casting'].includes(String(session.get('phase')))) {
@@ -7611,20 +7638,9 @@ export const startGame = onCall<{
           event: 'game-started',
         } as const;
         for (const holder of holders) {
-          const privateBrief = serializedRoleBrief(
-            start.sessionId,
-            holder.uid,
-            holder.roleId,
-            committedSetupRevision,
-            {
-              capybaraExpansion: lockedSetup.expansion === 'capybara',
-              activeRoleIds: lockedSetup.activeRoleIds,
-            },
-          );
-          if (!privateBrief) {
+          if (!dealRoleBrief(writes, start.sessionId, holder.uid, holder.roleId, committedSetupRevision, lockedSetup)) {
             throw commandError('failed-precondition', 'Start blocked: brief-unavailable.', 'malformed-input');
           }
-          writes.set(db.doc(`sessions/${start.sessionId}/roleBriefs/${holder.uid}`), privateBrief);
           if (loyaltySource === 'automatic-default') {
             const assignment = loyaltyAssignments[holder.uid];
             if (!assignment) throw commandError('failed-precondition', 'Start blocked: loyalties-missing-result.', 'unavailable-service');
@@ -41154,6 +41170,7 @@ export const refreshPresence = onCall<{
   const secretsRef = db.collection(`sessions/${sessionId}/secrets`);
   const wolfSecretRef = db.doc(`sessions/${sessionId}/secrets/wolf-assignment`);
   const censusRef = db.doc(`sessions/${sessionId}/loyaltyCensus/current`);
+  const ownBriefRef = db.doc(`sessions/${sessionId}/roleBriefs/${uid}`);
   const reconciliationRef = presenceReconciliationRef(sessionId, uid);
   const stationSelectionRequired = await db.runTransaction(async (tx) => {
     const requestedRoleId = activeConsoleRoleId ?? null;
@@ -41245,7 +41262,10 @@ export const refreshPresence = onCall<{
       tx.set(membershipRef, { sessionId, connectedAt: FieldValue.serverTimestamp() });
       return false;
     }
-    const [holders, pressHolders, wolfSecret, players, secrets, census, pressFleetGroups] = await Promise.all([
+    // A Press claimed after the start is dealt the brief the start deals (#671),
+    // so the claimant's own brief is read before any write.
+    const latePressClaim = activeConsoleRoleId === 'press-officer' && sessionHasStarted(session);
+    const [holders, pressHolders, wolfSecret, players, secrets, census, pressFleetGroups, ownBrief] = await Promise.all([
       roleHolders ? tx.get(roleHolders) : null,
       tx.get(pressHoldersRef),
       tx.get(wolfSecretRef),
@@ -41253,6 +41273,7 @@ export const refreshPresence = onCall<{
       tx.get(secretsRef),
       tx.get(censusRef),
       activeConsoleRoleId === 'press-officer' ? tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)) : null,
+      latePressClaim ? tx.get(ownBriefRef) : null,
     ]);
     ensureFleetTickerBaseline(tx, sessionRef, session, new Date().toISOString());
     if (reclaimedSeatId !== undefined) {
@@ -41401,6 +41422,17 @@ export const refreshPresence = onCall<{
           presenceUpdate.assignedRoleId = null;
         }
         pressHolderUidUpdate = uid;
+        // The claimant keeps a Press Officer brief already dealt to them, and
+        // is dealt no loyalty: they keep whatever loyalty they already hold.
+        if (latePressClaim && ownBrief?.get('roleId') !== 'press-officer') {
+          const lateSetup = canonicalSetupForSession(
+            session,
+            Array.isArray(session.get('activeRoleIds')) ? configuredRoleIds(session) : [],
+          );
+          if (!dealRoleBrief(tx, sessionId, uid, 'press-officer', setupRevision(session), lateSetup)) {
+            throw commandError('failed-precondition', 'Press brief unavailable.', 'malformed-input');
+          }
+        }
       }
       presenceUpdate.activeConsoleRoleId = requestedRoleId;
     }
