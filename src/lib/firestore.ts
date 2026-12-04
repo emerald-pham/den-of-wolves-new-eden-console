@@ -5648,6 +5648,20 @@ export function subscribeGmWolfAttackState(
   };
 }
 
+/** Where a member view sits in a session's attacks: its cycle, then its revision (#596). */
+type WolfAttackViewPosition = readonly [turn: number, revision: number];
+
+function wolfAttackViewPositionAfter(a: WolfAttackViewPosition, b: WolfAttackViewPosition): boolean {
+  return a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1];
+}
+
+function laterWolfAttackViewPosition(
+  current: WolfAttackViewPosition | undefined,
+  next: WolfAttackViewPosition,
+): WolfAttackViewPosition {
+  return current === undefined || wolfAttackViewPositionAfter(next, current) ? next : current;
+}
+
 /** Reopen delays for a member-view listener that Firestore ended with an error (#610). */
 const WOLF_MEMBER_VIEW_REOPEN_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 
@@ -5662,8 +5676,10 @@ export function subscribeWolfAttackMemberView(
   onView: (view: WolfAttackMemberView | null) => void,
 ): Unsubscribe {
   let subscribed = true;
-  let latestRawRevision: number | undefined;
-  let invalidatedThroughRevision: number | undefined;
+  // #596: one listener can outlive an attack, and a later cycle's attack starts again at revision 1,
+  // so views are ordered by cycle and then revision. A same-cycle repeat continues the revision.
+  let latestRaw: WolfAttackViewPosition | undefined;
+  let invalidatedThrough: WolfAttackViewPosition | undefined;
   let unsubscribeListener: Unsubscribe = () => undefined;
   let reopenTimer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
@@ -5678,9 +5694,17 @@ export function subscribeWolfAttackMemberView(
           ((value as Record<string, unknown>).revision as number) >= 1
           ? (value as Record<string, unknown>).revision as number
           : undefined;
+        const rawTurn = typeof value === 'object' && value !== null && !Array.isArray(value) &&
+          Number.isSafeInteger((value as Record<string, unknown>).turn) &&
+          ((value as Record<string, unknown>).turn as number) >= 1
+          ? (value as Record<string, unknown>).turn as number
+          : undefined;
+        // A raw revision without a readable cycle counts in the latest cycle seen.
+        const rawPosition: WolfAttackViewPosition | undefined = rawRevision === undefined
+          ? undefined : [rawTurn ?? latestRaw?.[0] ?? 0, rawRevision];
         if (!subscribed) return;
         if (snapshot.metadata?.fromCache === true) {
-          if (rawRevision !== undefined) latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision);
+          if (rawPosition !== undefined) latestRaw = laterWolfAttackViewPosition(latestRaw, rawPosition);
           onView(null);
           return;
         }
@@ -5689,19 +5713,19 @@ export function subscribeWolfAttackMemberView(
         const known = value === null ? null : knownWolfAttackMemberViewFields(value);
         const valid = known !== null && rawRevision !== undefined && isWolfAttackMemberView(known) &&
           known.sessionId === sessionId;
-        if (!valid) {
-          latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision ?? 0);
-          invalidatedThroughRevision = Math.max(invalidatedThroughRevision ?? 0, latestRawRevision);
+        if (!valid || rawPosition === undefined) {
+          if (rawPosition !== undefined) latestRaw = laterWolfAttackViewPosition(latestRaw, rawPosition);
+          if (latestRaw !== undefined) invalidatedThrough = laterWolfAttackViewPosition(invalidatedThrough, latestRaw);
           onView(null);
           return;
         }
-        if (latestRawRevision !== undefined && rawRevision < latestRawRevision) return;
-        latestRawRevision = Math.max(latestRawRevision ?? 0, rawRevision);
-        if (invalidatedThroughRevision !== undefined && rawRevision <= invalidatedThroughRevision) {
+        if (latestRaw !== undefined && wolfAttackViewPositionAfter(latestRaw, rawPosition)) return;
+        latestRaw = laterWolfAttackViewPosition(latestRaw, rawPosition);
+        if (invalidatedThrough !== undefined && !wolfAttackViewPositionAfter(rawPosition, invalidatedThrough)) {
           onView(null);
           return;
         }
-        invalidatedThroughRevision = undefined;
+        invalidatedThrough = undefined;
         onView(known as WolfAttackMemberView);
       },
       () => {
