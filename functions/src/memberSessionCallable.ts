@@ -40,8 +40,8 @@ function canonical(value: unknown): unknown {
  * are this reader's own projection and its own part's candidate work as the
  * workspace shows it, so it cannot reveal another part's state or how often it
  * is written. One residual: a Ring of this part that no ship now in the part
- * discovered still enters as the counts and flags its members saw before
- * (see partCandidateCursorInput).
+ * discovered still enters, as frozen counts and flags of the part's earlier
+ * work (see partCandidateCursorInput).
  */
 export function memberSessionCursor(session: Record<string, unknown>, partCandidates?: unknown): string {
   const { updatedAt: _ignored, memberSessionCursor: _previous, ...visible } = session;
@@ -73,7 +73,7 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
  * unreadable. The workspace also lists only coordinates a ship now in the part
  * discovered; the cursor does not read the navigation record to check that, so
  * a Ring this part worked but no longer has a discoverer for (after a split)
- * still enters, as frozen counts and flags its members saw before.
+ * still enters, as frozen counts and flags of the part's earlier work.
  */
 function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string,
   vesselIds: readonly string[]): unknown {

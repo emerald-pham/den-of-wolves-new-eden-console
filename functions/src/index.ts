@@ -40966,8 +40966,9 @@ async function withMissingSessionAsFacilitatorRefusal<T>(read: () => Promise<T>)
  * It also repairs a readable record on a re-roled crew member that names a
  * ship other than the replacement role's ship (#620 N11). The facilitator is
  * checked before the record is read; the repair is one write in this
- * transaction, and a record that reads and belongs to the crew member's
- * current role, or none, is left alone.
+ * transaction. Any other record that reads, or none, is left alone, and so is
+ * a record whose escape is unclear because the crew member holds more than one
+ * lost ship.
  * A facilitator recovery tool, it also runs during a ruling pause (review 8 N4).
  */
 export const repairCrewEscapeRecord = onCall<{
