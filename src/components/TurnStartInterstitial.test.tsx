@@ -113,3 +113,15 @@ it('keeps the clear control for a facilitator member whose device lost its local
   await act(async () => fireEvent.click(clear));
   expect(clears()).toEqual([{sessionId:'s1',expectedCycle:2,expectedPausedAt:phase.timerPause.pausedAt,requestId:expect.any(String)}]);
 });
+
+// #666: the held overlay covers GM join, so a facilitator on a fresh device who logged in to GM access
+// before joining could not reach the clear control. That device is the facilitator's; the server admits the member.
+it('gives the clear control to a member device logged in to GM access before it joined', async () => {
+  useSessionStore.getState().setMe({...useSessionStore.getState().me!,role:'player',uid:'fresh'});
+  useSessionStore.getState().setGmInstance(null);
+  useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now() - 60_000);
+  render(<TurnStartAnnouncement />);
+  const clear = screen.getByRole('button',{name:'Clear cycle briefing // resume clock'});
+  await act(async () => fireEvent.click(clear));
+  expect(clears()).toHaveLength(1);
+});
