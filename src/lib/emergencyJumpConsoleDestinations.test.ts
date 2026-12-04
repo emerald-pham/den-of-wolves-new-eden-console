@@ -16,7 +16,7 @@ it('gives the facilitator a ship\'s list only while the open window names its pa
   expect(emergencyJumpConsoleDestinations(session, 'aegis')).toEqual({ destinations: list, fromCrewChart: false });
   // The Shepherd is a straggler at 10 in a part the window does not name: the server would refuse it.
   expect(emergencyJumpConsoleDestinations(session, 'shepherd')).toBeUndefined();
-  expect(emergencyJumpConsoleDestinations({ ...session, pursuitEmergencyWindowAuthority: undefined }, 'aegis'))
+  expect(emergencyJumpConsoleDestinations({ ...session, pursuitEmergencyWindowAuthority: undefined } as unknown as GameSession, 'aegis'))
     .toBeUndefined();
 });
 
