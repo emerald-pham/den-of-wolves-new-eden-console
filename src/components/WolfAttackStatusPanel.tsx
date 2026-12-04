@@ -108,7 +108,12 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
           {view.results.map((result, index) => (
             <li key={`${result.range}-${result.sourceId}-${result.targetId}-${index}`}>
               <strong>{result.range === 'boarding' ? 'Boarding' : `${result.range} range`}</strong>
-              {releasedHitsLine(result) ? <span>{releasedHitsLine(result)}</span> : <>
+              {releasedHitsLine(result) ? <span>{releasedHitsLine(result)}</span>
+                // #596: AEGIS's own crew reads why its weapons did or did not fire at this range.
+                : result.sourceId === 'aegis-weapons' ? <>
+                  <span>{result.effect}</span>
+                  <span>{formatOutcome(result.outcome)}</span>
+                </> : <>
                 <span>{result.sourceId} → {result.contactReference}</span>
                 <span>{formatOutcome(result.outcome)}</span>
               </>}

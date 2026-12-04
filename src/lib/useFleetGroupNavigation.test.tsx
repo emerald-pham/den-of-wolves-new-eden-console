@@ -164,3 +164,11 @@ it.each([
   expect(result.current).toBeUndefined();
  }finally{vi.useRealTimers();}
 });
+// #645 N7: the console DRADIS drops the part's plot it already holds the moment the role ends.
+it('drops the plot it holds when the member is re-roled to Wolf Commander',async()=>{
+ act(()=>useSessionStore.getState().setMe({...useSessionStore.getState().me!,assignedRoleId:'admiral'}));
+ const {result}=renderHook(()=>useFleetGroupNavigation(true));
+ await waitFor(()=>expect(result.current).toEqual(projection));
+ act(()=>useSessionStore.getState().setMe({...useSessionStore.getState().me!,replacementRoleId:'wolf-commander',replacementStatus:null}));
+ expect(result.current).toBeUndefined();
+});

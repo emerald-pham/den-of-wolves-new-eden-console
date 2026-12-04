@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-02T06:02:28.196Z",
+  "generatedAt": "2026-12-04T11:19:43.103Z",
   "originSourceSha256": "8536b573f44cde0e480b12cf427c3bb5668f33d6564f393572964f1679086f3f",
-  "catalogSha256": "8b0a9dfafc230f7660cbbe7977a848a5573863c2b657f1f5dfe87b2be871c464",
+  "catalogSha256": "5c967c9de8f756153ce01d5964a99d7612ee39ca4d8fda3f590b5442435c977e",
   "issueStates": [
     {
       "migrationId": "DOW-PROMPT-181",
@@ -22,32 +22,36 @@
     {
       "migrationId": "DOW-PROMPT-215B",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "partial",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-223B",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "partial",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-233B",
@@ -67,24 +71,26 @@
     {
       "migrationId": "DOW-PROMPT-541",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "partial",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-542",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "partial",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -95,15 +101,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-541"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-543",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "partial",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -114,15 +122,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-541"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-544",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -133,15 +143,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-541"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-545",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -152,15 +164,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-544"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-546",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -171,15 +185,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-545"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-547",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -190,15 +206,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-545"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-548",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -211,15 +229,17 @@
         "DOW-PROMPT-546",
         "DOW-PROMPT-547"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-549",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -230,8 +250,10 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-548"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-550",
@@ -453,9 +475,9 @@
     {
       "migrationId": "DOW-PROMPT-563",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -466,15 +488,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-541"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-564",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -485,15 +509,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-563"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-565",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -504,15 +530,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-564"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-566",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -523,8 +551,10 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-565"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-576",
@@ -574,24 +604,26 @@
     {
       "migrationId": "DOW-PROMPT-584",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "partial",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-585",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "partial",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -602,15 +634,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-584"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-593",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "partial",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -621,8 +655,10 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-541"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-618",
@@ -642,9 +678,9 @@
     {
       "migrationId": "DOW-PROMPT-619",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -655,8 +691,10 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-542"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-620",
@@ -757,24 +795,26 @@
     {
       "migrationId": "DOW-PROMPT-641",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "partial",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
       "nativeParentMigrationIds": [],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-642",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "partial",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -785,15 +825,17 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-584"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-647",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -806,8 +848,10 @@
         "DOW-PROMPT-548",
         "DOW-PROMPT-559"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-648",
@@ -833,9 +877,9 @@
     {
       "migrationId": "DOW-PROMPT-649",
       "recordKind": "prompt-acceptance",
-      "state": "open",
-      "stateReason": null,
-      "promptStatus": "missing",
+      "state": "closed",
+      "stateReason": "completed",
+      "promptStatus": "done",
       "readiness": null,
       "execution": null,
       "hold": null,
@@ -846,8 +890,10 @@
       "blockedByMigrationIds": [
         "DOW-PROMPT-559"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/PRODUCT_MILESTONES.md#the-48-acceptances"
+      ]
     },
     {
       "migrationId": "DOW-PROMPT-650",
@@ -1158,8 +1204,8 @@
     {
       "migrationId": "DOW-BRIEF-13-C5",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1173,8 +1219,10 @@
       "blockedByMigrationIds": [
         "DOW-BRIEF-12-C4"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/BATCH_B_0_5_93_EXECUTION_RECORD.md#acceptance"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-14-D1",
@@ -1596,8 +1644,8 @@
     {
       "migrationId": "DOW-BRIEF-34-Q3",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1607,8 +1655,10 @@
       ],
       "nativeBlockedByMigrationIds": [],
       "blockedByMigrationIds": [],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/BATCH_C_0_5_92_EXECUTION_RECORD.md#acceptance"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-35-U1",
@@ -1708,8 +1758,8 @@
     {
       "migrationId": "DOW-BRIEF-40-J2",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -1723,8 +1773,10 @@
       "blockedByMigrationIds": [
         "DOW-BRIEF-39-J1"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/BATCH_C_0_5_92_EXECUTION_RECORD.md#acceptance"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-41-V1",
@@ -2289,8 +2341,8 @@
     {
       "migrationId": "DOW-BRIEF-56-PT2",
       "recordKind": "execution-brief",
-      "state": "open",
-      "stateReason": null,
+      "state": "closed",
+      "stateReason": "completed",
       "promptStatus": null,
       "readiness": "ready-for-agent",
       "execution": "active",
@@ -2306,8 +2358,10 @@
         "DOW-BRIEF-56B-PT2B",
         "DOW-BRIEF-56C-PT2C"
       ],
-      "completion": "not-closed",
-      "evidenceReferences": []
+      "completion": "reviewed-complete",
+      "evidenceReferences": [
+        "docs/BATCH_B_0_5_93_EXECUTION_RECORD.md#acceptance"
+      ]
     },
     {
       "migrationId": "DOW-BRIEF-57-PT3",

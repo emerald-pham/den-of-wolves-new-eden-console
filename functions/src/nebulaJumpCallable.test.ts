@@ -1167,6 +1167,10 @@ describe('An ended role reads no part\'s Deep Nebula workspace (#645)', () => {
 
     expect(outcome).toMatchObject({ code: 'permission-denied' });
     expect(JSON.stringify(outcome)).not.toMatch(new RegExp(`${NEBULA}|aegis|dione`, 'i'));
+    // #645 N5: the mocked HttpsError's message is not enumerable, so the line above never sees it.
+    const { message } = outcome as { message?: unknown };
+    expect(message).toBe('Deep Nebula results are only for roles that serve a ship.');
+    expect(String(message)).not.toMatch(new RegExp(`${NEBULA}|aegis|dione`, 'i'));
   });
 
   it('still gives the serving crew of the same part its workspace', async () => {

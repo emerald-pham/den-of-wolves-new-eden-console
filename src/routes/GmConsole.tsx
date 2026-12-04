@@ -3273,6 +3273,30 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <p>Kick works only on a connected player.</p>
                 </section>;
               })()}
+              {/* #596 (596-A1, 596-A2): a range waits for an offline operator while the server holds their seat. */}
+              {wolfAttackState?.status === 'declared' &&
+                wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
+                wolfAttackState.decisionSummary.range.status === 'pending' &&
+                wolfAttackState.decisionSummary.range.reason === undefined &&
+                (wolfAttackState.decisionSummary.range.actionCount ?? 0) > 0 &&
+                wolfAttackState.decisionSummary.range.actors.length > 0 &&
+                wolfAttackState.decisionSummary.range.actors.every((actor) => !actor.connected) && (() => {
+                const summary = wolfAttackState.decisionSummary;
+                const operator = summary.battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer';
+                const names = (summary.range?.actors ?? []).map((holder) => {
+                  const displayName = allPlayers.find((player) => player.uid === holder.uid)?.displayName;
+                  return displayName ? normalizeDisplayName(displayName) : 'Assigned player';
+                });
+                return <section className="gm-event-alert" aria-label="Range waiting for an offline operator">
+                  <p>Range waiting // {summary.range?.range.replace('-range', ' range')}</p>
+                  <p>{names.join(' and ')}, the {operator}, holds the AEGIS Battle Sheet and is offline.</p>
+                  <p>The range waits while the server still holds their seat, so a short drop never costs the fleet
+                    its AEGIS weapons.</p>
+                  {/* 596-A2: no remedy here; the server refuses a replacement once it released the seat. */}
+                  <p>If they do not reconnect, the server releases their seat within about a minute and the range goes
+                    on without the AEGIS weapons. The fleet, and the operator when they return, read why.</p>
+                </section>;
+              })()}
               {wolfAttackState?.currentStep === 'targeting' && (
                 <WolfAttackRecoveryControl available={wolfStageAdvanceAvailable} busy={wolfStageAdvanceMutation}
                   reason={wolfRecoveryReason} confirmed={wolfRecoveryConfirmed}
@@ -3285,6 +3309,25 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 changeKey={wolfDeclarationAnnouncementKey}
                 message={wolfDeclarationAnnouncement}
               />
+              {/* #596 (596-A1, 596-A2): the facilitator reads why the AEGIS weapons did or did not fire at each range. */}
+              {wolfAttackState && (() => {
+                const weapons = (wolfAttackState.memberResults ?? []).flatMap((row) => {
+                  if (typeof row !== 'object' || row === null) return [];
+                  const { sourceId, range, effect } = row as Record<string, unknown>;
+                  return sourceId === 'aegis-weapons' && typeof range === 'string' && typeof effect === 'string'
+                    ? [{ range, effect }] : [];
+                });
+                if (weapons.length === 0) return null;
+                return <section className="gm-event-alert" aria-label="AEGIS weapons at each range">
+                  <p>AEGIS weapons // committed</p>
+                  <ul>
+                    {weapons.map(({ range, effect }) => {
+                      const label = range.replace('-range', ' range');
+                      return <li key={range}>{label.charAt(0).toUpperCase() + label.slice(1)} // {effect}</li>;
+                    })}
+                  </ul>
+                </section>;
+              })()}
               {wolfAttackState && <GmWolfDecisionSummary
                 {...(wolfAttackState.decisionSummary ? { summary: wolfAttackState.decisionSummary } : {})}
                 currentStep={wolfAttackState.currentStep} players={allPlayers}

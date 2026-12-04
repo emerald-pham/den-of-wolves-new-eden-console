@@ -1854,15 +1854,19 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
   const preTargetRing = calculationReceipt?.targetRing;
   const finalPhase = calculationReceipt?.phase;
   const finalForceField = calculationReceipt?.forceField;
+  const pursuit = typeof stagedPursuit === 'object' && stagedPursuit !== null && !Array.isArray(stagedPursuit)
+    ? stagedPursuit as Record<string, unknown> : null;
+  // #596 review S1: the server records the attacked group's pursuit
+  // (`targetGroupId`, `targetGroupValue`); a `groupValues` map is still read.
+  const validPursuit = !!pursuit && Number.isSafeInteger(pursuit.navigationRevision) &&
+    ((typeof pursuit.targetGroupId === 'string' && pursuit.targetGroupId.length > 0 &&
+      Number.isSafeInteger(pursuit.targetGroupValue)) ||
+      (typeof pursuit.groupValues === 'object' && pursuit.groupValues !== null && !Array.isArray(pursuit.groupValues)));
   const validStagedCommon = calculationReceipt?.type === 'wolf-combat-calculation-stage' &&
     calculationReceipt.version === 1 && calculationReceipt.turn === state.turn &&
     ['pre-target-force-field', 'targeting', 'long-range', 'medium-range', 'short-range', 'boarding', 'resolved'].includes(String(calculationReceipt.step)) &&
     typeof calculationReceipt.generatedAt === 'string' && Number.isFinite(Date.parse(calculationReceipt.generatedAt)) &&
-    typeof stagedPursuit === 'object' && stagedPursuit !== null && !Array.isArray(stagedPursuit) &&
-    Number.isSafeInteger((stagedPursuit as Record<string, unknown>).navigationRevision) &&
-    typeof (stagedPursuit as Record<string, unknown>).groupValues === 'object' &&
-    (stagedPursuit as Record<string, unknown>).groupValues !== null &&
-    !Array.isArray((stagedPursuit as Record<string, unknown>).groupValues) &&
+    validPursuit &&
     typeof stagedComposition === 'object' && stagedComposition !== null && !Array.isArray(stagedComposition) &&
     Array.isArray((stagedComposition as Record<string, unknown>).shipIds) &&
     typeof (stagedComposition as Record<string, unknown>).counts === 'object' &&
@@ -4053,6 +4057,20 @@ function listenerDenied(failure: unknown): boolean {
 // listener's cleanup cannot clear private state that a replacement listener
 // has already hydrated.
 let currentSessionSubscriptionToken: symbol | undefined;
+// #671: the current session listener's way to reopen a refused own-brief listen.
+let reopenRefusedPressBrief: () => void = () => undefined;
+
+/**
+ * A Press holder who was not connected when the game started is dealt the
+ * brief when their Press console claim reaches the server (#671). That deal
+ * changes nothing the session listener watches, so the accepted claim calls
+ * this: it reopens the current listener's refused own-brief listen once, and
+ * only while its player holds the Press in play. The rules still decide what
+ * that listen may read.
+ */
+export function reopenRoleBriefAfterPressClaim(): void {
+  reopenRefusedPressBrief();
+}
 
 /**
  * How long a member's current-session read may take before the feed abandons it.
@@ -4482,6 +4500,13 @@ export function subscribeSessionState(
         currentRoleBriefAssignment === roleBriefRefusedAssignment) return;
     startRoleBriefListener();
   };
+  const reopenForPressClaim = () => {
+    if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken || !handlers.onRoleBrief ||
+        !roleBriefListenerBroken || !roleBriefPlayer || !assignmentHoldsBrief(roleBriefPlayer) ||
+        !pressHolderBriefRoleId(roleBriefPlayer)) return;
+    startRoleBriefListener();
+  };
+  reopenRefusedPressBrief = reopenForPressClaim;
   const deliverSession = (session: GameSession, fromCache = false) => {
     handlers.onSession(session);
     if (fromCache) return;
@@ -4939,6 +4964,7 @@ export function subscribeSessionState(
   startArbourVisionListener(false);
   return () => {
     subscribed = false;
+    if (reopenRefusedPressBrief === reopenForPressClaim) reopenRefusedPressBrief = () => undefined;
     unsubscribePrivateLoyalty();
     privateLoyaltyListenerGeneration += 1;
     unsubscribeWolfCult();
@@ -5327,8 +5353,10 @@ export function subscribeGmPdfNewsRelayAudits(
   onAudits: (audits: readonly PdfNewsRelayAudit[] | null) => void,
 ): Unsubscribe {
   let subscribed = true;
+  // The rules allow the list only through filters that prove each record is this session's relay record.
   const unsubscribe = onSnapshot(
-    collection(db(), `sessions/${sessionId}/pdfNewsRelayAudits`),
+    query(collection(db(), `sessions/${sessionId}/pdfNewsRelayAudits`),
+      where('type', '==', 'pdf-news-relay-audit'), where('sessionId', '==', sessionId)),
     { includeMetadataChanges: true },
     (snapshot) => {
       if (!subscribed || snapshot.metadata?.fromCache === true) return;

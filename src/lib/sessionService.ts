@@ -82,7 +82,7 @@ import type { DiseaseOutbreakDetails, CrisisDeliveryPressure, CrisisKind, Crisis
 import { normalizeShuttleManifest } from '@/data/shuttles';
 import { parseShipActionClosures } from './shipActionClosures';
 import { normalizePressDispatch } from './pressDispatchState';
-import { parseArrestPosseCalculation } from './firestore';
+import { parseArrestPosseCalculation, reopenRoleBriefAfterPressClaim } from './firestore';
 import {
   acceptCallableSessionAuthority,
   sessionSnapshotAuthorityFor,
@@ -3438,6 +3438,8 @@ export async function refreshPresence(
   if (stationSelectionRequired && useSessionStore.getState().session?.id === session.id) {
     requireStationReselection(checkpoint);
   }
+  // An accepted Press claim may have dealt a brief this holder missed at the start (#671).
+  if (activeConsoleRoleId === 'press-officer') reopenRoleBriefAfterPressClaim();
 }
 
 /** What one station entry has already won, carried across its retries. */
