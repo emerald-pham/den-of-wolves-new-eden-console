@@ -1144,3 +1144,35 @@ describe('The crew of a ship lost in the Nebula reads the face that lost it (#61
     expect(await memberRead('dione-1')).not.toHaveProperty('currentMemberNebulaLoss');
   });
 });
+
+// #645 M1: an ended role (awaiting a re-role, or the Wolf Commander, who serves no vessel)
+// no longer serves the part, so the server refuses it the part's Deep Nebula workspace, and the
+// refusal names no coordinate or ship of that part (#660).
+describe('An ended role reads no part\'s Deep Nebula workspace (#645)', () => {
+  function seedEnded(fields: Fields): void {
+    put('sessions/s1/players/ended-1', { uid: 'ended-1', role: 'player', connected: true, fleetGroupId: 'fleet-1',
+      assignedRoleId: 'dione-captain', seatId: null, activeConsoleRoleId: null, ...fields });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'dione'],
+      memberUids: ['admiral-1', 'dione-1', 'ended-1'] });
+  }
+
+  it.each([
+    ['the Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }],
+    ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+  ])('refuses a member who is %s, naming none of the part\'s details', async (_state, fields) => {
+    seedEnded(fields);
+
+    const outcome = await getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'ended-1'))
+      .then(workspace => ({ read: workspace }), (error: { code: string; message: string }) => error);
+
+    expect(outcome).toMatchObject({ code: 'permission-denied' });
+    expect(JSON.stringify(outcome)).not.toMatch(new RegExp(`${NEBULA}|aegis|dione`, 'i'));
+  });
+
+  it('still gives the serving crew of the same part its workspace', async () => {
+    seedEnded({ replacementRoleId: 'wolf-commander' });
+
+    await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'dione-1')))
+      .resolves.toMatchObject({ ships: [{ shipId: 'aegis' }, { shipId: 'dione' }] });
+  });
+});
