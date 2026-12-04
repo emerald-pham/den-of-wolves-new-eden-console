@@ -8,6 +8,7 @@ import { sessionDebriefProjection } from './sessionDebrief';
 import { fleetGroupRecord } from './fleetGroups';
 import { NEBULA_EDITION_RULES, parseNebulaJumpState, type NebulaEdition } from './nebulaJump';
 import { parseShipActionClosure } from './shipActionClosures';
+import { isCandidateEdition, memberCandidateSiteView, parseCandidateSite } from './candidatePaths';
 
 function wire(value: unknown): unknown {
   if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {
@@ -31,13 +32,16 @@ function canonical(value: unknown): unknown {
 /**
  * #623: this member's change signal. A digest of exactly the session this
  * reader receives, without the root's write time, plus (risk review 5, D5-1)
- * this reader's own part's candidate sites and the candidate edition, which
- * its candidate panel shows but the session does not carry. It moves only
- * when something the reader can see changes. Writes to another part of a
- * split fleet, or to fields this reader never sees, leave it unchanged; it is
- * computed from nothing outside this reader's own projection and its own
- * part's candidate work, so it cannot reveal another part's state or how
- * often it is written.
+ * this reader's own part's Ring sites, through the same member view its
+ * workspace is built from (#668), and the candidate edition, which its
+ * candidate panel shows but the session does not carry. It moves when
+ * something the reader can see changes. Writes to another part of a split
+ * fleet, or to fields this reader never sees, leave it unchanged. Its inputs
+ * are this reader's own projection and its own part's candidate work as the
+ * workspace shows it, so it cannot reveal another part's state or how often it
+ * is written. One residual: a Ring of this part that no ship now in the part
+ * discovered still enters, as frozen counts and flags of the part's earlier
+ * work (see partCandidateCursorInput).
  */
 export function memberSessionCursor(session: Record<string, unknown>, partCandidates?: unknown): string {
   const { updatedAt: _ignored, memberSessionCursor: _previous, ...visible } = session;
@@ -50,6 +54,9 @@ function withMemberSessionCursor(session: Record<string, unknown>, partCandidate
   return { ...session, memberSessionCursor: memberSessionCursor(session, partCandidates) };
 }
 
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
 /**
  * Risk review 5, D5-1: the candidate work this reader's panel shows but the
  * session does not carry. A research contribution (#602) or the edition choice
@@ -57,16 +64,52 @@ function withMemberSessionCursor(session: Record<string, unknown>, partCandidate
  * own sites and the edition. The other part's sites and the session-wide
  * candidate revision stay out, so the cursor still says nothing about the other
  * part. None of this is returned to the reader.
+ *
+ * #668: each site enters only as `memberCandidateSiteView`, the same view the
+ * workspace is built from, and only the Ring (N) sites the workspace lists: it
+ * never lists a Station (P) or Deep Nebula (O) site. A site is found by its
+ * coordinate the way the workspace finds it (a part-scoped key before a legacy
+ * one) and parsed as the workspace parses it; a malformed one enters only as
+ * unreadable. The workspace also lists only coordinates a ship now in the part
+ * discovered; the cursor does not read the navigation record to check that, so
+ * a Ring this part worked but no longer has a discoverer for (after a split)
+ * still enters, as frozen counts and flags of the part's earlier work.
+ *
+ * #669: the workspace shows this part's own candidate revision, which the
+ * cursor leaves out too. When the build that commits writes per-part
+ * revisions, every commit that moves this part's number changes one of this
+ * part's Ring sites as this view shows it, or the edition, so the cursor moves
+ * with it. A commit by a build that does not write them (0.5.95 ships that
+ * write switch off, see CANDIDATE_PART_REVISION_WRITES) moves every part to
+ * the session-wide revision, so a part may read a higher number without its
+ * cursor moving. Once all instances compute the number the same way (0.5.95
+ * and later), that part's next request is refused as stale once and the panel
+ * re-reads on the refusal. Mixed with a build before 0.5.95, which checks the
+ * session-wide revision directly, that does not hold (risk review 669, S1).
  */
-function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string): unknown {
+function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string,
+  vesselIds: readonly string[]): unknown {
   if (!candidates.exists) return { edition: 'home', sites: [] };
   const raw = candidates.data();
-  const sites = raw && typeof raw.sites === 'object' && raw.sites !== null && !Array.isArray(raw.sites)
-    ? Object.entries(raw.sites as Record<string, unknown>) : undefined;
-  if (!sites) return { unreadable: true };
-  return { edition: raw?.edition ?? 'home', sites: sites
-    .filter(([, site]) => typeof site === 'object' && site !== null && (site as { groupId?: unknown }).groupId === groupId)
-    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)) };
+  const stored = record(raw?.sites);
+  if (!stored) return { unreadable: true };
+  const edition = isCandidateEdition(raw?.edition) ? raw.edition : 'home';
+  const scopedPrefix = `${groupId}:`;
+  const sites = new Map<string, [string, Record<string, unknown>]>();
+  for (const [key, value] of Object.entries(stored)) {
+    const site = record(value);
+    if (!site || site.groupId !== groupId) continue;
+    const scoped = key.startsWith(scopedPrefix);
+    const coordinate = scoped ? key.slice(scopedPrefix.length) : key;
+    if (scoped || !sites.has(coordinate)) sites.set(coordinate, [key, site]);
+  }
+  return { edition: raw?.edition ?? 'home', sites: [...sites.entries()]
+    .filter(([, [, site]]) => site.code === 'N')
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([coordinate, [key, site]]) => {
+      const parsed = parseCandidateSite(key, site, edition);
+      return parsed ? { coordinate, ...memberCandidateSiteView(parsed, vesselIds) } : { coordinate, unreadable: true };
+    }) };
 }
 
 interface DebriefReaderScope {
@@ -256,8 +299,10 @@ export function createCurrentMemberSessionReader({ db, projectSession, now = () 
         : undefined;
       // Candidate work commits only while the game is active, and the panel
       // reads its workspace only then; a phase change moves the projection itself.
+      const splitScope = fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId);
       const partCandidates = scope.groupId === 'gm' || awaitingPlacement || session.get('phase') !== 'active' ? undefined
-        : partCandidateCursorInput(await tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)), scope.groupId);
+        : partCandidateCursorInput(await tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)), scope.groupId,
+          splitScope.fleetGroupVesselIds);
       // #623: the root's updatedAt is the latest write anywhere in the session,
       // the other part's included while split, so only the facilitator reads
       // it. A member's read carries the time of this read instead: it says
@@ -273,7 +318,7 @@ export function createCurrentMemberSessionReader({ db, projectSession, now = () 
         ...(pursuitEmergencyGroupIds ? { pursuitEmergencyGroupIds } : {}) };
       const projected = withReaderDebrief(session, wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
         presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid,
-        ...fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId),
+        ...splitScope,
         ...(awaitingPlacement ? { fleetGroupVesselIds: [] } : {}) })) as Record<string, unknown>,
       scope.groupId, actor.get('role') === 'gm', awaitingPlacement);
       return {
