@@ -4028,8 +4028,15 @@ export interface SessionStateHandlers {
   /** Whether the accepted player projection came from the server. */
   readonly onPlayerFreshness?: (fresh: boolean) => void;
   readonly onSetupReceipt?: (receipt: SetupReceipt | null) => void;
-  readonly onError: () => void;
+  /**
+   * A listener failed. `expected-refusal` marks a refusal that is not a lost
+   * connection or membership: the player's own brief, refused because none is
+   * dealt yet (#666). Every other failure comes without an argument.
+   */
+  readonly onError: (failure?: SessionListenerFailure) => void;
 }
+
+export type SessionListenerFailure = 'expected-refusal';
 
 // App owns one session identity at a time. Keep a generation so an older
 // listener's cleanup cannot clear private state that a replacement listener
@@ -4069,8 +4076,12 @@ export function subscribeSessionState(
   let startPrivateLoyaltyListener: () => void = () => undefined;
   let unsubscribeAwayMissionHands: Unsubscribe[] = [];
   let awayMissionHandListenerGeneration = 0;
-  const onError = () => {
-    if (subscribed && currentSessionSubscriptionToken === subscriptionToken) handlers.onError();
+  // Some listeners pass this directly as their error callback, so only the
+  // explicit marker is forwarded; a Firestore error object is not.
+  const onError = (failure?: unknown) => {
+    if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
+    if (failure === 'expected-refusal') handlers.onError('expected-refusal');
+    else handlers.onError();
   };
   let sessionConfirmationInFlight = false;
   let sessionConfirmationWanted = false;
@@ -4385,6 +4396,9 @@ export function subscribeSessionState(
             if (roleBriefRefusedAssignment !== currentRoleBriefAssignment) startRoleBriefListener();
             return;
           }
+          // The first is reported, as the same expected refusal (#666).
+          onError('expected-refusal');
+          return;
         }
         onError();
       },
