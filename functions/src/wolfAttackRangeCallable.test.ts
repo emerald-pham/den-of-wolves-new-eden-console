@@ -4238,6 +4238,29 @@ it('names a seated Admiral away from the console as absent while another range c
   expect((state.rangeDecisions as Fields | undefined)?.['short-range']).toBeUndefined();
 });
 
+// #596 (596-A2): while a support choice keeps the range open, an operator whose
+// seat the server opened after their lease lapsed is not named as the one the
+// range waits for, so the facilitator is never pointed at them.
+it('names an Admiral whose seat the server opened after their lease lapsed as absent while another range choice is pending (#596 596-A2)', async () => {
+  admitRangeSupportChoices();
+  testState.documents.delete('sessions/s1/players/xo-1');
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: (group.memberUids as string[]).filter((uid) => uid !== 'xo-1'),
+    memberShipIds: Object.fromEntries(Object.entries(group.memberShipIds as Fields).filter(([uid]) => uid !== 'xo-1')) });
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, activeRoleIds: ['admiral', 'icebreaker-miner', 'capybara-recycler', 'gorgoneion-captain'] });
+  seatAegisPlayer('admiral-1', 'admiral', { connected: false });
+  put('sessions/s1/seats/admiral', { roleId: 'admiral', status: 'open', holderUid: null, claimedAt: null });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'short-range',
+    decisionSummary: { battleSheetOperator: 'admiral',
+      range: { range: 'short-range', status: 'pending', actors: [], reason: 'no-current-admiral' } } });
+});
+
 // #638: a Highwall or Boa range choice waits on the shuttle's custody holder
 // only while that holder has no replacement role. A re-roled holder can no
 // longer open the source console, so the support action has no current owner.
