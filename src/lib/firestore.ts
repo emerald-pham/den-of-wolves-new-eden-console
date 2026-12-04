@@ -4031,8 +4031,10 @@ export interface SessionStateHandlers {
   readonly onSetupReceipt?: (receipt: SetupReceipt | null) => void;
   /**
    * A listener failed. `expected-refusal` marks a refusal that is not a lost
-   * connection or membership: the player's own brief, refused because none is
-   * dealt yet (#666). Every other failure comes without an argument.
+   * connection or membership: the first refusal of the player's own brief,
+   * which the rules give when none is dealt to them (#666). Membership loss is
+   * signalled by the player document and the member read instead. Every other
+   * failure comes without an argument.
    */
   readonly onError: (failure?: SessionListenerFailure) => void;
 }

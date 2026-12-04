@@ -651,7 +651,7 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
         },
         onError: (failure) => {
           if (!callbackCurrent()) return;
-          // An own brief refused as not dealt yet is no lost connection; the
+          // The first refusal of the own brief is no lost connection; the
           // brief listener has already cleared the brief (#666).
           if (failure === 'expected-refusal') return;
           commit(reconcile({ type: 'listener-error' }));
