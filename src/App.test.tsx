@@ -3021,6 +3021,26 @@ describe('App held cycle briefing', () => {
     expect(clearControl()).toHaveFocus();
   });
 
+  // #666 N8: the typed password never sits in the page markup, and a refused one is cleared.
+  it('keeps the hold password out of the markup and clears it when the sign-in is refused', async () => {
+    const user = userEvent.setup();
+    vi.mocked(loginGmAccess).mockRejectedValue(Object.assign(new Error('refused'), { code: 'functions/permission-denied' }));
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    await user.click(within(hold).getByRole('button', { name: 'Facilitator GM access' }));
+    const password = within(hold).getByLabelText('GM access password') as HTMLInputElement;
+    await user.type(password, 'local-test-only');
+    expect(password.value).toBe('local-test-only');
+    expect(password.getAttribute('value') ?? '').toBe('');
+
+    await user.click(within(hold).getByRole('button', { name: 'Authorize GM access' }));
+    await within(hold).findByRole('alert');
+    expect(password.value).toBe('');
+    expect(password.getAttribute('value') ?? '').toBe('');
+    expect(within(hold).getByRole('button', { name: 'Authorize GM access' })).toBeDisabled();
+  });
+
   it('lets a facilitator who joined before signing in to GM access sign in from the hold', async () => {
     const user = userEvent.setup();
     live(held, { ...facilitator, role: 'player' }, null);

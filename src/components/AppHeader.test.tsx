@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -598,6 +598,24 @@ it('logs in to GM access from settings and shows the active login', async () => 
   expect(screen.getByText('🔓')).toBeVisible();
   expect(screen.getByText(/access remains authorized on this device/i)).toBeVisible();
   expect(screen.getByRole('button', { name: /revoke gm access/i })).toBeVisible();
+});
+
+// #666 N8: the typed password never sits in the page markup, and a refused one is cleared.
+it('keeps the Settings password out of the markup and clears it when the sign-in is refused', async () => {
+  const user = userEvent.setup();
+  vi.mocked(loginGmAccess).mockRejectedValue(Object.assign(new Error('refused'), { code: 'functions/permission-denied' }));
+  render(<MemoryRouter><AppHeader /></MemoryRouter>);
+
+  await user.click(screen.getByRole('button', { name: /settings/i }));
+  const password = screen.getByLabelText(/gm access password/i) as HTMLInputElement;
+  await user.type(password, 'bananasplit');
+  expect(password.value).toBe('bananasplit');
+  expect(password.getAttribute('value') ?? '').toBe('');
+
+  await user.click(screen.getByRole('button', { name: /authorize gm access/i }));
+  await waitFor(() => expect(password.value).toBe(''));
+  expect(password.getAttribute('value') ?? '').toBe('');
+  expect(screen.getByRole('button', { name: /authorize gm access/i })).toBeDisabled();
 });
 
 it('logs out of GM access from settings', async () => {
