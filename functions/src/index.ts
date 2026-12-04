@@ -3513,10 +3513,13 @@ function facilitatorEmergencyJumpDestinations(
   fleetGroups: readonly FleetGroupRecord[],
   chart: 'A' | 'B' | 'C',
   session: Pick<DocumentSnapshot, 'get'> | undefined,
+  heldAtLimitShipIds: readonly string[] = [],
 ): Record<string, readonly EmergencyJumpDestination[]> | undefined {
   const leftPlay = session ? shipLeftPlayForSession(session) : () => false;
+  // Re-review R1: a ship the open window holds at 10 (Level 5 Planet) stays in the facilitator's list.
   const entries = fleetGroups.flatMap((group) => group.vesselIds
-    .filter((shipId) => !leftPlay(shipId) && (shipPursuitValue(navigation, group, shipId) ?? 0) >= 10)
+    .filter((shipId) => !leftPlay(shipId) &&
+      (shipPursuitValue(navigation, group, shipId, heldAtLimitShipIds.includes(shipId)) ?? 0) >= 10)
     .map((shipId) => [shipId, emergencyJumpDestinations(navigation, group, shipId, chart)] as const)
     .filter(([, destinations]) => destinations.length > 0));
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
@@ -3547,7 +3550,7 @@ function publishDiscoveryProjections(
   const facilitatorMissionCommitments = projectionSession
     ? missionCommittedCraftIdsForFacilitator(projectionSession, activeVesselIds) : undefined;
   const facilitatorEmergencyDestinations = facilitatorEmergencyJumpDestinations(
-    navigation, fleetGroups, chart, projectionSession);
+    navigation, fleetGroups, chart, projectionSession, currentWindow?.heldAtLimitShipIds);
   const gmProjection = {
     ...gmNavigationProjectionFields(projectionNavigation),
     ...(facilitatorMissionCommitments !== undefined ? { missionCommittedCraftIds: facilitatorMissionCommitments } : {}),
