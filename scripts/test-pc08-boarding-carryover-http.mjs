@@ -10,6 +10,7 @@ assert.ok(evidencePath, 'An external evidence path is required.');
 const uiDirectory = process.env.PC07_ATTACK_UI_DIR;
 let browser, commanderPage;
 const browserErrors = [];
+const commanderConsoleErrors = [];
 const f = await createPc07AuthenticatedSession('PC08 ordinary boarding and carryover', 18, { keepAlive: true,
   ...(uiDirectory ? { browserRoleId: 'shepherd-scientist', joinBrowserPlayer: normalBrowserCommander } : {}) });
 const { db, session, sessionId, gm, instanceId, call, ok } = f;
@@ -26,6 +27,8 @@ async function normalBrowserCommander(joinCode) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
   commanderPage = await context.newPage();
   commanderPage.on('pageerror', error => browserErrors.push(error.message));
+  // #530: console errors (such as a refused listener) are kept for the failure record only.
+  commanderPage.on('console', message => { if (message.type() === 'error') commanderConsoleErrors.push(message.text().slice(0, 300)); });
   await commanderPage.goto(process.env.PC07_LOCAL_GM_ORIGIN ?? 'http://127.0.0.1:5177');
   await commanderPage.getByRole('button', { name: /^REDUCED MOTION/i }).click();
   await commanderPage.getByRole('textbox', { name: 'Session code', exact: true }).fill(joinCode);
@@ -144,6 +147,17 @@ try {
   const captain = f.byRole('admiral');
   const commander = f.byRole('shepherd-scientist');
   await replace(captain, 'gorgoneion-captain');
+  // #530 diagnostic: the commander page's brief and assignment transitions, for the failure record only.
+  if (commanderPage) await commanderPage.evaluate(async () => {
+    const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+    const log = [];
+    window.__briefTransitions = log;
+    const pick = s => JSON.stringify([s.roleBrief?.roleId ?? null, s.roleBriefLoading ?? null, s.me?.assignedRoleId ?? null,
+      s.me?.replacementRoleId ?? null, s.me?.replacementStatus ?? null, s.me?.connected ?? null, s.sessionSnapshotFreshness]);
+    let last = pick(useSessionStore.getState());
+    log.push({ at: Date.now(), state: last });
+    useSessionStore.subscribe(s => { const next = pick(s); if (next !== last) { last = next; log.push({ at: Date.now(), state: next }); } });
+  });
   await replace(commander, 'wolf-commander');
   await command(gm, 'setWolfAttackWindow', { instanceId, requestId: randomUUID(), expectedRevision: 0, status: 'deferred' });
   await command(gm, 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: 1,
@@ -532,8 +546,31 @@ try {
 } catch (error) {
   if (commanderPage) {
     await commanderPage.screenshot({ path: `${uiDirectory}/failure.png`, fullPage: true });
+    // #530: what the private-brief route depends on, so a missing brief link names its cause.
+    const briefInputs = await commanderPage.evaluate(async () => {
+      const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+      const s = useSessionStore.getState();
+      return { route: location.hash.replace(/[0-9a-zA-Z_-]{20,}/g, '<id>'), mode: s.mode, role: s.me?.role,
+        assignedRoleId: s.me?.assignedRoleId ?? null, replacementRoleId: s.me?.replacementRoleId ?? null,
+        replacementStatus: s.me?.replacementStatus ?? null, activeConsoleRoleId: s.me?.activeConsoleRoleId ?? null,
+        roleBriefRoleId: s.roleBrief?.roleId ?? null, roleBriefLoading: s.roleBriefLoading ?? null,
+        connection: s.connection, freshness: s.sessionSnapshotFreshness, uid: s.me?.uid };
+    }).catch(cause => ({ unavailable: String(cause?.message ?? cause) }));
+    if (typeof briefInputs.uid === 'string') {
+      const storedBrief = await db.doc(`sessions/${sessionId}/roleBriefs/${briefInputs.uid}`).get();
+      const storedPlayer = await db.doc(`sessions/${sessionId}/players/${briefInputs.uid}`).get();
+      briefInputs.storedBriefRoleId = storedBrief.exists ? storedBrief.get('roleId') : null;
+      briefInputs.storedReplacementRoleId = storedPlayer.get('replacementRoleId') ?? null;
+      briefInputs.storedReplacementStatus = storedPlayer.get('replacementStatus') ?? null;
+      delete briefInputs.uid;
+    }
+    briefInputs.transitions = await commanderPage.evaluate(() => window.__briefTransitions ?? null).catch(() => null);
+    // Does a reload deliver the brief the live listener did not?
+    await commanderPage.reload().catch(() => {});
+    briefInputs.briefLinkAfterReload = await commanderPage.getByRole('link', { name: 'Open private brief', exact: true })
+      .waitFor({ timeout: 30000 }).then(() => true, () => false);
     await writeFile(`${uiDirectory}/failure-state.json`, JSON.stringify({ message: error.message, errors: browserErrors,
-      body: await commanderPage.locator('body').innerText() }, null, 2) + '\n');
+      briefInputs, consoleErrors: commanderConsoleErrors.slice(-20), body: await commanderPage.locator('body').innerText() }, null, 2) + '\n');
   }
   const state = (await stateRef.get()).data();
   const sessionState = (await session.get()).data();
