@@ -682,3 +682,47 @@ it('samples the fleet plot in a read-only transaction', async () => {
     expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-2' }));
   expect(mock.transactions.mock.calls.at(-1)).toEqual([{ readOnly: true }]);
 });
+
+// #645 R2-S2: an ended role (dead and awaiting a re-role, or the Wolf Commander) no longer serves a
+// part of the fleet. Their record keeps the group pointer and their berth stays as a trace, but the
+// plot gives them no ship position, shuttle transit, docking or fighter wing. Crew still get the plot.
+function seedEndedRoles() {
+  seedSplitNavigation();
+  put('sessions/s1/players/wc', { role: 'player', connected: true, fleetGroupId: 'fleet-1',
+    assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null,
+    seatId: null, activeConsoleRoleId: null });
+  put('sessions/s1/players/dead', { role: 'player', connected: true, fleetGroupId: 'fleet-2',
+    assignedRoleId: 'quellon-explorer', replacementRoleId: null, replacementStatus: 'awaiting-re-role',
+    seatId: null, activeConsoleRoleId: null });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['wing', 'wc'],
+    memberShipIds: { wing: 'aegis', wc: 'aegis' } });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon', 'shepherd'],
+    memberUids: ['explorer', 'shepherd-player', 'dead'],
+    memberShipIds: { explorer: 'quellon', 'shepherd-player': 'shepherd', dead: 'quellon' } });
+}
+const plot = (uid: string, expectedGroupId: string) => calls.readFleetGroupNavigation.run(request({ sessionId: 's1',
+  requestId: `nav-${uid}`, expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId }, uid)) as
+  Promise<{ groupId: string; ships: readonly unknown[]; transits: readonly unknown[];
+    dockedShuttles: readonly unknown[]; dockedFighterWings: readonly unknown[] }>;
+
+it.each([
+  ['the Wolf Commander', 'wc', 'fleet-1'],
+  ['awaiting a re-role', 'dead', 'fleet-2'],
+])('gives a member who is %s no ship, shuttle or wing on the fleet plot (#645)', async (_state, uid, groupId) => {
+  seedEndedRoles();
+  await expect(plot(uid, groupId)).resolves.toMatchObject({ groupId, ships: [], transits: [],
+    dockedShuttles: [], dockedFighterWings: [] });
+});
+
+it('keeps the fleet plot of crew serving beside an ended role (#645)', async () => {
+  seedEndedRoles();
+  const crew = await plot('explorer', 'fleet-2');
+  expect(crew.ships).toEqual([
+    { shipId: 'quellon', fleetGroupId: 'fleet-2', coordinate: '0000' },
+    { shipId: 'shepherd', fleetGroupId: 'fleet-2', coordinate: '5143' },
+  ]);
+  expect(crew.dockedShuttles).toHaveLength(2);
+  expect((await plot('wing', 'fleet-1')).dockedFighterWings).toEqual([
+    { wingId: 'fighter-wing-alpha', fleetGroupId: 'fleet-1', hostShipId: 'aegis' },
+  ]);
+});
