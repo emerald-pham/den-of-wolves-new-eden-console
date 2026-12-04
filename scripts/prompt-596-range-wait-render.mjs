@@ -146,7 +146,15 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   const sweep = async (page, { engine, view, selector }) => {
     // A facilitator page that left the GM console is recorded, with its errors, and returned to it.
     if (view.startsWith('gm-') && !page.url().includes('#/gm')) {
-      evidence.observations.push({ view, engine, leftGmConsoleFor: page.url(), console: (page.__console ?? []).slice(-20) });
+      const member = page.__member;
+      const seen = member ? await member.observe().catch((error) => ({ observeError: String(error) })) : null;
+      const f = sessions.at(-1);
+      const uid = seen?.uid;
+      evidence.observations.push({ view, engine, leftGmConsoleFor: page.url(), console: (page.__console ?? []).slice(-20),
+        store: seen, pageErrors: member?.errors.slice(-10), callables: member?.callableResponses.slice(-12),
+        player: uid ? (await f.db.doc(`sessions/${f.sessionId}/players/${uid}`).get()).data() ?? null : null,
+        gmInstances: uid ? (await f.db.collection(`sessions/${f.sessionId}/gmInstances`).where('uid', '==', uid).get())
+          .docs.map((d) => ({ id: d.id, ...d.data() })) : null });
       await page.screenshot({ path: join(directory, `observed-${view}-${engine}-left-gm.png`) });
       await page.goto(page.url().replace(/#.*$/, '#/gm'));
     }
@@ -179,6 +187,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   const openFacilitator = async (engine, joinCode, label) => {
     const member = await openReconnectMember(browsers[engine], { uiUrl: app.url, label });
     member.page.__console = [];
+    member.page.__member = member;
     member.page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) {
       member.page.__console.push(`${message.type()}: ${message.text().slice(0, 400)}`); } });
     await member.join(joinCode);
