@@ -1321,6 +1321,76 @@ describe('App', () => {
     }
   });
 
+  // #666 S3: a resume the client stopped waiting for is still outstanding even when the listener keeps
+  // the view live, because only an accepted resume reclaims the seat and releases the outbox. The paced
+  // retry continues until a resume is accepted.
+  it('keeps the paced resume retry going after an unresolved resume while the listener keeps the view live', async () => {
+    vi.useFakeTimers();
+    useSessionStore.getState().setIdentity(session, player);
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setConnection('live');
+    let attempts = 0;
+    vi.mocked(connectAutomatically).mockClear().mockImplementation(async (options) => {
+      attempts += 1;
+      await Promise.resolve();
+      const callbacks = options as { onResumeAccepted?: () => void; onResumeUnresolved?: () => void } | undefined;
+      // The first two attempts go unanswered; the third is accepted.
+      if (attempts <= 2) callbacks?.onResumeUnresolved?.();
+      else callbacks?.onResumeAccepted?.();
+    });
+    try {
+      render(<App />);
+      await runListenerLiveMinute();
+      expect(connectAutomatically).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.mocked(connectAutomatically).mockReset().mockResolvedValue(undefined);
+    }
+  });
+
+  // #666 bounded-resume review S1: each unresolved resume may still be queued on the server, so the paced
+  // retry backs off (16, 32, then 64 s) instead of adding another every 16 s, and an accepted resume resets it.
+  it('backs the paced resume retry off while resumes stay unresolved, and resets the pace on an accepted resume', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    useSessionStore.getState().setIdentity(session, player);
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setConnection('live');
+    const starts: number[] = [];
+    vi.mocked(connectAutomatically).mockClear().mockImplementation(async (options) => {
+      starts.push(Date.now());
+      await Promise.resolve();
+      const callbacks = options as { onResumeAccepted?: () => void;
+        onResumeUnresolved?: (reason: 'failed' | 'unanswered') => void } | undefined;
+      // Four unanswered attempts, then an accepted one, then unanswered again.
+      if (starts.length === 5) callbacks?.onResumeAccepted?.();
+      else callbacks?.onResumeUnresolved?.('unanswered');
+    });
+    try {
+      render(<App />);
+      for (let minute = 0; minute < 3; minute += 1) await runListenerLiveMinute();
+      const gaps = starts.slice(1, 5).map((at, index) => at - starts[index]!);
+      expect(gaps).toHaveLength(4);
+      // The retry timer ticks every 2 s, so each start lands within one tick of its pace.
+      [16_000, 32_000, 64_000, 64_000].forEach((pace, index) => {
+        expect(gaps[index]).toBeGreaterThanOrEqual(pace);
+        expect(gaps[index]).toBeLessThan(pace + 2_000);
+      });
+      // Accepted: no further retry while the view stays live.
+      expect(starts).toHaveLength(5);
+
+      // The view drops: the next retry comes at the ordinary pace, and the next unresolved one at 16 s.
+      act(() => { useSessionStore.getState().setConnection('offline'); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(starts.length).toBeGreaterThanOrEqual(7);
+      expect(starts[5]! - starts[4]!).toBeLessThan(16_000);
+      expect(starts[6]! - starts[5]!).toBeGreaterThanOrEqual(16_000);
+      expect(starts[6]! - starts[5]!).toBeLessThan(18_000);
+    } finally {
+      random.mockRestore();
+      vi.mocked(connectAutomatically).mockReset().mockResolvedValue(undefined);
+    }
+  });
+
   it('renews live presence every ten seconds', async () => {
     vi.useFakeTimers();
     useSessionStore.getState().setIdentity(session, player);
