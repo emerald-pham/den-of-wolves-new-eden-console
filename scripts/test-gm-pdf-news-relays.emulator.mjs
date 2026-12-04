@@ -152,7 +152,8 @@ if (await enterReconnectRow({ script, kind: 'gm-pdf-news-relays' })) {
       const clear = page.getByRole('button', { name: 'Clear cycle briefing // resume clock' });
       await clear.waitFor({ timeout: 60_000 });
       await clear.click();
-      await clear.waitFor({ state: 'detached', timeout: 30_000 });
+      // The briefing covers the console until it has cleared.
+      await page.getByText('Cycle clock held', { exact: false }).waitFor({ state: 'detached', timeout: 60_000 });
       const record = page.getByRole('region', { name: 'P.D.F. news relay record' });
       await record.waitFor({ timeout: 60_000 });
       const listed = record.getByRole('list', { name: 'P.D.F. news relays' });
@@ -173,10 +174,22 @@ if (await enterReconnectRow({ script, kind: 'gm-pdf-news-relays' })) {
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         assert.ok(box && box.x >= 0 && box.x + box.width <= viewport.width, `${engine} ${viewport.name}: the record fits the width.`);
         assert.ok(overflow <= 0, `${engine} ${viewport.name}: no horizontal overflow (${overflow}px).`);
+        // Nothing, such as the cycle briefing, sits over the listed relay.
+        const relayItem = listed.getByRole('listitem').first();
+        await relayItem.scrollIntoViewIfNeeded();
+        const covered = await relayItem.evaluate((item) => {
+          const { x, y, width, height } = item.getBoundingClientRect();
+          const top = document.elementFromPoint(x + width / 2, y + Math.min(height / 2, 12));
+          return top && (item === top || item.contains(top)) ? null : (top?.outerHTML ?? 'nothing').slice(0, 160);
+        });
+        assert.equal(covered, null, `${engine} ${viewport.name}: the listed relay is not covered.`);
         layout.push({ viewport: viewport.name, record: box, overflow });
         const path = join(directory, `relay-record-${engine}-${viewport.name}.png`);
         await page.screenshot({ path });
         evidence.screenshots.push(path);
+        const module = join(directory, `relay-module-${engine}-${viewport.name}.png`);
+        await record.screenshot({ path: module });
+        evidence.screenshots.push(module);
       }
       const listenChannelNoise = (message) => engine === 'webkit' &&
         /\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message);
