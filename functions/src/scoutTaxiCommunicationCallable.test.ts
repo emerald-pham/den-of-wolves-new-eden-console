@@ -41,6 +41,7 @@ vi.mock('firebase-functions/v2/https', () => ({ HttpsError: class extends Error 
 }, onCall: (handler: (request: unknown) => unknown) => ({ run: handler }) }));
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_: unknown, handler: unknown) => ({ run: handler }) }));
 import * as callables from './index';
+import { enterShuttleTransit, toPublicShuttleTransit, toShuttleTransitChain } from './shuttleTransit';
 const calls = callables as unknown as { sendScoutTaxiCourier: { run: (request: unknown) => Promise<unknown> };
   sendScoutTaxiTransfer: { run: (request: unknown) => Promise<unknown> };
   readFleetGroupMessages: { run: (request: unknown) => Promise<unknown> };
@@ -699,6 +700,29 @@ function seedEndedRoles() {
   put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon', 'shepherd'],
     memberUids: ['explorer', 'shepherd-player', 'dead'],
     memberShipIds: { explorer: 'quellon', 'shepherd-player': 'shepherd', dead: 'quellon' } });
+  // The Hummingbird is in flight from the Quellon to the Shepherd, so the part's plot has a live
+  // transit that an ended role must not receive and its crew must.
+  const now = Date.now();
+  const entered = enterShuttleTransit({
+    transitRequestId: 'transit-645', actorUid: 'explorer', expectedDepartureRequestId: 'departure-645',
+    expectedControlRevision: 1, expectedCycle: 2,
+    departure: { status: 'requested', requestId: 'departure-645', shuttleId: 'hummingbird', holderUid: 'explorer',
+      fleetGroupId: 'fleet-2', originShipId: 'quellon', destinationShipId: 'shepherd', cycle: 2, controlRevision: 1,
+      requestedAt: new Date(now - 60_000).toISOString() },
+    control: { shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'explorer', holderUid: 'explorer', revision: 1 },
+    dockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: '2026-01-01T00:00:00Z' }],
+    group: { id: 'fleet-2', vesselIds: ['quellon', 'shepherd'], memberUids: ['explorer'] },
+    phase: { turn: 2, teamPhaseEndsAt: new Date(now - 120_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + 600_000).toISOString(),
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+    now,
+  }).transit;
+  put('sessions/s1/shuttleDepartures/hummingbird', toPublicShuttleTransit(entered) as unknown as Record<string, unknown>);
+  put('sessions/s1/shuttleTransitChains/hummingbird', toShuttleTransitChain(entered) as unknown as Record<string, unknown>);
+  Object.assign(mock.documents.get('sessions/s1')!, { shuttleDockings: [
+    { shuttleId: 'endeavour', shipId: 'shepherd', dockedAt: '2026-01-01T00:00:00Z' },
+    { shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-01-01T00:00:00Z' },
+  ] });
 }
 const plot = (uid: string, expectedGroupId: string) => calls.readFleetGroupNavigation.run(request({ sessionId: 's1',
   requestId: `nav-${uid}`, expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId }, uid)) as
@@ -721,7 +745,8 @@ it('keeps the fleet plot of crew serving beside an ended role (#645)', async () 
     { shipId: 'quellon', fleetGroupId: 'fleet-2', coordinate: '0000' },
     { shipId: 'shepherd', fleetGroupId: 'fleet-2', coordinate: '5143' },
   ]);
-  expect(crew.dockedShuttles).toHaveLength(2);
+  expect(crew.dockedShuttles).toEqual([expect.objectContaining({ shuttleId: 'endeavour' })]);
+  expect(crew.transits).toEqual([expect.objectContaining({ shuttleId: 'hummingbird', destinationShipId: 'shepherd' })]);
   expect((await plot('wing', 'fleet-1')).dockedFighterWings).toEqual([
     { wingId: 'fighter-wing-alpha', fleetGroupId: 'fleet-1', hostShipId: 'aegis' },
   ]);
