@@ -1,6 +1,7 @@
 import type { DocumentReference, DocumentSnapshot } from 'firebase-admin/firestore';
 import { shipForRole } from './crewAccess';
 import { replacementRoleFor } from './replacementRoles';
+import { hasEndedRole } from './endedRole';
 import { isResourceShipId } from './resources';
 import { isStarSystemCoordinate, type NavigationLogEntry, type NavigationLogs } from './navigation';
 import { jumpDistanceBetween, STAR_CHART_COORDINATES } from './starChartGraph';
@@ -731,7 +732,9 @@ export function playerDiscoveryProjection(
         : {}),
       ...ownPursuitChange(navigation, groupId),
       navigationLogs: [],
-      ...(candidateReveals !== undefined ? { candidateReveals: [...candidateReveals] } : {}),
+      // #645 R2-S2: a part's candidates are for those who serve it; an ended role reads none.
+      ...(candidateReveals !== undefined && !hasEndedRole({ replacementStatus: player.get('replacementStatus'),
+        replacementRoleId: player.get('replacementRoleId') }) ? { candidateReveals: [...candidateReveals] } : {}),
       ...(committedCraftIds !== undefined ? { missionCommittedCraftIds: committedCraftIds } : {}),
       revision,
     };

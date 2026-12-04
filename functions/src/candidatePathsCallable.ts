@@ -18,6 +18,7 @@ import { serviceRechargeResourceState, serviceRechargeUpgradeState } from './ser
 import { turnPhaseState } from './turnZero';
 import { admitActor, requireSignedInUid } from './actor';
 import { isUnplacedSplitJoiner } from './memberSession';
+import { hasEndedRole } from './endedRole';
 import { organiserSitesForChart } from './starChartLookup';
 import { parseNebulaJumpState } from './nebulaJump';
 import { parseShipActionClosure, shipActionClosureRefusal } from './shipActionClosures';
@@ -169,6 +170,10 @@ export function createCandidateCallables(d: Dependencies) {
     // #654: a member held for placement mid-split belongs to no part, so reads no part's candidate reveals.
     if (!gm && isUnplacedSplitJoiner(actor.data(), parsedGroups.length > 1)) {
       throw new HttpsError('permission-denied', 'Candidate operations open once the facilitator gives you a role in your part of the fleet.');
+    }
+    // #645 M1: an ended role no longer serves the part, so reads none of its candidate sites or ships.
+    if (!gm && hasEndedRole(actor.data() ?? {})) {
+      throw new HttpsError('permission-denied', 'Candidate operations are only for roles that serve a ship.');
     }
     const cycle = session.get('currentTurn');
     const chart = session.get('chartId');
