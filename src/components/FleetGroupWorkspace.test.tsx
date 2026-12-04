@@ -294,6 +294,20 @@ it('still shows a server refusal that arrives while the panel is held', async ()
   expect(await screen.findByText('Your fleet group changed.')).toBeVisible();
 });
 
+// #666 re-check RS1: only a held panel drops a client guard. On a live panel the same kind of error, here
+// the service's uncertain-result guard after a transport failure, is the player's to see.
+it('still shows a client guard error on a live panel', async () => {
+  mocks.send.mockRejectedValue(new ClientGuardError(
+    'The group action result is uncertain. Retry the exact action while this live context remains current.'));
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+
+  expect(await screen.findByText(
+    'The group action result is uncertain. Retry the exact action while this live context remains current.')).toBeVisible();
+});
+
 // #666 review S2: the in-place re-read after a confirmed resume also re-samples the plot, so a shuttle that
 // departed or docked while the player was away shows. Nothing is sampled while the panel is held.
 it('re-samples the plot once after a held panel\'s resume is confirmed, and not while it is held', async () => {
