@@ -52,18 +52,23 @@ export default function TurnPhaseCoordinator() {
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | undefined;
-    currentAttack.current = null;
-    setAttack(null);
+    // #530: an empty view (a cached snapshot, a reopened listener or a reconnect) is not news
+    // that a declared attack ended, and its hold still refuses the handoff. A declared view for
+    // this session stays until a newer view replaces it; the attack's resolution lifts the airspace.
+    const settle = (view: WolfAttackMemberView | null) => {
+      const next = view?.sessionId === sessionId ? view : null;
+      const held = currentAttack.current;
+      currentAttack.current = next ?? (held && held.sessionId === sessionId && held.status === 'declared' ? held : null);
+      setAttack(currentAttack.current);
+    };
+    settle(null);
     if (sessionId && actorUid && connection === 'live') {
       void import('@/lib/firestore').then(({ subscribeWolfAttackMemberView }) => {
         if (active) unsubscribe = subscribeWolfAttackMemberView(sessionId, view => {
-          if (active) {
-            currentAttack.current = view?.sessionId === sessionId ? view : null;
-            setAttack(currentAttack.current);
-          }
+          if (active) settle(view);
         });
       }).catch(() => {
-        if (active) { currentAttack.current = null; setAttack(null); }
+        if (active) settle(null);
       });
     }
     return () => {
