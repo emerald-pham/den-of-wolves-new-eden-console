@@ -1055,3 +1055,77 @@ describe('#623 candidate paths advance the changed ship\'s action revision', () 
     expect(documents.get('sessions/s1')!.vesselActionRevisions).toEqual({ aegis: 5, shepherd: 9 });
   });
 });
+
+// #669: in a split fleet each part's candidate work moves only that part's
+// revision. Part B never reads a count of part A's Ring actions, and A's commit
+// never makes B's in-flight request stale. Within one part a stale request is
+// still refused, and an unsplit fleet keeps the one revision it always had.
+describe('A split fleet keeps each part\'s candidate revision its own (#669)', () => {
+  /** fleet-1 (Aegis, Shepherd) and fleet-2 (Gemini) have each found the Ring; earlier work left revision 3. */
+  function seedSplitRing() {
+    addSecondFleetGroup();
+    const session = documents.get('sessions/s1')!;
+    put('sessions/s1', { ...session, activeRoleIds: ['admiral', 'shepherd-captain', 'gemini-captain'],
+      shipResources: { ...(session.shipResources as Fields),
+        gemini: { ore: 0, fuel: 20, materials: 10, food: 10, water: 10, securityTeams: 1 } },
+      shipSurvivors: { ...(session.shipSurvivors as Fields), gemini: 5000 } });
+    discoverRing(['aegis', 'gemini']);
+    put('sessions/s1/serverState/candidates', { revision: 3, edition: 'home', sites: {} });
+  }
+  const partAction = (groupId: string, requestId: string, expectedRevision: number, shipId: string) =>
+    ({ ...ringAction(requestId, expectedRevision, { action: 'contribute-materials', shipId, amount: 1 }), expectedGroupId: groupId });
+  const partRevision = async (groupId: string, uid: string) =>
+    (await handlers.read(request({ sessionId: 's1', expectedGroupId: groupId }, uid))).revision;
+
+  it('leaves part B\'s revision and pending request untouched by part A\'s commit, and still refuses A\'s stale request', async () => {
+    seedSplitRing();
+    const bRead = await partRevision('fleet-2', 'pilot');
+    const aRead = await partRevision('fleet-1', 'admiral');
+
+    await expect(handlers.execute(request(partAction('fleet-1', 'a-materials', aRead, 'aegis'))))
+      .resolves.toMatchObject({ status: 'committed' });
+
+    expect(await partRevision('fleet-2', 'pilot')).toBe(bRead);
+    const bCommit = await handlers.execute(request(partAction('fleet-2', 'b-materials', bRead, 'gemini'), 'pilot'));
+    expect(bCommit).toMatchObject({ status: 'committed', summary: '1/10 Ring materials committed.' });
+    expect(await partRevision('fleet-2', 'pilot')).toBe(bCommit.revision);
+    // A request part A read before its own commit is still refused as stale, and changes nothing.
+    const before = structuredClone([...documents.entries()]);
+    await expect(handlers.execute(request(partAction('fleet-1', 'a-stale', aRead, 'aegis'))))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'Candidate revision changed; refresh the live record.' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  it('moves every part\'s revision when the facilitator changes the N/O edition both parts follow', async () => {
+    seedSplitRing();
+    const aRead = await partRevision('fleet-1', 'admiral');
+    const bRead = await partRevision('fleet-2', 'pilot');
+
+    await expect(handlers.selectEdition(request({ sessionId: 's1', requestId: 'edition-split', expectedRevision: aRead,
+      expectedGroupId: 'fleet-1', instanceId: 'instance1', edition: 'deluxe' }, 'gm'))).resolves.toMatchObject({ status: 'committed' });
+
+    await expect(handlers.execute(request(partAction('fleet-2', 'b-before-edition', bRead, 'gemini'), 'pilot')))
+      .rejects.toMatchObject({ message: 'Candidate revision changed; refresh the live record.' });
+    await expect(handlers.execute(request(partAction('fleet-1', 'a-before-edition', aRead, 'aegis'))))
+      .rejects.toMatchObject({ message: 'Candidate revision changed; refresh the live record.' });
+  });
+
+  it('refuses a part\'s earlier request after a write that moved only the session-wide revision, as an older build writes', async () => {
+    seedSplitRing();
+    const aRead = await partRevision('fleet-1', 'admiral');
+    await handlers.execute(request(partAction('fleet-1', 'a-first', aRead, 'aegis')));
+    const aAfter = await partRevision('fleet-1', 'admiral');
+    // A rolled-back build commits part A's next contribution: it moves `revision` and the site, nothing else.
+    const stored = structuredClone(documents.get('sessions/s1/serverState/candidates')!) as
+      { revision: number; sites: Record<string, Fields> };
+    stored.revision += 1; stored.sites[RING]!.materials = 2;
+    put('sessions/s1/serverState/candidates', stored);
+
+    await expect(handlers.execute(request(partAction('fleet-1', 'a-after-rollback', aAfter, 'aegis'))))
+      .rejects.toMatchObject({ message: 'Candidate revision changed; refresh the live record.' });
+    const aCurrent = await partRevision('fleet-1', 'admiral');
+    expect(aCurrent).toBeGreaterThan(aAfter);
+    await expect(handlers.execute(request(partAction('fleet-1', 'a-refetched', aCurrent, 'aegis'))))
+      .resolves.toMatchObject({ status: 'committed', summary: '3/10 Ring materials committed.' });
+  });
+});
