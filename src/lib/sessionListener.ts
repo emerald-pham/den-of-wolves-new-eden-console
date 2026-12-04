@@ -24,6 +24,7 @@ import { reconciliationContext, writeReconciledSession } from '@/lib/sessionDisp
 import { selectHasLiveServerSnapshot, useSessionStore } from '@/store/useSessionStore';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import { findConsoleRole } from '@/data/roles';
+import { pressHolderBriefRoleId } from '@/lib/pressHolderBrief';
 import type { SessionStateHandlers } from '@/lib/firestore';
 import type {
   ArbourVision,
@@ -402,7 +403,7 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
           }
           const effectiveBriefRoleId = next.replacementStatus === 'awaiting-re-role'
             ? undefined
-            : next.replacementRoleId ?? next.assignedRoleId;
+            : next.replacementRoleId ?? next.assignedRoleId ?? pressHolderBriefRoleId(next);
           if (!effectiveBriefRoleId) {
             pendingRoleBrief = null;
             store.setRoleBrief(null);
@@ -580,7 +581,10 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
             store.setRoleBrief(null);
             return;
           }
-          if (store.me.replacementRoleId === next.roleId || store.me.assignedRoleId === next.roleId) {
+          if (
+            store.me.replacementRoleId === next.roleId || store.me.assignedRoleId === next.roleId ||
+            pressHolderBriefRoleId(store.me) === next.roleId
+          ) {
             pendingRoleBrief = null;
             store.setRoleBrief(next);
             return;

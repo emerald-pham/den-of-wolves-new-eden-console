@@ -16,6 +16,7 @@ import FocusDialog from '@/components/FocusDialog';
 import { OnboardingFirstAction } from '@/components/OnboardingFirstAction';
 import { PlayerOnboardingGuide } from '@/components/PlayerOnboardingGuide';
 import { consoleRoleRoute } from '@/lib/consoleRole';
+import { pressHolderBriefRoleId } from '@/lib/pressHolderBrief';
 
 const AwayMissionLifecycleWorkspace = lazy(() => import('@/components/AwayMissionLifecycleWorkspace'));
 
@@ -122,7 +123,7 @@ export default function RoleBrief() {
     !session || !me || me.sessionId !== session.id ||
     me.role !== 'player' ||
     me.replacementStatus != null ||
-    !(me.replacementRoleId ?? me.assignedRoleId)
+    !(me.replacementRoleId ?? me.assignedRoleId ?? pressHolderBriefRoleId(me))
   ) {
     return <Navigate to="/console" replace />;
   }
@@ -141,7 +142,8 @@ export default function RoleBrief() {
   if (
     !brief ||
     brief.assignmentUid !== me.uid ||
-    me.replacementRoleId !== brief.roleId && me.assignedRoleId !== brief.roleId
+    me.replacementRoleId !== brief.roleId && me.assignedRoleId !== brief.roleId &&
+      pressHolderBriefRoleId(me) !== brief.roleId
   ) {
     return <Navigate to="/console" replace />;
   }

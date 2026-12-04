@@ -17,6 +17,7 @@ import CandidateRevealPanel from '@/components/CandidateRevealPanel';
 import { markDeliberateStationChoice } from '@/lib/stationReselect';
 import { shipActionClosureFor } from '@/lib/shipActionClosures';
 import { awaitsFleetPlacement } from '@/lib/fleetPart';
+import { pressHolderBriefRoleId } from '@/lib/pressHolderBrief';
 import EscapeRepairNotice from '@/components/EscapeRepairNotice';
 
 /** The server's own refusal while a member waits to be placed (#654). */
@@ -84,7 +85,8 @@ export default function SessionMode({ mode }: { mode: ConsoleMode }) {
         replacementRoleId={me.replacementRoleId ?? null}
         gmJoinAvailable={gmAccessAuthenticated && !isGm}
         roleBrief={session.id === me.sessionId && roleBrief?.assignmentUid === me.uid &&
-          (roleBrief.roleId === me.replacementRoleId || roleBrief.roleId === me.assignedRoleId)
+          (roleBrief.roleId === me.replacementRoleId || roleBrief.roleId === me.assignedRoleId ||
+            roleBrief.roleId === pressHolderBriefRoleId(me))
           ? roleBrief
           : null}
       />
