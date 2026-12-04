@@ -3037,11 +3037,19 @@ body {
 
 /* With two notices stacked, the region may pass half the screen so both stay
    inside the viewport at default text (the ticket 550 check wins over the
-   half-screen cap), but it still leaves the station chooser 5rem above it at
-   any text size; on a screen too short for that it may still take half
+   half-screen cap), but its top stays at least 5rem down and below the app
+   header, so the station chooser keeps room and the header's status readouts
+   and Settings stay uncovered at 200% text. --app-header-height is the header's
+   own measured height; the header sits max(0.75rem, safe area) from the top.
+   On a screen too short for that, the region still keeps a third of it
    (ticket 617). */
+.cic-notice-region {
+  --cic-notice-clearance: max(5rem,
+    calc(max(0.75rem, env(safe-area-inset-top)) + var(--app-header-height, 0px)));
+}
 .cic-notice-region:has(> * + *) {
-  max-height: max(50dvh, calc(100dvh - max(1rem, env(safe-area-inset-bottom)) - 5rem));
+  max-height: max(33dvh,
+    calc(100dvh - max(1rem, env(safe-area-inset-bottom)) - var(--cic-notice-clearance)));
 }
 
 .cic-notice-region:empty { display: none; }
