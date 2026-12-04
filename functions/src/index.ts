@@ -3328,6 +3328,7 @@ function ensureInitialFleetGroup(
   memberUids: readonly string[],
   storedGroup: DocumentSnapshot,
   players: readonly DocumentSnapshot[] = [],
+  berthsFollowRoles = false,
 ): FleetGroupRecord {
   if (new Set(memberUids).size !== memberUids.length || memberUids.some((uid) => uid.length === 0)) {
     throw commandError(
@@ -3360,8 +3361,11 @@ function ensureInitialFleetGroup(
   }
   // #645: a berth names a member and a ship of the group, or the record stops parsing; a removed
   // member's berth, and a berth on a ship the roster dropped, go with them.
-  const memberShipIds: Record<string, string> = Object.fromEntries(Object.entries(group.memberShipIds ?? {})
-    .filter(([memberUid, shipId]) => group.memberUids.includes(memberUid) && group.vesselIds.includes(shipId)));
+  // A casting berth is only the role's ship, and a recast player keeps the first one until the
+  // start; the start therefore takes every berth from the current role's ship (R2-O1).
+  const memberShipIds: Record<string, string> = berthsFollowRoles ? {} : Object.fromEntries(
+    Object.entries(group.memberShipIds ?? {})
+      .filter(([memberUid, shipId]) => group.memberUids.includes(memberUid) && group.vesselIds.includes(shipId)));
   for (const player of players) {
     if (!player.exists || isKickedRecord(player) || !group.memberUids.includes(player.id) ||
         Object.hasOwn(memberShipIds, player.id)) continue;
@@ -7512,6 +7516,7 @@ export const startGame = onCall<{
           activeFleetGroupMemberUids(players.docs),
           storedGroup,
           players.docs,
+          true,
         );
 
         const committedSetupRevision = start.expectedSetupRevision + 1;
