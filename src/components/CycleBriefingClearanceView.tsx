@@ -17,3 +17,10 @@ export default function CycleBriefingClearanceView({online, clearing, error = ''
     {error && <p role="alert">{error}</p>}
   </section>;
 }
+
+/** What a device without the clear control reads while the facilitator holds the briefing. */
+export function CycleBriefingHoldNotice() {
+  return <section className="turn-interstitial-clear cic-frame" aria-label="Cycle briefing hold">
+    <p role="status">Cycle clock held // the facilitator clears this briefing to resume the clock. Stand by.</p>
+  </section>;
+}

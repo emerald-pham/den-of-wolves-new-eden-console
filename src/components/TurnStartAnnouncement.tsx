@@ -8,7 +8,7 @@ import { DradisAirspaceTimer } from './TurnPhaseTimer';
 import LiveChangeRegion from './LiveChangeRegion';
 import { clearTurnAdvanceInterstitial, type ClearCycleBriefingRequest } from '@/lib/turnInterstitialService';
 import { useCommandClient } from '@/lib/commandClientContext';
-import CycleBriefingClearanceView from './CycleBriefingClearanceView';
+import CycleBriefingClearanceView, { CycleBriefingHoldNotice } from './CycleBriefingClearanceView';
 import { TeamStartFormalAnnouncementsView } from './TeamStartFormalAnnouncementsView';
 
 export const TURN_START_SLIDE_MS = 2_400;
@@ -313,6 +313,7 @@ export default function TurnStartAnnouncement() {
       <div className={heldAt ? 'turn-interstitial-layout' : undefined}>
       {heldAt && canClearBriefing && <CycleBriefingClearanceView online={connection === 'live' && snapshotFresh} clearing={clearing}
         error={clearError} buttonRef={clearButton} onClear={() => void clearBriefing()} />}
+      {heldAt && !canClearBriefing && <CycleBriefingHoldNotice />}
       {activeTransmission && (
         <FleetTransmission
           key={transmissionKey!}
