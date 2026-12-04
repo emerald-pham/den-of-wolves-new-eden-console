@@ -2984,6 +2984,8 @@ describe('App held cycle briefing', () => {
     });
   });
 
+  afterEach(() => { vi.useRealTimers(); });
+
   function live(session: GameSession, me: Player, gmInstance: GmInstance | null): void {
     const store = useSessionStore.getState();
     store.setIdentity(session, me);
@@ -3045,5 +3047,71 @@ describe('App held cycle briefing', () => {
     act(() => useSessionStore.getState().setSession({ ...held, turnPhase: resumed }));
     expect(header).not.toHaveAttribute('inert');
     expect(content).not.toHaveAttribute('inert');
+  });
+
+  // #666 S4, N6 and N7 (review 10 re-review).
+  function released(): GameSession {
+    const turnPhase = { ...held.turnPhase! };
+    delete turnPhase.timerPause;
+    return { ...held, turnPhase };
+  }
+
+  it('moves focus from a dialog left open in the console into a new hold, and leaves Tab to the hold', async () => {
+    const user = userEvent.setup();
+    live(released(), { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: /settings/i }));
+    const settings = screen.getByRole('dialog', { name: /session settings/i });
+    expect(settings.contains(document.activeElement)).toBe(true);
+
+    act(() => useSessionStore.getState().setSession(held));
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(settings.closest('[inert]')).not.toBeNull();
+    await waitFor(() => expect(hold.contains(document.activeElement)).toBe(true));
+    // The invisible Settings dialog no longer swallows Tab.
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'Tab' })).toBe(true);
+    expect(hold.contains(document.activeElement)).toBe(true);
+  });
+
+  it('keeps a corner notice raised under the hold out of keyboard reach until release', () => {
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    act(() => useSessionStore.getState().setCommunicationError({ code: 'WCI-PERMISSION-DENIED', message: 'Refused.' }));
+    const region = document.body.querySelector(':scope > .cic-notice-region');
+    expect(region).not.toBeNull();
+    expect(region).toHaveAttribute('inert');
+
+    act(() => useSessionStore.getState().setSession(released()));
+    expect(region).not.toHaveAttribute('inert');
+  });
+
+  it('returns focus to the hold when the code of conduct closes over it', async () => {
+    vi.useFakeTimers();
+    localStorage.removeItem(SESSION_WAIVER_STORAGE_KEY);
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    const waiver = screen.getByRole('dialog', { name: /code of conduct/i });
+    for (const checkbox of within(waiver).getAllByRole('checkbox')) fireEvent.click(checkbox);
+    act(() => vi.advanceTimersByTime(10_000));
+    const acknowledge = within(waiver).getByRole('button', { name: 'Acknowledge regulations and continue' });
+    act(() => acknowledge.focus());
+    fireEvent.click(acknowledge);
+    expect(screen.queryByRole('dialog', { name: /code of conduct/i })).not.toBeInTheDocument();
+    await act(async () => { await Promise.resolve(); });
+
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(hold.contains(document.activeElement)).toBe(true);
+  });
+
+  it('returns focus to the console after release instead of leaving it on the page body', async () => {
+    live(held, { ...facilitator, role: 'player' }, null);
+    render(<App />);
+    const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
+    expect(hold.contains(document.activeElement)).toBe(true);
+
+    act(() => useSessionStore.getState().setSession(released()));
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(document.activeElement?.closest('[inert]')).toBeNull();
+    expect(document.activeElement?.closest('main')).not.toBeNull();
   });
 });
