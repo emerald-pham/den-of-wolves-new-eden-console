@@ -3089,6 +3089,10 @@ describe('GM instances', () => {
     await assertFails(updateDoc(doc(as('gm1'), `${SESSION}/gmInstances/bridge`), {
       name: 'Hijacked',
     }));
+    // #672: facilitator coverage changes only through setFacilitatorResponsibility.
+    await assertFails(updateDoc(doc(as('gm1'), `${SESSION}/gmInstances/bridge`), {
+      responsibilities: ['main', 'assistant'], responsibility: 'main',
+    }));
     await assertFails(deleteDoc(doc(as('gm1'), `${SESSION}/gmInstances/bridge`)));
   });
 });
