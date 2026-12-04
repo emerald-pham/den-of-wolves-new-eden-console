@@ -74,7 +74,7 @@ it('marks each connected member\'s own record in the clear, so a held device rea
   const members = createTurnInterstitialHandler({db,
     requireActiveGameplayPhase:(s:DocumentSnapshot)=>{if(s.get('phase')!=='active')throw new HttpsError('failed-precondition','Inactive');},
     serverTimestamp:()=> 'server-time',now:()=>Date.parse('2026-10-03T01:10:00.000Z'),
-    connectedMemberRecords:async()=>['sessions/s1/players/u1','sessions/s1/players/u2']} as Parameters<typeof createTurnInterstitialHandler>[0]);
+    connectedMemberRecords:async()=>['sessions/s1/players/u1','sessions/s1/players/u2']} as unknown as Parameters<typeof createTurnInterstitialHandler>[0]);
   await members(request());
   const marks = writes.filter(w=>w.path.startsWith('sessions/s1/players/'));
   expect(marks).toEqual([
