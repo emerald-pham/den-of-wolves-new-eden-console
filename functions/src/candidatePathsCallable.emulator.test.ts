@@ -144,3 +144,89 @@ describe('Y1 Ring passage recovery under Firestore emulator contention', () => {
     expect(await count('actionAudits')).toBe(1);
   });
 });
+
+// #669 under real Firestore transactions: two parts of a split fleet commit
+// Ring work at once against the one serverState/candidates document. With the
+// per-part write gate on (the test-only override; the release after 0.5.95),
+// part B always commits whatever part A does and nothing is lost. With the gate
+// off, as 0.5.95 ships, the parts share the session-wide revision as before.
+// Adapted from the #669 risk review's scratch probe.
+describe('#669 split-fleet Ring contention in the Firestore emulator', () => {
+  const partHandlers = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
+    requireShipAuthority: async () => undefined, serverTimestamp: () => FieldValue.serverTimestamp(), partRevisionWrites: true });
+  type CandidateHandlers = typeof handlers;
+  const ACTOR: Record<string, { uid: string; groupId: string; shipId: string }> = {
+    A1: { uid: 'admiral', groupId: 'fleet-1', shipId: 'aegis' },
+    A2: { uid: 'captain', groupId: 'fleet-1', shipId: 'shepherd' },
+    B1: { uid: 'pilot', groupId: 'fleet-2', shipId: 'dione' },
+  };
+  const readAs = async (h: CandidateHandlers, who: string) => (await h.read(request({ sessionId,
+    expectedGroupId: ACTOR[who]!.groupId }, ACTOR[who]!.uid))).revision as number;
+  const contribute = (h: CandidateHandlers, who: string, expectedRevision: number) => settle(h.execute(request({ sessionId,
+    requestId: `split-${randomUUID()}`, expectedRevision, expectedGroupId: ACTOR[who]!.groupId, code: 'N', coordinate: RING,
+    action: 'contribute-materials', shipId: ACTOR[who]!.shipId, amount: 1 }, ACTOR[who]!.uid)));
+  const STALE = 'Candidate revision changed; refresh the live record.';
+
+  beforeEach(async () => {
+    const ships = ['aegis', 'shepherd', 'dione'];
+    const batch = db.batch();
+    batch.set(db.doc(base()), { phase: 'active', currentTurn: 6, chartId: 'A', configurationLocked: true,
+      activeVesselIds: ships, activeRoleIds: ['admiral', 'shepherd-captain', 'dione-captain'],
+      turnPhase: { turn: 6, teamPhaseEndsAt: '2026-10-05T11:00:00.000Z', openAirspaceEndsAt: '2026-10-05T13:00:00.000Z',
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+      shipResources: Object.fromEntries(ships.map(ship => [ship, { ore: 0, fuel: 20, materials: 60, food: 10, water: 10, securityTeams: 1 }])),
+      shipSurvivors: Object.fromEntries(ships.map(ship => [ship, 5000])), shuttleControl: {}, shuttleDockings: [] });
+    batch.set(db.doc(`${base()}/players/admiral`), { role: 'player', connected: true, assignedRoleId: 'admiral', seatId: 'admiral', fleetGroupId: 'fleet-1' });
+    batch.set(db.doc(`${base()}/players/captain`), { role: 'player', connected: true, assignedRoleId: 'shepherd-captain',
+      seatId: 'shepherd-captain', fleetGroupId: 'fleet-1' });
+    batch.set(db.doc(`${base()}/players/pilot`), { role: 'player', connected: true, assignedRoleId: 'dione-captain',
+      seatId: 'dione-captain', fleetGroupId: 'fleet-2' });
+    batch.set(db.doc(`${base()}/fleetGroups/fleet-1`), { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['admiral', 'captain'] });
+    batch.set(db.doc(`${base()}/fleetGroups/fleet-2`), { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['pilot'] });
+    batch.set(db.doc(`${base()}/serverState/navigation`), { revision: 1,
+      shipGalacticCoordinates: Object.fromEntries(ships.map(ship => [ship, RING])),
+      systemHistory: Object.fromEntries(ships.map(ship => [ship, { [RING]: { coordinate: RING, candidateDiscovery: {
+        id: `${ship}-ring-arrival`, occurredAt: '2026-10-05T10:00:00.000Z', code: 'N', title: RING_TITLE, source: 'arrival' } } }])) });
+    batch.set(db.doc(`${base()}/serverState/candidates`), { revision: 3, edition: 'deluxe', sites: {} });
+    await batch.commit();
+  });
+  const materialsByPart = async () => Object.fromEntries(Object.values((await read('serverState/candidates'))!.sites as
+    Record<string, Fields>).map(site => [site.groupId, site.materials]));
+  const shipMaterials = async () => {
+    const resources = (await read(''))!.shipResources as Record<string, Fields>;
+    return { aegis: resources.aegis!.materials, shepherd: resources.shepherd!.materials, dione: resources.dione!.materials };
+  };
+
+  it('with per-part writes on, commits part B every round while one of two part-A racers is refused, and loses nothing', async () => {
+    for (let round = 0; round < 4; round++) {
+      const [a1, a2, b1] = [await readAs(partHandlers, 'A1'), await readAs(partHandlers, 'A2'), await readAs(partHandlers, 'B1')];
+      expect(a1).toBe(a2);
+      const outcomes = await Promise.all([contribute(partHandlers, 'A1', a1), contribute(partHandlers, 'A2', a2),
+        contribute(partHandlers, 'B1', b1)]);
+      const committedA = outcomes.slice(0, 2).filter(outcome => outcome.kind === 'resolved');
+      expect(committedA).toHaveLength(1);
+      expect(outcomes.slice(0, 2).find(outcome => outcome.kind === 'rejected')).toMatchObject({ error: { message: STALE } });
+      expect(outcomes[2]).toMatchObject({ kind: 'resolved', value: { status: 'committed', revision: b1 + 1 } });
+      expect([await readAs(partHandlers, 'A1'), await readAs(partHandlers, 'B1')]).toEqual([a1 + 1, b1 + 1]);
+    }
+    expect(await materialsByPart()).toEqual({ 'fleet-1': 4, 'fleet-2': 4 });
+    expect(await read('serverState/candidates')).toMatchObject({ revision: 11,
+      partRevisions: { asOfRevision: 11, base: 3, parts: { 'fleet-1': 7, 'fleet-2': 7 } } });
+    const ships = await shipMaterials();
+    expect([120 - (ships.aegis as number) - (ships.shepherd as number), 60 - (ships.dione as number)]).toEqual([4, 4]);
+  });
+
+  it('with per-part writes off, as 0.5.95 ships, commits one of three racers across both parts and writes no per-part record', async () => {
+    const reads = [await readAs(handlers, 'A1'), await readAs(handlers, 'A2'), await readAs(handlers, 'B1')];
+    expect(reads).toEqual([3, 3, 3]);
+    const outcomes = await Promise.all([contribute(handlers, 'A1', 3), contribute(handlers, 'A2', 3), contribute(handlers, 'B1', 3)]);
+
+    expect(outcomes.filter(outcome => outcome.kind === 'resolved')).toEqual([
+      { kind: 'resolved', value: expect.objectContaining({ status: 'committed', revision: 4 }) }]);
+    for (const refused of outcomes.filter(outcome => outcome.kind === 'rejected')) expect(refused).toMatchObject({ error: { message: STALE } });
+    const stored = (await read('serverState/candidates'))!;
+    expect(stored.revision).toBe(4);
+    expect(stored).not.toHaveProperty('partRevisions');
+    expect([await readAs(handlers, 'A1'), await readAs(handlers, 'B1')]).toEqual([4, 4]);
+  });
+});

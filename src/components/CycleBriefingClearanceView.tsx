@@ -20,13 +20,17 @@ export default function CycleBriefingClearanceView({online, clearing, error = ''
 }
 
 /** What a device without the clear control reads while the facilitator holds the briefing. */
-export function CycleBriefingHoldNotice({noticeRef}: {readonly noticeRef?: Ref<HTMLElement>}) {
+export function CycleBriefingHoldNotice({noticeRef, stationHeld = false}: {
+  readonly noticeRef?: Ref<HTMLElement>;
+  /** This device is seated or cast at a core station, so GM access does not give it the clear control. */
+  readonly stationHeld?: boolean;
+}) {
   // Mount the live region empty, then fill it, so screen readers announce the hold.
   const [announced, setAnnounced] = useState(false);
   useEffect(() => setAnnounced(true), []);
   return <section ref={noticeRef} tabIndex={-1} className="turn-interstitial-notice cic-frame" aria-label="Cycle briefing hold">
     <p role="status">{announced
       ? 'Cycle clock held // the facilitator clears this briefing to resume the clock. Stand by.' : ''}</p>
-    <CycleBriefingGmAccess />
+    <CycleBriefingGmAccess stationHeld={stationHeld} />
   </section>;
 }

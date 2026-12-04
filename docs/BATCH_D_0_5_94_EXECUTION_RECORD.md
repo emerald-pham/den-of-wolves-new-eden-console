@@ -256,12 +256,27 @@ ceiling is 1,500 bytes above the higher of the two measurements. The raw
 ceiling (1,850,458), the largest-chunk limit (512,000) and every timing budget
 are unchanged. On the release head `ea9f58dad`, after the #666
 merge, the landing bundle measured **494,397 gzip bytes** (1,823,627 raw, 34
-chunks, largest 338,348): it passes v24 with **235 bytes** to spare. #666
+chunks, largest 338,348) locally, but CI measured 494,870 for the same head and failed
+v24 (see [Render baseline v25](#render-baseline-v25)). #666
 added about 1,270 gzip bytes after the calibration (the GM access sign-in is part of
 the `CycleBriefingClearanceView` chunk, which is in the landing set, and the
 hold's `inert` and focus handling is in `App.tsx`). The
 next player-facing change to the landing graph will need a trim or a new
 versioned calibration.
+
+## Render baseline v25
+
+PR #667's `verify` (run `47303591244`) failed v24: "Landing gzip JavaScript is
+494870 bytes; budget 494632." The release head built locally measures 494,397
+gzip and 1,823,627 raw bytes, with `VITE_CASTING_ENABLED=1` (as CI builds) and
+without it alike. The flag does not reach the landing graph. The gap is the
+CI host's gzip (Node 22.23.5 on Linux against local Node 22.12 on macOS), not
+different JavaScript. The component harness bundle has the same content hash
+and raw size on both hosts and gzips 1.4 kB larger on CI. Version 25 sets the
+landing gzip ceiling to 496,370 bytes, 1,500 above the CI measurement, the same
+margin as v24. The raw ceiling (1,850,458, 26,831 bytes clear) and every other
+budget are unchanged. Later calibrations build with casting on and take the
+gzip figure from the CI host.
 
 ## Deploy window
 
@@ -597,8 +612,9 @@ entry; lint and the documentation steps were rerun on the final head (below).
   2336: **WebKit: 31 ran, 0 skipped**;
 - console notices (#550) 1/1, unedited, which failed on `2c94fa3d7`;
 - the ticker browser gate (normal and reduced motion lifecycle, 761 s);
-- render performance on baseline v24 (see
-  [Render baseline v24](#render-baseline-v24)), bundle size, the Functions
+- render performance on baseline v24, locally (see
+  [Render baseline v24](#render-baseline-v24); CI failed it, see
+  [v25](#render-baseline-v25)), bundle size, the Functions
   build and artifact check, and the PC10.1 emulator step (1/1, 1/1, 3/3);
 - also run, outside the `verify` job: copy consistency, `git diff --check
   origin/main...HEAD`, `ci:fingerprint` (matches; no npm script changed) and
@@ -672,9 +688,9 @@ No dice-only failure occurred. No product defect was found.
 - **#666, the owner's instance.** The diagnosis names the stranding paths and
   each is fixed and tested; the owner's exact stranded session was not
   reproduced, so this record does not claim that instance is fixed.
-- **Render baseline v24 headroom.** The release build's landing gzip is
-  494,397 bytes against the 494,632 ceiling: 235 bytes of headroom. The next
-  landing-bundle change will need its own calibration.
+- **Render baseline headroom.** v24 was calibrated locally and failed on the
+  CI host (494,870 against 494,632). v25 allows 496,370, 1,500 bytes above the
+  CI measurement. Its CI pass is not yet observed.
 - **Native coverage.** Each native runner ran once, unseeded. The light lane
   and the Base game and Capybara default ran on `ea9f58dad`, whose Functions
   and app code match the final head. Twelve runners are waived (see the S9

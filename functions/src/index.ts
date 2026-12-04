@@ -22826,9 +22826,14 @@ export const jumpShip = onCall<{
             // #655 N1: a ship outside the paused part of a split fleet gets the
             // generic split pause, the same line as its banner, before any check
             // that would name the emergency or tell an awaiting decision from an offer.
-            const pausedShipIds = pursuitEmergencyPausedShipIds(session);
+            // #660: the window's own parts name the paused part, so a legacy window with
+            // no stored list, or an unreadable one, still holds the other part to it.
+            const parts = fleetGroups.docs.map((group) => fleetGroupRecord(group.data()));
+            const pausedShipIds = parts.every((part) => part !== undefined)
+              ? pursuitEmergencyPausedPartShipIds(emergencyWindow, parts, activeVesselIdsForSession(session))
+              : pursuitEmergencyPausedShipIds(session);
             if (pausedShipIds !== undefined && !pausedShipIds.includes(change.shipId)) {
-              requirePursuitEmergencyWindowAbsent(session);
+              requirePursuitEmergencyWindowAbsent(session, true);
             }
             // Review 6 N3: once offered, the facilitator has decided; only the offered jump remains.
             if (emergencyWindow.status === 'offered' && !change.emergency) {
@@ -40963,8 +40968,12 @@ async function withMissingSessionAsFacilitatorRefusal<T>(read: () => Promise<T>)
 /**
  * #620 (from batch C #630/#624): a verified facilitator repairs a crew member's
  * malformed escape record, which otherwise refuses every action that reads it.
- * The facilitator is checked before the record is read; the repair is one
- * write in this transaction, and a record that already reads is left alone.
+ * It also repairs a readable record on a re-roled crew member that names a
+ * ship other than the replacement role's ship (#620 N11). The facilitator is
+ * checked before the record is read; the repair is one write in this
+ * transaction. Any other record that reads, or none, is left alone, and so is
+ * a record whose escape is unclear because the crew member holds more than one
+ * lost ship.
  * A facilitator recovery tool, it also runs during a ruling pause (review 8 N4).
  */
 export const repairCrewEscapeRecord = onCall<{

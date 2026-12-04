@@ -115,8 +115,9 @@ export function createCandidateAttempt(choice: Omit<CandidateAttempt, 'sessionId
     throw new ClientGuardError('Recover the original candidate request in its fleet group and GM connection before making a new choice.');
   }
   // A player's request saved for another fleet group, one from another GM slot, or one whose group was merged
-  // away can never be recovered here (follow-up review 5). Its outcome stays on the server; the stale revision
-  // check refuses anything it already changed.
+  // away can never be recovered here (follow-up review 5). Its outcome stays on the server: another group's
+  // request is refused by group, and within its own group the stale revision check (per part since #669)
+  // refuses anything it already changed.
   if (saved) { try { localStorage.removeItem(pendingKey(c.sessionId, c.uid)); } catch { /* Nothing to release. */ } }
   return { ...choice, sessionId: c.sessionId, requestId: crypto.randomUUID(), ...(c.instanceId ? { instanceId: c.instanceId } : {}) };
 }
