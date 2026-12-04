@@ -155,6 +155,9 @@ export function requirePursuitEmergencyWindowAbsent(
   // absent list keeps the whole-fleet lines. A list that is stored but unreadable cannot
   // name the paused part: while the root's ticker says the fleet is split, it fails
   // closed to the split pause. jumpShip reads the window's own parts instead.
+  // Accepted residual: a legacy (pre-0.5.91) window with no stored list on a split fleet
+  // still gives the other part the whole-fleet line here, because an absent list is also
+  // the valid "reaches every part" state; only jumpShip, reading the real parts, tells them apart.
   const unreadableList = session.get('pursuitEmergencyPausedShipIds') !== undefined &&
     pursuitEmergencyPausedShipIds(session) === undefined;
   const fleetSplit = outsidePausedPart || pursuitEmergencyPausedShipIds(session) !== undefined ||
