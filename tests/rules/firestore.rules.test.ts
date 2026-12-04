@@ -1249,6 +1249,28 @@ describe('session header', () => {
     await (serves ? assertSucceeds(read) : assertFails(read));
   });
 
+  // #645 S4, characterization (base-versus-fixed): the rules already read these malformed or unknown
+  // replacement roles as ended, so these pass on the fixed rules and were never red. They kill the
+  // review mutants that survived round 1: an unknown role must not serve, so the list stays an
+  // allowlist rather than a Wolf Commander denylist (R3), and a role that is present but not a string
+  // reads as ended (R5).
+  it.each([
+    ['an unknown replacement role', { replacementRoleId: 'retired-role' }],
+    ['a numeric replacementRoleId', { replacementRoleId: 7 }],
+    ['a map replacementRoleId', { replacementRoleId: { id: 'doctor' } }],
+  ])('withholds candidates from a member holding %s (characterization)', async (_state, fields) => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, SESSION), { phase: 'active', chartSelectionLocked: true });
+      await updateDoc(doc(db, `${SESSION}/players/alice`), { ...fields, replacementStatus: null });
+      await setDoc(doc(db, `${SESSION}/playerDiscoveries/alice`), {
+        groupId: 'fleet-1', knownCoordinates: ['0000'], navigationLogs: [],
+        candidateReveals: [{ code: 'O', title: 'Deep Nebula' }], revision: 2,
+      });
+    });
+    await assertFails(getDoc(doc(as('alice'), `${SESSION}/playerDiscoveries/alice`)));
+  });
+
   it('isolates player discovery projection reads and reserves organiser lookup for GMs', async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), `${SESSION}/playerDiscoveries/alice`), {

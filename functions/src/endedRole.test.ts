@@ -24,3 +24,18 @@ describe('an ended role', () => {
     expect(hasEndedRole(player)).toBe(false);
   });
 });
+
+// #645 S4, characterization (base-versus-fixed): these pin fail-closed branches the fix already has,
+// so they pass on the fixed code and were never red. Each kills a review mutant that survived round 1:
+// any present replacementStatus ends the role, not only the canonical value (P2), and a
+// replacementRoleId that is present but not a string reads as ended, never as serving (P4).
+describe('an ended role, read fail-closed from malformed fields (characterization)', () => {
+  it.each([
+    ['a legacy replacementStatus value', { replacementRoleId: 'doctor', replacementStatus: 'dead' }],
+    ['a boolean replacementStatus', { replacementRoleId: null, replacementStatus: false }],
+    ['a numeric replacementRoleId', { replacementRoleId: 7, replacementStatus: null }],
+    ['a map replacementRoleId', { replacementRoleId: { id: 'doctor' }, replacementStatus: null }],
+  ])('is a member with %s', (_state, player) => {
+    expect(hasEndedRole(player)).toBe(true);
+  });
+});
