@@ -4813,3 +4813,47 @@ for (const engineName of ['chromium', 'webkit']) {
     assert.deepEqual(problems, [], problems.join('\n'));
   });
 }
+
+// #666 N12 (risk review 10, typography review): with the GM access sign-in open, or refused, the
+// held transmission keeps a visible row on short and large-text screens, and the hold panel's corner
+// brackets stay on the panel's corners when its content scrolls.
+const isAmber = ([r, g, b]) => r > 170 && g > 90 && g < 170 && b < 90;
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, an open held GM access sign-in keeps the transmission in view and its brackets on the panel (#666)`, async () => {
+    const engine = engineName === 'chromium' ? browser : webkitBrowser;
+    const problems = [];
+    const report = [];
+    for (const [viewport, rootFontSize] of [[{width: 844, height: 390}, '16px'], [{width: 844, height: 390}, '32px'],
+      [{width: 320, height: 740}, '32px'], [PHONE, '32px'], [DESKTOP, '16px']]) {
+      const at = `${viewport.width}x${viewport.height} ${rootFontSize}`;
+      await withConsolePage(HELD_PLAYER, viewport, async (page) => {
+        const hold = page.getByRole('region', {name: 'Cycle briefing hold', exact: true});
+        await hold.getByRole('button', {name: 'Facilitator GM access', exact: true}).click();
+        const password = hold.getByLabel('GM access password', {exact: true});
+        await password.fill('gate-placeholder');
+        await password.press('Enter');
+        await hold.getByRole('alert').waitFor({state: 'visible', timeout: 10_000});
+        const row = await page.evaluate(() => Math.round(document.querySelector('.turn-interstitial-layout > .intrusion--fleet')
+          .getBoundingClientRect().height));
+        const floor = Math.min(96, Math.floor(viewport.height / 4));
+        report.push(`${at}: transmission row ${row}px (floor ${floor}px)`);
+        if (row < floor) problems.push(`${at}: the transmission row is ${row}px with the sign-in open, under ${floor}px`);
+        const scrolled = await page.evaluate(() => {
+          const panel = document.querySelector('.turn-interstitial-notice');
+          panel.scrollTop = panel.scrollHeight;
+          const box = panel.getBoundingClientRect();
+          return {scrolls: panel.scrollTop > 0, x: box.left, y: box.top, right: box.right, bottom: box.bottom};
+        });
+        await page.screenshot({path: `${EVIDENCE}/held-gm-access-open-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        if (!scrolled.scrolls) return;
+        for (const [name, clip] of [['top left', {x: scrolled.x + 1, y: scrolled.y + 1, width: 10, height: 2}],
+          ['bottom right', {x: scrolled.right - 11, y: scrolled.bottom - 3, width: 10, height: 2}]]) {
+          const amber = decodePng(await page.screenshot({clip})).filter(isAmber).length;
+          if (amber < 10) problems.push(`${at}: the panel's ${name} bracket left its corner when the panel scrolled (${amber} amber pixels)`);
+        }
+      }, {rootFontSize, engine});
+    }
+    console.log(report.join('\n'));
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+}
