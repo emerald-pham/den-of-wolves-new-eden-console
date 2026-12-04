@@ -3653,6 +3653,46 @@ it.each([
   expect(projection('u3')).toMatchObject({ groupId: 'fleet-2', candidateReveals: [] });
 });
 
+// #645, composition with #669's projected-member helper (characterization, base-versus-fixed: it passes
+// on the merged code and was never red). The partition re-publishes every member's projection from a
+// projected snapshot; an ended role keeps its replacement fields through that copy, so a Wolf Commander
+// and a member awaiting a re-role, both last serving aboard the AEGIS, get none of the Ring the AEGIS
+// found, while the AEGIS crew keep it.
+it.each([
+  ['Admin SDK-shaped snapshots', true],
+  ['plain fake snapshots', false],
+])('gives an ended role none of its old part\'s candidate reveals across a partition confirmation (%s)', async (_shape, adminShape) => {
+  mock.firestoreSnapshotShape = adminShape;
+  mock.coordinate = '6798';
+  mock.systemHistory = { aegis: { '6798': { coordinate: '6798',
+    discovery: { id: 'aegis-ring-arrival', occurredAt: '2026-10-05T10:00:00.000Z' },
+    candidateDiscovery: { id: 'aegis-ring-arrival', occurredAt: '2026-10-05T10:00:00.000Z',
+      code: 'N', title: 'Ancient Jump Ring', source: 'arrival' },
+    attempts: [], hazards: [], rewards: [], clearedThreats: [], candidateProgress: [] } } };
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'],
+    memberUids: ['u1', 'u2', 'u3', 'wc', 'dead'], memberShipIds: { wc: 'aegis', dead: 'aegis' } }];
+  mock.players = [
+    { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+    { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', seatId: 'admiral' } },
+    { id: 'u3', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain', seatId: 'dione-captain' } },
+    { id: 'wc', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', seatId: null,
+      activeConsoleRoleId: null, replacementRoleId: 'wolf-commander', replacementStatus: null } },
+    { id: 'dead', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', seatId: null,
+      activeConsoleRoleId: null, replacementRoleId: null, replacementStatus: 'awaiting-re-role' } },
+  ];
+
+  await expect((jumpCallables as unknown as { confirmFleetPartition: { run: (request: unknown) => Promise<unknown> } })
+    .confirmFleetPartition.run(request({ sessionId: 's1', instanceId: 'bridge', expectedNavigationRevision: 0 })))
+    .resolves.toMatchObject({ status: 'committed' });
+
+  const projection = (uid: string) => mock.set.mock.calls.find(([path]) => path === `sessions/s1/playerDiscoveries/${uid}`)?.[1];
+  expect(projection('u2')).toMatchObject({ candidateReveals: [{ code: 'N', title: 'Ancient Jump Ring' }] });
+  for (const uid of ['wc', 'dead']) {
+    expect(projection(uid)).toBeDefined();
+    expect(JSON.stringify(projection(uid))).not.toContain('Ancient Jump Ring');
+  }
+});
+
 it('advances the current topology revision independently after taxi transfers and replays without writes',async()=>{
   mock.coordinate='1413';mock.fleetPartitionRevision=4;mock.navigationRevision=1;
   const call=(jumpCallables as unknown as {confirmFleetPartition:{run:(request:unknown)=>Promise<unknown>}}).confirmFleetPartition;
