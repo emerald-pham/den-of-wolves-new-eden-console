@@ -1895,4 +1895,86 @@ describe('#645 recasting a player onto another ship before the start', () => {
     expect((read(`${sessionPath}/playerDiscoveries/recast-p2`) as StoredDocument).shipId).toBe('shepherd');
     expect((read(`${sessionPath}/playerDiscoveries/recast-p3`) as StoredDocument).shipId).toBe('icebreaker');
   });
+
+  // CB-S2: a member released in casting has no role ship, so the start gives them no berth, even
+  // though casting kept the first role's berth on a ship that stays.
+  it('starts a player released in casting with no berth', async () => {
+    const ownerUid = 'released-owner';
+    const instanceId = 'released-bridge';
+    const created = await createSession.run(request({
+      requestId: 'released-create', playerCount: 12, expansion: 'base', capybaraEnabled: true,
+    }, ownerUid));
+    const sessionId = (created.session as Record<string, unknown>).id as string;
+    const joinCode = (created.session as Record<string, unknown>).joinCode as string;
+    const sessionPath = `sessions/${sessionId}`;
+    const groupPath = `${sessionPath}/fleetGroups/fleet-1`;
+    await joinSession.run(request({ joinCode, displayName: 'Owner' }, ownerUid));
+    await elevateToGm.run(request({ sessionId, targetUid: ownerUid }, ownerUid));
+    await loginGmAccess.run(request({ password: 'bananasplit' }, ownerUid));
+    await claimGmInstance.run(request({
+      sessionId, instanceId, name: 'Released bridge', deviceLabel: 'Test',
+    }, ownerUid));
+    await confirmSetup.run(request({
+      sessionId, instanceId, requestId: 'released-confirm', expectedSetupRevision: 0,
+      playerCount: 12, chartId: 'A', expansion: 'base', turnLimit: 8, dioneEnabled: true, capybaraEnabled: true,
+      activeRoleIds: recommendedRoleIds(12),
+    }, ownerUid));
+    for (const [uid, roleId] of [['released-p1', 'icebreaker-miner'], ['released-p2', 'shepherd-scientist']] as const) {
+      await joinSession.run(request({ joinCode, displayName: uid }, uid));
+      const assigned = await assignRole.run(request({
+        sessionId, instanceId, requestId: `released-assign-${uid}`, targetUid: uid, roleId,
+      }, ownerUid)) as { setupRevision: number };
+      await claimSeat.run(request({
+        sessionId, seatId: roleId, requestId: `released-seat-${uid}`, expectedSetupRevision: assigned.setupRevision,
+      }, uid));
+    }
+    await joinSession.run(request({ joinCode, displayName: 'Third' }, 'released-p3'));
+    expect((read(groupPath) as StoredDocument).memberShipIds).toEqual({
+      'released-p1': 'icebreaker', 'released-p2': 'shepherd',
+    });
+
+    await releaseRole.run(request({
+      sessionId, instanceId, requestId: 'released-release-p1', targetUid: 'released-p1',
+    }, ownerUid));
+    await expect(startGame.run(request({
+      sessionId, instanceId, requestId: 'released-start',
+      expectedSetupRevision: (read(sessionPath) as StoredDocument).setupRevision as number,
+    }, ownerUid))).resolves.toMatchObject({ currentTurn: 1 });
+    expect((read(groupPath) as StoredDocument).memberShipIds).toEqual({ 'released-p2': 'shepherd' });
+
+    await resumeSession.run(request({ sessionId }, 'released-p1'));
+    expect((read(`${sessionPath}/playerDiscoveries/released-p1`) as StoredDocument).shipId).toBeUndefined();
+  });
+});
+
+// CB-S1: in a started, unsplit game a berth can differ from the role's ship (a scout taxi moves a
+// player). The join, resume and kick rebuilds must keep it; only the start rebuilds berths from roles.
+describe('#645 an in-game berth that differs from the role ship', () => {
+  beforeEach(() => mock.reset());
+
+  it('survives the holder\'s resume, another member\'s resume, a late join and a kick', async () => {
+    const composition = await composeProductionSession(8);
+    const sessionId = composition.sessionId;
+    const groupPath = `sessions/${sessionId}/fleetGroups/fleet-1`;
+    const group = read(groupPath) as StoredDocument;
+    const berths = group.memberShipIds as Record<string, string>;
+    const moved = Object.entries(berths).find(([, shipId]) => shipId === 'icebreaker')![0];
+    // As a scout taxi leaves it: the Icebreaker role holder now berths on the Shepherd.
+    mock.documents.set(groupPath, { ...group, memberShipIds: { ...berths, [moved]: 'shepherd' } });
+    const movedBerth = () => ((read(groupPath) as StoredDocument).memberShipIds as Record<string, string>)[moved];
+
+    await resumeSession.run(request({ sessionId }, moved));
+    expect(movedBerth()).toBe('shepherd');
+    const other = composition.coreUids.find(uid => uid !== moved && berths[uid] !== undefined)!;
+    await resumeSession.run(request({ sessionId }, other));
+    expect(movedBerth()).toBe('shepherd');
+    const joinCode = (read(`sessions/${sessionId}`) as StoredDocument).joinCode as string;
+    await joinSession.run(request({ joinCode, displayName: 'Late' }, 'in-game-late-joiner'));
+    expect(movedBerth()).toBe('shepherd');
+    const kicked = composition.coreUids.find(uid => uid !== moved && uid !== other && berths[uid] !== undefined)!;
+    await kickPlayer.run(request({
+      sessionId, instanceId: composition.startRequest.instanceId, targetUid: kicked,
+    }, composition.ownerUid));
+    expect(movedBerth()).toBe('shepherd');
+  });
 });
