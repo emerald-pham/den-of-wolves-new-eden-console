@@ -245,3 +245,27 @@ it('does not inherit an actor the player left before the stopped listener confir
 
   expect(await restartedFirstFreshness('clear-flip', { ...crew, connectionGeneration: 2 })).toBe('offline');
 });
+
+// #666 review N1: a restarted listener's first read can answer before its
+// first player snapshot, with no actor to check it against. If it answered for
+// another group, the snapshot must not inherit the earlier confirmation, or
+// that group's payload would stand as live until the next read lands.
+it('withdraws a first read that answered for another group before the restarted listener\'s first player snapshot', async () => {
+  await confirmedThenStopped('early-read-other-group');
+  stops.shift()!();
+  serverActor = () => ({ ...crew, fleetGroupId: 'fleet-2', connectionGeneration: 2 });
+  sessionName = 'fleet-2 view';
+  const after = listen('early-read-other-group');
+  await vi.waitFor(() => expect(after.onSession).toHaveBeenCalledTimes(1));
+
+  // The player is back in fleet-1 when the first snapshot arrives.
+  readMode = 'hold';
+  serverActor = () => currentActor;
+  sessionName = 'fleet-1 view';
+  publishActor('early-read-other-group', { ...crew, connectionGeneration: 3 });
+  expect(after.freshness.at(-1)).toBe('offline');
+
+  heldReads.splice(0).forEach(release => release());
+  await vi.waitFor(() => expect(after.onSession.mock.calls.at(-1)?.[0]?.name).toBe('fleet-1 view'));
+  await vi.waitFor(() => expect(after.freshness.at(-1)).toBe('live'));
+});
