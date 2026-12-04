@@ -39,7 +39,7 @@ export interface SessionSnapshotAuthority {
    * while its own first read is in flight. A different actor, a revoked one,
    * or any facilitator listener for this identity clears it.
    */
-  confirmedMemberActor?: string;
+  confirmedMemberActor?: string | undefined;
 }
 
 export function createSessionSnapshotAuthority(): SessionSnapshotAuthority {
