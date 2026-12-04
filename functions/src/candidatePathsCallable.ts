@@ -1,7 +1,6 @@
 import type { DocumentReference, DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { advanceEveryCandidatePartRevision, candidatePartRevision, candidateWorkspace, parseCandidateAction,
-  parseCandidateState, resolveCandidateAction, isCandidateEdition, type CandidateAction, type CandidateActionName,
+import { candidatePartRevision, candidateWorkspace, parseCandidateAction, parseCandidateState, resolveCandidateAction, isCandidateEdition, type CandidateAction, type CandidateActionName,
   type CandidateActionReply, type CandidateAuthority, type CandidateCode, type CandidateEdition } from './candidatePaths';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt,
@@ -44,6 +43,11 @@ interface Dependencies {
   commitTerminal?: (tx: Transaction, ref: DocumentReference, session: DocumentSnapshot,
     input: CandidateTerminalInput) => Promise<unknown> | unknown;
   survivorOutcome?: (session: DocumentSnapshot, cycle: number, occurredAt: string) => unknown;
+  /**
+   * Test-only: overrides `CANDIDATE_PART_REVISION_WRITES` (#669). The deployed
+   * callables in index.ts never pass it, so they follow the release's switch.
+   */
+  partRevisionWrites?: boolean;
 }
 const record = (value: unknown): value is Fields => typeof value === 'object' && value !== null && !Array.isArray(value);
 const id = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
@@ -299,8 +303,11 @@ export function createCandidateCallables(d: Dependencies) {
             return precondition('The N/O rules edition is locked after Ring work or a Nebula long jump begins in any fleet group.');
           }
           const changed = choice.edition !== priorEdition;
-          // #669: every part follows the edition, so a change moves every part's revision.
-          const nextState = changed ? { ...advanceEveryCandidatePartRevision(world.state), edition: choice.edition } : world.state;
+          // #669: every part follows the edition. A change moves the session-wide revision exactly as the
+          // base does and leaves any per-part record behind, so every part then reads the moved session-wide
+          // revision. (Any Ring work locks the edition, and only Ring work writes a record, so in play the
+          // edition changes before any record exists.)
+          const nextState = changed ? { ...world.state, edition: choice.edition, revision: world.state.revision + 1 } : world.state;
           const nextRevision = candidatePartRevision(nextState, world.a.groupId);
           const summary = changed ? `N/O rules edition set to ${choice.edition === 'home' ? 'Home' : 'Deluxe'}.` :
             `N/O rules edition remains ${choice.edition === 'home' ? 'Home' : 'Deluxe'}.`;
@@ -364,7 +371,7 @@ export function createCandidateCallables(d: Dependencies) {
             record(world.coordinates) && world.coordinates[command.shipId] === command.coordinate;
           let plan;
           try {
-            plan = resolveCandidateAction(a, world.state, command);
+            plan = resolveCandidateAction(a, world.state, command, d.partRevisionWrites);
             // A fresh request for a ship whose result is committed recovers that original result.
             if (plan.reply.status === 'replayed') return { kind: 'no-op' as const, reply: plan.reply };
             if (world.actor.get('candidateDisposition') != null && !a.actor.gm) return precondition('This vessel already has a committed candidate disposition.');

@@ -46,16 +46,35 @@ export interface CandidateSiteState {
   completed?: CandidateGroupOutcome;
 }
 /**
+ * #669, risk review 669 S1: the one switch for writing per-part candidate
+ * revisions, and a two-phase rollout.
+ *
+ * 0.5.95 ships it OFF. Every 0.5.95 callable reads and checks a
+ * `partRevisions` record if one exists, but nothing writes one, so 0.5.95
+ * behaves exactly as the base, and a mix of 0.5.94 and 0.5.95 instances in a
+ * deploy or rollback window computes the same number from the same state.
+ *
+ * The follow-up release after 0.5.95 (0.5.96 or later, once 0.5.95 is live
+ * everywhere) turns it ON. From that release on, roll back no further than
+ * 0.5.95: a build before 0.5.95 checks the session-wide revision directly and
+ * would disagree with the per-part reads (S1).
+ *
+ * Tests turn it on only through `createCandidateCallables`' `partRevisionWrites`.
+ */
+export const CANDIDATE_PART_REVISION_WRITES = false;
+
+/**
  * #669: each part of a split fleet keeps its own candidate revision, so a
  * member reads, and is checked against, a number only its own part's candidate
  * work moves. The session-wide `revision` still advances on every commit, so a
- * build without part revisions reads and checks it as before.
+ * build that does not write this record reads the session-wide revision.
  */
 export interface CandidatePartRevisions {
   /**
    * The session-wide revision this record was written at. Any other value
-   * means a build without part revisions committed since, so every part reads
-   * the session-wide revision until the next commit rewrites the record.
+   * means a build that does not write part revisions committed since, so every
+   * part reads the session-wide revision until the next writing commit
+   * restarts the record.
    */
   asOfRevision: number;
   /** The revision of a part with no entry: the session-wide revision when the record began. */
@@ -157,10 +176,14 @@ export function parseCandidateState(raw: unknown): CandidateState {
 }
 
 /**
- * #669: the candidate revision of one part of the fleet. An unsplit fleet's one
- * part always reads the session-wide revision; a part of a split fleet reads a
- * number only its own commits (and an edition change, which every part
- * follows) move. It never moves backwards.
+ * #669: the candidate revision of one part of the fleet. With no current
+ * record (none written yet, or a build that does not write one committed
+ * since), every part reads the session-wide revision. With one, a part reads a
+ * number only its own commits move; a part with no entry (one that has not
+ * committed since the record began, such as a new part after a split or merge)
+ * reads `base`, which can be below the session-wide revision. An edition
+ * change leaves the record behind, so every part then reads the session-wide
+ * revision. It never moves backwards.
  */
 export function candidatePartRevision(state: CandidateState, groupId: string): number {
   const record = state.partRevisions;
@@ -168,22 +191,20 @@ export function candidatePartRevision(state: CandidateState, groupId: string): n
   return record.parts[groupId] ?? record.base;
 }
 
-/** #669: one part's commit advances its own revision and the session-wide one, and no other part's. */
-export function advanceCandidatePartRevision(state: CandidateState, groupId: string): CandidateState {
+/**
+ * #669: one part's commit advances the session-wide revision. With per-part
+ * writes on it also advances that part's own revision and no other part's;
+ * with them off (0.5.95) it does exactly what the base does, and a record left
+ * by a writing build stays behind, so every part reads the session-wide revision.
+ */
+export function advanceCandidatePartRevision(state: CandidateState, groupId: string,
+  partRevisionWrites = CANDIDATE_PART_REVISION_WRITES): CandidateState {
+  if (!partRevisionWrites) return { ...state, revision: state.revision + 1 };
   const record = state.partRevisions;
   const current = record?.asOfRevision === state.revision ? record : undefined;
   const revision = state.revision + 1;
   return { ...state, revision, partRevisions: { asOfRevision: revision, base: current?.base ?? state.revision,
     parts: { ...current?.parts, [groupId]: candidatePartRevision(state, groupId) + 1 } } };
-}
-
-/** #669: a change every part follows (the N/O edition) advances every part's revision. */
-export function advanceEveryCandidatePartRevision(state: CandidateState): CandidateState {
-  const { partRevisions: record, ...rest } = state;
-  const revision = state.revision + 1;
-  if (!record || record.asOfRevision !== state.revision) return { ...rest, revision };
-  return { ...rest, revision, partRevisions: { asOfRevision: revision, base: record.base + 1,
-    parts: Object.fromEntries(Object.entries(record.parts).map(([groupId, part]) => [groupId, part + 1])) } };
 }
 
 function siteFor(a: CandidateAuthority, state: CandidateState, code: CandidateCode, coordinate: string): CandidateSiteState {
@@ -214,7 +235,7 @@ function outcomeFor(a: CandidateAuthority, site: CandidateSiteState, command: Ca
  * long-jump path (`attemptNebulaJump`), so a candidate `nebula-jump` is refused.
  */
 export function resolveCandidateAction(a: CandidateAuthority, original: CandidateState,
-  command: CandidateAction): CandidateResolution {
+  command: CandidateAction, partRevisionWrites = CANDIDATE_PART_REVISION_WRITES): CandidateResolution {
   if (command.sessionId !== a.sessionId || command.expectedGroupId !== a.groupId) return fail('Current fleet group authority changed.');
   if (!a.discovered.some(site => site.code === command.code && site.coordinate === command.coordinate)) return fail('An entitled candidate discovery is required.');
   const priorSite = siteFor(a, original, command.code, command.coordinate);
@@ -286,18 +307,17 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
   if (site.code === 'N' && !site.repairedAt && site.materials === ringMaterialsRequired && site.researchIds.length === 5 && site.shuttleId) {
     site.repairedAt = a.now; summary += ' Ancient Jump Ring repaired; each ship may choose a five-fuel passage.';
   }
-  const advanced = advanceCandidatePartRevision(state, a.groupId);
-  state.revision = advanced.revision; state.partRevisions = advanced.partRevisions;
+  const committed = advanceCandidatePartRevision(state, a.groupId, partRevisionWrites);
   const reply: CandidateActionReply = { type: 'candidate-action-result', status: 'committed',
-    sessionId: a.sessionId, requestId: command.requestId, revision: candidatePartRevision(state, a.groupId),
+    sessionId: a.sessionId, requestId: command.requestId, revision: candidatePartRevision(committed, a.groupId),
     code: command.code, action: command.action, summary,
     ...(outcome ? { outcome } : {}), ...(fuelSpent === undefined ? {} : { fuelSpent, remainingFuel }) };
   if (command.action === 'ring-passage') site.ships[command.shipId!] = reply;
   if (groupOutcome) site.completed = groupOutcome;
-  const siteKey = state.sites[command.coordinate] && state.sites[command.coordinate]?.groupId !== a.groupId
+  const siteKey = committed.sites[command.coordinate] && committed.sites[command.coordinate]?.groupId !== a.groupId
     ? `${a.groupId}:${command.coordinate}` : command.coordinate;
-  state.sites[siteKey] = site;
-  return { state, reply, shipPatches, calculation, ...(groupOutcome ? { groupOutcome } : {}) };
+  committed.sites[siteKey] = site;
+  return { state: committed, reply, shipPatches, calculation, ...(groupOutcome ? { groupOutcome } : {}) };
 }
 
 /**

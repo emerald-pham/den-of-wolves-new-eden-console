@@ -75,13 +75,17 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
  * a Ring this part worked but no longer has a discoverer for (after a split)
  * still enters, as frozen counts and flags of the part's earlier work.
  *
- * #669: the workspace now shows this part's own candidate revision, which the
- * cursor leaves out too. Every commit that moves it changes one of this part's
- * Ring sites as this view shows it, or the edition, so the cursor moves with
- * it. The exception is a write by a build without part revisions (a
- * rollback): every part then reads the session-wide revision, so a part may
- * read a higher number without seeing a change. Its next request is refused
- * as stale, and the panel re-reads on that refusal.
+ * #669: the workspace shows this part's own candidate revision, which the
+ * cursor leaves out too. When the build that commits writes per-part
+ * revisions, every commit that moves this part's number changes one of this
+ * part's Ring sites as this view shows it, or the edition, so the cursor moves
+ * with it. A commit by a build that does not write them (0.5.95 ships that
+ * write switch off, see CANDIDATE_PART_REVISION_WRITES) moves every part to
+ * the session-wide revision, so a part may read a higher number without its
+ * cursor moving. Once all instances compute the number the same way (0.5.95
+ * and later), that part's next request is refused as stale once and the panel
+ * re-reads on the refusal. Mixed with a build before 0.5.95, which checks the
+ * session-wide revision directly, that does not hold (risk review 669, S1).
  */
 function partCandidateCursorInput(candidates: DocumentSnapshot, groupId: string,
   vesselIds: readonly string[]): unknown {
