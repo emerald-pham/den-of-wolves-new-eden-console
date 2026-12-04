@@ -26,6 +26,12 @@ export default defineConfig({
           environment: 'node',
           include: ['tests/rules/**/*.test.ts'],
           testTimeout: 20_000,
+          // #530 N6: each file's beforeAll loads and compiles the full rules file in the
+          // emulator (initializeTestEnvironment). With native suites running, 8 of 10 files
+          // overran vitest's 10 s default before any test ran. Only the hooks (environment
+          // setup and seed writes, which assert nothing) get the longer budget; every test
+          // keeps testTimeout.
+          hookTimeout: 60_000,
         },
       },
       {
