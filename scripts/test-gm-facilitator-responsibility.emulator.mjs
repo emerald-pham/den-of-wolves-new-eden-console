@@ -23,10 +23,13 @@
 // GM_RESPONSIBILITY_WEBKIT_EXECUTABLE overrides the WebKit build.
 //
 // #672 N10: the browser facilitator's page records every alert it shows from
-// before the helper joins to the end of the leg. The helper joining moves the
-// session authority while the GM console reads the private amnesty record, so
-// the run fails if that outdated read raises the fleet-service-unavailable
-// notice or the amnesty panel's alert, or if anything covers Pick up.
+// before it joins as GM to the end of the leg. The runner holds the GM
+// console's first private amnesty read in flight while the helper joins and
+// claims GM, so the reply arrives after the session authority moved. The run
+// fails if that outdated read raises the fleet-service-unavailable notice or
+// the amnesty panel's alert, if the console does not read the record again,
+// or if anything covers Pick up. Disclosed: holding that one request is a
+// runner-side delay; the request and its reply are otherwise unchanged.
 //
 // Disclosed shortcuts: the local GM access grant over HTTP for the HTTP
 // facilitators (scripts/local-gm-access.mjs). The runner writes no game
@@ -219,6 +222,21 @@ if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) 
       await facilitator.page.goto(`${app.url}/#/console`);
       await facilitator.page.addInitScript(recordAlerts);
       await facilitator.page.evaluate(recordAlerts);
+      // #672 N10: hold the console's first amnesty read until the helper has joined and claimed GM.
+      let amnestyReads = 0;
+      let releaseAmnestyRead;
+      const amnestyReadReleased = new Promise((resolve) => { releaseAmnestyRead = resolve; });
+      let amnestyReadHeld;
+      const amnestyReadInFlight = new Promise((resolve) => { amnestyReadHeld = resolve; });
+      await facilitator.page.route('**/getWolfAmnestyView', async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        amnestyReads += 1;
+        if (amnestyReads === 1) {
+          amnestyReadHeld();
+          await amnestyReadReleased;
+        }
+        return route.continue();
+      });
       await facilitator.page.getByRole('button', { name: /settings/i }).first().click();
       await facilitator.page.getByRole('button', { name: 'Authorize local emulator GM' }).click();
       await facilitator.page.getByText('GM access remains authorized on this device', { exact: false }).waitFor();
@@ -227,18 +245,31 @@ if (await enterReconnectRow({ script, kind: 'gm-facilitator-responsibility' })) 
       await facilitator.page.locator('#gm-instance-name').fill('Browser facilitator');
       await facilitator.page.getByRole('button', { name: 'Join as GM' }).click();
       await facilitator.until('browser facilitator joined', (s) => s.role === 'gm' && s.connection === 'live');
+      const page = facilitator.page;
+      await page.goto(`${app.url}/#/gm`);
+      await Promise.race([amnestyReadInFlight, new Promise((_, reject) =>
+        setTimeout(() => reject(new Error(`${engine}: the GM console never read the amnesty record.`)), 60_000))]);
       const helper = await actor();
       await grant(helper);
       ok(await call(helper, 'joinSession', { joinCode: uiCreated.session.joinCode, displayName: 'Helper' }), `${engine}: helper join`);
       ok(await call(helper, 'claimGmInstance', { sessionId: uiSessionId, instanceId: 'helper', name: 'Helper',
         deviceLabel: '#672 HTTP proof' }), `${engine}: helper claim`);
 
-      const page = facilitator.page;
-      await page.goto(`${app.url}/#/gm`);
       const instances = page.getByRole('region', { name: 'GM instances' });
       const helperBoard = instances.getByLabel('Helper facilitator responsibilities');
       const ownBoard = instances.getByLabel('Browser facilitator facilitator responsibilities');
       await helperBoard.getByText('MAIN FACILITATOR // AVAILABLE').waitFor({ timeout: 60_000 });
+      releaseAmnestyRead();
+      // The console reads the record again (or the panel settles) once the outdated reply is set aside.
+      await page.getByRole('region', { name: 'Facilitator amnesty ruling' })
+        .getByText('No current amnesty offer needs a ruling.').waitFor({ timeout: 30_000 });
+      // The panel's re-read budget is 750 ms; give the notice and any re-read time to appear.
+      await page.waitForTimeout(1_500);
+      const joinAlerts = await page.evaluate(() => window.__dowAlerts ?? null);
+      assert.deepEqual((joinAlerts ?? []).filter((alert) => OUTDATED_READ_ALERT.test(alert.text)), [],
+        `${engine}: the helper joining during the amnesty read raises no outdated-read notice.`);
+      assert.ok(amnestyReads >= 2, `${engine}: the console read the amnesty record again (${amnestyReads} reads).`);
+      evidence.amnestyReads = { ...(evidence.amnestyReads ?? {}), [engine]: amnestyReads };
       await ownBoard.getByText('MAIN FACILITATOR // HELD').waitFor();
       // Share in the real shell first (restored after #672's lane review S3), then hand off.
       const share = instances.getByRole('button', { name: 'Share main facilitator', exact: true });
