@@ -4330,7 +4330,9 @@ export function subscribeSessionState(
   // ends that listener (#670). A player who joined in the lobby, or is being
   // re-roled, would then never see the brief dealt later. Listen again only
   // when the server's player projection carries a different assignment than
-  // the one the listener was refused under, so a refusal cannot loop.
+  // the one the listener was refused under, so a refusal cannot loop. A
+  // restarted listen is refused under the assignment it started for, so a
+  // refusal that arrives after a newer assignment listens once more.
   let unsubscribeRoleBrief: Unsubscribe = () => undefined;
   let roleBriefListenerGeneration = 0;
   let roleBriefListenerBroken = false;
@@ -4339,6 +4341,9 @@ export function subscribeSessionState(
   const startRoleBriefListener = (): Unsubscribe => {
     unsubscribeRoleBrief();
     const generation = ++roleBriefListenerGeneration;
+    // The first listen starts before any player snapshot; it keeps the
+    // assignment current when its refusal arrives.
+    const listenAssignment = currentRoleBriefAssignment;
     roleBriefListenerBroken = false;
     unsubscribeRoleBrief = onSnapshot(
       doc(database, `sessions/${sessionId}/roleBriefs/${uid}`),
@@ -4356,10 +4361,13 @@ export function subscribeSessionState(
             generation !== roleBriefListenerGeneration) return;
         if (error.code === 'permission-denied' || error.code === 'not-found') {
           roleBriefListenerBroken = true;
-          roleBriefRefusedAssignment = currentRoleBriefAssignment;
+          roleBriefRefusedAssignment = listenAssignment ?? currentRoleBriefAssignment;
           handlers.onRoleBrief?.(null);
           // A restarted listener's refusal is the expected "not dealt yet".
-          if (generation > 1) return;
+          if (generation > 1) {
+            if (roleBriefRefusedAssignment !== currentRoleBriefAssignment) startRoleBriefListener();
+            return;
+          }
         }
         onError();
       },
