@@ -147,8 +147,17 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.deepEqual((await session.get()).get('missionCraftCommitments'), {});
       assert.equal((await missionRef.get()).get('status'), 'complete');
       assert.equal((await db.doc(`sessions/${id}/serverState/missionRewardDeliveries/receipts/${missionId}`).get()).exists, true);
+      // #623: the delivery wrote the AEGIS's food and water, so it advanced the
+      // AEGIS's action revision. The request held at revision 0 is now stale
+      // and moves nothing; the facilitator re-issues it at the current revision.
+      const staleRetry = await moveShipToLocation.run(movementAfterResolution);
+      assert.equal(staleRetry.status, 'stale');
+      assert.equal((await navigationRef.get()).get('shipGalacticCoordinates.aegis'), initialCoordinates.aegis);
+      const releasedMovement = request('gm', { sessionId: id, instanceId: 'bridge',
+        requestId: 'host-movement-after-delivery', shipId: 'aegis', destination: '0000',
+        expectedRevision: staleRetry.currentRevision });
       const releasedMoves = await Promise.all([
-        moveShipToLocation.run(movementAfterResolution), moveShipToLocation.run(movementAfterResolution),
+        moveShipToLocation.run(releasedMovement), moveShipToLocation.run(releasedMovement),
       ]);
       assert.deepEqual(releasedMoves[0], releasedMoves[1]);
       assert.equal((await navigationRef.get()).get('shipGalacticCoordinates.aegis'), '0000');
