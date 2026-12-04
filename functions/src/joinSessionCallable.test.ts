@@ -1344,3 +1344,109 @@ it.each([
   expect(mock.committedWrites.get('sessions/s1/playerDiscoveries/u1')?.fields).toMatchObject({ groupId: 'fleet-1' });
   expect(mock.committedWrites.get('sessions/s1/playerDiscoveries/u1')?.fields).not.toHaveProperty('candidateReveals');
 });
+
+// #669 join review S1, added at review to pin J4 and J7 (guards, not red-first): a seated member rejoining a
+// split fleet appears once among the published members (J4), and an unsplit join keeps publishing the players
+// read before the join with the group read before it (J7).
+it.each([
+  ['Admin SDK-shaped snapshots', true],
+  ['plain snapshots with refs', false],
+])('keeps each part\'s own candidate reveals when a seated member rejoins a split fleet (%s)', async (_shape, adminShape) => {
+  const roles = [...recommendedRoleIds(12)];
+  const vessels = activeVesselIdsForRoles(roles);
+  const withRef = (fields: Record<string, unknown>, path: string) => adminShape
+    ? new AdminSdkShapedSnapshot(fields, path)
+    : { exists: true, id: path.split('/').at(-1)!, ref: { path }, data: () => fields, get: (field: string) => fields[field] };
+  const groups = [
+    { id: 'fleet-1', vesselIds: vessels.filter(id => id !== 'quellon'), memberUids: ['gm', 'u1', 'u2'] },
+    { id: 'fleet-2', vesselIds: ['quellon'], memberUids: ['u3'] },
+  ];
+  const players = [
+    { id: 'gm', fields: { role: 'gm', fleetGroupId: 'fleet-1' } },
+    { id: 'u1', fields: { role: 'player', fleetGroupId: 'fleet-1', seatId: null, assignedRoleId: 'admiral',
+      activeConsoleRoleId: null, connected: false, connectionGeneration: 1 } },
+    { id: 'u2', fields: { role: 'player', fleetGroupId: 'fleet-1', seatId: 'dione-engineer',
+      assignedRoleId: 'dione-engineer', activeConsoleRoleId: 'dione-engineer' } },
+    { id: 'u3', fields: { role: 'player', fleetGroupId: 'fleet-2', seatId: 'quellon-explorer',
+      assignedRoleId: 'quellon-explorer', activeConsoleRoleId: 'quellon-explorer' } },
+  ];
+  const history = (coordinate: string, code: 'O' | 'P', title: string) => ({ [coordinate]: { coordinate,
+    candidateDiscovery: { id: `arrival-${code}`, occurredAt: '2026-09-23T14:00:00.000Z', code, title, source: 'arrival' } } });
+  const session = { phase: 'active', activeRoleIds: roles, activeVesselIds: vessels, configurationLocked: true,
+    chartSelectionLocked: true, fleetPartitionRevision: 1, playerCount: 12, chartId: 'A', expansion: 'base' };
+  const navigation = { revision: 1, pursuitGroups: { 'fleet-1': 2, 'fleet-2': 2 },
+    shipGalacticCoordinates: Object.fromEntries(vessels.map(id => [id, id === 'quellon' ? '1413' : '0000'])),
+    systemHistory: { dione: history('0408', 'O', 'Deep Nebula'), quellon: history('4888', 'P', 'Ancient Space Station') } };
+  mock.get.mockImplementation(({ path }: { path: string }) => {
+    if (path === 'joinAttemptLimits/u1') return snapshot({}, false);
+    if (path === 'joinCodes/482109') return snapshot({ sessionId: 's1' });
+    if (path === 'sessions/s1') return { ...snapshot(session, true, 's1'), ref: { path } };
+    if (path === 'sessions/s1/players/u1') return withRef(players[1]!.fields, path);
+    if (path === 'sessions/s1/players') {
+      return snapshot({}, true, '', players.map(({ id, fields }) => withRef(fields, `sessions/s1/players/${id}`)));
+    }
+    if (path === 'sessions/s1/fleetGroups/fleet-1') return withRef(groups[0]!, path);
+    if (path === 'sessions/s1/fleetGroups') {
+      return snapshot({}, true, '', groups.map(group => withRef(group, `sessions/s1/fleetGroups/${group.id}`)));
+    }
+    if (path === 'sessions/s1/serverState/navigation') return { ...snapshot(navigation, true, 'navigation'), ref: { path } };
+    if (path === 'activeMemberships/u1' || path.endsWith('/wolfAttackState/current') || path.includes('/seats/')) return snapshot({}, false);
+    if (path === 'sessions/s1/serverState/voyage33Movement') return snapshot({}, false);
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
+    throw new Error(`Unexpected read: ${path}`);
+  });
+
+  await expect(joinSession.run(request('482109'))).resolves.toMatchObject({ player: { uid: 'u1' } });
+  const reveals = (uid: string) => mock.committedWrites.get(`sessions/s1/playerDiscoveries/${uid}`)?.fields.candidateReveals;
+  expect({ u1: reveals('u1'), u2: reveals('u2'), u3: reveals('u3') }).toEqual({
+    u1: [{ code: 'O', title: 'Deep Nebula' }],
+    u2: [{ code: 'O', title: 'Deep Nebula' }],
+    u3: [{ code: 'P', title: 'Ancient Space Station' }],
+  });
+});
+
+it.each([
+  ['Admin SDK-shaped snapshots', true],
+  ['plain snapshots with refs', false],
+])('keeps the whole fleet\'s candidate reveals for every member when a new browser joins an unsplit fleet (%s)', async (_shape, adminShape) => {
+  const roles = [...recommendedRoleIds(12)];
+  const vessels = activeVesselIdsForRoles(roles);
+  const withRef = (fields: Record<string, unknown>, path: string) => adminShape
+    ? new AdminSdkShapedSnapshot(fields, path)
+    : { exists: true, id: path.split('/').at(-1)!, ref: { path }, data: () => fields, get: (field: string) => fields[field] };
+  const group = { id: 'fleet-1', vesselIds: [...vessels], memberUids: ['gm', 'u2', 'u3'] };
+  const players = [
+    { id: 'gm', fields: { role: 'gm', fleetGroupId: 'fleet-1' } },
+    { id: 'u2', fields: { role: 'player', fleetGroupId: 'fleet-1', seatId: 'dione-engineer',
+      assignedRoleId: 'dione-engineer', activeConsoleRoleId: 'dione-engineer' } },
+    { id: 'u3', fields: { role: 'player', fleetGroupId: 'fleet-1', seatId: 'quellon-explorer',
+      assignedRoleId: 'quellon-explorer', activeConsoleRoleId: 'quellon-explorer' } },
+  ];
+  const history = (coordinate: string, code: 'O' | 'P', title: string) => ({ [coordinate]: { coordinate,
+    candidateDiscovery: { id: `arrival-${code}`, occurredAt: '2026-09-23T14:00:00.000Z', code, title, source: 'arrival' } } });
+  const session = { phase: 'active', activeRoleIds: roles, activeVesselIds: vessels, configurationLocked: true,
+    chartSelectionLocked: true, playerCount: 12, chartId: 'A', expansion: 'base' };
+  const navigation = { revision: 1, pursuitGroups: { 'fleet-1': 2 },
+    shipGalacticCoordinates: Object.fromEntries(vessels.map(id => [id, '0000'])),
+    systemHistory: { dione: history('0408', 'O', 'Deep Nebula'), quellon: history('4888', 'P', 'Ancient Space Station') } };
+  mock.get.mockImplementation(({ path }: { path: string }) => {
+    if (path === 'joinAttemptLimits/u1') return snapshot({}, false);
+    if (path === 'joinCodes/482109') return snapshot({ sessionId: 's1' });
+    if (path === 'sessions/s1') return { ...snapshot(session, true, 's1'), ref: { path } };
+    if (path === 'sessions/s1/players/u1') return snapshot({}, false, 'u1');
+    if (path === 'sessions/s1/players') {
+      return snapshot({}, true, '', players.map(({ id, fields }) => withRef(fields, `sessions/s1/players/${id}`)));
+    }
+    if (path === 'sessions/s1/fleetGroups/fleet-1') return withRef(group, path);
+    if (path === 'sessions/s1/serverState/navigation') return { ...snapshot(navigation, true, 'navigation'), ref: { path } };
+    if (path === 'activeMemberships/u1' || path.endsWith('/wolfAttackState/current') || path.includes('/seats/')) return snapshot({}, false);
+    if (path === 'sessions/s1/serverState/voyage33Movement') return snapshot({}, false);
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
+    throw new Error(`Unexpected read: ${path}`);
+  });
+
+  await expect(joinSession.run(request('482109'))).resolves.toMatchObject({ player: { uid: 'u1' } });
+  const reveals = (uid: string) => mock.committedWrites.get(`sessions/s1/playerDiscoveries/${uid}`)?.fields.candidateReveals;
+  const both = [{ code: 'O', title: 'Deep Nebula' }, { code: 'P', title: 'Ancient Space Station' }];
+  expect({ u1: reveals('u1'), u2: reveals('u2'), u3: reveals('u3') }).toEqual({ u1: both, u2: both, u3: both });
+});
