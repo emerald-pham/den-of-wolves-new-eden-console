@@ -40963,8 +40963,11 @@ async function withMissingSessionAsFacilitatorRefusal<T>(read: () => Promise<T>)
 /**
  * #620 (from batch C #630/#624): a verified facilitator repairs a crew member's
  * malformed escape record, which otherwise refuses every action that reads it.
- * The facilitator is checked before the record is read; the repair is one
- * write in this transaction, and a record that already reads is left alone.
+ * It also repairs a readable record on a re-roled crew member that names a
+ * ship other than the replacement role's ship (#620 N11). The facilitator is
+ * checked before the record is read; the repair is one write in this
+ * transaction, and a record that reads and belongs to the crew member's
+ * current role, or none, is left alone.
  * A facilitator recovery tool, it also runs during a ruling pause (review 8 N4).
  */
 export const repairCrewEscapeRecord = onCall<{
