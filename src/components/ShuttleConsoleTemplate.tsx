@@ -70,8 +70,12 @@ interface Props {
   readonly returnTo?: {
     readonly to: string;
     readonly label: string;
-    readonly onClick?: (() => void) | undefined;
-    readonly busy?: boolean | undefined;
+  } | undefined;
+  /** A control that gives up the console's station, kept apart from the return. */
+  readonly release?: {
+    readonly label: string;
+    readonly onClick: () => void;
+    readonly busy: boolean;
   } | undefined;
 }
 
@@ -86,6 +90,7 @@ export default function ShuttleConsoleTemplate({
   controlPreview,
   permissionedDismantling,
   returnTo,
+  release,
 }: Props) {
   const instrumentsRail = useScrollableTabStop<HTMLElement>();
   const host = SHIPS.find((ship) => ship.id === docking?.shipId);
@@ -106,19 +111,20 @@ export default function ShuttleConsoleTemplate({
     >
       {shuttle.mark && <div className="shuttle-console__mark" aria-hidden="true">{shuttle.mark}</div>}
       <section className="ship-console__identity" aria-labelledby="shuttle-name">
-        {returnTo && (!controlPreview && returnTo.onClick ? (
-          <button
-            className="ship-console__back cic-text-button"
-            type="button"
-            aria-label={returnTo.label}
-            disabled={returnTo.busy}
-            onClick={returnTo.onClick}
-          >
-            {returnTo.label}
-          </button>
-        ) : (
+        {returnTo && (
           <Link className="ship-console__back cic-text-button" to={returnTo.to} aria-label={returnTo.label}>{returnTo.label}</Link>
-        ))}
+        )}
+        {release && !controlPreview && (
+          <button
+            className="ship-console__back ship-console__release cic-text-button"
+            type="button"
+            aria-label={release.label}
+            disabled={release.busy}
+            onClick={release.onClick}
+          >
+            {release.label}
+          </button>
+        )}
         {canLeave && (
           <Link className="ship-console__back cic-text-button" to="/console" aria-label="Leave shuttle">Leave shuttle</Link>
         )}
