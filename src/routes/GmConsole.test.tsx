@@ -5429,6 +5429,28 @@ it('keeps optional GM lane sharing and handoff visible without making a second G
   }));
 });
 
+// #672 review S3: a lane no live facilitator holds can be picked up from this console; a lane another
+// live facilitator holds offers no pickup, because only its holder may share or hand it off.
+it('offers to pick up a facilitator lane no live facilitator holds, and only that lane', async () => {
+  const user = userEvent.setup();
+  useSessionStore.getState().setGmInstance({ ...local, responsibilities: [] });
+  streamInstances([
+    { ...local, responsibilities: [] },
+    { ...other, responsibilities: ['assistant'] },
+  ]);
+  vi.mocked(setFacilitatorResponsibility).mockResolvedValue('applied');
+  renderConsole();
+
+  expect(await screen.findByText('Tablet')).toBeInTheDocument();
+  const pickUpMain = screen.getByRole('button', { name: 'Pick up main facilitator' });
+  expect(screen.queryByRole('button', { name: 'Pick up assistant facilitator' })).not.toBeInTheDocument();
+
+  await user.click(pickUpMain);
+  expect(setFacilitatorResponsibility).toHaveBeenCalledWith({
+    responsibility: 'main', mode: 'share', targetInstanceId: local.id,
+  });
+});
+
 it('shows one facilitator the complete current setup queue without requiring another GM', async () => {
   const activeSession = useSessionStore.getState().session;
   if (!activeSession) throw new Error('Expected the test session.');

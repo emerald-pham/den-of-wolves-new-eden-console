@@ -5450,13 +5450,14 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 {instances.map((instance) => {
                   const own = instance.id === local.id;
                   const otherInstance = instances.find((candidate) => candidate.id !== instance.id);
-                  const normalizedResponsibilities = instance.responsibilities?.length
-                    ? instance.responsibilities
-                    : instances.length === 1 && instance.responsibility
+                  const lanesOf = (candidate: typeof instance) => candidate.responsibilities?.length
+                    ? candidate.responsibilities
+                    : instances.length === 1 && candidate.responsibility
                       ? ['main', 'assistant'] as const
-                      : instance.responsibility
-                        ? [instance.responsibility]
+                      : candidate.responsibility
+                        ? [candidate.responsibility]
                         : [];
+                  const normalizedResponsibilities = lanesOf(instance);
                   return (
                     <li className="gm-instance cic-frame" key={instance.id}>
                       <div>
@@ -5469,6 +5470,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                               ? 'MAIN FACILITATOR'
                               : 'ASSISTANT FACILITATOR';
                             const held = normalizedResponsibilities.includes(responsibility);
+                            // A lane no live facilitator holds can be picked up (#672).
+                            const unheld = !instances.some((candidate) => lanesOf(candidate).includes(responsibility));
                             return (
                               <div className="gm-responsibility-lane" key={responsibility}>
                                 <span className={held ? 'gm-responsibility-lane__held' : undefined}>
@@ -5502,6 +5505,19 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                                       )}
                                     >
                                       Drop {responsibility} facilitator
+                                    </button>
+                                  </div>
+                                )}
+                                {own && unheld && (
+                                  <div className="gm-responsibility-actions">
+                                    <button
+                                      className="cic-action-button"
+                                      type="button"
+                                      onClick={() => void changeFacilitatorResponsibility(
+                                        responsibility, 'share', instance.id,
+                                      )}
+                                    >
+                                      Pick up {responsibility} facilitator
                                     </button>
                                   </div>
                                 )}
