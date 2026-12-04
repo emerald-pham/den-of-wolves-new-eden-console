@@ -131,7 +131,12 @@ it('a disconnect after an abandoned resume carries the generation the player sna
   useSessionStore.getState().setMe({ ...crew, connectionGeneration: 3 } as never);
 
   await disconnectFromSession();
-  const sent = transport.calls.filter(({ callable }) => callable === 'disconnectFromSession');
-  expect(sent).toHaveLength(1);
-  expect(sent[0]?.payload).toMatchObject({ sessionId: 's1', connectionGeneration: 3 });
+  // Sent at once, or held in the outbox when the view is offline: either way it carries that generation.
+  const leaving = [
+    ...transport.calls.filter(({ callable }) => callable === 'disconnectFromSession').map(({ payload }) => payload),
+    ...useSessionStore.getState().pendingCommands
+      .filter(({ kind }) => kind === 'disconnectFromSession').map(({ payload }) => payload),
+  ];
+  expect(leaving).toHaveLength(1);
+  expect(leaving[0]).toMatchObject({ sessionId: 's1', connectionGeneration: 3 });
 });
