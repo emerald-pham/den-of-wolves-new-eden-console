@@ -328,6 +328,38 @@ describe('role-private brief boundary', () => {
     await assertFails(getDoc(doc(as('alice'), `${SESSION}/roleBriefs/alice`)));
   });
 
+  // #670 pins today's behaviour: an own brief that does not exist yet is
+  // refused rather than read as absent, so the client must listen again when
+  // the assignment arrives. Dealing it never opens another player's brief.
+  it('refuses reading your own brief before it exists, and never opens another player\'s brief', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, `${SESSION}/players/lobby`), {
+        uid: 'lobby', role: 'player', displayName: 'Lobby', seatId: null,
+        fleetGroupId: 'fleet-1', connected: true,
+      });
+      await deleteDoc(doc(db, `${SESSION}/roleBriefs/alice`));
+    });
+    // Joined in the lobby, before casting: no assignment and no brief.
+    await assertFails(getDoc(doc(as('lobby'), `${SESSION}/roleBriefs/lobby`)));
+    // Assigned, but the brief document is absent.
+    await assertFails(getDoc(doc(as('alice'), `${SESSION}/roleBriefs/alice`)));
+
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, `${SESSION}/players/lobby`), { assignedRoleId: 'shepherd-scientist' });
+      await setDoc(doc(db, `${SESSION}/roleBriefs/lobby`), {
+        type: 'role-brief', sessionId: 's1', assignmentUid: 'lobby', visibleToUids: ['lobby'],
+        roleId: 'shepherd-scientist', roleName: 'Scientist', vesselName: 'Shepherd',
+        text: 'Study the fleet.', commonRules: 'Keep this private.', setupRevision: 1,
+      });
+    });
+    await assertSucceeds(getDoc(doc(as('lobby'), `${SESSION}/roleBriefs/lobby`)));
+    await assertFails(getDoc(doc(as('lobby'), `${SESSION}/roleBriefs/bob`)));
+    await assertFails(getDoc(doc(as('press'), `${SESSION}/roleBriefs/lobby`)));
+    await assertFails(getDoc(doc(as('alice'), `${SESSION}/roleBriefs/lobby`)));
+  });
+
   it('denies listing and every client write for role briefs', async () => {
     await assertFails(getDocs(collection(as('alice'), `${SESSION}/roleBriefs`)));
     const own = doc(as('alice'), `${SESSION}/roleBriefs/alice`);
