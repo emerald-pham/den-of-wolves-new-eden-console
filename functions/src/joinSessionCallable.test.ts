@@ -1282,10 +1282,11 @@ class AdminSdkShapedSnapshot {
   get(field: string) { return this.#fields[field]; }
 }
 
-// #669 review S1: a new browser joining a split fleet is added to the AEGIS's part. Every member, the
-// joiner included, keeps exactly the candidates their own part found (chart A: the Dione's Deep Nebula
-// for the AEGIS's part, the Quellon's Ancient Space Station for the other), and no one gains another
-// part's. Run with the Admin SDK's snapshot shape and with plain snapshots that carry a `ref`.
+// #669 review S1: a new browser joining a split fleet is added to the AEGIS's part. Every member keeps
+// exactly the candidates their own part found (chart A: the Dione's Deep Nebula for the AEGIS's part, the
+// Quellon's Ancient Space Station for the other), and no one gains another part's. The joiner awaits a
+// role with only its own knowledge (#646), so it is shown no candidates at all. Run with the Admin SDK's
+// snapshot shape and with plain snapshots that carry a `ref`.
 it.each([
   ['Admin SDK-shaped snapshots', true],
   ['plain snapshots with refs', false],
@@ -1301,14 +1302,17 @@ it.each([
   ];
   const players = [
     { id: 'gm', fields: { role: 'gm', fleetGroupId: 'fleet-1' } },
-    { id: 'u2', fields: { role: 'player', fleetGroupId: 'fleet-1', seatId: null, activeConsoleRoleId: null } },
-    { id: 'u3', fields: { role: 'player', fleetGroupId: 'fleet-2', seatId: null, activeConsoleRoleId: null } },
+    { id: 'u2', fields: { role: 'player', fleetGroupId: 'fleet-1', seatId: 'dione-engineer',
+      assignedRoleId: 'dione-engineer', activeConsoleRoleId: 'dione-engineer' } },
+    { id: 'u3', fields: { role: 'player', fleetGroupId: 'fleet-2', seatId: 'quellon-explorer',
+      assignedRoleId: 'quellon-explorer', activeConsoleRoleId: 'quellon-explorer' } },
   ];
   const history = (coordinate: string, code: 'O' | 'P', title: string) => ({ [coordinate]: { coordinate,
     candidateDiscovery: { id: `arrival-${code}`, occurredAt: '2026-09-23T14:00:00.000Z', code, title, source: 'arrival' } } });
   const session = { phase: 'active', activeRoleIds: roles, activeVesselIds: vessels, configurationLocked: true,
     chartSelectionLocked: true, fleetPartitionRevision: 1, playerCount: 12, chartId: 'A', expansion: 'base' };
-  const navigation = { revision: 1, shipGalacticCoordinates: Object.fromEntries(vessels.map(id => [id, '0000'])),
+  const navigation = { revision: 1, pursuitGroups: { 'fleet-1': 2, 'fleet-2': 2 },
+    shipGalacticCoordinates: Object.fromEntries(vessels.map(id => [id, id === 'quellon' ? '1413' : '0000'])),
     systemHistory: { dione: history('0408', 'O', 'Deep Nebula'), quellon: history('4888', 'P', 'Ancient Space Station') } };
   mock.get.mockImplementation(({ path }: { path: string }) => {
     if (path === 'joinAttemptLimits/u1') return snapshot({}, false);
@@ -1333,8 +1337,10 @@ it.each([
 
   const reveals = (uid: string) => mock.committedWrites.get(`sessions/s1/playerDiscoveries/${uid}`)?.fields.candidateReveals;
   expect({ u1: reveals('u1'), u2: reveals('u2'), u3: reveals('u3') }).toEqual({
-    u1: [{ code: 'O', title: 'Deep Nebula' }],
+    u1: undefined,
     u2: [{ code: 'O', title: 'Deep Nebula' }],
     u3: [{ code: 'P', title: 'Ancient Space Station' }],
   });
+  expect(mock.committedWrites.get('sessions/s1/playerDiscoveries/u1')?.fields).toMatchObject({ groupId: 'fleet-1' });
+  expect(mock.committedWrites.get('sessions/s1/playerDiscoveries/u1')?.fields).not.toHaveProperty('candidateReveals');
 });
