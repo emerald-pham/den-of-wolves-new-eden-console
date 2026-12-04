@@ -497,6 +497,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const serverRoleIds = knownRoleIds(activeRoleIds);
   const normalizedServerRoleIds = normalizeRoleDraft(serverRoleIds);
   const me = useSessionStore((state) => state.me);
+  const seats = useSessionStore((state) => state.seats);
   const local = useSessionStore((state) => state.gmInstance);
   const isGm = useSessionStore(selectIsGm);
   const pendingCommands = useSessionStore((state) => state.pendingCommands);
@@ -3308,6 +3309,10 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 const holder = allPlayers.find((player) => player.role === 'player' && !player.replacementRoleId &&
                   (player.assignedRoleId ?? player.seatId) === operatorRole);
                 if (!holder) return null;
+                // The server stops waiting once it opened the seat of an operator whose lease lapsed (596-A3).
+                const seat = seats.find((candidate) => candidate.id === operatorRole);
+                if (seat && !isCurrentActivePlayer(holder, clock) &&
+                    !(seat.status === 'claimed' && seat.holderUid === holder.uid)) return null;
                 const name = normalizeDisplayName(holder.displayName) || 'Assigned player';
                 const dice = wolfAttackState.pendingAegisBoardingReroll.lockedDice;
                 const presence = !isCurrentActivePlayer(holder, clock) ? 'offline'
