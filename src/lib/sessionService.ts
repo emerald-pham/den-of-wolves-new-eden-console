@@ -1628,9 +1628,11 @@ export interface ConnectAttemptOptions {
    * went unanswered for `RESUME_REPLY_WAIT_MS`, so the resume is still
    * outstanding even if the listeners have already returned the view live
    * (#666 S3). Only an accepted resume reclaims the seat and releases the
-   * outbox.
+   * outbox. `'unanswered'` means the call was abandoned and may still be open
+   * on the server, so the app backs its retry off; `'failed'` leaves no call
+   * open.
    */
-  readonly onResumeUnresolved?: () => void;
+  readonly onResumeUnresolved?: (reason: ResumeUnresolvedReason) => void;
 }
 
 /**
@@ -1640,6 +1642,8 @@ export interface ConnectAttemptOptions {
  * stays held. The member feed gives a stalled read the same 15 s.
  */
 export const RESUME_REPLY_WAIT_MS = 15_000;
+
+export type ResumeUnresolvedReason = 'failed' | 'unanswered';
 
 /** The resume reply did not arrive within `RESUME_REPLY_WAIT_MS`. */
 class ResumeUnansweredError extends Error {
@@ -1656,10 +1660,10 @@ export async function connectAutomatically({
 }: ConnectAttemptOptions = {}): Promise<void> {
   const outcome = await connectWithRetryPolicy(true);
   if (outcome === 'accepted') onResumeAccepted?.();
-  else if (outcome === 'unresolved') onResumeUnresolved?.();
+  else if (outcome === 'failed' || outcome === 'unanswered') onResumeUnresolved?.(outcome);
 }
 
-type ConnectOutcome = 'accepted' | 'unresolved' | 'ended';
+type ConnectOutcome = 'accepted' | ResumeUnresolvedReason | 'ended';
 
 async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<ConnectOutcome> {
   const requestGeneration = ++latestConnectAttemptGeneration;
@@ -1762,7 +1766,8 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
       isRateLimitedCommandError(cause) &&
       rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause)
     ) store.setCommunicationError(interception(cause));
-    return attemptedSessionId === undefined ? 'ended' : 'unresolved';
+    if (attemptedSessionId === undefined) return 'ended';
+    return cause instanceof ResumeUnansweredError ? 'unanswered' : 'failed';
   }
 }
 

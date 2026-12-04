@@ -463,12 +463,13 @@ function AppRuntime() {
     // not the listeners turn the light green, at the slower
     // OUTSTANDING_RESUME_RETRY_MS pace so a rate-limited resume is not
     // hammered; listener flicker alone does not schedule another resume.
-    // Attempts that go unresolved back that pace off to 16, 32, then 64 s,
+    // Attempts that go unanswered back that pace off to 16, 32, then 64 s,
     // because an abandoned resume may still be queued on the shared session
-    // document; an accepted resume resets it (#666 bounded-resume review S1).
+    // document; a fast failure leaves no call open and keeps the pace. An
+    // accepted resume resets it (#666 bounded-resume review S1).
     let resumeOutstanding = false;
     let lastReconnectAt = 0;
-    let unresolvedStreak = 0;
+    let unansweredStreak = 0;
     let retryPaceMs = OUTSTANDING_RESUME_RETRY_MS;
     // Closed history is read-only (client review finding 2): no presence
     // renewal, no GM reconcile, and no resume once the server returned it.
@@ -494,12 +495,16 @@ function AppRuntime() {
       lastReconnectAt = Date.now();
       let resumeAccepted = false;
       let resumeUnresolved = false;
+      let resumeUnanswered = false;
       await connectAutomatically({
         onResumeAccepted: () => {
           resumeAccepted = true;
           lastResumeAcceptedAt = Date.now();
         },
-        onResumeUnresolved: () => { resumeUnresolved = true; },
+        onResumeUnresolved: (reason) => {
+          resumeUnresolved = true;
+          resumeUnanswered = reason === 'unanswered';
+        },
       });
       const state = useSessionStore.getState();
       // An accepted resume ends the retry even if a listener reports a cached
@@ -508,9 +513,9 @@ function AppRuntime() {
       // live: the attempt no longer marks that view offline (#666 S3).
       resumeOutstanding = state.session !== null && !resumeAccepted &&
         (resumeUnresolved || !selectHasLiveServerSnapshot(state));
-      if (resumeAccepted || state.session === null) unresolvedStreak = 0;
-      else if (resumeUnresolved) unresolvedStreak += 1;
-      retryPaceMs = outstandingResumeRetryDelayMs(unresolvedStreak, Math.random());
+      if (resumeAccepted || state.session === null) unansweredStreak = 0;
+      else if (resumeUnanswered) unansweredStreak += 1;
+      retryPaceMs = outstandingResumeRetryDelayMs(unansweredStreak, Math.random());
     };
     const stopVersionMonitor = startVersionUpgradeMonitor({
       reconnect: () => run(reconnect),
