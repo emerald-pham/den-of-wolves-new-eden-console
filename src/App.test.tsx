@@ -1359,10 +1359,11 @@ describe('App', () => {
     vi.mocked(connectAutomatically).mockClear().mockImplementation(async (options) => {
       starts.push(Date.now());
       await Promise.resolve();
-      const callbacks = options as { onResumeAccepted?: () => void; onResumeUnresolved?: () => void } | undefined;
-      // Four unresolved attempts, then an accepted one, then unresolved again.
+      const callbacks = options as { onResumeAccepted?: () => void;
+        onResumeUnresolved?: (reason: 'failed' | 'unanswered') => void } | undefined;
+      // Four unanswered attempts, then an accepted one, then unanswered again.
       if (starts.length === 5) callbacks?.onResumeAccepted?.();
-      else callbacks?.onResumeUnresolved?.();
+      else callbacks?.onResumeUnresolved?.('unanswered');
     });
     try {
       render(<App />);

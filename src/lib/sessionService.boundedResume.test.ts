@@ -50,10 +50,10 @@ afterEach(() => {
 });
 
 function startTabReturn() {
-  const seen = { accepted: 0, unresolved: 0, settled: false };
+  const seen = { accepted: 0, unresolved: 0, settled: false, reasons: [] as unknown[] };
   const options = {
     onResumeAccepted: () => { seen.accepted += 1; },
-    onResumeUnresolved: () => { seen.unresolved += 1; },
+    onResumeUnresolved: (reason?: unknown) => { seen.unresolved += 1; seen.reasons.push(reason); },
   };
   const attempt = connectAutomatically(options).then(() => { seen.settled = true; });
   return { attempt, seen };
@@ -81,6 +81,8 @@ it('a resume that never answers ends the held Reconnecting view at 15 s, offline
   expect(after.connection).toBe('offline');
   expect(selectResumingLiveView(after)).toBe(false);
   expect(seen).toMatchObject({ accepted: 0, unresolved: 1 });
+  // An unanswered call may still be open on the server: the app backs its retry off (#666 bounded-resume review S1).
+  expect(seen.reasons).toEqual(['unanswered']);
 
   // The reply that arrives after the client gave up belongs to an abandoned attempt: it does not promote
   // the view, and the paced retry, not this reply, reports the resume accepted.
@@ -102,6 +104,7 @@ it('a resume that never answers does not set offline a view the listener already
   expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
   // Listener freshness is not a resume: the seat reclaim and the outbox still need an accepted reply.
   expect(seen).toMatchObject({ accepted: 0, unresolved: 1 });
+  expect(seen.reasons).toEqual(['unanswered']);
 
   // The SDK's own 70 s deadline fires much later. It is the abandoned attempt's failure, not the view's.
   await vi.advanceTimersByTimeAsync(55_000);
@@ -120,6 +123,8 @@ it('a resume that fails fast after the listener returned the view live leaves it
   expect(seen.settled).toBe(true);
   expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
   expect(seen).toMatchObject({ accepted: 0, unresolved: 1 });
+  // A fast failure leaves no call open, so it does not back the retry off (#666 bounded-resume review S1).
+  expect(seen.reasons).toEqual(['failed']);
 });
 
 // Guard, not red: it passes before the fix too. A resume the client gave up on may still apply on the server
