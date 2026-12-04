@@ -310,3 +310,298 @@ it('ignores the refusal of a heartbeat sent before the resume was accepted', asy
   expect(stationLossServer.callsTo('resumeSession')).toHaveLength(1);
   expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
 }, 30_000);
+
+// #666 bounded-resume re-check BF1: after resumes went unanswered, the retry is
+// backed off to 16, 32, then 64 s. When the network returns after a silent
+// outage longer than the presence lease, only a resume brings the view back,
+// so the first answer from the server (a refused heartbeat, or a denied
+// listener) starts one resume at the next tick instead of waiting out that
+// pace. A server that keeps answering heartbeats while resumes go unanswered
+// (the slow-resume case the back-off exists for) still gets the paced retry.
+const unavailable = () => Object.assign(new Error('backend unreachable'), { code: 'functions/unavailable' });
+const reconnectFirst = () =>
+  Object.assign(new Error('Reconnect to the session first.'), { code: 'functions/permission-denied' });
+
+async function silentOutage(id: string, { heldHeartbeats = false } = {}) {
+  let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+  vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
+    handlers = next;
+    return vi.fn();
+  });
+  stationLossServer.reset();
+  const own = { ...scientistSession, id };
+  const ownMember = { ...returningScientist, sessionId: id };
+  stationLossServer.resumeReply = { session: own, player: ownMember };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  const accept = stationLossServer.handlers.resumeSession!;
+  const resumeStarts: number[] = [];
+  const server = { reachable: false, resume: 'accept' as 'accept' | 'refuse' | 'hang' };
+  // While the server is unreachable a resume hangs (the client stops waiting at
+  // 15 s) and a heartbeat fails without a reply.
+  stationLossServer.handlers.resumeSession = (data) => {
+    resumeStarts.push(Date.now());
+    if (!server.reachable || server.resume === 'hang') return new Promise(() => undefined);
+    if (server.resume === 'refuse') throw reconnectFirst();
+    setTimeout(() => {
+      handlers?.onSessionFreshness?.(true);
+      handlers?.onPlayer?.(ownMember);
+      handlers?.onPlayerFreshness?.(true);
+    }, 50);
+    return accept(data);
+  };
+  // Held heartbeats get no reply until the network returns, when each is refused.
+  const held: (() => void)[] = [];
+  stationLossServer.handlers.refreshPresence = () => {
+    if (!server.reachable && heldHeartbeats) {
+      return new Promise((_resolve, reject) => { held.push(() => reject(reconnectFirst())); });
+    }
+    if (!server.reachable) throw unavailable();
+    throw reconnectFirst();
+  };
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  render(<App />);
+  // Three resumes go unanswered (at 0, 16 and 48 s); the next is paced for 112 s.
+  for (let second = 1; second <= 70; second += 1) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  }
+  expect(resumeStarts).toHaveLength(3);
+  return { handlers: () => handlers, server, resumeStarts, random, held };
+}
+
+it('starts one resume at the next tick when the first heartbeat after a silent outage is refused', async () => {
+  const outage = await silentOutage('bf1-heartbeat');
+  try {
+    outage.server.reachable = true;
+    const heartbeatsBefore = heartbeats().length;
+    let refusedAt: number | undefined;
+    for (let second = 1; second <= 40 && refusedAt === undefined; second += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      if (heartbeats().length > heartbeatsBefore) refusedAt = Date.now();
+    }
+    expect(refusedAt).toBeDefined();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+
+    expect(outage.resumeStarts).toHaveLength(4);
+    expect(outage.resumeStarts[3]! - refusedAt!).toBeLessThanOrEqual(2_000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
+  } finally {
+    outage.random.mockRestore();
+  }
+}, 30_000);
+
+it('starts one resume at the next tick when the listener is denied after a silent outage, and clears a removed member', async () => {
+  const outage = await silentOutage('bf1-listener');
+  try {
+    // The member was removed during the outage: the listener is denied and the resume refused.
+    outage.server.reachable = true;
+    outage.server.resume = 'refuse';
+    const deniedAt = Date.now();
+    act(() => outage.handlers()?.onError?.('denied'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+
+    expect(outage.resumeStarts).toHaveLength(4);
+    expect(outage.resumeStarts[3]! - deniedAt).toBeLessThanOrEqual(2_000);
+    expect(useSessionStore.getState().session).toBeNull();
+  } finally {
+    outage.random.mockRestore();
+  }
+}, 30_000);
+
+it('keeps the 16, 32 then 64 s pace while the server answers every heartbeat and resumes go unanswered', async () => {
+  let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+  vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
+    handlers = next;
+    return vi.fn();
+  });
+  stationLossServer.reset();
+  const own = { ...scientistSession, id: 'bf1-slow-resume' };
+  const ownMember = { ...returningScientist, sessionId: own.id };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  const resumeStarts: number[] = [];
+  stationLossServer.handlers.resumeSession = () => {
+    resumeStarts.push(Date.now());
+    return new Promise(() => undefined);
+  };
+  stationLossServer.handlers.refreshPresence = (data) => ({ sessionId: data.sessionId });
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  try {
+    render(<App />);
+    for (let second = 1; second <= 180; second += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      // The listeners stay live throughout.
+      if (second === 1) act(() => {
+        handlers?.onSessionFreshness?.(true);
+        handlers?.onPlayer?.(ownMember);
+        handlers?.onPlayerFreshness?.(true);
+      });
+    }
+    const gaps = resumeStarts.slice(1).map((at, index) => at - resumeStarts[index]!);
+    expect(gaps.slice(0, 3)).toHaveLength(3);
+    [16_000, 32_000, 64_000].forEach((pace, index) => {
+      expect(gaps[index]).toBeGreaterThanOrEqual(pace);
+      expect(gaps[index]).toBeLessThan(pace + 2_000);
+    });
+    expect(heartbeats().length).toBeGreaterThanOrEqual(15);
+  } finally {
+    random.mockRestore();
+  }
+}, 30_000);
+
+it('starts one resume at the next tick when a heartbeat held through a silent outage is answered at the return', async () => {
+  const outage = await silentOutage('bf1-held-heartbeat', { heldHeartbeats: true });
+  try {
+    // Only one heartbeat left the browser: it was still open at every later heartbeat.
+    expect(outage.held).toHaveLength(1);
+    outage.server.reachable = true;
+    const answeredAt = Date.now();
+    await act(async () => { outage.held.splice(0).forEach((refuse) => refuse()); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+
+    expect(outage.resumeStarts).toHaveLength(4);
+    expect(outage.resumeStarts[3]! - answeredAt).toBeLessThanOrEqual(2_000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
+  } finally {
+    outage.random.mockRestore();
+  }
+}, 30_000);
+
+it('starts one resume at the next tick when the listeners turn live again after a silent outage', async () => {
+  const outage = await silentOutage('bf1-live-snapshot');
+  try {
+    // The listeners hear from the server before any heartbeat does.
+    outage.server.reachable = true;
+    const liveAt = Date.now();
+    act(() => {
+      outage.handlers()?.onSessionFreshness?.(true);
+      outage.handlers()?.onPlayer?.({ ...returningScientist, sessionId: 'bf1-live-snapshot' });
+      outage.handlers()?.onPlayerFreshness?.(true);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+
+    expect(outage.resumeStarts).toHaveLength(4);
+    expect(outage.resumeStarts[3]! - liveAt).toBeLessThanOrEqual(2_000);
+  } finally {
+    outage.random.mockRestore();
+  }
+}, 30_000);
+
+it('keeps the backed-off pace after the resume started by the first answer also goes unanswered', async () => {
+  const outage = await silentOutage('bf1-streak-kept');
+  try {
+    // The server answers heartbeats again but still does not answer resumes.
+    outage.server.reachable = true;
+    outage.server.resume = 'hang';
+    stationLossServer.handlers.refreshPresence = (data) => ({ sessionId: data.sessionId });
+    for (let second = 1; second <= 12 && outage.resumeStarts.length < 4; second += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    }
+    expect(outage.resumeStarts).toHaveLength(4);
+    for (let second = 1; second <= 80; second += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    }
+
+    // One resume for the answer; the streak is kept, so the next waits the 64 s step.
+    expect(outage.resumeStarts).toHaveLength(5);
+    expect(outage.resumeStarts[4]! - outage.resumeStarts[3]!).toBeGreaterThanOrEqual(64_000);
+    expect(outage.resumeStarts[4]! - outage.resumeStarts[3]!).toBeLessThan(66_000);
+  } finally {
+    outage.random.mockRestore();
+  }
+}, 30_000);
+
+// The rendered BF1 check found this: the member read gives up after 15 s and reports a listener
+// error, which is no answer from the server. Through a silent outage it must not start a resume.
+it('keeps the backed-off pace through a silent outage in which the member read keeps failing', async () => {
+  let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+  vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
+    handlers = next;
+    return vi.fn();
+  });
+  stationLossServer.reset();
+  const own = { ...scientistSession, id: 'bf1-stalled-read' };
+  const ownMember = { ...returningScientist, sessionId: own.id };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  const resumeStarts: number[] = [];
+  stationLossServer.handlers.resumeSession = () => {
+    resumeStarts.push(Date.now());
+    return new Promise(() => undefined);
+  };
+  stationLossServer.handlers.refreshPresence = () => { throw unavailable(); };
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  try {
+    render(<App />);
+    for (let second = 1; second <= 120; second += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      if (second % 15 === 0) act(() => handlers?.onError?.());
+    }
+    const gaps = resumeStarts.slice(1).map((at, index) => at - resumeStarts[index]!);
+    expect(gaps).toHaveLength(3);
+    [16_000, 32_000, 64_000].forEach((pace, index) => {
+      expect(gaps[index]).toBeGreaterThanOrEqual(pace);
+      expect(gaps[index]).toBeLessThan(pace + 2_000);
+    });
+  } finally {
+    random.mockRestore();
+  }
+}, 30_000);
+
+// #666 BF1 re-check SR1: a server that stays reachable but is slow or overloaded can make a heartbeat
+// look like silence (still open at the next 10 s tick, or refused with a transient 503). Each answer
+// after that must not skip the back-off: at most one resume per back-off step is started by an answer,
+// and the next waits out the backed-off pace.
+it.each([
+  ['answers every heartbeat 11 s late', (_n: number, data: { sessionId: string }) =>
+    new Promise((resolve) => { setTimeout(() => resolve({ sessionId: data.sessionId }), 11_000); })],
+  ['refuses every other heartbeat with unavailable (503)', (n: number, data: { sessionId: string }) => {
+    if (n % 2 === 0) throw unavailable();
+    return { sessionId: data.sessionId };
+  }],
+] as const)('starts at most one resume per back-off step from answers when a reachable server %s', async (_case, heartbeat) => {
+  let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
+  vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
+    handlers = next;
+    return vi.fn();
+  });
+  stationLossServer.reset();
+  const own = { ...scientistSession, id: 'sr1-slow-server' };
+  const ownMember = { ...returningScientist, sessionId: own.id };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  const resumeStarts: number[] = [];
+  stationLossServer.handlers.resumeSession = () => {
+    resumeStarts.push(Date.now());
+    return new Promise(() => undefined);
+  };
+  let sent = 0;
+  stationLossServer.handlers.refreshPresence = (data) => heartbeat(sent++, data as { sessionId: string });
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  try {
+    render(<App />);
+    for (let second = 1; second <= 180; second += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      // The listeners stay live throughout: the server is reachable.
+      if (second === 1) act(() => {
+        handlers?.onSessionFreshness?.(true);
+        handlers?.onPlayer?.(ownMember);
+        handlers?.onPlayerFreshness?.(true);
+      });
+    }
+    const gaps = resumeStarts.slice(1).map((at, index) => at - resumeStarts[index]!);
+    // Unpaced, a resume followed every answer, every 16 to 20 s (10 or 11 in 180 s).
+    expect(resumeStarts.length).toBeLessThanOrEqual(6);
+    // After the first step, a short gap (a resume an answer started) is followed by the full 64 s step.
+    gaps.forEach((gap, index) => {
+      if (index > 0 && gap < 32_000 && index + 1 < gaps.length) expect(gaps[index + 1]).toBeGreaterThanOrEqual(64_000);
+    });
+    // SR1 re-check SM2: each paced resume re-arms one answer-started resume, so every step after the first
+    // holds exactly one, 16 s after its paced resume (deterministic with Math.random 0.5).
+    expect(gaps).toEqual([16_000, 16_000, 64_000, 16_000, 64_000]);
+  } finally {
+    random.mockRestore();
+  }
+}, 30_000);

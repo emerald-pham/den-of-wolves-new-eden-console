@@ -11,6 +11,7 @@
  */
 import { commissarPurgeAuthorityIsCurrent } from '@/lib/commissarPurgeAuthority';
 import { requireStationReselectionForCurrentSession } from '@/lib/sessionService';
+import { reportServerReachability } from '@/lib/serverReachability';
 import {
   initialClientSessionState,
   playerEntitlementKey,
@@ -658,6 +659,9 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
           // brief listener has already cleared the brief (#666).
           if (failure === 'expected-refusal') return;
           commit(reconcile({ type: 'listener-error' }));
+          // Only a denied listener is the server answering (#666 BF1); a
+          // member read that gave up, for one, is not.
+          if (failure === 'denied') reportServerReachability(true);
         },
       };
     },
