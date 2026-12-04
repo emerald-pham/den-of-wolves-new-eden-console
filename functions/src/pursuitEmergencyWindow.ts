@@ -151,12 +151,14 @@ export function requirePursuitEmergencyWindowAbsent(
 ): void {
   const marker = pursuitEmergencyWindowMarker(session);
   if (!marker) return;
-  // #660: with no readable paused list (a legacy window, or a malformed list) this
-  // session-only check cannot tell which parts the window reaches. While the root's
-  // ticker says the fleet is split, it fails closed to the split pause, even for a
-  // window that reaches every part; jumpShip reads the parts and keeps their lines.
+  // #660: the server clears the paused list when the window reaches every part, so an
+  // absent list keeps the whole-fleet lines. A list that is stored but unreadable cannot
+  // name the paused part: while the root's ticker says the fleet is split, it fails
+  // closed to the split pause. jumpShip reads the window's own parts instead.
+  const unreadableList = session.get('pursuitEmergencyPausedShipIds') !== undefined &&
+    pursuitEmergencyPausedShipIds(session) === undefined;
   const fleetSplit = outsidePausedPart || pursuitEmergencyPausedShipIds(session) !== undefined ||
-    fleetTickerState(session.get('fleetTicker')).split !== undefined;
+    unreadableList && fleetTickerState(session.get('fleetTicker')).split !== undefined;
   // The whole fleet is the part at risk only while it is unsplit, so only then
   // does the refusal follow the window's status.
   const offered = !fleetSplit && marker.status === 'offered';
