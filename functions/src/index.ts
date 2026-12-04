@@ -30997,8 +30997,15 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     // the console. Only absent/ineligible holders become automatic passes.
     if (rangeBundles.status === 'waiting' || rangeBundles.status === 'unsupported') return;
     const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
-    const hasCurrentExecutiveOfficer = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis') &&
-      currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state).length > 0;
+    // #596 (596-A1): the range reads the Battle Sheet operator as targeting
+    // does. An entitled operator holds the range only with the console open:
+    // Release role is their own step away from the sheet, while a dropped
+    // connection or a hidden tab keeps the console, and with it the choice.
+    const entitledOperators = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
+      ? currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state) : [];
+    const hasCurrentExecutiveOfficer = entitledOperators
+      .some((player) => player.get('activeConsoleRoleId') === battleSheetOperator);
+    const operatorLeftConsole = !hasCurrentExecutiveOfficer && entitledOperators.length > 0;
     const fixedTargets = rangeBundles.actionTargets;
     const needsExecutiveAssignments = inputs.actions.length > 0 || rangeBundles.actions.some(({ actionId }) => !fixedTargets[actionId]);
     if (hasCurrentExecutiveOfficer && needsExecutiveAssignments) return;
@@ -31037,9 +31044,12 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
         status: 'committed', range: step, sourceId: 'aegis-weapons', targetId: 'aegis', bearing: null,
         contactReference: 'AEGIS weapons',
         effect: `AEGIS ${step === 'long-range' ? 'Long' : step === 'medium-range' ? 'Medium' : 'Short'} Range weapons ` +
-          (battleSheetOperator === 'admiral'
-            ? 'unavailable; no Admiral aboard AEGIS can choose them'
-            : 'unavailable; no current Executive Officer can choose them'),
+          (operatorLeftConsole
+            ? `unavailable; the ${battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer'} left the AEGIS ` +
+              'console before choosing them'
+            : battleSheetOperator === 'admiral'
+              ? 'unavailable; no Admiral aboard AEGIS can choose them'
+              : 'unavailable; no current Executive Officer can choose them'),
         outcome: { damage: 0 }, serverTime: committedAt,
       });
     }
