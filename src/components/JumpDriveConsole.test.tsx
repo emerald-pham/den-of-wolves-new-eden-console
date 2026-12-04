@@ -694,3 +694,19 @@ it('keeps the ordinary jump refused during the offer even after this ship used i
   expect(screen.getByRole('button', { name: 'Jump to 1000' }))
     .toHaveAccessibleDescription(/ordinary and blind jumps are refused until pursuit drops below 10/i);
 });
+
+// #665 review 9 N7: a crew member's list applies the Level 5 Planet only to systems the ship
+// already knows, so the console says unexplored systems show the usual reduction, naming none.
+it('qualifies a crew member\'s emergency destinations for unexplored systems without naming any (#665 N7)', () => {
+  const destinations = [{ coordinate: '5143', pursuitValue: 9 }, { coordinate: '6964', pursuitValue: 6 }];
+  const crew = renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered',
+    emergencyDestinations: destinations, emergencyDestinationsFromCrewChart: true });
+  expect(screen.getByRole('group', { name: 'Pursuit after an emergency jump' }))
+    .toHaveTextContent('Unexplored systems show the usual reduction.');
+  crew.unmount();
+
+  // The facilitator's list comes from the labelled chart, so it carries no such qualifier.
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered', emergencyDestinations: destinations });
+  expect(screen.getByRole('group', { name: 'Pursuit after an emergency jump' }))
+    .not.toHaveTextContent(/unexplored/i);
+});
