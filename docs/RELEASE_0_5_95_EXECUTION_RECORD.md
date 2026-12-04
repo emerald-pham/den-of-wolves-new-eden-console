@@ -34,8 +34,9 @@ Exact-commit CI, deployment and live-site gameplay are not part of this record.
   to three offline flashes per resume. It is not flicker-free: the release
   typography review (mn1) saw a red OFFLINE for about 70–110 ms on a tab
   return and an "Offline" flash of 17–41 ms on 5 of 6 reloads, in both
-  engines. The fleet panel still remounts on a tab return (about 2 s while the
-  resume connects from cache), and the reload residual of about 20–40 ms (a
+  engines. The fleet panel still remounts on a tab return (about 2 s on the emulator
+  dev server and under 0.1 s in the local production build, and longer on a
+  slow network, while the resume connects from cache), and the reload residual of about 20–40 ms (a
   page with no earlier listener whose first member read lands before its
   first player snapshot) remains; both are tracked on #666. A resume's connection generation is no longer treated as an actor
   change, a restarted listener inherits the actor an earlier listener
@@ -84,7 +85,8 @@ targets 0.5.96, and #669 phase 2 (the gate flip).
 | `47cab303a` | release security review S1, N1–N4 and N6: the #666 changelog line and the record and milestone text |
 | `d52f06974` | render baseline v26 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
 | `d678df3d1` | release typography review mn1 (the #666 changelog line, and the record and milestone text) and n1 (a no-break space in "pursuit 10") |
-| the next commit | this record: the release validation, the S9 native record and the N6 wording |
+| `82951efba` | this record: the release validation, the S9 native record and the N6 wording |
+| the next commit | this record: the security final glance F1 (the typography review row) and nits F2–F5 |
 | none | CI fingerprint: `npm run ci:fingerprint` matches `4fbfd681…`; no `package.json` script changed, and the version bump is excluded by design |
 
 Progress: 738 done, 5 partial, 0 active, 8 missing, 0 blocked of 751
@@ -129,8 +131,8 @@ No changelog line for #668, #669 phase 1 (invisible while the gate is off) or
 | #530 airspace hold | `bbd168c3a` | APPROVED; S1, S2 (tests), S3 (pre-existing attack-view fence: became the #596 fix), N1–N3, O1, O2 | Round 2 `c1918b1f0` adds S1, S2 and N1 tests built with the server's ticker reducers (M7, M1, M3 killed); merged as `8a7ff5be9`. O1 (a server-authored airspace hold flag) is a candidate ticket |
 | #596 attack-view revision | `47d2b9a06` | APPROVED; no must-fix or should-fix; two nits and one handback correction | — |
 | Typography, polish lane | `8a3136c68` | Not signed off: mn6 blocker (release focus off-screen on `/console`) | Re-check at `6b292262b` signed off (mn6, mn5, n13 closed; new nit n14); re-check at `fbc30b6d3` signed off, n14 closed |
-| Release security review (`origin/main..` release head) | `868e9d3b2` | APPROVED; S1, N1–N4, N6 | Applied in `47cab303a`. Re-check **APPROVED `d52f06974`**; the N6 wording correction is in the validation commit; the `d678df3d1` changelog line is kept |
-| Release typography review (built candidate against live 0.5.94) | `d52f06974` | mn1, n1 to apply; n2 (14px `/brief` back links) not for 0.5.95 | mn1 and n1 applied in `d678df3d1`; sign-off on the final head is with the coordinator |
+| Release security review (`origin/main..` release head) | `868e9d3b2` | APPROVED; S1, N1–N4, N6 | Applied in `47cab303a`. Re-check **APPROVED `d52f06974`**, with S1b (should-fix) superseded by the `d678df3d1` line; the N6 wording correction is in the validation commit. Final glance on `82951efba`: changes requested in this record only (F1 typography row; nits F2–F5), applied in the next commit |
+| Release typography review (built candidate against live 0.5.94) | `868e9d3b2` | Not signed off: mn1 (must-fix, the #666 line overclaimed); nits n1, n2 | mn1 and n1 applied in `d678df3d1`; confirmation **SIGNED OFF `d678df3d1`** (release gate 14/14, copy consistency passed); n2 (14px `/brief` back links) not for 0.5.95 |
 
 The polish lane changes CSS, `TurnStartAnnouncement`, focus handling and the
 client side of the GM sign-in (`AppHeader`, `CycleBriefingGmAccess`,
@@ -374,14 +376,15 @@ code, runner or test was changed.
   - Run 1: the GM's 41 `runMaintenance` calls for five ships hit the documented limit of 30 per 60 s (429). The limiter is unchanged since `d14288727` (0.5.94), so whether a run trips it depends on how fast the calls go.
   - Run 2: every render and projection check passed. The run then failed its requirement that the short-range combat produce PDF losses: the dice produced none.
   - Run 3 passed.
-- **PC09 aftermath branches:** two all-branch runs were blocked by dice before any product assertion.
+- **PC09 aftermath branches:** three all-branch runs failed, none on a product defect: twice on dice, and once on the runner's choice of scrap host.
   - Twice the attack opened 1 fighter capacity slot where `fighter-build` needs 2.
   - Once the runner chose the Capybara as the Macaw scrap host while the Macaw was docked there, and the server correctly refused a departure to the shuttle's own dock (`shuttleDeparture.ts`, unchanged).
   - The other seven branches then passed in one run, and `fighter-build` alone in another (one material spent, the next UI build slot reserved, an exact replay with no double build).
 
-The release's Functions changes are the #645 berths, the #660 paused parts
-and #620 N11. None touches combat, fighter losses, maintenance or shuttle
-departure.
+The release's Functions source changes are #668 (member cursor), #669 phase 1
+(part revisions, writes off), #645 (berths) and #660 (paused parts); #620 N11
+is a comment only, on `repairCrewEscapeRecord`. None touches combat, fighter
+losses, maintenance, shuttle departure or the rate limit.
 
 **Waivers.**
 - `pc09-ordinary-return-rebuild-proof`: retired in `d1200d7ea`. The PC09 positive proof replaces it.
@@ -400,7 +403,8 @@ departure.
   predates a cast or replacement listens once more, quietly
   (`src/lib/firestore.ts`, commented "(#670 N7)").
 - **#666 residuals.** A tab return still remounts the fleet panel (about 2 s
-  while the resume connects from cache), and a reload can still flash offline
+  on the emulator dev server and under 0.1 s in the local production build,
+  and longer on a slow network, while the resume connects from cache), and a reload can still flash offline
   for about 20–40 ms; both are tracked on #666.
 - **#645.** Live sessions corrupted before the deploy are untouched until the
   owner's scan.
