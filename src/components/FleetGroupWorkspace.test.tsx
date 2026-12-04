@@ -294,6 +294,24 @@ it('still shows a server refusal that arrives while the panel is held', async ()
   expect(await screen.findByText('Your fleet group changed.')).toBeVisible();
 });
 
+// #666 review S2: the in-place re-read after a confirmed resume also re-samples the plot, so a shuttle that
+// departed or docked while the player was away shows. Nothing is sampled while the panel is held.
+it('re-samples the plot once after a held panel\'s resume is confirmed, and not while it is held', async () => {
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  await waitFor(() => expect(mocks.readNavigation).toHaveBeenCalled());
+  const samples = mocks.readNavigation.mock.calls.length;
+
+  holdForResume();
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.readNavigation.mock.calls.length).toBe(samples);
+
+  endResume();
+  await waitFor(() => expect(mocks.readNavigation.mock.calls.length).toBe(samples + 1));
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.readNavigation.mock.calls.length).toBe(samples + 1);
+});
+
 // #645 S3: an ended role (the Wolf Commander, or dead and awaiting a re-role) no longer serves a ship,
 // so the server withholds the part's positions. The panel says so plainly instead of promising a
 // sample that never comes, and it does not ask for one.
