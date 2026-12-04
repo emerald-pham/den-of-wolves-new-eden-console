@@ -88,7 +88,13 @@ function sanitizeDiagnosticText(value) {
 function lastActionName() {
   try { return actions.at(-1)?.name ?? null; } catch { return null; }
 }
+// #530: airspace handoffs each browser page has sent and not yet seen answered.
+const pendingHandoffs = new Map();
 function observeBrowserPage(page, actor) {
+  const handoff = request => request.url().endsWith('/beginOpenAirspacePhase');
+  page.on('request', request => { if (handoff(request)) pendingHandoffs.set(request, actor); });
+  page.on('requestfinished', request => pendingHandoffs.delete(request));
+  page.on('requestfailed', request => pendingHandoffs.delete(request));
   page.on('response', response => {
     if (response.status() < 400) return;
     const request = response.request();
@@ -117,6 +123,21 @@ function observeBrowserPage(page, actor) {
   page.on('requestfailed', request => browserRequestFailures.push({ actor, method: request.method(),
     resourceType: request.resourceType(), endpoint: sanitizeEndpoint(request.url()),
     error: sanitizeDiagnosticText(request.failure()?.errorText ?? 'request failed') }));
+}
+// #530: as at a table, the facilitator advances the cycle only after the attack's reopened airspace
+// has reached the fleet: both browser pages show this cycle's airspace open, and any handoff a page
+// sent while its attack view and session arrived in either order has been answered.
+async function waitForFleetToSeeReopenedAirspace(cycle) {
+  for (let i = 0; i < 120; i++) {
+    const seen = await Promise.all([commanderPage, pressPage].map(page => page.evaluate(async turn => {
+      const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+      const phase = useSessionStore.getState().session?.turnPhase;
+      return phase?.turn === turn && phase.airspace.state === 'lifted';
+    }, cycle)));
+    if (seen.every(Boolean) && pendingHandoffs.size === 0) return;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error(`The fleet did not see cycle ${cycle}'s reopened airspace.`);
 }
 let f;
 try {
@@ -1116,6 +1137,7 @@ try {
   }
   checks.currentMemberProjectionAndPrivateRootRulesDenials = true;
   await repairCarrierForLaterLaunch(captain, 2);
+  await waitForFleetToSeeReopenedAirspace(2);
   await command(gm, 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: 2,
     overridePhaseTimer: true });
   const thirdCycleHold = (await session.get()).get('turnPhase').timerPause;
@@ -1199,6 +1221,7 @@ try {
   checks.nextAttackConsumesReturnManifestAndReturnsBattlestation = true;
   checks.twoAttackBoundShortAceLossesCreateTwoPaidBuildSlots = true;
   await repairConstructionBayIfDamaged(captain, 3);
+  await waitForFleetToSeeReopenedAirspace(3);
 
   await command(gm, 'advanceTurn', { instanceId, requestId: randomUUID(), expectedTurn: 3, overridePhaseTimer: true });
   const fourthCycleHold = (await session.get()).get('turnPhase').timerPause;
