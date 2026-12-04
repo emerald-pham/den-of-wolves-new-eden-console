@@ -9,6 +9,7 @@ import FleetGroupPanel from './FleetGroupPanel';
 import { hasEndedRole } from '../../functions/src/endedRole';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
+import { projectionNamesVisitedShip } from '@/lib/sessionReconciliation';
 
 const TAXI_SHUTTLES = {
   starlight: { ownerRoleId: 'wing-commander', anchorShipId: 'aegis' },
@@ -172,11 +173,14 @@ export default function FleetGroupWorkspace() {
     const control = controls[shuttleId];
     return isRecord(control) && control.ownerUid === me.uid && control.holderUid === me.uid;
   });
+  // #645 review F1: a visitor (taxi passenger or craft captain) shares nothing as the host ship.
+  const canShare = me.role === 'player' && !!projection && scannedCoordinates.length > 0 &&
+    !projectionNamesVisitedShip(me, session.playerDiscovery);
   const taxiPlayers = connectedPlayers.filter(player => player.uid !== me.uid).map(player => ({ uid: player.uid, label: player.displayName }));
   return <FleetGroupPanel groupId={me.fleetGroupId!} actorUid={me.uid} notes={notes} draft={draft} busy={busy}
     notice={notice || navigationNotice}
     navigation={projection} positionsWithheld={endedRole} scannedCoordinates={scannedCoordinates} taxiDestinations={taxiDestinations}
-    taxiShuttles={taxiShuttles} taxiPlayers={taxiPlayers} canShare={me.role === 'player' && !!projection && scannedCoordinates.length > 0}
+    taxiShuttles={taxiShuttles} taxiPlayers={taxiPlayers} canShare={canShare}
     {...(me.role === 'player' ? { partShipIds: readerFleetPartShipIds(session) ?? null } : {})}
     onDraft={setDraft} onSend={() => void run('send')}
     onRefresh={() => { if (readsNavigation) setNavigationRefresh(value => value + 1); void run('read'); }}

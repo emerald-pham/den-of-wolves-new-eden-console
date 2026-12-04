@@ -165,6 +165,15 @@ function projectedShipShown(me: Player, projection: PlayerDiscoveryProjection): 
     projection.fleetGroupVesselIds?.includes(shipId) === true && findShip(shipId) ? shipId : undefined;
 }
 
+/**
+ * #645 review F1: whether the member's discovery projection names a ship other than their role's own,
+ * the host a scout taxi carried them to or their craft is docked with. A visitor is shown the host's
+ * navigation (645-SP-O2) but operates nothing of the host ship.
+ */
+export function projectionNamesVisitedShip(me: Player, projection: PlayerDiscoveryProjection | undefined): boolean {
+  return projection?.shipId !== undefined && projection.shipId !== effectivePlayerShip(me);
+}
+
 function pursuitEmergencyAuthorityMatches(session: GameSession): boolean {
   const marker = session.pursuitEmergencyWindow;
   const authority = session.pursuitEmergencyWindowAuthority;
