@@ -107,7 +107,8 @@ describe('Wolf attack audience projection', () => {
   it('publishes the targetless lines of Wolf Commander choices lost to a lapse (#596)', () => {
     const view = projectWolfAttackMemberView({ sessionId: 'session-1',
       state: { ...hiddenAttack, memberResults: lapseLines }, serverTime: '2026-10-02T19:40:00.000Z' });
-    expect(view.results).toEqual(lapseLines.map(({ status: _status, ...line }) => line));
+    expect(view.results).toEqual(lapseLines.map(({ range, sourceId, targetId, bearing, contactReference, effect, outcome,
+      serverTime }) => ({ range, sourceId, targetId, bearing, contactReference, effect, outcome, serverTime })));
     expect(isWolfAttackMemberView(view)).toBe(true);
   });
   it.each([
