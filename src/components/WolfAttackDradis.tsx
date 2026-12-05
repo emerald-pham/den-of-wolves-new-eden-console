@@ -54,6 +54,11 @@ function outcomeLabel(outcome: WolfAttackMemberResult['outcome']): string {
   return readings.length > 0 ? readings.join(' // ') : 'Committed effect recorded';
 }
 
+/** #596 (596-A3): a choice lost to a lapse is named by its holder, and its line is the whole reading. */
+function lapseLine(result: WolfAttackMemberResult): boolean {
+  return result.sourceId.startsWith('boarding-lapse-') || result.sourceId.startsWith('targeting-lapse-');
+}
+
 type VisibleResult = Readonly<{
   result: WolfAttackMemberResult;
   target: string;
@@ -116,7 +121,8 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
                   <span className="wolf-attack-dradis__committed">Committed</span>
                 </div>
                 <dl className="wolf-attack-dradis__values">
-                  <div><dt>Source</dt><dd>{SOURCE_LABELS[result.sourceId] ?? result.sourceId.replace(/[:-]+/g, ' ')}</dd></div>
+                  <div><dt>Source</dt><dd>{lapseLine(result) ? result.contactReference
+                    : SOURCE_LABELS[result.sourceId] ?? result.sourceId.replace(/[:-]+/g, ' ')}</dd></div>
                   <div><dt>Target</dt><dd>{target}</dd></div>
                   {contact && <div><dt>Contact</dt><dd>{contact}</dd></div>}
                   <div>
@@ -126,7 +132,8 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
                     </dd>
                   </div>
                   <div><dt>Effect</dt><dd>{result.effect}</dd></div>
-                  <div><dt>Outcome</dt><dd className="wolf-attack-dradis__outcome">{outcomeLabel(result.outcome)}</dd></div>
+                  {!lapseLine(result) &&
+                    <div><dt>Outcome</dt><dd className="wolf-attack-dradis__outcome">{outcomeLabel(result.outcome)}</dd></div>}
                 </dl>
                 <time className="wolf-attack-dradis__result-time" dateTime={result.serverTime} title={result.serverTime}>
                   {publishedTime(result.serverTime)}
