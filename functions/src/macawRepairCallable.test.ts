@@ -103,6 +103,16 @@ it('atomically spends Scrap, repairs selected consoles, records an event, and re
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });
 
+// Craft-part-check review N8: the Macaw repair binds its actor as the Philia repair does, to the
+// active Capybara Captain console and the bound role and seat, not to the active console alone.
+it('refuses a Macaw repair from a player on the Capybara Captain console whose seat is another role', async () => {
+  put('sessions/s1/players/holder', { ...mock.documents.get('sessions/s1/players/holder')!, seatId: 'capybara-recycler' });
+  await expect(repairConsolesFromMacaw.run(request({ ...command, requestId: 'unbound-seat' }))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Only a connected Macaw holder may repair consoles.',
+  });
+  expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('canonicalizes selection order and rejects a request with an unknown field', async () => {
   const reverse = { ...command, requestId: 'macaw-repair-reverse', systemIds: ['storage', 'reactor'] };
   await expect(repairConsolesFromMacaw.run(request(reverse))).resolves.toMatchObject({
