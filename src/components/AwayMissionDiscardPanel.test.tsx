@@ -38,7 +38,7 @@ it('reuses the production participant hand with an injected local discard bounda
   render(<AwayMissionParticipantPanel pointers={[pointer]} hands={[hand]} discardCard={discardCard} />);
 
   const panel = screen.getByRole('region', { name: /private away mission cards/i });
-  expect(panel).toHaveTextContent('fleet-2');
+  expect(panel).toHaveTextContent('The whole fleet');
   expect(panel).toHaveTextContent('A♥');
   await user.click(within(panel).getByRole('button', { name: /discard this card secretly/i }));
   expect(discardCard).toHaveBeenCalledWith(pointer, hand);
@@ -83,7 +83,7 @@ it('keeps the source group, coordinate, and team-selected Mission Leader visible
   render(<AwayMissionDiscardPanel />);
 
   const panel = screen.getByRole('region', { name: /private away mission cards/i });
-  expect(panel).toHaveTextContent('fleet-2');
+  expect(panel).toHaveTextContent('The whole fleet');
   expect(panel).toHaveTextContent('B // 3825');
   expect(panel).toHaveTextContent('Mission Leader // bob');
 });

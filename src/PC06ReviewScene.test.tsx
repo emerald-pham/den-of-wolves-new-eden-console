@@ -161,7 +161,7 @@ it('follows private mission cards through local assignment, results, rewards, an
   await user.click(screen.getByRole('button', { name: '4 Away mission' }));
 
   const mission = screen.getByRole('region', { name: 'Away mission sample path' });
-  expect(mission).toHaveTextContent(/fleet group fleet-2.*system 6798/i);
+  expect(mission).toHaveTextContent(/The whole fleet.*system 6798/i);
   const hand = within(mission).getByRole('region', { name: 'Your private mission cards' });
   expect(within(hand).getByRole('article', { name: 'Private card A♥' })).toBeVisible();
   expect(within(mission).queryByText('K♠')).not.toBeInTheDocument();
