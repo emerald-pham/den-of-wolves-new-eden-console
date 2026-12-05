@@ -51,7 +51,7 @@ it('follows one group-bound mission and its automated GM log receipt', async () 
   await user.click(screen.getByRole('button', { name: '3 Follow a mission' }));
 
   const mission = screen.getByRole('region', { name: 'New-location mission start' });
-  expect(mission).toHaveTextContent('fleet-2');
+  expect(mission).toHaveTextContent('Part of the fleet');
   expect(mission).toHaveTextContent('6798');
   expect(mission).toHaveTextContent(/newly reached L location from starlight/i);
   await user.click(within(mission).getByRole('checkbox', { name: /Dione Engineer/i }));

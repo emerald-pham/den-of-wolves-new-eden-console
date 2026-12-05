@@ -173,7 +173,7 @@ it('records the selected roster and in-roster Mission Leader against the exact o
   />);
 
   expect(screen.getByRole('region', { name: /new-location mission start/i }))
-    .toHaveTextContent('fleet-1');
+    .toHaveTextContent('Part of the fleet');
   expect(screen.getByText(/5143/)).toBeInTheDocument();
   await user.click(screen.getByRole('checkbox', { name: /alice/i }));
   await user.selectOptions(screen.getByLabelText(/mission leader/i), 'alice');
@@ -569,7 +569,7 @@ it('flags a pending Boa choice on the facilitator deal preview without revealing
     preparedReceipts={[]}
   />);
 
-  const preview = screen.getByText(/Fleet group fleet-1 \/\/ Chart A/).closest('div');
+  const preview = screen.getByText(/Part of the fleet \/\/ Chart A/).closest('div');
   if (!(preview instanceof HTMLElement)) throw new Error('Expected the opportunity preview.');
   expect(within(preview).getByText(
     'Boa choice pending // the Boa Recycler chose a task to reclaim; the deal settles or lapses it.',
