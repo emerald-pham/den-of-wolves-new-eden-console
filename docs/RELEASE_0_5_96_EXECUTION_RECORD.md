@@ -180,9 +180,10 @@ auto-merge only after both release reviews sign off on the exact head.
 
 1. **Prefer deploying between games.**
 2. **#669 phase 2.** The gate is met: 0.5.95 is live with Functions, and the
-   three candidate callables run it. The rollback floor becomes 0.5.95.
-   Rolling back to 0.5.95 is safe; rolling back to 0.5.94 stalls a split
-   fleet's Ring and candidate actions for one to two Functions batch gaps.
+   three candidate callables run it. The rollback floor becomes 0.5.95: the
+   live 0.5.95 merge on `main`, `6853336ce` (PR #673). Rolling back to it is
+   safe; rolling back to 0.5.94 stalls a split fleet's Ring and candidate
+   actions for one to two Functions batch gaps.
    Unsplit fleets are unaffected.
 3. **#645.** The rules now withhold a part's New Eden candidates and shuttle
    departures from an ended role, and the Functions stop sending them. Roll
@@ -353,7 +354,9 @@ follow-up ticket.
   unbounded); `flushPendingCommands` and `reconcileGmAuthority` after a
   resume; the Cycle 1 start still waits for the 5 s poll; disconnected
   members are not marked on a clear; no iOS or physical-phone run.
-- **#669:** phase 2 N2, N3 (`PRESERVED_IN_AMBER.md` floor pointer), N5.
+- **#669:** phase 2 N2 and N5. N3 (the floor pointer in `PRESERVED_IN_AMBER.md`)
+  lapsed when #675 retired that anchor; [Deploy window and rollback](#deploy-window-and-rollback)
+  names the rollback target.
 - **#671:** 671-A1's owner decisions and N8; correct the I1 wording on the
   issue.
 - **#672:** facilitator N1–N3, N5, N7; hand-off N3–N6, N8, N9; GM join alert
