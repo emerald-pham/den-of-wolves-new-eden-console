@@ -284,7 +284,10 @@ export const stationLossMocks = {
   }),
   firebase: (original: typeof FirebaseModule) => ({
     ...original,
-    auth: () => ({ currentUser: { uid: 'u1' } }),
+    // `firebase/auth` listeners call the instance's own `onAuthStateChanged`, as the Brief's lazy
+    // away-mission workspace does (#617). The stub accepts the listener and never announces a
+    // change, so that workspace stays loading and never opens a real Firestore listener.
+    auth: () => ({ currentUser: { uid: 'u1' }, onAuthStateChanged: () => () => {} }),
     functions: vi.fn(() => ({ kind: 'functions' })),
   }),
   /** `realPresence` keeps the real heartbeat so a test can count it at the callable boundary. */
