@@ -5215,7 +5215,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <div>
                     <dt>Scheduled pressure</dt>
                     <dd>
-                      {wolfActionReceipt.coordinate} // {fleetGroupPartName(wolfActionReceipt.groupId,
+                      {wolfActionReceipt.coordinate} // {fleetGroupPartName(wolfActionReceipt.groupId ?? '',
                         session?.shipFleetGroupIds, session?.activeVesselIds)} // eligible after
                       {' '}cycle {wolfActionReceipt.dueCycle} starts
                     </dd>
