@@ -472,11 +472,18 @@ describe('the GM starmap instrument', () => {
 describe('the shuttlecraft console template', () => {
   it('uses the ship console viewport and stacks real instruments on phones', () => {
     const index = SHEETS.find(({ name }) => name === 'src/index.css')?.css ?? '';
-    const phone = index.match(/@media \(max-width: 42rem\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    // #617: every phone block, not only the first. A lane that adds a phone block earlier in the
+    // sheet must not hide this rule, and a later block must not undo it unseen. PHONE_BLOCK is
+    // the shared phone-block pattern defined with the system-value checks below.
+    const identityRules = [...index.matchAll(PHONE_BLOCK)]
+      .flatMap(([, block]) => [...block!.matchAll(/([^{}]+)\{([^{}]*)\}/g)])
+      .filter(([, selector]) => selector!.replace(/\/\*[\s\S]*?\*\//g, '').split(',')
+        .some((part) => part.trim() === '.shuttle-console .ship-console__identity'))
+      .map(([, , body]) => body!.match(/(?:^|;)\s*position:\s*([^;]+);/)?.[1]?.trim());
 
     expect(index).toContain('.shuttle-console--snn');
-    expect(phone).toContain('.shuttle-console .ship-console__identity');
-    expect(phone).toContain('position: relative');
+    expect(identityRules).toContain('relative');
+    expect(identityRules.filter((position) => position !== undefined && position !== 'relative')).toEqual([]);
   });
 });
 
