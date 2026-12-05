@@ -5,6 +5,7 @@ import type { GameSession, PoliticalCapitalAction, PresidentActionKind } from '@
 import { ALL_VESSEL_DEFINITIONS } from '@/data/ships';
 import { commandFailureMessage } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { useAwayFromConsoleShip } from '@/lib/aboardShip';
 
 const LABELS: Readonly<Record<PresidentActionKind, string>> = {
   'fleet-policy': 'Fleet policy',
@@ -21,12 +22,15 @@ export interface PresidentWorkspaceViewProps {
   readonly onRecordPresidentAction: (kind: PresidentActionKind, text: string) => Promise<void>;
   readonly onChangePoliticalCapital: (action: PoliticalCapitalAction) => Promise<void>;
   readonly onPresidentialVisit: (shipId: string) => Promise<void>;
+  /** #645: where a President on a taxi stands; the Dione's ledger and record are not in their session. */
+  readonly away?: string | undefined;
 }
 
 /** The real President interface with injected state and actions for safe prepared views. */
 export function PresidentWorkspaceView({
-  session, live, onRecordPresidentAction, onChangePoliticalCapital, onPresidentialVisit,
+  session, live: liveAuthority, onRecordPresidentAction, onChangePoliticalCapital, onPresidentialVisit, away,
 }: PresidentWorkspaceViewProps) {
+  const live = liveAuthority && !away;
   const workspace = session?.presidentWorkspace;
   const capital = session?.politicalCapital;
   const crisis = session?.resolvedCrisisOutcome;
@@ -105,6 +109,7 @@ export function PresidentWorkspaceView({
     </header>
     <section aria-label="Political capital ledger" className="president-workspace__capital">
       <p>Political capital // Server ledger</p>
+      {away ? <p>Political capital unavailable {away}</p> : <>
       <strong aria-label="Political capital balance">{capital?.balance ?? 0} / 8</strong>
       {crisis
         ? <p>Resolved crisis // {crisis.title}</p>
@@ -129,12 +134,13 @@ export function PresidentWorkspaceView({
           <strong>{entry.crisisTitle} // Balance {entry.balanceAfter}</strong>
         </li>)}
       </ol> : <p>No political capital activity recorded</p>}
+      </>}
     </section>
     <section aria-label="Presidential visit" className="president-workspace__visit">
       <p>Coordination // one atomic visit</p>
       <h4>Reduce ship unrest</h4>
       <p>Spend 1 political capital to reduce one active ship&apos;s unrest by 1. No route, docking, or extra GM confirmation is required.</p>
-      {visitableShips.length > 0 ? <>
+      {away ? <p>Presidential visit unavailable {away}</p> : visitableShips.length > 0 ? <>
         <label htmlFor="president-visit-ship">Ship to visit</label>
         <select id="president-visit-ship" aria-label="Ship to visit" value={visitShipId}
           onChange={(event) => setVisitShipChoice(event.target.value)} disabled={!live || !inCoordination || visitPending}>
@@ -149,8 +155,8 @@ export function PresidentWorkspaceView({
           {visitPending ? 'Recording visit…' : 'Spend 1 and reduce unrest'}
         </button>
       </> : <p>No active ship has unrest to reduce.</p>}
-      {!inCoordination && <p role="status">Available during Coordination only.</p>}
-      {(capital?.balance ?? 0) < 1 && <p>One political capital is required.</p>}
+      {!away && !inCoordination && <p role="status">Available during Coordination only.</p>}
+      {!away && (capital?.balance ?? 0) < 1 && <p>One political capital is required.</p>}
     </section>
     <form onSubmit={(event) => void submit(event)}>
       <label htmlFor="president-action-kind">Action family</label>
@@ -173,8 +179,9 @@ export function PresidentWorkspaceView({
         </button>
       </div>
     </form>
-    {!live && <p role="status">Recording unavailable // active President authority and live connection required</p>}
-    {workspace?.entries.length ? <ol aria-label="President action history">
+    {away ? <p role="status">President record unavailable {away}</p>
+      : !live && <p role="status">Recording unavailable // active President authority and live connection required</p>}
+    {away ? null : workspace?.entries.length ? <ol aria-label="President action history">
       {[...workspace.entries].reverse().map((entry) => <li key={entry.id} data-kind={entry.kind}>
         <p>{LABELS[entry.kind]} // Cycle {entry.cycle}</p><strong>{entry.text}</strong>
       </li>)}
@@ -192,7 +199,8 @@ export default function PresidentWorkspace({ writable, consoleLocked = false }: 
   const freshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const commands = useCommandClient();
   const live = writable && connection === 'live' && freshness === 'server' && !consoleLocked;
-  return <PresidentWorkspaceView session={session ?? null} live={live}
+  const away = useAwayFromConsoleShip('dione', 'Dione');
+  return <PresidentWorkspaceView session={session ?? null} live={live} away={away}
     onRecordPresidentAction={(kind, text) => recordPresidentAction(kind, text, commands)}
     onChangePoliticalCapital={(action) => updatePoliticalCapital(action, commands)}
     onPresidentialVisit={(shipId) => recordPresidentialVisit(shipId, commands)} />;
