@@ -106,7 +106,7 @@ describe('boarding choices lost to a lapse', () => {
     ['boarding-lapse-pallas-relocation',
       'Pallas stayed docked; its holder lost their fleet link before choosing a relocation'],
   ])('says %s in lexicon copy', (sourceId, effect) => {
-    render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'boarding', range: 'boarding',
+    render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'boarding', range: null,
       results: [{ range: 'boarding', sourceId, targetId: 'aegis', bearing: null, contactReference: 'AEGIS Battle Sheet',
         effect, outcome: {}, serverTime: '2026-10-04T09:58:00.000Z' }] }} />);
     const results = screen.getByRole('list', { name: 'Committed attack results' });
