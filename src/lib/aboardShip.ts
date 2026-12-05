@@ -42,6 +42,12 @@ export function awayFromConsoleShip(visited: VisitedShip, consoleShipName: strin
   return `aboard the ${visited.ship.name} // shown again when the ${consoleShipName} is in your part of the fleet`;
 }
 
+/** Where the console ship's readings stand for a taxi passenger (`awayFromConsoleShip`), or undefined for its crew. */
+export function useAwayFromConsoleShip(consoleShipId: string | undefined, consoleShipName: string): string | undefined {
+  const visited = useVisitedShipAboard(consoleShipId);
+  return visited ? awayFromConsoleShip(visited, consoleShipName) : undefined;
+}
+
 /** A system card's condition: the console ship's own, or unavailable while its reader is aboard another part's ship. */
 export function systemCondition(visited: VisitedShip | undefined, consoleShipName: string, damaged: boolean): string {
   if (visited) return `Unavailable ${awayFromConsoleShip(visited, consoleShipName)}`;
