@@ -5,7 +5,8 @@
 //   1. "Current attack choices" for a support-only Short Range: no AEGIS weapon
 //      fires, the Highwall Cannon and Fighter Wing Alpha committed hits, and the
 //      summary row reads "Support weapons need targets from the Battle Sheet
-//      operator" (the server's `support-targets-pending` reason). Once the
+//      operator" (the server's `support-targets-pending` reason, stored beside the
+//      summary in `decisionSummaryRangeReason`). Once the
 //      `ticket/596-gm-range-section` lane merges, its range-wait list sits beside
 //      this row for the same state, so a reviewer can compare the two.
 //   2. The lines of choices lost to a lapse: "Targeting // choices lost to a
@@ -276,7 +277,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
       airspaceLocked: false, currentStep: 'short-range',
       decisionSummary: { ...summary, battleSheetOperator: 'executive-officer',
         range: { range: 'short-range', status: 'pending', actors: [{ uid: eo.localId, connected: true }],
-          actionCount: 0, reason: 'support-targets-pending' } },
+          actionCount: 0, reason: 'automatic-progress-pending' } },
+      // The shape the server stores: the support wait beside the summary, where older GM tabs ignore it.
+      decisionSummaryRangeReason: { range: 'short-range', reason: 'support-targets-pending' },
       rangeSupportChoices: { 'short-range': { highwall: used('highwall') } },
       fighterRangeChoices: { 'short-range': { 'fighter-wing-alpha': { type: 'wolf-fighter-range-action-choice',
         status: 'committed', sourceId: 'fighter-wing-alpha', range: 'short-range', turn: real.turn, attackId,
