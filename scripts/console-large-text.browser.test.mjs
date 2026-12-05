@@ -6333,3 +6333,38 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the 0.5.97 typography review N1): on the held Press page the "PRESS" title
+// had no space below it, so it sat about 5px above the held card's frame at 390px. The card
+// starts at least half a line of text (0.5rem) below the title, at default and 200% text.
+const HELD_PRESS = (() => {
+  const state = preparedSession('admiral');
+  // Held for placement: the fleet is split and this member's part holds no vessel yet.
+  Object.assign(state.session, {pressEnabled: true, activeRoleIds: [...state.session.activeRoleIds, 'press-officer'],
+    fleetPartitionRevision: 1, broadcastAudience: {vesselIds: []}});
+  Object.assign(state.me, {seatId: null, assignedRoleId: null, activeConsoleRoleId: null, fleetGroupId: 'fleet-1'});
+  state.lastRoute = '/press';
+  return {name: 'held-press', route: '/press', state, ready: '.held-press .role-card--held'};
+})();
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones and a desktop at default and 200% text, the held Press card starts at least 0.5rem below the PRESS title (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[PHONE, '16px'], [NARROW_PHONE, '32px'], [DESKTOP, '16px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(HELD_PRESS, viewport, async (page) => {
+          await page.screenshot({path: `${EVIDENCE}/held-press-title-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+          const space = await page.evaluate(() => {
+            const title = document.querySelector('.held-press .role-select__title').getBoundingClientRect();
+            const card = document.querySelector('.held-press .role-card--held').getBoundingClientRect();
+            return {gap: card.top - title.bottom, rem: parseFloat(getComputedStyle(document.documentElement).fontSize)};
+          });
+          if (space.gap < space.rem / 2 - 0.5) {
+            problems.push(`${at}: the held card starts ${space.gap.toFixed(1)}px below the title, under ${space.rem / 2}px`);
+          }
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
