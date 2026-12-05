@@ -21,9 +21,14 @@ const SOURCE_LABELS: Readonly<Record<string, string>> = {
   'warrior-salvage-drones': 'Warrior // Salvage Drones',
   'capybara-scrap-collection-macaw': 'Macaw // Scrap collection',
   'capybara-scrap-collection-boa': 'Boa // Scrap collection',
+  'pdf-fighter-ace': 'PDF Fighter Ace',
 };
 
-/** A source's readable name; an unlisted id reads as its words, never with its dashes. */
+/** Ship and force names the app writes in capitals. */
+const ACRONYMS: Readonly<Record<string, string>> = { aegis: 'AEGIS', pdf: 'PDF' };
+
+/** A source's readable name; an unlisted id reads as its title-cased words, never with its dashes. */
 export function wolfAttackSourceLabel(sourceId: string): string {
-  return SOURCE_LABELS[sourceId] ?? sourceId.replace(/[:-]+/g, ' ');
+  return SOURCE_LABELS[sourceId] ?? sourceId.split(/[:-]+/).filter(Boolean)
+    .map((word) => ACRONYMS[word] ?? `${word.charAt(0).toUpperCase()}${word.slice(1)}`).join(' ');
 }
