@@ -912,6 +912,21 @@ it('records the Wolf Commander targeting rerolls unused once the server marked t
   expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.decisionSummary).toMatchObject({
     commander: { status: 'unavailable', actors: [] } });
 });
+// #596 review S4: a Commander who rerolled some dice before lapsing did not leave the rerolls unused.
+it('tells the table the rest of the Wolf Commander targeting rerolls went unused after a partial reroll (#596 review S4)', async () => {
+  currentGame({ connected: true });
+  targetingClock();
+  await expect(applyWolfCommanderTargetRerolls.run(request({ sessionId: 's1', requestId: 'reroll-before-lapse',
+    expectedTurn: 1, expectedRevision: 1, rosterIndexes: [1] }, 'commander-1')))
+    .resolves.toMatchObject({ status: 'committed' });
+  put('sessions/s1/players/commander-1', { ...mock.documents.get('sessions/s1/players/commander-1')!, connected: false });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.commanderRerollIndexes).toEqual([1]);
+  expect(state.commanderRerollCompletion).toMatchObject({ status: 'finished', actorUid: 'server' });
+  expect(state.memberResults).toEqual([expect.objectContaining({ sourceId: 'targeting-lapse-commander-rerolls',
+    effect: 'The rest of the Wolf Commander targeting rerolls went unused; the Commander lost their fleet link before choosing them' })]);
+});
 it('keeps targeting waiting for a Wolf Commander the server has not marked disconnected (#596)', async () => {
   currentGame({ connected: true });
   targetingClock();
