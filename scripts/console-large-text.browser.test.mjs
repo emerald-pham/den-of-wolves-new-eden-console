@@ -5240,6 +5240,63 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// P7: at 320 px the Wolf Commander's compact DRADIS covered the end of its "ROLE ASSIGNMENT //"
+// line. No text of a replacement station lies under the compact DRADIS as the station opens.
+const WOLF_COMMANDER_STATION = {name: 'wolf-commander-station', route: '/replacement/wolf-commander', ready: '.ship-plot',
+  state: (() => {
+    const state = liveSession('admiral', {currentTurn: 4, chartId: 'A',
+      playerDiscovery: {groupId: 'fleet-1', fleetGroupVesselIds: ['aegis'], knownCoordinates: ['0000'],
+        knownSystems: {'system-01': '0000'}, pursuitDistance: 0, navigationLogs: [], revision: 4}});
+    Object.assign(state.me, {seatId: null, activeConsoleRoleId: null, replacementRoleId: 'wolf-commander', replacementStatus: null});
+    return state;
+  })()};
+
+const textUnderCompactPlot = (page) => page.evaluate(() => {
+  const plot = document.querySelector('.ship-plot[data-expanded="false"]');
+  const workspace = document.querySelector('.replacement-role-workspace');
+  if (!plot || !workspace) return [`${plot ? 'no replacement station' : 'no compact DRADIS'} is shown`];
+  const covered = plot.getBoundingClientRect();
+  const problems = [];
+  for (const element of workspace.querySelectorAll('*')) {
+    if (!element.checkVisibility({visibilityProperty: true})) continue;
+    const rects = [];
+    for (const node of element.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE || !node.data.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      rects.push(...range.getClientRects());
+    }
+    // A separator drawn after the text, such as the role assignment's "//".
+    if (!['none', 'normal'].includes(getComputedStyle(element, '::after').content)) rects.push(element.getBoundingClientRect());
+    const under = rects.find((rect) => rect.width > 0 && rect.left < covered.right - 0.5 && rect.right > covered.left + 0.5 &&
+      rect.top < covered.bottom - 0.5 && rect.bottom > covered.top + 0.5);
+    if (under) {
+      problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}" at ` +
+        `${Math.round(under.left)}-${Math.round(under.right)}x${Math.round(under.top)}-${Math.round(under.bottom)} lies under the DRADIS at ` +
+        `${Math.round(covered.left)}-${Math.round(covered.right)}x${Math.round(covered.top)}-${Math.round(covered.bottom)}`);
+    }
+  }
+  return problems;
+});
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, the compact DRADIS covers no text of the Wolf Commander's station (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of WIDE_VIEWPORTS) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withConsolePage(WOLF_COMMANDER_STATION, viewport, async (page) => {
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+            await page.screenshot({path: `${EVIDENCE}/wolf-commander-station-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...(await textUnderCompactPlot(page)).map((problem) => `${at}: ${problem}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617: the dialogs' enlarged-text fixes leave default text alone: at the default text size on
 // 320 and 390 px phones every dialog also keeps whole words inside the phone, in both engines.
 for (const engineName of ['chromium', 'webkit']) {
