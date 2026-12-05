@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { DicePreconditionMiss, retryOnDicePreconditionMiss } from './dice-precondition-retry.mjs';
+import { DicePreconditionMiss, recordDicePreconditionMiss, retryInFreshProcesses,
+  retryOnDicePreconditionMiss } from './dice-precondition-retry.mjs';
 
 test('the first attempt whose dice meet the precondition proves the claims, and each earlier miss is recorded with its dice', async () => {
   const sessions = [];
@@ -64,4 +68,73 @@ test('a caller can name its own miss, such as a proof module\'s dice-only blocke
   });
   assert.equal(outcome.result, 'ok');
   assert.deepEqual(outcome.attempts[0], { attempt: 1, status: 'precondition not met', precondition: 'two casualties', dice: [3, 4] });
+});
+
+// Runners with browsers or a whole emulator row per run retry as fresh child
+// processes: the child records a miss in a file the parent names, then exits.
+
+test('fresh-process attempts: a child that records a miss is rerun, and the parent writes every attempt', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  const seen = [];
+  const attempts = await retryInFreshProcesses({
+    label: 'Capybara', maxAttempts: 3, directory,
+    run: async ({ attempt, env }) => {
+      seen.push(env);
+      if (attempt === 1) {
+        const written = await recordDicePreconditionMiss(
+          new DicePreconditionMiss('the Capybara survives attack 1', { damage: 12 }), env);
+        assert.equal(written, true);
+        throw new Error('child exited with code 1');
+      }
+    },
+  });
+  assert.deepEqual(seen.map((env) => env.DICE_PRECONDITION_ATTEMPT), ['1', '2']);
+  assert.deepEqual(attempts, [
+    { attempt: 1, status: 'precondition not met', precondition: 'the Capybara survives attack 1', dice: { damage: 12 } },
+    { attempt: 2, status: 'precondition met' },
+  ]);
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'dice-precondition-attempts.json'), 'utf8')),
+    { label: 'Capybara', maxAttempts: 3, result: 'precondition met', attempts });
+});
+
+test('fresh-process attempts: a child that fails without recording a miss fails the run at once', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  let runs = 0;
+  await assert.rejects(retryInFreshProcesses({
+    label: 'composed', maxAttempts: 3, directory,
+    run: async () => { runs += 1; throw new Error('child exited with code 1'); },
+  }), /child exited with code 1/);
+  assert.equal(runs, 1);
+  const summary = JSON.parse(await readFile(join(directory, 'dice-precondition-attempts.json'), 'utf8'));
+  assert.equal(summary.result, 'failed');
+});
+
+test('fresh-process attempts: a stale miss file from an earlier run never counts as this attempt\'s miss', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  await writeFile(join(directory, 'dice-precondition-miss.attempt-1.json'), JSON.stringify({ precondition: 'old', dice: {} }));
+  await assert.rejects(retryInFreshProcesses({
+    label: 'composed', maxAttempts: 3, directory,
+    run: async () => { throw new Error('a claim failed'); },
+  }), /a claim failed/);
+});
+
+test('fresh-process attempts: no attempt within the cap meeting the precondition fails the run', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  await assert.rejects(retryInFreshProcesses({
+    label: 'Capybara', maxAttempts: 2, directory,
+    run: async ({ env }) => {
+      await recordDicePreconditionMiss(new DicePreconditionMiss('the Capybara survives', { damage: 9 }), env);
+      throw new Error('child exited with code 1');
+    },
+  }), (error) => error.code === 'DICE_PRECONDITION_NEVER_MET' && error.attempts.length === 2);
+  const summary = JSON.parse(await readFile(join(directory, 'dice-precondition-attempts.json'), 'utf8'));
+  assert.equal(summary.result, 'precondition never met');
+});
+
+test('a child records only a dice miss, and only when its parent named a miss file', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  const env = { DICE_PRECONDITION_ATTEMPT: '1', DICE_PRECONDITION_MISS_PATH: join(directory, 'miss.json') };
+  assert.equal(await recordDicePreconditionMiss(new Error('a claim failed'), env), false);
+  assert.equal(await recordDicePreconditionMiss(new DicePreconditionMiss('x', {}), {}), false);
+  await assert.rejects(readFile(join(directory, 'miss.json'), 'utf8'), { code: 'ENOENT' });
 });
