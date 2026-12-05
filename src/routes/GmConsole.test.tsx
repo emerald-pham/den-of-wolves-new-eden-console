@@ -6306,3 +6306,29 @@ it('shows the GM console guard copy when a prisoner ruling is recorded before th
 
   expect(await screen.findByText('Reconnect to load the current setup revision before ruling on this case.')).toBeVisible();
 });
+
+it('#596 shows the facilitator the Wolf Commander targeting rerolls lost to a lapse', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const rerolls = 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them';
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 3, preparationRevision: 2, currentStep: 'targeting',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      memberResults: [{ status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls',
+        targetId: null, bearing: null, contactReference: 'Wolf Commander', effect: rerolls, outcome: {},
+        serverTime: '2026-09-24T19:58:00.000Z' }],
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const lost = await screen.findByRole('region', { name: 'Targeting choices lost to a lapse' });
+  expect(within(lost).getAllByRole('listitem').map((item) => item.textContent)).toEqual([rerolls]);
+  expect(screen.queryByRole('region', { name: 'Boarding choices lost to a lapse' })).not.toBeInTheDocument();
+});

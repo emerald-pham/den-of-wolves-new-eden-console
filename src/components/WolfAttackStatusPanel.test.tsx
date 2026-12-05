@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { WolfAttackMemberView } from '@/types/game';
 import WolfAttackStatusPanel, { WolfAttackStatusView } from './WolfAttackStatusPanel';
@@ -114,6 +114,19 @@ describe('boarding choices lost to a lapse', () => {
     expect(results).not.toHaveTextContent(sourceId);
     expect(results).not.toHaveTextContent('Committed effect recorded');
   });
+});
+
+// #596 (596-A3): every player reads that the Wolf Commander's targeting rerolls went unused because the
+// Commander's fleet link lapsed.
+it('says the Wolf Commander targeting rerolls were lost to a lapse, under Targeting', () => {
+  const effect = 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them';
+  render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'targeting', range: null,
+    results: [{ range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls', targetId: null, bearing: null,
+      contactReference: 'Wolf Commander', effect, outcome: {}, serverTime: '2026-10-04T09:58:00.000Z' }] }} />);
+  const results = screen.getByRole('list', { name: 'Committed attack results' });
+  expect(within(results).getByRole('listitem')).toHaveTextContent(`Targeting${effect}`);
+  expect(results).not.toHaveTextContent('targeting range');
+  expect(results).not.toHaveTextContent('Committed effect recorded');
 });
 
 // Table parity (A4): the AEGIS Battle Sheet goes to the battle table with the

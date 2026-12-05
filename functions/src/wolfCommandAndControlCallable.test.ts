@@ -72,6 +72,7 @@ import {
   launchDioneMaliades,
   passAegisCommandAndControl,
   recheckWolfAttackHold,
+  syncWolfAttackAudienceProjection,
 } from './index';
 
 const firstTurnCards = [
@@ -847,4 +848,48 @@ it('keeps targeting waiting for the Command and Control of an offline EO whose s
   put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'targeting' });
+});
+
+// #596 (596-A3, 0.5.97 boarding-lapse): a Wolf Commander the presence sweep marked disconnected does not
+// hold targeting. Their rerolls are recorded unused, final, with a line every member reads. A
+// Commander the sweep has not reached keeps the window (R2).
+it('records the Wolf Commander targeting rerolls unused once the server marked the Commander disconnected, and their return cannot reopen them (#596)', async () => {
+  currentGame({ connected: false });
+  targetingClock();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.commanderRerollCompletion).toEqual({ status: 'finished', turn: 1, revision: 2, actorUid: 'server',
+    requestId: 'wolf-commander-rerolls-lapsed-1' });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current/audit/wolf-commander-rerolls-lapsed-1')).toMatchObject({
+    type: 'wolf-commander-targeting-unavailable', turn: 1, revision: 2, actorUid: 'server',
+    reason: 'commander-lapsed', lapsedUids: ['commander-1'],
+  });
+  expect(state.memberResults).toEqual([expect.objectContaining({ status: 'committed', range: 'targeting',
+    sourceId: 'targeting-lapse-commander-rerolls', targetId: null, bearing: null, contactReference: 'Wolf Commander',
+    effect: 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them',
+    outcome: {} })]);
+  await syncWolfAttackAudienceProjection.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackAudience/current')?.results).toEqual([expect.objectContaining({
+    range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls', targetId: null })]);
+  // The Executive Officer's Command and Control no longer waits for the Commander.
+  await expect(getAegisCommandAndControl.run(request({ sessionId: 's1' }))).resolves.toMatchObject({
+    rerollsFinalized: true });
+  // The Commander comes back: the window stays closed and nothing changes.
+  put('sessions/s1/players/commander-1', { ...mock.documents.get('sessions/s1/players/commander-1')!, connected: true });
+  await expect(finishWolfCommanderTargetingRerolls.run(request({ sessionId: 's1', requestId: 'finish-late',
+    expectedTurn: 1, expectedRevision: 2 }, 'commander-1'))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.commanderRerollCompletion)
+    .toMatchObject({ actorUid: 'server' });
+  // The facilitator summary reads the lost rerolls as unavailable, naming no Commander as still choosing.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.decisionSummary).toMatchObject({
+    commander: { status: 'unavailable', actors: [] } });
+});
+it('keeps targeting waiting for a Wolf Commander the server has not marked disconnected (#596)', async () => {
+  currentGame({ connected: true });
+  targetingClock();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'targeting', revision: 1 });
+  expect(state.commanderRerollCompletion).toBeUndefined();
 });
