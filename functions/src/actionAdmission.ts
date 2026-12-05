@@ -2144,7 +2144,8 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
-    callSite: 'Capybara Captain console holding Macaw control, fleet group containing the docked ' +
+    callSite: 'Active Capybara Captain console (activeConsoleRoleId plus bound assignment and seat, #645) holding ' +
+      'Macaw control, fleet group containing the docked ' +
       'host, live Coordination window; expectedCycle and expectedHostShipId also compared.' +
       ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet,' +
       ' and (#645) the Macaw\'s docked host must be in that player\'s part too.' +

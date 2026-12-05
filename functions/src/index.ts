@@ -10114,10 +10114,8 @@ export const repairConsolesFromMacaw = onCall<{
     const outcome = await runCommandReceipt<MacawRepairCallableReply | CoordinationRepairStaleReply<'macaw'>>(tx, db, {
       admission: {
         action: 'repairConsolesFromMacaw',
-        actor: {
-          uid, player: actor, now: new Date(),
-          consoleHolderUid: actor.get('activeConsoleRoleId') === 'capybara-captain' ? uid : undefined,
-        },
+        // The active Capybara Captain console and the bound role and seat, as the Philia repair checks (#645 N8).
+        actor: coreConsoleActor(uid, actor, 'capybara-captain'),
         denialWording: consoleHolderDenials('Only a connected Macaw holder may repair consoles.'),
         authorize: () => {
           requireConsoleCrewSettled(actor);
