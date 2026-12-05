@@ -4,18 +4,31 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { createPc09BrowserProof } from './pc09-browser-proof.mjs';
 import { runPc09DeductionPrelude } from './pc09-deduction-prelude.mjs';
-import { runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
+import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
+  spawnScriptAttempt } from './dice-precondition-retry.mjs';
 
 const evidencePath = process.env.PC09_ATTACK_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_UI_URL;
 assert.ok(evidencePath && uiUrl, 'External evidence and the isolated app URL are required.');
 await mkdir(dirname(evidencePath), { recursive: true });
+// #530: the fighter-build aftermath needs open wing slots that only the attack's
+// server dice leave. The parent runs the whole proof as fresh child processes,
+// each in a new session, at most five times; an attempt whose dice leave too
+// few slots is recorded as "precondition not met", and every claim is asserted
+// only on the attempt that meets it. No attempt meeting it fails the run.
+if (freshProcessAttempt() === null) {
+  await retryInFreshProcesses({ label: 'PC09 composed attack', maxAttempts: 5, directory: dirname(evidencePath),
+    run: ({ env }) => spawnScriptAttempt(fileURLToPath(import.meta.url), env) });
+  process.exit(0);
+}
 const require = createRequire(new URL('../functions/package.json', import.meta.url));
 const { MAINTENANCE_ORDERS } = require('../functions/lib/maintenanceOrder.js');
 const { SHIP_DAMAGE_DECKS } = require('../functions/lib/shipDamage.js');
@@ -795,7 +808,15 @@ try {
         checks.arrestNextTeamDispositionAndNormalReplacement = true;
         await maintain('aegis', ['construction-bay'], []);
         return {status: 'complete'};
-      } });
+      } }).catch(async (error) => {
+    if (!onlyDicePreconditionsMissing(error)) throw error;
+    const receipt = finalState.calculationReceipt;
+    throw new DicePreconditionMiss(error.blockers.map(({ branch, reason }) => `${branch}: ${reason}`).join('; '), {
+      attempt: freshProcessAttempt(), attackId: finalState.attackId,
+      fighterWingCounts: (await f.session.get()).get('fighterWingCounts') ?? null,
+      targeting: receipt.targeting ?? null, ranges: receipt.ranges ?? null,
+      fleetDamage: (receipt.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
+  });
   checks.aftermath = aftermath.checks;
   assert.ok(aftermath.checks, 'The ordinary aftermath workflow must return its committed proof checks.');
   await wingBrowser.page.goto(`${uiUrl}/#/console`);
@@ -836,6 +857,11 @@ try {
     identitiesRetained: false, completedAt: new Date().toISOString() }, null, 2)}\n`);
   console.log('PC09 ordinary deduction, composed attack and aftermath proof passed.');
 } catch (error) {
+  // A dice precondition miss is recorded for the parent, which starts a fresh attempt; it is never a pass.
+  if (await recordDicePreconditionMiss(error)) {
+    console.log(`PC09 composed attack attempt ${freshProcessAttempt()}: ${error.message}`);
+    process.exitCode = 1;
+  } else {
   const state = f ? await attackState() : undefined;
   if (state) await writeFile(`${evidencePath}.private-state.json`, `${JSON.stringify({ sourceCommit, state }, null, 2)}\n`);
   await page.screenshot({ path: `${dirname(evidencePath)}/failure.png`, fullPage: true }).catch(() => {});
@@ -850,6 +876,7 @@ try {
     aceBrowserErrors: aceBrowser.errors,
     visibleStatus: await page.getByRole('status').allInnerTexts().catch(() => []) }, null, 2)}\n`);
   throw error;
+  }
 } finally {
   const keepCleanupAlive = setInterval(() => {}, 1000);
   try { await browser.close(); await wingBrowser.browser.close(); await aceBrowser.browser.close();
