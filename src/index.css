@@ -7088,6 +7088,11 @@ body {
   .maintenance-systems__cycle .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(0.72rem, 6vw); }
   .maintenance-systems .maintenance-systems__cycle > ol > li > p,
   .aegis-system > p { font-size: min(0.875rem, 7.5vw); }
+  /* The fighter launch boxes nest one frame deeper in a ship-system card, about 200px wide
+     on a 320px phone at 200% text: their status lines (UNAVAILABLE, AUTHORITY) stop at the
+     same 7.5vw, above their 1rem default there (ticket 617). */
+  .pdf-escort-launch > p:not(.ship-resources__eyebrow),
+  .dione-maliades-launch > p:not(.ship-resources__eyebrow) { font-size: min(1rem, 7.5vw); }
   .maintenance-controls p { font-size: min(1rem, 7.5vw); }
   .pursuit-tracker__metric strong { overflow-wrap: break-word; }
   .aegis-ration-table th { overflow-wrap: normal; }
