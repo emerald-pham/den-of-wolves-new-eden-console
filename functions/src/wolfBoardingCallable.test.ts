@@ -61,6 +61,7 @@ import {
   commitWolfBoardingDefenceChoice,
   commitWolfBoardingSpecialChoice,
   getWolfBoardingSpecialChoice,
+  syncWolfAttackAudienceProjection,
   transferShuttleControlCommand,
 } from './index';
 
@@ -1984,6 +1985,8 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
     const line = { sourceId: 'boarding-lapse-commander', targetId: null,
       effect: 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing' };
     expect(lapseLines(attackPath)).toEqual([line]);
+    // The attack is still declared, so the member projection comes from its own trigger.
+    await syncWolfAttackAudienceProjection.run(firestoreEvent({ sessionId: 's1' }));
     expect(lapseLines(`${sessionPath}/wolfAttackAudience/current`, 'results')).toEqual([line]);
   });
 
