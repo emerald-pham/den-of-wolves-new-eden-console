@@ -1,0 +1,91 @@
+import { render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it } from 'vitest';
+import FleetConsoleWorkspace from './FleetConsoleWorkspace';
+import { SHIPS } from '@/data/ships';
+import type { ShipConsoleProjection } from '@/lib/shipStateProjection';
+import { useSessionStore } from '@/store/useSessionStore';
+
+// #645 round 2: a taxi passenger's own ship is in another part of the fleet, so the member session holds none of
+// its state and the client fills in printed defaults. Every card on their role console that reads that ship says
+// the reading is unavailable where they stand and what brings it back (as review N1 did for the system cards),
+// instead of a printed default shown as current.
+const aboard = (shipId: string, groupId = 'fleet-2') => ({
+  groupId, fleetGroupVesselIds: [shipId], shipId, currentCoordinate: '1413',
+  knownCoordinates: ['0000', '1413'], knownSystems: {}, pursuitDistance: 1, navigationLogs: [], revision: 4,
+});
+
+function seat(roleId: string, playerDiscovery: ReturnType<typeof aboard>, session: Record<string, unknown> = {}) {
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity(
+    { id: 's1', name: 'Table', joinCode: '1234', phase: 'active', ownerUid: 'gm1', createdAt: '', updatedAt: '',
+      currentTurn: 4, fleetPartitionRevision: 2, playerDiscovery, ...session } as never,
+    { uid: 'p1', sessionId: 's1', displayName: 'Passenger', role: 'player', seatId: roleId, assignedRoleId: roleId,
+      activeConsoleRoleId: roleId, fleetGroupId: playerDiscovery.groupId, connected: true, joinedAt: '' },
+  );
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+}
+
+// The console projection as the client builds it for a ship the member session holds nothing of: printed stores,
+// no damage, no upgrades, no maintenance cycle and coordinate 0000 (projectShipState's defaults).
+const printedState = (shipId: string): ShipConsoleProjection => ({
+  shipId, currentTurn: 4, galacticCoordinate: '0000', unrest: 0, navigationLogs: { [shipId]: [] }, upgrades: [],
+  resources: { ore: 12, fuel: 5, food: 9, water: 4, materials: 1, securityTeams: 0 }, consoleLocked: false,
+  ...(shipId === 'aegis' ? { fighterWingCounts: {} } : {}),
+});
+
+function openConsole(shipId: string, roleId: string, shipState: ShipConsoleProjection = printedState(shipId)) {
+  const ship = SHIPS.find(candidate => candidate.id === shipId)!;
+  const role = ship.roles.find(candidate => candidate.id === roleId)!;
+  return render(<MemoryRouter>
+    <FleetConsoleWorkspace ship={ship} role={role} fuel={5} galacticCoordinate="0000" writable shipState={shipState} />
+  </MemoryRouter>);
+}
+
+const away = (name: string, aboardName = 'Shepherd') =>
+  `aboard the ${aboardName} // shown again when the ${name} is in your part of the fleet`;
+const reading = (card: HTMLElement, label: string) =>
+  within(card).getByText(label, { selector: 'dt' }).closest('div')?.querySelector('dd')?.textContent ?? '';
+
+describe('a taxi passenger\'s Wing Commander flight group (#645 round 2)', () => {
+  // The fighter wing cards read the printed materials (1), a standard Construction Bay (no upgrades) and the
+  // fighter bays as operational with no maintenance cycle, and blamed the server for an unpublished count.
+  it('says every fighter wing reading is unavailable aboard the Shepherd', () => {
+    seat('wing-commander', aboard('shepherd'));
+    openConsole('aegis', 'wing-commander');
+
+    for (const name of ['Fighter Wing Alpha', 'Fighter Wing Bravo']) {
+      const card = screen.getByRole('heading', { name }).closest('article')!;
+      expect(within(card).getByRole('status')).toHaveTextContent(`Unavailable ${away('AEGIS')}`);
+      for (const label of ['Effective capacity', 'Launch eligibility', 'Live strength', 'Construction materials',
+        'Charge', 'Upgrade source']) {
+        expect(reading(card, label)).toBe('Unavailable');
+      }
+      expect(reading(card, 'Condition')).toBe(`Unavailable ${away('AEGIS')}`);
+      expect(card).not.toHaveTextContent(/Construction Bay standard|\d+ material|server has not published/);
+      expect(within(card).getByText(`Build unavailable ${away('AEGIS')}`)).toBeVisible();
+      expect(within(card).getByRole('button', { name: /build 1 fighter/i })).toBeDisabled();
+    }
+  });
+
+  it('offers a passenger no fighter exchange and says why, without the printed wing capacity', () => {
+    seat('wing-commander', aboard('shepherd'));
+    openConsole('aegis', 'wing-commander');
+
+    const exchange = screen.getByRole('region', { name: 'Fighter Wing exchange' });
+    expect(within(exchange).getByText(`Exchange unavailable ${away('AEGIS')}`)).toBeVisible();
+    expect(exchange).not.toHaveTextContent(/Capacity \d+ per wing|holds up to \d+/);
+    expect(within(exchange).getByRole('button', { name: /^move/i })).toBeDisabled();
+  });
+
+  it('keeps the fighter wing readings for crew aboard the AEGIS', () => {
+    seat('wing-commander', aboard('aegis', 'fleet-1'));
+    openConsole('aegis', 'wing-commander', { ...printedState('aegis'), damage: { damagedSystemIds: [], destroyed: false } });
+
+    const card = screen.getByRole('heading', { name: 'Fighter Wing Alpha' }).closest('article')!;
+    expect(reading(card, 'Effective capacity')).toBe('4 fighters // Construction Bay standard');
+    expect(reading(card, 'Construction materials')).toBe('1 material');
+    expect(reading(card, 'Condition')).toBe('Operational');
+  });
+});
