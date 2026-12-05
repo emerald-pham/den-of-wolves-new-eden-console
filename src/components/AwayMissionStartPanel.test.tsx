@@ -576,3 +576,78 @@ it('flags a pending Boa choice on the facilitator deal preview without revealing
   )).toBeVisible();
   expect(preview).not.toHaveTextContent(/L-\d/);
 });
+
+// #645: the facilitator reads each part of a split fleet by its ships, never by its
+// internal group id: in the opportunity choice, its preview, the result and the log.
+const splitSession = { ...session, activeVesselIds: ['aegis', 'dione', 'shepherd'],
+  shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' } };
+const secondOpportunity = { ...opportunity, id: 'arrival-fleet-2-A-6798', groupId: 'fleet-2', coordinate: '6798',
+  sourceShipId: 'shepherd', sourceTransitionId: 'jump-entry-2' };
+
+it('names each part in the facilitator mission start by its ships, not its group id', async () => {
+  const user = userEvent.setup();
+  const submitMissionStart = vi.fn().mockResolvedValue({
+    status: 'committed', sessionId: 's1', requestId: 'prepared-request',
+    opportunityId: opportunity.id, snapshotId: opportunity.id,
+    missionId: `mission-${opportunity.id}`, groupId: 'fleet-1', coordinate: '5143',
+    sourceCycle: 2, participantCount: 1, missionLeaderUid: 'alice',
+    expectedSetupRevision: 4, expectedPhaseRevision: 3, expectedCycle: 2,
+  });
+  const receipt = {
+    type: 'away-mission-start-snapshot', sessionId: 's1',
+    opportunityId: 'arrival-fleet-2-A-4000', missionId: 'mission-arrival-fleet-2-A-4000',
+    groupId: 'fleet-2', chart: 'A', coordinate: '4000', siteCode: 'L',
+    sourceShipId: 'shepherd', sourceTransitionId: 'jump-entry-prior', sourceCycle: 1,
+    missionLeader: { uid: 'bob', roleId: 'icebreaker-miner' },
+    actorUid: 'gm1', instanceId: 'bridge', requestId: 'prepared-request',
+    source: { assumptionId: 'PC04-A1', playerGuide: 'Player’s Guide v1.1',
+      facilitatorGuide: 'Facilitator’s Guide v1.1', ruleId: 'new-location-mission-with-team-selected-leader' },
+    inputs: { expectedSetupRevision: 4, expectedPhaseRevision: 3, expectedCycle: 2, availableCarrierCraftIds: [],
+      participantSnapshots: [{ uid: 'bob', roleId: 'icebreaker-miner' }], missionLeaderUid: 'bob' },
+    modifiers: [], outcome: 'started', stateDelta: { missionSnapshotCreated: true },
+    revisions: { setup: 4 }, replay: { status: 'committed' },
+    recovery: { next: 'Refresh live mission and participant hand panels.' }, createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  render(<AwayMissionStartPanel
+    session={splitSession as never}
+    players={players as never}
+    instanceId="bridge"
+    isGm
+    preparedOpportunities={[opportunity, secondOpportunity]
+      .map((item) => ({ ...item, type: 'mission-opportunity', status: 'available', sessionId: 's1' })) as never}
+    preparedReceipts={[receipt] as never}
+    submitMissionStart={submitMissionStart}
+  />);
+
+  const panel = screen.getByRole('region', { name: /new-location mission start/i });
+  expect([...(screen.getByRole('combobox', { name: 'Mission opportunity' }) as HTMLSelectElement).options]
+    .map((option) => option.textContent)).toEqual([
+    'Part with AEGIS and Dione // A 5143 // cycle 2',
+    'Part with Shepherd // A 6798 // cycle 2',
+  ]);
+  expect(panel).toHaveTextContent('Part with AEGIS and Dione // Chart A // 5143 // source cycle 2');
+  expect(within(screen.getByRole('region', { name: /mission start receipts/i })).getByRole('heading', { level: 4 }))
+    .toHaveTextContent('Part with Shepherd // A 4000 // cycle 1');
+  await user.click(screen.getByRole('checkbox', { name: /alice/i }));
+  await user.selectOptions(screen.getByLabelText(/mission leader/i), 'alice');
+  await user.click(screen.getByRole('button', { name: /start mission/i }));
+  expect(screen.getByRole('status', { name: 'Mission start result' }))
+    .toHaveTextContent('Mission started for Part with AEGIS and Dione at 5143. Participant cards are private.');
+  expect(panel).not.toHaveTextContent(/fleet-\d/i);
+});
+
+it('names the part of a pending exact mission start by its ships, not its group id', async () => {
+  const user = userEvent.setup();
+  const submitMissionStart = vi.fn()
+    .mockRejectedValue(Object.assign(new Error('Connection lost after submission.'), { code: 'functions/unavailable' }));
+  render(<AwayMissionStartPanel session={splitSession as never} players={players as never} instanceId="bridge" isGm
+    preparedOpportunities={[{ ...opportunity, type: 'mission-opportunity', status: 'available', sessionId: 's1' }] as never}
+    preparedReceipts={[]} submitMissionStart={submitMissionStart} />);
+  await user.click(screen.getByRole('checkbox', { name: /alice/i }));
+  await user.selectOptions(screen.getByLabelText(/mission leader/i), 'alice');
+  await user.click(screen.getByRole('button', { name: /start mission/i }));
+
+  const pending = await screen.findByRole('region', { name: 'Pending exact mission start' });
+  expect(pending).toHaveTextContent('Awaiting confirmation for Part with AEGIS and Dione // A 5143 // cycle 2.');
+  expect(pending).not.toHaveTextContent(/fleet-\d/i);
+});
