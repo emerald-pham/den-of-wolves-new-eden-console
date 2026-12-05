@@ -175,6 +175,7 @@ import {
   REPLACEMENT_ROLE_CATALOG,
   replacementRoleAvailableForSession,
 } from '@/data/replacementRoles';
+import { clockTime } from '@/lib/clockTime';
 
 const ACTIVE_PLAYER_PRESENCE_LEASE_MS = 45_000;
 
@@ -860,7 +861,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     currentPhase.timerPause === undefined,
   );
   const wolfDeclarationAnnouncement = wolfStageAdvanceMessage ?? (wolfAttackState
-    ? `Declaration // committed // Cycle ${wolfAttackState.turn} // ${wolfAttackState.currentStep} // deadline ${wolfAttackState.deadlineAt}`
+    ? `Declaration // committed // Cycle ${wolfAttackState.turn} // ${wolfAttackState.currentStep} // deadline ${clockTime(wolfAttackState.deadlineAt)}`
     : wolfDeclarationMessage ?? 'Declaration // waiting for a due timing marker and saved private draft');
   const wolfDeclarationAnnouncementKey = wolfStageAdvanceMessage
     ? `stage:${wolfStageAdvanceMessage}`
@@ -2362,7 +2363,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     try {
       const result = await advanceWolfAttackToLongRangeCommand(state.turn, state.revision, reason, true);
       if (!stillAuthorized()) return;
-      setWolfStageAdvanceMessage(`Targeting closed // Long Range // deadline ${result.deadlineAt}`);
+      setWolfStageAdvanceMessage(`Targeting closed // Long Range // deadline ${clockTime(result.deadlineAt)}`);
     } catch {
       if (!stillAuthorized()) return;
       setWolfStageAdvanceMessage('Targeting could not advance // refresh the live GM state and retry.');
@@ -3398,7 +3399,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <details className="gm-wolf-preparation__receipt">
                   <summary>Private attack receipt // facilitator only</summary>
                   <p className="gm-console__hint">
-                    Current revision {wolfAttackState.revision} // {wolfAttackState.currentStep} // deadline {wolfAttackState.deadlineAt}
+                    Current revision {wolfAttackState.revision} // {wolfAttackState.currentStep} // deadline <time dateTime={wolfAttackState.deadlineAt}>{clockTime(wolfAttackState.deadlineAt)}</time>
                   </p>
                   <pre aria-label="Private Wolf attack calculation receipt">
                     {JSON.stringify({
