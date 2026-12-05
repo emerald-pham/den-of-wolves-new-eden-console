@@ -16,6 +16,9 @@
 //      consoles, and the same lines in the attack status of a member in each
 //      engine (the Executive Officer in Chromium, the Admiral in WebKit), with
 //      each member route's visible link back to the ship's role list.
+//   3. (#617) The same members' attack status once the attack resolves: the
+//      "N remaining hostile ships // N returning next attack" line and the
+//      resolution and committed times keep whole words.
 //
 // Each view is checked at narrow phone (320x740), wide desktop (1440x900) and
 // short landscape (844x390), each at default and 200% root text, for words
@@ -347,6 +350,29 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
         await sweep(page, { engine, view, selector: STATUS });
         check(`memberRouteBack-${roleId}-${engine}`,
           await page.getByRole('link', { name: /View ship consoles|Change role/ }).first().isVisible().catch(() => false));
+      } else {
+        await page.screenshot({ path: join(directory, `missed-${view}-${engine}.png`) });
+      }
+    }
+    // ---- 3. #617: the resolved attack status reads its threat counts and times in whole words. ----
+    // The server's resolved receipt shape (functions/src/wolfAttackAudience.ts): surviving Wolf ships and
+    // the ones returning next attack, injected like the lapse lines above; the member projection is the
+    // server's own trigger.
+    const resolvedReceipt = (await driver.stateRef.get()).get('calculationReceipt') ?? {};
+    const survivors = Array.from({ length: 15 }, (_, index) => ({ instanceId: `wolf-617-${index + 1}`,
+      shipId: index < 10 ? 'wolf-fighter-wing' : 'wolf-assault-transport', target: 'aegis' }));
+    await driver.stateRef.update({ status: 'resolved', currentStep: 'resolved',
+      calculationReceipt: { ...resolvedReceipt, survivingWolfShips: survivors,
+        returningInstanceIds: survivors.slice(0, 10).map(({ instanceId }) => instanceId) } });
+    for (const [roleId, member] of Object.entries(members)) {
+      const page = member.page;
+      const engine = member.engine;
+      const view = `member-resolved-threats-${roleId}`;
+      if (check(`${view}-${engine}`, await soonOnPage(async () => {
+        const text = await page.locator(STATUS).innerText();
+        return /15 remaining hostile ships \/\/ 10 returning next attack/i.test(text) && /resolution committed/i.test(text);
+      }, 90_000), await page.locator(STATUS).innerText().catch(() => null))) {
+        await sweep(page, { engine, view, selector: STATUS });
       } else {
         await page.screenshot({ path: join(directory, `missed-${view}-${engine}.png`) });
       }
