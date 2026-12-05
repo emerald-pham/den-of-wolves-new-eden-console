@@ -103,7 +103,8 @@ describe('a taxi passenger\'s maintenance cycle (#645 round 2)', () => {
     for (const button of within(cycle).getAllByRole('button').filter(item => !/operations reference/i.test(item.textContent ?? ''))) {
       expect(button).toBeDisabled();
     }
-    expect(within(cycle).getByRole('complementary', { name: 'Refinery 124 maintenance reference' }))
+    // The reference sits in a closed disclosure until opened, so it is read without the accessibility filter.
+    expect(within(cycle).getByRole('complementary', { name: 'Refinery 124 maintenance reference', hidden: true }))
       .not.toHaveTextContent(/survivors/);
     expect(cycle).not.toHaveTextContent('No shuttles docked.');
   });
