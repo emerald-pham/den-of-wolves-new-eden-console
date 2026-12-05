@@ -333,8 +333,10 @@ describe('a taxi passenger\'s console telemetry (#645)', () => {
 
   it.each([
     ['aegis', 'wing-commander', 'AEGIS'],
+    // Review N3 (C19): the Admiral's console is the AEGIS's other fleet-role console.
+    ['aegis', 'admiral', 'AEGIS'],
     ['refinery-124', 'refinery-124-engineer', 'Refinery 124'],
-  ] as const)('names the Shepherd and its coordinates on a %s console whose ship is in another part', (shipId, roleId, name) => {
+  ] as const)('names the Shepherd and its coordinates on a %s %s console whose ship is in another part', (shipId, roleId, name) => {
     const ship = SHIPS.find(candidate => candidate.id === shipId)!;
     const role = ship.roles.find(candidate => candidate.id === roleId)!;
     seat(roleId, aboardShepherd);
