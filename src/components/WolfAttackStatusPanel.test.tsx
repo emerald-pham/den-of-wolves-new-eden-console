@@ -384,3 +384,32 @@ describe('Wolf attack times (#617)', () => {
     expect(headline.querySelector('time')).toBeNull();
   });
 });
+
+// #617: each committed result names its source and target the way the rest of the app does
+// (the DRADIS source names, ship names, the published Wolf contact name), never a raw source or
+// ship id such as "wolf-attack-damage → aegis damage record". Only values already in the view show.
+describe('Wolf attack result names (#617)', () => {
+  const line = (sourceId: string, targetId: string | null, contactReference: string) => ({ range: 'boarding' as const,
+    sourceId, targetId, bearing: null, contactReference, effect: 'Committed effect', outcome: { damage: 1 },
+    serverTime: '2026-10-04T09:58:00.000Z' });
+
+  it('reads the source and target by their readable names', () => {
+    render(<WolfAttackStatusView view={{ ...view, results: [
+      line('wolf-attack-damage', 'refinery-124', 'refinery-124 damage record'),
+      line('wolf-boarding', 'aegis', 'aegis boarding parties'),
+      line('doctor-medical-aid', 'aegis', 'aegis medical-aid result'),
+      line('warrior-salvage-drones', 'dione', 'dione materials'),
+      line('capybara-scrap-collection-macaw', 'aegis', 'aegis Scrap opportunity'),
+      { ...line('aegis-missile-launchers', 'contact-3', 'Wolf contact 3'), range: 'long' as const },
+    ] }} />);
+    const items = within(screen.getByRole('list', { name: 'Committed attack results' })).getAllByRole('listitem')
+      .map((item) => item.textContent);
+    for (const name of ['Wolf attack → Refinery 124', 'Wolf boarding parties → AEGIS', 'Doctor // Medical Aid → AEGIS',
+      'Warrior // Salvage Drones → Dione', 'Macaw // Scrap collection → AEGIS',
+      'AEGIS // Missile launchers → Wolf contact 3']) {
+      expect(items.some((text) => text?.includes(name)), name).toBe(true);
+    }
+    expect(screen.getByRole('list', { name: 'Committed attack results' }).textContent).not.toMatch(
+      /wolf-attack-damage|wolf-boarding|doctor-medical-aid|warrior-salvage-drones|capybara-scrap|aegis-missile|refinery-124|damage record|medical-aid result|contact-3/);
+  });
+});

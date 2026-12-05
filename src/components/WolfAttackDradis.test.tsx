@@ -332,3 +332,12 @@ describe('Wolf attack DRADIS times (#617)', () => {
     expect(container.textContent).not.toMatch(/UTC/);
   });
 });
+
+// #617: the DRADIS and the attack status share one source-name list, so an aftermath line reads
+// by name ("Doctor // Medical Aid"), not as its id with the dashes removed.
+it('names an aftermath source by its readable name (#617)', () => {
+  render(<WolfAttackDradisView view={view({ status: 'resolved', currentStep: 'resolved', results: [
+    result({ range: 'boarding', sourceId: 'doctor-medical-aid', targetId: 'dione', contactReference: 'dione medical-aid result' }),
+  ] })} visibleTargetIds={['dione']} />);
+  expect(screen.getByRole('listitem')).toHaveTextContent(/Source\s*Doctor \/\/ Medical Aid/);
+});
