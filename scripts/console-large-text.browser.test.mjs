@@ -6023,3 +6023,60 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the 0.5.97 player phone lane): every Back control keeps a scroll margin that
+// clears the fixed app header. In short landscape during live play the header scrolls away and
+// only the ticker stays pinned, and at 200% text that margin (about 259px) and the control no
+// longer fit below the ticker: moving back to the control from further down the page left it
+// cut off at the bottom of an 844x390 view on the ship console, the ship role list and a
+// replacement station (the /brief control alone had been fixed). Reached backwards with the
+// keyboard, each Back control is fully in view and clear of the ticker.
+const SHORT_LANDSCAPE_BACKS = [
+  {name: 'ship-console', route: '/ships/aegis/roles/admiral', state: liveSession('admiral'), ready: '.ship-console__back'},
+  {name: 'ship-role-list', route: '/ships/aegis/roles', state: liveSession('admiral'), ready: '.session-mode__back'},
+  WOLF_COMMANDER_STATION,
+];
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at 844x390 with default and 200% text, moving back to a Back control from further down brings it fully into view below the ticker (#617)`,
+    async () => {
+      const problems = [];
+      for (const target of SHORT_LANDSCAPE_BACKS) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${target.name} root ${rootFontSize}`;
+          await withConsolePage(target, SHORT_LANDSCAPE, async (page) => {
+            await applyLiveState(page, {});
+            const ready = await page.evaluate(async () => {
+              const back = document.querySelector('.ship-console__back, .session-mode__back');
+              if (!back) return false;
+              const stops = [...document.querySelectorAll('a[href], button:not([disabled]), select, textarea, input, [tabindex="0"]')]
+                .filter((element) => element.checkVisibility());
+              scrollTo(0, document.documentElement.scrollHeight);
+              await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+              const next = stops[stops.indexOf(back) + 1];
+              if (next) next.focus({preventScroll: true});
+              else document.activeElement?.blur();
+              return true;
+            });
+            if (!ready) { problems.push(`${at}: no Back control is shown`); return; }
+            await page.keyboard.press(engineName === 'webkit' ? 'Shift+Alt+Tab' : 'Shift+Tab');
+            await page.waitForTimeout(300);
+            await page.screenshot({path: `${EVIDENCE}/back-focus-${target.name}-${engineName}-844x390-root${parseInt(rootFontSize, 10)}.png`});
+            const box = await page.evaluate(() => {
+              const focused = document.activeElement;
+              const rect = focused.getBoundingClientRect();
+              return {back: focused.matches('.ship-console__back, .session-mode__back'), top: rect.top, bottom: rect.bottom, height: rect.height};
+            });
+            if (!box.back) { problems.push(`${at}: moving back did not reach the Back control`); return; }
+            if (box.top < -0.5 || box.bottom > SHORT_LANDSCAPE.height + 0.5) {
+              problems.push(`${at}: the focused Back control spans ${Math.round(box.top)}-${Math.round(box.bottom)}px in a ${SHORT_LANDSCAPE.height}px view ` +
+                `(${Math.round(Math.max(0, Math.min(box.bottom, SHORT_LANDSCAPE.height) - Math.max(box.top, 0)))} of ${Math.round(box.height)}px shown)`);
+            }
+            const covered = await underTicker(page);
+            if (covered) problems.push(`${at}: ${covered}`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
