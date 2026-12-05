@@ -31,9 +31,8 @@ import { GM_ACCESS_TIMEOUT_MS, selectHasLiveServerSnapshot, useSessionStore } fr
 import { useMotionPreference, useMotionSafetyGatePending } from '@/lib/motionPreference';
 import { startVersionUpgradeMonitor } from '@/lib/versionUpgrade';
 import { markServiceWorkerUpdateAvailable } from '@/pwa';
-import { dockingForShuttle } from '@/data/shuttles';
-import { findShip } from '@/data/ships';
-import { replacementRoleFor } from '@/data/replacementRoles';
+import { consoleDradisViewer } from '@/lib/consoleDradisViewer';
+import { awaitsFleetPlacement } from '@/lib/fleetPart';
 import PrivateLoyaltyPanel from '@/components/PrivateLoyaltyPanel';
 import EndgameDialog from '@/components/EndgameDialog';
 import EscapeState from '@/routes/EscapeState';
@@ -171,24 +170,11 @@ function AppRoutes() {
   const gmAccessAuthenticatedAt = useSessionStore((state) => state.gmAccessAuthenticatedAt);
   const lastRoute = useSessionStore((state) => state.lastRoute);
   const setLastRoute = useSessionStore((state) => state.setLastRoute);
-  const shuttleId = location.pathname.startsWith('/shuttles/')
-    ? location.pathname.slice('/shuttles/'.length).split('/')[0]
-    : undefined;
-  const shuttleHost = shuttleId ? dockingForShuttle(session ?? {}, shuttleId)?.shipId : undefined;
-  const pressDocking = dockingForShuttle(session ?? {}, 'snn-press-shuttle');
-  const replacementRouteRoleId = location.pathname.startsWith('/replacement/')
-    ? location.pathname.slice('/replacement/'.length).split('/')[0]
-    : undefined;
-  const replacementRouteShipId = replacementRouteRoleId
-    ? replacementRoleFor(replacementRouteRoleId)?.vesselId
-    : undefined;
-  const shipId = location.pathname.startsWith('/ships/')
-    ? location.pathname.slice('/ships/'.length).split('/')[0] ?? 'aegis'
-    : location.pathname === '/press'
-      ? pressDocking?.shipId ?? 'dione'
-      : replacementRouteShipId
-        ? findShip(replacementRouteShipId)?.id ?? 'aegis'
-      : shuttleHost ?? 'aegis';
+  // #645 O4: the ship the console DRADIS stands on, or none and why (never a default ship).
+  const dradisViewer = consoleDradisViewer(location.pathname, session);
+  // #645 (from #654): a member held for placement sees the closed Press card on the Press route, not a console.
+  const dradisAboard = hasConsoleDradis(location.pathname) &&
+    !(location.pathname === '/press' && awaitsFleetPlacement(session, me));
 
   useEffect(() => {
     appRoutesMounted.current = true;
@@ -289,8 +275,9 @@ function AppRoutes() {
     >
       <ShipPlot
         hostile={false}
-        aboard={hasConsoleDradis(location.pathname)}
-        viewerId={shipId}
+        aboard={dradisAboard}
+        viewerId={dradisViewer.shipId}
+        {...(dradisViewer.reason ? { noShipReason: dradisViewer.reason } : {})}
         requireLocalAuthority={requiresLocalDradis}
         positionsWithheld={dradisPositionsWithheld}
         localNavigation={localDradisNavigation}
