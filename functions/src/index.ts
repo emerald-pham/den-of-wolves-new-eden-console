@@ -29796,6 +29796,25 @@ function applyLockedWolfFighterShortLosses(
 }
 
 /** Build the bounded GM-only decision status without copying combat inputs or dice. */
+/**
+ * #596: a GM tab built before a summary reason existed rejects the whole summary, and with it the attack.
+ * The stored summary therefore keeps a range reason every tab parses, and a newer reason travels beside
+ * it in `decisionSummaryRangeReason`, a state field older tabs ignore.
+ */
+function storedWolfDecisionSummary(summary: Record<string, unknown> | undefined): {
+  decisionSummary: Record<string, unknown> | undefined;
+  decisionSummaryRangeReason: Readonly<{ range: string; reason: 'support-targets-pending' }> | null;
+} {
+  const range = summary && isRecord(summary.range) ? summary.range : undefined;
+  if (!summary || !range || range.reason !== 'support-targets-pending') {
+    return { decisionSummary: summary, decisionSummaryRangeReason: null };
+  }
+  return {
+    decisionSummary: { ...summary, range: { ...range, reason: 'automatic-progress-pending' } },
+    decisionSummaryRangeReason: { range: String(range.range), reason: 'support-targets-pending' },
+  };
+}
+
 function wolfAttackDecisionSummary(
   session: DocumentSnapshot,
   state: DocumentSnapshot,
@@ -31058,13 +31077,15 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     // #596 (596-A3, 0.5.97): at boarding, any player whose presence the server ended is not waited for.
     const boardingLapsedUids = state.get('currentStep') === 'boarding'
       ? await readWolfBoardingLapsedUids(tx, sessionId, players.docs, battleSheetOperator) : lapsedOperatorUids;
-    const decisionSummary = wolfAttackDecisionSummary(session, state, players.docs, fleetGroups.docs, battleSheetOperator,
-      lapsedOperatorUids, pdfWing, boardingLapsedUids);
-    const summaryChanged = decisionSummary && JSON.stringify(state.get('decisionSummary')) !== JSON.stringify(decisionSummary);
+    const { decisionSummary, decisionSummaryRangeReason } = storedWolfDecisionSummary(wolfAttackDecisionSummary(
+      session, state, players.docs, fleetGroups.docs, battleSheetOperator, lapsedOperatorUids, pdfWing, boardingLapsedUids));
+    const summaryChanged = decisionSummary && (
+      JSON.stringify(state.get('decisionSummary')) !== JSON.stringify(decisionSummary) ||
+      JSON.stringify(state.get('decisionSummaryRangeReason') ?? null) !== JSON.stringify(decisionSummaryRangeReason));
     // Boarding can still read the current casualty alert audience. Defer this
     // projection write until those reads finish, preserving Firestore ordering.
     if (summaryChanged && state.get('currentStep') !== 'boarding') {
-      tx.update(stateRef, { decisionSummary, updatedAt: FieldValue.serverTimestamp() });
+      tx.update(stateRef, { decisionSummary, decisionSummaryRangeReason, updatedAt: FieldValue.serverTimestamp() });
     }
     const phase = turnPhaseState(session.get('turnPhase'));
     const turn = state.get('turn');
@@ -31274,7 +31295,9 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     if (step === 'boarding') {
       await reconcileWolfAttackBoarding(tx, sessionId, session, state, players.docs, fleetGroups.docs,
         finalizationCache, windowProjection, preparationProjection, battleSheetOperator, boardingLapsedUids);
-      if (summaryChanged) tx.update(stateRef, { decisionSummary, updatedAt: FieldValue.serverTimestamp() });
+      if (summaryChanged) {
+        tx.update(stateRef, { decisionSummary, decisionSummaryRangeReason, updatedAt: FieldValue.serverTimestamp() });
+      }
       return;
     }
     if (!isWolfCombatRange(step)) return;

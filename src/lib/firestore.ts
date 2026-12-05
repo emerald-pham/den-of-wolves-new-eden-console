@@ -1913,9 +1913,18 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
   const forceFieldChoice = state.forceFieldChoice === undefined
     ? undefined
     : parseWolfForceFieldPrivateStatus(state.forceFieldChoice, state.turn, state.revision);
-  const decisionSummary = state.decisionSummary === undefined
+  const parsedDecisionSummary = state.decisionSummary === undefined
     ? undefined
     : wolfAttackDecisionSummary(state.decisionSummary);
+  // #596: a newer range reason travels beside the summary, where GM tabs built before it ignore it. It
+  // replaces only the general reason, for the same range; anything else leaves the summary as stored.
+  const rangeNote = state.decisionSummaryRangeReason;
+  const decisionSummary = parsedDecisionSummary?.range && parsedDecisionSummary.range.reason === 'automatic-progress-pending' &&
+    typeof rangeNote === 'object' && rangeNote !== null && !Array.isArray(rangeNote) &&
+    (rangeNote as Record<string, unknown>).range === parsedDecisionSummary.range.range &&
+    (rangeNote as Record<string, unknown>).reason === 'support-targets-pending'
+    ? { ...parsedDecisionSummary, range: { ...parsedDecisionSummary.range, reason: 'support-targets-pending' as const } }
+    : parsedDecisionSummary;
   const resolutionBlocker = wolfAttackResolutionBlocker(state.resolutionBlocker);
   const pendingAegisReroll = pendingAegisBoardingReroll(state);
   const attackNumber = state.attackNumber === undefined ? 1 : state.attackNumber;
