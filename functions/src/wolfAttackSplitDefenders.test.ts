@@ -485,6 +485,23 @@ it('tells the Wing Commander only that no Fighter Ace is ready aboard their part
 // #645 (risk review S1): the P.D.F. Colonel's and Dione Engineer's escort range view follows the
 // #648 audience rule, as every other defender view does. An escort owner whose host ship the attack
 // spares reads nothing of the other part's attack: not its id, revision, range or contacts.
+function escortOwnersAtMediumRange(): void {
+  const session = read('sessions/s1');
+  const attackId = read(ATTACK).attackId as string;
+  put('sessions/s1/serverState/pdfEscortWing', { ...beginPdfEscortWingAttack(initialPdfEscortWingState(), {
+    expectedRevision: 0, attackId, attackCycle: 1 }) });
+  put('sessions/s1', { ...session, maliadesState: initialMaliadesState(), activeRoleIds: [...recommendedRoleIds(13)],
+    shuttleControl: { maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'engineer-1',
+      holderUid: 'engineer-1', revision: 0 } },
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false },
+      dione: { damagedSystemIds: [], destroyed: false } } });
+  berth('colonel-1', 'refinery-124-pdf-colonel', 'refinery-124');
+  berth('engineer-1', 'dione-engineer', 'dione');
+  put(ATTACK, { ...read(ATTACK), currentStep: 'medium-range', rangeReceipts: [{ range: 'long-range' }] });
+}
+const escortView = (sourceId: string, uid: string) => getWolfEscortRangeActionChoice.run(request({ sessionId: 's1',
+  sourceId, range: 'medium-range' }, uid));
+
 it('shows the escort range view only to escort owners whose ship the attack targets (#645)', async () => {
   const session = read('sessions/s1');
   const attackId = read(ATTACK).attackId as string;
@@ -569,4 +586,27 @@ it('tells the Wing Commander no Fighter Ace is ready while the Ace in their own 
   aceAndWingCommanderSplit(['aegis', 'refinery-124', ...ATTACKED_SHIPS], 'shepherd');
   await expect(wingCommanderAceView()).resolves.toMatchObject({ status: 'waiting', reason: 'current-ace-unavailable',
     availableFighterIndexes: [] });
+});
+
+// #645 (re-check R-S2, probe R1-P1b): Refinery 124 and Dione may fall in different parts. Each escort
+// owner follows their own host ship, so a check keyed on the wrong ship would leak to one owner and
+// hide the attack from the other.
+it('shows the escort range view to the Colonel of an attacked Refinery 124, not the Engineer of a spared Dione (#645)', async () => {
+  escortOwnersAtMediumRange();
+  splitFleet(['refinery-124', ...ATTACKED_SHIPS]);
+  const saved = structuredClone([...testState.documents]);
+  await expect(escortView('pdf-escort-fighter-wing', 'colonel-1')).resolves.toMatchObject({ sessionId: 's1',
+    attackId: read(ATTACK).attackId, revision: 4 });
+  await expect(escortView('maliades', 'engineer-1')).rejects.toMatchObject(SPARED_DEFENDER);
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('shows the escort range view to the Engineer of an attacked Dione, not the Colonel of a spared Refinery 124 (#645)', async () => {
+  escortOwnersAtMediumRange();
+  splitFleet(['dione', ...ATTACKED_SHIPS]);
+  const saved = structuredClone([...testState.documents]);
+  await expect(escortView('maliades', 'engineer-1')).resolves.toMatchObject({ sessionId: 's1',
+    attackId: read(ATTACK).attackId, revision: 4 });
+  await expect(escortView('pdf-escort-fighter-wing', 'colonel-1')).rejects.toMatchObject(SPARED_DEFENDER);
+  expect([...testState.documents]).toEqual(saved);
 });
