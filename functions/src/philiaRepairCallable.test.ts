@@ -51,6 +51,8 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: 
 
 import { repairConsolesFromPhilia } from './index';
 import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
+import { planFleetTaxiTransfer } from './fleetGroupOperations';
+import type { FleetGroupRecord } from './fleetGroups';
 
 const command = {
   sessionId: 's1', requestId: 'repair-1', expectedControlRevision: 2,
@@ -476,6 +478,63 @@ it('refuses a Philia repair from a Dione Engineer console a scout taxi carried i
     expectedHostShipId: 'aegis', systemIds: ['reactor'] })))
     .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});
+
+// #645 (from #647): the repair checks the holder's own part of a split fleet directly, for the
+// Dione Engineer console and for the ship the Philia is docked with.
+describe('a Philia repair checks the holder\'s own part of a split fleet (#645)', () => {
+  const SHUTTLE_AWAY = 'Your shuttle is docked with another part of the fleet. Its repairs wait until the fleet rejoins.';
+  function splitFleet(dockShipId: string, holderGroupId: string, parts: readonly (Fields | FleetGroupRecord)[]): void {
+    const session = mock.documents.get('sessions/s1')!;
+    put('sessions/s1', { ...session, fleetPartitionRevision: 1, activeVesselIds: ['dione', 'aegis', 'shepherd'],
+      shuttleDockings: [{ shuttleId: 'philia', shipId: dockShipId, dockedAt: 'now' }],
+      shipDamage: { ...session.shipDamage as Fields, aegis: { damagedSystemIds: ['reactor'], destroyed: false } },
+      shipResources: { ...session.shipResources as Fields,
+        aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 12, securityTeams: 9 } } });
+    put('sessions/s1/players/holder', { ...mock.documents.get('sessions/s1/players/holder')!, fleetGroupId: holderGroupId });
+    for (const part of parts) put(`sessions/s1/fleetGroups/${part.id as string}`, { ...part } as Fields);
+  }
+  const aegisRepair = { ...command, requestId: 'split-repair', expectedHostShipId: 'aegis', systemIds: ['reactor'] };
+
+  it('commits for a holder in the same part as Dione and the Philia\'s host', async () => {
+    splitFleet('aegis', 'fleet-1', [
+      { id: 'fleet-1', vesselIds: ['dione', 'aegis'], memberUids: ['holder'], memberShipIds: { holder: 'dione' } },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['crew-2'], memberShipIds: { 'crew-2': 'shepherd' } },
+    ]);
+    await expect(repairConsolesFromPhilia.run(request(aegisRepair))).resolves.toMatchObject({
+      status: 'committed', hostShipId: 'aegis', systemIds: ['reactor'],
+    });
+    expect(mock.documents.get('sessions/s1')).toMatchObject({ shipResources: { aegis: { materials: 8 } } });
+  });
+
+  it('refuses, in the crew\'s words, a Philia docked with the other part while the holder stands with Dione', async () => {
+    splitFleet('aegis', 'fleet-1', [
+      { id: 'fleet-1', vesselIds: ['dione', 'shepherd'], memberUids: ['holder'], memberShipIds: { holder: 'dione' } },
+      { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['crew-2'], memberShipIds: { 'crew-2': 'aegis' } },
+    ]);
+    await expect(repairConsolesFromPhilia.run(request(aegisRepair)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: SHUTTLE_AWAY });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('commits once a scout taxi carries the holder back aboard Dione, and not before', async () => {
+    const before: FleetGroupRecord[] = [
+      { id: 'fleet-1', vesselIds: ['dione', 'aegis'], memberUids: ['crew-1'], memberShipIds: { 'crew-1': 'dione' } },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['pilot', 'holder'],
+        memberShipIds: { pilot: 'shepherd', holder: 'shepherd' } },
+    ];
+    splitFleet('aegis', 'fleet-2', before);
+    await expect(repairConsolesFromPhilia.run(request({ ...aegisRepair, requestId: 'before-taxi' })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    const taxi = planFleetTaxiTransfer({ actorUid: 'pilot', groups: before, sourceGroupId: 'fleet-2',
+      targetGroupId: 'fleet-1', anchorShipId: 'shepherd', targetShipId: 'dione',
+      payload: { kind: 'players', playerUids: ['holder'] },
+      passengers: [{ uid: 'holder', groupId: 'fleet-2', hostShipId: 'shepherd', connected: true }] });
+    splitFleet('aegis', taxi.targetGroupId, taxi.groups);
+    await expect(repairConsolesFromPhilia.run(request(aegisRepair))).resolves.toMatchObject({
+      status: 'committed', hostShipId: 'aegis',
+    });
+  });
 });
 
 it('backfills a Philia repair receipt committed without its facilitator detail once from the bound receipt on replay (#115)', async () => {

@@ -1458,7 +1458,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Console is the P.D.F. Colonel or AEGIS Wing Commander for the chosen source, ' +
       'aboard the source host ship and in the same fleet group as the unique current Fighter Ace; ' +
       'pending replacement refused.' +
-      ' While the fleet is split (#647), the source officer\'s console ship (AEGIS or Refinery 124) must be in the officer\'s current part of the fleet.',
+      ' While the fleet is split (#647), the source officer\'s console ship (AEGIS or Refinery 124) must be in the officer\'s current part of the fleet,' +
+      ' and (#645) so must the unique current Fighter Ace.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   investigateAsIntelligenceAgent: {
@@ -2136,7 +2137,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
     callSite: 'Capybara Captain console holding Macaw control, fleet group containing the docked ' +
       'host, live Coordination window; expectedCycle and expectedHostShipId also compared.' +
-      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet.' +
+      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet,' +
+      ' and (#645) the Macaw\'s docked host must be in that player\'s part too.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Macaw\'s dock is outside that part.',
     openQuestion: 'No explicit pursuit emergency window check, while Macaw permissioned ' +
       'dismantling calls requirePursuitEmergencyWindowAbsent.',
@@ -2150,7 +2152,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Active Dione Engineer console (activeConsoleRoleId plus bound assignment) holding ' +
       'Philia control, fleet group containing the docked host, live Coordination window; ' +
       'expectedCycle and expectedHostShipId also compared.' +
-      ' While the fleet is split (#647), the Dione console works only for a player in Dione\'s current part of the fleet.' +
+      ' While the fleet is split (#647), the Dione console works only for a player in Dione\'s current part of the fleet,' +
+      ' and (#645) the Philia\'s docked host must be in that player\'s part too.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where Philia\'s dock is outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
