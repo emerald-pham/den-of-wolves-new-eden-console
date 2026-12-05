@@ -399,3 +399,39 @@ it('still offers the share to crew aboard their own role\'s ship', async () => {
   render(<FleetGroupWorkspace />);
   expect(await screen.findByLabelText('Scanned system to share')).toBeInTheDocument();
 });
+
+// #645: the facilitator reads each fleet group by its ships, never by its internal id.
+function seedSplitFacilitator() {
+  seed('gm');
+  useSessionStore.setState(state => ({ session: { ...state.session!,
+    shipFleetGroupIds: { aegis: 'fleet-1', quellon: 'fleet-2', capybara: 'fleet-2' } } as never }));
+}
+
+it('names the facilitator\'s fleet group by its ships, not its group id', async () => {
+  seedSplitFacilitator(); render(<FleetGroupWorkspace />);
+  const panel = screen.getByRole('region', { name: 'Fleet group communication' });
+  expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Fleet group // Part with Quellon and Capybara');
+  expect(panel).not.toHaveTextContent(/fleet-\d/i);
+});
+
+it('names the parts in a retired mission arrival notice by their ships, not their group ids', async () => {
+  mocks.confirm.mockResolvedValue({ status: 'committed', navigationRevision: 2, groupIds: ['fleet-1'],
+    retiredArrivals: [
+      { retiredOpportunityId: 'arrival-fleet-2-A-6837', keptOpportunityId: 'arrival-fleet-1-A-6837',
+        fromGroupId: 'fleet-2', groupId: 'fleet-1', coordinate: '6837', siteCode: 'D',
+        siteName: 'Abandoned Explorer Outpost', sourceShipId: 'quellon', sourceCycle: 4,
+        reason: 'group-holds-arrival', boaPick: 'cleared' },
+      { retiredOpportunityId: 'arrival-fleet-1-A-8378-cycle-3', keptOpportunityId: 'arrival-fleet-2-A-8378-cycle-4',
+        fromGroupId: 'fleet-1', groupId: 'fleet-1', coordinate: '8378', siteCode: 'J', siteName: 'Unstable Star',
+        sourceShipId: 'aegis', sourceCycle: 3, reason: 'site-mission-started', boaPick: 'none' },
+    ] });
+  seedSplitFacilitator(); render(<FleetGroupWorkspace />);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm separated fleet groups' }));
+  const notice = await screen.findByText(/Current ship positions confirmed/);
+  expect(notice).toHaveTextContent('Away mission arrival at 6837 (Abandoned Explorer Outpost), from the QUELLON, ' +
+    'was retired: the part with AEGIS already holds an arrival there, so the regrouped fleet keeps one away mission at this system.');
+  expect(notice).toHaveTextContent('only while Boa is with the part with AEGIS at this system.');
+  expect(notice).toHaveTextContent('Away mission arrival at 8378 (Unstable Star), from the AEGIS, was retired: ' +
+    'the part with Quellon and Capybara already started this system’s away mission, so no second one is dealt this cycle.');
+  expect(notice).not.toHaveTextContent(/fleet-\d|fleet group/i);
+});
