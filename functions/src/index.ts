@@ -30071,6 +30071,9 @@ function recordBoardingRecordHold(tx: Transaction, sessionId: string, state: Doc
   });
 }
 
+/** Writes the boarding reconcile makes only after its last transaction read (#596, 596-A3). */
+type WolfBoardingDeferredWrites = { lapsedRerolls?: (onState: boolean) => void; finalized: boolean };
+
 async function reconcileWolfAttackBoarding(
   tx: Transaction,
   sessionId: string,
@@ -30083,6 +30086,28 @@ async function reconcileWolfAttackBoarding(
   preparationProjection: DocumentSnapshot,
   battleSheetOperator: AegisBattleSheetOperatorRoleId,
   lapsedOperatorUids: ReadonlySet<string>,
+): Promise<void> {
+  const deferred: WolfBoardingDeferredWrites = { finalized: false };
+  await reconcileWolfAttackBoardingSteps(tx, sessionId, session, state, players, fleetGroupSnapshots,
+    finalizationCache, windowProjection, preparationProjection, battleSheetOperator, lapsedOperatorUids, deferred);
+  // Firestore refuses a transaction read after a write, and finalization may still read the
+  // casualty alert audience. A resolved attack cannot reopen a reroll: only the audit records it.
+  deferred.lapsedRerolls?.(!deferred.finalized);
+}
+
+async function reconcileWolfAttackBoardingSteps(
+  tx: Transaction,
+  sessionId: string,
+  session: DocumentSnapshot,
+  state: DocumentSnapshot,
+  players: readonly DocumentSnapshot[],
+  fleetGroupSnapshots: readonly DocumentSnapshot[],
+  finalizationCache: { current?: WolfAttackFinalizationCache },
+  windowProjection: DocumentSnapshot,
+  preparationProjection: DocumentSnapshot,
+  battleSheetOperator: AegisBattleSheetOperatorRoleId,
+  lapsedOperatorUids: ReadonlySet<string>,
+  deferred: WolfBoardingDeferredWrites,
 ): Promise<void> {
   const turn = state.get('turn');
   const revision = state.get('revision');
@@ -30116,9 +30141,9 @@ async function reconcileWolfAttackBoarding(
   const currentTurn = inputs.turn;
   const currentRevision = inputs.revision;
   // #596 (596-A3, review S1): a reroll skipped because its holder's seat was opened after the lease
-  // lapsed is recorded now, as a pass with no dice, so the holder's return never reopens it after a
-  // later step acted. The writes below this one set the same next revision.
-  if (boardingSnapshot.lapsedRerolls.length > 0) {
+  // lapsed is recorded in this run, as a pass with no dice, so the holder's return never reopens it
+  // after a later step acted. It is written after the last read; other writes set the same revision.
+  if (boardingSnapshot.lapsedRerolls.length > 0) deferred.lapsedRerolls = (onState) => {
     const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
     const previous = isRecord(state.get('boardingRerollChoices')) ? state.get('boardingRerollChoices') : {};
     const nextRevision = currentRevision + 1;
@@ -30135,9 +30160,9 @@ async function reconcileWolfAttackBoarding(
         actorUid: 'server', requestId, attackId: state.get('attackId'), turn: currentTurn, committedAt,
         revision: nextRevision }];
     }));
-    tx.update(stateRef, { revision: nextRevision, boardingRerollChoices: { ...previous, ...records },
+    if (onState) tx.update(stateRef, { revision: nextRevision, boardingRerollChoices: { ...previous, ...records },
       updatedAt: FieldValue.serverTimestamp() });
-  }
+  };
   const rawRangeReceipts = state.get('rangeReceipts');
   const expectedRanges: readonly WolfCombatRange[] = ['long-range', 'medium-range', 'short-range'];
   if (!Array.isArray(rawRangeReceipts) || rawRangeReceipts.length !== expectedRanges.length ||
@@ -30801,6 +30826,7 @@ async function reconcileWolfAttackBoarding(
       updatedAt: FieldValue.serverTimestamp(),
     });
   }
+  deferred.finalized = true;
   tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
     ...resolvedState,
     ...(storedHeld !== undefined ? { heldFinalization: FieldValue.delete() } : {}),
