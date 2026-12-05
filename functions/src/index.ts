@@ -29830,7 +29830,9 @@ function wolfAttackDecisionSummary(
   const commanders = players.filter((player) => player.get('role') === 'player' &&
     player.get('replacementRoleId') === 'wolf-commander');
   // The Battle Sheet operator: the seated Executive Officer, or the Admiral with that seat vacant (#628).
-  const executiveOfficers = currentWolfAegisBattleSheetOperators(players, fleetGroupSnapshots, battleSheetOperator, state);
+  // #596 (596-A3): an operator whose seat the server opened is no current actor, as targeting records it.
+  const executiveOfficers = currentWolfAegisBattleSheetOperators(players, fleetGroupSnapshots, battleSheetOperator, state)
+    .filter((player) => !lapsedOperatorUids.has(player.id));
   const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
   const noConfiguredOperator = battleSheetOperator === 'admiral' ? 'no-configured-admiral' : 'no-configured-executive-officer';
   // #655: an AEGIS in the other part of a split fleet is named as such, not as a missing operator.
