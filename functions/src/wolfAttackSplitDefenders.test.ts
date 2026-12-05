@@ -141,9 +141,12 @@ beforeEach(() => {
  * Split the fleet as `confirmFleetPartition` stores it: `fleet-1` holds the
  * attacked ships, `fleet-2` every other active ship, and each player keeps
  * their berth. The attack is the one declared against `fleet-1`, with the
- * target ring and receipts of that part only.
+ * target ring and receipts of that part only. Like `confirmFleetPartition`, it
+ * stamps the session's `fleetPartitionRevision`, so part admission really runs.
  */
 function splitFleet(attackedShips: readonly string[] = ATTACKED_SHIPS): void {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, fleetPartitionRevision: Number(session.fleetPartitionRevision ?? 0) + 1 });
   const groupPaths = [...testState.documents.keys()].filter((path) => path.startsWith('sessions/s1/fleetGroups/'));
   const berths: Record<string, string> = Object.assign({}, ...groupPaths.map((path) => read(path).memberShipIds as Fields));
   for (const path of groupPaths) testState.documents.delete(path);
