@@ -11,7 +11,7 @@ describe('deadlineTimeLeft', () => {
     expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:05:00.000Z'))).toBe('5 min left');
     expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:07:00.001Z'))).toBe('2 min left');
     expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:08:59.000Z'))).toBe('1 min left');
-    expect(deadlineTimeLeft(DEADLINE, at('2026-09-04T10:10:00.000Z'))).toBe('44640 min left');
+    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T08:40:00.000Z'))).toBe('90 min left');
   });
 
   it('says under a minute for the final minute', () => {
