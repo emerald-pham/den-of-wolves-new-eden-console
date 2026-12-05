@@ -5,6 +5,7 @@ import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { WolfAttackMemberResult, WolfAttackMemberView } from '@/types/game';
 import type { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import './WolfAttackDradis.css';
+import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -54,6 +55,11 @@ function outcomeLabel(outcome: WolfAttackMemberResult['outcome']): string {
   return readings.length > 0 ? readings.join(' // ') : 'Committed effect recorded';
 }
 
+/** #596 (596-A3): a choice lost to a lapse is named by its holder, and its line is the whole reading. */
+function lapseLine(result: WolfAttackMemberResult): boolean {
+  return result.sourceId.startsWith('boarding-lapse-') || result.sourceId.startsWith('targeting-lapse-');
+}
+
 type VisibleResult = Readonly<{
   result: WolfAttackMemberResult;
   target: string;
@@ -81,7 +87,7 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
   visibleTargetIds: readonly string[];
 }>) {
   const visibleTargets = new Set(visibleTargetIds);
-  const results = view.results.flatMap((result) => {
+  const results = wolfAttackResultsInOrder(view).flatMap((result) => {
     const visible = visibleResult(result, visibleTargets);
     return visible ? [visible] : [];
   });
@@ -111,11 +117,13 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
             {results.map(({ result, target, contact }, index) => (
               <li className="wolf-attack-dradis__result" key={index}>
                 <div className="wolf-attack-dradis__result-header">
-                  <span>{result.range === 'boarding' ? 'Boarding' : `${result.range} range`}</span>
+                  <span>{result.range === 'boarding' ? 'Boarding' : result.range === 'targeting' ? 'Targeting'
+                    : `${result.range} range`}</span>
                   <span className="wolf-attack-dradis__committed">Committed</span>
                 </div>
                 <dl className="wolf-attack-dradis__values">
-                  <div><dt>Source</dt><dd>{SOURCE_LABELS[result.sourceId] ?? result.sourceId.replace(/[:-]+/g, ' ')}</dd></div>
+                  <div><dt>Source</dt><dd>{lapseLine(result) ? result.contactReference
+                    : SOURCE_LABELS[result.sourceId] ?? result.sourceId.replace(/[:-]+/g, ' ')}</dd></div>
                   <div><dt>Target</dt><dd>{target}</dd></div>
                   {contact && <div><dt>Contact</dt><dd>{contact}</dd></div>}
                   <div>
@@ -125,7 +133,8 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
                     </dd>
                   </div>
                   <div><dt>Effect</dt><dd>{result.effect}</dd></div>
-                  <div><dt>Outcome</dt><dd className="wolf-attack-dradis__outcome">{outcomeLabel(result.outcome)}</dd></div>
+                  {!lapseLine(result) &&
+                    <div><dt>Outcome</dt><dd className="wolf-attack-dradis__outcome">{outcomeLabel(result.outcome)}</dd></div>}
                 </dl>
                 <time className="wolf-attack-dradis__result-time" dateTime={result.serverTime} title={result.serverTime}>
                   {publishedTime(result.serverTime)}

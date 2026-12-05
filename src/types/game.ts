@@ -765,7 +765,9 @@ export interface WolfAttackDecisionSummary {
       /** #635: the dice were locked by someone who no longer operates the Battle Sheet. */
       'lock-holder-not-operator' |
       /** #635 (R3-S1): a seated operator who is away or offline still holds the locked dice. */
-      'lock-holder-away';
+      'lock-holder-away' |
+      /** #596: a range with no AEGIS dice waits for the operator to aim the support weapons. */
+      'support-targets-pending';
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
@@ -790,7 +792,8 @@ export interface WolfAttackDecisionActor {
 
 /** Stable member-safe Wolf-attack endpoint; private dice and composition never cross this shape. */
 export interface WolfAttackMemberResult {
-  readonly range: 'long' | 'medium' | 'short' | 'boarding';
+  /** `targeting` carries only a targeting choice lost to a lapse (#596). */
+  readonly range: 'long' | 'medium' | 'short' | 'boarding' | 'targeting';
   readonly sourceId: string;
   readonly targetId: string | null;
   readonly bearing: number | null;
@@ -823,6 +826,8 @@ export interface WolfAttackMemberView {
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
   readonly results: readonly WolfAttackMemberResult[];
+  /** #596: lapse lines older tabs cannot read (no target, or at Targeting); they drop this field. */
+  readonly lapseResults?: readonly WolfAttackMemberResult[];
   /** #659 E5: the Wolf ship cards, published to the attacked part while declared; targetless before Targeting (N5). */
   readonly contacts?: readonly WolfAttackMemberContact[];
   /** #659 C3-L: the faces of each range locked so far, while declared; never before a lock. */
