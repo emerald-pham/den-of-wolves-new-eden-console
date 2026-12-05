@@ -4856,6 +4856,89 @@ it.each([
   expect(screen.queryByRole('region', { name: 'Range waiting for an offline operator' })).toBeNull();
 });
 
+// #596 (range-wait review N3): a range with no AEGIS weapon to fire still waits
+// for the Battle Sheet operator to assign the hits of support sources with no
+// fixed target (Highwall Cannon, Gorgoneion Missile Array, fighter wings at
+// Short Range), so the facilitator is told who it waits for and on what.
+it.each([
+  ['executive-officer', 'Executive Officer', 'If they do not reconnect, the server releases their seat within about ' +
+    'a minute. An Admiral at the AEGIS console then assigns those hits; with none, the server assigns them and the ' +
+    'range goes on.'],
+  ['admiral', 'Admiral', 'If they do not reconnect, the server releases their seat within about a minute, assigns ' +
+    'those hits itself, and the range goes on.'],
+] as const)('#596 says a support-only range waits for the offline %s to assign the support hits',
+  async (operatorRole, operatorName, afterLapse) => {
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([{
+        uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: operatorRole,
+        assignedRoleId: operatorRole, activeConsoleRoleId: operatorRole, connected: false,
+        joinedAt: '2026-01-01T00:01:00.000Z',
+      }] as never);
+      return vi.fn();
+    });
+    const state = {
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'short-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: operatorRole, commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'short-range', status: 'pending', actors: [{ uid: 'operator-1', connected: false }],
+          actionCount: 0, reason: 'automatic-progress-pending' } },
+      rangeSupportAssignments: ['highwall', 'aegis-alpha-wing'],
+    };
+    vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+      onState(state as never);
+      return vi.fn();
+    });
+    renderConsole();
+
+    const wait = await screen.findByRole('region', { name: 'Range waiting for an offline operator' });
+    expect(wait).toHaveTextContent('Range waiting // short range');
+    expect(wait).toHaveTextContent(`Mira, the ${operatorName}, holds the AEGIS Battle Sheet and is offline.`);
+    expect(wait).toHaveTextContent('No AEGIS weapon fires at this range. The range waits for them to assign the hits ' +
+      'of the Highwall Cannon and the Alpha Fighter Wing.');
+    expect(wait).toHaveTextContent('The range waits while the server still holds their seat, so a short drop never ' +
+      'takes the choice of targets from them.');
+    expect(wait).toHaveTextContent(afterLapse);
+    expect(wait).not.toHaveTextContent('without the AEGIS weapons');
+    expect(wait).not.toHaveTextContent('replacement');
+  });
+
+// #596 (range-wait review N3): the support-only wait names an operator only while
+// they are offline; a connected operator is choosing at the console.
+it('#596 shows no support-only wait for a connected operator', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const state = {
+    status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+    deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+    decisionSummary: { battleSheetOperator: 'admiral', commander: { status: 'no-commander', actors: [] },
+      commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+      range: { range: 'long-range', status: 'pending', actors: [{ uid: 'operator-1', connected: true }],
+        actionCount: 0, reason: 'automatic-progress-pending' } },
+    rangeSupportAssignments: ['gorgoneion-missile-array'],
+  };
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState(state as never);
+    return vi.fn();
+  });
+  renderConsole();
+
+  await screen.findByRole('group', { name: 'Long Range decisions' });
+  expect(screen.queryByRole('region', { name: 'Range waiting for an offline operator' })).toBeNull();
+});
+
 // #596 (596-A3, review R-S1): locked dice wait on an offline holder only while
 // the server holds their seat; after the presence sweep the release opens, so
 // the hold says so. A holder who is connected but away keeps the seat.
