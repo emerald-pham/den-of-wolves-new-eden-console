@@ -101,7 +101,11 @@ regression.
 | `c072f65a4` | the P.D.F. relay line: the record never worked since it was added on 2026-11-05, so the line says it no longer reads as unavailable rather than that it works again |
 | `37eeb62ad` | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.96 candidate — 2026-12-04" |
 | `0e66f03f6` | render baseline v27 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
-| this commit | this record: the release validation and the S9 native record (the other `proofs:affected` runners follow) |
+| `2753bd74e` | this record: the release validation (the CI mirror, P637 on v27 and the S9 always-run set) |
+| `685d996ad` | merge of `origin/main` at `576513f07` (PR #676, docs only, #675), with a merge commit |
+| `20f1be61b` | this record names the live 0.5.95 merge on `main`, `6853336ce` (PR #673), as the rollback target |
+| `9418ac3bb` | test only: the PC08 DRADIS shuttle airspace runner's two timing assumptions (see the S9 record); no version or changelog change |
+| this commit | this record: the rest of the S9 native record, with the failed runs' diagnoses and waivers |
 
 No test pins the current build or the newest changelog line, so no test
 changed. Progress: 738 done, 5 partial, 0 active, 8 missing, 0 blocked of 751
@@ -341,6 +345,15 @@ the review traced it to a pre-existing fixture race (the `auth` stub lacks
 `onAuthStateChanged`), failing the same way at base. Not edited; needs a
 follow-up ticket.
 
+**Changed in release validation:** the PC08 DRADIS shuttle airspace runner
+(`9418ac3bb`, test only, no product code). Its first-sweep check assumed the
+console would play a new first acquisition, but the app keeps one DRADIS
+mounted across routes. Its label check measured the plot during its 200 ms
+resize. It now checks the latest first acquisition still on the plot, with
+the same duration and no-cancellation assertions, and measures the settled
+plot. The reason, the evidence and the independent weakening review are in
+the S9 record.
+
 ## Follow-ups
 
 - **#596 boarding wait (0.5.97):** R-S1, S2, N6 and the N3 support-only wait;
@@ -354,9 +367,9 @@ follow-up ticket.
   unbounded); `flushPendingCommands` and `reconcileGmAuthority` after a
   resume; the Cycle 1 start still waits for the 5 s poll; disconnected
   members are not marked on a clear; no iOS or physical-phone run.
-- **#669:** phase 2 N2 and N5. N3 (the floor pointer in `PRESERVED_IN_AMBER.md`)
-  lapsed when #675 retired that anchor; [Deploy window and rollback](#deploy-window-and-rollback)
-  names the rollback target.
+- **#669:** phase 2 N2 and N5. N3 no longer applies after #675 retired the
+  anchor it pointed at; [Deploy window and rollback](#deploy-window-and-rollback)
+  names the rollback target, `6853336ce`.
 - **#671:** 671-A1's owner decisions and N8; correct the I1 wording on the
   issue.
 - **#672:** facilitator N1–N3, N5, N7; hand-off N3–N6, N8, N9; GM join alert
@@ -369,6 +382,24 @@ follow-up ticket.
   force field step, and can miss it when targeting opens later (default run 1);
   it should wait for the targeting step. With #530's destroyed-ship gap, this
   makes the Capybara runs dice-dependent.
+- The PC08 DRADIS runner fix (`9418ac3bb`) needs carrying into the 0.5.97
+  integration, which has the same runner and DRADIS path. The runner-fix
+  review's follow-ups (none of them is fixed here):
+  - **F1:** prove the console's corner DRADIS keeps acquiring: a stationary
+    return gets a sweep ping on the console route within one polar period.
+  - **F2:** prove the plot's contacts stay mounted, connected and acquired,
+    across console entry.
+  - **F3 (design):** whether long names may be clipped, or must stay inside
+    the widget, during the 200 ms resize after a window resize or rotation.
+    The settled layout is correct.
+  - Optional hardening: limit the settle wait to CSS transitions, and bound
+    the two-frame wait.
+
+  `npm run lint:scripts` reports an unused `split` in that runner; it
+  predates this release.
+- PC09 aftermath branches: `fighter-build` needs 2 fighters lost in the
+  attack, so the all-branch run depends on the dice (0.5.95 and 0.5.96 both
+  split it).
 
 ## Render baseline v27
 
@@ -423,8 +454,11 @@ passing run:
 - mission hand 34.8 ms;
 - mobile frame 16.7 ms, with 0 long frames.
 
-**S9 native record, on `0e66f03f6`.** Runs are unseeded, and each runner
-recorded `0e66f03f6` as its source. Raw logs are in the session notes
+**S9 native record.** Runs are unseeded, and each runner recorded its head as
+its source. The always-run set and the first #617 live run ran on `0e66f03f6`;
+the other `proofs:affected` runners on `2753bd74e` and `20f1be61b`, which
+change only docs after `0e66f03f6`; the fixed PC08 DRADIS runner on
+`9418ac3bb`. Raw logs are in the session notes
 (`validation-logs/s9/`).
 
 | Runner | Result | Time | Notes |
@@ -438,10 +472,18 @@ recorded `0e66f03f6` as its source. Raw logs are in the session notes
 | Capybara, default | pass on the second run | 2001 s | session `pSiIMypx1T1woiiYfXp9`, debrief reached (success cycle 5, 7 attempts, 0 heartbeat failures); see the diagnosis below |
 | Capybara, STAYS | pass on the third run | 1962 s | session `CtHDQQv1ktB9c41bS8zk`, `capybaraStays: true`, debrief reached (success cycle 5, 6 attempts, 0 heartbeat failures); see the diagnosis below |
 | Command receipt (covers the three `functions/src/*.emulator.test.ts` files) | pass | 59 s | — |
-| The other 58 runners `proofs:affected` listed | running at the time of this commit | — | recorded in the next record commit |
+| 26 `proofs:affected` runners on `2753bd74e` | pass | 10–124 s | 623 contention; GM facilitator responsibility; GM P.D.F. news relays; PC05 jump concurrency; PC06 fleet groups, Gorgoneion support, jump system, maintenance refuel, mission transaction, scout taxi, Starlight refuel, voyage host sync and voyage maintenance; PC10.1 explorer discovery and scientist proof; PC10.2 attack scrap, Boa reclamation and wing mission; PC10.3 attack reconnect, mission privacy, mission reconnect, projection reconnect, reconnect, role reassignment, stale actions and station loss |
+| 25 `proofs:affected` runners on `20f1be61b` | pass | 16–714 s | PC10.5 attack unheld craft and station; PC10.6 nebula and Ring v1; PC10.7 base sparse, Battle Sheet Admiral and craft; PC10.8 Capybara isolation and sparse; split Wolf attack; ticker live short landscape; PC06 demo; PC07 maintenance matrix, split, airspace, briefing layout, briefing recovery layout and normal UI; PC08 composed attack and union shuttle proof; PC09 authenticated recovery, crisis election, DRADIS recovery and P station producer auth; PC10.3 private audiences |
+| #617 live large text | pass on the second run | 68 s | run 1 on `0e66f03f6`; see the diagnosis below |
+| PC10.3 all-player disconnect | pass on the second run | 217 s | run 2 started at load 5.8; see below |
+| Casting Firestore boundary and PC07 scene layout | pass on the second run | 15 s, 29 s | run 1 was an invocation error; see below |
+| PC09 composed attack | pass on the second run | 264 s | run 1 was dice; see below |
+| PC09 aftermath branches | pass, split in two | 181 s, 56 s | the seven branches other than `fighter-build` in one run, `fighter-build` alone in another; run 1 was dice; see below |
+| PC08 DRADIS shuttle airspace | pass with the fixed runner (`9418ac3bb`), on its second run | 468 s | the unmodified runner failed 4 times on a runner timing race; the fixed runner's first run failed on load; see below |
 
 **Failed runs and their diagnoses.** None is a product defect, and no product
-code, runner or test was changed.
+code changed. One runner changed, test only: the PC08 DRADIS shuttle airspace
+runner (`9418ac3bb`, below).
 - **The Mac restarted** during the first STAYS run (in cycle 1). That run
   recorded no result and counts as not run. The emulator row was claimed again
   (row 1), and every run after it started below the load gate.
@@ -473,6 +515,69 @@ code, runner or test was changed.
     crew (#530).
   - Before the stop it met C4A.1, the cycle 1 maintenance and production,
     C4B.1, C4B.2, C4B.4 and C4B.3 (the scrap path).
+- **#617 live large text, run 1 (70 s, load about 10).** At 320 px Chromium
+  reported ".candidate-reveal-panel is not shown" and WebKit "the page scrolls
+  3px sideways". The #617 lane's handback recorded the same two results, one
+  on each side, as intermittent live-session timing at 320 px; both passed on
+  rerun there. Run 2 passed every case.
+- **PC10.3 all-player disconnect, run 1 (229 s, load 14.4): load.** "The rest
+  of the roster was seen well after the miner went silent", then "Timed out:
+  Coordination opens without the absent roster". Both are timing assertions.
+  Run 2, started at load 5.8, passed.
+- **Casting Firestore boundary and PC07 scene layout, run 1 (12 s, 11 s):
+  invocation.** The local wrapper did not set `CASTING_RULES_PROJECT_ID` or
+  `PC07_SCENE_EVIDENCE_DIR`. With them set, both passed.
+- **PC09 composed attack, run 1 (275 s): dice.** Its aftermath step stopped
+  before advancing: "fighter-build: needs 2 authentic open capacity slots
+  before advancing; found 1". Open slots come only from fighters the attack
+  destroys. Run 2 passed.
+- **PC09 aftermath branches, run 1 (196 s): dice.** The same stop, with 0 open
+  slots. As in 0.5.95, the runner was split: the seven other branches passed in
+  one run, and `fighter-build` alone in another.
+- **PC08 DRADIS shuttle airspace: a runner timing race, fixed in the runner.**
+  The unmodified runner failed 4 times out of 4 on the release head:
+  - The first-sweep check (line 428) failed in 2 of the 4 runs (runs 3 and
+    5, both started below a load of 4).
+  - Runs 1 and 2 passed it and then failed the desktop label check (line
+    593). So the label check passed 0 of the 2 times it was reached.
+  - A fourth run, of a copy with extra logging, passed. It does not count.
+
+  On the 0.5.95 base the unmodified runner passed 3 of 3:
+  - twice on the live merge `6853336ce`, once here and once in the diagnosis
+    (a first try here never started, because the emulator slot guard refused
+    its Vite);
+  - once on `d678df3d1`, in 0.5.95's own record.
+  The diagnosis (session notes, `diag-pc08-dradis.md`) found two runner
+  assumptions, not a product change:
+  - The app keeps one DRADIS mounted across routes, so a return already
+    acquired behind the stations page is not acquired again when the console
+    opens. The runner emptied its capture list before entering the console
+    and waited for a new first acquisition. It passed only when the plot's
+    returns remounted in the second before that clear.
+  - The evidence that the race predates 0.5.96:
+    - On the 0.5.95 merge, the only failure comes from the instrumented
+      copy; the unmodified runner never failed there.
+    - The unmodified runner also failed once on `7b27c2722`, which comes
+      before every suspect lane.
+  - After a viewport change the runner measured labels while the corner
+    DRADIS was still in its 200 ms size transition (plot 140–146 px against
+    a settled 223–253 px). A moment later every label was inside.
+  - Players see the same behaviour on 0.5.95: the 1.12 s first enlargement
+    still plays and finishes uncancelled, and the settled layout is correct.
+  - The fix (`9418ac3bb`) checks the latest stationary first acquisition still
+    on the plot, with the duration and no-cancellation assertions unchanged.
+    It measures labels after the transition settles, plus two frames. (The
+    commit message says one frame; the code waits two.)
+  - An independent review (session notes, `review-pc08-dradis-runner-fix.md`)
+    found it NOT A WEAKENING, with no edits required. Its follow-ups are under
+    Follow-ups.
+  - The fixed runner passed twice in the diagnosis on `20f1be61b` (474 s and
+    486 s). Here on `9418ac3bb`:
+    - Run 1 (274 s) failed at line 811, before the changed code, with
+      "readFleetGroupNavigation: INTERNAL". The Firestore emulator logged
+      "Transaction lock timeout" while another lane's Functions suite raised
+      the load from 2 to 16.
+    - Run 2, run alone, passed (468 s, load 5.3 at the start).
 
 **Waivers.**
 - PC10.1 scientist fieldwork, candidate discovery and fieldwork reload: covered
@@ -505,3 +610,7 @@ code, runner or test was changed.
   did not run.
 - **Capybara.** The passing default run had one Wolf attack, so the second
   attack's Command and Control path did not run natively in this release.
+- **PC09 aftermath branches.** Proven in two runs (seven branches, then
+  `fighter-build` alone), not in one all-branch run.
+- **PC08 DRADIS.** Passed only with the fixed runner; the unmodified runner's
+  4 failures are the runner race above.
