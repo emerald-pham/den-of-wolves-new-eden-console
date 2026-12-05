@@ -9,6 +9,7 @@ import {
 } from '@/store/useSessionStore';
 import type { ArbourVision, CommissarPurgeAuthority, FacilitatorRuleCall, GameSession, GmInstance, LoyaltyCensus, Player, RoleBrief, SetupReceipt, WolfAttackMemberView, WolfCultIntelligence } from '@/types/game';
 import { SHIP_PLOT_RESIZE_MS } from '@/components/ShipPlot';
+import { ambientDradisOccurrence, nextAmbientDradisChange } from '@/components/ambientDradisContact';
 import { acknowledgeSessionWaiver, SESSION_WAIVER_STORAGE_KEY } from '@/lib/sessionWaiver';
 import { MOTION_SAFETY_STORAGE_KEY } from '@/lib/motionSafety';
 import { recommendedRoleIds } from '@/data/rolePresets';
@@ -3002,6 +3003,61 @@ describe('App', () => {
       await user.click(screen.getByRole('button', { name: /zoom into dradis panel/i }));
       expect(screen.getByText('Local fix unavailable. The Joint Engineering Union console has no ship of its own.'))
         .toBeInTheDocument();
+    });
+
+    // #645 review M1: 645-AS-O4 says a DRADIS with no ship draws no contacts, and that includes the
+    // automatic unknown contact. The clock is fixed 30 seconds into this fixture's next two-minute ambient
+    // window (after the real-time waiver and motion acknowledgements), and the docked Press shows the window
+    // is open there.
+    describe('inside an automatic ambient contact window', () => {
+      const insideWindow = () => {
+        for (let at = Date.now(), step = 0; step < 4; step += 1) {
+          at = nextAmbientDradisChange(session, at) ?? Number.NaN;
+          if (ambientDradisOccurrence(session, at + 30_000)?.source === 'automatic') return at + 30_000;
+        }
+        throw new Error('The fixture session has no automatic ambient window.');
+      };
+      const ambientTags = (container: HTMLElement) => container.querySelectorAll("[data-ambient='true']");
+      const openConsole = (identity: GameSession, me: Player, route: string) => {
+        vi.useFakeTimers({ toFake: ['Date'], now: insideWindow() });
+        window.location.hash = `#${route}`;
+        useSessionStore.getState().setIdentity(identity, me);
+        useSessionStore.getState().setMode('console');
+        useSessionStore.getState().setLastRoute(route);
+        return render(<App />);
+      };
+
+      it('shows the automatic contact on a docked console DRADIS (control)', async () => {
+        const { container } = openConsole({ ...session, shuttleDockings: [{
+          shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: '2026-01-01T01:00:00.000Z',
+        }] }, player, '/press');
+
+        expect(await screen.findByRole('heading', { name: /snn.*system news network/i })).toBeInTheDocument();
+        await waitFor(() => expect(ambientTags(container)).toHaveLength(1));
+        expect(ambientTags(container)[0]).toHaveTextContent('UNKNOWN CONTACT');
+      });
+
+      it.each([
+        ['an undocked shuttle', '/shuttles/starlight'],
+        ['the undocked Press shuttle', '/press'],
+      ] as const)('draws no automatic contact on %s', async (_label, route) => {
+        const { container } = openConsole(undocked, player, route);
+
+        expect(await screen.findByText('No local fix. This shuttle is not docked.')).toBeInTheDocument();
+        expect(ambientTags(container)).toHaveLength(0);
+        expect(container.querySelectorAll('.contact-plot__tag')).toHaveLength(0);
+      });
+
+      it('draws no automatic contact on the union console', async () => {
+        const roleId = 'joint-engineering-shepherd-icebreaker';
+        const { container } = openConsole(session, {
+          ...player, role: 'player', assignedRoleId: roleId, seatId: roleId, activeConsoleRoleId: roleId,
+        }, `/union/roles/${roleId}`);
+
+        expect(await screen.findByText('No local fix. This console has no ship.')).toBeInTheDocument();
+        expect(ambientTags(container)).toHaveLength(0);
+        expect(container.querySelectorAll('.contact-plot__tag')).toHaveLength(0);
+      });
     });
 
     it('mounts no console DRADIS for a held late joiner on the Press route', async () => {
