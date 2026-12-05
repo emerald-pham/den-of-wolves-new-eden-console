@@ -17,6 +17,8 @@ interface Props {
   readonly control?: ShuttleControlEntry | undefined;
   readonly docking?: ShuttleDocking | undefined;
   readonly fuelled: boolean;
+  /** #645 round 2: the session holds no mining record for a taxi passenger's craft in another part. */
+  readonly away?: string | undefined;
 }
 
 interface StaleRecovery {
@@ -28,7 +30,7 @@ function validRevision(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
-export default function HighwallMining({ control, docking, fuelled }: Props) {
+export default function HighwallMining({ control, docking, fuelled, away }: Props) {
   const session = useSessionStore((state) => state.session)!;
   const me = useSessionStore((state) => state.me)!;
   const connection = useSessionStore((state) => state.connection);
@@ -66,7 +68,7 @@ export default function HighwallMining({ control, docking, fuelled }: Props) {
     (state?.revision ?? 0) >= staleRecovery.reply.currentRevision &&
     (currentControl?.revision ?? -1) >= staleRecovery.reply.currentControlRevision;
   const canFreshRetry = staleSnapshotCaughtUp && coordinationOpen && currentOperations.length < limit;
-  const unavailable = busy || !currentDocking || !currentControl || !isHolder || !activeRole || !activeVessel ||
+  const unavailable = busy || Boolean(away) || !currentDocking || !currentControl || !isHolder || !activeRole || !activeVessel ||
     connection !== 'live' || !coordinationOpen || currentOperations.length >= limit ||
     staleRecovery !== undefined || exactRetry !== undefined;
 
@@ -135,8 +137,10 @@ export default function HighwallMining({ control, docking, fuelled }: Props) {
   return <section className="console-workspace__section highwall-mining" aria-label="Highwall mining operations">
     <h3>Mining operations</h3>
     <p>Coordination Phase // Conduct two operations each cycle. A fuelled Highwall may conduct a third.</p>
-    <p>Operations remaining // {Math.max(0, limit - currentOperations.length)} of {limit}</p>
-    {!currentDocking && <p>Unavailable // Highwall must be docked with an active fleet ship.</p>}
+    {away ? <p>Mining unavailable {away}</p> : <>
+      <p>Operations remaining // {Math.max(0, limit - currentOperations.length)} of {limit}</p>
+      {!currentDocking && <p>Unavailable // Highwall must be docked with an active fleet ship.</p>}
+    </>}
     {!isHolder && <p>Unavailable // Only the current Highwall holder may mine.</p>}
     {!coordinationOpen && <p>Unavailable // Highwall mining requires the Coordination Phase.</p>}
     {!fuelled && currentOperations.length >= 2 && <p>Fuel Highwall during the Team Phase to unlock its third operation.</p>}
