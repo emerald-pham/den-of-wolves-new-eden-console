@@ -2569,6 +2569,12 @@ body {
   padding-left: 1.1rem;
   overflow-wrap: anywhere;
 }
+/* Ticket 596: the choices lost to a lapse are full sentences in the console's narrowest column (about
+   110px at 320px wide), so the bullet sits inside the line and whole words keep the width. */
+.gm-event-alert--lapse ul {
+  padding-left: 0;
+  list-style-position: inside;
+}
 
 .gm-dradis {
   display: grid;

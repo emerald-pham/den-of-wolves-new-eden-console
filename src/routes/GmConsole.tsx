@@ -3347,7 +3347,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     typeof effect === 'string' ? [effect] : [];
                 });
                 if (lost.length === 0) return null;
-                return <section key={stage} className="gm-event-alert" aria-label={`${label} choices lost to a lapse`}>
+                return <section key={stage} className="gm-event-alert gm-event-alert--lapse"
+                  aria-label={`${label} choices lost to a lapse`}>
                   <p>{label} // choices lost to a lapse</p>
                   <ul>{lost.map((effect, index) => <li key={index}>{effect}</li>)}</ul>
                 </section>;
