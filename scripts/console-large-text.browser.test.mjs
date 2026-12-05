@@ -5949,3 +5949,40 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.97 typography review S1): at 320 px with 200% text the election and President
+// office titles stopped at 6.5vw, their default-text size there, so each title read smaller
+// than the eyebrow above it. On a 320 px phone with 200% text each title is at least the
+// eyebrow's size and keeps PRESIDENTIAL and PRESIDENT'S whole; at default text on 320 and
+// 390 px phones each title keeps its 1.3rem (20.8px).
+const OFFICE_TITLES = [
+  {target: ELECTION_OFFICE, header: '.election-office__header'},
+  {target: PRESIDENT_PAGES[0], header: '.president-office__header'},
+];
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, the election and President office titles grow with 200% text to at least the eyebrow's size, keep whole words, and keep 1.3rem at default text (#617)`,
+    async () => {
+      const problems = [];
+      for (const {target, header} of OFFICE_TITLES) {
+        for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [NARROW_PHONE, '16px'], [PHONE, '16px']]) {
+          await withConsolePage({...target, ready: `${header} h1`}, viewport, async (page) => {
+            const at = `${engineName} ${target.name} ${viewport.width}px root ${rootFontSize}`;
+            const sizes = await page.evaluate((selector) => {
+              const size = (element) => parseFloat(getComputedStyle(element).fontSize);
+              const box = document.querySelector(selector);
+              return {title: size(box.querySelector('h1')), eyebrow: size(box.querySelector('.eyebrow'))};
+            }, header);
+            if (rootFontSize === '32px') {
+              await page.locator(`${header} h1`).screenshot({path: `${EVIDENCE}/office-title-${target.name}-${engineName}-${viewport.width}-root32.png`});
+              if (sizes.title + 0.05 < sizes.eyebrow) problems.push(`${at}: the title is ${sizes.title}px, under the eyebrow's ${sizes.eyebrow}px`);
+              problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'h1', header)).map((entry) => `${at}: ${shownSplit(entry)}`));
+            } else if (Math.abs(sizes.title - 20.8) > 0.05) {
+              problems.push(`${at}: the title is ${sizes.title}px at default text, not 20.8px`);
+            }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
