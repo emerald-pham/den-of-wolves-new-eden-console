@@ -294,6 +294,9 @@ async function main() {
           if (pageErrors.length > 0) messages.push(`${label}: page errors ${pageErrors.join(' | ')}`);
           if (messages.length > 0) throw new Error(messages.join(' || '));
           await page.screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-ace-in-other-part-${viewport.name}-${text.name}.png`) });
+          // The fighter launch panel, whole, for review of its wrapping.
+          await page.locator('section[aria-label="AEGIS fighter wing launches"]').first()
+            .screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-launch-panel-${viewport.name}-${text.name}.png`) });
           evidence.push({ engine: ENGINE, viewport: viewport.name, text: text.name, ...result });
           console.log(`passed: ${label}`);
         } catch (error) {
