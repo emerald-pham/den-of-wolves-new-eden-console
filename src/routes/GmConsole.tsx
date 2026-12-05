@@ -3374,21 +3374,31 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 changeKey={wolfDeclarationAnnouncementKey}
                 message={wolfDeclarationAnnouncement}
               />
-              {/* #596 (596-A1, 596-A2): the facilitator reads why the AEGIS weapons did or did not fire at each range. */}
+              {/* #596 (596-A1, 596-A2, re-check R-N3): the facilitator reads what the AEGIS weapons did at each
+                  committed range: fired (from the range decision), passed or unavailable (the server's result rows). */}
               {wolfAttackState && (() => {
-                const weapons = (wolfAttackState.memberResults ?? []).flatMap((row) => {
+                const notFired = (wolfAttackState.memberResults ?? []).flatMap((row) => {
                   if (typeof row !== 'object' || row === null) return [];
                   const { sourceId, range, effect } = row as Record<string, unknown>;
                   return sourceId === 'aegis-weapons' && typeof range === 'string' && typeof effect === 'string'
                     ? [{ range, effect }] : [];
                 });
+                const weapons = (['long-range', 'medium-range', 'short-range'] as const).flatMap((range) => {
+                  const fired = wolfAttackState.aegisWeaponsFired?.find((entry) => entry.range === range);
+                  const title = range === 'long-range' ? 'Long' : range === 'medium-range' ? 'Medium' : 'Short';
+                  return [
+                    ...(fired ? [{ range, effect: `AEGIS ${title} Range weapons fired; ${fired.hits === 0 ? 'no hits'
+                      : fired.hits === 1 ? '1 hit' : `${fired.hits} hits`}` }] : []),
+                    ...notFired.filter((entry) => entry.range === range),
+                  ];
+                });
                 if (weapons.length === 0) return null;
                 return <section className="gm-event-alert" aria-label="AEGIS weapons at each range">
                   <p>AEGIS weapons // committed</p>
                   <ul>
-                    {weapons.map(({ range, effect }) => {
+                    {weapons.map(({ range, effect }, index) => {
                       const label = range.replace('-range', ' range');
-                      return <li key={range}>{label.charAt(0).toUpperCase() + label.slice(1)} // {effect}</li>;
+                      return <li key={`${range}-${index}`}>{label.charAt(0).toUpperCase() + label.slice(1)} // {effect}</li>;
                     })}
                   </ul>
                 </section>;

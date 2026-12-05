@@ -693,6 +693,11 @@ export interface WolfAttackDeclarationState {
    * hits the Battle Sheet operator assigns, because it has no fixed target.
    */
   readonly rangeSupportAssignments?: readonly WolfRangeAssignedSupportSourceId[];
+  /**
+   * #596 (range-wait re-check R-N3): each committed range where the AEGIS
+   * weapons fired, with the hits their locked dice scored.
+   */
+  readonly aegisWeaponsFired?: readonly Readonly<{ range: WolfAttackRange; hits: number }>[];
   readonly memberResults?: readonly unknown[];
   /**
    * #596 (596-A3): boarding locked AEGIS defence dice and no AEGIS reroll is

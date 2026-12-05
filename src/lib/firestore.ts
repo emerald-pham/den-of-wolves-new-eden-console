@@ -92,6 +92,7 @@ import type {
   WolfAttackPreparationTargetAssignment,
   WolfAttackDeclarationState,
   WolfAttackResolutionBlocker,
+  WolfAttackRange,
   WolfRangeAssignedSupportSourceId,
   WolfAttackAftermathLedger,
   WolfAttackDecisionActor,
@@ -1919,6 +1920,7 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
     : wolfAttackDecisionSummary(state.decisionSummary);
   const resolutionBlocker = wolfAttackResolutionBlocker(state.resolutionBlocker);
   const supportAssignments = rangeSupportAssignments(state);
+  const weaponsFired = aegisWeaponsFired(state.rangeDecisions);
   const pendingAegisReroll = pendingAegisBoardingReroll(state);
   const attackNumber = state.attackNumber === undefined ? 1 : state.attackNumber;
   const previousAttackId = typeof state.previousAttackId === 'string' &&
@@ -1996,6 +1998,7 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
     ...(decisionSummary ? { decisionSummary } : {}),
     ...(resolutionBlocker ? { resolutionBlocker } : {}),
     ...(supportAssignments ? { rangeSupportAssignments: supportAssignments } : {}),
+    ...(weaponsFired ? { aegisWeaponsFired: weaponsFired } : {}),
     memberResults: memberResults as readonly unknown[],
     ...(pendingAegisReroll ? { pendingAegisBoardingReroll: pendingAegisReroll } : {}),
   };
@@ -2055,6 +2058,36 @@ function rangeSupportAssignments(state: Record<string, unknown>): WolfRangeAssig
     ...(sentFighters(entry(escorts, 'pdf-escort-fighter-wing')) ? ['pdf-escort-wing' as const] : []),
   ];
   return sources.length > 0 ? sources : undefined;
+}
+
+/**
+ * #596 (range-wait re-check R-N3): each committed range where the AEGIS weapons
+ * fired, read from the server's range decision: its AEGIS weapon actions and the
+ * hits their locked dice scored (a fixed-damage weapon locks as one hit). Other
+ * sources' dice count for nothing here. A malformed decision reads as no entry,
+ * so it never hides the attack.
+ */
+function aegisWeaponsFired(value: unknown): { range: WolfAttackRange; hits: number }[] | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const decisions = value as Record<string, unknown>;
+  const fired = (['long-range', 'medium-range', 'short-range'] as const).flatMap((range) => {
+    const decision = decisions[range];
+    if (typeof decision !== 'object' || decision === null || Array.isArray(decision)) return [];
+    const { status, weaponActionIds, lock } = decision as Record<string, unknown>;
+    const dice = typeof lock === 'object' && lock !== null ? (lock as Record<string, unknown>).dice : undefined;
+    if (status !== 'committed' || !Array.isArray(weaponActionIds) || weaponActionIds.length === 0 ||
+        !weaponActionIds.every((id) => typeof id === 'string') || !Array.isArray(dice)) return [];
+    let hits = 0;
+    for (const roll of dice) {
+      if (typeof roll !== 'object' || roll === null) return [];
+      const { actionId, successes } = roll as Record<string, unknown>;
+      if (!weaponActionIds.includes(actionId)) continue;
+      if (!Number.isSafeInteger(successes) || (successes as number) < 0) return [];
+      hits += successes as number;
+    }
+    return [{ range, hits }];
+  });
+  return fired.length > 0 ? fired : undefined;
 }
 
 /** #611: the server's private record of why an automatic attack step is held. */
