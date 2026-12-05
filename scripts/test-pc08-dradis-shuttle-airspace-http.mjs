@@ -801,7 +801,7 @@ try {
   }
   const splitRequest = { instanceId, requestId: randomUUID(),
     expectedNavigationRevision: (await navigationRef.get()).get('revision') };
-  const split = await command(gm, 'confirmFleetPartition', splitRequest);
+  await command(gm, 'confirmFleetPartition', splitRequest);
   assert.equal((await hostOf(f.byRole('icebreaker-engineer'))), 'icebreaker');
   const wingGroup = (await db.doc('sessions/' + sessionId + '/players/' + f.byRole('wing-commander').localId).get()).get('fleetGroupId');
   const iceGroup = (await db.doc('sessions/' + sessionId + '/players/' + f.byRole('icebreaker-engineer').localId).get()).get('fleetGroupId');
