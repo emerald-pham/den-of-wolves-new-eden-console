@@ -6,7 +6,8 @@
 // but the P.D.F. Fighter Ace is aboard the Refinery 124 in the other part. The server's permission view
 // says so (reason "ace-in-other-part"). The Fighter Ace permission panel on the console must say why the
 // Ace is out of reach and what brings it back, in player copy, readable at every checked size, with the
-// console's visible "View ship consoles" route back to its parent.
+// console's visible "View ship consoles" route back to its parent. The page must not scroll sideways, and
+// nothing in the fighter launch panel or the Fighter Ace panel may reach past its own frame (#645 F1).
 //
 // The member attack view and the two reads (fighter launch, Ace permission) are served through the
 // client's own subscription and command transport; nothing reaches a live fleet link.
@@ -209,6 +210,25 @@ async function openView(browser, appUrl, viewport, text) {
   return { context, page, pageErrors, patched };
 }
 
+// #645 F1: nothing in the fighter launch panel or the Fighter Ace panel may reach past its own frame,
+// even where an ancestor clips it and the page itself does not scroll.
+const FRAMED_PANELS = ['AEGIS fighter wing launches', 'Fighter Ace source permission'];
+
+async function panelOverflow(page) {
+  return page.evaluate((names) => names.flatMap((name) => {
+    const panel = document.querySelector(`section[aria-label="${name}"]`);
+    if (!panel) return [];
+    const frame = panel.getBoundingClientRect();
+    return [...panel.querySelectorAll('*')].filter((element) => {
+      const box = element.getBoundingClientRect();
+      return box.width > 0 && (box.right > frame.right + 1 || box.left < frame.left - 1);
+    }).slice(0, 4).map((element) => `${name}: ${element.tagName.toLowerCase()}.${[...element.classList].join('.')} ` +
+      `"${(element.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 30)}" spans ` +
+      `${Math.round(element.getBoundingClientRect().left)}-${Math.round(element.getBoundingClientRect().right)}px, ` +
+      `outside its frame (${Math.round(frame.left)}-${Math.round(frame.right)}px)`);
+  }), FRAMED_PANELS);
+}
+
 async function checkPanel(page, label, patched) {
   for (const { path } of MODULE_PATCHES) {
     if (!patched.has(path)) throw new Error(`${label}: ${path} was not served through the harness switch.`);
@@ -269,7 +289,7 @@ async function main() {
           try { result = await checkPanel(page, label, patched); } catch (error) {
             messages.push(error instanceof Error ? error.message : String(error));
           }
-          const problems = await layoutProblems(page);
+          const problems = [...await layoutProblems(page), ...await panelOverflow(page)];
           if (problems.length > 0) messages.push(`${label}: ${problems.join('; ')}`);
           if (pageErrors.length > 0) messages.push(`${label}: page errors ${pageErrors.join(' | ')}`);
           if (messages.length > 0) throw new Error(messages.join(' || '));
