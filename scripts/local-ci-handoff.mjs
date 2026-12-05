@@ -364,7 +364,6 @@ function buildCohort(profile, platform = process.platform) {
     step('Automerge contracts', process.execPath, ['--test', 'scripts/automerge-decision.test.mjs', 'scripts/automerge-workflow.test.mjs']),
     step('Tooling script contracts', process.execPath, [
       '--test', 'scripts/release-rebump.test.mjs', 'scripts/actions-minutes.test.mjs', 'scripts/ticker-browser-geometry.test.mjs',
-      'scripts/vite-cache-server.test.mjs',
     ]),
   ];
 

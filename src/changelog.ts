@@ -27,6 +27,28 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
     },
     changes: [
+      'Facilitators: the GM console shows the live Wolf attack again once an attack reaches its force field and targeting steps; since about 4 October it had gone blank there.',
+      'A Wolf attack range no longer waits for an Admiral or Executive Officer who has released the AEGIS console, or who has lost their fleet link and not reconnected within about a minute. The range goes on without the AEGIS weapons, and the fleet, and the operator when they return, read why. While a range waits for an offline operator, the GM console says whom it waits for.',
+      'When the facilitator clears the cycle briefing, players\' consoles now usually leave the hold within a second, instead of on their next check up to five seconds later. A console whose fleet link stalled while it waited now leaves the hold within about 20 seconds, instead of over a minute.',
+      'Coming back to the console during play shows Reconnecting instead of Offline while it reconnects, and the fleet notes stay on screen with your unsent note and your place in it; their buttons wait until the reconnect finishes. On a stalled fleet link the console stops waiting for the server after 15 seconds and tries again, instead of waiting over a minute before showing Offline, and after a long outage it is back in the session about 10 seconds after the fleet link returns.',
+      'A player cast just before the game starts now sees their ship\'s navigation from the first cycle, without waiting for someone else to reconnect. A player given a replacement role now crews that role\'s ship, so their navigation, chart and place in the fleet follow the role they hold straight away.',
+      'A player who has died, or who now commands the Wolf armada, no longer sees the ship positions, last jumps, shuttle movements or New Eden candidates of the part of the fleet they left, and is no longer told when it launches a shuttle. Their station and their DRADIS say why they show no ship positions, and the DRADIS no longer marks a ship at its centre.',
+      'A player carried to the other part of a split fleet by a scout taxi now sees the chart and ship log of the ship they are aboard, and their console and its DRADIS say their own ship is not in that part of the fleet. Craft captains now get their host ship\'s part details.',
+      'When the facilitator confirms a split, a scout taxi carries crew between parts, or someone new joins a split fleet, everyone sees the New Eden candidates their part of the fleet has found, and no one loses the candidate panel until the next move. Ring work by the rest of the fleet no longer makes your part of the fleet\'s New Eden choices stale.',
+      'A player who takes the Press after the game has started now receives the Press Officer\'s private brief, and taking the Press again shows the brief link without reloading. On the Press console, Back to Independent Stations now keeps the Press, so the Press Officer can reach their private brief; Release the Press is its own button.',
+      'Facilitators can now share, hand off and drop the main and assistant facilitator roles during casting; the request no longer fails. A facilitator can pick up a main or assistant role that nobody holds, for example after a facilitator leaves, and only the facilitator holding a role can share it or hand it off.',
+      'Facilitators can now see the P.D.F. Colonel\'s news relays in the GM console; the record no longer reads as unavailable, as it had since it was added on 5 November. Facilitators no longer see a false "fleet service is temporarily unavailable" notice when another facilitator joins while the GM console is opening, and the Wolf Commander and captains no longer see it when the session changes while their amnesty record loads.',
+      'With enlarged text on narrow phones, maintenance actions, ration and system notes, and the pursuit tracker\'s distance keep their words whole. On the private briefing page, Back to stations and Return to station catalog now grow with enlarged text.',
+      '738 of 751 planned items are complete in the catalog snapshot used to build this release (98.27%).',
+    ],
+  },
+  {
+    version: '0.5.95',
+    implementationProgress: {
+      completed: 738, total: 751, percentage: '98.27%',
+      done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
+    },
+    changes: [
       'A player who joins before casting now sees their private role brief (and a replacement Wolf Commander their targeting dice) as soon as it is dealt, without reloading.',
       'The Press Officer can now open the private brief dealt at the start of the game from their Roles screen.',
       'The console flickers offline less: reloading it or coming back to it during play now shows one brief reconnect at most, instead of several.',

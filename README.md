@@ -81,10 +81,9 @@ tests/rules/           emulator-backed security assertions
 
 Shared vessel composition belongs in [Console Architecture](docs/CONSOLE_ARCHITECTURE.md).
 The [ship](docs/SHIP_TEMPLATE.md) and [shuttle](docs/SHUTTLE_TEMPLATE.md) templates
-specify their respective surfaces. Printed sources stay outside this private
+specify their respective surfaces. Printed sources stay outside this public
 repository; [private source routing](docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing)
-records the private locators and routing rules. Preserve the
-[rollback anchor](docs/PRESERVED_IN_AMBER.md).
+records the private locators and routing rules.
 
 ## Quick start
 
