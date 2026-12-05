@@ -4001,12 +4001,12 @@ describe('P.D.F. news relay record part ships (#672)', () => {
     });
 
     expect((await assertSucceeds(getDoc(doc(as('gm1'), audit)))).get('partShipIds')).toEqual(['refinery-124', 'aegis']);
-    for (const uid of ['alice', 'bob', 'press', 'observer']) {
+    for (const uid of ['alice', 'captain', 'press', 'observer']) {
       await assertFails(getDoc(doc(as(uid), audit)));
       await assertFails(getDocs(query(collection(as(uid), `${SESSION}/pdfNewsRelayAudits`),
         where('type', '==', 'pdf-news-relay-audit'), where('sessionId', '==', 's1'))));
     }
-    for (const uid of ['alice', 'bob', 'press', 'gm1']) {
+    for (const uid of ['alice', 'captain', 'press', 'gm1']) {
       await assertFails(setDoc(doc(as(uid), `${SESSION}/pdfNewsRelayAudits/forged`), {
         type: 'pdf-news-relay-audit', sessionId: 's1', requestId: 'forged', actorRoleId: 'refinery-124-pdf-colonel',
         groupId: 'fleet-1', cycle: 1, text: 'Forged relay', handedToPress: false, partShipIds: ['aegis'], wholeFleet: true,
