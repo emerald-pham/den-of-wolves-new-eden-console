@@ -5982,3 +5982,44 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the 0.5.97 player phone lane): at 1024x768 with 200% text a ship or shuttle
+// console's workspace is about 537px wide, under the 600px where its header takes one column,
+// so the header kept two columns 1024px wide and its telemetry ran about 550px past the
+// workspace (the replacement station alone had been fixed). Each console workspace header stays
+// inside its workspace at enlarged text, and at default text on a wide desktop it keeps its two
+// columns.
+const WORKSPACE_HEADER_PAGES = [AEGIS_CONSOLE, PAGES[2], ICEBREAKER_PAGE, PAGES[0], WING_COMMANDER_PAGE];
+
+const headerPastWorkspace = (page) => page.evaluate(() => [...document.querySelectorAll('.console-workspace')].flatMap((workspace) => {
+  const edge = workspace.getBoundingClientRect();
+  return [...workspace.querySelectorAll('.console-workspace__header *')]
+    .map((element) => ({element, box: element.getBoundingClientRect()}))
+    .filter(({box}) => box.width > 2 && (box.right > edge.right + 0.5 || box.left < edge.left - 0.5))
+    .slice(0, 2)
+    .map(({element, box}) => `${element.tagName.toLowerCase()}.${String(element.className).split(' ')[0]} "${
+      element.textContent.trim().replace(/\s+/g, ' ').slice(0, 24)}" spans ${Math.round(box.left)}-${Math.round(box.right)}px, past the workspace (${Math.round(edge.left)}-${Math.round(edge.right)}px)`);
+}));
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at 1024x768 and 1440x900 with 200% text, every console workspace header stays inside its workspace, and keeps two columns at default text on a wide desktop (#617)`,
+    async () => {
+      const problems = [];
+      for (const target of WORKSPACE_HEADER_PAGES) {
+        for (const [viewport, rootFontSize] of [[{width: 1024, height: 768}, '32px'], [DESKTOP, '32px'], [DESKTOP, '16px']]) {
+          const at = `${target.name} ${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withConsolePage(target, viewport, async (page) => {
+            if (target === AEGIS_CONSOLE) {
+              await page.screenshot({path: `${EVIDENCE}/workspace-header-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+            }
+            problems.push(...(await headerPastWorkspace(page)).map((problem) => `${at}: ${problem}`));
+            if (rootFontSize === '16px') {
+              const columns = await page.evaluate(() => getComputedStyle(document.querySelector('.console-workspace__header')).gridTemplateColumns.split(' ').length);
+              if (columns !== 2) problems.push(`${at}: the header takes ${columns} column(s) at default text`);
+            }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
