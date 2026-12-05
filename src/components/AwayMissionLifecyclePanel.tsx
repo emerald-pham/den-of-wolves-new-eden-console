@@ -1,6 +1,8 @@
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import './AwayMissionLifecyclePanel.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { fleetGroupReaderName } from '@/lib/fleetPartName';
+import { useSessionStore } from '@/store/useSessionStore';
 
 interface PublicOpportunity {
   readonly id: string;
@@ -109,6 +111,10 @@ export default function AwayMissionLifecyclePanel({
   children,
 }: AwayMissionLifecyclePanelProps) {
   const id = useId();
+  // #645: the mission's part of the fleet, named for this reader and never by its group id.
+  const session = useSessionStore((state) => state.session);
+  const readerGroupId = useSessionStore((state) => state.me?.fleetGroupId);
+  const partName = fleetGroupReaderName(publicState.groupId, session, { isGm, fleetGroupId: readerGroupId });
   const [extraCount, setExtraCount] = useState(1);
   const [recipientUid, setRecipientUid] = useState('');
   const [distributionOpportunity, setDistributionOpportunity] = useState('');
@@ -174,7 +180,7 @@ export default function AwayMissionLifecyclePanel({
         <div>
           <h2 className="gm-console__section-title">Away mission // {publicState.missionId}</h2>
           <p className="gm-console__hint">
-            Fleet group {publicState.groupId} // mission leader {publicState.missionLeaderUid} // system {publicState.siteCode}
+            {partName} // mission leader {publicState.missionLeaderUid} // system {publicState.siteCode}
             {publicState.overrun ? ' // continuing after Team Phase' : ''}
           </p>
         </div>

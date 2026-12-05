@@ -1,4 +1,6 @@
 import { SHIPS, findVessel } from '@/data/ships';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
+import type { GameSession } from '@/types/game';
 
 /** "AEGIS and Dione": a part's ships in the order given, by their printed names. */
 export function fleetPartShipNames(shipIds: readonly string[]): string {
@@ -61,4 +63,23 @@ export function fleetGroupPartPhrase(
   const part = fleetGroupPart(groupId, shipFleetGroupIds, activeVesselIds);
   if (part.kind === 'unknown') return 'a part of the fleet';
   return part.kind === 'whole' ? 'the whole fleet' : `the part with ${fleetPartShipNames(part.shipIds)}`;
+}
+
+/**
+ * A fleet group named for whoever reads it (#645), never by its internal id. The facilitator
+ * reads any part by its ships (`fleetGroupPartName`). A member reads "The whole fleet" while it
+ * is not split, and their own part by its ships while it is. Across a split, another part's
+ * ships are not the member's to know (table parity), so it reads "Another part of the fleet".
+ */
+export function fleetGroupReaderName(
+  groupId: string,
+  session: Pick<GameSession, 'activeVesselIds' | 'fleetPartitionRevision' | 'broadcastAudience' | 'memberSessionScope'
+    | 'shipFleetGroupIds'> | null | undefined,
+  reader: Readonly<{ isGm: boolean; fleetGroupId?: string | null | undefined }>,
+): string {
+  if (reader.isGm) return fleetGroupPartName(groupId, session?.shipFleetGroupIds, session?.activeVesselIds);
+  const part = readerFleetPartShipIds(session);
+  if (!part) return 'The whole fleet';
+  if (groupId !== reader.fleetGroupId || part.length === 0) return 'Another part of the fleet';
+  return `Your part of the fleet: ${fleetPartShipNames(part)}`;
 }
