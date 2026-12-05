@@ -42,6 +42,8 @@ export function planFleetGroupRejoins(
   navigation: NavigationState,
   groups: readonly FleetGroupRecord[],
   leftPlay: ShipLeftPlay = () => false,
+  /** Each member's role ship (uid to ship), read with the player documents; see the rejoin berth below. */
+  roleShipIds: Readonly<Record<string, string>> = {},
 ): { readonly navigation: NavigationState; readonly groups: readonly FleetGroupRecord[]; readonly rejoins: readonly FleetGroupRejoinAudit[] } {
   if (!groups.length || groups.some(group => !fleetGroupRecord(group)) ||
       new Set(groups.map(group => group.id)).size !== groups.length) {
@@ -90,13 +92,20 @@ export function planFleetGroupRejoins(
       ...(group.mergedGroupIds ?? []), group.id,
     ])).filter(id => id !== survivor.id).sort((a, b) => groupOrdinal(a) - groupOrdinal(b));
     const inheritedHistory = [...unique(colocated.flatMap(group => [...(group.inheritedMissionStartIds ?? [])]))].sort();
+    const vesselIds = unique(colocated.flatMap(group => group.vesselIds));
+    // #645 F3: a scout taxi berthed a passenger on the other part's host. Once the parts rejoin and the
+    // merged part holds the ship their role serves, they are aboard it again, so the berth goes back to it.
+    // A berth whose role ship is not in the merged part (still elsewhere, a craft, or no role) is kept.
+    const memberShipIds: Record<string, string> = Object.fromEntries(
+      colocated.flatMap(group => Object.entries(group.memberShipIds ?? {})).map(([uid, shipId]) => {
+        const roleShipId = Object.hasOwn(roleShipIds, uid) ? roleShipIds[uid] : undefined;
+        return [uid, roleShipId && vesselIds.includes(roleShipId) ? roleShipId : shipId];
+      }));
     nextGroups.push({
       id: survivor.id,
-      vesselIds: unique(colocated.flatMap(group => group.vesselIds)),
+      vesselIds,
       memberUids: unique(colocated.flatMap(group => group.memberUids)),
-      ...(Object.keys(Object.assign({}, ...colocated.map(group => group.memberShipIds ?? {}))).length
-        ? { memberShipIds: Object.assign({}, ...colocated.map(group => group.memberShipIds ?? {})) }
-        : {}),
+      ...(Object.keys(memberShipIds).length ? { memberShipIds } : {}),
       ...(aliases.length ? { mergedGroupIds: aliases } : {}),
       // #620 (D7R-N1): the regrouped fleet keeps every part's inherited played-site history.
       ...(inheritedHistory.length ? { inheritedMissionStartIds: inheritedHistory } : {}),
