@@ -8316,6 +8316,13 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     font-size: max(min(1rem, 4.4vw), min(1rem, 16px));
   }
   .gm-event-alert:not(.gm-event-alert--critical) ul { padding-left: min(1.1rem, 17.6px); }
+  /* Ticket 596: the AEGIS weapons list sits two panels deeper, about 125px wide on a 320px phone, so
+     its rows keep their bullet inline instead of a hanging indent and a 12-letter word
+     (UNAVAILABLE;) stays whole at default and 200% text. */
+  .gm-event-alert:not(.gm-event-alert--critical) ul.gm-event-alert__ranges {
+    padding-left: 0;
+    list-style-position: inside;
+  }
   .gm-event-alert--critical p + p { font-size: min(0.875rem, 5vw); }
   .gm-console .gm-wolf-decisions { padding: min(0.8rem, 12.8px); font-size: min(0.875rem, 4.5vw); }
 }
