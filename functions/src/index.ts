@@ -31076,8 +31076,10 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
       if (isDamaged === 'unknown') return;
       const isCharged = aegisCommandAndControlChargeState(session, inputs.turn);
       const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
+      // #596 (596-A3, 0.5.97): an operator whose seat the server opened after their lease lapsed is not waited for.
       const hasCurrentExecutiveOfficer =
-        currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, battleSheetOperator, state).length > 0;
+        currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, battleSheetOperator, state)
+          .some((player) => !lapsedOperatorUids.has(player.id));
       const canRedirect = executiveOfficerRoleConfigured && hasCurrentExecutiveOfficer && isCharged &&
         isDamaged === 'undamaged' && inputs.receipt.rolls.length > 0 &&
         !usedRedirect && !passCommitted;
