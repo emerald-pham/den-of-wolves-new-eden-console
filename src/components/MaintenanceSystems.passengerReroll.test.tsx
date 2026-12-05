@@ -2,15 +2,17 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, MaintenanceCycle, Player } from '@/types/game';
+import type * as FirebaseFirestore from 'firebase/firestore';
+import type * as FirestoreModule from '@/lib/firestore';
 
 // #645 round 3: the server refuses a VIP Host maintenance reroll from a player whose part does not hold the
 // ship (maintenance admission), so a passenger's console offers none and says why, as the maintenance lane does.
 const mocks = vi.hoisted(() => ({ onSnapshot: vi.fn() }));
 vi.mock('firebase/firestore', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('firebase/firestore')>()), doc: () => 'benefit-doc', onSnapshot: mocks.onSnapshot,
+  ...(await importOriginal<typeof FirebaseFirestore>()), doc: () => 'benefit-doc', onSnapshot: mocks.onSnapshot,
 }));
 vi.mock('@/lib/firestore', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/firestore')>()), db: () => 'firestore',
+  ...(await importOriginal<typeof FirestoreModule>()), db: () => 'firestore',
 }));
 
 import MaintenanceSystems from './MaintenanceSystems';
