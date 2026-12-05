@@ -105,7 +105,9 @@ regression.
 | `685d996ad` | merge of `origin/main` at `576513f07` (PR #676, docs only, #675), with a merge commit |
 | `20f1be61b` | this record names the live 0.5.95 merge on `main`, `6853336ce` (PR #673), as the rollback target |
 | `9418ac3bb` | test only: the PC08 DRADIS shuttle airspace runner's two timing assumptions (see the S9 record); no version or changelog change |
-| this commit | this record: the rest of the S9 native record, with the failed runs' diagnoses and waivers |
+| `bb19a7c83` | this record: the rest of the S9 native record, with the failed runs' diagnoses and waivers |
+| `3581863fe` | docs only: the 645-SP-O2 Source paraphrase reworded (release security review N3) |
+| this commit | this record: both release review verdicts, the #645 rollback reason (N4) and the review follow-ups |
 
 No test pins the current build or the newest changelog line, so no test
 changed. Progress: 738 done, 5 partial, 0 active, 8 missing, 0 blocked of 751
@@ -169,8 +171,8 @@ existing `releaseConsoleRole` path, so it needs no risk review under
 | #671 brief re-listen | `2ade9728e` | APPROVED; S1 (test only), N1–N8 | `1025269c2` pins S1 (M17); N5: no changelog line or version bump of its own |
 | #666 read on clear | `b9ee4bdcb` | CHANGES REQUESTED; M1 (the lane's red test failed `typecheck:functions-tests`), S1, S2, N1–N7 | Re-check **APPROVED `6178e29cc`**: M1 `e2bdaafad`, S1 pin `148c69a7a` (9 mutants, N2b), S2 `ba66204a3`, N2 `61f2e4bc3`; N3 set the line's wording |
 | #666 bounded resume | `e89bd05be` | APPROVED; S1 (no back-off), N1–N8 | Back-off re-check **CHANGES REQUESTED `fe3778b2d`** (BF1 must-fix: the first resume after an outage waited out the backed-off pace); BF1 re-check **APPROVED `14d6afd91`** (new SR1); SR1 re-check **APPROVED `bfa008237`** (nit SM2, pinned in `2345259a2`) |
-| Release security review (`origin/main..` release head) | pending | pending | Not yet run; the coordinator records it |
-| Release typography review (built candidate against live 0.5.95) | pending | pending | Not yet run; the coordinator records it |
+| Release security review (`origin/main..` release head) | `bb19a7c83` | APPROVED; no must-fix or should-fix; N1–N4 | Re-check **APPROVED `3581863fe`**: N3 (a nine-word run from a private source in the 645-SP-O2 Source row) reworded in `3581863fe`, docs only. Every integration merge replays exactly; deltas after approved heads are tests, a reason string or runner fixes; the #669 join reveals with #645 ended roles combination probed (6 cases, mutant killed). N1, N2 and N4 are follow-ups below |
+| Release typography review (built candidate against live 0.5.95) | `bb19a7c83` | APPROVED; no must-fix; S1, S2 (should-fix), P1–P8 (pre-existing) | Carries to `3581863fe` (docs only, nothing bundled changed). No regression from live 0.5.95; fonts compute to `ui-monospace`; copy-consistency, font-consistency 69/69, `test:typography:browser`, the typography release gate 14/14 and the #617 pins 76/76 pass. S1, S2 and P1–P8 are follow-ups below |
 
 The #617 large-text lanes change CSS and a browser gate only, so they need no
 risk review; the release typography review covers them. The #617 Vite leak is
@@ -192,7 +194,9 @@ auto-merge only after both release reviews sign off on the exact head.
 3. **#645.** The rules now withhold a part's New Eden candidates and shuttle
    departures from an ended role, and the Functions stop sending them. Roll
    back rules and Functions together, or rules alone; never Functions alone
-   with the new rules. Hosting alone is fine. Deploy order is rules, then
+   with the new rules. The reason is availability, not exposure: Functions
+   alone at `6853336ce` under the new rules leave ended roles' projections
+   unreadable until a reload, and reveal nothing (release security review N4). Hosting alone is fine. Deploy order is rules, then
    Functions in batches, then Hosting: between the new rules and the new
    Functions, a stored projection that names candidates for an ended role
    (for example a Wolf Commander re-roled before the deploy) is unreadable
@@ -397,6 +401,23 @@ the S9 record.
 
   `npm run lint:scripts` reports an unused `split` in that runner; it
   predates this release.
+- **Release security review notes:** N1, the cycle-briefing clear
+  (`functions/src/turnInterstitialCallable.ts`) queries every connected
+  member before admitting the caller, so a signed-in non-member can briefly
+  lock those reads before being refused (nothing is written or returned);
+  gate the query on the caller's own record. N2, three more test copies of
+  the GM passphrase in `functions/src/sessionComposition.test.ts`: rotate it
+  and move the tests to a fixture with #543. N3 remains in the history of
+  `1114ef281` even though the line is reworded.
+- **Release typography review:** S1, the GM "AEGIS weapons at each range"
+  line splits mid-word at 320 px in WebKit; S2, "Pick up main facilitator"
+  splits mid-word at 200% text on phones. Pre-existing: P1 the second GM
+  instance card at 320 px; P2 the Icebreaker ration table is cut off at 200%
+  on phones; P3 the Settings changelog scrolls sideways at 320 px and 200%;
+  P4 `/brief` words past the edge at 320 px and 200%; P5 Icebreaker "IF
+  DAMAGED" contrast 4.45:1; P6 the relay record shows a raw group id; P7 the
+  compact DRADIS covers a separator at 320 px; P8 focus on `/brief` "Back to
+  stations" half off screen at 844x390 and 200%.
 - PC09 aftermath branches: `fighter-build` needs 2 fighters lost in the
   attack, so the all-branch run depends on the dice (0.5.95 and 0.5.96 both
   split it).
