@@ -385,12 +385,20 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
       const shownPhases = await peer.page.evaluate(() => window.__attackPhases);
       evidence.peerPhasesAfterReconnect = shownPhases;
       assert.deepEqual(shownPhases, ['Attack complete'], 'Only the real resolved stage is shown after the reconnect.');
+      // #617 shows each committed time as the reader's clock time inside <time dateTime={serverTime}>,
+      // so the stored server instant is read from dateTime and the visible text is checked against it.
       const shownResults = await peer.page.locator('ol[aria-label="Committed attack results"] li small')
-        .allTextContents();
+        .evaluateAll(nodes => nodes.map(node => {
+          const instant = node.querySelector('time')?.getAttribute('datetime') ?? null;
+          return { text: node.textContent ?? '', instant,
+            clock: instant === null ? null : new Date(instant).toLocaleTimeString() };
+        }));
       const finalAudience = (await audienceRef.get()).data();
       assert.equal(shownResults.length, finalAudience.results.length, 'Every committed public result is shown.');
-      assert.deepEqual(shownResults.map(text => text.replace(/^Committed /, '')), finalAudience.results.map(result => result.serverTime),
+      assert.deepEqual(shownResults.map(result => result.instant), finalAudience.results.map(result => result.serverTime),
         'The shown results are the stored server results.');
+      assert.deepEqual(shownResults.map(result => result.text), shownResults.map(result => `Committed ${result.clock}`),
+        'Each shown result reads its stored server time as a clock time.');
       evidence.peerShown = { phase: 'Attack complete', results: shownResults.length, audienceRevision: finalAudience.revision };
       evidence.checks.returningPeerSeesResolvedAttack = true;
       await peer.page.screenshot({ path: join(evidenceDirectory, 'peer-after-reconnect.png'), fullPage: true });
