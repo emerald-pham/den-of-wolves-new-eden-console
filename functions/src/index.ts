@@ -19787,9 +19787,15 @@ export const relayPdfColonelNews = onCall(async request => {
             sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
           }), session);
         }
+        // #672: the facilitator's record names the sending part by its ships as they stood now, so a
+        // later regroup cannot rename an old relay. Facilitator-only, like the rest of this record.
+        const inPlay = activeVesselIdsForSession(session);
+        const partShipIds = group.vesselIds.filter(shipId => inPlay.includes(shipId));
         writes.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
           actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
-          handedToPress: data.handToPress, createdAt: FieldValue.serverTimestamp() });
+          handedToPress: data.handToPress, partShipIds,
+          wholeFleet: inPlay.length > 0 && inPlay.every(shipId => partShipIds.includes(shipId)),
+          createdAt: FieldValue.serverTimestamp() });
         const result: PdfNewsRelayReply = { status: 'committed', groupId: group.id, messageId: data.requestId,
           handedToPress: data.handToPress };
         return { kind: 'commit', reply: result, writes: writes.writes };
