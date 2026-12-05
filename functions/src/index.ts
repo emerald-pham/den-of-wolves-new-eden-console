@@ -31212,7 +31212,9 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
           memberResults: [...Array.isArray(state.get('memberResults')) ? state.get('memberResults') as unknown[] : [],
             { status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls', targetId: null,
               bearing: null, contactReference: 'Wolf Commander',
-              effect: 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them',
+              // #596 review S4: rerolls the Commander already applied stay in the receipt, so say only the rest.
+              effect: `${inputs.consumedIndexes.length > 0 ? 'The rest of the Wolf Commander targeting rerolls went unused'
+                : 'Wolf Commander targeting rerolls unused'}; the Commander lost their fleet link before choosing them`,
               outcome: {}, serverTime: committedAt }],
           updatedAt: FieldValue.serverTimestamp(),
         });
