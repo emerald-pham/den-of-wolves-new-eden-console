@@ -196,6 +196,9 @@ export default function ShipPlot({
       ? (expanded ? `Local fix unavailable. The ${viewerName} is not in your part of the fleet.`
         : `No local fix. The ${viewerName} is not in your part of the fleet.`)
       : undefined;
+  // #645 review R4 (645-AS-O4): a console DRADIS draws the unknown contact only while it shows its own ship's
+  // live position. An ended role's, one whose ship is in another part, and one still without its local fix do not.
+  const consoleWithoutOwnFix = aboard && requireLocalAuthority && (!localNavigation || viewerOutsidePlot);
   const viewerOrigin = fleetOriginFor(effectiveViewerId);
   const jumpInProgress = jumpTransitionId === jumpTransition?.id;
   const galacticCoordinate = localNavigation?.ships.find(s => s.shipId === effectiveViewerId && s.fleetGroupId === localNavigation.groupId)?.coordinate ?? (requireLocalAuthority ? 'UNAVAILABLE' : shipGalacticCoordinates[effectiveViewerId] ?? ORIGIN_GALACTIC_COORDINATE);
@@ -241,7 +244,7 @@ export default function ShipPlot({
         size="min(92cqi, 92cqb)"
         contacts={contacts}
         // #645 review M1: a DRADIS with no ship draws no contacts, the automatic unknown contact included.
-        ambientSession={jumpInProgress || noShip ? undefined : ambientSession}
+        ambientSession={jumpInProgress || noShip || consoleWithoutOwnFix ? undefined : ambientSession}
         // #645 review F4: an ended role has no ship to centre on, so nothing is marked under the reason.
         centerLabel={withheldReason || noShip ? undefined : viewer.name.toUpperCase()}
         centerDockedCraftTags={localNavigation && !noShip ? localDradisCenterDockedCraftTags(effectiveViewerId, localNavigation) : undefined}
