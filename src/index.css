@@ -8381,6 +8381,13 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     padding-top: calc(var(--console-plot-top) + var(--ship-plot-widget-size) + 1rem);
   }
 }
+/* Enlarged text on phones (ticket 617): the replacement station's page and panel gutters stop at
+   their default-text size, as the escape screen's do, so COMMANDER and ASSIGNMENT stay whole on
+   a 320px phone. Each min() equals its rem value at the default root. */
+@media (max-width: 42rem) {
+  .replacement-role-workspace { padding-inline: clamp(min(1rem, 16px), 5vw, 3rem); }
+  .replacement-role-workspace > .session-mode__panel { padding: clamp(min(1.25rem, 20px), 4vw, 2.25rem); }
+}
 /* In short landscape the wrapped status header can fill most of the screen, so while a
    top-of-route notice is showing the header scrolls away with the page and the fleet
    ticker stays pinned: see the short landscape ship console rule above. */
