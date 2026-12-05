@@ -68,9 +68,15 @@ npm run proofs:affected -- origin/main --json
 It compares the working tree with the merge base of `<base>` and `HEAD`
 (untracked files are not included) and prints each affected runner with its
 reasons, then the changed callables, projection path segments and Functions
-modules. A runner is `scripts/**/test-*.emulator.mjs`,
-`functions/src/**/*.emulator.test.ts` or `companion/**/*.emulator.mjs`. A
-wrapper runner that starts Vitest with a config (such as
+modules. A runner is `scripts/**/test-*.emulator.mjs`, an HTTP runner
+`scripts/test-*-http.mjs`, `functions/src/**/*.emulator.test.ts` or
+`companion/**/*.emulator.mjs`. A top-level script built on the shared session
+factory `createPc07AuthenticatedSession` (directly or through a module it
+imports) is a runner too, whatever its name, unless another script imports it:
+such as `test-pc08-union-shuttle-proof.mjs`, `test-pc07-normal-ui.mjs`,
+`pc09-p-station-producer-auth-proof.mjs` and the `prompt-596-*` renders. The
+factory clears the cycle 1 briefing by default, so a briefing change lists them
+all. A wrapper runner that starts Vitest with a config (such as
 `test-pc10-3-projection-reconnect` with its `tests/reconnect/**/*.emulator.test.ts`)
 owns the proof files the config's literal `include` names. The local modules
 the runner and those proof files import count as part of it: scripts (such as
@@ -150,6 +156,8 @@ something is printed, the runner list reads "none traced" and points to it:
 Known blind spots, which the command neither traces nor prints:
 
 - A callable whose name a runner builds at run time is not matched.
+- A script outside the runner names above that reaches the emulators without
+  the session factory (its own `fetch` to a callable URL) is not a runner.
 - A reference built inside a callback handed to another function (such as
   `(path) => db.doc(path)`) is not seen as a write.
 - An unresolved reference is printed only in a write's reference position: the
