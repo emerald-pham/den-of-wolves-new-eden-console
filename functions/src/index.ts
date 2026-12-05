@@ -399,6 +399,7 @@ import {
 import { planFleetTaxiTransfer, planKnownSystemSharing, type FleetTaxiPayload } from './fleetGroupOperations';
 import {
   FLEET_PART_CONSOLE_REFUSAL,
+  FLEET_PART_ACE_HOST_REFUSAL,
   FLEET_PART_FIGHTER_ACE_REFUSAL,
   FLEET_PART_SHUTTLE_AWAY_REFUSAL,
   FLEET_PART_SHUTTLE_REPAIR_REFUSAL,
@@ -15991,7 +15992,7 @@ function pdfFighterAcePermissionView(
   state: DocumentSnapshot,
   pdfWing: DocumentSnapshot,
   sourceId: PdfFighterAceSourceId,
-  ace: 'available' | 'unavailable' | 'other-part',
+  ace: 'available' | 'unavailable' | 'host-in-other-part',
 ): PdfFighterAcePermissionView {
   const aceAvailable = ace === 'available';
   const current = pdfFighterAceTargetRoster(session, state);
@@ -16005,7 +16006,8 @@ function pdfFighterAcePermissionView(
     state.get('airspaceLocked') === true && !current.actionUsed);
   const status = existing ? 'granted' : !rangeOpen ? 'closed' : !snapshot || !aceAvailable ? 'waiting' : 'ready';
   if (status === 'waiting' && !reason) {
-    reason = aceAvailable ? 'source-not-launched' : ace === 'other-part' ? 'ace-in-other-part' : 'current-ace-unavailable';
+    reason = aceAvailable ? 'source-not-launched'
+      : ace === 'host-in-other-part' ? 'refinery-124-in-other-part' : 'current-ace-unavailable';
   }
   if (status === 'closed') reason = current.actionUsed ? 'ace-already-acted' : 'range-not-open';
   return {
@@ -16066,11 +16068,15 @@ export const getPdfFighterAcePermissionView = onCall<{
   requireWolfAttackDefenderShip(state, sourceShipId);
   requireActiveGameplayPhase(session);
   requireUsableShip(session, sourceShipId);
+  // #645 (risk review M1): the reason is decided from the officer's own part only, so the other
+  // part's players, and whether they are connected, never show through it. With Refinery 124 in
+  // another part the Ace's permission waits for the fleet to rejoin; otherwise it waits for a
+  // current Fighter Ace aboard Refinery 124 here.
+  const refineryInPart = admitFleetPart(fleetParts, { playerUid: uid }, { shipIds: ['refinery-124'] }).admitted;
   const aceOwners = currentPdfFighterAceOwners(players.docs);
   const ace = aceOwners.length === 1 && isActiveSessionMember(aceOwners[0]!) ? aceOwners[0] : undefined;
-  let aceState: 'available' | 'unavailable' | 'other-part' =
-    ace && !admitFleetPart(fleetParts, { playerUid: uid }, { playerUids: [ace.id] }).admitted ? 'other-part' : 'unavailable';
-  if (ace && currentPlayerShipInGroups(ace, ace.id, fleetGroups.docs) === 'refinery-124' &&
+  let aceState: 'available' | 'unavailable' | 'host-in-other-part' = refineryInPart ? 'unavailable' : 'host-in-other-part';
+  if (refineryInPart && ace && currentPlayerShipInGroups(ace, ace.id, fleetGroups.docs) === 'refinery-124' &&
       currentPlayerFleetGroupId(ace) === currentPlayerFleetGroupId(officer)) {
     requireAceSourceOfficerAndSameFleet(sourceId, officer, ace, uid, ace.id, fleetGroups.docs, players.docs, state);
     aceState = 'available';
@@ -16172,11 +16178,15 @@ export const grantPdfFighterAcePermission = onCall<{
           // #647: the source officer's console works only from its ship's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid },
             { shipIds: [sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis'] }, FLEET_PART_CONSOLE_REFUSAL);
-          // #645: and the one current Fighter Ace is checked against the officer's own part, not only
-          // through the Ace's berth and group record.
-          const aceOwners = currentPdfFighterAceOwners(players.docs);
-          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
-            { playerUids: aceOwners.length === 1 ? [aceOwners[0]!.id] : [] }, FLEET_PART_FIGHTER_ACE_REFUSAL);
+          // #645 (risk review M1): while the fleet is split, the Fighter Ace is checked from the
+          // officer's own part only, so the refusal is the same whatever the other part's players are
+          // doing: Refinery 124 must be in this part, with a current Fighter Ace aboard it.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['refinery-124'] }, FLEET_PART_ACE_HOST_REFUSAL);
+          if (fleetParts && fleetParts.length > 1 && !currentPdfFighterAceOwners(players.docs).some((owner) =>
+            admitFleetPart(fleetParts, { playerUid: uid }, { playerUids: [owner.id] }).admitted &&
+            currentPlayerShipInGroups(owner, owner.id, fleetGroups.docs) === 'refinery-124')) {
+            throw commandError('permission-denied', FLEET_PART_FIGHTER_ACE_REFUSAL, 'unauthorized');
+          }
         },
         preconditions: () => {
           requireActiveGameplayPhase(session);

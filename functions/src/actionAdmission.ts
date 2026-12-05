@@ -1281,7 +1281,9 @@ export const ACTION_ADMISSION = {
       'Commander (fighter-wing-alpha/bravo); pending replacement refused; source host ship must be ' +
       'usable; same-fleet check with the Ace only when an Ace is present.' +
       ' While the fleet is split (#645), the source officer\'s console ship (AEGIS or Refinery 124) must be' +
-      ' in the officer\'s current part of the fleet, and an Ace in another part is reported as such.',
+      ' in the officer\'s current part of the fleet. The waiting reason is decided from that part alone' +
+      ' (#645 risk review M1): Refinery 124 in another part, or no current Fighter Ace ready aboard' +
+      ' Refinery 124 here; it never depends on the other part\'s players or their presence.',
   },
   getSessionPresence: {
     actor: [['active-player']],
@@ -1463,7 +1465,8 @@ export const ACTION_ADMISSION = {
       'aboard the source host ship and in the same fleet group as the unique current Fighter Ace; ' +
       'pending replacement refused.' +
       ' While the fleet is split (#647), the source officer\'s console ship (AEGIS or Refinery 124) must be in the officer\'s current part of the fleet,' +
-      ' and (#645) so must the unique current Fighter Ace.',
+      ' and (#645, risk review M1) so must Refinery 124, with a current Fighter Ace aboard it; both are judged' +
+      ' from the officer\'s own part only.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   investigateAsIntelligenceAgent: {

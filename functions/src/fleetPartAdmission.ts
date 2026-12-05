@@ -64,10 +64,21 @@ export const FLEET_PART_SHUTTLE_AWAY_REFUSAL =
 export const FLEET_PART_SHUTTLE_UPGRADE_REFUSAL =
   'Your shuttle is docked with another part of the fleet. Its upgrades wait until the fleet rejoins.';
 
-/** The player-facing refusal for a Fighter Ace permission while the Ace is in another part (#645). */
+/**
+ * The player-facing refusal for a Fighter Ace permission while Refinery 124, where the Ace flies from,
+ * is in another part of a split fleet (#645). It speaks only of the officer's own part (risk review
+ * M1): it never says where a Fighter Ace is.
+ */
+export const FLEET_PART_ACE_HOST_REFUSAL =
+  'Refinery 124 is with another part of the fleet. Fighter Ace permission waits until the fleet rejoins.';
+
+/**
+ * The player-facing refusal for a Fighter Ace permission while no current Fighter Ace is aboard
+ * Refinery 124 in the officer's own part of a split fleet (#645). Like the host refusal it is decided
+ * from the officer's part alone, so it is the same whatever the other part's players are doing.
+ */
 export const FLEET_PART_FIGHTER_ACE_REFUSAL =
-  'The Fighter Ace is with another part of the fleet. Your fighters wait until a scout taxi brings the Ace ' +
-  'aboard Refinery 124 in your part, or the fleet rejoins.';
+  'No Fighter Ace is aboard Refinery 124 in your part of the fleet. Fighter Ace permission waits until one is aboard.';
 
 export function admitFleetPart(
   groups: readonly FleetGroupRecord[] | undefined,
