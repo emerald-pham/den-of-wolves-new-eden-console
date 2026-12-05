@@ -71,6 +71,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_schedule: stri
 import {
   advanceWolfAttackLifecycle,
   commitWolfBoardingDefenceChoice,
+  commitWolfEscortRangeActionChoice,
   commitWolfRangeActionChoice,
   commitWolfRangeSupportActionChoice,
   getAegisCommandAndControl,
@@ -81,6 +82,7 @@ import {
   getPdfFighterAceCombatView,
   getPdfFighterAcePermissionView,
   getWolfBoardingDefenceChoice,
+  getWolfEscortRangeActionChoice,
   getWolfFighterRangeActionChoice,
   getWolfRangeActionChoice,
   getWolfRangeSupportActionChoice,
@@ -478,4 +480,42 @@ it('tells the Wing Commander only that no Fighter Ace is ready aboard their part
   splitFleet(['aegis', 'refinery-124', ...ATTACKED_SHIPS]);
   expect(await wingCommanderAceReasonsAsTheOtherPartsAceComesAndGoes())
     .toEqual(Array(4).fill('waiting / current-ace-unavailable'));
+});
+
+// #645 (risk review S1): the P.D.F. Colonel's and Dione Engineer's escort range view follows the
+// #648 audience rule, as every other defender view does. An escort owner whose host ship the attack
+// spares reads nothing of the other part's attack: not its id, revision, range or contacts.
+it('shows the escort range view only to escort owners whose ship the attack targets (#645)', async () => {
+  const session = read('sessions/s1');
+  const attackId = read(ATTACK).attackId as string;
+  put('sessions/s1/serverState/pdfEscortWing', { ...beginPdfEscortWingAttack(initialPdfEscortWingState(), {
+    expectedRevision: 0, attackId, attackCycle: 1 }) });
+  put('sessions/s1', { ...session, maliadesState: initialMaliadesState(), activeRoleIds: [...recommendedRoleIds(13)],
+    shuttleControl: { maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'engineer-1',
+      holderUid: 'engineer-1', revision: 0 } },
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false },
+      dione: { damagedSystemIds: [], destroyed: false } } });
+  berth('colonel-1', 'refinery-124-pdf-colonel', 'refinery-124');
+  berth('engineer-1', 'dione-engineer', 'dione');
+  put(ATTACK, { ...read(ATTACK), currentStep: 'medium-range', rangeReceipts: [{ range: 'long-range' }] });
+  const ask = (sourceId: string, uid: string) => getWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId,
+    range: 'medium-range' }, uid));
+  const commit = (sourceId: string, uid: string) => commitWolfEscortRangeActionChoice.run(request({ sessionId: 's1',
+    sourceId, range: 'medium-range', requestId: `spared-${sourceId}`, expectedTurn: 1, expectedRevision: 4,
+    actions: [] }, uid));
+
+  // Control: both escort hosts in the attacked part read the attack.
+  splitFleet(['refinery-124', 'dione', ...ATTACKED_SHIPS]);
+  await expect(ask('pdf-escort-fighter-wing', 'colonel-1')).resolves.toMatchObject({ sessionId: 's1', attackId, revision: 4 });
+  await expect(ask('maliades', 'engineer-1')).resolves.toMatchObject({ sessionId: 's1', attackId, revision: 4 });
+
+  // Both escort hosts in the part the attack spares: refused, with nothing written.
+  splitFleet();
+  const saved = structuredClone([...testState.documents]);
+  const spared = { code: 'permission-denied', message: 'Only ships in the attacked part of the fleet can defend this attack.' };
+  await expect(ask('pdf-escort-fighter-wing', 'colonel-1')).rejects.toMatchObject(spared);
+  await expect(ask('maliades', 'engineer-1')).rejects.toMatchObject(spared);
+  await expect(commit('pdf-escort-fighter-wing', 'colonel-1')).rejects.toMatchObject(spared);
+  await expect(commit('maliades', 'engineer-1')).rejects.toMatchObject(spared);
+  expect([...testState.documents]).toEqual(saved);
 });
