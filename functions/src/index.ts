@@ -38337,7 +38337,9 @@ export const getDioneMaliadesLaunch = onCall<{ sessionId?: unknown }>(async requ
   requireDioneEngineer(player);
   requireActiveGameplayPhase(session);
   requireUsableShip(session, 'dione');
-  requireWolfAttackDefenderShip(state, 'dione');
+  // #645: as the pass does, only an Engineer aboard the Dione, in the part the attack targets, reads the launch.
+  const group = await db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`).get();
+  requireWolfFighterLaunchCurrentBerth(player, uid, group, 'maliades', state);
   return dioneMaliadesLaunchView(sessionId, session, state);
 });
 
@@ -38388,8 +38390,13 @@ export const launchDioneMaliades = onCall<{
         action: 'launchDioneMaliades',
         actor: coreConsoleActor(uid, player, 'dione-engineer'),
         denialWording: consoleHolderDenials('The active Dione Engineer console is required.'),
-        // #648: then the Dione must be in the attacked part of a split fleet.
-        authorize: () => { requireConsoleCrewSettled(player); requireWolfAttackDefenderShip(state, 'dione'); },
+        // #645: as the pass does, the Engineer must be aboard the Dione in their current part, and
+        // (#648) the Dione must be in the attacked part of a split fleet. Read before any write.
+        authorize: async () => {
+          requireConsoleCrewSettled(player);
+          const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+          requireWolfFighterLaunchCurrentBerth(player, uid, group, 'maliades', state);
+        },
         preconditions: () => {
           requireUsableShip(session, 'dione');
           requireActiveGameplayPhase(session);
