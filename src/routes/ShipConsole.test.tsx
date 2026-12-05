@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
 import ShipConsole from './ShipConsole';
@@ -3058,4 +3058,75 @@ it('shows the part\'s own last pursuit change beside the pursuit tracker', () =>
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
   expect(within(tracker).getByRole('note', { name: 'Last pursuit change' }))
     .toHaveTextContent('Last change // ship movement: 4 → 3.');
+});
+
+// #645 round 2: a taxi passenger aboard the Quellon opens the console of their own ship in the other part. The
+// member session holds none of that ship's stores, census, dockings, confetti or (for the AEGIS) red alert, so
+// the shell filled in printed defaults as if they were current. Each card now says it is unavailable where the
+// reader stands and what brings it back.
+describe('a taxi passenger\'s ship console shell (#645 round 2)', () => {
+  const awayFrom = (name: string) => `aboard the Quellon // shown again when the ${name} is in your part of the fleet`;
+  function seatPassenger(shipId: string, roleId: string, aboardShipId = 'quellon', groupId = 'fleet-2') {
+    const state = useSessionStore.getState();
+    const session = state.session;
+    const player = state.me;
+    if (!session || !player) throw new Error('Expected the live session and player.');
+    state.setSession({
+      ...session, phase: 'active', currentTurn: 4, fleetPartitionRevision: 2,
+      activeRoleIds: [roleId], activeVesselIds: [shipId, 'quellon'],
+      playerDiscovery: {
+        groupId, fleetGroupVesselIds: [aboardShipId], shipId: aboardShipId, currentCoordinate: '1413',
+        knownCoordinates: ['0000', '1413'], knownSystems: {}, pursuitDistance: 1, pursuitValue: 3,
+        navigationLogs: [], revision: 4,
+      },
+    });
+    state.setMe({ ...player, role: 'player', fleetGroupId: groupId, assignedRoleId: roleId, seatId: roleId,
+      activeConsoleRoleId: roleId, replacementStatus: null });
+    state.setConnection('live');
+    state.setSessionSnapshotFreshness('server');
+    render(<MemoryRouter initialEntries={[`/ships/${shipId}/roles/${roleId}`]}><Routes>
+      <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
+    </Routes></MemoryRouter>);
+  }
+
+  it('says the AEGIS stores, census and docking history are unavailable aboard the Quellon', () => {
+    seatPassenger('aegis', 'wing-commander');
+
+    const stores = screen.getByRole('region', { name: 'AEGIS resource stores' });
+    expect(within(stores).getByText(`Resource stores unavailable ${awayFrom('AEGIS')}`)).toBeVisible();
+    expect(within(stores).queryAllByRole('listitem')).toHaveLength(0);
+    const census = screen.getByRole('region', { name: 'AEGIS census' });
+    expect(within(census).getByText(`Unrest and population unavailable ${awayFrom('AEGIS')}`)).toBeVisible();
+    expect(census).not.toHaveTextContent(/2,500|\/ 7/);
+    const dockings = screen.getByRole('region', { name: 'AEGIS shuttlebay' });
+    expect(within(dockings).getByText(`Docking history unavailable ${awayFrom('AEGIS')}`)).toBeVisible();
+    expect(dockings).not.toHaveTextContent(/Starlight|Pallas|No recorded shuttle dockings/);
+  });
+
+  it('keeps the stores, census and docking history for crew aboard the AEGIS', () => {
+    seatPassenger('aegis', 'wing-commander', 'aegis', 'fleet-1');
+
+    expect(within(screen.getByRole('region', { name: 'AEGIS resource stores' })).getAllByRole('listitem').length)
+      .toBeGreaterThan(0);
+    expect(screen.getByRole('region', { name: 'AEGIS census' })).toHaveTextContent('0 / 7');
+    expect(screen.queryByText(/unavailable aboard the/)).not.toBeInTheDocument();
+  });
+
+  it('offers a passenger captain no confetti on a ship in another part and says why', () => {
+    seatPassenger('capybara', 'capybara-captain');
+
+    const dispenser = screen.getByRole('region', { name: 'Emergency Bridge Confetti Dispenser' });
+    expect(within(dispenser).getByText(`Dispenser unavailable ${awayFrom('Capybara')}`)).toBeVisible();
+    expect(dispenser).not.toHaveTextContent(/ARMED|EMPTY/);
+    for (const button of within(dispenser).getAllByRole('button')) expect(button).toBeDisabled();
+  });
+
+  it('gives a passenger Admiral no fleetwide red alert reading or control', () => {
+    seatPassenger('aegis', 'admiral');
+
+    const alert = screen.getByRole('region', { name: 'FLEETWIDE RED ALERT' });
+    expect(within(alert).getByText(`FLEET COMMAND // UNAVAILABLE ${awayFrom('AEGIS').toUpperCase()}`)).toBeVisible();
+    expect(alert).not.toHaveTextContent('STANDING BY');
+    for (const button of within(alert).getAllByRole('button')) expect(button).toBeDisabled();
+  });
 });
