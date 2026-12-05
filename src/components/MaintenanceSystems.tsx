@@ -267,7 +267,8 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
             {step === 4 && <button aria-describedby={`${id}-riot-help`} className="cic-action-button" disabled={disabled(4)} onClick={() => void execute('riot')}>Run riot check</button>}
             {step === 4 && cycle?.unrestRolls && <VipHostMaintenanceRerollControl
               shipId={shipId} shipLabel={name} cycle={currentTurn} maintenanceCycle={cycle}
-              canUseGrant={access.writable && connection === 'live'}
+              canUseGrant={!visited && access.writable && connection === 'live'}
+              away={visited ? awayFromConsoleShip(visited, name) : undefined}
               {...(access.roleId ? { consoleRoleId: access.roleId } : {})} />}
             {step === 5 && <p>Charge consoles with the reactor, then resolve the consoles marked 5 when charged.</p>}
             <div className="aegis-system-grid">{systems.filter(system => system.timing === step).map(system => <Fragment key={system.id}>
