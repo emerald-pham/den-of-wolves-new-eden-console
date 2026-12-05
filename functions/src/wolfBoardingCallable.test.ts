@@ -1908,9 +1908,10 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
       .resolves.not.toMatchObject({ choice: { kind: 'militia' } });
   });
 
-  // #596 review S2 (provisional, pending the owner's ruling on #596): the boarded ship is defended by
-  // its Security Teams, as a facilitator would roll them for an absent crew, so a crew that all lapsed
-  // defends with every available team rather than none.
+  // #596 review S2 (provisional, pending the owner's ruling on #596): the sources frame defence as the
+  // boarded ship's Security Teams defending it, and defending with fewer is the crew's choice. They say
+  // nothing about an absent crew, so we reason that a crew that all lapsed made no such choice and the
+  // ship defends with every available team rather than none.
   it('defends with every available Security Team when every crew member of the boarded ship had their seat opened by the server', async () => {
     completeBoardingFixture();
     await skipCommanderAndRelocation();

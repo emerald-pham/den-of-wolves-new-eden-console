@@ -30348,9 +30348,10 @@ async function reconcileWolfAttackBoardingSteps(
     // #596 (596-A3): the crew aboard whose presence lapsed, so the table can read who defended and why.
     const lapsedCrew = boardingSnapshot.lapsedCrewByTarget[stage.target];
     if (lapsedCrew) {
-      // #596 review S2 (provisional, pending the owner's ruling): the ship's Security Teams defend it, as a
-      // facilitator would roll them for an absent crew, so every available team defends, committed as a
-      // crew commit would be: out of the ship's inventory, into the locked defence.
+      // #596 review S2 (provisional, pending the owner's ruling): the sources frame defence as the ship's
+      // Security Teams defending it, with fewer only by the crew's choice, and say nothing about an absent
+      // crew. Our reasoning: a crew that all lapsed made no such choice, so every available team defends,
+      // committed as a crew commit would be: out of the ship's inventory, into the locked defence.
       const defaultRequestId = `wolf-boarding-defence-crew-lapsed-${stage.target}-${currentTurn}`;
       const committedAt = new Date().toISOString();
       deferred.lapseResults.push(wolfBoardingLapseResult({ kind: 'defence', targetShipId: stage.target,
