@@ -368,3 +368,11 @@ describe('Wolf attack DRADIS resolution time (#617)', () => {
     expect(headline?.querySelector('time')).toBeNull();
   });
 });
+
+// #617 round 3: no DRADIS time shows the raw ISO instant on hover; <time dateTime> carries it.
+it('shows no raw ISO instant in a time tooltip (#617)', () => {
+  const { container } = render(<WolfAttackDradisView view={view({ results: [result()] })} visibleTargetIds={['dione']} />);
+  const times = [...container.querySelectorAll('time')];
+  expect(times).toHaveLength(2);
+  for (const time of times) expect(time.getAttribute('title') ?? '').not.toMatch(/\d{4}-\d{2}-\d{2}T/);
+});
