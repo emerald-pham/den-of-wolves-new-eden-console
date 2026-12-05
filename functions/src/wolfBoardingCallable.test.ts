@@ -1834,3 +1834,82 @@ it('#624 holds on a support craft whose custody names the wrong printed owner, a
   expect((attack.resolutionBlocker as Fields | undefined)?.revision).not.toBe(attack.revision);
   await skipCommanderAndRelocation();
 });
+
+// #596 (596-A3, review N3; release 0.5.97 lane boarding-lapse): a player whose seat the presence
+// sweep opened after the 45 s lease lapsed never stalls a Wolf boarding. Every boarding ability is
+// optional in the printed rules and none covers an absent player, so the lapsed player's choice is
+// recorded as not taken (fail closed), nobody takes it for them, and their return cannot reopen it.
+describe('#596 boarding choices of a player whose seat the server opened', () => {
+  function lapse(uid: string, seatId?: string) {
+    patch(`${sessionPath}/players/${uid}`, { connected: false });
+    if (seatId) testState.documents.set(`${sessionPath}/seats/${seatId}`,
+      { roleId: seatId, status: 'open', holderUid: null, claimedAt: null });
+  }
+  function seatAegisCrew() {
+    put(`${sessionPath}/players/crew-1`, { uid: 'crew-1', role: 'player', connected: true,
+      assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+    const groupPath = `${sessionPath}/fleetGroups/fleet-1`;
+    patch(groupPath, { memberUids: [...fields(groupPath).memberUids as string[], 'crew-1'],
+      memberShipIds: { ...fields(groupPath).memberShipIds as Fields, 'crew-1': 'aegis' } });
+  }
+
+  it('goes on past the fuelled Pallas relocation of an EO whose seat the server opened, and the EO cannot reopen it', async () => {
+    completeBoardingFixture();
+    seatAegisCrew();
+    await special('commander-1', { kind: 'commander', targetShipId: null }, 'review-no-commander');
+    lapse('xo-1', 'executive-officer');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ boardingRelocationChoices: { pallas: {
+      target: null, status: 'unavailable', reason: 'holder-lapsed', actorUid: 'server', lapsedUid: 'xo-1',
+      hostBefore: 'aegis', hostAfter: 'aegis' } } });
+    expect((fields(sessionPath).shuttleDockings as Fields[] | undefined ?? [])
+      .find(({ shuttleId }) => shuttleId === 'pallas')?.shipId ?? 'aegis').toBe('aegis');
+    // The current crew now chooses the defence; the EO's return does not reopen the relocation.
+    await expect(commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'crew-defence-after-lapse',
+      expectedTurn: 1, expectedRevision: fields(attackPath).revision, targetShipId: 'aegis', securityTeams: 2 }, 'crew-1')))
+      .resolves.toMatchObject({ status: 'committed' });
+    patch(`${sessionPath}/players/xo-1`, { connected: true });
+    testState.documents.set(`${sessionPath}/seats/executive-officer`,
+      { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
+    await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'xo-1')))
+      .resolves.not.toMatchObject({ choice: { kind: 'relocation' } });
+  });
+
+  it('records no Commander-led boarding for a Wolf Commander the server marked disconnected, and their return cannot reopen it', async () => {
+    completeBoardingFixture();
+    lapse('commander-1');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ boardingCommanderChoice: { targetShipId: null, status: 'unavailable',
+      reason: 'commander-lapsed', actorUid: 'server', actorRoleId: 'wolf-commander', lapsedUid: 'commander-1' } });
+    await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'xo-1')))
+      .resolves.toMatchObject({ choice: { kind: 'relocation' } });
+    patch(`${sessionPath}/players/commander-1`, { connected: true });
+    await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'commander-1')))
+      .resolves.toMatchObject({ type: 'wolf-boarding-special-choice-unavailable' });
+  });
+
+  it('records the Rosal Militia Leader dice unused for a leader the server marked disconnected, and locks the defence', async () => {
+    completeBoardingFixture();
+    seatMilitia();
+    await skipCommanderAndRelocation();
+    await crewDefence(0);
+    lapse('militia-1');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ boardingMilitiaChoices: { aegis: { targetShipId: 'aegis',
+      militiaDoubleTeams: false, militiaFrontLineDice: 0, status: 'unavailable', reason: 'militia-leader-lapsed',
+      actorUid: 'server', lapsedUid: 'militia-1' } } });
+    expect(fields(attackPath)).toHaveProperty('boardingLockedDefence');
+    patch(`${sessionPath}/players/militia-1`, { connected: true });
+    await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'militia-1')))
+      .resolves.not.toMatchObject({ choice: { kind: 'militia' } });
+  });
+
+  it('records no crew defence when every crew member of the boarded ship had their seat opened by the server', async () => {
+    completeBoardingFixture();
+    await skipCommanderAndRelocation();
+    lapse('xo-1', 'executive-officer');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ boardingDefenceChoices: { aegis: { status: 'unavailable',
+      reason: 'no-current-crew-actor', securityTeams: 0, actorUid: 'server', lapsedUids: ['xo-1'] } } });
+  });
+});
