@@ -2936,6 +2936,29 @@ describe('App', () => {
     expect(container.querySelector('.contact-plot')).toHaveAttribute('data-placement', 'widget');
   });
 
+  // #645 (from #654): a late joiner held for placement while the fleet is split cannot take the Press. Typed
+  // straight into the address bar, the Press route shows the same closed Press card as the role screen, with
+  // the reason and a way back, not the Press console the server would then refuse.
+  it('shows a held late joiner who types the Press route the closed Press card', async () => {
+    const heldReason = 'Press opens once the facilitator places you in your part of the fleet.';
+    window.location.hash = '#/press';
+    useSessionStore.getState().setIdentity({
+      ...session, phase: 'active', pressEnabled: true, fleetPartitionRevision: 2,
+      broadcastAudience: { vesselIds: [] },
+    }, { ...player, role: 'player', assignedRoleId: null, seatId: null, activeConsoleRoleId: null });
+    useSessionStore.getState().setMode('console');
+    useSessionStore.getState().setLastRoute('/press');
+
+    render(<App />);
+
+    const card = await screen.findByRole('button', { name: /press officer/i });
+    expect(card).toBeDisabled();
+    expect(card).toHaveAccessibleDescription(heldReason);
+    expect(screen.queryByRole('heading', { name: /snn.*system news network/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to stations' })).toHaveAttribute('href', '#/console');
+    expect(window.location.hash).toBe('#/press');
+  });
+
   it('keeps the Press console aboard SNN while centering DRADIS on its docked host', async () => {
     window.location.hash = '#/press';
     useSessionStore.getState().setIdentity({
