@@ -5,6 +5,7 @@ import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { WolfAttackMemberResult, WolfAttackMemberView } from '@/types/game';
 import type { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import './WolfAttackDradis.css';
+import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -86,7 +87,7 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
   visibleTargetIds: readonly string[];
 }>) {
   const visibleTargets = new Set(visibleTargetIds);
-  const results = view.results.flatMap((result) => {
+  const results = wolfAttackResultsInOrder(view).flatMap((result) => {
     const visible = visibleResult(result, visibleTargets);
     return visible ? [visible] : [];
   });

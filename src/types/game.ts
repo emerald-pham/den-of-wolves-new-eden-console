@@ -826,6 +826,8 @@ export interface WolfAttackMemberView {
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
   readonly results: readonly WolfAttackMemberResult[];
+  /** #596: lapse lines older tabs cannot read (no target, or at Targeting); they drop this field. */
+  readonly lapseResults?: readonly WolfAttackMemberResult[];
   /** #659 E5: the Wolf ship cards, published to the attacked part while declared; targetless before Targeting (N5). */
   readonly contacts?: readonly WolfAttackMemberContact[];
   /** #659 C3-L: the faces of each range locked so far, while declared; never before a lock. */

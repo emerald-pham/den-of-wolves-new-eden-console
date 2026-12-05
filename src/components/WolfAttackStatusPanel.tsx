@@ -6,6 +6,7 @@ import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import type { WolfAttackMemberView } from '@/types/game';
 import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
+import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -73,6 +74,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
   /** The reader's part of a split fleet does not hold the AEGIS. */
   aegisWithOtherPart?: boolean;
 }>) {
+  const results = wolfAttackResultsInOrder(view);
   return (
     <section className="wolf-attack-status cic-frame" aria-label="Wolf attack status">
       <header className="wolf-attack-status__header">
@@ -103,9 +105,9 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
           {view.remainingThreatCount} remaining hostile ship{view.remainingThreatCount === 1 ? '' : 's'}
           {' // '}{view.returningThreatCount} returning next attack
         </p>}
-      {view.results.length > 0 ? (
+      {results.length > 0 ? (
         <ol className="wolf-attack-status__results" aria-label="Committed attack results">
-          {view.results.map((result, index) => (
+          {results.map((result, index) => (
             <li key={`${result.range}-${result.sourceId}-${result.targetId}-${index}`}>
               <strong>{result.range === 'boarding' ? 'Boarding' : result.range === 'targeting' ? 'Targeting'
                 : `${result.range} range`}</strong>

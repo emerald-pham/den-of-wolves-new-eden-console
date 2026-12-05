@@ -86,6 +86,11 @@ export interface WolfAttackMemberView {
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
   readonly results: readonly WolfAttackMemberResult[];
+  /**
+   * #596: lines of choices lost to a lapse that name no target, or sit at Targeting. A member tab built
+   * before 0.5.97 drops this field (F2) instead of rejecting the view over a line it cannot read.
+   */
+  readonly lapseResults?: readonly WolfAttackMemberResult[];
   /** #659: the Wolf ship cards, while declared; without targets before Targeting (N5). */
   readonly contacts?: readonly WolfAttackMemberContact[];
   /** #659: the faces of each range locked so far, while declared; never before a lock. */
@@ -445,10 +450,13 @@ export function projectWolfAttackMemberView(input: Readonly<{
   }
   const results = state.memberResults === undefined ? [] : state.memberResults;
   if (!Array.isArray(results)) throw new Error('The committed Wolf attack audience results are malformed.');
-  const projectedResults = results.map(resultProjection);
-  if (projectedResults.some(result => result === undefined)) {
+  const allResults = results.map(resultProjection);
+  if (allResults.some(result => result === undefined)) {
     throw new Error('A committed Wolf attack audience result is malformed.');
   }
+  // #596: a targetless or Targeting lapse line goes beside the results, where older tabs drop it.
+  const projectedResults = allResults.filter((_result, index) => !targetlessLapseResult(results[index] as Record<string, unknown>));
+  const lapseResults = allResults.filter((_result, index) => targetlessLapseResult(results[index] as Record<string, unknown>));
   const contacts = projectContacts(state, state.currentStep as WolfAttackPublicStep);
   const lockedDice = projectLockedDice(state);
   let remainingThreatCount: number | undefined;
@@ -489,6 +497,7 @@ export function projectWolfAttackMemberView(input: Readonly<{
     ...(remainingThreatCount === undefined ? {} : { remainingThreatCount, returningThreatCount }),
     redaction: REDACTED_FIELDS,
     results: Object.freeze(projectedResults as WolfAttackMemberResult[]),
+    ...(lapseResults.length ? { lapseResults: Object.freeze(lapseResults as WolfAttackMemberResult[]) } : {}),
     ...(contacts ? { contacts } : {}),
     ...(lockedDice ? { lockedDice } : {}),
   });
@@ -498,7 +507,7 @@ const MEMBER_VIEW_FIELDS: ReadonlySet<string> = new Set([
   'type', 'schemaVersion', 'sessionId', 'attackId', 'turn', 'revision', 'status', 'phase',
   'currentStep', 'range', 'deadlineAt', 'serverTime', 'visibility', 'remainingThreatCount',
   'returningThreatCount', 'battleSheetOperator', 'audienceGroupId', 'redaction', 'results',
-  'contacts', 'lockedDice',
+  'contacts', 'lockedDice', 'lapseResults',
 ]);
 
 /**
@@ -546,18 +555,25 @@ export function isWolfAttackMemberView(value: unknown): value is WolfAttackMembe
       Number.isSafeInteger(value.returningThreatCount) && (value.returningThreatCount as number) >= 0 &&
       (value.returningThreatCount as number) <= (value.remainingThreatCount as number))) &&
     Array.isArray(value.redaction) && JSON.stringify(value.redaction) === JSON.stringify(REDACTED_FIELDS) &&
-    Array.isArray(value.results) && value.results.every(result => {
-      const safe = resultProjection({ ...(record(result) ? result : {}), status: 'committed' });
-      if (safe === undefined || !record(result) ||
-          Object.keys(result).length !== Object.keys(safe).length || !record(result.outcome)) return false;
-      const outcome = result.outcome;
-      // Firestore map ordering is not the producer's JavaScript insertion order.
-      // Compare the exact public fields and values without admitting extra keys.
-      return Object.entries(safe).every(([key, field]) => Object.hasOwn(result, key) &&
-        (key === 'outcome'
-          ? Object.keys(outcome).length === Object.keys(safe.outcome).length &&
-            Object.entries(safe.outcome).every(([name, value]) =>
-              Object.hasOwn(outcome, name) && outcome[name] === value)
-          : result[key] === field));
-    });
+    Array.isArray(value.results) && value.results.every(result => exactPublicResult(result) &&
+      !targetlessLapseResult(result as Record<string, unknown>)) &&
+    (!Object.hasOwn(value, 'lapseResults') || (Array.isArray(value.lapseResults) && value.lapseResults.length > 0 &&
+      value.lapseResults.every(result => exactPublicResult(result) &&
+        targetlessLapseResult(result as Record<string, unknown>))));
 }
+
+function exactPublicResult(result: unknown): boolean {
+  const safe = resultProjection({ ...(record(result) ? result : {}), status: 'committed' });
+  if (safe === undefined || !record(result) ||
+      Object.keys(result).length !== Object.keys(safe).length || !record(result.outcome)) return false;
+  const outcome = result.outcome;
+  // Firestore map ordering is not the producer's JavaScript insertion order.
+  // Compare the exact public fields and values without admitting extra keys.
+  return Object.entries(safe).every(([key, field]) => Object.hasOwn(result, key) &&
+    (key === 'outcome'
+      ? Object.keys(outcome).length === Object.keys(safe.outcome).length &&
+        Object.entries(safe.outcome).every(([name, value]) =>
+          Object.hasOwn(outcome, name) && outcome[name] === value)
+      : result[key] === field));
+}
+
