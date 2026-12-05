@@ -410,7 +410,7 @@ function seedSplitFacilitator() {
 it('names the facilitator\'s fleet group by its ships, not its group id', async () => {
   seedSplitFacilitator(); render(<FleetGroupWorkspace />);
   const panel = screen.getByRole('region', { name: 'Fleet group communication' });
-  expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Fleet group // Part with Quellon and Capybara');
+  expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Fleet group // Part with Capybara and Quellon');
   expect(panel).not.toHaveTextContent(/fleet-\d/i);
 });
 
@@ -432,6 +432,6 @@ it('names the parts in a retired mission arrival notice by their ships, not thei
     'was retired: the part with AEGIS already holds an arrival there, so the regrouped fleet keeps one away mission at this system.');
   expect(notice).toHaveTextContent('only while Boa is with the part with AEGIS at this system.');
   expect(notice).toHaveTextContent('Away mission arrival at 8378 (Unstable Star), from the AEGIS, was retired: ' +
-    'the part with Quellon and Capybara already started this system’s away mission, so no second one is dealt this cycle.');
+    'the part with Capybara and Quellon already started this system’s away mission, so no second one is dealt this cycle.');
   expect(notice).not.toHaveTextContent(/fleet-\d|fleet group/i);
 });
