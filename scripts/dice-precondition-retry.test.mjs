@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DicePreconditionMiss, recordDicePreconditionMiss, retryInFreshProcesses,
-  retryOnDicePreconditionMiss } from './dice-precondition-retry.mjs';
+  retryOnDicePreconditionMiss, spawnScriptAttempt } from './dice-precondition-retry.mjs';
 
 test('the first attempt whose dice meet the precondition proves the claims, and each earlier miss is recorded with its dice', async () => {
   const sessions = [];
@@ -147,4 +147,42 @@ test('fresh-process attempts: a child that records a miss but exits 0 fails the 
       await recordDicePreconditionMiss(new DicePreconditionMiss('two open fighter slots', { found: 1 }), env);
     },
   }), /recorded a dice precondition miss but exited 0/);
+});
+
+// A real child script, as the runners spawn themselves: attempt 1 misses its
+// dice precondition; attempt 2 meets it and then passes or fails its claim.
+async function childScript(directory, claimHolds) {
+  const helper = new URL('./dice-precondition-retry.mjs', import.meta.url).href;
+  const path = join(directory, 'child.mjs');
+  await writeFile(path, [
+    `import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss } from ${JSON.stringify(helper)};`,
+    'try {',
+    "  if (freshProcessAttempt() === 1) throw new DicePreconditionMiss('the Capybara survives attack 1', { damage: 12 });",
+    `  if (!${claimHolds}) throw new Error('claim failed: scrap was not debited');`,
+    '} catch (error) {',
+    '  await recordDicePreconditionMiss(error);',
+    '  process.exitCode = 1;',
+    '}',
+    '',
+  ].join('\n'));
+  return path;
+}
+
+test('real child processes: a miss on attempt 1 is retried, and attempt 2 passes when its claim holds', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  const script = await childScript(directory, true);
+  const attempts = await retryInFreshProcesses({ label: 'child', maxAttempts: 3, directory,
+    run: ({ env }) => spawnScriptAttempt(script, env) });
+  assert.deepEqual(attempts.map(({ status }) => status), ['precondition not met', 'precondition met']);
+});
+
+test('real child processes: a failed claim on the attempt that meets the precondition fails the run', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  const script = await childScript(directory, false);
+  await assert.rejects(retryInFreshProcesses({ label: 'child', maxAttempts: 3, directory,
+    run: ({ env }) => spawnScriptAttempt(script, env) }), (error) => {
+    assert.match(error.message, /exited with code 1/);
+    assert.deepEqual(error.attempts.map(({ status }) => status), ['precondition not met', 'failed']);
+    return true;
+  });
 });
