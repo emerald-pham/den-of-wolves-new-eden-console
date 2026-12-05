@@ -23,6 +23,19 @@ function serverClockTime(time: string): ReactNode {
   return <time dateTime={time}>{clockTime(time)}</time>;
 }
 
+/**
+ * The records the server commits with the resolution itself, all stamped with its commit time
+ * (functions/src/index.ts, Wolf attack resolution). Aftermath lines come later; lapse lines may not.
+ */
+const RESOLUTION_SOURCES: ReadonlySet<string> = new Set(['wolf-boarding', 'wolf-attack-damage', 'gorgoneion-force-field']);
+
+/** When the resolution committed, from the view's own resolution records; none means no time is shown. */
+function resolutionTime(results: WolfAttackMemberView['results']): string | null {
+  const times = results.filter(({ sourceId }) => RESOLUTION_SOURCES.has(sourceId)).map(({ serverTime }) => serverTime)
+    .filter((time) => Number.isFinite(Date.parse(time)));
+  return times.length ? times.reduce((latest, time) => Date.parse(time) > Date.parse(latest) ? time : latest) : null;
+}
+
 function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome']): string {
   const values: string[] = [];
   if (typeof outcome.damage === 'number') values.push(`${outcome.damage} damage`);
@@ -75,6 +88,8 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
   aegisWithOtherPart?: boolean;
 }>) {
   const results = wolfAttackResultsInOrder(view);
+  // #617: a resolved attack shows when its resolution committed (or no time), never the stale deadline.
+  const headlineTime = view.currentStep === 'resolved' ? resolutionTime(results) : undefined;
   return (
     <section className="wolf-attack-status cic-frame" aria-label="Wolf attack status">
       <header className="wolf-attack-status__header">
@@ -85,9 +100,8 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
         <span className="wolf-attack-status__phase">{STEP_LABELS[view.currentStep]}</span>
       </header>
       <p className="wolf-attack-status__deadline">
-        {view.currentStep === 'resolved' ? 'Resolution committed' : 'Current deadline'}
-        {' // '}
-        {serverClockTime(view.deadlineAt)}
+        {headlineTime === undefined ? <>Current deadline{' // '}{serverClockTime(view.deadlineAt)}</>
+          : <>Resolution committed{headlineTime && <>{' // '}{serverClockTime(headlineTime)}</>}</>}
       </p>
       {aegisWithOtherPart && <p className="wolf-attack-status__threats">{AEGIS_WITH_OTHER_PART}</p>}
       {view.contacts && view.contacts.length > 0 && <>
