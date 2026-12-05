@@ -5121,6 +5121,49 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// P3: at 320 px with 200% text the Settings changelog's insets left its entries about 159px, so
+// words such as "Facilitators:" ran past the edge and the bounded list scrolled sideways. It keeps
+// its own bounded vertical scroll (CLAUDE.md) and never scrolls sideways; its words stay whole.
+async function openChangelog(page) {
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  await page.getByRole('button', {name: 'View changelog'}).click();
+  await page.locator('.settings-changelog__entry').nth(2).waitFor({state: 'visible', timeout: 15_000});
+}
+const CHANGELOG = '.settings-changelog__entries';
+const CHANGELOG_FIRST_ENTRIES = '.settings-changelog__entry:nth-of-type(-n+3)';
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320, 360 and 390 px phones at default and 200% text, the Settings changelog scrolls only up and down, inside its own bounds, keeping whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage({...DIALOGS.find(({name}) => name === 'session-settings'), ready: 'main'}, viewport, async (page) => {
+            await openChangelog(page);
+            await page.locator(CHANGELOG).scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/changelog-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            const list = await page.locator(CHANGELOG).evaluate((element) => ({
+              sideways: element.scrollWidth - element.clientWidth, overflowY: getComputedStyle(element).overflowY,
+              maxHeight: getComputedStyle(element).maxHeight, scrollsDown: element.scrollHeight > element.clientHeight + 1}));
+            if (list.sideways > 1) problems.push(`${at}: the changelog scrolls ${list.sideways}px sideways`);
+            if (!/auto|scroll/.test(list.overflowY) || list.maxHeight === 'none' || !list.scrollsDown) {
+              problems.push(`${at}: the changelog is not a bounded vertical scroll (overflow-y ${list.overflowY}, max-height ${list.maxHeight})`);
+            }
+            problems.push(...[
+              ...await wordsPastContent(page, `${CHANGELOG} ${CHANGELOG_FIRST_ENTRIES}`),
+              ...await wordsPastContent(page, `${CHANGELOG} .settings-changelog__progress`),
+              ...unhyphenatedSplits(await measureWordBreaks(page, 'h4, li, strong, span', `${CHANGELOG} :is(${CHANGELOG_FIRST_ENTRIES}, .settings-changelog__progress)`)).map(shownSplit),
+            ].map((problem) => `${at}: ${problem}`));
+            const {scroll} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617: the dialogs' enlarged-text fixes leave default text alone: at the default text size on
 // 320 and 390 px phones every dialog also keeps whole words inside the phone, in both engines.
 for (const engineName of ['chromium', 'webkit']) {
