@@ -8222,7 +8222,9 @@ body {
   font: .7rem/1.4 var(--cic-mono);
 }
 
-.president-workspace { display: grid; gap: 0.8rem; }
+/* One column as wide as the workspace (ticket 617): an auto column grew to the closed visit
+   select's longest choice, which pushed the whole workspace past a phone screen. */
+.president-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.8rem; }
 .president-workspace > header { display: grid; gap: 0.35rem; }
 .president-workspace > header p,
 .president-workspace > header h3 { margin: 0; }
@@ -8241,11 +8243,41 @@ body {
 .president-workspace textarea { min-height: 6rem; resize: vertical; }
 .president-workspace select:focus-visible,
 .president-workspace textarea:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: 2px; }
-.president-workspace__form-footer { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.president-workspace__form-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+/* The character count is one word: the record action moves to its own line instead. */
+.president-workspace__form-footer > span { flex: none; }
+.president-workspace__visit select { max-width: 100%; }
 .president-workspace ol { display: grid; gap: 0.55rem; margin: 0; padding: 0; list-style: none; }
 .president-workspace li { padding: 0.65rem; border-left: 2px solid var(--cic-cyan); background: color-mix(in srgb, var(--cic-void) 90%, var(--cic-cyan)); }
 .president-workspace li p { margin: 0 0 0.3rem; color: var(--cic-muted); font-size: 0.65rem; letter-spacing: 0.08em; text-transform: uppercase; }
 .president-workspace li strong { display: block; overflow-wrap: anywhere; color: var(--cic-ink); font: 0.78rem/1.45 var(--cic-mono); }
+/* On phones (ticket 617), where the Dione President console leaves the workspace about
+   230px at 200% text, its paragraphs stop at 6vw (COORDINATION, AUTOMATICALLY), its
+   actions at 6vw with default-size padding (PRESIDENTIAL), and its select text at 5vw;
+   each equals or exceeds its default-text size on a 320px phone. A closed select shows one
+   line, so it draws its own arrow and wraps its chosen text at spaces, as the election
+   selects do (ticket 650). */
+@media (max-width: 42rem) {
+  .president-workspace p { font-size: min(1em, 6vw); }
+  .president-workspace .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(0.72rem, 6vw); }
+  .president-workspace select {
+    box-sizing: border-box;
+    font-size: min(0.78rem, 5vw);
+    height: auto;
+    padding: min(0.55rem, 8.8px);
+    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
+    white-space: normal;
+    appearance: none;
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
+      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
+    background-position:
+      right calc(min(0.55rem, 8.8px) + 0.35em) center,
+      right min(0.55rem, 8.8px) center;
+    background-size: 0.35em 0.35em;
+    background-repeat: no-repeat;
+  }
+}
 
 .pursuit-tracker__countdown strong[data-awaiting-cic='true'],
 .press-event-log__status[data-awaiting-cic='true'] {
