@@ -903,3 +903,14 @@ it('names no lapsed operator under Command and Control in the facilitator summar
   expect((state.decisionSummary as Fields).commandAndControl).toEqual({ status: 'unavailable', actors: [],
     reason: 'no-current-executive-officer' });
 });
+it('reads everything before it records the lapsed Commander rerolls unused (#596)', async () => {
+  currentGame({ connected: false });
+  targetingClock();
+  mock.get.mockClear(); mock.set.mockClear(); mock.update.mockClear(); mock.remove.mockClear();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.commanderRerollCompletion)
+    .toMatchObject({ actorUid: 'server' });
+  const lastRead = Math.max(...mock.get.mock.invocationCallOrder);
+  const firstWrite = Math.min(...[mock.set, mock.update, mock.remove].flatMap((write) => write.mock.invocationCallOrder));
+  expect(lastRead).toBeLessThan(firstWrite);
+});
