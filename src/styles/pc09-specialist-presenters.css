@@ -4,8 +4,10 @@
   min-width: 0;
 }
 
+/* Ticket 645 (F1): the range badge wraps below the title at 200% text instead of leaving the frame. */
 .pc09-specialist-panel__header {
   display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   align-items: flex-start;
   justify-content: space-between;

@@ -553,3 +553,42 @@ describe('an Endeavour field upgrade while a Wolf attack holds one part of a spl
     }
   });
 });
+
+// #645 (craft-part-check review N5): the Endeavour upgrade checks its docked host, and the ships it
+// upgrades, against the Scientist's own part of a split fleet through the shared part rule.
+function splitEndeavourFleet(dockShipId: string): void {
+  const session = mock.documents.get('sessions/s1')!;
+  session.fleetPartitionRevision = 1;
+  session.shuttleDockings = [{ shuttleId: 'endeavour', shipId: dockShipId, dockedAt: 'now' }];
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['shepherd', 'quellon'], memberUids: ['holder'],
+    memberShipIds: { holder: 'shepherd' } });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['crew-2'],
+    memberShipIds: { 'crew-2': 'aegis' } });
+}
+
+it('refuses, in the crew\'s words, upgrades from an Endeavour docked with the other part of a split fleet (#645)', async () => {
+  splitEndeavourFleet('aegis');
+  await expect(upgradeEndeavourFieldTargets.run(request({
+    ...command, requestId: 'upgrade-host-away', expectedHostShipId: 'aegis', targets: targets(['shepherd', 'reactor']),
+  }))).rejects.toMatchObject({ code: 'permission-denied',
+    message: 'Your shuttle is docked with another part of the fleet. Its upgrades wait until the fleet rejoins.' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('refuses, in the crew\'s words, an upgrade on a ship in the other part of a split fleet (#645)', async () => {
+  splitEndeavourFleet('shepherd');
+  await expect(upgradeEndeavourFieldTargets.run(request({
+    ...command, requestId: 'upgrade-target-away',
+  }))).rejects.toMatchObject({ code: 'permission-denied',
+    message: 'That ship or player is with another part of the fleet. Choose one in the same part; only a scout taxi crosses between parts.' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('upgrades a ship in the Scientist\'s own part of a split fleet (#645)', async () => {
+  splitEndeavourFleet('shepherd');
+  await expect(upgradeEndeavourFieldTargets.run(request({
+    ...command, requestId: 'upgrade-same-part', targets: targets(['shepherd', 'reactor']),
+  }))).resolves.toMatchObject({ status: 'committed' });
+});
