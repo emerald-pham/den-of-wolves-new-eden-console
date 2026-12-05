@@ -6264,3 +6264,35 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the 0.5.97 typography review Q1): the header's rank badge never wraps, and
+// the header right-aligns it, so at 200% text "Rank: Executive Officer" started at x = -102 on a
+// 320px phone and -32 at 390px, hiding "RANK:" where no scroll could reach it. On phones at
+// default and 200% text the badge stays on screen in whole words.
+const RANKED_PLAYER = {name: 'ranked-player', route: '/console', state: preparedSession('executive-officer'), ready: '.player-rank'};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the header's rank badge stays on screen in whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(RANKED_PLAYER, viewport, async (page) => {
+            await page.evaluate(() => scrollTo(0, 0));
+            await page.screenshot({path: `${EVIDENCE}/rank-badge-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            const box = await page.evaluate(() => {
+              const rect = document.querySelector('.player-rank').getBoundingClientRect();
+              return {left: rect.left, right: rect.right};
+            });
+            if (box.left < -0.5 || box.right > viewport.width + 0.5) {
+              problems.push(`${at}: the rank badge spans ${Math.round(box.left)}-${Math.round(box.right)}px, off the screen`);
+            }
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.player-rank', '.app-header'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
