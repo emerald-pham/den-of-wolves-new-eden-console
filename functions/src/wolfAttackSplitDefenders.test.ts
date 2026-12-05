@@ -87,6 +87,7 @@ import {
   getWolfRangeActionChoice,
   getWolfRangeSupportActionChoice,
   launchAegisFighterWing,
+  launchPdfEscortWing,
 } from './index';
 
 const ATTACK = 'sessions/s1/wolfAttackState/current';
@@ -569,4 +570,63 @@ it('tells the Wing Commander no Fighter Ace is ready while the Ace in their own 
   aceAndWingCommanderSplit(['aegis', 'refinery-124', ...ATTACKED_SHIPS], 'shepherd');
   await expect(wingCommanderAceView()).resolves.toMatchObject({ status: 'waiting', reason: 'current-ace-unavailable',
     availableFighterIndexes: [] });
+});
+
+// #645 (parity mismatch 2): the Fighter Bay is worked at Refinery 124's table. Like the PDF pass,
+// the launch and its view admit the P.D.F. Colonel only while aboard Refinery 124 in its part of the fleet.
+const PDF_COLONEL = 'refinery-124-pdf-colonel';
+const AWAY_FROM_HOST = { code: 'permission-denied', message: 'The fighter launch owner must be aboard the current host ship.' };
+
+function pdfColonelAtTargeting(colonelShipId: string): void {
+  const session = read('sessions/s1');
+  const attackId = read(ATTACK).attackId as string;
+  put('sessions/s1/serverState/pdfEscortWing', { ...beginPdfEscortWingAttack(initialPdfEscortWingState(), {
+    expectedRevision: 0, attackId, attackCycle: 1 }) });
+  put('sessions/s1', { ...session, activeRoleIds: [...recommendedRoleIds(13)],
+    maintenanceCycles: { ...(session.maintenanceCycles as Fields), 'refinery-124': { turn: 1, step: 0, revision: 9,
+      results: { '5': 'Reactor powered up.', '7': 'Maintenance cycle complete.' }, charges: ['fighter-bay'], refuelled: [],
+      completedAt: '2026-09-22T12:00:00.000Z' } },
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false } } });
+  berth('colonel-1', PDF_COLONEL, colonelShipId);
+  put(ATTACK, { ...read(ATTACK), currentStep: 'targeting',
+    battleTableCraftActions: [{ craftId: 'pdf-escort-fighter-wing', kind: 'fighter-wing', ownerRoleId: PDF_COLONEL }] });
+}
+
+const pdfLaunchView = (uid = 'colonel-1') => getPdfEscortWingLaunch.run(request({ sessionId: 's1' }, uid));
+const pdfLaunch = (requestId: string, uid = 'colonel-1') => launchPdfEscortWing.run(request({ sessionId: 's1',
+  requestId, expectedTurn: 1, expectedRevision: 4, expectedWingRevision: 0 }, uid));
+
+it.each([
+  ['taxied off to the Dione in one fleet', () => pdfColonelAtTargeting('dione')],
+  ['in a part holding the Dione while the attacked part holds Refinery 124', () => {
+    pdfColonelAtTargeting('dione');
+    splitFleet(['refinery-124', ...ATTACKED_SHIPS]);
+  }],
+] as const)('refuses the P.D.F. Escort Wing launch and its view to a Colonel %s (#645)', async (_label, arrange) => {
+  arrange();
+  const saved = structuredClone([...testState.documents]);
+  await expect(pdfLaunchView()).rejects.toMatchObject(AWAY_FROM_HOST);
+  await expect(pdfLaunch('away-pdf-launch')).rejects.toMatchObject(AWAY_FROM_HOST);
+  // A retry of the same request id is refused the same way, and nothing is written either time.
+  await expect(pdfLaunch('away-pdf-launch')).rejects.toMatchObject(AWAY_FROM_HOST);
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('still launches the P.D.F. Escort Wing for a Colonel aboard Refinery 124 in the attacked part (#645)', async () => {
+  pdfColonelAtTargeting('refinery-124');
+  splitFleet(['refinery-124', ...ATTACKED_SHIPS]);
+  await expect(pdfLaunchView()).resolves.toMatchObject({ revision: 4, wingRevision: 0, eligible: true });
+  await expect(pdfLaunch('aboard-pdf-launch')).resolves.toMatchObject({ status: 'committed', launched: true, revision: 5 });
+  expect(read(ATTACK)).toMatchObject({ launchedCraftIds: ['pdf-escort-fighter-wing'] });
+});
+
+it('still answers a Fighter Ace aboard Refinery 124 with the P.D.F. Colonel console refusal (#645)', async () => {
+  pdfColonelAtTargeting('refinery-124');
+  berth('ace-1', 'admiral', 'refinery-124', { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  const saved = structuredClone([...testState.documents]);
+  const consoleRefusal = { code: 'permission-denied', message: 'The active P.D.F. Colonel console is required.' };
+  await expect(pdfLaunchView('ace-1')).rejects.toMatchObject(consoleRefusal);
+  await expect(pdfLaunch('ace-pdf-launch', 'ace-1')).rejects.toMatchObject(consoleRefusal);
+  expect([...testState.documents]).toEqual(saved);
 });
