@@ -95,11 +95,12 @@ export function planFleetGroupRejoins(
     const vesselIds = unique(colocated.flatMap(group => group.vesselIds));
     // #645 F3: a scout taxi berthed a passenger on the other part's host. Once the parts rejoin and the
     // merged part holds the ship their role serves, they are aboard it again, so the berth goes back to it.
-    // A berth whose role ship is not in the merged part (still elsewhere, a craft, or no role) is kept.
+    // A berth whose role ship is not in the merged part (still elsewhere, a craft, or no role) is kept, and so
+    // is one whose role ship has left play: a destroyed ship stays in its part's vessels (review S1).
     const memberShipIds: Record<string, string> = Object.fromEntries(
       colocated.flatMap(group => Object.entries(group.memberShipIds ?? {})).map(([uid, shipId]) => {
         const roleShipId = Object.hasOwn(roleShipIds, uid) ? roleShipIds[uid] : undefined;
-        return [uid, roleShipId && vesselIds.includes(roleShipId) ? roleShipId : shipId];
+        return [uid, roleShipId && vesselIds.includes(roleShipId) && !leftPlay(roleShipId) ? roleShipId : shipId];
       }));
     nextGroups.push({
       id: survivor.id,
