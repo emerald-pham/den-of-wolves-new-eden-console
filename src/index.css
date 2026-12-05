@@ -795,8 +795,13 @@ body {
 
 .session-readouts {
   display: flex;
+  /* The connected count wraps below the session code where enlarged text leaves no room beside
+     it, so the right-aligned header never pushes the code off the left edge (ticket 617). */
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: stretch;
   gap: 0.6rem;
+  max-width: 100%;
 }
 
 .settings-dialog > .session-readouts {
