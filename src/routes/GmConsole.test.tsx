@@ -4485,8 +4485,10 @@ it('lets the live GM close targeting and enter Long Range on the existing attack
   // #617: the facilitator reads the attack deadline as a clock time, never the raw ISO instant.
   const clock = String.raw`\d{1,2}[:.]\d{2}[:.]00(\s?[AaPp]\.?\s?[Mm]\.?)?`;
   await waitFor(() => expect(preparation).toHaveTextContent(
-    new RegExp(`Declaration // committed // Cycle 1 // targeting // deadline ${clock}`, 'u')));
-  expect(preparation).toHaveTextContent(new RegExp(`Current revision 4 // targeting // deadline ${clock}`, 'u'));
+    new RegExp(`Declaration // committed // Cycle 1 // Targeting // deadline ${clock}`, 'u')));
+  expect(preparation).toHaveTextContent(new RegExp(`Current revision 4 // Targeting // deadline ${clock}`, 'u'));
+  // #617 round 3: the step reads by its label, never its id.
+  expect(preparation).not.toHaveTextContent('// targeting //');
   expect(within(preparation).queryByText(new RegExp(`deadline ${deadlineAt}`))).not.toBeInTheDocument();
   const recovery = within(preparation).getByRole('button', { name: 'Recover targeting progress' });
   expect(recovery.closest('details')).not.toHaveAttribute('open');

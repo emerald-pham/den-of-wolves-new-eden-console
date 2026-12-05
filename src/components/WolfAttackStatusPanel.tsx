@@ -8,34 +8,14 @@ import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 import { clockTime } from '@/lib/clockTime';
+import { WOLF_ATTACK_STEP_LABELS } from '@/lib/wolfAttackStepLabels';
+import { wolfAttackResolutionTime } from '@/lib/wolfAttackResolutionTime';
 import { wolfAttackSourceLabel } from '@/lib/wolfAttackSourceLabels';
 import { findVessel } from '@/data/ships';
-
-const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
-  targeting: 'Targeting',
-  'long-range': 'Long Range',
-  'medium-range': 'Medium Range',
-  'short-range': 'Short Range',
-  boarding: 'Boarding Action',
-  resolved: 'Attack complete',
-};
 
 /** A server time reads as a clock time; the ISO instant stays in `dateTime` for machines (ticket 617). */
 function serverClockTime(time: string): ReactNode {
   return <time dateTime={time}>{clockTime(time)}</time>;
-}
-
-/**
- * The records the server commits with the resolution itself, all stamped with its commit time
- * (functions/src/index.ts, Wolf attack resolution). Aftermath lines come later; lapse lines may not.
- */
-const RESOLUTION_SOURCES: ReadonlySet<string> = new Set(['wolf-boarding', 'wolf-attack-damage', 'gorgoneion-force-field']);
-
-/** When the resolution committed, from the view's own resolution records; none means no time is shown. */
-function resolutionTime(results: WolfAttackMemberView['results']): string | null {
-  const times = results.filter(({ sourceId }) => RESOLUTION_SOURCES.has(sourceId)).map(({ serverTime }) => serverTime)
-    .filter((time) => Number.isFinite(Date.parse(time)));
-  return times.length ? times.reduce((latest, time) => Date.parse(time) > Date.parse(latest) ? time : latest) : null;
 }
 
 /** A result's target by name: a fleet ship by its name, otherwise the server's published reference ("Wolf contact 3"). */
@@ -96,7 +76,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
 }>) {
   const results = wolfAttackResultsInOrder(view);
   // #617: a resolved attack shows when its resolution committed (or no time), never the stale deadline.
-  const headlineTime = view.currentStep === 'resolved' ? resolutionTime(results) : undefined;
+  const headlineTime = view.currentStep === 'resolved' ? wolfAttackResolutionTime(results) : undefined;
   return (
     <section className="wolf-attack-status cic-frame" aria-label="Wolf attack status">
       <header className="wolf-attack-status__header">
@@ -104,7 +84,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
           <p className="eyebrow">Fleet alert // cycle {view.turn}</p>
           <h2>Wolf attack</h2>
         </div>
-        <span className="wolf-attack-status__phase">{STEP_LABELS[view.currentStep]}</span>
+        <span className="wolf-attack-status__phase">{WOLF_ATTACK_STEP_LABELS[view.currentStep]}</span>
       </header>
       <p className="wolf-attack-status__deadline">
         {headlineTime === undefined ? <>Current deadline{' // '}{serverClockTime(view.deadlineAt)}</>

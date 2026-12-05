@@ -7,6 +7,7 @@ import type { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import './WolfAttackDradis.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 import { clockTime } from '@/lib/clockTime';
+import { wolfAttackResolutionTime } from '@/lib/wolfAttackResolutionTime';
 import { wolfAttackSourceLabel } from '@/lib/wolfAttackSourceLabels';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
@@ -72,6 +73,8 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
     return visible ? [visible] : [];
   });
   const complete = view.status === 'resolved' || view.currentStep === 'resolved';
+  // #617: a finished attack reads when its resolution committed (or no time), never the last projection time.
+  const headlineTime = complete ? wolfAttackResolutionTime(wolfAttackResultsInOrder(view)) : view.deadlineAt;
   const phase = complete ? 'Attack complete' : STEP_LABELS[view.currentStep];
 
   return (
@@ -87,10 +90,8 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
       </header>
       <div className="wolf-attack-dradis__readings" tabIndex={0} role="region" aria-label="Wolf attack committed readings">
         <p className="wolf-attack-dradis__stamp">
-          <span>{complete ? 'Committed' : 'Deadline'} // </span>
-          <time dateTime={complete ? view.serverTime : view.deadlineAt} title={complete ? view.serverTime : view.deadlineAt}>
-            {clockTime(complete ? view.serverTime : view.deadlineAt)}
-          </time>
+          <span>{complete ? 'Committed' : 'Deadline'}{headlineTime ? ' // ' : ''}</span>
+          {headlineTime && <time dateTime={headlineTime}>{clockTime(headlineTime)}</time>}
         </p>
         {results.length > 0 ? (
           <ol className="wolf-attack-dradis__results" aria-label="Committed attack results">
@@ -116,7 +117,7 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
                   {!lapseLine(result) &&
                     <div><dt>Outcome</dt><dd className="wolf-attack-dradis__outcome">{outcomeLabel(result.outcome)}</dd></div>}
                 </dl>
-                <time className="wolf-attack-dradis__result-time" dateTime={result.serverTime} title={result.serverTime}>
+                <time className="wolf-attack-dradis__result-time" dateTime={result.serverTime}>
                   {clockTime(result.serverTime)}
                 </time>
               </li>
