@@ -4893,6 +4893,80 @@ it('keeps the in-play part\'s score when it rejoins a part whose ships were all 
   }));
 });
 
+// #645 (plot-views review F3): a scout taxi berths a passenger on the host ship of the other part. When the
+// parts rejoin and the passenger's own role ship is in the merged part again, the berth goes back to that ship,
+// so their projection (and console) names the ship their role serves, not the host they visited.
+describe('a taxi berth through a fleet rejoin (#645 F3)', () => {
+  const confirm = () => (jumpCallables as unknown as { confirmFleetPartition: { run: (request: unknown) => Promise<unknown> } })
+    .confirmFleetPartition;
+  const writtenGroup = (id: string) => mock.set.mock.calls.find(([path]) => path === `sessions/s1/fleetGroups/${id}`)?.[1] as
+    { memberUids?: string[]; memberShipIds?: Record<string, string> } | undefined;
+  const projection = (uid: string) => mock.set.mock.calls.find(([path]) => path === `sessions/s1/playerDiscoveries/${uid}`)?.[1] as
+    { shipId?: string; groupId?: string } | undefined;
+
+  beforeEach(() => {
+    mock.fleetPartitionRevision = 1;
+    mock.pursuitGroups = { 'fleet-1': 2, 'fleet-2': 3 };
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', seatId: 'admiral' } },
+      { id: 'u3', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'dione-captain', seatId: 'dione-captain' } },
+      // The Wing Commander serves the AEGIS and was taxied to the Shepherd's part.
+      { id: 'u4', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'wing-commander',
+        seatId: 'wing-commander', activeConsoleRoleId: 'wing-commander' } },
+    ];
+  });
+
+  it('moves an ex-passenger\'s berth back to their role ship when its part rejoins theirs', async () => {
+    // Every ship is at 0000, so the AEGIS's part and the Shepherd's part rejoin.
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'], memberShipIds: { u2: 'aegis' } },
+      { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u3', 'u4'],
+        memberShipIds: { u3: 'dione', u4: 'shepherd' } },
+    ];
+
+    await expect(confirm().run(request({ sessionId: 's1', instanceId: 'bridge', requestId: 'rejoin-berth',
+      expectedNavigationRevision: 0 }))).resolves.toMatchObject({ status: 'committed', groupIds: ['fleet-1'] });
+
+    expect(writtenGroup('fleet-1')?.memberShipIds).toEqual({ u2: 'aegis', u3: 'dione', u4: 'aegis' });
+    expect(projection('u4')).toMatchObject({ groupId: 'fleet-1', shipId: 'aegis' });
+    expect(projection('u3')).toMatchObject({ groupId: 'fleet-1', shipId: 'dione' });
+  });
+
+  it('keeps the taxi berth when the parts that rejoin do not hold the passenger\'s role ship', async () => {
+    // The AEGIS's part is at 1413; only the Dione's and the Shepherd's parts rejoin at 0000.
+    mock.coordinate = '1413';
+    mock.pursuitGroups = { 'fleet-1': 2, 'fleet-2': 3, 'fleet-3': 4 };
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'], memberShipIds: { u2: 'aegis' } },
+      { id: 'fleet-2', vesselIds: ['dione', 'icebreaker'], memberUids: ['u3'], memberShipIds: { u3: 'dione' } },
+      { id: 'fleet-3', vesselIds: ['shepherd', 'quellon', 'refinery-124'], memberUids: ['u4'], memberShipIds: { u4: 'shepherd' } },
+    ];
+    mock.players = mock.players.map(player => player.id === 'u4'
+      ? { ...player, fields: { ...player.fields, fleetGroupId: 'fleet-3' } } : player);
+
+    await expect(confirm().run(request({ sessionId: 's1', instanceId: 'bridge', requestId: 'rejoin-keep-taxi',
+      expectedNavigationRevision: 0 }))).resolves.toMatchObject({ status: 'committed', groupIds: ['fleet-1', 'fleet-2'] });
+
+    expect(writtenGroup('fleet-2')?.memberShipIds).toEqual({ u3: 'dione', u4: 'shepherd' });
+    expect(projection('u4')).toMatchObject({ groupId: 'fleet-2', shipId: 'shepherd' });
+  });
+
+  it('refuses a player who is not the facilitator and moves no berth', async () => {
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'], memberShipIds: { u2: 'aegis' } },
+      { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u3', 'u4'],
+        memberShipIds: { u3: 'dione', u4: 'shepherd' } },
+    ];
+
+    await expect(confirm().run(request({ sessionId: 's1', instanceId: 'bridge', requestId: 'rejoin-berth-wrong-actor',
+      expectedNavigationRevision: 0 }, 'u4'))).rejects.toMatchObject({ code: expect.stringMatching(/permission-denied|unauthenticated/) });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.delete).not.toHaveBeenCalled();
+  });
+});
+
 // b2fix4 finding 6: the left-play rule reads the session with the jump's own
 // damage applied, so an adjudicated jump that raises its group to 10 and
 // destroys the group's last ship in play records no pursuit-limit failure.
