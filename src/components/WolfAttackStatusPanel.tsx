@@ -8,18 +8,10 @@ import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 import { clockTime } from '@/lib/clockTime';
+import { WOLF_ATTACK_STEP_LABELS } from '@/lib/wolfAttackStepLabels';
 import { wolfAttackResolutionTime } from '@/lib/wolfAttackResolutionTime';
 import { wolfAttackSourceLabel } from '@/lib/wolfAttackSourceLabels';
 import { findVessel } from '@/data/ships';
-
-const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
-  targeting: 'Targeting',
-  'long-range': 'Long Range',
-  'medium-range': 'Medium Range',
-  'short-range': 'Short Range',
-  boarding: 'Boarding Action',
-  resolved: 'Attack complete',
-};
 
 /** A server time reads as a clock time; the ISO instant stays in `dateTime` for machines (ticket 617). */
 function serverClockTime(time: string): ReactNode {
@@ -92,7 +84,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
           <p className="eyebrow">Fleet alert // cycle {view.turn}</p>
           <h2>Wolf attack</h2>
         </div>
-        <span className="wolf-attack-status__phase">{STEP_LABELS[view.currentStep]}</span>
+        <span className="wolf-attack-status__phase">{WOLF_ATTACK_STEP_LABELS[view.currentStep]}</span>
       </header>
       <p className="wolf-attack-status__deadline">
         {headlineTime === undefined ? <>Current deadline{' // '}{serverClockTime(view.deadlineAt)}</>
