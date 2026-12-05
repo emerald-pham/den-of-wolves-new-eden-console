@@ -52,6 +52,26 @@ export function fighterCapacitySlotsAvailable(fighterWingCounts, capacity) {
   }, 0);
 }
 
+/**
+ * The fighter-build blocker when the attack left too few open wing slots, or
+ * null. Open slots come from fighters the attack's dice destroyed, so this is
+ * an attack-dice precondition: a fresh session may meet it (#530).
+ */
+export function fighterBuildCapacityBlocker({ availableSlots, requiredSlots }) {
+  if (availableSlots >= requiredSlots) return null;
+  return {
+    branch: 'fighter-build',
+    reason: `needs ${requiredSlots} authentic open capacity slot${requiredSlots === 1 ? '' : 's'} before advancing; found ${availableSlots}`,
+    precondition: 'attack-dice',
+  };
+}
+
+/** True when a blocked aftermath failed only on attack-dice preconditions, so a fresh attack may meet them. */
+export function onlyDicePreconditionsMissing(error) {
+  return error?.code === 'PC09_ORDINARY_BRANCH_MISSING' && Array.isArray(error.blockers) &&
+    error.blockers.length > 0 && error.blockers.every((entry) => entry?.precondition === 'attack-dice');
+}
+
 function restValue(value) {
   if (!isRecord(value)) return undefined;
   if (Object.hasOwn(value, 'nullValue')) return null;
@@ -304,8 +324,8 @@ export async function runPc09AftermathProof(f, { directory, finalState, actorAll
       const availableSlots = fighterCapacitySlotsAvailable(sessionBefore.fighterWingCounts,
         fighterWingCapacity(sessionBefore.shipUpgrades));
       const requiredSlots = actorAllocations.reserveUiBuild === false ? 1 : 2;
-      if (availableSlots < requiredSlots) blocker('fighter-build',
-        `needs ${requiredSlots} authentic open capacity slot${requiredSlots === 1 ? '' : 's'} before advancing; found ${availableSlots}`);
+      const capacityBlocker = fighterBuildCapacityBlocker({ availableSlots, requiredSlots });
+      if (capacityBlocker) blockers.push(capacityBlocker);
     }
   }
   const initialGm = await gmStateRead(f, f.gm);
