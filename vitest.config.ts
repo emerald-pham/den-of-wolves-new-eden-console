@@ -3,6 +3,10 @@ import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
+  // #530 SP-O3: Vitest finds this file from a subfolder too, but would take the working folder as
+  // the root, so `npx vitest run` inside functions/ ran its tests in the jsdom `unit` project. Every
+  // project's include is written from the repository root.
+  root: fileURLToPath(new URL('.', import.meta.url)),
   plugins: [react()],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },

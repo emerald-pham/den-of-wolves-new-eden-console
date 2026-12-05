@@ -227,7 +227,7 @@ test('a complete local cohort hands off the exact tested SHA through the ordinar
     { label: 'Firebase deployment batching contract', program: process.execPath, args: ['--test', 'scripts/deploy-firebase-surfaces.test.mjs'], env: {} },
     { label: 'Local CI handoff contract', program: process.execPath, args: ['--test', 'scripts/local-ci-handoff.test.mjs'], env: {} },
     { label: 'Automerge contracts', program: process.execPath, args: ['--test', 'scripts/automerge-decision.test.mjs', 'scripts/automerge-workflow.test.mjs'], env: {} },
-    { label: 'Tooling script contracts', program: process.execPath, args: ['--test', 'scripts/release-rebump.test.mjs', 'scripts/actions-minutes.test.mjs', 'scripts/ticker-browser-geometry.test.mjs'], env: {} },
+    { label: 'Tooling script contracts', program: process.execPath, args: ['--test', 'scripts/release-rebump.test.mjs', 'scripts/actions-minutes.test.mjs', 'scripts/ticker-browser-geometry.test.mjs', 'scripts/vite-cache-server.test.mjs'], env: {} },
     { label: 'Validate runtime threat model', program: 'npm', args: ['run', 'security:threat-model'], env: {} },
     { label: 'Lint', program: 'npm', args: ['run', 'lint'], env: {} },
     { label: 'Unit tests', program: 'npm', args: ['run', 'test:unit'], env: {} },
@@ -317,6 +317,8 @@ const TOOLING_SCRIPT_TESTS = Object.freeze([
   'scripts/release-rebump.test.mjs',
   'scripts/actions-minutes.test.mjs',
   'scripts/ticker-browser-geometry.test.mjs',
+  // #617: the Vite cache-folder cleanup the browser harnesses share.
+  'scripts/vite-cache-server.test.mjs',
 ]);
 
 test('every verification and local handoff runs the tooling script node tests', () => {

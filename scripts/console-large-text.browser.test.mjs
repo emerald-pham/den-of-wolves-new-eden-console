@@ -1951,7 +1951,7 @@ async function measureWebKitSelectReach(page) {
         || /\b(paint|strict|content)\b/.test(style.getPropertyValue('contain'));
       const walk = (rules) => [...rules].some((rule) => {
         if (rule instanceof CSSMediaRule) return matchMedia(rule.conditionText).matches && walk(rule.cssRules);
-        if (rule instanceof CSSSupportsRule || rule instanceof CSSLayerBlockRule) return walk(rule.cssRules);
+        if (rule instanceof CSSSupportsRule || rule instanceof window.CSSLayerBlockRule) return walk(rule.cssRules);
         return rule instanceof CSSStyleRule && element.matches(rule.selectorText) && clips(rule.style);
       });
       return clips(element.style) || [...document.styleSheets].some((sheet) => walk(sheet.cssRules));

@@ -5,13 +5,12 @@
 // Run: node --test scripts/console-notices.browser.test.mjs
 // CONSOLE_NOTICES_EVIDENCE_DIR=<dir> also saves a screenshot per size.
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, rm} from 'node:fs/promises';
+import {mkdir} from 'node:fs/promises';
 import {createServer as createNetServer} from 'node:net';
-import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import test from 'node:test';
-import {createServer} from 'vite';
 import {chromium} from 'playwright';
+import {withViteCacheServer} from './vite-cache-server.mjs';
 
 const SIZES = [
   {name: 'phone', width: 390, height: 844},
@@ -62,51 +61,48 @@ function overlaps(a, b) {
 }
 
 test('the communication error and the airspace notice stack without overlapping', async () => {
-  const cacheDir = await mkdtemp(join(tmpdir(), 'console-notices-vite-'));
   const port = await freePort();
-  const server = await createServer({
+  const evidence = process.env.CONSOLE_NOTICES_EVIDENCE_DIR;
+  if (evidence) await mkdir(evidence, {recursive: true});
+  await withViteCacheServer('console-notices-vite-', {
     configFile: resolve('vite.config.ts'),
-    cacheDir,
     logLevel: 'error',
     plugins: [noticeHarness],
     server: {host: '127.0.0.1', port, strictPort: true, hmr: false},
-  });
-  const evidence = process.env.CONSOLE_NOTICES_EVIDENCE_DIR;
-  if (evidence) await mkdir(evidence, {recursive: true});
-  let browser;
-  try {
-    await server.listen();
-    browser = await chromium.launch();
-    for (const size of SIZES) {
-      const context = await browser.newContext({viewport: {width: size.width, height: size.height}, deviceScaleFactor: 1});
-      const page = await context.newPage();
-      await page.goto(`http://127.0.0.1:${port}${HARNESS_PAGE}`);
-      await page.evaluate(async () => {
-        const {mountConsoleNotices} = await import('/scripts/console-notices-harness.tsx');
-        mountConsoleNotices(document.getElementById('root'));
-      });
-      const error = page.getByRole('alert');
-      const notice = page.getByRole('status');
-      await error.waitFor();
-      await notice.waitFor();
-      const errorBox = await error.boundingBox();
-      const noticeBox = await notice.boundingBox();
-      if (evidence) await page.screenshot({path: join(evidence, `console-notices-${size.name}.png`)});
-      const horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      const label = `${size.name} ${size.width}x${size.height}`;
-      assert.ok(errorBox && noticeBox, `${label}: both notices render`);
-      assert.ok(!overlaps(errorBox, noticeBox),
-        `${label}: notices overlap (error ${JSON.stringify(errorBox)}, airspace ${JSON.stringify(noticeBox)})`);
-      for (const [name, box] of [['error', errorBox], ['airspace', noticeBox]]) {
-        assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height,
-          `${label}: the ${name} notice stays inside the viewport (${JSON.stringify(box)})`);
+  }, async (server) => {
+    let browser;
+    try {
+      await server.listen();
+      browser = await chromium.launch();
+      for (const size of SIZES) {
+        const context = await browser.newContext({viewport: {width: size.width, height: size.height}, deviceScaleFactor: 1});
+        const page = await context.newPage();
+        await page.goto(`http://127.0.0.1:${port}${HARNESS_PAGE}`);
+        await page.evaluate(async () => {
+          const {mountConsoleNotices} = await import('/scripts/console-notices-harness.tsx');
+          mountConsoleNotices(document.getElementById('root'));
+        });
+        const error = page.getByRole('alert');
+        const notice = page.getByRole('status');
+        await error.waitFor();
+        await notice.waitFor();
+        const errorBox = await error.boundingBox();
+        const noticeBox = await notice.boundingBox();
+        if (evidence) await page.screenshot({path: join(evidence, `console-notices-${size.name}.png`)});
+        const horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        const label = `${size.name} ${size.width}x${size.height}`;
+        assert.ok(errorBox && noticeBox, `${label}: both notices render`);
+        assert.ok(!overlaps(errorBox, noticeBox),
+          `${label}: notices overlap (error ${JSON.stringify(errorBox)}, airspace ${JSON.stringify(noticeBox)})`);
+        for (const [name, box] of [['error', errorBox], ['airspace', noticeBox]]) {
+          assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height,
+            `${label}: the ${name} notice stays inside the viewport (${JSON.stringify(box)})`);
+        }
+        assert.ok(horizontalOverflow <= 0, `${label}: no horizontal overflow (${horizontalOverflow}px)`);
+        await context.close();
       }
-      assert.ok(horizontalOverflow <= 0, `${label}: no horizontal overflow (${horizontalOverflow}px)`);
-      await context.close();
+    } finally {
+      await browser?.close();
     }
-  } finally {
-    await browser?.close();
-    await server.close();
-    await rm(cacheDir, {recursive: true, force: true});
-  }
+  });
 });

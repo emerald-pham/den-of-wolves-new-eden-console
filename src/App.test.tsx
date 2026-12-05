@@ -3180,6 +3180,13 @@ describe('App held cycle briefing', () => {
     store.setSessionSnapshotFreshness('server');
   }
 
+  // The routed console screen behind the hold is lazy. Inside this describe an earlier test has
+  // usually loaded it already; a release-focus test run alone (-t) waits for it here, so the
+  // focus assertions after release measure the release, not the first load (#530).
+  async function routedScreenLoaded(): Promise<void> {
+    await waitFor(() => expect(document.querySelector('main h1')).not.toBeNull(), { timeout: 10_000 });
+  }
+
   async function signInFromHold(user: ReturnType<typeof userEvent.setup>): Promise<void> {
     const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
     await user.click(within(hold).getByRole('button', { name: 'Facilitator GM access' }));
@@ -3370,6 +3377,7 @@ describe('App held cycle briefing', () => {
   it('returns focus to the console after release instead of leaving it on the page body', async () => {
     live(held, { ...facilitator, role: 'player' }, null);
     render(<App />);
+    await routedScreenLoaded();
     const hold = screen.getByRole('region', { name: 'Cycle briefing hold' });
     expect(hold.contains(document.activeElement)).toBe(true);
 
@@ -3386,6 +3394,7 @@ describe('App held cycle briefing', () => {
   it('returns focus after release to a console heading on screen rather than one below the fold', async () => {
     live(held, { ...facilitator, role: 'player' }, null);
     render(<App />);
+    await routedScreenLoaded();
     const headings = [...document.querySelectorAll<HTMLElement>('main h1, main h2')];
     expect(headings.length).toBeGreaterThan(1);
     const [belowFold, ...rest] = headings;
@@ -3429,6 +3438,7 @@ describe('App held cycle briefing', () => {
     try {
       live(held, { ...facilitator, role: 'player' }, null);
       render(<App />);
+      await routedScreenLoaded();
       act(() => useSessionStore.getState().setSession(released()));
       await waitFor(() => expect(document.activeElement?.matches('main h1')).toBe(true));
       const heading = document.activeElement!;
@@ -3474,6 +3484,7 @@ describe('App held cycle briefing', () => {
     try {
       live(held, { ...facilitator, role: 'player' }, null);
       render(<App />);
+      await routedScreenLoaded();
       const main = document.querySelector('main')!;
       act(() => useSessionStore.getState().setSession(released()));
       await waitFor(() => expect(document.activeElement?.matches('main h1')).toBe(true));
@@ -3538,6 +3549,7 @@ describe('App held cycle briefing', () => {
     try {
       live(held, { ...facilitator, role: 'player' }, null);
       render(<App />);
+      await routedScreenLoaded();
       const main = document.querySelector('main')!;
       act(() => useSessionStore.getState().setSession(released()));
       await waitFor(() => expect(document.activeElement?.matches('main h1')).toBe(true));
