@@ -1910,8 +1910,10 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedMaintenanceRevision'],
     callSite: 'Current service-shuttle holder in a fleet group containing the docked host; ' +
       'Coordination phase; expectedCycle also compared; a mismatch returns a stale reply.' +
+      ' While the fleet is split (#645), the shuttle\'s docked host must be in the holder\'s current part of the fleet.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the recharge runs where the shuttle\'s dock is outside that part.',
-    actorAfterReceipt: 'The current service-shuttle holder, refused with the failed-precondition conflict a new ' +
+    actorAfterReceipt: 'On a split fleet, first the shuttle\'s docked host in the holder\'s part (#645, permission-denied); ' +
+      'then the current service-shuttle holder, refused with the failed-precondition conflict a new ' +
       'recharge always gave; a non-holder\'s stale command is refused, not answered, by the recharge procedure ' +
       'its stale reply re-runs.',
   },
@@ -2106,8 +2108,10 @@ export const ACTION_ADMISSION = {
     callSite: 'Current Blacksmith control holder (no named role checked), fleet group containing ' +
       'the docked host, live Coordination window (airspace lifted, no timer pause, before ' +
       'deadline); expectedCycle and expectedHostShipId also compared.' +
+      ' While the fleet is split (#645), the Blacksmith\'s docked host must be in the holder\'s current part of the fleet.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Blacksmith\'s dock is outside that part.',
-    actorAfterReceipt: 'The current Blacksmith holder, refused with the failed-precondition conflict its repair ' +
+    actorAfterReceipt: 'On a split fleet, first the Blacksmith\'s docked host in the holder\'s part (#645, permission-denied); ' +
+      'then the current Blacksmith holder, refused with the failed-precondition conflict its repair ' +
       'procedure always gave; a former holder still reads back a repair they committed.',
   },
   repairConsolesFromChacau: {
@@ -2117,7 +2121,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Refinery 124 Engineer both assigned and on console, holding Chacau control, fleet ' +
       'group containing the docked host, live Coordination window; expectedCycle also compared.' +
-      ' While the fleet is split (#647), the Refinery 124 console works only for a player in Refinery 124\'s current part of the fleet.' +
+      ' While the fleet is split (#647), the Refinery 124 console works only for a player in Refinery 124\'s current part of the fleet,' +
+      ' and (#645) the Chacau\'s docked host must be in that player\'s part too.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Chacau\'s dock is outside that part.',
     actorAfterReceipt: 'The Refinery 124 Engineer, assigned and on console, then the Chacau holder, each refused ' +
       'with the failed-precondition conflict a new repair always gave, before any stale reply; a former holder ' +
@@ -2975,9 +2980,11 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision'],
     callSite: 'Current shuttle control holder in a fleet group containing the docked host; ' +
       'Coordination phase; pending replacement refused.' +
+      ' While the fleet is split (#645), the shuttle\'s docked host must be in the holder\'s current part of the fleet.' +
       ' While a Wolf attack holds another part of a split fleet (#651), cargo moves where the shuttle\'s dock is outside that part.',
     actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict a new transfer ' +
-      'always gave, before any stale reply; a former holder still reads back a transfer they committed.',
+      'always gave, then on a split fleet the shuttle\'s docked host in the holder\'s part (#645, permission-denied), ' +
+      'before any stale reply; a former holder still reads back a transfer they committed.',
   },
   transferShuttleControlCommand: {
     // The printed owner, not the current control holder, may act; an unavailable or
@@ -3076,7 +3083,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Shepherd Scientist bound assignment with no replacement role, holding Endeavour ' +
       'control, Endeavour docked in the holder\'s fleet group and targets on ships in that group, ' +
       'live Coordination window.' +
-      ' While the fleet is split (#647), the Shepherd console works only for a player in Shepherd\'s current part of the fleet.' +
+      ' While the fleet is split (#647), the Shepherd console works only for a player in Shepherd\'s current part of the fleet,' +
+      ' and (#645) the Endeavour\'s docked host and every target ship must be in that player\'s part too.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the upgrade runs where the Endeavour\'s dock and every target ship are outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
     actorAfterReceipt: 'The bound Shepherd Scientist with no replacement role, refused with the failed-precondition ' +

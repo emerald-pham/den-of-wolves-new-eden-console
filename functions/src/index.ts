@@ -400,7 +400,10 @@ import { planFleetTaxiTransfer, planKnownSystemSharing, type FleetTaxiPayload } 
 import {
   FLEET_PART_CONSOLE_REFUSAL,
   FLEET_PART_FIGHTER_ACE_REFUSAL,
+  FLEET_PART_SHUTTLE_AWAY_REFUSAL,
   FLEET_PART_SHUTTLE_REPAIR_REFUSAL,
+  FLEET_PART_SHUTTLE_UPGRADE_REFUSAL,
+  FLEET_PART_TARGET_REFUSAL,
   admitFleetPart,
   readFleetParts,
   readFleetPartsWith,
@@ -8854,6 +8857,7 @@ export const transferShuttleCargoCommand = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const group = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // Everything a new transfer checks before its control-revision compare.
     const cargoState = readOnce(() => {
       requireCandidateCraftNotConsumed(session, [data.shuttleId]);
@@ -8897,6 +8901,10 @@ export const transferShuttleCargoCommand = onCall<{
               'conflict',
             );
           }
+          // #645: the shuttle's docked host is checked against the holder's own part of a split
+          // fleet through the shared part rule, not only through the holder's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId) }, FLEET_PART_SHUTTLE_AWAY_REFUSAL);
         },
         // Cargo moves on the shuttle's host, which keeps its open airspace
         // while a Wolf attack holds another part of a split fleet (#651).
@@ -9109,6 +9117,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     const rechargeRejected = (cause: unknown) => commandError(
       'failed-precondition',
       cause instanceof Error ? cause.message : 'Service-shuttle recharge was rejected.',
@@ -9245,6 +9254,10 @@ export const rechargeHostConsoleFromShuttle = onCall<{
         authorize: () => requirePlayerReplacementSettled(actor),
         // The declared holder rule, with the refusal a new recharge always gave.
         authorizeAfterReceipt: () => {
+          // #645: first, the shuttle's docked host is checked against the holder's own part of a
+          // split fleet through the shared part rule, not only through the holder's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId) }, FLEET_PART_SHUTTLE_AWAY_REFUSAL);
           if (read().control.holderUid !== uid) {
             throw commandError('failed-precondition', 'Only the current service-shuttle holder may recharge a console.', 'conflict');
           }
@@ -9460,6 +9473,7 @@ export const repairConsolesFromBlacksmith = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     const repairRejected = (cause: unknown) => commandError(
       'failed-precondition',
       cause instanceof Error ? cause.message : 'Blacksmith repair was rejected.',
@@ -9576,6 +9590,10 @@ export const repairConsolesFromBlacksmith = onCall<{
         authorize: () => requirePlayerReplacementSettled(actor),
         // The declared holder rule, with the refusal the repair procedure always gave.
         authorizeAfterReceipt: () => {
+          // #645: first, the Blacksmith's docked host is checked against the holder's own part of a
+          // split fleet through the shared part rule, not only through the holder's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), 'blacksmith') }, FLEET_PART_SHUTTLE_AWAY_REFUSAL);
           if (read().control.holderUid !== uid) {
             throw commandError('failed-precondition', 'Only the current Blacksmith holder may repair consoles.', 'conflict');
           }
@@ -10605,6 +10623,10 @@ export const repairConsolesFromChacau = onCall(async request => {
           // #647: the Refinery 124 Engineer console works only from Refinery 124's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['refinery-124'] },
             FLEET_PART_CONSOLE_REFUSAL);
+          // #645: and the ship the Chacau is docked with is checked against the Engineer's own part,
+          // not only through the Engineer's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), 'chacau') }, FLEET_PART_SHUTTLE_REPAIR_REFUSAL);
         },
         // The repair revision, then the cycle and control revision: any moved on
         // gives the unstored stale reply.
@@ -10944,6 +10966,12 @@ export const upgradeEndeavourFieldTargets = onCall<{
           }
           // #647: the Shepherd Scientist console works only from Shepherd's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['shepherd'] }, FLEET_PART_CONSOLE_REFUSAL);
+          // #645: and the ship the Endeavour is docked with, and every ship it upgrades, are checked
+          // against the Scientist's own part, not only through the Scientist's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), 'endeavour') }, FLEET_PART_SHUTTLE_UPGRADE_REFUSAL);
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: canonicalTargets.map(({ shipId }) => shipId) }, FLEET_PART_TARGET_REFUSAL);
         },
         // The upgrade revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
