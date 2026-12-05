@@ -34,7 +34,8 @@ export async function endgameContinueBundle() {
     platform: 'browser',
     jsx: 'automatic',
     alias: { '@': resolve(root, 'src') },
-    loader: { '.css': 'empty' },
+    // The part names (#645) read the ship definitions, which import their flag images.
+    loader: { '.css': 'empty', '.png': 'dataurl' },
     plugins: [{
       name: 'endgame-continue-inert-store',
       setup(builder) {

@@ -274,3 +274,17 @@ it('refreshes current blockers for a member when the server moves the per-part c
     updatedAt: '2026-10-05T13:00:00.000Z' } })));
   expect(await screen.findByText('Contribute 4 research.')).toBeInTheDocument();
 });
+
+// #645: the facilitator picks a part of a split fleet by its ships, never by its group id.
+it('names each fleet group the GM can prepare for by its ships, not its group id', async () => {
+  useSessionStore.setState({ session: { id: 's1', phase: 'active', currentTurn: 6,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' } } as never,
+    me: { uid: 'gm', sessionId: 's1', role: 'gm', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id: 'instance1', uid: 'gm', sessionId: 's1', claimedAt: '2026-10-05T12:00:00.000Z' } as never });
+  render(<CandidatePreparationPanel />);
+  const group = await screen.findByRole('combobox', { name: 'Fleet group' });
+  expect([...(group as HTMLSelectElement).options].map((option) => option.textContent))
+    .toEqual(['Part with AEGIS and Dione', 'Part with Shepherd']);
+  expect([...(group as HTMLSelectElement).options].map((option) => option.value)).toEqual(['fleet-1', 'fleet-2']);
+});

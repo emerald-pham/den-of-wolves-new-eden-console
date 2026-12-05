@@ -8,6 +8,7 @@ import { createCurrentFleetGroupActions, type FacilitatorPartNotes } from '@/lib
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { useSessionStore } from '@/store/useSessionStore';
+import { fleetGroupPartName } from '@/lib/fleetPartName';
 import Starmap, { type StarmapFleetMarker } from './Starmap';
 
 interface Props {
@@ -169,14 +170,16 @@ export default function GmStarmapModule({ session }: Props) {
             // #620: a receipt shows only while it still explains the score on the card.
             const receiptCandidate = session.pursuitPartReceipts?.[groupId];
             const receipt = receiptCandidate && receiptCandidate.scoreAfter === pursuit ? receiptCandidate : undefined;
+            // #645: the facilitator reads each part by its ships, never by its internal group id.
+            const partName = fleetGroupPartName(groupId, session.shipFleetGroupIds, session.activeVesselIds);
             return <section
               className="gm-starmap__group cic-frame"
               role="region"
-              aria-label={`${groupId.toUpperCase()} status`}
+              aria-label={`${partName} status`}
               data-fleet-group-id={groupId}
               key={groupId}
             >
-              <h4>{groupId.toUpperCase()}</h4>
+              <h4>{partName}</h4>
               <dl>
                 <div><dt>Ships</dt><dd>{markers.map((marker) => marker.label.toUpperCase()).join(' // ')}</dd></div>
                 <div><dt>Current location</dt><dd>{location}</dd></div>
@@ -195,7 +198,7 @@ export default function GmStarmapModule({ session }: Props) {
                       ? <p>This part&apos;s stored group notes cannot be read.</p>
                       : notes.length === 0
                       ? <p>No group notes in this part yet.</p>
-                      : <ul aria-label={`${groupId.toUpperCase()} group notes`}>{notes.map((note) => <li key={note.id}>
+                      : <ul aria-label={`${partName} group notes`}>{notes.map((note) => <li key={note.id}>
                         <p>{note.text}</p>
                         <small>{note.actorUid === me?.uid ? 'You' : 'Crew member'} // {new Date(note.sentAt).toLocaleTimeString()}</small>
                       </li>)}</ul>}

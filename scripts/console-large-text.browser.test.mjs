@@ -5911,6 +5911,194 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// #645: nobody reads a raw fleet group id ("fleet-1", "FLEET-1", "Group Fleet 1"). The facilitator
+// reads each part of a split fleet by its ships; a member reads the whole fleet, their own part by
+// its ships, or "Another part of the fleet", and never another part's ships. Checked in the built
+// app shell at 320 px with 200% text, on a wide desktop and in short landscape, in both engines.
+const RAW_ID_SHIPS = [...LIVE_SHIPS, 'icebreaker', 'capybara'];
+const RAW_ID_SPLIT = {aegis: 'fleet-1', dione: 'fleet-1', icebreaker: 'fleet-1', capybara: 'fleet-1',
+  shepherd: 'fleet-2', quellon: 'fleet-2', 'refinery-124': 'fleet-2'};
+const RAW_ID_FIRST = 'Part with AEGIS, Dione, Icebreaker and Capybara';
+const RAW_ID_SECOND = 'Part with Shepherd, Quellon and Refinery 124';
+const RAW_ID_VIEWPORTS = [[NARROW_PHONE, '32px'], [DESKTOP, '16px'], [{width: 844, height: 390}, '16px']];
+const rawIdGm = (scene, navigation = {}, states = scene.live.states) => ({...scene, name: `645-${scene.name}`,
+  state: (() => { const state = structuredClone(scene.state);
+    Object.assign(state.session, {activeVesselIds: RAW_ID_SHIPS, capybaraEnabled: true}); return state; })(),
+  live: {...scene.live, states, session: {...scene.live.session, shipFleetGroupIds: RAW_ID_SPLIT, ...navigation}}});
+// The partition notice as the workspace now writes it for this split (the shared fixture holds the old wording).
+const RAW_ID_PARTITION_NOTICE = 'Current ship positions confirmed. Colocated groups merge automatically and keep the highest '
+  + 'prior pursuit score. Away mission arrival at 0733 (Derelict Freighter Graveyard), from the SHEPHERD, was retired: the '
+  + 'part with AEGIS, Dione, Icebreaker and Capybara already holds an arrival there, so the regrouped fleet keeps one away '
+  + 'mission at this system this cycle. The Boa Recycler’s pending Boa choice moved to the kept arrival.';
+const RAW_ID_GM_VIEWS = [
+  {scene: rawIdGm(GM_STARMAP_PARTS, {shipGalacticCoordinates: Object.fromEntries(RAW_ID_SHIPS.map((ship) =>
+    [ship, RAW_ID_SPLIT[ship] === 'fleet-1' ? '0412' : '1107']))}),
+  region: '.gm-starmap__group-grid', expect: [['.gm-starmap__group h4', [RAW_ID_FIRST, RAW_ID_SECOND]]]},
+  {scene: rawIdGm(GM_FLEET_GROUP, {}, GM_FLEET_GROUP.live.states.map((state, index) =>
+    index === GM_FLEET_GROUP.live.states.length - 1 ? {...state, value: RAW_ID_PARTITION_NOTICE} : state)),
+  region: '.fleet-group-workspace', expect: [['.fleet-group-workspace h2', [`Fleet group // ${RAW_ID_FIRST}`]],
+    ['.fleet-group-workspace > p[role="status"]', [RAW_ID_PARTITION_NOTICE]]]},
+  {scene: rawIdGm(GM_EMERGENCY_WINDOW, {pursuitGroups: {'fleet-1': 10, 'fleet-2': 10},
+    pursuitEmergencyWindowAuthority: {...GM_EMERGENCY_WINDOW.live.session.pursuitEmergencyWindowAuthority,
+      groupIds: ['fleet-1', 'fleet-2']}}),
+  region: 'section[aria-label="Pursuit emergency decision"]',
+  expect: [['section[aria-label="Pursuit emergency decision"] > p:first-of-type',
+    [`At-risk groups // ${RAW_ID_FIRST} // ${RAW_ID_SECOND}`]]]},
+  {scene: rawIdGm(GM_MISSIONS), region: '.away-mission-start-panel',
+    expect: [['.away-mission-start-panel__opportunity > p:first-of-type', [`${RAW_ID_FIRST} // Chart A // 0412 // source cycle 3`]],
+      ['.away-mission-start-panel__receipt h4', [`${RAW_ID_FIRST} // A 0219 // cycle 2`]],
+      ['.away-mission-lifecycle__header > div > p:first-of-type', [`${RAW_ID_FIRST} // mission leader p-quellon // system D`,
+        `${RAW_ID_FIRST} // mission leader p-quellon // system D`]]]},
+  {scene: rawIdGm(GM_ENDGAME), region: '.endgame-debrief', expect: [['.endgame-debrief__group h4', [RAW_ID_FIRST]]]},
+];
+
+// A member's view: one of their own missions, as the lifecycle listener or the legacy pointer delivers it.
+const RAW_ID_MEMBER = 'shepherd-engineer';
+const rawIdMemberState = (split) => { const state = preparedSession(RAW_ID_MEMBER);
+  Object.assign(state.session, {activeRoleIds: LIVE_ROLES, activeVesselIds: RAW_ID_SHIPS, capybaraEnabled: true});
+  state.me.fleetGroupId = split ? 'fleet-2' : 'fleet-1'; return state; };
+const rawIdMemberSession = (split) => split ? {fleetPartitionRevision: 1, memberSessionScope: {groupId: 'fleet-2',
+  vesselIds: ['shepherd', 'quellon', 'refinery-124'], craftIds: []}} : {};
+const rawIdMission = (groupId) => {
+  const publicState = missionState('mission-0219', {groupId, missionLeaderUid: 'p-quellon'});
+  return {sourceCycle: 2, publicState, privateState: {missionId: 'mission-0219', participantUid: UID, revision: publicState.revision,
+    phase: publicState.phase, cards: [{id: 'A♥', value: 10, status: 'remaining', opportunityId: null}]}};
+};
+const rawIdPointer = (groupId) => ({sessionId: 'console-text', participantUid: UID, missionId: 'mission-0733',
+  handId: 'hand-0733', phase: 'discarding', revision: 1, discarded: false, groupId, chart: 'A', coordinate: '0733',
+  siteCode: 'D', sourceCycle: 3, participantCount: 2, missionLeaderUid: 'p-quellon', missionLeaderRoleId: 'quellon-captain'});
+const RAW_ID_HAND = {sessionId: 'console-text', participantUid: UID, missionId: 'mission-0733', handId: 'hand-0733',
+  cardId: 'K♠', rank: 'K', suit: 'spades', value: 10, discarded: false};
+const OWN_PART = 'Your part of the fleet: Shepherd, Quellon and Refinery 124';
+const RAW_ID_MEMBER_VIEWS = [
+  {name: 'member-mission-split', split: true, mission: rawIdMission('fleet-2'),
+    region: '.away-mission-lifecycle__header', expect: `${OWN_PART} // mission leader p-quellon // system D`},
+  {name: 'member-mission-whole', split: false, mission: rawIdMission('fleet-1'),
+    region: '.away-mission-lifecycle__header', expect: 'The whole fleet // mission leader p-quellon // system D'},
+  {name: 'member-card-split', split: true, pointer: rawIdPointer('fleet-2'),
+    region: '.away-mission-private-panel', expect: `${OWN_PART} // A // 0733 // cycle 3 // Mission Leader // p-quellon`},
+  {name: 'member-card-other-part', split: true, pointer: rawIdPointer('fleet-1'),
+    region: '.away-mission-private-panel', expect: 'Another part of the fleet // A // 0733 // cycle 3 // Mission Leader // p-quellon'},
+  {name: 'member-card-whole', split: false, pointer: rawIdPointer('fleet-1'),
+    region: '.away-mission-private-panel', expect: 'The whole fleet // A // 0733 // cycle 3 // Mission Leader // p-quellon'},
+];
+// The other part's ships, which a split member must never read.
+const OTHER_PART_SHIPS = /\b(AEGIS|Dione|Icebreaker|Capybara)\b/i;
+
+async function rawIdLeaks(page) {
+  return page.evaluate(() => {
+    const leaks = [];
+    const raw = /\bfleet[- ]?\d\b|\bgroup fleet\b/i;
+    const text = document.body.innerText;
+    for (const match of text.matchAll(/[^\n]*(?:\bfleet[- ]?\d\b|\bgroup fleet\b)[^\n]*/gi)) leaks.push(`text "${match[0].trim().slice(0, 120)}"`);
+    for (const element of document.querySelectorAll('[aria-label], [title]')) {
+      for (const name of ['aria-label', 'title']) {
+        const value = element.getAttribute(name);
+        if (value && raw.test(value)) leaks.push(`${name} "${value}"`);
+      }
+    }
+    for (const option of document.querySelectorAll('option')) if (raw.test(option.textContent)) leaks.push(`option "${option.textContent}"`);
+    return leaks;
+  });
+}
+
+// Sideways scroll, and words split mid-word in the lines that carry a part's name. On /brief the
+// page itself already scrolls 11px at 320 px with 200% text, from the brief's own width with or
+// without a mission (a follow-up), so there the check is that nothing in the mission panel passes
+// the right edge.
+async function rawIdLayoutProblems(page, region, lines, {pageScroll = true} = {}) {
+  const {scroll, reaching} = await measurePageScroll(page);
+  const past = pageScroll ? [] : await page.locator(region).first().evaluate((panel) =>
+    [panel, ...panel.querySelectorAll('*')].filter((element) => { const box = element.getBoundingClientRect();
+      return box.width > 0 && box.right > innerWidth + 0.5; })
+      .map((element) => `${element.tagName.toLowerCase()} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}" `
+        + `ends at ${Math.round(element.getBoundingClientRect().right)}px`));
+  return [...(pageScroll && scroll > 0 ? [`the page scrolls ${scroll}px sideways: ${reaching.slice(0, 6).join('; ')}`] : []),
+    ...past.map((element) => `the mission panel passes the right edge: ${element}`),
+    ...unhyphenatedSplits(await measureWordBreaks(page, lines, region)).map(shownSplit)];
+}
+
+const rawIdTexts = (page, selector) => page.locator(selector).evaluateAll((nodes) =>
+  nodes.filter((node) => node.getBoundingClientRect().width > 0).map((node) => node.textContent.replace(/\s+/g, ' ').trim()));
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator reads each part of a split fleet by its ships and never a raw group id (#645)`,
+    async () => {
+      const problems = [];
+      for (const view of RAW_ID_GM_VIEWS) {
+        for (const [viewport, rootFontSize] of RAW_ID_VIEWPORTS) {
+          const at = `${view.scene.name} ${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withConsolePage(view.scene, viewport, async (page) => {
+            await applyLiveState(page, view.scene.live);
+            if (view.scene.name === '645-gm-starmap-parts') assert.ok(await page.evaluate(STARMAP_PART_NOTES));
+            const region = page.locator(view.region).first();
+            await region.waitFor({state: 'visible', timeout: 15_000});
+            for (const [selector, expected] of view.expect) {
+              await page.locator(selector).first().waitFor({state: 'visible', timeout: 10_000});
+              const texts = await rawIdTexts(page, selector);
+              if (JSON.stringify(texts) !== JSON.stringify(expected)) problems.push(`${at}: ${selector} reads ${JSON.stringify(texts)}`);
+            }
+            problems.push(...(await rawIdLeaks(page)).map((leak) => `${at}: raw group id in ${leak}`));
+            problems.push(...(await rawIdLayoutProblems(page, view.region, view.expect.map(([selector]) => selector).join(', ')))
+              .map((problem) => `${at}: ${problem}`));
+            // Centre the first checked line, clear of the pinned ticker, so the evidence shows it.
+            await page.locator(view.expect[0][0]).first().evaluate((node) => node.scrollIntoView({block: 'center'}));
+            await page.screenshot({path: `${EVIDENCE}/645-${engineName}-${view.scene.name}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+
+  engineTest(engineName, `in ${engineName}, a member reads their mission's part of the fleet and never another part's ships or a raw group id (#645)`,
+    async () => {
+      const problems = [];
+      for (const view of RAW_ID_MEMBER_VIEWS) {
+        for (const [viewport, rootFontSize] of RAW_ID_VIEWPORTS) {
+          const at = `${view.name} ${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          const target = {name: view.name, route: '/console', state: rawIdMemberState(view.split), ready: '.app-header'};
+          await withConsolePage(target, viewport, async (page) => {
+            const live = {session: rawIdMemberSession(view.split), roleBrief: {assignmentUid: UID, roleId: RAW_ID_MEMBER,
+              roleName: 'Shepherd Engineer', vesselName: 'Shepherd', text: 'You keep the Shepherd running.',
+              commonRules: 'Keep the fleet together.', setupRevision: 1}};
+            if (view.mission) {
+              await openBrief(page, {live});
+              await applyLiveState(page, {...live, states: [{match: ['Away mission workspace',
+                'Reconnect to refresh the current mission state'], index: 0,
+              value: {status: 'ready', missions: [view.mission], projectionMissing: false}}]});
+            } else {
+              await applyLiveState(page, live);
+              await page.evaluate(LIVE_STATE_HELPERS);
+              await page.evaluate(({pointer, hand}) => {
+                const get = window.__liveState.store();
+                const apply = () => { const state = get();
+                  if (state.awayMissionHandPointers[0]?.groupId !== pointer.groupId) state.setAwayMissionHandPointers([pointer]);
+                  if (state.awayMissionHands[0]?.handId !== hand.handId) state.setAwayMissionHands([hand]); };
+                apply(); clearInterval(window.__p645Keeper); window.__p645Keeper = setInterval(apply, 200);
+              }, {pointer: view.pointer, hand: RAW_ID_HAND});
+            }
+            const region = page.locator(view.region).first();
+            await region.waitFor({state: 'visible', timeout: 15_000});
+            const line = view.mission ? region.locator('p').first() : region.locator('.gm-console__hint').first();
+            const text = ((await line.textContent()) ?? '').replace(/\s+/g, ' ').trim();
+            if (text !== view.expect) problems.push(`${at}: the part line reads "${text}"`);
+            if (view.split && OTHER_PART_SHIPS.test(await region.innerText())) {
+              problems.push(`${at}: the member's mission names another part's ship: "${(await region.innerText()).replace(/\s+/g, ' ')}"`);
+            }
+            if (/fleet group/i.test(await region.innerText())) problems.push(`${at}: the member reads "fleet group"`);
+            problems.push(...(await rawIdLeaks(page)).map((leak) => `${at}: raw group id in ${leak}`));
+            problems.push(...(await rawIdLayoutProblems(page, view.region, view.mission
+              ? '.away-mission-lifecycle__header p' : '.away-mission-private-panel .gm-console__hint', {pageScroll: !view.mission}))
+              .map((problem) => `${at}: ${problem}`));
+            await region.scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/645-${engineName}-${view.name}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #645 (0.5.97 typography review M1): a passenger, berthed on the Shepherd in another part of the
 // fleet, sees their own ship's jump drive say its controls are unavailable aboard the Shepherd.
 // At 320 px with 200% text that notice split "UNAVAILABL / E" in both engines. Checked on the

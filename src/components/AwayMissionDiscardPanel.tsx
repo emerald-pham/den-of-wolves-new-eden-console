@@ -8,6 +8,7 @@ import {
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
 import type { AwayMissionHand, AwayMissionHandPointer } from '@/types/game';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { fleetGroupReaderName } from '@/lib/fleetPartName';
 
 
 interface AwayMissionParticipantPanelProps {
@@ -25,6 +26,9 @@ export function AwayMissionParticipantPanel({
   const legacyPointer = useSessionStore((state) => state.awayMissionHandPointer);
   const hands = useSessionStore((state) => state.awayMissionHands);
   const legacyHand = useSessionStore((state) => state.awayMissionHand);
+  // #645: the member reads their mission's part of the fleet, never its group id.
+  const session = useSessionStore((state) => state.session);
+  const me = useSessionStore((state) => state.me);
   const visiblePointers = useMemo(
     () => preparedPointers ?? (pointers.length > 0 ? pointers : legacyPointer ? [legacyPointer] : []),
     [legacyPointer, pointers, preparedPointers],
@@ -64,7 +68,7 @@ export function AwayMissionParticipantPanel({
             <h3 className="gm-console__status">Mission {pointer.missionId}</h3>
             {pointer.groupId && pointer.chart && pointer.coordinate && pointer.missionLeaderUid && (
               <p className="gm-console__hint">
-                Fleet group {pointer.groupId} // {pointer.chart} // {pointer.coordinate}
+                {fleetGroupReaderName(pointer.groupId, session, { isGm: false, fleetGroupId: me?.fleetGroupId })} // {pointer.chart} // {pointer.coordinate}
                 {pointer.sourceCycle === undefined ? '' : ` // cycle ${pointer.sourceCycle}`}
                 {' '}// Mission Leader // {pointer.missionLeaderUid}
               </p>

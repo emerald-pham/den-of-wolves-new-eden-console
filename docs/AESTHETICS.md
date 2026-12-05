@@ -1202,7 +1202,7 @@ mission start) draws its own arrow and wraps at spaces, as the election selects
 do. A full-width uppercase action on a phone gives up inline padding before
 font size: the replacement panel's 1rem actions take 0.5rem padding at 720px
 and below, so ELIGIBILITY and REPLACEMENT stay whole on a 320px phone at both
-default and enlarged text. Fleet-group notes, outside that panel, stop at 6vw on phones. The Deep
+default and enlarged text. Fleet-group notes, outside that panel, stop at 6vw on phones, and the fleet group heading, which names a part by its ships, at 8.5vw; the facilitator's starmap part headings stop at 6vw, so an 11-character word such as ICEBREAKER, stays whole. The Deep
 Nebula panel gives its side insets to its text when the identity panel is
 narrower than 14rem. Loss and escape readouts are amber 0.75rem labels over cyan
 values at the lede's 0.8rem, never larger than the paragraph that explains them.

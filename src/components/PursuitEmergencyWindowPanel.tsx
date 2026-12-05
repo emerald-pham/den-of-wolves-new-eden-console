@@ -3,6 +3,7 @@ import { advanceTurn } from '@/lib/sessionService';
 import type { EmergencyJumpDestination, PursuitEmergencyWindowAuthority, ShipJumpStates } from '@/types/game';
 import { FLEET_SHIP_NAMES, isFleetShipId } from '../../functions/src/shipConfetti';
 import EmergencyDestinationList from './EmergencyDestinationList';
+import { fleetGroupPartName } from '@/lib/fleetPartName';
 
 interface Props {
   readonly active: boolean;
@@ -10,6 +11,8 @@ interface Props {
   /** #665: each ship at pursuit 10 and the pursuit each emergency destination leaves it at. */
   readonly destinations?: Readonly<Record<string, readonly EmergencyJumpDestination[]>> | undefined;
   readonly shipFleetGroupIds?: Readonly<Record<string, string>> | undefined;
+  /** #645: the ships in play, so each at-risk part is named by its ships. */
+  readonly activeVesselIds?: readonly string[] | undefined;
   readonly shipJumpStates?: ShipJumpStates | undefined;
   /** #665 N5: ships with a crew member at an active console aboard, who can jump them. */
   readonly crewedShipIds?: readonly string[] | undefined;
@@ -24,7 +27,7 @@ interface DecisionAttempt {
 }
 
 export default function PursuitEmergencyWindowPanel({
-  active, window: decisionWindow, destinations, shipFleetGroupIds, shipJumpStates, crewedShipIds,
+  active, window: decisionWindow, destinations, shipFleetGroupIds, activeVesselIds, shipJumpStates, crewedShipIds,
 }: Props) {
   const [attempt, setAttempt] = useState<DecisionAttempt | null>(null);
   const [pending, setPending] = useState(false);
@@ -60,7 +63,9 @@ export default function PursuitEmergencyWindowPanel({
     }
   }
 
-  const groupNames = currentWindow.groupIds.map((id) => id.toUpperCase()).join(' // ');
+  // #645: each at-risk part by its ships, never by its internal group id.
+  const groupNames = currentWindow.groupIds
+    .map((id) => fleetGroupPartName(id, shipFleetGroupIds, activeVesselIds)).join(' // ');
   const retryAttempt = attempt !== null;
   // #665: every ship of a named group still at pursuit 10, in printed fleet order.
   const caughtShips = Object.keys(FLEET_SHIP_NAMES).filter((shipId) =>
