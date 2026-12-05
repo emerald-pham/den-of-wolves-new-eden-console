@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act, render, screen, within } from '@testing-library/react';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { WolfAttackMemberView } from '@/types/game';
@@ -411,5 +411,34 @@ describe('Wolf attack result names (#617)', () => {
     }
     expect(screen.getByRole('list', { name: 'Committed attack results' }).textContent).not.toMatch(
       /wolf-attack-damage|wolf-boarding|doctor-medical-aid|warrior-salvage-drones|capybara-scrap|aegis-missile|refinery-124|damage record|medical-aid result|contact-3/);
+  });
+});
+
+// #617 attack-status follow-up 1: while the attack runs, the headline deadline also says how long
+// is left, counted from the projection's server time when this device clock runs behind it. Once
+// the attack resolves there is no countdown and no timer.
+describe('Wolf attack time left (#617)', () => {
+  it('shows the time left beside the current deadline and counts it down', () => {
+    // The fixture's projection was written at 09:59:00; this device reads 09:57:00, two minutes behind.
+    vi.useFakeTimers({ now: new Date('2026-10-04T09:57:00.000Z') });
+    try {
+      const rendered = render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'boarding' }} />);
+      const headline = screen.getByText(/^Current deadline/);
+      expect(headline).toHaveTextContent(/^Current deadline \/\/ .+ \/\/ under a minute left$/);
+      expect(headline.closest('[aria-live]')).toBeNull();
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect(headline).toHaveTextContent(/\/\/ deadline reached, awaiting the server$/);
+      rendered.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows no countdown and runs no timer once the attack resolves', () => {
+    vi.useFakeTimers({ now: new Date('2026-10-04T09:57:00.000Z') });
+    try {
+      render(<WolfAttackStatusView view={view} />);
+      expect(screen.getByRole('region', { name: 'Wolf attack status' })).not.toHaveTextContent(/left|deadline reached/);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 });
