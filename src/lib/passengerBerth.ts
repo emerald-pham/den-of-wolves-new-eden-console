@@ -32,3 +32,30 @@ export function useAwayFromConsoleShip(consoleShipId: string | undefined, consol
   const berth = visitedBerthId(me, discovery, consoleShipId);
   return berth ? awayFromBerth(shipDisplayName(berth)!, consoleShipName) : undefined;
 }
+
+/**
+ * #645 round 4: a fighter launch is ordered only from aboard its host ship (the server checks the owner's berth,
+ * not their part). Where the launch stands for a member whose berth is another ship: the other-part wording when
+ * the host is in another part, else that the launch is ordered from aboard the host. Undefined for its crew, and
+ * whenever the member's own berth is not known.
+ */
+export function launchAwayFromHost(
+  me: Pick<Player, 'role' | 'fleetGroupId'> | null | undefined,
+  discovery: PlayerDiscoveryProjection | undefined,
+  hostShipId: string,
+  hostName: string,
+): string | undefined {
+  if (me?.role !== 'player' || !me.fleetGroupId || discovery?.groupId !== me.fleetGroupId ||
+      !discovery.shipId || discovery.shipId === hostShipId) return undefined;
+  const berthName = shipDisplayName(discovery.shipId);
+  if (!berthName) return undefined;
+  return visitedBerthId(me, discovery, hostShipId)
+    ? awayFromBerth(berthName, hostName)
+    : `aboard the ${berthName} // the launch is ordered from aboard the ${hostName}`;
+}
+
+export function useLaunchAwayFromHost(hostShipId: string, hostName: string): string | undefined {
+  const me = useSessionStore((state) => state.me);
+  const discovery = useSessionStore((state) => state.session?.playerDiscovery);
+  return launchAwayFromHost(me, discovery, hostShipId, hostName);
+}

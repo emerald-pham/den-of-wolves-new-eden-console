@@ -9,6 +9,7 @@ import refinery124 from '@/data/vessels/refinery-124';
 import './PdfEscortWingReference.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { useAwayFromConsoleShip } from '@/lib/aboardShip';
+import { useLaunchAwayFromHost } from '@/lib/passengerBerth';
 
 /**
  * Outside targeting the server's launch view reports only 'waiting'; the member
@@ -86,6 +87,8 @@ export default function PdfEscortWingReference({ state, writable = false }: {
   const current = state ?? initialPdfEscortWingMemberView();
   // #645 round 2: the wing's record is not in a taxi passenger's session; its printed start is not its state.
   const away = useAwayFromConsoleShip('refinery-124', 'Refinery 124');
+  // #645 round 4: the launch is ordered only from aboard the Refinery 124, wherever the Colonel's part is.
+  const launchAway = useLaunchAwayFromHost('refinery-124', 'Refinery 124');
   const [launchView, setLaunchView] = useState<{
     readonly authorityKey: string;
     readonly view: PdfEscortWingLaunchView;
@@ -93,7 +96,7 @@ export default function PdfEscortWingReference({ state, writable = false }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<{ readonly authorityKey: string; readonly message: string } | null>(null);
   const launchReadGeneration = useRef(0);
-  const canReadLaunchAuthority = !away && writable && connection === 'live' && freshness === 'server' &&
+  const canReadLaunchAuthority = !launchAway && writable && connection === 'live' && freshness === 'server' &&
     session?.phase === 'active' && typeof session.currentTurn === 'number' &&
     Number.isSafeInteger(session.currentTurn) && session.currentTurn >= 1 &&
     me?.role === 'player' && Boolean(me.uid) && me.sessionId === session.id &&
@@ -110,7 +113,7 @@ export default function PdfEscortWingReference({ state, writable = false }: {
     launchedOutsideTargeting(currentLaunchView, current.launched ? current.cycle : null);
   const awaitingStart = session?.phase === 'lobby' || session?.phase === 'casting' || session?.phase === 'briefing' ||
     (session?.phase === 'active' && session.currentTurn === 0);
-  const launchAuthorityBlocker = !session ? null : away ? `Launch unavailable ${away}` : awaitingStart
+  const launchAuthorityBlocker = !session ? null : launchAway ? `Launch unavailable ${launchAway}` : awaitingStart
     ? 'Awaiting GM start // launch authority opens in Cycle 1.'
     : session.phase !== 'active'
       ? 'Game ended // Escort Wing launch unavailable.'
