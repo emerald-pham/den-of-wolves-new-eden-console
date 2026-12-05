@@ -5729,7 +5729,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
           sessionSnapshotFreshness === 'server' && connection === 'live',
         )} window={session?.pursuitEmergencyWindowAuthority}
           destinations={session?.pursuitEmergencyDestinations} shipFleetGroupIds={session?.shipFleetGroupIds}
-          shipJumpStates={session?.shipJumpStates}
+          activeVesselIds={session?.activeVesselIds} shipJumpStates={session?.shipJumpStates}
           crewedShipIds={allPlayers.flatMap((player) => {
             const shipId = player.role !== 'gm' && isCurrentActivePlayer(player)
               ? shipForRole(player.activeConsoleRoleId) : undefined;
