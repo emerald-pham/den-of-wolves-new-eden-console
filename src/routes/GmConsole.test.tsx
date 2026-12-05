@@ -4818,6 +4818,39 @@ it('#596 shows the facilitator why the AEGIS weapons did not fire at a range', a
   expect(weapons).toHaveTextContent(`Long range // ${effect}`);
 });
 
+// #596 (range-wait re-check R-N3): the list covers every committed range, the
+// ranges where the AEGIS weapons fired as well as those where they passed or
+// were unavailable, in range order.
+it('#596 lists the ranges where the AEGIS weapons fired beside those where they did not', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const state = {
+    status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+    deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+    memberResults: [{ status: 'committed', range: 'short-range', sourceId: 'aegis-weapons', targetId: 'aegis',
+      bearing: null, contactReference: 'AEGIS weapons', effect: 'AEGIS passed Short Range weapons',
+      outcome: { damage: 0, destroyed: false }, serverTime: '2026-09-24T19:59:00.000Z' }],
+    aegisWeaponsFired: [{ range: 'long-range', hits: 1 }, { range: 'medium-range', hits: 0 }],
+  };
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState(state as never);
+    return vi.fn();
+  });
+  renderConsole();
+
+  const weapons = await screen.findByRole('region', { name: 'AEGIS weapons at each range' });
+  expect(within(weapons).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+    'Long range // AEGIS Long Range weapons fired; 1 hit',
+    'Medium range // AEGIS Medium Range weapons fired; no hits',
+    'Short range // AEGIS passed Short Range weapons',
+  ]);
+});
+
 // #596: a connected operator choosing at the console, or a range with no AEGIS
 // weapons to choose, is not waiting on the facilitator.
 it.each([

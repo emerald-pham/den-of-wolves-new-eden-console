@@ -4248,6 +4248,59 @@ it.each([
     expect(state.rangeSupportAssignments).toEqual(expected);
   });
 
+// #596 (range-wait re-check R-N3): the facilitator's AEGIS weapons list also
+// covers ranges where the weapons fired. The server records those only in the
+// committed range decision (its weapon actions and their locked dice), so the
+// private state reads each committed range's AEGIS hits from there; other
+// sources' dice, pass decisions, locked ranges and malformed records add none.
+const lockedRoll = (actionId: string, successes: number) => ({
+  actionId, sourceId: actionId.replace(/-(long|medium|short)$/, ''), range: 'medium-range', rolls: [], successes,
+  damage: successes, damagePerHit: 1,
+});
+it.each([
+  ['fired, passed and locked ranges', {
+    'long-range': { status: 'committed', range: 'long-range', weaponActionIds: ['aegis-missile-launchers-long'],
+      lock: { range: 'long-range', dice: [lockedRoll('aegis-missile-launchers-long', 1), lockedRoll('highwall-long', 1)] } },
+    'medium-range': { status: 'committed', range: 'medium-range',
+      weaponActionIds: ['aegis-missile-launchers-medium', 'aegis-point-defence-lasers-medium'],
+      lock: { range: 'medium-range', dice: [lockedRoll('aegis-missile-launchers-medium', 2),
+        lockedRoll('aegis-point-defence-lasers-medium', 0), lockedRoll('aegis-alpha-wing-medium', 1)] } },
+    'short-range': { status: 'locked', range: 'short-range', weaponActionIds: ['aegis-point-defence-lasers-short'],
+      lock: { range: 'short-range', dice: [lockedRoll('aegis-point-defence-lasers-short', 2)] } },
+  }, [{ range: 'long-range', hits: 1 }, { range: 'medium-range', hits: 2 }]],
+  ['a range where the AEGIS weapons passed', {
+    'long-range': { status: 'committed', range: 'long-range', weaponActionIds: [],
+      lock: { range: 'long-range', dice: [lockedRoll('highwall-long', 1)] } },
+  }, undefined],
+  ['a malformed decision record', { 'long-range': { status: 'committed', weaponActionIds: 'all' } }, undefined],
+  ['a malformed decisions map', 'decided', undefined],
+] as const)('reads the AEGIS weapon hits at each committed range from %s (#596 range-wait R-N3)',
+  (_label, rangeDecisions, expected) => {
+    const { callbacks } = captureSessionListener();
+    const onState = vi.fn();
+    subscribeGmWolfAttackState('s1', onState);
+    const composition = firstTurnWolfAttackComposition();
+    const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+    callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+      type: 'wolf-attack-state', status: 'declared', turn: 2, revision: 9, preparationRevision: 1,
+      currentStep: 'boarding', deadlineAt: '2026-12-04T19:00:00.000Z', airspaceLocked: true,
+      parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-live', memberResults: [],
+      preparation: { turn: 2, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+        targetAssignments: [], modifiers: [], notes: '' },
+      calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 2, step: 'targeting',
+        generatedAt: '2026-12-04T18:39:14.516Z',
+        pursuitPressure: { navigationRevision: 2, targetGroupId: 'fleet-1', targetGroupValue: 4 },
+        composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts },
+          damageCapacity: composition.damageCapacity },
+        targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0) },
+      rangeDecisions,
+    }) });
+
+    const state = onState.mock.lastCall?.[0];
+    expect(state).toMatchObject({ attackId: 'wolf-attack-live', currentStep: 'boarding' });
+    expect(state.aegisWeaponsFired).toEqual(expected);
+  });
+
 it('#611 delivers the server attack hold, its step and its remedy to the private GM state', () => {
   const { callbacks } = captureSessionListener();
   const onState = vi.fn();
