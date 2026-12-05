@@ -9,7 +9,11 @@ const mock = vi.hoisted(() => {
     exists: fields !== undefined, id: path.split('/').at(-1) ?? '', ref: ref(path),
     get: (field: string) => fields?.[field], data: () => fields,
   }; };
-  const get = vi.fn(async (target: { path: string }) => snapshot(target.path));
+  // #645: a fleet-group collection read returns every stored part.
+  const groupDocs = (path: string) => ({ docs: [...documents.keys()]
+    .filter((key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/')).map(snapshot) });
+  const get = vi.fn(async (target: { path: string }) => target.path.endsWith('/fleetGroups')
+    ? groupDocs(target.path) : snapshot(target.path));
   const set = vi.fn((target: { path: string }, fields: Fields) => documents.set(target.path, { ...fields }));
   const update = vi.fn((target: { path: string }, fields: Fields) => {
     const current = { ...(documents.get(target.path) ?? {}) };
@@ -446,4 +450,38 @@ it('backfills a shuttle cargo transfer receipt committed without its facilitator
   mock.set.mockClear();
   await expect(transferShuttleCargoCommand.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+/** #645: split the fleet: the holder's part and the other part, each a stored fleet group. */
+function splitParts(parts: readonly Fields[], activeVesselIds: readonly string[], dockShipId: string, shuttleId: string): void {
+  const session = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, fleetPartitionRevision: 1, activeVesselIds: [...activeVesselIds],
+    shuttleDockings: [{ shuttleId, shipId: dockShipId, dockedAt: 'now' }] });
+  for (const part of parts) put(`sessions/s1/fleetGroups/${part.id as string}`, part);
+}
+
+// #645 (craft-part-check review N5): the cargo transfer checks the shuttle's docked host against the
+// holder's own part of a split fleet through the shared part rule, and says so in the crew's words.
+const SHUTTLE_AWAY = 'Your shuttle is docked with another part of the fleet. Use it there once a scout taxi carries you across, or once the fleet rejoins.';
+
+it('refuses, in the crew\'s words, cargo for a shuttle docked with the other part of a split fleet (#645)', async () => {
+  splitParts([
+    { id: 'fleet-1', vesselIds: ['quellon'], memberUids: ['holder', 'owner'] },
+    { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['crew-2'] },
+  ], ['quellon', 'aegis'], 'aegis', 'hummingbird');
+  const session = mock.documents.get('sessions/s1')!;
+  session.shipResources = { ...session.shipResources as Fields,
+    aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 } };
+  await expect(transferShuttleCargoCommand.run(request({ ...command, requestId: 'cross-part' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: SHUTTLE_AWAY });
+  expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('moves cargo for a shuttle docked in the holder\'s own part of a split fleet (#645)', async () => {
+  splitParts([
+    { id: 'fleet-1', vesselIds: ['quellon'], memberUids: ['holder', 'owner'] },
+    { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['crew-2'] },
+  ], ['quellon', 'aegis'], 'quellon', 'hummingbird');
+  await expect(transferShuttleCargoCommand.run(request({ ...command, requestId: 'same-part' })))
+    .resolves.toMatchObject({ status: 'committed', hostShipId: 'quellon' });
 });
