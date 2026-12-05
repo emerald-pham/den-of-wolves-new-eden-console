@@ -6657,3 +6657,26 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, follow-up from the large-text lane): in an 844x390 short landscape view with 200%
+// text the facilitator's starmap instrument strip keeps three columns and its 0.68rem readings, so
+// "Perspective overlay // display only" split as "Perspectiv / e" (Chromium) and "Perspecti / ve"
+// (WebKit). The strip's labels and readings keep whole words at default and 200% text.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at 844x390 with default and 200% text, the facilitator's starmap instrument strip keeps whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const rootFontSize of ['16px', '32px']) {
+        const at = `844x390 root ${rootFontSize}`;
+        await withConsolePage(GM_CONSOLE, SHORT_LANDSCAPE, async (page) => {
+          const strip = page.locator('.gm-console .starmap__instrument-strip').first();
+          await strip.waitFor({state: 'visible', timeout: 15_000});
+          await strip.scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/gm-instrument-strip-${engineName}-844x390-root${parseInt(rootFontSize, 10)}.png`});
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'span, strong', '.gm-console .starmap__instrument-strip'))
+            .map((split) => `${at}: ${shownSplit(split)}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
