@@ -3091,6 +3091,9 @@ body {
   z-index: 1;
   min-height: 100dvh;
   display: grid;
+  /* One column no wider than the page: at 200% text a long control word wraps rather than widening the
+     column past a 320px phone (WebKit sized the implicit column to its min-content; issue 645). */
+  grid-template-columns: minmax(0, 1fr);
   align-content: center;
   width: min(68rem, 100%);
   margin: 0 auto;
@@ -6376,6 +6379,12 @@ body {
 }
 
 .console-workspace__status p { margin: 0; }
+
+/* Issue 645: where a taxi passenger stands is a sentence to read, at the size of the readouts it explains. */
+.console-workspace__status .console-workspace__aboard {
+  flex-basis: 100%;
+  font-size: 0.78rem;
+}
 
 .console-workspace__section {
   padding: 0.75rem;

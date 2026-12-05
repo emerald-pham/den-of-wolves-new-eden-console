@@ -72,7 +72,7 @@ export default function FleetRoleConsoleTemplate<Page extends string>({
       {...navigation}
     >
       <div className="console-workspace__status">
-        {visited && <p role="status">
+        {visited && <p className="console-workspace__aboard" role="status">
           You are aboard the {visited.ship.name}. The {shipName} is in another part of the fleet, so its fuel and
           {' '}damage are unavailable here.
         </p>}
