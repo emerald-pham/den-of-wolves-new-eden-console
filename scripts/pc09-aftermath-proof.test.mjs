@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { finalizationAudienceThreatCounts, fighterCapacitySlotsAvailable, fighterBuildCapacityBlocker,
+import { attackDiceMisses, finalizationAudienceThreatCounts, fighterCapacitySlotsAvailable, fighterBuildCapacityBlocker,
   normalizeFinalizationReceipt, onlyDicePreconditionsMissing } from './pc09-aftermath-proof.mjs';
 
 test('authenticated finalization comparison equates omitted and empty optional result collections', () => {
@@ -61,4 +61,34 @@ test('a blocked aftermath is a dice miss only when every blocker is an attack-di
   assert.equal(onlyDicePreconditionsMissing(blocked([])), false);
   assert.equal(onlyDicePreconditionsMissing(Object.assign(new Error('other'), { blockers: [dice] })), false);
   assert.equal(onlyDicePreconditionsMissing(undefined), false);
+});
+
+// Rows as the server's fleet damage receipt records them.
+const row = (target, amount, { casualties = 0, destroyed = false, survivorsLost = 0 } = {}) => ({
+  target, amount, state: { destroyed },
+  draws: Array.from({ length: Math.max(1, casualties) }, (_, index) => ({ casualty: index < casualties })),
+  populationBefore: 10, population: 10 - survivorsLost,
+});
+
+test('attack dice that leave every branch an outcome miss none of them', () => {
+  const rows = [row('aegis', 4, { casualties: 1, survivorsLost: 1 }), row('dione', 3, { casualties: 1 })];
+  const sessionBefore = { shipDamage: { aegis: { destroyed: false, damagedSystemIds: ['construction-bay'] } } };
+  assert.deepEqual(attackDiceMisses({ rows, sessionBefore, damageTotal: 7 }), []);
+});
+
+test('attack dice that leave no qualifying outcome name each branch they starve, and nothing else', () => {
+  const rows = [row('aegis', 2, { casualties: 1 }), row('dione', 5, { destroyed: true, casualties: 2, survivorsLost: 3 })];
+  const sessionBefore = { shipDamage: { aegis: { destroyed: false, damagedSystemIds: [] },
+    dione: { destroyed: true, damagedSystemIds: ['reactor'] } } };
+  // Dione's destroyed crew still changed a survivor count, so Press has its outcome.
+  assert.deepEqual(attackDiceMisses({ rows, sessionBefore, damageTotal: 7 }),
+    ['doctor', 'macaw-scrap', 'boa-scrap', 'macaw-repair']);
+  assert.deepEqual(attackDiceMisses({ rows: [], sessionBefore: {}, damageTotal: 0 }),
+    ['doctor', 'warrior-salvage', 'macaw-scrap', 'boa-scrap', 'macaw-repair', 'press-publication']);
+});
+
+test('one ship with three damage is a Macaw Scrap outcome but not a second, distinct Boa one', () => {
+  const rows = [row('aegis', 3, { casualties: 1, survivorsLost: 1 }), row('dione', 1, { casualties: 1 })];
+  const sessionBefore = { shipDamage: { aegis: { destroyed: false, damagedSystemIds: ['reactor'] } } };
+  assert.deepEqual(attackDiceMisses({ rows, sessionBefore, damageTotal: 4 }), ['boa-scrap']);
 });
