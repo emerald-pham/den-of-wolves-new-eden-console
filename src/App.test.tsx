@@ -2965,6 +2965,7 @@ describe('App', () => {
   // no claim of the Press for the server to refuse.
   it('shows a held late joiner on the Press shuttle alias the same closed Press card', async () => {
     const heldReason = 'Press opens once the facilitator places you in your part of the fleet.';
+    vi.mocked(selectConsoleRole).mockClear();
     window.location.hash = '#/shuttles/snn-press-shuttle';
     useSessionStore.getState().setIdentity({
       ...session, phase: 'active', pressEnabled: true, fleetPartitionRevision: 2,
