@@ -305,3 +305,63 @@ it.each(SHIPS.filter(ship => ship.maintenance))('keeps the complete $name mainte
     expect(jump.getByText('Condition', { selector: 'dt' })).toBeVisible();
   }
 });
+
+// #645 (aboard ship, item 1): a scout taxi carried the member to the Shepherd's part, and their own ship is in
+// the other part. The console's telemetry names the ship they are aboard and its coordinates, and marks the
+// readings of their own ship, which their part does not hold, as unavailable, instead of reading 0000 and
+// printed defaults.
+describe('a taxi passenger\'s console telemetry (#645)', () => {
+  const aboardShepherd = {
+    groupId: 'fleet-2', fleetGroupVesselIds: ['shepherd'], shipId: 'shepherd', currentCoordinate: '1413',
+    knownCoordinates: ['0000', '1413'], knownSystems: {}, pursuitDistance: 1, navigationLogs: [], revision: 4,
+  };
+  const reading = (label: string) => screen.getByText(label, { selector: 'dt' }).closest('div')?.querySelector('dd');
+  function seat(roleId: string, playerDiscovery: Record<string, unknown>) {
+    useSessionStore.getState().reset();
+    useSessionStore.getState().setIdentity(
+      { id: 's1', name: 'Table', joinCode: '1234', phase: 'active', ownerUid: 'gm1', createdAt: '', updatedAt: '',
+        activeVesselIds: ['aegis', 'shepherd', 'refinery-124'], fleetPartitionRevision: 2, playerDiscovery } as never,
+      { uid: 'p1', sessionId: 's1', displayName: 'Passenger', role: 'player', seatId: roleId, assignedRoleId: roleId,
+        activeConsoleRoleId: roleId, fleetGroupId: playerDiscovery.groupId as string, connected: true, joinedAt: '' },
+    );
+    useSessionStore.getState().setConnection('offline');
+  }
+  const shipState = (shipId: string): ShipConsoleProjection => ({
+    shipId, currentTurn: 4, galacticCoordinate: '0000', unrest: 0, navigationLogs: { [shipId]: [] }, upgrades: [],
+    consoleLocked: false,
+  });
+
+  it.each([
+    ['aegis', 'wing-commander', 'AEGIS'],
+    ['refinery-124', 'refinery-124-engineer', 'Refinery 124'],
+  ] as const)('names the Shepherd and its coordinates on a %s console whose ship is in another part', (shipId, roleId, name) => {
+    const ship = SHIPS.find(candidate => candidate.id === shipId)!;
+    const role = ship.roles.find(candidate => candidate.id === roleId)!;
+    seat(roleId, aboardShepherd);
+
+    renderWorkspace(<FleetConsoleWorkspace ship={ship} role={role} fuel={0} galacticCoordinate="0000"
+      shipState={shipState(shipId)} />);
+
+    expect(reading('Aboard')).toHaveTextContent('Shepherd');
+    expect(reading('Galactic coordinates')).toHaveTextContent('1413');
+    expect(reading('Fuel in stores')).toHaveTextContent('Unavailable');
+    expect(reading('Damage state')).toHaveTextContent('Unavailable');
+    expect(screen.getByText(`You are aboard the Shepherd. The ${name} is in another part of the fleet, ` +
+      'so its fuel and damage are unavailable here.')).toBeVisible();
+  });
+
+  it('keeps the console ship\'s own readings for its crew aboard it', () => {
+    const ship = SHIPS.find(candidate => candidate.id === 'aegis')!;
+    const role = ship.roles.find(candidate => candidate.id === 'wing-commander')!;
+    seat('wing-commander', { ...aboardShepherd, groupId: 'fleet-1', fleetGroupVesselIds: ['aegis'], shipId: 'aegis' });
+
+    renderWorkspace(<FleetConsoleWorkspace ship={ship} role={role} fuel={0} galacticCoordinate="0000"
+      shipState={{ ...shipState('aegis'), galacticCoordinate: '1413',
+        resources: { ore: 0, fuel: 7, food: 0, water: 0, materials: 0, securityTeams: 0 } }} />);
+
+    expect(screen.queryByText('Aboard', { selector: 'dt' })).not.toBeInTheDocument();
+    expect(reading('Galactic coordinates')).toHaveTextContent('1413');
+    expect(reading('Fuel in stores')).toHaveTextContent('7');
+    expect(screen.queryByText(/You are aboard/)).not.toBeInTheDocument();
+  });
+});
