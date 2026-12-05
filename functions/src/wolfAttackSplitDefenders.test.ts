@@ -725,3 +725,22 @@ it('still answers a caller off the Dione Engineer console with the console refus
   await expect(maliadesLaunch('off-console-maliades-launch', 'other-1')).rejects.toMatchObject(consoleRefusal);
   expect([...testState.documents]).toEqual(saved);
 });
+
+// #645 (risk review S2): the member session shows a reader only their own part's mutiny and closures.
+// An owner in the other part hears the berth refusal from both views, never whether the host is in mutiny.
+it.each([
+  ['P.D.F. Colonel', 'refinery-124', () => {
+    pdfColonelAtTargeting('dione');
+    splitFleet(['refinery-124', ...ATTACKED_SHIPS]);
+  }, () => pdfLaunchView(), () => pdfLaunch('mutiny-away-pdf')],
+  ['Dione Engineer', 'dione', () => {
+    dioneEngineerAtTargeting('refinery-124');
+    splitFleet(['dione', ...ATTACKED_SHIPS]);
+  }, () => maliadesLaunchView(), () => maliadesLaunch('mutiny-away-maliades')],
+] as const)('tells a %s in the other part only that they are away, not that their host is in mutiny (#645)',
+  async (_owner, hostId, arrange, view, launch) => {
+    arrange();
+    put('sessions/s1', { ...read('sessions/s1'), shipUnrest: { [hostId]: 8 } });
+    await expect(launch()).rejects.toMatchObject(AWAY_FROM_HOST);
+    await expect(view()).rejects.toMatchObject(AWAY_FROM_HOST);
+  });
