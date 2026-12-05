@@ -89,7 +89,7 @@ const VIEWS = [
     route: `#/union/roles/${UNION_ROLE}`, header: header({ fleetPartitionRevision: undefined }),
     me: member({ fleetGroupId: 'fleet-1', assignedRoleId: UNION_ROLE, seatId: UNION_ROLE, activeConsoleRoleId: UNION_ROLE }),
     discovery: fleetOneProjection },
-  { name: 'press-undocked', kind: 'dradis', copy: PRESS_UNDOCKED_COPY, back: 'Back to stations', route: '#/press',
+  { name: 'press-undocked', kind: 'dradis', copy: PRESS_UNDOCKED_COPY, back: 'Back to Independent Stations', route: '#/press',
     header: header({ fleetPartitionRevision: undefined, pressClaimed: true, shuttleDockings: [] }),
     me: member({ fleetGroupId: 'fleet-1', assignedRoleId: null, seatId: 'press-officer', activeConsoleRoleId: 'press-officer' }),
     discovery: fleetOneProjection },
@@ -100,8 +100,23 @@ const VIEWS = [
 ];
 
 async function layoutProblems(page) {
-  return page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1
-    ? [`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`] : []);
+  return page.evaluate(() => {
+    if (document.documentElement.scrollWidth <= innerWidth + 1) return [];
+    // Name the deepest unclipped elements past the right edge, so an overflow can be traced to its source.
+    const clipped = (element) => {
+      for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        if (['hidden', 'clip'].includes(getComputedStyle(parent).overflowX)) return true;
+      }
+      return false;
+    };
+    const past = [...document.querySelectorAll('body *')].filter((element) => {
+      const box = element.getBoundingClientRect();
+      return box.width > 0 && box.right > innerWidth + 1 && !clipped(element) &&
+        ![...element.children].some((child) => child.getBoundingClientRect().right > innerWidth + 1);
+    }).slice(0, 4).map((element) => `${element.tagName.toLowerCase()}.${[...element.classList].join('.')}` +
+      ` right ${Math.round(element.getBoundingClientRect().right)}`);
+    return [`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px (${past.join('; ')})`];
+  });
 }
 
 async function openView(browser, appUrl, viewport, text, view) {
@@ -367,9 +382,11 @@ async function main() {
     browser = ENGINE === 'webkit' ? await webkit.launch({ headless: true,
       ...(process.env.PROMPT_645_WEBKIT_EXECUTABLE ? { executablePath: process.env.PROMPT_645_WEBKIT_EXECUTABLE } : {}) })
       : await chromium.launch({ headless: true, args: ['--font-render-hinting=none'] });
+    // PROMPT_645_ONLY=view[,view] narrows a diagnostic rerun; a recorded run leaves it unset.
+    const only = process.env.PROMPT_645_ONLY?.split(',').filter(Boolean);
     for (const viewport of VIEWPORTS) {
       for (const text of TEXT_SIZES) {
-        for (const view of VIEWS) {
+        for (const view of VIEWS.filter((candidate) => !only || only.includes(candidate.name))) {
           const label = `${ENGINE} ${viewport.name} ${viewport.width}x${viewport.height} ${text.name} ${view.name}`;
           const { context, page, pageErrors } = await openView(browser, appUrl, viewport, text, view);
           try {
