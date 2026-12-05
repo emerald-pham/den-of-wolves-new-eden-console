@@ -732,7 +732,7 @@ try {
     const beforeScrap = current.shipResources.capybara.scrap;
     await exactRetry(macaw, 'repairConsolesFromMacaw', { requestId: randomUUID(),
       expectedControlRevision: current.shuttleControl.macaw.revision,
-      expectedRepairRevision: current.macawRepairs.revision, expectedCycle: attackTurn,
+      expectedRepairRevision: current.macawRepairs?.revision ?? 0, expectedCycle: attackTurn,
       expectedHostShipId: 'aegis', systemIds: ['construction-bay'] });
     const repaired = (await f.session.get()).data();
     assert.equal(repaired.shipResources.capybara.scrap, beforeScrap - 1);
