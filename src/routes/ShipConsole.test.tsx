@@ -3129,4 +3129,16 @@ describe('a taxi passenger\'s ship console shell (#645 round 2)', () => {
     expect(alert).not.toHaveTextContent('STANDING BY');
     for (const button of within(alert).getAllByRole('button')) expect(button).toBeDisabled();
   });
+
+  // #645 round 4: the route rendered the Maliades launch for the Dione Engineer wherever they stood, and the panel
+  // always asked the server for the launch view, so a passenger got a launch button the server refuses.
+  it('gives a passenger Dione Engineer no Maliades launch read or live launch, and says why', async () => {
+    seatPassenger('dione', 'dione-engineer');
+
+    const control = screen.getByRole('region', { name: 'Maliades launch control' });
+    expect(control).toHaveTextContent(`Launch unavailable ${awayFrom('Dione')}`);
+    expect(within(control).getByRole('button', { name: 'Launch Maliades' })).toBeDisabled();
+    await act(async () => { await Promise.resolve(); });
+    expect(getDioneMaliadesLaunch).not.toHaveBeenCalled();
+  });
 });

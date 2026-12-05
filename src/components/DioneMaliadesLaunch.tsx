@@ -4,6 +4,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { DioneMaliadesLaunchView } from '@/types/game';
 import './DioneMaliadesLaunch.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { useLaunchAwayFromHost } from '@/lib/passengerBerth';
 
 function statusCopy(view: DioneMaliadesLaunchView | null): string {
   if (!view) return 'Checking battle-table authority…';
@@ -22,18 +23,20 @@ export interface DioneMaliadesLaunchPanelViewProps {
   readonly writable: boolean;
   readonly pending?: boolean;
   readonly error?: string | null;
+  /** Where the launch stands while the Engineer is not aboard the Dione; it replaces the launch status. */
+  readonly blocker?: string | null;
   readonly onLaunch: (view: DioneMaliadesLaunchView) => void;
   readonly onPass: (view: DioneMaliadesLaunchView) => void;
 }
 
 export function DioneMaliadesLaunchPanelView({
-  view, writable, pending = false, error, onLaunch, onPass,
+  view, writable, pending = false, error, blocker, onLaunch, onPass,
 }: DioneMaliadesLaunchPanelViewProps) {
   return (
     <section className="cic-frame dione-maliades-launch" aria-label="Maliades launch control">
       <p className="ship-resources__eyebrow">Wolf attack // Dione Fighter Bay</p>
       <h2>Maliades launch</h2>
-      <p aria-live="polite">{statusCopy(view)}</p>
+      <p aria-live="polite">{blocker ?? statusCopy(view)}</p>
       {error && <p role="alert">{error}</p>}
       <div className="dione-maliades-launch__actions">
         <button className="cic-action-button" type="button"
@@ -56,9 +59,11 @@ export default function DioneMaliadesLaunch({ writable }: { writable: boolean })
   const [view, setView] = useState<DioneMaliadesLaunchView | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // #645 round 4: the launch is ordered only from aboard the Dione, so no launch view is read from elsewhere.
+  const away = useLaunchAwayFromHost('dione', 'Dione');
 
   const refresh = useCallback(async () => {
-    if (!session || connection !== 'live') return;
+    if (!session || connection !== 'live' || away) return;
     try {
       const next = await getDioneMaliadesLaunch();
       setView(next);
@@ -66,14 +71,14 @@ export default function DioneMaliadesLaunch({ writable }: { writable: boolean })
     } catch (cause) {
       setError(caughtErrorMessage(cause, 'Maliades launch authority is unavailable.'));
     }
-  }, [connection, session]);
+  }, [away, connection, session]);
 
   useEffect(() => {
     void refresh();
   }, [refresh, session?.currentTurn, session?.turnPhase?.airspace.state]);
 
   async function launch(): Promise<void> {
-    if (!view?.eligible) return;
+    if (away || !view?.eligible) return;
     setPending(true);
     setError(null);
     try {
@@ -87,7 +92,7 @@ export default function DioneMaliadesLaunch({ writable }: { writable: boolean })
   }
 
   async function pass(): Promise<void> {
-    if (!view?.eligible) return;
+    if (away || !view?.eligible) return;
     setPending(true);
     setError(null);
     try {
@@ -101,6 +106,7 @@ export default function DioneMaliadesLaunch({ writable }: { writable: boolean })
     }
   }
 
-  return <DioneMaliadesLaunchPanelView view={view} writable={writable} pending={pending} error={error}
+  return <DioneMaliadesLaunchPanelView view={away ? null : view} writable={writable && !away} pending={pending}
+    error={away ? null : error} blocker={away ? `Launch unavailable ${away}` : null}
     onLaunch={() => void launch()} onPass={() => void pass()} />;
 }
