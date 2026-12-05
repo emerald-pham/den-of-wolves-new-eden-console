@@ -15,6 +15,8 @@
 //   are unavailable aboard the Shepherd; and no role card's content reaches past its card in any layout,
 //   including the two-column desktop role select at 200% text.
 // Round 3: an elected President in a part without the Dione keeps the office's record and visit on #/president.
+// Round 4: the fighter launch panels follow the owner's berth: a Dione Engineer in another part and a P.D.F.
+//   Colonel taxied to the Shepherd in the Refinery 124's own part see a disabled launch that says where it stands.
 //
 // Readings are compared by their text content: the cards set them in capitals with CSS.
 //
@@ -130,6 +132,21 @@ const VIEWS = [
       activeVesselIds: ['aegis', 'dione', 'icebreaker'], shipUnrest: { icebreaker: 2 } }),
     me: passenger('icebreaker', 'icebreaker-captain'),
     discovery: { ...shepherdBerth, fleetGroupVesselIds: ['icebreaker'], shipId: 'icebreaker' } },
+  // Round 4: the Maliades launch for a Dione Engineer aboard the Shepherd, in another part.
+  { name: 'passenger-dione-engineer-launch', kind: 'launch', route: '#/ships/dione/roles/dione-engineer',
+    header: header({ activeRoleIds: ['admiral', 'dione-engineer', 'shepherd-captain'],
+      activeVesselIds: ['aegis', 'dione', 'shepherd'] }),
+    me: passenger('dione', 'dione-engineer'), discovery: shepherdBerth, plot: shepherdPartPlot,
+    control: 'Maliades launch control', button: 'Launch Maliades', expected: `Launch unavailable ${away('Dione')}` },
+  // Round 4: the P.D.F. Colonel taxied to the Shepherd in the Refinery 124's own part.
+  { name: 'taxi-pdf-colonel-launch', kind: 'launch', route: '#/ships/refinery-124/roles/refinery-124-pdf-colonel',
+    header: header({ activeRoleIds: ['admiral', 'refinery-124-pdf-colonel', 'shepherd-captain'] }),
+    me: member({ fleetGroupId: 'fleet-1', assignedRoleId: 'refinery-124-pdf-colonel', seatId: 'refinery-124-pdf-colonel',
+      activeConsoleRoleId: 'refinery-124-pdf-colonel' }),
+    discovery: { ...fleetOne, fleetGroupVesselIds: ['aegis', 'refinery-124', 'shepherd'], shipId: 'shepherd',
+      currentCoordinate: '0000' },
+    control: 'PDF Escort Wing launch control', button: 'Launch PDF Escort Wing',
+    expected: 'Launch unavailable aboard the Shepherd // the launch is ordered from aboard the Refinery 124' },
   { name: 'ship-role-select', kind: 'role-select', route: '#/ships/aegis/roles',
     header: header({ fleetPartitionRevision: undefined }), me: member({ fleetGroupId: 'fleet-1', assignedRoleId: null,
       seatId: null, activeConsoleRoleId: null }), discovery: fleetOne },
@@ -408,6 +425,24 @@ async function checkPresident(page, label) {
   return { recordEnabled: true };
 }
 
+async function checkLaunch(page, label, view) {
+  const control = page.getByLabel(view.control, { exact: true }).first();
+  await control.waitFor({ state: 'attached', timeout: 15_000 });
+  await control.scrollIntoViewIfNeeded();
+  const problems = [];
+  const text = ((await control.textContent()) ?? '').replace(/\s+/g, ' ');
+  if (!text.includes(view.expected)) problems.push(`the launch control reads "${text.trim()}"`);
+  const button = control.getByRole('button', { name: view.button });
+  if (!(await button.isDisabled())) problems.push('the launch button is enabled');
+  const line = control.getByText(view.expected).first();
+  const size = await fontSize(line);
+  if (size < 12) problems.push(`the launch line is ${size}px`);
+  await control.screenshot({ path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-launch.png`) });
+  if (problems.length > 0) throw new Error(`${label}: ${problems.join('; ')}.`);
+  await focusable(page, page.locator('.ship-console__back').first(), label, 'Back');
+  return { launchLine: view.expected, size };
+}
+
 async function checkRoleSelect(page, label) {
   await page.locator('.ship-role-select__intro').waitFor({ state: 'visible', timeout: 15_000 });
   await focusable(page, page.locator('.ship-role-select__intro .session-mode__back').first(), label, 'Back');
@@ -445,6 +480,7 @@ async function main() {
                   : view.kind === 'wing' ? await checkWing(page, label)
                     : view.kind === 'shuttle' ? await checkShuttle(page, label)
                       : view.kind === 'president' ? await checkPresident(page, label)
+                      : view.kind === 'launch' ? await checkLaunch(page, label, view)
                       : await checkRoleSelect(page, label);
             await page.evaluate(() => window.scrollTo(0, 0));
             await page.screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-${view.name}-${viewport.name}-${text.name}.png`) });
