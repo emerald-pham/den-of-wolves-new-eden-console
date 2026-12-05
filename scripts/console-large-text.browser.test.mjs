@@ -3098,8 +3098,10 @@ const LIVE_STATE_HELPERS = `window.__liveState = {
     for (const fiber of this.fibers()) { if (typeof fiber.type !== 'function') continue;
       for (const hook of this.stateHooks(fiber)) { const state = hook.queue.lastRenderedState;
         if (state && typeof state === 'object' && 'wolfAttackState' in state && 'arrestPosseCalculationGeneration' in state) {
-          if (state.wolfAttackState !== value.wolfAttackState || state.status !== 'live') hook.queue.dispatch({...state, status: 'live',
+          if (state.wolfAttackState !== value.wolfAttackState || state.status !== 'live'
+            || (value.instances && state.instances !== value.instances)) hook.queue.dispatch({...state, status: 'live',
             loading: false, wolfAttackState: value.wolfAttackState, allPlayers: value.allPlayers ?? state.allPlayers,
+            ...(value.instances ? {instances: value.instances} : {}),
             connectedPlayers: (value.allPlayers ?? []).filter((player) => player.connected)});
           return true; } } }
     return false;
@@ -5241,6 +5243,29 @@ for (const engineName of ['chromium', 'webkit']) {
   engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, the facilitator's AEGIS weapons line keeps whole words (#617)`,
     async () => {
       const problems = await gmPhoneTextProblems(engineName, GM_WEAPONS, 'section[aria-label="AEGIS weapons at each range"]');
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// S2 and P1: the GM instances module. A lane nobody holds offers Pick up; the facilitator holding
+// both lanes, with a second GM joined, offers Share, Hand off and Drop for each. At 200% text on 320
+// and 390 px phones "Pick up main facilitator" split "FACILI / TATOR", as its siblings and the card's
+// lane labels did.
+const gmInstance = (id, name, deviceLabel, responsibilities) => ({id, sessionId: 'console-text',
+  uid: id === 'bridge' ? UID : `gm-${id}`, name, deviceLabel, claimedAt: STAMP, responsibilities});
+const gmInstancesScene = (name, instances) => gmState(name, [], {live: {feed: {wolfAttackState: null,
+  allPlayers: LONG_NAME_PLAYERS, instances}, states: [SABOTAGE_ALERTS_READY]}});
+const GM_PICKUP = gmInstancesScene('gm-pickup', [gmInstance('bridge', 'Bridge', 'Tablet // Facilitator table', ['assistant'])]);
+const GM_LANES = gmInstancesScene('gm-lanes', [gmInstance('bridge', 'Bridge', 'Tablet // Facilitator table', ['main', 'assistant']),
+  gmInstance('tablet', 'Assistant facilitator Featherstonehaugh', 'Phone // Back of the room', [])]);
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, this GM's card and its Pick up, Share, Hand off and Drop buttons keep whole words (#617)`,
+    async () => {
+      const problems = [
+        ...await gmPhoneTextProblems(engineName, GM_PICKUP, '.gm-instance:first-child'),
+        ...await gmPhoneTextProblems(engineName, GM_LANES, '.gm-instance:first-child'),
+      ];
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
