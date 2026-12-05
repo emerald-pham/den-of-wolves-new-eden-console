@@ -54,6 +54,8 @@ interface Props {
   readonly canLeave: boolean;
   readonly docking?: ShuttleDocking | undefined;
   readonly fuelled?: boolean;
+  /** #645 round 2: where a taxi passenger stands when the session holds none of this craft's state. */
+  readonly away?: string | undefined;
   readonly control?: ShuttleControlEntry | undefined;
   /** Static UI review data. When set, all live shuttle tools stay unmounted. */
   readonly controlPreview?: ShuttleControlPreviewSnapshot | undefined;
@@ -86,6 +88,7 @@ export default function ShuttleConsoleTemplate({
   canLeave,
   docking,
   fuelled = false,
+  away,
   control,
   controlPreview,
   permissionedDismantling,
@@ -94,7 +97,7 @@ export default function ShuttleConsoleTemplate({
 }: Props) {
   const instrumentsRail = useScrollableTabStop<HTMLElement>();
   const host = SHIPS.find((ship) => ship.id === docking?.shipId);
-  const location = docking ? `Docked // ${host?.name ?? docking.shipId}` : 'In transit';
+  const location = away ? `Unavailable ${away}` : docking ? `Docked // ${host?.name ?? docking.shipId}` : 'In transit';
   const workspaceCapabilities = controlPreview ? [] : shuttle.capabilities.filter(capability => SHUTTLE_CAPABILITIES[capability].placement === 'workspace');
   const instrumentCapabilities = controlPreview ? [] : shuttle.capabilities.filter(capability => SHUTTLE_CAPABILITIES[capability].placement === 'instruments');
   const scoutEntitlementId = scoutEntitlementForShuttle(shuttle.id);
@@ -139,7 +142,7 @@ export default function ShuttleConsoleTemplate({
           className="shuttle-console__workspace"
           telemetry={<>
             <div><dt>Shuttle location</dt><dd>{location}</dd></div>
-            <div><dt>Fuel state</dt><dd>{fuelled ? 'Fuelled this cycle' : 'Unfuelled'}</dd></div>
+            <div><dt>Fuel state</dt><dd>{away ? `Unavailable ${away}` : fuelled ? 'Fuelled this cycle' : 'Unfuelled'}</dd></div>
             {shuttle.cargoTransfer && <div><dt>Cargo transfer</dt><dd>{shuttle.cargoTransfer}</dd></div>}
           </>}>
           <div className="console-workspace__status">
@@ -199,7 +202,7 @@ export default function ShuttleConsoleTemplate({
             <AllyRepairPanel control={control} docking={docking} fuelled={fuelled} />}
           {!controlPreview && shuttle.id === 'maliades' && control &&
             <MaliadesPanel control={control} docking={docking} fuelled={fuelled} />}
-          {!controlPreview && shuttle.id === 'highwall' && <HighwallMining control={control} docking={docking} fuelled={fuelled} />}
+          {!controlPreview && shuttle.id === 'highwall' && <HighwallMining control={control} docking={docking} fuelled={fuelled} away={away} />}
           {!controlPreview && shuttle.id === 'hummingbird' && <HummingbirdHarvest docking={docking} fuelled={fuelled} />}
         </RoleConsoleTemplate>
       </section>

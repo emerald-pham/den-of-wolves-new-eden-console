@@ -117,7 +117,9 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
   const maintenancePhaseBlocked = session?.turnPhase !== undefined &&
     phaseForSession(session)?.airspace.state !== 'restricted';
   const maintenanceRollbackHelpId = `${shipId}-maintenance-rollback-phase-help`;
-  const blocked = !access.writable || pending || !session || !me || connection !== 'live' || awaitingMaintenanceStart;
+  // #645 round 2: no maintenance step runs on a ship in another part, and the server refuses one from there.
+  const blocked = Boolean(visited) || !access.writable || pending || !session || !me || connection !== 'live' ||
+    awaitingMaintenanceStart;
   const disabled = (at: number) => blocked || step !== at ||
     (at === 0 && cycle?.turn === currentTurn) || (damage?.destroyed === true && at !== 7) ||
     (shipId === 'aegis' && at === 7 && cycle?.results['7'] !== undefined);
@@ -134,7 +136,8 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
   const population = shipState?.population ?? session?.shipSurvivors?.[shipId] ?? ship?.initialSurvivors;
   const populationOffTrack =
     !isSupportedShipPopulation(shipId, population);
-  const activeRations = !populationOffTrack
+  // A passenger's session holds no survivor count for this ship: the printed schedule, with no live band.
+  const activeRations = !populationOffTrack && !visited
     ? shipRationSchedule(shipId, population)
     : undefined;
   const schedule = activeRations
@@ -231,6 +234,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
           setConfirmBegin(false);
           void execute('begin');
         }}>{confirmBegin ? 'ARE YOU SURE?' : `Begin Maintenance Cycle: Cycle ${currentTurn}`}</button>
+      {visited && <p role="status">Maintenance unavailable {awayFromConsoleShip(visited, name)}</p>}
       {awaitingMaintenanceStart && <p role="status">Maintenance begins on Cycle 1</p>}
       {cycle?.results['0'] && <p role="status">{cycle.results['0']}</p>}
       {error && <p role="alert">{error}</p>}
@@ -263,7 +267,8 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
             {step === 4 && <button aria-describedby={`${id}-riot-help`} className="cic-action-button" disabled={disabled(4)} onClick={() => void execute('riot')}>Run riot check</button>}
             {step === 4 && cycle?.unrestRolls && <VipHostMaintenanceRerollControl
               shipId={shipId} shipLabel={name} cycle={currentTurn} maintenanceCycle={cycle}
-              canUseGrant={access.writable && connection === 'live'}
+              canUseGrant={!visited && access.writable && connection === 'live'}
+              away={visited ? awayFromConsoleShip(visited, name) : undefined}
               {...(access.roleId ? { consoleRoleId: access.roleId } : {})} />}
             {step === 5 && <p>Charge consoles with the reactor, then resolve the consoles marked 5 when charged.</p>}
             <div className="aegis-system-grid">{systems.filter(system => system.timing === step).map(system => <Fragment key={system.id}>
@@ -383,7 +388,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
                   Refuelling unavailable // {bay.name} is damaged. Continue maintenance without refuelling.
                 </p>}</Fragment>;
               })}
-              {!docked.length && <p>No shuttles docked.</p>}
+              {!docked.length && !visited && <p>No shuttles docked.</p>}
               <button className="cic-action-button" onClick={() => void execute('bays', { refuels })}>Proceed with refuelling</button>
             </fieldset>}
             {cycle?.results[String(step)] && <p role="status">{cycle.results[String(step)]}</p>}

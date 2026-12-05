@@ -11,6 +11,10 @@
 // N4: a held late joiner on the Press shuttle alias sees the closed Press card, as on #/press.
 // N8: at 320 px with 200 % text, nothing in a session-mode panel (the held Press card, the ship role select
 //   header) reaches past the panel's edge.
+// Round 2: a passenger's Wing Commander fighter wing cards and their Pallas shuttle console say their readings
+//   are unavailable aboard the Shepherd; and no role card's content reaches past its card in any layout,
+//   including the two-column desktop role select at 200% text.
+// Round 3: an elected President in a part without the Dione keeps the office's record and visit on #/president.
 //
 // Readings are compared by their text content: the cards set them in capitals with CSS.
 //
@@ -113,6 +117,19 @@ const VIEWS = [
   { name: 'held-joiner-press', kind: 'held', route: '#/press',
     header: header({ broadcastAudience: { vesselIds: [] } }), me: heldJoiner,
     discovery: { groupId: 'fleet-1', knownCoordinates: [], knownSystems: {}, pursuitDistance: 0, navigationLogs: [], revision: 4 } },
+  { name: 'passenger-wing-commander', kind: 'wing', route: '#/ships/aegis/roles/wing-commander', header: header(),
+    me: passenger('aegis', 'wing-commander'), discovery: shepherdBerth, plot: shepherdPartPlot },
+  // The member session names none of the AEGIS part's craft or dockings for a reader in the Shepherd's part.
+  { name: 'passenger-pallas-shuttle', kind: 'shuttle', route: '#/shuttles/pallas',
+    header: header({ activeRoleIds: ['admiral', 'executive-officer', 'shepherd-captain'], shuttleDockings: [],
+      shuttleVisitLog: [], memberSessionScope: { groupId: 'fleet-2', vesselIds: ['shepherd'], craftIds: [] } }),
+    me: passenger('aegis', 'executive-officer'), discovery: shepherdBerth, plot: shepherdPartPlot },
+  // Round 3: an elected President on their own Icebreaker, in a part without the Dione, keeps the office (#649).
+  { name: 'elected-president-office', kind: 'president', route: '#/president',
+    header: header({ currentMemberIsPresident: true, activeRoleIds: ['admiral', 'icebreaker-captain', 'dione-captain'],
+      activeVesselIds: ['aegis', 'dione', 'icebreaker'], shipUnrest: { icebreaker: 2 } }),
+    me: passenger('icebreaker', 'icebreaker-captain'),
+    discovery: { ...shepherdBerth, fleetGroupVesselIds: ['icebreaker'], shipId: 'icebreaker' } },
   { name: 'ship-role-select', kind: 'role-select', route: '#/ships/aegis/roles',
     header: header({ fleetPartitionRevision: undefined }), me: member({ fleetGroupId: 'fleet-1', assignedRoleId: null,
       seatId: null, activeConsoleRoleId: null }), discovery: fleetOne },
@@ -125,10 +142,9 @@ async function layoutProblems(page) {
       problems.push(`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`);
     }
     // N8: nothing inside a session-mode panel, or inside one of its role cards, reaches past that box's edges.
-    // Role cards are measured in the one-column layout below 960 px that this lane changed. The two-column
-    // desktop panel at 200% text already sets WING COMMANDER past its card on fe4028f8c (40 px Chromium, 46 px
-    // WebKit); that is recorded as a follow-up in the handback, not this lane's change.
-    const boxes = innerWidth < 960 ? '.session-mode__panel, .session-mode__panel .role-card' : '.session-mode__panel';
+    // Round 2: role cards are measured in every layout, the two-column desktop panel included (at 200% text it
+    // set WING COMMANDER 40 px past its card in Chromium and 46 px in WebKit, on base fe4028f8c too).
+    const boxes = '.session-mode__panel, .session-mode__panel .role-card';
     for (const panel of document.querySelectorAll(boxes)) {
       const box = panel.getBoundingClientRect();
       const past = [...panel.querySelectorAll('*')].filter((element) => {
@@ -324,6 +340,74 @@ async function checkHeldPress(page, label) {
   return { reasonText, size };
 }
 
+async function checkWing(page, label) {
+  const expected = `Unavailable ${away('AEGIS')}`;
+  const problems = [];
+  const statuses = [];
+  const sizes = [];
+  for (const name of ['Fighter Wing Alpha', 'Fighter Wing Bravo']) {
+    const card = page.locator('article', { has: page.getByRole('heading', { name }) }).first();
+    await card.waitFor({ state: 'visible', timeout: 15_000 });
+    const status = ((await card.getByRole('status').first().textContent()) ?? '').replace(/\s+/g, ' ').trim();
+    statuses.push(status);
+    if (status !== expected) problems.push(`${name} status reads "${status}"`);
+    const text = ((await card.textContent()) ?? '').replace(/\s+/g, ' ');
+    if (!text.includes(`Build unavailable ${away('AEGIS')}`)) problems.push(`${name} has no build notice`);
+    if (/Construction Bay standard|server has not published/.test(text)) problems.push(`${name} reads a printed default`);
+    // The status caption and the card's readings keep the card's existing sizes (0.56rem caption, 0.6rem
+    // readings, the same as a crew member's "Operational"); the reason in readable body type is the build
+    // guidance (0.875rem since c2830964a), measured here. The other sizes are recorded as evidence.
+    const condition = card.locator('.aegis-system__condition dd').first();
+    if (((await condition.textContent()) ?? '').replace(/\s+/g, ' ').trim() !== expected) {
+      problems.push(`${name} condition does not say where the reading stands`);
+    }
+    const guidance = card.getByText(`Build unavailable ${away('AEGIS')}`).first();
+    const size = await fontSize(guidance);
+    if (size < 12) problems.push(`${name} build guidance is ${size}px`);
+    sizes.push({ card: name, guidance: size, condition: await fontSize(condition),
+      caption: await fontSize(card.getByRole('status').first()) });
+  }
+  await page.locator('article', { has: page.getByRole('heading', { name: 'Fighter Wing Alpha' }) }).first()
+    .screenshot({ path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-wing.png`) });
+  if (problems.length > 0) throw new Error(`${label}: ${problems.join('; ')}.`);
+  await focusable(page, page.getByRole('link', { name: /view ship consoles/i }).first(), label, 'View ship consoles');
+  return { statuses, sizes };
+}
+
+async function checkShuttle(page, label) {
+  const expected = `Unavailable ${away('Pallas')}`;
+  const telemetry = page.locator('.console-workspace__telemetry').first();
+  await telemetry.waitFor({ state: 'visible', timeout: 15_000 });
+  const reading = async (name) => ((await telemetry.locator('div', { has: page.locator('dt', { hasText: name }) })
+    .locator('dd').first().textContent()) ?? '').replace(/\s+/g, ' ').trim();
+  const location = await reading('Shuttle location');
+  const fuel = await reading('Fuel state');
+  const problems = [];
+  if (location !== expected) problems.push(`location reads "${location}"`);
+  if (fuel !== expected) problems.push(`fuel reads "${fuel}"`);
+  const size = await fontSize(telemetry.locator('dd').first());
+  if (size < 12) problems.push(`a reading is ${size}px`);
+  await telemetry.screenshot({ path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-telemetry.png`) });
+  if (problems.length > 0) throw new Error(`${label}: ${problems.join('; ')}.`);
+  await focusable(page, page.locator('.ship-console__back').first(), label, 'Back');
+  return { location, fuel, minSize: size };
+}
+
+async function checkPresident(page, label) {
+  const record = page.getByRole('textbox', { name: 'Decision record' });
+  await record.waitFor({ state: 'visible', timeout: 15_000 });
+  const problems = [];
+  const office = ((await page.locator('main.president-office').textContent()) ?? '').replace(/\s+/g, ' ');
+  if (/unavailable aboard the/.test(office)) problems.push('the office says it is unavailable aboard the Icebreaker');
+  if (!(await record.isEnabled())) problems.push('the decision record is disabled');
+  if (await page.getByRole('combobox', { name: 'Ship to visit' }).count() === 0) problems.push('no visit ship choice');
+  await page.locator('main.president-office').screenshot({
+    path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-office.png`) });
+  if (problems.length > 0) throw new Error(`${label}: ${problems.join('; ')}.`);
+  await focusable(page, page.getByRole('link', { name: 'Back to stations' }).first(), label, 'Back to stations');
+  return { recordEnabled: true };
+}
+
 async function checkRoleSelect(page, label) {
   await page.locator('.ship-role-select__intro').waitFor({ state: 'visible', timeout: 15_000 });
   await focusable(page, page.locator('.ship-role-select__intro .session-mode__back').first(), label, 'Back');
@@ -358,7 +442,10 @@ async function main() {
             const result = view.kind === 'cards' ? await checkCards(page, label, view)
               : view.kind === 'contact' ? await checkContact(page, label, view)
                 : view.kind === 'held' ? await checkHeldPress(page, label)
-                  : await checkRoleSelect(page, label);
+                  : view.kind === 'wing' ? await checkWing(page, label)
+                    : view.kind === 'shuttle' ? await checkShuttle(page, label)
+                      : view.kind === 'president' ? await checkPresident(page, label)
+                      : await checkRoleSelect(page, label);
             await page.evaluate(() => window.scrollTo(0, 0));
             await page.screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-${view.name}-${viewport.name}-${text.name}.png`) });
             const problems = await layoutProblems(page);

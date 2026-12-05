@@ -1,0 +1,34 @@
+import { shipDisplayName, type ShipNameId } from '@/data/shipNames';
+import { useSessionStore } from '@/store/useSessionStore';
+import type { Player, PlayerDiscoveryProjection } from '@/types/game';
+
+/**
+ * #645 SP-O2: a taxi passenger's own ship is in another part of the fleet. The server names the ship
+ * they are aboard (their berth) in their own discovery projection. It is only that ship when the projection is
+ * for the member's own part, names a full ship of that part, and that part does not hold the console's own ship.
+ * Kept free of the vessel definitions (and their flag images) so a light control can use it.
+ */
+export function visitedBerthId(
+  me: Pick<Player, 'role' | 'fleetGroupId'> | null | undefined,
+  discovery: PlayerDiscoveryProjection | undefined,
+  consoleShipId: string | undefined,
+): ShipNameId | undefined {
+  if (me?.role !== 'player' || !me.fleetGroupId || !consoleShipId || discovery?.groupId !== me.fleetGroupId ||
+      !discovery.shipId || discovery.shipId === consoleShipId ||
+      discovery.fleetGroupVesselIds?.includes(discovery.shipId) !== true ||
+      discovery.fleetGroupVesselIds.includes(consoleShipId) || !shipDisplayName(discovery.shipId)) return undefined;
+  return discovery.shipId as ShipNameId;
+}
+
+/** Where a reading of the console's ship stands while its reader is aboard the named ship of another part. */
+export function awayFromBerth(berthName: string, consoleShipName: string): string {
+  return `aboard the ${berthName} // shown again when the ${consoleShipName} is in your part of the fleet`;
+}
+
+/** Where the console ship's readings stand for a taxi passenger, or undefined for its crew. */
+export function useAwayFromConsoleShip(consoleShipId: string | undefined, consoleShipName: string): string | undefined {
+  const me = useSessionStore((state) => state.me);
+  const discovery = useSessionStore((state) => state.session?.playerDiscovery);
+  const berth = visitedBerthId(me, discovery, consoleShipId);
+  return berth ? awayFromBerth(shipDisplayName(berth)!, consoleShipName) : undefined;
+}
