@@ -765,7 +765,9 @@ export interface WolfAttackDecisionSummary {
       /** #635: the dice were locked by someone who no longer operates the Battle Sheet. */
       'lock-holder-not-operator' |
       /** #635 (R3-S1): a seated operator who is away or offline still holds the locked dice. */
-      'lock-holder-away';
+      'lock-holder-away' |
+      /** #596: a range with no AEGIS dice waits for the operator to aim the support weapons. */
+      'support-targets-pending';
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
