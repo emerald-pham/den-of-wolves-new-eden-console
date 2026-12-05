@@ -17,6 +17,23 @@ export function fleetPartHeading(partShipIds: readonly string[] | undefined): st
     : `Your part of the fleet: ${fleetPartShipNames(partShipIds)}`;
 }
 
+type FleetGroupPart = { readonly kind: 'whole' } | { readonly kind: 'unknown' }
+  | { readonly kind: 'ships'; readonly shipIds: readonly string[] };
+
+function fleetGroupPart(
+  groupId: string,
+  shipFleetGroupIds: Readonly<Record<string, string>> | undefined,
+  activeVesselIds: readonly string[] | undefined,
+): FleetGroupPart {
+  const inPlay = Object.keys(shipFleetGroupIds ?? {})
+    .filter((shipId) => !activeVesselIds || activeVesselIds.includes(shipId));
+  const part = inPlay.filter((shipId) => shipFleetGroupIds?.[shipId] === groupId);
+  if (part.length === 0) return { kind: 'unknown' };
+  if (part.length === inPlay.length) return { kind: 'whole' };
+  return { kind: 'ships', shipIds: [...SHIPS.map((ship) => ship.id).filter((id) => part.includes(id)),
+    ...part.filter((id) => !SHIPS.some((ship) => ship.id === id))] };
+}
+
 /**
  * The facilitator's name for a fleet group (#617 P6): "Part with AEGIS and Dione" by its ships
  * now, "Whole fleet" when it holds every ship in play, and "Part of the fleet" when no ship in
@@ -27,12 +44,21 @@ export function fleetGroupPartName(
   shipFleetGroupIds: Readonly<Record<string, string>> | undefined,
   activeVesselIds: readonly string[] | undefined,
 ): string {
-  const inPlay = Object.keys(shipFleetGroupIds ?? {})
-    .filter((shipId) => !activeVesselIds || activeVesselIds.includes(shipId));
-  const part = inPlay.filter((shipId) => shipFleetGroupIds?.[shipId] === groupId);
-  if (part.length === 0) return 'Part of the fleet';
-  if (part.length === inPlay.length) return 'Whole fleet';
-  const ordered = [...SHIPS.map((ship) => ship.id).filter((id) => part.includes(id)),
-    ...part.filter((id) => !SHIPS.some((ship) => ship.id === id))];
-  return `Part with ${fleetPartShipNames(ordered)}`;
+  const part = fleetGroupPart(groupId, shipFleetGroupIds, activeVesselIds);
+  if (part.kind === 'unknown') return 'Part of the fleet';
+  return part.kind === 'whole' ? 'Whole fleet' : `Part with ${fleetPartShipNames(part.shipIds)}`;
+}
+
+/**
+ * The same name inside a facilitator sentence (#645): "the part with AEGIS and Dione",
+ * "the whole fleet", or "a part of the fleet" when no ship in play is in it.
+ */
+export function fleetGroupPartPhrase(
+  groupId: string,
+  shipFleetGroupIds: Readonly<Record<string, string>> | undefined,
+  activeVesselIds: readonly string[] | undefined,
+): string {
+  const part = fleetGroupPart(groupId, shipFleetGroupIds, activeVesselIds);
+  if (part.kind === 'unknown') return 'a part of the fleet';
+  return part.kind === 'whole' ? 'the whole fleet' : `the part with ${fleetPartShipNames(part.shipIds)}`;
 }
