@@ -38335,11 +38335,12 @@ export const getDioneMaliadesLaunch = onCall<{ sessionId?: unknown }>(async requ
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   requireDioneEngineer(player);
-  requireActiveGameplayPhase(session);
-  requireUsableShip(session, 'dione');
   // #645: as the pass does, only an Engineer aboard the Dione, in the part the attack targets, reads the launch.
+  // Before the host checks (risk review S2): an away owner must not learn the host's mutiny or closure.
   const group = await db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`).get();
   requireWolfFighterLaunchCurrentBerth(player, uid, group, 'maliades', state);
+  requireActiveGameplayPhase(session);
+  requireUsableShip(session, 'dione');
   return dioneMaliadesLaunchView(sessionId, session, state);
 });
 
@@ -38664,11 +38665,12 @@ export const getPdfEscortWingLaunch = onCall<{ sessionId?: unknown }>(async requ
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   requirePdfColonel(player);
-  requireActiveGameplayPhase(session);
-  requireUsableShip(session, 'refinery-124');
   // #645: as the pass does, only a Colonel aboard Refinery 124, in the part the attack targets, reads the launch.
+  // Before the host checks (risk review S2): an away owner must not learn the host's mutiny or closure.
   const group = await db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`).get();
   requireWolfFighterLaunchCurrentBerth(player, uid, group, 'pdf-escort-fighter-wing', attack);
+  requireActiveGameplayPhase(session);
+  requireUsableShip(session, 'refinery-124');
   return pdfEscortWingLaunchView(sessionId, session, attack, wing);
 });
 
