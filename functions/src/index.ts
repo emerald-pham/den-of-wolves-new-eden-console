@@ -29789,6 +29789,8 @@ function wolfAttackDecisionSummary(
   fleetGroupSnapshots: readonly DocumentSnapshot[],
   battleSheetOperator: AegisBattleSheetOperatorRoleId,
   lapsedOperatorUids: ReadonlySet<string> = new Set(),
+  pdfWing?: DocumentSnapshot,
+  boardingLapsedUids: ReadonlySet<string> = lapsedOperatorUids,
 ): Record<string, unknown> | undefined {
   const turn = state.get('turn');
   if (!Number.isSafeInteger(turn) || (turn as number) < 1) return undefined;
@@ -29963,12 +29965,25 @@ function wolfAttackDecisionSummary(
     // release closed, so the facilitator is told who they are and that they are absent.
     const lockHolderAway = locked && !rangeOperators.some((player) => isActiveSessionMember(player)) &&
       (rangeOperators.length > 0 || entitledOperators.length > 0);
+    // #596 (range-wait review N3): with no AEGIS weapon action, the range still waits for the operator at
+    // the console to aim the support weapons their holders used (reconcile's needsExecutiveAssignments).
+    let supportTargetsPending = false;
+    if (status === 'pending' && actionCount === 0 && pdfWing && rangeOperators.length > 0) {
+      try {
+        const inputs = requireWolfRangeState(session, state, currentStep);
+        const bundles = collectWolfRangeChoiceBundles({ session, attack: state, pdfWing, players,
+          fleetGroups: fleetGroupSnapshots, range: currentStep, turn: inputs.turn, inputs });
+        supportTargetsPending = bundles.status === 'ready' &&
+          bundles.actions.some(({ actionId }) => !bundles.actionTargets[actionId]);
+      } catch { /* malformed support state keeps the general reason */ }
+    }
     range = {
       range: currentStep, status,
       actors: (rangeOperators.length === 0 && lockHolderAway ? entitledOperators : rangeOperators).map(actor),
       ...(actionCount === undefined ? {} : { actionCount }),
       ...(selectedActionCount === undefined ? {} : { selectedActionCount }),
-      ...(status === 'pending' && actionCount === 0 ? { reason: 'automatic-progress-pending' } : {}),
+      ...(status === 'pending' && actionCount === 0
+        ? { reason: supportTargetsPending ? 'support-targets-pending' : 'automatic-progress-pending' } : {}),
       ...(status === 'pending' && actionCount !== undefined && actionCount > 0 && rangeOperators.length === 0
         ? { reason: executiveOfficerRoleConfigured ? noCurrentOperator : noConfiguredOperator } : {}),
       ...(lockHolderGone ? { reason: 'lock-holder-not-operator' } : {}),
@@ -31022,7 +31037,7 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     const boardingLapsedUids = state.get('currentStep') === 'boarding'
       ? await readWolfBoardingLapsedUids(tx, sessionId, players.docs, battleSheetOperator) : lapsedOperatorUids;
     const decisionSummary = wolfAttackDecisionSummary(session, state, players.docs, fleetGroups.docs, battleSheetOperator,
-      lapsedOperatorUids);
+      lapsedOperatorUids, pdfWing, boardingLapsedUids);
     const summaryChanged = decisionSummary && JSON.stringify(state.get('decisionSummary')) !== JSON.stringify(decisionSummary);
     // Boarding can still read the current casualty alert audience. Defer this
     // projection write until those reads finish, preserving Firestore ordering.
