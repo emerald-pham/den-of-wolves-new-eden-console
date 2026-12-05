@@ -171,6 +171,8 @@ const TARGETLESS_LAPSE_SOURCES: Readonly<Record<string, readonly [range: string,
   'targeting-lapse-enriched-warheads': ['targeting', 'AEGIS Battle Sheet'],
   'targeting-lapse-command-and-control': ['targeting', 'AEGIS Battle Sheet'],
 };
+/** #596 review M1: the sources a `lapseResults` line may come from. */
+export const TARGETLESS_LAPSE_SOURCE_IDS: readonly string[] = Object.keys(TARGETLESS_LAPSE_SOURCES);
 
 function targetlessLapseResult(value: Record<string, unknown>): boolean {
   const source = typeof value.sourceId === 'string' && Object.hasOwn(TARGETLESS_LAPSE_SOURCES, value.sourceId)
@@ -506,7 +508,8 @@ export function projectWolfAttackMemberView(input: Readonly<{
   });
 }
 
-const MEMBER_VIEW_FIELDS: ReadonlySet<string> = new Set([
+/** Every top-level field a member attack view may carry; `firestore.rules` must allow each (#596 review M1). */
+export const MEMBER_VIEW_FIELDS: ReadonlySet<string> = new Set([
   'type', 'schemaVersion', 'sessionId', 'attackId', 'turn', 'revision', 'status', 'phase',
   'currentStep', 'range', 'deadlineAt', 'serverTime', 'visibility', 'remainingThreatCount',
   'returningThreatCount', 'battleSheetOperator', 'audienceGroupId', 'redaction', 'results',
@@ -579,4 +582,3 @@ function exactPublicResult(result: unknown): boolean {
           Object.hasOwn(outcome, name) && outcome[name] === value)
       : result[key] === field));
 }
-
