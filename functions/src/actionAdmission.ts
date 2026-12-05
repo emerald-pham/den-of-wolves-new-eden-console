@@ -1221,11 +1221,10 @@ export const ACTION_ADMISSION = {
     revision: 'not-applicable',
     revisionFields: [],
     callSite: 'Active Dione Engineer console bound to the assigned role or seat; pending ' +
-      'replacement refused; Dione not in mutiny; no berth or Maliades custody check; read-only ' +
-      'projection.',
-    openQuestion: 'Unlike passWolfFighterLaunchChoice (Maliades source) and the escort range ' +
-      'choices, the get and launch Maliades callables check no berth aboard Dione and no Maliades ' +
-      'shuttle custody.',
+      'replacement refused; Dione not in mutiny; the Engineer must hold a current berth aboard the ' +
+      'Dione in the attacked part (#645, as the pass); no Maliades custody check; read-only projection.',
+    openQuestion: 'Like passWolfFighterLaunchChoice (Maliades source), but unlike the escort range ' +
+      'choices, the get and launch Maliades callables check no Maliades shuttle custody.',
   },
   getGorgoneionMissionSupportProjection: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -1253,9 +1252,8 @@ export const ACTION_ADMISSION = {
     revision: 'not-applicable',
     revisionFields: [],
     callSite: 'Active P.D.F. Colonel console bound to the assigned role or seat; pending ' +
-      'replacement refused; Refinery 124 not in mutiny; no berth check; read-only projection.',
-    openQuestion: 'No berth aboard Refinery 124 is checked here or in launchPdfEscortWing, while ' +
-      'passWolfFighterLaunchChoice for the PDF wing requires one.',
+      'replacement refused; Refinery 124 not in mutiny; the Colonel must hold a current berth aboard ' +
+      'Refinery 124 in the attacked part (#645, as the pass); read-only projection.',
   },
   getPdfFighterAceCombatView: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -1589,11 +1587,12 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Active Dione Engineer console; pending replacement refused; Dione not in mutiny; ' +
-      'expectedTurn must also match; no berth or Maliades custody check; no GM path.',
-    openQuestion: 'Berth and custody are not checked here, but passWolfFighterLaunchChoice for ' +
-      'Maliades requires a berth aboard Dione (requireWolfFighterLaunchCurrentBerth) and ' +
+      'expectedTurn must also match; no Maliades custody check; no GM path.',
+    openQuestion: 'Maliades custody is not checked here, as in passWolfFighterLaunchChoice, but ' +
       'commitWolfEscortRangeActionChoice requires berth plus Maliades custody.',
-    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused, and (#645, as the pass) ' +
+      'the Engineer must hold a current berth aboard the Dione in the attacked part.',
   },
   launchPdfEscortWing: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -1602,11 +1601,10 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedWingRevision'],
     callSite: 'Active P.D.F. Colonel console; pending replacement refused; Refinery 124 not in ' +
-      'mutiny; escort wing not committed to a mission; expectedTurn must also match; no berth ' +
-      'check; no GM path.',
-    openQuestion: 'launchPdfEscortWing checks no berth, but passWolfFighterLaunchChoice for the ' +
-      'same source requires a berth aboard Refinery 124.',
-    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
+      'mutiny; escort wing not committed to a mission; expectedTurn must also match; no GM path.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused, and (#645, as the pass) ' +
+      'the Colonel must hold a current berth aboard Refinery 124 in the attacked part.',
   },
   listGmInstances: {
     actor: [['active-player']],
@@ -1716,9 +1714,7 @@ export const ACTION_ADMISSION = {
       'aboard Refinery 124 (wing not mission-committed), or Dione Engineer console aboard Dione; ' +
       'pending replacement refused; host not in mutiny; expectedWingRevision required for AEGIS and ' +
       'PDF wings and forbidden for Maliades; expectedTurn must also match.',
-    openQuestion: 'This pass requires a berth for the PDF wing and Maliades, while ' +
-      'launchPdfEscortWing and launchDioneMaliades do not; it also checks no Maliades custody, ' +
-      'while the escort range choices do.',
+    openQuestion: 'This pass checks no Maliades custody, while the escort range choices do.',
     handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
       'replacement, then an escaping player (failed-precondition), is refused; the source owner must be ' +
       'aboard its host ship; the gameplay phase, host and launch view are checked before a replay too.',

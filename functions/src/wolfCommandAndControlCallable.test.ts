@@ -190,6 +190,16 @@ function makeMaliadesLaunchable(): void {
   });
 }
 
+/** #645: the Dione Engineer's berth aboard the Dione, as at the start of a game, so they may launch Maliades. */
+function berthDioneEngineerAboardDione(): void {
+  const group = mock.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  mock.documents.set('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...(group.memberUids as string[]), 'dione-1'],
+    memberShipIds: { ...(group.memberShipIds as Fields), 'dione-1': 'dione' } });
+  mock.documents.set('sessions/s1/players/dione-1', { ...mock.documents.get('sessions/s1/players/dione-1')!,
+    fleetGroupId: 'fleet-1' });
+}
+
 beforeEach(() => {
   currentGame();
   mock.get.mockClear();
@@ -313,6 +323,7 @@ it('preserves a Commander finish across an unrelated Maliades revision before C&
   }, 'commander-1'));
   expect(finished.revision).toBe(2);
   makeMaliadesLaunchable();
+  berthDioneEngineerAboardDione();
 
   await expect(launchDioneMaliades.run(request({
     sessionId: 's1', requestId: 'maliades-after-finish', expectedTurn: 1, expectedRevision: 2,
@@ -336,6 +347,7 @@ it('retains a no-Commander redirect when the final Maliades launch automatically
     expectedRevision: 1, rosterIndex: 0,
   }))).resolves.toMatchObject({ revision: 2, commanderCompletion: 'no-commander' });
   makeMaliadesLaunchable();
+  berthDioneEngineerAboardDione();
 
   await expect(launchDioneMaliades.run(request({
     sessionId: 's1', requestId: 'maliades-after-no-commander', expectedTurn: 1, expectedRevision: 2,
