@@ -7129,7 +7129,7 @@ body {
      same 7.5vw, above their 1rem default there (ticket 617). */
   .pdf-escort-launch > p:not(.ship-resources__eyebrow),
   .dione-maliades-launch > p:not(.ship-resources__eyebrow) { font-size: min(1rem, 7.5vw); }
-  /* A passenger's jump-drive notice (#645) stops at 7vw, so UNAVAILABLE stays whole in its
+  /* A passenger's jump-drive notice (ticket 645) stops at 7vw, so UNAVAILABLE stays whole in its
      174px box on a 320px phone at 200% text; it keeps its 0.78rem from 357px up (ticket 617). */
   .jump-drive__notice.jump-drive__away { font-size: min(0.78rem, 7vw); }
   .maintenance-controls p { font-size: min(1rem, 7.5vw); }
