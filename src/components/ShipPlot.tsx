@@ -240,7 +240,8 @@ export default function ShipPlot({
         placement={gmLayout ? 'inset' : aboard ? 'widget' : 'inset'}
         size="min(92cqi, 92cqb)"
         contacts={contacts}
-        ambientSession={jumpInProgress ? undefined : ambientSession}
+        // #645 review M1: a DRADIS with no ship draws no contacts, the automatic unknown contact included.
+        ambientSession={jumpInProgress || noShip ? undefined : ambientSession}
         // #645 review F4: an ended role has no ship to centre on, so nothing is marked under the reason.
         centerLabel={withheldReason || noShip ? undefined : viewer.name.toUpperCase()}
         centerDockedCraftTags={localNavigation && !noShip ? localDradisCenterDockedCraftTags(effectiveViewerId, localNavigation) : undefined}
