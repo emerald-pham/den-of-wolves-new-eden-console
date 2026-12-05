@@ -100,7 +100,14 @@ Exact-commit CI, deployment and live-site gameplay are not part of this record.
 | `d70c4b5b6` | test only: the PC10.3 attack reconnect runner reads each committed result's stored server time from its `<time dateTime>`, now that `9389473df` (#617) shows clock times; see [Release validation](#release-validation). Its runner change is reviewed: not a weakening (coordinator check, and security review N6) |
 | `eeacb8666` | docs only: this record's release validation, proof gaps and follow-ups |
 | `a1a7a591f` | comments and docs only: the release security review's M1, the 645-AS-O4 shuttle paraphrase and five docked-ship comments reworded so no seven-word source run remains |
-| this commit | docs only: the release security review's S1 (how a rollback keeps the 0.5.97 rules), its review row and the history-purge owner decision |
+| `f12710aaf` | docs only: the release security review's S1 (how a rollback keeps the 0.5.97 rules), its review row and the history-purge owner decision |
+| `4c54971f4` | docs only: the PC10.3 attack reconnect runner fix marked reviewed (not a weakening), and the release security review row APPROVED WITH NOTES on `f12710aaf` |
+| `d7b5a102a` | test only: the release typography review's M1, the console large-text gate checks a passenger's jump-drive notice at 320 and 390 px with 200% text; red on "UNAVAILABL / E" at 320 px in both engines |
+| `e7e487d1f` | `src/index.css`: M1, a passenger's jump-drive notice stops at 7vw on phones, so it keeps whole words at 320 px with 200% text and its 0.78rem from 357 px up |
+| `e5a0646a9` | test only: the release typography review's S1, the gate checks the election and President office titles at 320 px with 200% text reach the eyebrow's size and keep whole words, and keep 1.3rem at default text; red at 20.8 px under the 21.76 px eyebrow, both offices, both engines |
+| `b78b3fee9` | `src/routes/presidential-office.css`: S1, the office titles stop at 9.5vw on phones instead of 6.5vw; default text unchanged |
+| `3cfa1c77e` | comment only: M1's CSS comment named the ticket as "#645", which the palette check in `src/styles/aesthetic.test.ts` read as a colour (1 of 69 failed); it now says "ticket 645" |
+| this commit | docs only: the release typography review row, its follow-ups, #617 live large text judged flaky, and `docs/PRODUCT_MILESTONES.md` |
 
 The version bump left the CI fingerprint unchanged (`npm run ci:fingerprint`:
 `37f18f94…`, recorded in the harness lane and kept by `04c7a626c`). No test
@@ -182,7 +189,7 @@ by recomputing it on the merged tree.
 | #666 briefing clear admission | `d8b987223` | APPROVED; S1, S2, N1–N5 | S1 pinned in `7c86872ff` (M4a, M4b, M4c killed), test only, no re-check; S2 the native-proof list, with the reviewer's reruns of the #666 runner (Chromium and WebKit) and `test-pc07-clock-http`. N2 (a stale `expectedPausedAt` still reads the members) and N4 (a table test over admitted clearers) are follow-ups |
 | #645 passenger parity check (`parity-645-passenger-controls.md`) | `5b7441ea1` | PARITY for build, exchange, maintenance, confetti, red alert, directive, Highwall mining, the station President, the P.D.F. pass and the Fighter Ace permission; CLIENT-STRICTER: mismatch 1 (the elected President, a regression from `8efe5ded7`), mismatch 2 (the P.D.F. Escort Wing launch, a server gap); one aside (the VIP Host reroll, client less strict) | No server change needed before the passenger lane merged. Mismatch 1: passenger round 3, red `544bb4472`, fix `a7ea547bd`. The aside: round 3, red `f0a1eefd1`, fix `eb4ee5ca6`. Mismatch 2 became the escort launch lane (P.D.F. red `2ea182419`, fix `c6ced5532`; the same gap in Maliades, red `0cee78e14`, fix `2b7673eaf`), and passenger round 4 makes both launch panels follow the owner's berth (red `011850599`, fix `424a26475`). Its owner question (an away elected President's record entries reach the Dione's part) stays with the owner |
 | Release security review (`origin/main..` release head; `release-security-review-0597.md`) | `f12710aaf` | APPROVED WITH NOTES on `f12710aaf` (delta check after M1 and S1) | M1 (six runs of 7 or more words from the private library, in 645-AS-O4 and five docked-ship comments) reworded in `a1a7a591f`, with 0 runs over `origin/main..` afterwards; S1 (how a rollback keeps the 0.5.97 rules) recorded under [Deploy window and rollback](#deploy-window-and-rollback), item 3. Its first verdict was CHANGES REQUIRED on `eeacb8666`. N6 found the PC10.3 attack reconnect runner fix `d70c4b5b6` not a weakening |
-| Release typography review (built candidate against live 0.5.96) | — | pending | — |
+| Release typography review (built candidate against live 0.5.96; `release-typography-review-0597.md`) | `eeacb8666` (carries to `4c54971f4`) | CHANGES REQUIRED on `eeacb8666`; M1 and S1 fixed at the new head (code head `3cfa1c77e`); the final verdict follows the reviewer's delta check | M1 (a passenger's jump-drive notice split "UNAVAILABL / E" at 320 px with 200% text, both engines; from #645 `0f1a8085c`): red `d7b5a102a`, fix `e7e487d1f`, comment repair `3cfa1c77e`. S1 (the election and President office titles stayed at 20.8 px, under their 21.76 px eyebrow, at 320 px with 200% text): red `e5a0646a9`, fix `b78b3fee9`. It could not reproduce the #617 live large-text 3 px WebKit scroll (see [Release validation](#release-validation)). Q1–Q3 and N1 are follow-ups for 0.5.98; N2–N5 need no action |
 | PC10.3 attack reconnect runner fix ("not a weakening") | `d70c4b5b6` | reviewed: not a weakening (coordinator check, and security review N6) | — |
 
 The #617 lanes (large-text round, Wolf attack local times, President office,
@@ -475,6 +482,25 @@ under Follow-ups. The PC08 DRADIS shuttle airspace runner fix (`9418ac3bb`)
 came in from 0.5.96 through the main merge `04c7a626c`; it is already on main
 and recorded in the 0.5.96 record.
 
+**The release typography review's fixes.** Two tests were added to
+`scripts/console-large-text.browser.test.mjs`, each committed and observed
+failing before its fix, in Chromium and WebKit:
+- `d7b5a102a` (M1) loads the Admiral as a passenger berthed on the Shepherd in
+  the other part of the fleet and checks the jump-drive notice keeps whole words
+  at 320 and 390 px with 200% text. Why: the notice's 0.78rem from #645 split
+  "UNAVAILABL / E" at 320 px, and no check covered a passenger's card. Red at
+  320 px in both engines; 390 px already passed. Fixed by `e7e487d1f`.
+- `e5a0646a9` (S1) checks that at 320 px with 200% text the election and
+  President office titles are at least their eyebrow's size and keep whole
+  words, and that at default text they stay 1.3rem at 320 and 390 px. Why: the
+  titles stopped at 6.5vw (20.8 px), smaller than their own eyebrow, and the
+  default-text pin guards the fix. Red at 20.8 px under 21.76 px for both
+  offices in both engines; the default-text cases passed. Fixed by
+  `b78b3fee9`.
+
+`3cfa1c77e` repairs a comment in `e7e487d1f` that the existing palette check
+read as a colour; that test is unchanged.
+
 ## Native proofs carried from the lanes
 
 The two lanes' rerun-or-waive lists, as their reviewers called them. The
@@ -596,9 +622,25 @@ Queued for 0.5.98, not built here:
     Capybara surviving attack 1, and two AEGIS fighters being lost. With the
     #530 destroyed-ship gap, they failed 11 times across 0.5.96 and 0.5.97 (7
     here). A seeded or forced outcome would make them repeatable.
-  - #617 live large text: decide whether WebKit's 3 px sideways scroll at
-    320 px is a real overflow or timing, with a static render.
+  - #617 live large text is flaky: the release typography review found no
+    overflow in 242 live samples. If it recurs, the runner should record
+    `document.scrollingElement` and the widest descendant in the same frame,
+    as the reviewer's watcher did.
   - `proofs:affected` still misses the HTTP runners (#657).
+- From the release typography review (the same in 0.5.96, not introduced
+  here):
+  - Q1: the header rank badge (`.player-rank`, `src/index.css:598`) is cut off
+    at the left on phones with 200% text. Smallest fix: let it wrap in the
+    `max-width: 32rem` block (`white-space: normal; max-width: 100%`).
+  - Q2: the GM page still splits "Fleet groups", "SERVER-OWNED GROUP
+    PROJECTION" and "communicatio / ns" at 320 and 390 px with 200% text, and
+    "Perspectiv / e" at 844x390.
+  - Q3: remaining player splits at 320 px with 200% text: the Wolf Commander
+    replacement station, "shuttlecra / ft", AEGIS stores "shuttlecraft / .",
+    Hummingbird scouting "availabl / e" and "automatical / ly;", and the held
+    Press heading "facilitat / or".
+  - N1: the held Press title sits about 5 px above the card's top bracket at
+    390 px with default text; a 0.5rem `margin-bottom` would help.
   - The lane records hold no written coordinator check for the boarding-lapse
     delta `263ad37e3`…`2c505c11b` or the GM range section lane
     `d69335db6`…`e3252fa59`. Several post-approval commits (`6d5b85214`,
@@ -733,7 +775,7 @@ the seven HTTP runners in the always-run set.
 | PC09 aftermath branches | seven branches pass; **`fighter-build` failed twice (dice); stopped** | 184 s; 180 s, 61 s | below |
 | 40 `proofs:affected` runners | pass | 11–707 s | 623 contention; GM facilitator responsibility; GM P.D.F. news relays; PC05 jump concurrency; PC06 fleet groups, Gorgoneion support, jump system, maintenance refuel, mission transaction, scout taxi, Starlight refuel, voyage host sync, voyage maintenance and demo; PC07 maintenance matrix; PC09 authenticated recovery; PC10.1 explorer discovery and scientist proof; PC10.2 attack scrap, Boa reclamation and wing mission; PC10.3 all-player disconnect, mission privacy, mission reconnect, projection reconnect, reconnect, role reassignment, stale actions and station loss; PC10.5 attack unheld craft and station; PC10.6 nebula and Ring v1; PC10.7 base sparse, Battle Sheet Admiral and craft; PC10.8 Capybara isolation and sparse; ticker live short landscape; the casting Firestore boundary (3/3) |
 | PC10.3 attack reconnect | pass with the fixed runner (`d70c4b5b6`) | 89 s | the unmodified runner fails on every run since `9389473df`; below |
-| **#617 live large text** | **failed twice (timing at 320 px); stopped** | 71 s, 64 s | below |
+| **#617 live large text** | **failed twice (timing at 320 px); stopped**; judged flaky and not caused by this release | 71 s, 64 s | below |
 | 14 HTTP runners | pass | 16–149 s | PC07 split, airspace, full attack, scene layout, briefing layout, briefing recovery layout and normal UI; PC08 union shuttle proof; PC09 crisis election, DRADIS recovery, threats, Voyage hooks (6 checks) and P station producer auth; PC10.3 private audiences |
 | **PC09 composed attack** | **failed twice; stopped** | 275 s, 248 s | run 1 a runner bug on a dice branch, run 2 dice; below |
 | **PC09 Wolf Agent Detector** (`test-pc09-wolf-agent-detector-http.mjs`) | **fails; stale since October, also on `main`** | 27 s | below |
@@ -786,9 +828,16 @@ large text and PC09 composed attack.
     each engine, live-session timing at 320 px, and both passed on rerun.
   - The CI mirror's console large text gate passed 178/178 with WebKit
     included.
-  - This release changes `src/index.css` (240 lines, the #617 lanes). So a real
-    3 px overflow at 320 px in WebKit cannot be ruled out from these two runs
-    alone. **Stopped; #617 has no passing live run in this release.**
+  - This release changes `src/index.css` (240 lines, the #617 lanes), so these
+    two runs alone could not rule out a real 3 px overflow at 320 px in WebKit.
+  - The release typography review could not reproduce it on either head. With a
+    copy of the runner's setup on emulators it took 242 live samples (78, 82
+    and 82) at 320, 360 and 390 px with 200% text, in both engines. Two runs
+    added a per-frame watcher for any `scrollWidth > clientWidth`, one on the
+    candidate and one on 0.5.96. It found no overflow, and no element reached
+    past the client width. The failure matches 0.5.96's own logged failure on
+    base code. **Recorded as flaky and not caused by this release; #617 still
+    has no passing live run in this release.**
 - **PC10.3 attack reconnect: a stale runner, fixed in the runner.**
   - `9389473df` (#617, Wolf attack local times) shows each committed result's
     time as the reader's clock time inside `<time dateTime={serverTime}>`.
@@ -846,6 +895,22 @@ large text and PC09 composed attack.
 - The 36 writes and 51 client files `proofs:affected` could not trace: judged
   by hand. Every native runner that can reach them ran above.
 
+**After the typography review fixes** (code head `3cfa1c77e`, a casting
+build, below a 1-minute load of 8 with the heavy-slot locks):
+- red and green for M1 and S1 as in
+  [Tests added, changed, skipped or deleted](#tests-added-changed-skipped-or-deleted-and-why);
+- console large text 187/187 with the vite cache server tests: the gate's 182
+  (178 plus the four new engine tests) and "WebKit: 60 ran, 0 skipped"; no
+  `large-text-panels-vite-*` folder leaked;
+- font consistency 69/69, after `3cfa1c77e` (it failed 1 of 69 on
+  `b78b3fee9`); the unit files that read the changed CSS 438/438;
+- the bundle size check passed, and P637's landing gzip is 501,505 bytes
+  against the v28 ceiling of 503,484 (raw 1,844,724, 35 chunks, the largest
+  345,924);
+- `git diff --check` and the private-source check over `origin/main..` (0 runs
+  of 7 or more words) passed.
+No copy changed, so copy consistency did not rerun.
+
 ## Proof gaps
 
 - **Local only.** Exact-commit GitHub CI, the deployment and live-site gameplay
@@ -854,7 +919,8 @@ large text and PC09 composed attack.
   as the brief directs. They have no native pass in this release:
   - Capybara default (dice);
   - PC09 aftermath `fighter-build` (dice);
-  - #617 live large text (timing at 320 px);
+  - #617 live large text (timing at 320 px; judged flaky and not caused by
+    this release, since the typography review could not reproduce it);
   - PC09 composed attack (a dice branch, then dice).
   The coordinator decides whether to rerun them or accept them as gaps.
 - **PC10.3 attack reconnect.** Passed only with the fixed runner `d70c4b5b6`,

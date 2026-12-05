@@ -1935,11 +1935,15 @@ Version 0.5.97 is built as one integration branch
 The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
 
 The lanes' independent risk reviews and the passenger parity check are
-recorded with their approved heads; the release security and typography
-reviews are pending. Per-lane heads, the deploy and rollback notes (the #596
+recorded with their approved heads. The release security review is APPROVED
+WITH NOTES on `f12710aaf`. The release typography review found two items
+(CHANGES REQUIRED on `eeacb8666`), both fixed test-first; its verdict is
+pending the reviewer's delta check. Per-lane heads, the deploy and rollback notes (the #596
 rules floor, the #645 Functions-only refusals and old-tab behaviour, the #666
 rollback), the test history and the native rerun-or-waiver record are in the
 [0.5.97 execution record](RELEASE_0_5_97_EXECUTION_RECORD.md). The local CI
 mirror passed; in the native record, four runners failed their one rerun on
-dice or timing and are stopped for the coordinator's decision. Exact-commit
+dice or timing and are stopped for the coordinator's decision. The typography
+review judged the #617 live large-text failure flaky and not caused by this
+release. Exact-commit
 CI, deployment and gameplay on the live site are not yet verified.
