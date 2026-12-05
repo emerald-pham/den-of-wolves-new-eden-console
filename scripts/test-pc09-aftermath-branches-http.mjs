@@ -116,7 +116,7 @@ async function grantCurrentShip(shipId) {
 async function fundResource(shipId, resourceId, minimum) {
   await grantCurrentShip(shipId);
   const before = (await f.session.get()).get('shipResources')[shipId][resourceId];
-  while (true) {
+  for (;;) {
     const current = await f.session.get();
     const amount = current.get('shipResources')[shipId][resourceId];
     if (amount >= minimum) break;
@@ -285,7 +285,7 @@ async function attemptRun(attemptNumber) {
  f = undefined; sessionJoinCode = undefined;
  actions.length = 0; ordinaryAllocations.length = 0; extraActors.length = 0;
  try {
-  async function joinPressPlayer(joinCode) {
+  const joinPressPlayer = async (joinCode) => {
     sessionJoinCode = joinCode;
     const env = Object.fromEntries((await readFile('.env.emulators.local', 'utf8')).trim().split('\n').map(line => line.split('=')));
     const project = process.env.VITE_FIREBASE_PROJECT_ID;
@@ -303,7 +303,7 @@ async function attemptRun(attemptNumber) {
     const reply = await joined.json().catch(() => ({}));
     assert.equal(joined.status, 200, `Normal Press join failed: ${reply.error?.message ?? joined.status}`);
     return { localId: actor.localId, idToken: actor.idToken };
-  }
+  };
   f = await createPc07AuthenticatedSession('PC09 row-4 ordinary aftermath branches', 20,
     { keepAlive: true, expansion: 'capybara', joinPressPlayer });
   sharedDb = f.db;
@@ -362,7 +362,7 @@ async function attemptRun(attemptNumber) {
   const shipIds = Array(8).fill('wolf-cruiser'); // legal later force: 8 × printed capacity 3 = 24.
   const preparation = await command(f.gm,'stageWolfAttackPreparation',{instanceId:f.instanceId,requestId:randomUUID(),
     expectedRevision:0,turn:attackTurn,shipIds,targetMode:'pre-rolled',targetAssignments:[],modifiers:[],notes:'Bounded row-4 authenticated aftermath proof; server targeting and all combat dice remain random.'});
-  const declaration = await command(f.gm,'declareWolfAttack',{instanceId:f.instanceId,requestId:randomUUID(),expectedRevision:preparation.revision});
+  await command(f.gm,'declareWolfAttack',{instanceId:f.instanceId,requestId:randomUUID(),expectedRevision:preparation.revision});
   const field = await command(admiral,'getWolfForceFieldChoice');
   if (field.choiceStatus === 'pending') await exactRetry(admiral,'commitWolfForceFieldChoice',{requestId:randomUUID(),
     expectedTurn:field.turn,expectedRevision:field.revision,targetShipId:'aegis'});
