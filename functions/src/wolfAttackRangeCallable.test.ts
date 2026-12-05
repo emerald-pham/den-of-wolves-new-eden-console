@@ -4559,8 +4559,11 @@ it('tells the facilitator a support-only range waits for the operator to aim the
   put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range',
+    // A GM tab built before 0.5.97 rejects an unknown summary reason, so the stored summary keeps the reason
+    // it knows and the support wait travels beside it, where older tabs ignore it.
     decisionSummary: { range: { range: 'short-range', status: 'pending', actionCount: 0,
-      reason: 'support-targets-pending', actors: [{ uid: 'xo-1', connected: false }] } } });
+      reason: 'automatic-progress-pending', actors: [{ uid: 'xo-1', connected: false }] } },
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-targets-pending' } });
 });
 it('goes on past a support-only range once the server opened the seat of the operator whose lease lapsed (#596 review N3)', async () => {
   await useSupportWeaponsAtShortRange();
