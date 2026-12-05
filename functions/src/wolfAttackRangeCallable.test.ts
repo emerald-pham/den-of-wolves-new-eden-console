@@ -3506,7 +3506,9 @@ it('refuses Fighter Ace permission from a console a scout taxi carried into anot
 
 // #645 (from #647): the Fighter Ace permission checks the Wing Commander's own part of a split
 // fleet directly, for the source ship and for the Fighter Ace who would fly the fighter.
-const ACE_AWAY = 'The Fighter Ace is with another part of the fleet. Only an Ace in your part can fly your fighters.';
+// The refusal says what brings the Ace back, as the Fighter Ace permission panel does (#645 F3).
+const ACE_AWAY = 'The Fighter Ace is with another part of the fleet. Your fighters wait until a scout taxi ' +
+  'brings the Ace aboard Refinery 124 in your part, or the fleet rejoins.';
 function splitAceFleet(otherPart: Fields): void {
   put('sessions/s1', { ...testState.documents.get('sessions/s1')!, fleetPartitionRevision: 1 });
   const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
