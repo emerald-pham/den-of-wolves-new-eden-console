@@ -1,0 +1,50 @@
+import { findVessel } from '@/data/ships';
+import { findConsoleRole } from '@/data/roles';
+import { replacementRoleFor } from '@/data/replacementRoles';
+import { normalizeDisplayName } from '@/lib/displayName';
+import type { Seat } from '@/types/game';
+
+/** A ship by its printed name ("AEGIS", "Refinery 124"), never by its id (#645). */
+export function vesselName(shipId: string | null | undefined): string {
+  return findVessel(shipId ?? undefined)?.name ?? 'a ship';
+}
+
+/**
+ * A role by its ship and printed title (#645): "Dione Engineer", "AEGIS Captain".
+ * Stations without a ship of their own ("Press Officer", "Wolf Commander") read by title alone.
+ */
+export function roleTitle(roleId: string | null | undefined): string | undefined {
+  if (!roleId) return undefined;
+  const role = findConsoleRole(roleId);
+  if (role) {
+    const ship = findVessel(role.shipId)?.name;
+    return ship ? `${ship} ${role.name}` : role.name;
+  }
+  return replacementRoleFor(roleId)?.name;
+}
+
+type NamedPlayer = Readonly<{ uid: string; displayName?: string | null; assignedRoleId?: string | null;
+  replacementRoleId?: string | null; seatId?: string | null }>;
+
+/**
+ * A person named from what the reader can already read (#645), never by their uid:
+ * - "you" for the reader;
+ * - "Alice (Dione Engineer)" from a roster the reader holds (the facilitator's);
+ * - "Dione Engineer" from the seat they hold, which a member reads for their own part;
+ * - "another crew member" when the reader can read neither.
+ */
+export function personName(
+  uid: string,
+  readable: Readonly<{ readerUid?: string | null | undefined; players?: readonly NamedPlayer[] | undefined;
+    seats?: readonly Seat[] | undefined }>,
+): string {
+  if (readable.readerUid && uid === readable.readerUid) return 'you';
+  const seat = readable.seats?.find((candidate) => candidate.holderUid === uid);
+  const player = readable.players?.find((candidate) => candidate.uid === uid);
+  const role = roleTitle(player?.assignedRoleId ?? player?.replacementRoleId ?? player?.seatId ?? seat?.roleId ?? seat?.id);
+  if (player) {
+    const name = normalizeDisplayName(player.displayName);
+    return role ? `${name} (${role})` : name;
+  }
+  return role ?? 'another crew member';
+}
