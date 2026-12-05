@@ -87,6 +87,7 @@ import {
   getWolfRangeActionChoice,
   getWolfRangeSupportActionChoice,
   launchAegisFighterWing,
+  launchDioneMaliades,
   launchPdfEscortWing,
 } from './index';
 
@@ -668,5 +669,59 @@ it('shows the escort range view to the Engineer of an attacked Dione, not the Co
   await expect(escortView('maliades', 'engineer-1')).resolves.toMatchObject({ sessionId: 's1',
     attackId: read(ATTACK).attackId, revision: 4 });
   await expect(escortView('pdf-escort-fighter-wing', 'colonel-1')).rejects.toMatchObject(SPARED_DEFENDER);
+  expect([...testState.documents]).toEqual(saved);
+});
+
+// #645 (round 2, the same gap): Maliades launches from the Dione's 10♦ bay, at the Dione's table. Like the
+// Maliades pass, the launch and its view admit the Dione Engineer only while aboard the Dione in its part.
+function dioneEngineerAtTargeting(engineerShipId: string): void {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, maliadesState: initialMaliadesState(), activeRoleIds: [...recommendedRoleIds(13)],
+    maintenanceCycles: { ...(session.maintenanceCycles as Fields), dione: { turn: 1, step: 7, revision: 4,
+      results: { '5': 'Reactor powered up.' }, charges: ['fighter-bay'], refuelled: [] } },
+    shuttleControl: { maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'engineer-1',
+      holderUid: 'engineer-1', revision: 0 } },
+    shipDamage: { ...(session.shipDamage as Fields), dione: { damagedSystemIds: [], destroyed: false } } });
+  berth('engineer-1', 'dione-engineer', engineerShipId);
+  put(ATTACK, { ...read(ATTACK), currentStep: 'targeting',
+    battleTableCraftActions: [{ craftId: 'maliades', kind: 'shuttle', ownerRoleId: 'dione-engineer' }] });
+}
+
+const maliadesLaunchView = (uid = 'engineer-1') => getDioneMaliadesLaunch.run(request({ sessionId: 's1' }, uid));
+const maliadesLaunch = (requestId: string, uid = 'engineer-1') => launchDioneMaliades.run(request({ sessionId: 's1',
+  requestId, expectedTurn: 1, expectedRevision: 4 }, uid));
+
+it.each([
+  ['taxied off to Refinery 124 in one fleet', () => dioneEngineerAtTargeting('refinery-124')],
+  ['in a part holding Refinery 124 while the attacked part holds the Dione', () => {
+    dioneEngineerAtTargeting('refinery-124');
+    splitFleet(['dione', ...ATTACKED_SHIPS]);
+  }],
+] as const)('refuses the Maliades launch and its view to a Dione Engineer %s (#645)', async (_label, arrange) => {
+  arrange();
+  const saved = structuredClone([...testState.documents]);
+  await expect(maliadesLaunchView()).rejects.toMatchObject(AWAY_FROM_HOST);
+  await expect(maliadesLaunch('away-maliades-launch')).rejects.toMatchObject(AWAY_FROM_HOST);
+  // A retry of the same request id is refused the same way, and nothing is written either time.
+  await expect(maliadesLaunch('away-maliades-launch')).rejects.toMatchObject(AWAY_FROM_HOST);
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('still launches Maliades for a Dione Engineer aboard the Dione in the attacked part (#645)', async () => {
+  dioneEngineerAtTargeting('dione');
+  splitFleet(['dione', ...ATTACKED_SHIPS]);
+  await expect(maliadesLaunchView()).resolves.toMatchObject({ revision: 4, eligible: true });
+  await expect(maliadesLaunch('aboard-maliades-launch')).resolves.toMatchObject({ status: 'committed', launched: true,
+    revision: 5 });
+  expect(read(ATTACK)).toMatchObject({ launchedCraftIds: ['maliades'] });
+});
+
+it('still answers a caller off the Dione Engineer console with the console refusal, even away from the Dione (#645)', async () => {
+  dioneEngineerAtTargeting('dione');
+  berth('other-1', 'refinery-124-engineer', 'refinery-124');
+  const saved = structuredClone([...testState.documents]);
+  const consoleRefusal = { code: 'permission-denied', message: 'The active Dione Engineer console is required.' };
+  await expect(maliadesLaunchView('other-1')).rejects.toMatchObject(consoleRefusal);
+  await expect(maliadesLaunch('off-console-maliades-launch', 'other-1')).rejects.toMatchObject(consoleRefusal);
   expect([...testState.documents]).toEqual(saved);
 });
