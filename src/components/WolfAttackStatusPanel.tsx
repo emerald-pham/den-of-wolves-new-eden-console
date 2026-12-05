@@ -8,6 +8,8 @@ import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 import { clockTime } from '@/lib/clockTime';
+import { wolfAttackSourceLabel } from '@/lib/wolfAttackSourceLabels';
+import { findVessel } from '@/data/ships';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -34,6 +36,11 @@ function resolutionTime(results: WolfAttackMemberView['results']): string | null
   const times = results.filter(({ sourceId }) => RESOLUTION_SOURCES.has(sourceId)).map(({ serverTime }) => serverTime)
     .filter((time) => Number.isFinite(Date.parse(time)));
   return times.length ? times.reduce((latest, time) => Date.parse(time) > Date.parse(latest) ? time : latest) : null;
+}
+
+/** A result's target by name: a fleet ship by its name, otherwise the server's published reference ("Wolf contact 3"). */
+function resultTarget(result: WolfAttackMemberView['results'][number]): string {
+  return findVessel(result.targetId ?? undefined)?.name ?? result.contactReference;
 }
 
 function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome']): string {
@@ -134,7 +141,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
                   <span>{result.effect}</span>
                   <span>{formatOutcome(result.outcome)}</span>
                 </> : <>
-                <span>{result.sourceId} → {result.contactReference}</span>
+                <span>{wolfAttackSourceLabel(result.sourceId)} → {resultTarget(result)}</span>
                 <span>{formatOutcome(result.outcome)}</span>
               </>}
               <small>Committed {serverClockTime(result.serverTime)}</small>

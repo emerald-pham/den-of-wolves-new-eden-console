@@ -7,6 +7,7 @@ import type { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import './WolfAttackDradis.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 import { clockTime } from '@/lib/clockTime';
+import { wolfAttackSourceLabel } from '@/lib/wolfAttackSourceLabels';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -15,23 +16,6 @@ const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   'short-range': 'Short range',
   boarding: 'Boarding action',
   resolved: 'Attack complete',
-};
-
-const SOURCE_LABELS: Readonly<Record<string, string>> = {
-  'aegis:missile-launchers': 'AEGIS // Missile launchers',
-  'aegis-missile-launchers': 'AEGIS // Missile launchers',
-  'aegis-point-defence-lasers': 'AEGIS // Point defence lasers',
-  'aegis-alpha-wing': 'AEGIS // Alpha Fighter Wing',
-  'aegis-bravo-wing': 'AEGIS // Bravo Fighter Wing',
-  'aegis-weapons': 'AEGIS // Weapons',
-  'pdf-escort-wing': 'PDF Escort Wing',
-  'gorgoneion-missile-array': 'Gorgoneion // Missile Array',
-  'gorgoneion-force-field': 'Gorgoneion // Force Field',
-  highwall: 'Highwall Cannon',
-  boa: 'Boa Scrap Strike',
-  maliades: 'Maliades',
-  'wolf-boarding': 'Wolf boarding parties',
-  'wolf-attack-damage': 'Wolf attack',
 };
 
 const NUMERIC_OUTCOMES = [
@@ -119,7 +103,7 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
                 </div>
                 <dl className="wolf-attack-dradis__values">
                   <div><dt>Source</dt><dd>{lapseLine(result) ? result.contactReference
-                    : SOURCE_LABELS[result.sourceId] ?? result.sourceId.replace(/[:-]+/g, ' ')}</dd></div>
+                    : wolfAttackSourceLabel(result.sourceId)}</dd></div>
                   <div><dt>Target</dt><dd>{target}</dd></div>
                   {contact && <div><dt>Contact</dt><dd>{contact}</dd></div>}
                   <div>
