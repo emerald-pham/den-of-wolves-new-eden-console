@@ -1,8 +1,11 @@
 #!/usr/bin/env node
-// Read-only: this command never labels a checkout safe to delete.
+// Read-only by default: this command never labels a checkout safe to delete. The one removal it can make,
+// with --remove-stale-emulator-sockets, is of Functions emulator sockets that are old and that no live
+// process holds (#617).
 import { execFileSync } from 'node:child_process';
-import { statfsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { lstatSync, readdirSync, realpathSync, statfsSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export function parseWorktrees(output) {
@@ -22,14 +25,117 @@ export function storageWarnings(availableBytes, worktreeCount) {
   return warnings;
 }
 
+// The Functions emulator binds one `fire_emu_<hex>.sock` per runtime worker in the OS temp folder and leaves it
+// behind when the worker ends. A socket is stale only past this age; a live process's socket is never removed.
+export const EMULATOR_SOCKET_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+const EMULATOR_SOCKET = /^fire_emu_[0-9a-f]+\.sock$/;
+
+function emulatorSockets(dir) {
+  const root = realpathSync(dir);
+  return readdirSync(root).filter((name) => EMULATOR_SOCKET.test(name)).flatMap((name) => {
+    const path = join(root, name);
+    try {
+      const entry = lstatSync(path);
+      return entry.isSocket() ? [{ name, path, mtimeMs: entry.mtimeMs }] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** Counts the emulator sockets in `dir`, and how many are past the safe age. */
+export function emulatorSocketInventory(dir = tmpdir(), { now = Date.now(), minAgeMs = EMULATOR_SOCKET_MIN_AGE_MS } = {}) {
+  const sockets = emulatorSockets(dir);
+  return { total: sockets.length, stale: sockets.filter((socket) => now - socket.mtimeMs >= minAgeMs).length };
+}
+
+/** Every Unix socket path a process of this user has open, from lsof. Throws when lsof cannot answer. */
+export function listOpenSocketPaths() {
+  const output = execFileSync('lsof', ['-n', '-P', '-U', '-F', 'n'],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  return new Set(output.split('\n').filter((line) => line.startsWith('n/')).map((line) => line.slice(1)));
+}
+
+/**
+ * The canonical form of each open socket path: the realpath of its folder plus its name. lsof reports the path a
+ * process bound, which on macOS is usually /var/folders/… while the temp folder's realpath is /private/var/….
+ * A path whose folder no longer exists cannot be in the scanned folder and is dropped; any other failure throws.
+ */
+function canonicalSocketPaths(paths) {
+  const folders = new Map();
+  const canonical = new Set();
+  for (const path of paths) {
+    const folder = dirname(path);
+    if (!folders.has(folder)) {
+      try {
+        folders.set(folder, realpathSync(folder));
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        folders.set(folder, null);
+      }
+    }
+    const real = folders.get(folder);
+    if (real !== null) canonical.add(join(real, basename(path)));
+  }
+  return canonical;
+}
+
+/**
+ * Removes emulator sockets in `dir` that are past the safe age and that no live process holds. When it cannot
+ * tell which sockets are live it removes nothing. `dryRun` reports what it would remove.
+ */
+export function removeStaleEmulatorSockets(dir = tmpdir(), {
+  now = Date.now(), minAgeMs = EMULATOR_SOCKET_MIN_AGE_MS, openSocketPaths = listOpenSocketPaths, dryRun = false,
+} = {}) {
+  const sockets = emulatorSockets(dir);
+  let open;
+  try {
+    open = canonicalSocketPaths(openSocketPaths());
+  } catch (error) {
+    throw new Error(`Cannot tell which emulator sockets are live (${error.message}); removed nothing.`);
+  }
+  const result = { removed: [], keptLive: 0, keptRecent: 0 };
+  for (const socket of sockets) {
+    if (now - socket.mtimeMs < minAgeMs) result.keptRecent += 1;
+    else if (open.has(socket.path)) result.keptLive += 1;
+    else {
+      if (!dryRun) {
+        // Recheck just before removal: the path must still be the same old socket.
+        const entry = lstatSync(socket.path, { throwIfNoEntry: false });
+        if (!entry?.isSocket() || entry.mtimeMs !== socket.mtimeMs) continue;
+        unlinkSync(socket.path);
+      }
+      result.removed.push(socket.name);
+    }
+  }
+  return result;
+}
+
+const USAGE = 'Usage: node scripts/local-storage.mjs [--sizes] | --remove-stale-emulator-sockets [--dry-run]';
+
+function cleanEmulatorSockets(args) {
+  if (args.some((arg) => arg !== '--remove-stale-emulator-sockets' && arg !== '--dry-run')) throw new Error(USAGE);
+  const dryRun = args.includes('--dry-run');
+  const result = removeStaleEmulatorSockets(tmpdir(), { dryRun });
+  console.log(`${dryRun ? 'Would remove' : 'Removed'} ${result.removed.length} Functions emulator socket(s) older than ` +
+    `24 hours with no live process in ${tmpdir()}.`);
+  console.log(`Kept ${result.keptLive} held by a live process and ${result.keptRecent} newer than 24 hours.`);
+}
+
 export function main(args = process.argv.slice(2)) {
-  if (args.some((arg) => arg !== '--sizes')) throw new Error('Usage: node scripts/local-storage.mjs [--sizes]');
+  if (args.includes('--remove-stale-emulator-sockets')) return cleanEmulatorSockets(args);
+  if (args.some((arg) => arg !== '--sizes')) throw new Error(USAGE);
   const worktrees = parseWorktrees(execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], { encoding: 'utf8' }));
   const filesystem = statfsSync(process.cwd());
   const available = filesystem.bavail * filesystem.bsize;
   console.log(`Available on this checkout's filesystem: ${(available / 1024 ** 3).toFixed(1)} GiB`);
   console.log(`Registered worktrees for this repository: ${worktrees.length}`);
   for (const warning of storageWarnings(available, worktrees.length)) console.log(`WARNING: ${warning}`);
+  const sockets = emulatorSocketInventory();
+  console.log(`Functions emulator sockets in ${tmpdir()}: ${sockets.total} (${sockets.stale} older than 24 hours).`);
+  if (sockets.stale > 0) {
+    console.log('Remove old ones no live process holds: npm run storage:status -- --remove-stale-emulator-sockets [--dry-run]');
+  }
   console.log('Read-only inventory; active/parked tasks, unique work, ignored files, and live processes require separate review.');
   console.log('Cleanup procedure: docs/LOCAL_STORAGE.md');
   if (!args.includes('--sizes')) {
