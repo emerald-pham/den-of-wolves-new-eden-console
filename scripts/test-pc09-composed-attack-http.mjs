@@ -21,11 +21,11 @@ assert.ok(evidencePath && uiUrl, 'External evidence and the isolated app URL are
 await mkdir(dirname(evidencePath), { recursive: true });
 // #530: the fighter-build aftermath needs open wing slots that only the attack's
 // server dice leave. The parent runs the whole proof as fresh child processes,
-// each in a new session, at most five times; an attempt whose dice leave too
+// each in a new session, at most eight times; an attempt whose dice leave too
 // few slots is recorded as "precondition not met", and every claim is asserted
 // only on the attempt that meets it. No attempt meeting it fails the run.
 if (freshProcessAttempt() === null) {
-  await retryInFreshProcesses({ label: 'PC09 composed attack', maxAttempts: 5, directory: dirname(evidencePath),
+  await retryInFreshProcesses({ label: 'PC09 composed attack', maxAttempts: 8, directory: dirname(evidencePath),
     run: ({ env }) => spawnScriptAttempt(fileURLToPath(import.meta.url), env) });
   process.exit(0);
 }

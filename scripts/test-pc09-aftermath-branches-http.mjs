@@ -27,7 +27,7 @@ let sessionJoinCode;
 // dice can leave (#530). An attempt whose dice leave too few is recorded as
 // "precondition not met" and the whole proof reruns in a fresh session, at most
 // this many times; every claim is asserted only on the attempt that meets it.
-const MAX_ATTEMPTS = 5;
+const MAX_ATTEMPTS = 8;
 let sharedDb;
 
 function restValue(value) {
