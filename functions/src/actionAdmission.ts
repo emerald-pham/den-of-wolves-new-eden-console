@@ -1263,7 +1263,8 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Caller must be the current P.D.F. Fighter Ace replacement (no pending replacement, ' +
       'no active console) berthed aboard Refinery 124 in its fleet group; Refinery 124 must be ' +
-      'usable.',
+      'usable. While the fleet is split (#645, #648 audience), an Ace aboard a Refinery 124 the attack ' +
+      'spares gets the waiting view with no attack.',
     openQuestion: 'No escape-state check on this read (currentPdfFighterAce does not check ' +
       'escapeState), while commitPdfFighterAceCombat and grantPdfFighterAcePermission refuse an ' +
       'escaping Ace through currentPdfFighterAceOwners. Console-holder here ' +
@@ -1272,12 +1273,15 @@ export const ACTION_ADMISSION = {
   getPdfFighterAcePermissionView: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
     wolfAttack: { exception: 'Read-only view of the current Wolf attack range; reports ' +
-      'closed/waiting when no declared attack range is open and never refuses because of an attack.' },
+      'closed/waiting when no declared attack range is open; refuses only a source ship outside the ' +
+      'attacked part of a split fleet (#645, #648 audience), as the defenders\' own views do.' },
     revision: 'not-applicable',
     revisionFields: [],
     callSite: 'Console is the P.D.F. Colonel (pdf-escort-fighter-wing source) or AEGIS Wing ' +
       'Commander (fighter-wing-alpha/bravo); pending replacement refused; source host ship must be ' +
-      'usable; same-fleet check with the Ace only when an Ace is present.',
+      'usable; same-fleet check with the Ace only when an Ace is present.' +
+      ' While the fleet is split (#645), the source officer\'s console ship (AEGIS or Refinery 124) must be' +
+      ' in the officer\'s current part of the fleet, and an Ace in another part is reported as such.',
   },
   getSessionPresence: {
     actor: [['active-player']],

@@ -384,6 +384,8 @@ export function PdfFighterAcePermissionPanel({
   }
 
   const reason = view.reason === 'range-not-open' ? 'The Wolf attack range is not open.'
+    : view.reason === 'ace-in-other-part' ? 'The Fighter Ace is with another part of the fleet. Your fighters wait ' +
+      'until a scout taxi brings the Ace aboard Refinery 124 in your part, or the fleet rejoins.'
     : view.reason === 'current-ace-unavailable' ? 'The current Fighter Ace is unavailable.'
       : view.reason === 'source-not-launched' ? 'Launch this fighter wing for the current attack first.'
         : view.reason === 'ace-already-acted' ? 'The Fighter Ace has already acted in this attack.'

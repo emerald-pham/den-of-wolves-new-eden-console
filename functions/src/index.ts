@@ -403,6 +403,7 @@ import {
   FLEET_PART_SHUTTLE_REPAIR_REFUSAL,
   admitFleetPart,
   readFleetParts,
+  readFleetPartsWith,
   requireFleetPartAdmitted,
   requireSmallCraftCaptainAdmitted,
   type FleetPartAnchor,
@@ -15890,6 +15891,15 @@ function pdfFighterAceCombatView(
   };
 }
 
+/** The Ace's combat view with no attack in the Ace's part of the fleet (#645). */
+function pdfFighterAceNoAttackCombatView(sessionId: string, session: DocumentSnapshot): PdfFighterAceCombatView {
+  return {
+    status: 'waiting', type: 'pdf-fighter-ace-combat-view', sessionId,
+    attackId: null, turn: sessionTurn(session.get('currentTurn')), revision: 0,
+    range: null, actionUsed: false, targets: [], fighterSources: [],
+  };
+}
+
 function isPdfFighterAceCombatView(value: unknown, sessionId: string): value is PdfFighterAceCombatView {
   return isRecord(value) && Object.keys(value).every((key) => [
     'status', 'type', 'sessionId', 'attackId', 'turn', 'revision', 'range', 'actionUsed', 'targets', 'fighterSources',
@@ -15931,7 +15941,11 @@ export const getPdfFighterAceCombatView = onCall<{ sessionId?: unknown }>(async 
   requirePdfFighterAceCurrentBerth(player, uid, fleetGroups.docs);
   requireActiveGameplayPhase(session);
   requireUsableShip(session, 'refinery-124');
-  const view = pdfFighterAceCombatView(sessionId, uid, session, state, pdfWing);
+  // #645 (#648 audience): an Ace aboard a Refinery 124 the attack spares reads no attack at all,
+  // exactly as when none is declared: not its id, revision, range or contacts.
+  const view = wolfAttackDefends(state, 'refinery-124')
+    ? pdfFighterAceCombatView(sessionId, uid, session, state, pdfWing)
+    : pdfFighterAceNoAttackCombatView(sessionId, session);
   if (!isPdfFighterAceCombatView(view, sessionId)) {
     throw commandError('failed-precondition', 'The current Fighter Ace view is malformed.', 'conflict');
   }
@@ -15951,8 +15965,9 @@ function pdfFighterAcePermissionView(
   state: DocumentSnapshot,
   pdfWing: DocumentSnapshot,
   sourceId: PdfFighterAceSourceId,
-  aceAvailable: boolean,
+  ace: 'available' | 'unavailable' | 'other-part',
 ): PdfFighterAcePermissionView {
+  const aceAvailable = ace === 'available';
   const current = pdfFighterAceTargetRoster(session, state);
   let snapshot: PdfFighterAceSourceSnapshot | undefined;
   let reason: string | null = null;
@@ -15963,7 +15978,9 @@ function pdfFighterAcePermissionView(
   const rangeOpen = Boolean(current.attackId && current.range && state.get('status') === 'declared' &&
     state.get('airspaceLocked') === true && !current.actionUsed);
   const status = existing ? 'granted' : !rangeOpen ? 'closed' : !snapshot || !aceAvailable ? 'waiting' : 'ready';
-  if (status === 'waiting' && !reason) reason = aceAvailable ? 'source-not-launched' : 'current-ace-unavailable';
+  if (status === 'waiting' && !reason) {
+    reason = aceAvailable ? 'source-not-launched' : ace === 'other-part' ? 'ace-in-other-part' : 'current-ace-unavailable';
+  }
   if (status === 'closed') reason = current.actionUsed ? 'ace-already-acted' : 'range-not-open';
   return {
     type: 'pdf-fighter-ace-permission-view', sessionId, attackId: current.attackId,
@@ -16014,17 +16031,25 @@ export const getPdfFighterAcePermissionView = onCall<{
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   if (sourceId === 'pdf-escort-fighter-wing') requirePdfColonel(officer);
   else requireAegisWingCommanderPlayer(officer, uid);
+  const sourceShipId = sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis';
+  // #645 (#647): the source officer's console works only from its ship's part of a split fleet, as
+  // the grant does, and (#648 audience) only that part reads the attack: an officer whose ship the
+  // attack spares is refused as its defenders are.
+  const fleetParts = await readFleetPartsWith(async () => fleetGroups, sessionId, session);
+  requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [sourceShipId] }, FLEET_PART_CONSOLE_REFUSAL);
+  requireWolfAttackDefenderShip(state, sourceShipId);
   requireActiveGameplayPhase(session);
-  requireUsableShip(session, sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis');
+  requireUsableShip(session, sourceShipId);
   const aceOwners = currentPdfFighterAceOwners(players.docs);
   const ace = aceOwners.length === 1 && isActiveSessionMember(aceOwners[0]!) ? aceOwners[0] : undefined;
-  let aceAvailable = false;
+  let aceState: 'available' | 'unavailable' | 'other-part' =
+    ace && !admitFleetPart(fleetParts, { playerUid: uid }, { playerUids: [ace.id] }).admitted ? 'other-part' : 'unavailable';
   if (ace && currentPlayerShipInGroups(ace, ace.id, fleetGroups.docs) === 'refinery-124' &&
       currentPlayerFleetGroupId(ace) === currentPlayerFleetGroupId(officer)) {
     requireAceSourceOfficerAndSameFleet(sourceId, officer, ace, uid, ace.id, fleetGroups.docs, players.docs, state);
-    aceAvailable = true;
+    aceState = 'available';
   }
-  const view = pdfFighterAcePermissionView(sessionId, session, state, pdfWing, sourceId, aceAvailable);
+  const view = pdfFighterAcePermissionView(sessionId, session, state, pdfWing, sourceId, aceState);
   if (!isPdfFighterAcePermissionView(view, sessionId)) {
     throw commandError('failed-precondition', 'The current Fighter Ace permission view is malformed.', 'conflict');
   }
