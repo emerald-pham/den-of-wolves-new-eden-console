@@ -1985,4 +1985,23 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
     expect(lapseLines(attackPath)).toEqual([{ sourceId: 'boarding-lapse-defence', targetId: 'aegis',
       effect: 'No Security Teams defended; the crew aboard lost their fleet link before choosing' }]);
   });
+
+  // Firestore refuses a transaction read after a write. The lapse reads (each lapsed player's seat) come
+  // first, and the skip records come after the defence step's own write. A characterization, not test-first.
+  it('reads every lapsed seat before any write when it records skipped choices and a crew-less defence in one run', async () => {
+    completeBoardingFixture();
+    lapse('commander-1');
+    lapse('xo-1', 'executive-officer');
+    testState.get.mockClear(); testState.set.mockClear(); testState.update.mockClear(); testState.remove.mockClear();
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ boardingCommanderChoice: { status: 'unavailable' },
+      boardingRelocationChoices: { pallas: { status: 'unavailable' } },
+      boardingDefenceChoices: { aegis: { reason: 'no-current-crew-actor' } } });
+    expect(testState.get.mock.calls.map(([target]) => (target as { path: string }).path))
+      .toContain(`${sessionPath}/seats/executive-officer`);
+    const lastRead = Math.max(...testState.get.mock.invocationCallOrder);
+    const firstWrite = Math.min(...[testState.set, testState.update, testState.remove]
+      .flatMap((write) => write.mock.invocationCallOrder));
+    expect(lastRead).toBeLessThan(firstWrite);
+  });
 });
