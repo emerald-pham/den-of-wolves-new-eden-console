@@ -172,7 +172,7 @@ async function grantCurrentShip(shipId) {
 async function fundFixtureResource(shipId, resourceId, minimum) {
   await grantCurrentShip(shipId);
   const initial = (await f.session.get()).get('shipResources')[shipId][resourceId];
-  while (true) {
+  for (;;) {
     const current = await f.session.get();
     const amount = current.get('shipResources')[shipId][resourceId];
     if (amount >= minimum) break;
