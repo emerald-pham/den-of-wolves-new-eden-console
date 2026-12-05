@@ -5297,6 +5297,59 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// P8: at 844x390 with 200% text, Tab stopped on the /brief "Back to stations" link with only its
+// top 32 of 69px on screen (the Press holder's brief). The keyboard brings each /brief return link
+// fully into view, clear of the pinned ticker, for a ship role and for the Press holder. WebKit
+// moves through links with Option-Tab, as Safari does.
+const PRESS_BRIEF_HOLDER = (() => {
+  const state = preparedSession('admiral');
+  Object.assign(state.session, {pressEnabled: true, pressClaimed: true, activeRoleIds: [...state.session.activeRoleIds, 'press-officer']});
+  Object.assign(state.me, {seatId: null, assignedRoleId: null, activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1'});
+  state.lastRoute = '/press';
+  return {name: 'press-brief', route: '/console', state, ready: '.app-header',
+    live: {roleBrief: {assignmentUid: UID, roleId: 'press-officer', roleName: 'Press Officer', vesselName: 'SNN Press Shuttle',
+      text: 'You report for the Scattered News Network. Your private brief names the stories your editors want and the sources you may protect.',
+      commonRules: 'Keep the fleet informed. Never print a secret you were trusted with.', setupRevision: 1}}};
+})();
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, keyboard focus brings each /brief return link fully into view (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of WIDE_VIEWPORTS) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          for (const target of [BRIEF_PLAYER, PRESS_BRIEF_HOLDER]) await withConsolePage(target, viewport, async (page) => {
+            await openBrief(page, target);
+            for (const name of BRIEF_RETURNS) {
+              await page.evaluate(() => { document.activeElement?.blur(); scrollTo(0, 0); });
+              let reached = false;
+              for (let press = 0; press < 80 && !reached; press += 1) {
+                await page.keyboard.press(engineName === 'webkit' ? 'Alt+Tab' : 'Tab');
+                reached = await page.evaluate((name) => document.activeElement?.matches('.role-brief-screen a') &&
+                  document.activeElement.textContent.trim().replace(/\s+/g, ' ') === name, name);
+              }
+              if (!reached) { problems.push(`${at} ${target.name}: the keyboard never reached "${name}"`); continue; }
+              await page.waitForTimeout(300);
+              await page.screenshot({path: `${EVIDENCE}/brief-focus-${target.name}-${engineName}-${name.split(' ')[0].toLowerCase()}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+              const box = await page.evaluate(() => {
+                const rect = document.activeElement.getBoundingClientRect();
+                return {top: rect.top, bottom: rect.bottom, height: rect.height, innerHeight};
+              });
+              if (box.top < -0.5 || box.bottom > box.innerHeight + 0.5) {
+                problems.push(`${at} ${target.name}: focused "${name}" spans ${Math.round(box.top)}-${Math.round(box.bottom)}px in a ${box.innerHeight}px view ` +
+                  `(${Math.round(Math.min(box.bottom, box.innerHeight) - Math.max(box.top, 0))} of ${Math.round(box.height)}px shown)`);
+              }
+              const covered = await underTicker(page);
+              if (covered) problems.push(`${at} ${target.name}: ${covered}`);
+            }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617: the dialogs' enlarged-text fixes leave default text alone: at the default text size on
 // 320 and 390 px phones every dialog also keeps whole words inside the phone, in both engines.
 for (const engineName of ['chromium', 'webkit']) {
