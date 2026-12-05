@@ -4952,6 +4952,47 @@ describe('a taxi berth through a fleet rejoin (#645 F3)', () => {
     expect(projection('u4')).toMatchObject({ groupId: 'fleet-2', shipId: 'shepherd' });
   });
 
+  // Review N2: the passenger's own part can be the one that survives the merge (the lowest id), and the parts
+  // can rejoin anywhere, so the projection's 1413 is not a stale 0000.
+  it('moves the berth back when the passenger\'s part survives the merge, at the rejoin coordinate', async () => {
+    mock.coordinate = '1413';
+    mock.coordinates = { dione: '1413', icebreaker: '1413', shepherd: '1413', quellon: '1413', 'refinery-124': '1413' };
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u1', 'u3', 'u4'],
+        memberShipIds: { u3: 'dione', u4: 'shepherd' } },
+      { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u2'], memberShipIds: { u2: 'aegis' } },
+    ];
+    mock.players = mock.players.map(player => ({ ...player, fields: { ...player.fields,
+      fleetGroupId: player.id === 'u2' ? 'fleet-2' : 'fleet-1' } }));
+
+    await expect(confirm().run(request({ sessionId: 's1', instanceId: 'bridge', requestId: 'rejoin-survivor',
+      expectedNavigationRevision: 0 }))).resolves.toMatchObject({ status: 'committed', groupIds: ['fleet-1'] });
+
+    expect(writtenGroup('fleet-1')?.memberShipIds).toEqual({ u2: 'aegis', u3: 'dione', u4: 'aegis' });
+    expect(projection('u4')).toMatchObject({ groupId: 'fleet-1', shipId: 'aegis', currentCoordinate: '1413' });
+  });
+
+  // Review N2: the role ship is the one the server reads for the member (`playerShipId`), not the printed
+  // ship of their original role. An ended role awaiting re-role, and a Wolf Commander (no vessel), have none.
+  it('keeps the taxi berth of a member whose role has ended or has no ship of its own', async () => {
+    mock.players = [...mock.players,
+      { id: 'u5', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'wing-commander',
+        replacementRoleId: 'wolf-commander' } },
+      { id: 'u6', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'admiral',
+        replacementStatus: 'awaiting-re-role' } },
+    ];
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'], memberShipIds: { u2: 'aegis' } },
+      { id: 'fleet-2', vesselIds: ['dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u3', 'u4', 'u5', 'u6'],
+        memberShipIds: { u3: 'dione', u4: 'shepherd', u5: 'shepherd', u6: 'shepherd' } },
+    ];
+
+    await expect(confirm().run(request({ sessionId: 's1', instanceId: 'bridge', requestId: 'rejoin-ended-roles',
+      expectedNavigationRevision: 0 }))).resolves.toMatchObject({ status: 'committed', groupIds: ['fleet-1'] });
+
+    expect(writtenGroup('fleet-1')?.memberShipIds).toEqual({ u2: 'aegis', u3: 'dione', u4: 'aegis', u5: 'shepherd', u6: 'shepherd' });
+  });
+
   // Review S1: a destroyed ship stays in its part's vessels. A passenger whose role ship was destroyed while
   // they were away is not put back aboard the wreck; they stay on the host that carried them.
   it('keeps an ex-passenger off their destroyed role ship when the parts rejoin', async () => {
