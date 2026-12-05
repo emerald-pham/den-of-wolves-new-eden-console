@@ -75,7 +75,7 @@ it('relays the current P.D.F. Colonel message once to the current group and the 
   expect(mock.documents.get('sessions/s1/pdfNewsRelayAudits/relay-1')).toEqual({
     type: 'pdf-news-relay-audit', sessionId: 's1', requestId: 'relay-1', actorUid: 'colonel',
     actorRoleId: COLONEL, groupId: 'fleet-1', cycle: 2, text: 'Wolves sighted beyond the outer marker.',
-    handedToPress: false, createdAt: 'server-time',
+    handedToPress: false, partShipIds: ['refinery-124'], wholeFleet: false, createdAt: 'server-time',
   });
   expect(paths('sessions/s1/pressLog/')).toEqual([]);
 });
