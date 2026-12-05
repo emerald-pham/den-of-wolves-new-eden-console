@@ -4329,6 +4329,23 @@ it.each([
       decisionSummary: { enrichedWarheads: expected } });
   });
 
+// #596 review N8: table parity. Enriched Warheads the lapsed operator could still have bought are a
+// choice lost to a lapse, so every member reads a line for them, as for the other lost choices.
+it('tells the table that Enriched Warheads were lost to a lapse (#596 review N8)', async () => {
+  enrichedWarheadFixture();
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'long-range' });
+  expect((state.memberResults as Record<string, unknown>[] | undefined ?? [])
+    .filter(({ sourceId }) => String(sourceId).startsWith('targeting-lapse-'))).toEqual([expect.objectContaining({
+    status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-enriched-warheads', targetId: null,
+    bearing: null, contactReference: 'AEGIS Battle Sheet',
+    effect: 'Enriched Warheads unused; the Executive Officer lost their fleet link before choosing them',
+    outcome: {} })]);
+});
+
 // #638: a Highwall or Boa range choice waits on the shuttle's custody holder
 // only while that holder has no replacement role. A re-roled holder can no
 // longer open the source console, so the support action has no current owner.

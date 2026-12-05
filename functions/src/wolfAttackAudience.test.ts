@@ -116,6 +116,31 @@ describe('Wolf attack audience projection', () => {
     expect(isWolfAttackMemberView(view)).toBe(true);
     expect(isWolfAttackMemberView({ ...view, results: published, lapseResults: undefined })).toBe(false);
   });
+  // #596 review N8: the Battle Sheet operator's targeting choices lost to a lapse are read like the others.
+  const operatorLapseLines = [
+    { status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-enriched-warheads', targetId: null,
+      bearing: null, contactReference: 'AEGIS Battle Sheet',
+      effect: 'Enriched Warheads unused; the Executive Officer lost their fleet link before choosing them',
+      outcome: {}, serverTime: '2026-10-02T19:33:00.000Z' },
+    { status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-command-and-control', targetId: null,
+      bearing: null, contactReference: 'AEGIS Battle Sheet',
+      effect: 'Command and Control unused; the Executive Officer lost their fleet link before choosing it',
+      outcome: {}, serverTime: '2026-10-02T19:34:00.000Z' },
+  ];
+  it('publishes the targeting lines of the Battle Sheet operator choices lost to a lapse (#596 review N8)', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: [...operatorLapseLines, lapseLines[1], lapseLines[0]] },
+      serverTime: '2026-10-02T19:40:00.000Z' });
+    expect(view.results).toEqual([]);
+    expect(view.lapseResults?.map(({ sourceId }) => sourceId)).toEqual(['targeting-lapse-enriched-warheads',
+      'targeting-lapse-command-and-control', 'targeting-lapse-commander-rerolls', 'boarding-lapse-commander']);
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    for (const patch of [{ contactReference: 'Wolf Commander' }, { range: 'boarding' }, { targetId: 'aegis' }]) {
+      expect(() => projectWolfAttackMemberView({ sessionId: 'session-1',
+        state: { ...hiddenAttack, memberResults: [{ ...operatorLapseLines[1], ...patch }] },
+        serverTime: '2026-10-02T19:40:00.000Z' })).toThrow(/malformed/i);
+    }
+  });
   it('keeps the lines older member tabs read in results, beside the lines only newer tabs read (#596)', () => {
     const relocation = { status: 'committed', range: 'boarding', sourceId: 'boarding-lapse-pallas-relocation',
       targetId: 'aegis', bearing: null, contactReference: 'Pallas',

@@ -840,6 +840,36 @@ it('goes on to Long Range without Command and Control once the server opened the
     targetingCompletion: { commandAndControl: 'unavailable', reason: 'no-current-executive-officer' },
   });
 });
+// #596 review N8: table parity. Command and Control the lapsed operator could still have used is a choice
+// lost to a lapse, so every member reads a line for it, as for the other lost choices.
+it('tells the table that Command and Control was lost to a lapse, and only when it was still there to use (#596 review N8)', async () => {
+  const lapseOperator = () => {
+    put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+    put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  };
+  currentGame({ commander: false });
+  targetingClock();
+  lapseOperator();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'long-range' });
+  expect(state.memberResults).toEqual([expect.objectContaining({ status: 'committed', range: 'targeting',
+    sourceId: 'targeting-lapse-command-and-control', targetId: null, bearing: null,
+    contactReference: 'AEGIS Battle Sheet',
+    effect: 'Command and Control unused; the Executive Officer lost their fleet link before choosing it',
+    outcome: {} })]);
+
+  // Uncharged, there was nothing to lose: no line.
+  currentGame({ commander: false });
+  targetingClock();
+  const uncharged = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...uncharged, maintenanceCycles: { aegis: {
+    ...(uncharged.maintenanceCycles as Record<string, Fields>).aegis, charges: [] } } });
+  lapseOperator();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range' });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.memberResults).toBeUndefined();
+});
 it('keeps targeting waiting for the Command and Control of an offline EO whose seat the server still holds (#596)', async () => {
   currentGame({ commander: false });
   targetingClock();
