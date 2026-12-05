@@ -367,3 +367,61 @@ describe('a taxi passenger\'s console telemetry (#645)', () => {
     expect(screen.queryByText(/You are aboard/)).not.toBeInTheDocument();
   });
 });
+
+// #645 review N1: lower on a taxi passenger's console, the cards still read the console ship's state, which the
+// member session does not hold for a ship in another part. Each card says the reading is unavailable where they
+// stand and what brings it back, instead of a printed default shown as if it were current.
+describe('a taxi passenger\'s console cards (#645 N1)', () => {
+  const aboard = (shipId: string, groupId = 'fleet-2') => ({
+    groupId, fleetGroupVesselIds: [shipId], shipId, currentCoordinate: '1413',
+    knownCoordinates: ['0000', '1413'], knownSystems: {}, pursuitDistance: 1, navigationLogs: [], revision: 4,
+  });
+  function seat(roleId: string, playerDiscovery: ReturnType<typeof aboard>) {
+    useSessionStore.getState().reset();
+    useSessionStore.getState().setIdentity(
+      { id: 's1', name: 'Table', joinCode: '1234', phase: 'active', ownerUid: 'gm1', createdAt: '', updatedAt: '',
+        fleetPartitionRevision: 2, playerDiscovery } as never,
+      { uid: 'p1', sessionId: 's1', displayName: 'Passenger', role: 'player', seatId: roleId, assignedRoleId: roleId,
+        activeConsoleRoleId: roleId, fleetGroupId: playerDiscovery.groupId, connected: true, joinedAt: '' },
+    );
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+  }
+  // The console projection as the client builds it for a ship the member session holds nothing of: printed
+  // resources, no damage, coordinate 0000 (projectShipState's defaults).
+  const printedState = (shipId: string): ShipConsoleProjection => ({
+    shipId, currentTurn: 4, galacticCoordinate: '0000', unrest: 0, navigationLogs: { [shipId]: [] }, upgrades: [],
+    resources: { ore: 12, fuel: 5, food: 9, water: 4, materials: 0, securityTeams: 0 }, consoleLocked: false,
+  });
+  function openConsole(shipId: string, roleId: string) {
+    const ship = SHIPS.find(candidate => candidate.id === shipId)!;
+    const role = ship.roles.find(candidate => candidate.id === roleId)!;
+    return renderWorkspace(<FleetConsoleWorkspace ship={ship} role={role} fuel={5} galacticCoordinate="0000"
+      shipState={printedState(shipId)} />);
+  }
+  const conditions = () => screen.getAllByText('Condition', { selector: 'dt' })
+    .map(term => term.closest('div')?.querySelector('dd')?.textContent ?? '');
+
+  it.each([
+    ['refinery-124', 'refinery-124-engineer', 'Refinery 124'],
+    ['dione', 'dione-engineer', 'Dione'],
+    ['aegis', 'admiral', 'AEGIS'],
+  ] as const)('says every %s system card\'s condition is unavailable aboard the Shepherd', (shipId, roleId, name) => {
+    seat(roleId, aboard('shepherd'));
+    openConsole(shipId, roleId);
+
+    const read = conditions();
+    expect(read.length).toBeGreaterThan(0);
+    expect(new Set(read)).toEqual(new Set([
+      `Unavailable aboard the Shepherd // shown again when the ${name} is in your part of the fleet`,
+    ]));
+    expect(screen.queryAllByRole('article', { name: /system \/\/ operational$/i })).toHaveLength(0);
+  });
+
+  it('keeps the condition readings for crew aboard the console ship', () => {
+    seat('refinery-124-engineer', aboard('refinery-124', 'fleet-1'));
+    openConsole('refinery-124', 'refinery-124-engineer');
+
+    expect(new Set(conditions())).toEqual(new Set(['Operational']));
+  });
+});
