@@ -6876,6 +6876,13 @@ body {
     scroll-padding-top: calc(max(0.75em, env(safe-area-inset-top)) + 3em + 0.5em);
   }
 
+  /* Here the header scrolls away, so the brief's Back control needs no margin to clear it:
+     with enlarged text that margin and the control no longer fit below the ticker, and
+     focus left the control cut off at the bottom of the view (ticket 617). */
+  html:has(.app-top-flow:not(:empty)) .role-brief-screen .session-mode__back {
+    scroll-margin-block-start: 0;
+  }
+
   /* Let the composed ship status and maintenance document scroll while the
      shared live-news instrument remains present throughout that scroll. */
   html:has(.app-top-flow:not(:empty)) .app-header,
