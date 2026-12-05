@@ -3281,14 +3281,17 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
               })()}
               {/* #596 (596-A1, 596-A2): a range waits for an offline operator while the server holds their seat:
                   to choose the AEGIS weapons, or (range-wait review N3) with none to fire, to assign the hits of
-                  support that has no fixed target. */}
+                  support that has no fixed target. A 0.5.97 server names that wait 'support-targets-pending'
+                  (review S3); older Functions call it general automatic progress. Either way the section needs
+                  support whose hits the operator assigns, so a stale note on an automatic range shows none (N5). */}
               {wolfAttackState?.status === 'declared' &&
                 wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
                 wolfAttackState.decisionSummary.range.status === 'pending' &&
                 (((wolfAttackState.decisionSummary.range.actionCount ?? 0) > 0 &&
                   wolfAttackState.decisionSummary.range.reason === undefined) ||
                   (wolfAttackState.decisionSummary.range.actionCount === 0 &&
-                    wolfAttackState.decisionSummary.range.reason === 'automatic-progress-pending' &&
+                    (wolfAttackState.decisionSummary.range.reason === 'support-targets-pending' ||
+                      wolfAttackState.decisionSummary.range.reason === 'automatic-progress-pending') &&
                     (wolfAttackState.rangeSupportAssignments?.length ?? 0) > 0)) &&
                 wolfAttackState.decisionSummary.range.actors.length > 0 &&
                 wolfAttackState.decisionSummary.range.actors.every((actor) => !actor.connected) && (() => {
