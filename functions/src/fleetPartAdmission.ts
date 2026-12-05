@@ -66,7 +66,8 @@ export const FLEET_PART_SHUTTLE_UPGRADE_REFUSAL =
 
 /** The player-facing refusal for a Fighter Ace permission while the Ace is in another part (#645). */
 export const FLEET_PART_FIGHTER_ACE_REFUSAL =
-  'The Fighter Ace is with another part of the fleet. Only an Ace in your part can fly your fighters.';
+  'The Fighter Ace is with another part of the fleet. Your fighters wait until a scout taxi brings the Ace ' +
+  'aboard Refinery 124 in your part, or the fleet rejoins.';
 
 export function admitFleetPart(
   groups: readonly FleetGroupRecord[] | undefined,
