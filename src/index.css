@@ -2574,6 +2574,18 @@ body {
   padding-left: 1.1rem;
   overflow-wrap: anywhere;
 }
+/* Ticket 596: the choices lost to a lapse are full sentences in the console's narrowest column (about
+   110px at 320px wide), so the bullet sits inside the line, the frame's side padding narrows on a
+   phone, and whole words keep the width. The doubled class outranks the phone rules below (the
+   42rem media block and the gm-console container block), which would otherwise restore the
+   list indent and the frame's 16px sides. */
+.gm-event-alert.gm-event-alert--lapse:not(.gm-event-alert--critical) ul {
+  padding-left: 0;
+  list-style-position: inside;
+}
+@media (max-width: 400px) {
+  .gm-event-alert.gm-event-alert--lapse:not(.gm-event-alert--critical) { padding-inline: min(0.5rem, 8px); }
+}
 
 .gm-dradis {
   display: grid;

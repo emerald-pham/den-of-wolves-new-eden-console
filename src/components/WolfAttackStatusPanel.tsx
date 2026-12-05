@@ -6,6 +6,7 @@ import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import type { WolfAttackMemberView } from '@/types/game';
 import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
+import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -16,10 +17,12 @@ const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   resolved: 'Attack complete',
 };
 
-/** A server timestamp may wrap after its date on a narrow screen, never inside its time (ticket 617). */
-function wrappableTime(time: string): ReactNode {
-  const at = time.indexOf('T');
-  return at < 0 ? time : <>{time.slice(0, at + 1)}<wbr />{time.slice(at + 1)}</>;
+/**
+ * A server time reads as a clock time, as the app's other player clock times do; the ISO
+ * instant stays in `dateTime` for machines (ticket 617).
+ */
+function clockTime(time: string): ReactNode {
+  return <time dateTime={time}>{new Date(time).toLocaleTimeString()}</time>;
 }
 
 function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome']): string {
@@ -73,6 +76,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
   /** The reader's part of a split fleet does not hold the AEGIS. */
   aegisWithOtherPart?: boolean;
 }>) {
+  const results = wolfAttackResultsInOrder(view);
   return (
     <section className="wolf-attack-status cic-frame" aria-label="Wolf attack status">
       <header className="wolf-attack-status__header">
@@ -85,7 +89,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
       <p className="wolf-attack-status__deadline">
         {view.currentStep === 'resolved' ? 'Resolution committed' : 'Current deadline'}
         {' // '}
-        <time dateTime={view.deadlineAt}>{view.deadlineAt}</time>
+        {clockTime(view.deadlineAt)}
       </p>
       {aegisWithOtherPart && <p className="wolf-attack-status__threats">{AEGIS_WITH_OTHER_PART}</p>}
       {view.contacts && view.contacts.length > 0 && <>
@@ -103,12 +107,16 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
           {view.remainingThreatCount} remaining hostile ship{view.remainingThreatCount === 1 ? '' : 's'}
           {' // '}{view.returningThreatCount} returning next attack
         </p>}
-      {view.results.length > 0 ? (
+      {results.length > 0 ? (
         <ol className="wolf-attack-status__results" aria-label="Committed attack results">
-          {view.results.map((result, index) => (
+          {results.map((result, index) => (
             <li key={`${result.range}-${result.sourceId}-${result.targetId}-${index}`}>
-              <strong>{result.range === 'boarding' ? 'Boarding' : `${result.range} range`}</strong>
+              <strong>{result.range === 'boarding' ? 'Boarding' : result.range === 'targeting' ? 'Targeting'
+                : `${result.range} range`}</strong>
               {releasedHitsLine(result) ? <span>{releasedHitsLine(result)}</span>
+                // #596 (596-A3, review S3): a boarding choice lost because its holder's fleet link lapsed.
+                : result.sourceId.startsWith('boarding-lapse-') || result.sourceId.startsWith('targeting-lapse-')
+                  ? <span>{result.effect}</span>
                 // #596: AEGIS's own crew reads why its weapons did or did not fire at this range.
                 : result.sourceId === 'aegis-weapons' ? <>
                   <span>{result.effect}</span>
@@ -117,7 +125,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
                 <span>{result.sourceId} → {result.contactReference}</span>
                 <span>{formatOutcome(result.outcome)}</span>
               </>}
-              <small>Committed {wrappableTime(result.serverTime)}</small>
+              <small>Committed {clockTime(result.serverTime)}</small>
             </li>
           ))}
         </ol>

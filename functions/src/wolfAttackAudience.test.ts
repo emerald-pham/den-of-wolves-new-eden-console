@@ -1,7 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   isWolfAttackMemberView,
+  MEMBER_VIEW_FIELDS,
   projectWolfAttackMemberView,
+  TARGETLESS_LAPSE_SOURCE_IDS,
 } from './wolfAttackAudience';
 
 const hiddenAttack = {
@@ -91,6 +95,122 @@ describe('Wolf attack audience projection', () => {
     const publicResult: Record<string, unknown> = { ...result };
     delete publicResult.status;
     expect(isWolfAttackMemberView({ ...valid, results: [publicResult] })).toBe(false);
+  });
+
+  // #596 (596-A3): a choice lost to a lapse before it named a target publishes no target.
+  const lapseLines = [
+    { status: 'committed', range: 'boarding', sourceId: 'boarding-lapse-commander', targetId: null, bearing: null,
+      contactReference: 'Wolf Commander',
+      effect: 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing',
+      outcome: {}, serverTime: '2026-10-02T19:34:00.000Z' },
+    { status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls', targetId: null,
+      bearing: null, contactReference: 'Wolf Commander',
+      effect: 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them',
+      outcome: {}, serverTime: '2026-10-02T19:34:00.000Z' },
+  ];
+  it('publishes the targetless lines of Wolf Commander choices lost to a lapse (#596)', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: lapseLines }, serverTime: '2026-10-02T19:40:00.000Z' });
+    const published = lapseLines.map(({ range, sourceId, targetId, bearing, contactReference, effect, outcome,
+      serverTime }) => ({ range, sourceId, targetId, bearing, contactReference, effect, outcome, serverTime }));
+    // A member tab built before 0.5.97 rejects a view whose results hold a line it cannot read, so these
+    // travel in `lapseResults`, a field older tabs drop, and `results` keeps the shapes they read.
+    expect(view.results).toEqual([]);
+    expect(view.lapseResults).toEqual(published);
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    expect(isWolfAttackMemberView({ ...view, results: published, lapseResults: undefined })).toBe(false);
+  });
+  // #596 review N8: the Battle Sheet operator's targeting choices lost to a lapse are read like the others.
+  const operatorLapseLines = [
+    { status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-enriched-warheads', targetId: null,
+      bearing: null, contactReference: 'AEGIS Battle Sheet',
+      effect: 'Enriched Warheads unused; the Executive Officer lost their fleet link before choosing them',
+      outcome: {}, serverTime: '2026-10-02T19:33:00.000Z' },
+    { status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-command-and-control', targetId: null,
+      bearing: null, contactReference: 'AEGIS Battle Sheet',
+      effect: 'Command and Control unused; the Executive Officer lost their fleet link before choosing it',
+      outcome: {}, serverTime: '2026-10-02T19:34:00.000Z' },
+  ];
+  it('publishes the targeting lines of the Battle Sheet operator choices lost to a lapse (#596 review N8)', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: [...operatorLapseLines, lapseLines[1], lapseLines[0]] },
+      serverTime: '2026-10-02T19:40:00.000Z' });
+    expect(view.results).toEqual([]);
+    expect(view.lapseResults?.map(({ sourceId }) => sourceId)).toEqual(['targeting-lapse-enriched-warheads',
+      'targeting-lapse-command-and-control', 'targeting-lapse-commander-rerolls', 'boarding-lapse-commander']);
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    for (const patch of [{ contactReference: 'Wolf Commander' }, { range: 'boarding' }, { targetId: 'aegis' }]) {
+      expect(() => projectWolfAttackMemberView({ sessionId: 'session-1',
+        state: { ...hiddenAttack, memberResults: [{ ...operatorLapseLines[1], ...patch }] },
+        serverTime: '2026-10-02T19:40:00.000Z' })).toThrow(/malformed/i);
+    }
+  });
+  // #596 review M1: a member attack view field the rules do not allow makes the whole view unreadable
+  // for every member, so the rules allowlist and the projection's fields must stay the same set.
+  it('lets members read every field the projection writes, and lapse lines only in the shape the validator admits (#596 review M1)', () => {
+    const rules = readFileSync(join(__dirname, '..', '..', 'firestore.rules'), 'utf8');
+    const clause = rules.slice(rules.indexOf('match /wolfAttackAudience/{projectionId} {'));
+    const audience = clause.slice(0, clause.indexOf('allow list, write: if false;'));
+    const hasOnly = audience.match(/keys\(\)\.hasOnly\(\[([^\]]*)\]\)/);
+    expect(hasOnly).not.toBeNull();
+    const allowed = [...hasOnly![1]!.matchAll(/'([^']+)'/g)].map(([, key]) => key);
+    expect(new Set(allowed)).toEqual(new Set(MEMBER_VIEW_FIELDS));
+    // The rules bound `lapseResults` as the validator does: a non-empty list, at most one line per source.
+    expect(audience).toMatch(/resource\.data\.lapseResults is list/);
+    expect(audience).toMatch(/resource\.data\.lapseResults\.size\(\) >= 1/);
+    expect(audience.match(/resource\.data\.lapseResults\.size\(\) <= (\d+)/)?.[1])
+      .toBe(String(TARGETLESS_LAPSE_SOURCE_IDS.length));
+  });
+  // #596 review N3: the validator keeps each lapse line where only the tabs that read it look.
+  // Characterizations, not test-first.
+  it('rejects a member view with a lapse line in the wrong list, or an empty lapse list (#596 review N3)', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: lapseLines }, serverTime: '2026-10-02T19:40:00.000Z' });
+    const { lapseResults, ...withoutLapse } = view;
+    expect(isWolfAttackMemberView(withoutLapse)).toBe(true);
+    expect(isWolfAttackMemberView({ ...withoutLapse, results: [...lapseResults!] })).toBe(false);
+    expect(isWolfAttackMemberView({ ...withoutLapse, lapseResults: [] })).toBe(false);
+    const relocation = { range: 'boarding', sourceId: 'boarding-lapse-pallas-relocation', targetId: 'aegis',
+      bearing: null, contactReference: 'Pallas',
+      effect: 'Pallas stayed docked; its holder lost their fleet link before choosing a relocation',
+      outcome: {}, serverTime: '2026-10-02T19:35:00.000Z' };
+    expect(isWolfAttackMemberView({ ...withoutLapse, results: [relocation] })).toBe(true);
+    expect(isWolfAttackMemberView({ ...withoutLapse, lapseResults: [relocation] })).toBe(false);
+  });
+  it('rejects a member view that repeats a lapse line source (#596 review M1)', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: lapseLines }, serverTime: '2026-10-02T19:40:00.000Z' });
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    expect(isWolfAttackMemberView({ ...view, lapseResults: [...view.lapseResults!, view.lapseResults![0]] })).toBe(false);
+    expect(() => projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: [...lapseLines, lapseLines[0]] },
+      serverTime: '2026-10-02T19:40:00.000Z' })).toThrow(/malformed/i);
+  });
+  it('keeps the lines older member tabs read in results, beside the lines only newer tabs read (#596)', () => {
+    const relocation = { status: 'committed', range: 'boarding', sourceId: 'boarding-lapse-pallas-relocation',
+      targetId: 'aegis', bearing: null, contactReference: 'Pallas',
+      effect: 'Pallas stayed docked; its holder lost their fleet link before choosing a relocation',
+      outcome: {}, serverTime: '2026-10-02T19:35:00.000Z' };
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: [lapseLines[1], ...hiddenAttack.memberResults, lapseLines[0], relocation] },
+      serverTime: '2026-10-02T19:40:00.000Z' });
+    expect(view.results.map((result) => result.sourceId)).toEqual(['aegis:missile-launchers', 'boarding-lapse-pallas-relocation']);
+    expect(view.results.every((result) => typeof result.targetId === 'string' &&
+      ['long', 'medium', 'short', 'boarding'].includes(result.range))).toBe(true);
+    expect(view.lapseResults?.map((result) => result.sourceId))
+      .toEqual(['targeting-lapse-commander-rerolls', 'boarding-lapse-commander']);
+    expect(isWolfAttackMemberView(view)).toBe(true);
+  });
+  it.each([
+    ['a targeting line from another source', { sourceId: 'targeting-lapse-other' }],
+    ['a targeting line with a target', { targetId: 'aegis' }],
+    ['a targeting line with an outcome', { outcome: { damage: 0 } }],
+    ['a targeting line under another contact', { contactReference: 'AEGIS Battle Sheet' }],
+    ['the Commander rerolls line at boarding', { range: 'boarding' }],
+  ])('rejects %s (#596)', (_label, patch) => {
+    expect(() => projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: [{ ...lapseLines[1], ...patch }] },
+      serverTime: '2026-10-02T19:40:00.000Z' })).toThrow(/malformed/i);
   });
 
   it('publishes stable current progress and only committed audience-safe results', () => {
