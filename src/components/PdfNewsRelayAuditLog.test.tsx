@@ -94,3 +94,33 @@ it('says the relay record is still loading, not that no relay was sent, until th
   expect(within(log).getByText('No P.D.F. Colonel relay has been sent.')).toBeVisible();
   expect(within(log).queryByText('Checking the relay record…')).not.toBeInTheDocument();
 });
+
+it('names each relay\'s part of the fleet by its ships, never by its internal group id (#617 P6)', () => {
+  useSessionStore.getState().reset();
+  const relay = (requestId: string, groupId: string, text: string): PdfNewsRelayAudit => ({ requestId,
+    actorRoleId: 'refinery-124-pdf-colonel', groupId, cycle: 3, text, handedToPress: false,
+    createdAt: '2026-11-05T20:00:00.000Z' });
+  const relays = [relay('relay-1', 'fleet-1', 'Docking ring secure.'), relay('relay-2', 'fleet-2', 'Curfew lifted.'),
+    relay('relay-3', 'fleet-3', 'Signal from a part no longer listed.')];
+  let push: (audits: readonly PdfNewsRelayAudit[] | null) => void = () => undefined;
+  const subscribe = (_sessionId: string, onAudits: typeof push) => { push = onAudits; return () => undefined; };
+  const setFleet = (shipFleetGroupIds: Record<string, string>) => act(() => useSessionStore.setState({
+    session: { id: 's1', activeVesselIds: ['aegis', 'shepherd', 'refinery-124'], shipFleetGroupIds } as never,
+  }));
+  setFleet({ aegis: 'fleet-1', shepherd: 'fleet-2', 'refinery-124': 'fleet-1' });
+  render(<PdfNewsRelayAuditLog sessionId="s1" subscribe={subscribe} />);
+  act(() => push(relays));
+
+  const log = screen.getByRole('region', { name: 'P.D.F. news relay record' });
+  const entries = () => within(log).getAllByRole('listitem');
+  expect(entries()[0]).toHaveTextContent('Cycle 3 // P.D.F. Colonel // Part with AEGIS and Refinery 124 // Docking ring secure.');
+  expect(entries()[1]).toHaveTextContent('Cycle 3 // P.D.F. Colonel // Part with Shepherd // Curfew lifted.');
+  expect(entries()[2]).toHaveTextContent('Cycle 3 // P.D.F. Colonel // Part of the fleet // Signal from a part no longer listed.');
+  expect(log).not.toHaveTextContent(/fleet-\d/i);
+
+  // Once the parts rejoin, a part that holds every ship reads as the whole fleet.
+  setFleet({ aegis: 'fleet-1', shepherd: 'fleet-1', 'refinery-124': 'fleet-1' });
+  expect(entries()[0]).toHaveTextContent('Cycle 3 // P.D.F. Colonel // Whole fleet // Docking ring secure.');
+  expect(entries()[1]).toHaveTextContent('Cycle 3 // P.D.F. Colonel // Part of the fleet // Curfew lifted.');
+  expect(log).not.toHaveTextContent(/fleet-\d/i);
+});
