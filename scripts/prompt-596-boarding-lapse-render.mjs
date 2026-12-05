@@ -16,6 +16,9 @@
 //      consoles, and the same lines in the attack status of a member in each
 //      engine (the Executive Officer in Chromium, the Admiral in WebKit), with
 //      each member route's visible link back to the ship's role list.
+//   0. (#617) At the real Long Range: the Executive Officer's "Wolf range
+//      actions" deadline line and each facilitator's declaration line read the
+//      deadline as a clock time, not an ISO instant, with whole words.
 //   3. (#617) The same members' attack status once the attack resolves: the
 //      "N remaining hostile ships // N returning next attack" line and the
 //      resolution and committed times keep whole words.
@@ -273,6 +276,39 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
     const attackId = real.attackId;
     const summary = real.decisionSummary;
     evidence.checks.realAttack = { attackId, currentStep: real.currentStep, battleSheetOperator: summary?.battleSheetOperator ?? null };
+
+    // ---- 0. #617: the attack deadline reads as a clock time where the EO and both facilitators read it. ----
+    // The EO's own "Wolf range actions" deadline line at the real Long Range, and each facilitator's
+    // declaration line in "Private Wolf attack preparation" (tagged for the sweep; the tag is harness-only).
+    const clockTime = /\b\d{1,2}[:.]\d{2}[:.]\d{2}\b/;
+    const isoInstant = /\d{4}-\d{2}-\d{2}T\d{2}:/;
+    const rangeDeadline = 'section[aria-label="Wolf range actions"] .wolf-range-action__deadline';
+    const eoPage = members['executive-officer'].page;
+    if (check('eoRangeDeadlineClock-chromium', await soonOnPage(async () => {
+      const text = await eoPage.locator(rangeDeadline).innerText();
+      return clockTime.test(text) && !isoInstant.test(text);
+    }), await eoPage.locator(rangeDeadline).innerText().catch(() => null))) {
+      await sweep(eoPage, { engine: 'chromium', view: 'member-range-deadline-executive-officer', selector: rangeDeadline });
+    } else {
+      await eoPage.screenshot({ path: join(directory, 'missed-member-range-deadline-executive-officer-chromium.png') });
+    }
+    const DECLARATION = '[data-sweep-617="declaration"]';
+    for (const engine of ['chromium', 'webkit']) {
+      const page = gms[engine].page;
+      const tagged = await soonOnPage(() => page.evaluate(({ clock, iso }) => {
+        const line = [...document.querySelectorAll('section[aria-label="Private Wolf attack preparation"] p')]
+          .find((element) => element.textContent.startsWith('Declaration // committed'));
+        if (!line || !new RegExp(clock).test(line.textContent) || new RegExp(iso).test(line.textContent)) return false;
+        line.setAttribute('data-sweep-617', 'declaration');
+        return true;
+      }, { clock: clockTime.source, iso: isoInstant.source }));
+      if (check(`gmDeclarationDeadlineClock-${engine}`, tagged, await page.locator('section[aria-label="Private Wolf attack preparation"]')
+        .innerText().then((text) => text.match(/Declaration \/\/[^\n]*/)?.[0] ?? null).catch(() => null))) {
+        await sweep(page, { engine, view: 'gm-declaration-deadline', selector: DECLARATION });
+      } else {
+        await page.screenshot({ path: join(directory, `missed-gm-declaration-deadline-${engine}.png`) });
+      }
+    }
 
     // ---- 1. A support-only Short Range waits for the operator to aim the support weapons. ----
     const used = (sourceId) => ({ type: 'wolf-range-support-action-choice', status: 'committed', sourceId,

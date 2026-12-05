@@ -44,3 +44,13 @@ it('requires an available opaque contact before the Boa spends Scrap', () => {
   fireEvent.click(screen.getByRole('button', { name: /use Boa Scrap Strike/i }));
   expect(onUse).toHaveBeenCalledWith('contact-1');
 });
+
+// #617: the attack deadline reads as a clock time, not a raw ISO timestamp that splits on a
+// narrow phone; the ISO instant stays in dateTime for machines.
+it('shows the attack deadline as a clock time', () => {
+  const { container } = render(<WolfRangeSupportActionPanelView view={supportView('highwall')} onUse={vi.fn()} onPass={vi.fn()} />);
+  const deadline = container.querySelector('time');
+  expect(deadline?.dateTime).toBe('2026-10-03T12:10:00.000Z');
+  expect(deadline?.textContent).toMatch(/^\d{1,2}[:.]\d{2}[:.]00(\s?[AaPp]\.?\s?[Mm]\.?)?$/u);
+  expect(container.textContent).not.toMatch(/2026-10-03T12:10/);
+});

@@ -26,6 +26,7 @@ import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import type { AegisBattleSheetOperator } from '@/lib/aegisBattleSheet';
 import './WolfRangeActionPanel.css';
+import { clockTime } from '@/lib/clockTime';
 
 type RangeAssignment = Readonly<{ actionId: string; contactIds: readonly string[] }>;
 type WolfRangeActionOption = WolfRangeActionChoiceView['eligibleActions'][number];
@@ -163,7 +164,7 @@ export function WolfRangeActionPanelView({
         <span className="wolf-range-action__status">{needsTargets ? 'Target assignment' : 'Choice required'}</span>
       </header>
       <p className="wolf-range-action__deadline">
-        Attack deadline <time dateTime={view.deadlineAt}>{view.deadlineAt}</time>
+        Attack deadline <time dateTime={view.deadlineAt}>{clockTime(view.deadlineAt)}</time>
       </p>
       {!locked ? (
         <>

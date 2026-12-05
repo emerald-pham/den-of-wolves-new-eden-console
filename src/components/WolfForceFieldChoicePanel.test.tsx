@@ -19,7 +19,10 @@ it('requires the Captain to choose a current group target or explicitly pass bef
   expect(screen.getByText(/before targeting rolls are exposed/i)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /protect selected ship/i })).toBeDisabled();
   expect(screen.getByRole('button', { name: /pass force field/i })).toBeEnabled();
-  expect(screen.getByText('2026-10-03T12:10:00.000Z')).toBeInTheDocument();
+  // #617: the deadline reads as a clock time; the ISO instant stays in dateTime.
+  expect(document.querySelector('time[datetime="2026-10-03T12:10:00.000Z"]')?.textContent)
+    .toMatch(/^\d{1,2}[:.]\d{2}[:.]00(\s?[AaPp]\.?\s?[Mm]\.?)?$/u);
+  expect(screen.queryByText(/2026-10-03T12:10/)).not.toBeInTheDocument();
   expect(screen.queryByText(/dice|composition|facilitator notes/i)).not.toBeInTheDocument();
 
   await user.click(screen.getByRole('radio', { name: /aegis/i }));

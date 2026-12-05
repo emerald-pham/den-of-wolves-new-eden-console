@@ -6,6 +6,9 @@ import type { WolfAttackMemberResult, WolfAttackMemberView } from '@/types/game'
 import type { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import './WolfAttackDradis.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
+import { clockTime } from '@/lib/clockTime';
+import { wolfAttackResolutionTime } from '@/lib/wolfAttackResolutionTime';
+import { wolfAttackSourceLabel } from '@/lib/wolfAttackSourceLabels';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -14,23 +17,6 @@ const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   'short-range': 'Short range',
   boarding: 'Boarding action',
   resolved: 'Attack complete',
-};
-
-const SOURCE_LABELS: Readonly<Record<string, string>> = {
-  'aegis:missile-launchers': 'AEGIS // Missile launchers',
-  'aegis-missile-launchers': 'AEGIS // Missile launchers',
-  'aegis-point-defence-lasers': 'AEGIS // Point defence lasers',
-  'aegis-alpha-wing': 'AEGIS // Alpha Fighter Wing',
-  'aegis-bravo-wing': 'AEGIS // Bravo Fighter Wing',
-  'aegis-weapons': 'AEGIS // Weapons',
-  'pdf-escort-wing': 'PDF Escort Wing',
-  'gorgoneion-missile-array': 'Gorgoneion // Missile Array',
-  'gorgoneion-force-field': 'Gorgoneion // Force Field',
-  highwall: 'Highwall Cannon',
-  boa: 'Boa Scrap Strike',
-  maliades: 'Maliades',
-  'wolf-boarding': 'Wolf boarding parties',
-  'wolf-attack-damage': 'Wolf attack',
 };
 
 const NUMERIC_OUTCOMES = [
@@ -76,11 +62,6 @@ function visibleResult(result: WolfAttackMemberResult, visibleTargets: ReadonlyS
   return contact ? { result, target: contact, contact: null } : null;
 }
 
-function publishedTime(instant: string): string {
-  const value = new Date(instant);
-  return Number.isFinite(value.getTime()) ? `${value.toISOString().slice(11, 19)} UTC` : 'Time unavailable';
-}
-
 /** Member-projection readings only; this renderer never creates or positions a contact. */
 export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
   view: WolfAttackMemberView;
@@ -92,6 +73,8 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
     return visible ? [visible] : [];
   });
   const complete = view.status === 'resolved' || view.currentStep === 'resolved';
+  // #617: a finished attack reads when its resolution committed (or no time), never the last projection time.
+  const headlineTime = complete ? wolfAttackResolutionTime(wolfAttackResultsInOrder(view)) : view.deadlineAt;
   const phase = complete ? 'Attack complete' : STEP_LABELS[view.currentStep];
 
   return (
@@ -107,10 +90,8 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
       </header>
       <div className="wolf-attack-dradis__readings" tabIndex={0} role="region" aria-label="Wolf attack committed readings">
         <p className="wolf-attack-dradis__stamp">
-          <span>{complete ? 'Committed' : 'Deadline'} // </span>
-          <time dateTime={complete ? view.serverTime : view.deadlineAt} title={complete ? view.serverTime : view.deadlineAt}>
-            {publishedTime(complete ? view.serverTime : view.deadlineAt)}
-          </time>
+          <span>{complete ? 'Committed' : 'Deadline'}{headlineTime ? ' // ' : ''}</span>
+          {headlineTime && <time dateTime={headlineTime}>{clockTime(headlineTime)}</time>}
         </p>
         {results.length > 0 ? (
           <ol className="wolf-attack-dradis__results" aria-label="Committed attack results">
@@ -123,7 +104,7 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
                 </div>
                 <dl className="wolf-attack-dradis__values">
                   <div><dt>Source</dt><dd>{lapseLine(result) ? result.contactReference
-                    : SOURCE_LABELS[result.sourceId] ?? result.sourceId.replace(/[:-]+/g, ' ')}</dd></div>
+                    : wolfAttackSourceLabel(result.sourceId)}</dd></div>
                   <div><dt>Target</dt><dd>{target}</dd></div>
                   {contact && <div><dt>Contact</dt><dd>{contact}</dd></div>}
                   <div>
@@ -136,8 +117,8 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
                   {!lapseLine(result) &&
                     <div><dt>Outcome</dt><dd className="wolf-attack-dradis__outcome">{outcomeLabel(result.outcome)}</dd></div>}
                 </dl>
-                <time className="wolf-attack-dradis__result-time" dateTime={result.serverTime} title={result.serverTime}>
-                  {publishedTime(result.serverTime)}
+                <time className="wolf-attack-dradis__result-time" dateTime={result.serverTime}>
+                  {clockTime(result.serverTime)}
                 </time>
               </li>
             ))}
