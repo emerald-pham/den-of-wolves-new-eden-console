@@ -5,7 +5,8 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
-import { runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
+import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
+import { DicePreconditionMiss, retryOnDicePreconditionMiss } from './dice-precondition-retry.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const evidencePath = process.env.PC09_AFTER_BRANCH_EVIDENCE_PATH ?? '/tmp/pc09-aftermath-row4.json';
@@ -22,6 +23,12 @@ const actions = [];
 const ordinaryAllocations = [];
 const extraActors = [];
 let sessionJoinCode;
+// The fighter-build branch needs open wing slots that only the attack's server
+// dice can leave (#530). An attempt whose dice leave too few is recorded as
+// "precondition not met" and the whole proof reruns in a fresh session, at most
+// this many times; every claim is asserted only on the attempt that meets it.
+const MAX_ATTEMPTS = 5;
+let sharedDb;
 
 function restValue(value) {
   if (value === null || typeof value !== 'object') return value;
@@ -274,7 +281,10 @@ async function routeShuttle(actor, shuttleId, destinationShipId, cycle) {
     expectedControlRevision: current.shuttleControl[shuttleId].revision });
 }
 
-try {
+async function attemptRun(attemptNumber) {
+ f = undefined; sessionJoinCode = undefined;
+ actions.length = 0; ordinaryAllocations.length = 0; extraActors.length = 0;
+ try {
   async function joinPressPlayer(joinCode) {
     sessionJoinCode = joinCode;
     const env = Object.fromEntries((await readFile('.env.emulators.local', 'utf8')).trim().split('\n').map(line => line.split('=')));
@@ -296,6 +306,7 @@ try {
   }
   f = await createPc07AuthenticatedSession('PC09 row-4 ordinary aftermath branches', 20,
     { keepAlive: true, expansion: 'capybara', joinPressPlayer });
+  sharedDb = f.db;
   const eo = f.byRole('executive-officer'), wing = f.byRole('wing-commander');
   const admiral = f.byRole('admiral'), commander = f.byRole('shepherd-scientist'), warrior = f.byRole('quellon-captain');
   const setupCycle = (await f.session.get()).get('currentTurn');
@@ -447,13 +458,20 @@ try {
       }});
   } catch (error) {
     if (error?.code !== 'PC09_ORDINARY_BRANCH_MISSING') throw error;
-    const blocked = { kind:'normal-authenticated-pc09-aftermath-branch-proof',status:'blocked',sessionDeletedAfterRun:true,
+    const blocked = { kind:'normal-authenticated-pc09-aftermath-branch-proof',status:'blocked',sessionDeletedAfterRun:true,attempt:attemptNumber,
       attack:{attackId:finalState.attackId,cycle:attackTurn,legalLaterCapacity:24,shipCount:8},
       observed:{damagedHostCount:damageRows.filter(row=>row.amount>0).length,
         casualtyHostIds:casualtyHosts,qualifyingScrapHostIds:scrapCandidates.map(row=>row.target),
         currentUniqueDockings:(await f.session.get()).get('shuttleDockings')},
       blockers:error.blockers,ordinaryResourceAllocations:ordinaryAllocations,
       noAdminDamageOrReceiptSeeding:true,noGmRepairAll:true,allCombatResultsServerGenerated:true};
+    if (onlyDicePreconditionsMissing(error)) {
+      throw new DicePreconditionMiss(error.blockers.map(({ branch, reason }) => `${branch}: ${reason}`).join('; '), {
+        attackId:finalState.attackId,fighterWingCounts:(await f.session.get()).get('fighterWingCounts')??null,
+        targeting:receipt.targeting??null,ranges:receipt.ranges??null,
+        fleetDamage:damageRows.map(({ target, amount, state }) => ({ target, amount, destroyed:state?.destroyed??null })),
+        blocked });
+    }
     await mkdir(dirname(evidencePath),{recursive:true});
     await writeFile(evidencePath,`${JSON.stringify(blocked,null,2)}\n`);
     throw error;
@@ -464,15 +482,29 @@ try {
     observed:{damagedHostCount:damageRows.filter(row=>row.amount>0).length,
       casualtyHostIds:casualtyHosts,qualifyingScrapHostIds:scrapCandidates.map(row=>row.target)},
     aftermath,productionGameplay:false,preparedScene:false,identitiesRetained:false,completedAt:new Date().toISOString()};
+  return proof;
+ } finally {
+  // The admin Firestore client is shared by every attempt; it is terminated once, after the last.
+  if (f) await f.cleanup();
+ }
+}
+
+try {
+  const { result: proof, attempts } = await retryOnDicePreconditionMiss({
+    label: 'PC09 aftermath branches', maxAttempts: MAX_ATTEMPTS, attempt: attemptRun,
+    onMiss: ({ attempt, precondition }) => console.log(
+      `PC09 aftermath attempt ${attempt} of ${MAX_ATTEMPTS}: precondition not met (${precondition}); starting a fresh session.`),
+  });
+  proof.attempts = attempts;
   await mkdir(dirname(evidencePath),{recursive:true});
   await writeFile(evidencePath,`${JSON.stringify(proof,null,2)}\n`);
-  console.log(`PC09 aftermath HTTP proof complete: ${evidencePath}`);
+  console.log(`PC09 aftermath HTTP proof complete on attempt ${attempts.length}: ${evidencePath}`);
 } catch (error) {
   const minimal={kind:'normal-authenticated-pc09-aftermath-branch-http-proof',status:'failed',message:error.message,
-    code:error.code??null,blockers:error.blockers??[],actions,ordinaryResourceAllocations:ordinaryAllocations};
+    code:error.code??null,blockers:error.blockers??[],attempts:error.attempts??[],actions,ordinaryResourceAllocations:ordinaryAllocations};
   await mkdir(dirname(evidencePath),{recursive:true});
   await writeFile(evidencePath,`${JSON.stringify(minimal,null,2)}\n`).catch(()=>{});
   throw error;
 } finally {
-  if (f) { await f.cleanup(); await f.db.terminate(); }
+  await sharedDb?.terminate();
 }
