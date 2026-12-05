@@ -338,8 +338,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
       const view = `member-lapse-lines-${roleId}`;
       if (check(`${view}-${engine}`, await soonOnPage(async () => {
         const text = await page.locator(STATUS).innerText();
-        return Object.values(LINES).every((effect) => text.includes(effect)) && text.includes('Targeting') &&
-          !text.includes('targeting range') && !text.includes('Committed effect recorded');
+        // innerText follows the stage labels' CSS uppercase, so the labels compare without case.
+        return Object.values(LINES).every((effect) => text.includes(effect)) && /^targeting$/im.test(text) &&
+          !/targeting range/i.test(text) && !/committed effect recorded/i.test(text);
       }, 90_000), await page.locator(STATUS).innerText().catch(() => null))) {
         await sweep(page, { engine, view, selector: STATUS });
         check(`memberRouteBack-${roleId}-${engine}`,
