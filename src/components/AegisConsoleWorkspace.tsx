@@ -34,6 +34,7 @@ import { wolfAttackHoldsFleet } from '@/lib/wolfAttackFleetHold';
 import AdmiralDirectiveWorkspace from './AdmiralDirectives';
 import AegisFighterWingExchangePanel from './AegisFighterWingExchangePanel';
 import { emergencyJumpConsoleDestinations } from '@/lib/emergencyJumpConsoleDestinations';
+import { systemCondition, useVisitedShipAboard } from '@/lib/aboardShip';
 
 interface Props {
   readonly roleId: string | undefined;
@@ -68,6 +69,8 @@ function SystemCard({
   readonly integrityLockedUntil?: string | undefined;
 }) {
   const session = useSessionStore((state) => state.session);
+  // #645 review N1: a taxi passenger's AEGIS is in another part; its cards do not read as current.
+  const visited = useVisitedShipAboard('aegis');
   const jumpState = session?.shipJumpStates?.aegis;
   const pursuitValue = session?.playerDiscovery?.shipId === 'aegis'
     ? session.playerDiscovery.pursuitValue
@@ -75,8 +78,8 @@ function SystemCard({
   return (
     <article
       className="aegis-system cic-frame"
-      aria-label={`${system.name} system // ${damaged ? 'damaged' : 'operational'}`}
-      data-damaged={String(damaged)}
+      aria-label={`${system.name} system // ${visited ? 'unavailable' : damaged ? 'damaged' : 'operational'}`}
+      data-damaged={visited ? undefined : String(damaged)}
     >
       <header>
         <p>{system.station}</p>
@@ -110,7 +113,7 @@ function SystemCard({
       />}
       <dl>
         <div className="aegis-system__condition">
-          <dt>Condition</dt><dd>{damaged ? 'Damaged' : 'Operational'}</dd>
+          <dt>Condition</dt><dd>{systemCondition(visited, 'AEGIS', damaged)}</dd>
         </div>
         {system.upgraded && <div><dt>If Upgraded (By Shepherd)</dt><dd>{system.upgraded}</dd></div>}
         <div className="aegis-system__damaged-rule"><dt>If Damaged</dt><dd>{system.damaged}</dd></div>
