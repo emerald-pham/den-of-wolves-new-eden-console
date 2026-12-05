@@ -3900,3 +3900,62 @@ it('offers Reclaim control to the current printed owner, not the stale custody o
   } }]));
   view.unmount();
 });
+
+// #645 round 2: a taxi passenger's craft belongs to their console's ship in another part of the fleet. Unless the
+// craft is in their own part (the member session names it among the part's craft), the session holds none of its
+// docking, fuel or mining record, so the console read "In transit", "Unfuelled" and two of two operations from
+// defaults. It says those readings are unavailable where the passenger stands and what brings them back instead.
+function seatShuttlePassenger(roleId: string, shuttleId: string, craftHeld = false) {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', ...cargoPhase('lifted'),
+    activeRoleIds: [roleId], activeVesselIds: ['aegis', 'icebreaker', 'shepherd'],
+    playerDiscovery: {
+      groupId: 'fleet-2', fleetGroupVesselIds: ['shepherd'], shipId: 'shepherd',
+      currentCoordinate: '1413', knownCoordinates: ['0000', '1413'], knownSystems: {},
+      pursuitDistance: 1, navigationLogs: [], revision: 4,
+    },
+    memberSessionScope: { groupId: 'fleet-2', vesselIds: ['shepherd'], craftIds: craftHeld ? [shuttleId] : [] },
+    shuttleDockings: craftHeld ? [{ shuttleId, shipId: 'shepherd', dockedAt: 'cycle 3' }] : [],
+    shuttleVisitLog: [],
+    ...(craftHeld ? { shuttleFuelled: { [shuttleId]: true } } : {}),
+  });
+  state.setMe({ ...state.me!, assignedRoleId: roleId, activeConsoleRoleId: roleId, fleetGroupId: 'fleet-2' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  return render(<MemoryRouter initialEntries={[`/shuttles/${shuttleId}`]}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+}
+
+const awayFromCraft = (craft: string) =>
+  `aboard the Shepherd // shown again when the ${craft} is in your part of the fleet`;
+const telemetryReading = (label: string) =>
+  screen.getByText(label, { selector: 'dt' }).closest('div')?.querySelector('dd')?.textContent ?? '';
+
+it('says a taxi passenger\'s Pallas location and fuel are unavailable aboard the Shepherd (#645 round 2)', () => {
+  seatShuttlePassenger('executive-officer', 'pallas');
+
+  expect(telemetryReading('Shuttle location')).toBe(`Unavailable ${awayFromCraft('Pallas')}`);
+  expect(telemetryReading('Fuel state')).toBe(`Unavailable ${awayFromCraft('Pallas')}`);
+  expect(screen.getByRole('complementary', { name: 'I.C.S.S. Pallas instruments' }))
+    .toHaveTextContent(`Shuttle location // Unavailable ${awayFromCraft('Pallas')}`);
+  expect(screen.queryByText(/In transit|Unfuelled/)).not.toBeInTheDocument();
+});
+
+it('keeps a passenger\'s craft readings when the craft is in their own part (#645 round 2)', () => {
+  seatShuttlePassenger('executive-officer', 'pallas', true);
+
+  expect(telemetryReading('Shuttle location')).toBe('Docked // Shepherd');
+  expect(telemetryReading('Fuel state')).toBe('Fuelled this cycle');
+  expect(screen.queryByText(/shown again when/)).not.toBeInTheDocument();
+});
+
+it('says a taxi passenger\'s Highwall mining record is unavailable, not two of two left (#645 round 2)', () => {
+  seatShuttlePassenger('icebreaker-miner', 'highwall');
+
+  const mining = screen.getByRole('region', { name: 'Highwall mining operations' });
+  expect(within(mining).getByText(`Mining unavailable ${awayFromCraft('Highwall')}`)).toBeVisible();
+  expect(mining).not.toHaveTextContent(/Operations remaining|must be docked/);
+  for (const button of within(mining).getAllByRole('button')) expect(button).toBeDisabled();
+});

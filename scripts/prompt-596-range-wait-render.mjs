@@ -19,6 +19,21 @@
 //      and in the opened DRADIS of a member aboard another ship (Shepherd
 //      Scientist, WebKit; a DRADIS never lists its own ship).
 //
+//   C. 13 players, 596-A3 (PROMPT_596_ONLY=C runs it alone). The EO locks Long
+//      Range dice and loses their fleet link: before the presence sweep both
+//      facilitators read "Range held for an absent operator", which now says the
+//      release opens if they stay offline; after the sweep "Range release" opens
+//      and the Chromium facilitator releases the range. The EO's browser comes
+//      back at boarding. If AEGIS is boarded with locked defence dice (the
+//      Wolf targeting dice decide; up to three attacks are tried, never seeded),
+//      both facilitators read "Boarding waiting for the AEGIS reroll" while the
+//      EO is at the Battle Sheet, after Settings > Release role, and offline;
+//      after the sweep the reroll is recorded unavailable and the attack resolves.
+//      Both facilitators then read "AEGIS boarding reroll unavailable; the
+//      Executive Officer lost their fleet link before choosing it" in "Boarding
+//      choices lost to a lapse", and the EO reads it in their own attack status
+//      once their browser finds the backend again (#596 review S3).
+//
 // Each view is checked at narrow phone (320x740), wide desktop (1440x900) and
 // short landscape (844x390), each at default and 200% root text, for overflow,
 // clipped text and text contrast, and screenshotted.
@@ -79,6 +94,16 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   const WAIT = 'section[aria-label="Range waiting for an offline operator"]';
   const WEAPONS = 'section[aria-label="AEGIS weapons at each range"]';
   const STATUS = 'section[aria-label="Wolf attack status"]';
+  const HELD = 'section[aria-label="Range held for an absent operator"]';
+  const RELEASE = 'section[aria-label="Range release"]';
+  const REROLL = 'section[aria-label="Boarding waiting for the AEGIS reroll"]';
+  const LAPSED = 'section[aria-label="Boarding choices lost to a lapse"]';
+  const LAPSE_LINE = 'AEGIS boarding reroll unavailable; the Executive Officer lost their fleet link before choosing it';
+  const HELD_SWEEP = 'If they stay offline, the server releases their seat within about a minute, and Release range ' +
+    'then opens here.';
+  const REROLL_SWEEP = 'If they stay offline, the server releases their seat within about a minute, records the AEGIS ' +
+    'reroll unavailable, and boarding goes on.';
+  const only = process.env.PROMPT_596_ONLY;
   const WAIT_COPY = 'The range waits while the server still holds their seat, so a short drop never costs the fleet ' +
     'its AEGIS weapons. If they do not reconnect, the server releases their seat within about a minute and the range ' +
     'goes on without the AEGIS weapons. The fleet, and the operator when they return, read why.';
@@ -211,6 +236,18 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     : { status: 400, error: { status: String(reply.code ?? 'unknown').replace(/^functions\//, '').toUpperCase().replaceAll('-', '_'),
       message: reply.message } };
 
+  /** One ordinary answer to a boarding special choice (as scripts/wolf-attack-driver.mjs answers it). */
+  const boardingAnswer = (choice) => {
+    if (choice.kind === 'commander') return { kind: 'commander', targetShipId: choice.targets[0]?.targetShipId ?? null };
+    if (choice.kind === 'relocation') return { kind: 'relocation', craftId: choice.craftId, targetShipId: null,
+      expectedControlRevision: choice.controlRevision };
+    if (choice.kind === 'militia') return { kind: 'militia', targetShipId: choice.targetShipId, militiaDoubleTeams: false,
+      militiaFrontLineDice: 0 };
+    if (choice.kind === 'reroll') return { kind: 'reroll', source: choice.source, targetShipId: choice.targetShipId, dieIndexes: [] };
+    return { kind: 'commander-ruling', targetShipId: choice.targetShipId,
+      rulingText: 'For this attack, treat the unresolved Commander consequence as contained.' };
+  };
+
   /** The battlesheet-admiral recipe (scripts/test-pc10-7-battlesheet-admiral.emulator.mjs) up to Long Range. */
   const attackToLongRange = async (f, driver, operator) => {
     const { db, session, sessionId, gm, instanceId } = f;
@@ -301,7 +338,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
 
     // ---- A. The Admiral operates the Battle Sheet and drops at Long Range. ----
     // PROMPT_596_ONLY=B runs scenario B alone (A's evidence from an earlier run).
-    if (process.env.PROMPT_596_ONLY !== 'B') {
+    if (!only || only === 'A') {
     let admiralA;
     const a = await createPc07AuthenticatedSession('#596 render A (Admiral operator)', 12, { keepAlive: true,
       serializeFixtureCalls: true,
@@ -374,6 +411,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     }
 
     // ---- B. An Executive Officer drops, returns and releases the console. ----
+    if (!only || only === 'B') {
     let wing, admiralB, eoB, scientist;
     const b = await createPc07AuthenticatedSession('#596 render B (Executive Officer operator)', 13, { keepAlive: true,
       serializeFixtureCalls: true,
@@ -457,6 +495,198 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     evidence.browserErrors = Object.fromEntries([...Object.entries(bGm)]
       .map(([engine, m]) => [`b-gm-${engine}`, m.errors])
       .concat([['eo', eoB.errors], ['wing', wing.errors], ['admiralB', admiralB.errors], ['scientist', scientist.errors]]));
+    for (const member of [eoB, wing, admiralB, scientist, bGm.chromium, bGm.webkit]) await member.close();
+    await b.cleanup();
+    sessions.splice(sessions.indexOf(b), 1);
+    }
+
+    // ---- C. 596-A3: locked dice, then the boarding AEGIS reroll, after a lapse. ----
+    if (!only || only === 'C') {
+      evidence.attemptsC = [];
+      let heldSeen = false, rerollSeen = false;
+      for (let attempt = 1; attempt <= Number(process.env.PROMPT_596_C_ATTEMPTS ?? 3) && !rerollSeen; attempt++) {
+        const record = { attempt };
+        evidence.attemptsC.push(record);
+        let eoC;
+        const c = await createPc07AuthenticatedSession(`#596 render C attempt ${attempt}`, 13, { keepAlive: true,
+          serializeFixtureCalls: true,
+          joinBrowserPlayers: { 'executive-officer': async (code) => {
+            eoC = await openReconnectMember(browsers.chromium, { uiUrl: app.url, label: `eo-c${attempt}-chromium` });
+            return eoC.join(code); } } });
+        sessions.push(c);
+        const eo = c.byRole('executive-officer');
+        const cDriver = createWolfAttackDriver(c, { call: async (actor, name, data) => actor.localId === eo.localId
+          ? browserReply(await eoC.callable(name, data)) : c.call(actor, name, data) });
+        await eoC.page.goto(`${app.url}/#/ships/aegis/roles/executive-officer`);
+        const cJoin = (await c.session.get()).get('joinCode');
+        const cGm = { chromium: await openFacilitator('chromium', cJoin, `gm-c${attempt}-chromium`),
+          webkit: await openFacilitator('webkit', cJoin, `gm-c${attempt}-webkit`) };
+        await attackToLongRange(c, cDriver, eo);
+        // The EO locks every offered Long Range action at the Battle Sheet.
+        const offered = await cDriver.command(eo, 'getWolfRangeActionChoice', {});
+        const lock = await cDriver.command(eo, 'commitWolfRangeActionChoice', { requestId: randomUUID(), expectedTurn: 2,
+          expectedRevision: offered.revision, range: 'long-range', actionIds: offered.eligibleActions.map((a) => a.actionId) });
+        record.longRangeLock = lock.choiceStatus;
+        await loseLink(c, eoC, eo);
+        if (lock.choiceStatus === 'targets-required') {
+          await summaryShowsOffline(c, cDriver, 'EO lock holder');
+          for (const engine of ['chromium', 'webkit']) {
+            await sweep(cGm[engine].page, { engine, view: 'gm-lock-holder-offline', selector: HELD });
+          }
+          const heldText = evidence.views.filter((v) => v.view === 'gm-lock-holder-offline').at(-1).text;
+          check('heldSaysReleaseOpensAfterSweep', heldText.includes(HELD_SWEEP), heldText);
+          check('heldNamesOfflineHolder', heldText.includes('the Executive Officer, holds these locked dice and is offline'), heldText);
+          evidence.checks.lockHolderSweep = presenceSweep(c);
+          for (const engine of ['chromium', 'webkit']) {
+            const gmPage = cGm[engine].page;
+            check(`heldClearsAfterSweep-${engine}`, await soonOnPage(gmPage, async () => (await gmPage.locator(HELD).count()) === 0, 60_000));
+            if (check(`releaseOpensAfterSweep-${engine}`, await soonOnPage(gmPage,
+              async () => (await gmPage.locator(RELEASE).count()) > 0, 60_000))) {
+              await sweep(gmPage, { engine, view: 'gm-lock-holder-lapsed-release', selector: RELEASE });
+            }
+          }
+          await cGm.chromium.page.locator(RELEASE).getByRole('button', { name: 'Release range' }).click();
+          check('releaseCommitsAfterLapse', await soonOnPage(cGm.chromium.page, async () =>
+            (await cDriver.stateRef.get()).get('currentStep') !== 'long-range', 60_000));
+          heldSeen = true;
+        } else {
+          // No dice to assign: the lock committed at once. The lapse then lets the later ranges go on.
+          evidence.checks.lockHolderSweep = presenceSweep(c);
+        }
+        await cDriver.until((s) => s?.currentStep === 'boarding' || s?.status === 'resolved', 'boarding after the lapse');
+        // The EO's browser finds the backend again; the app resumes and reclaims the seat (#597).
+        await eoC.heal();
+        const back = await soonOnPage(eoC.page, async () =>
+          (await c.db.doc(`sessions/${c.sessionId}/seats/executive-officer`).get()).get('holderUid') === eo.localId &&
+          (await c.db.doc(`sessions/${c.sessionId}/players/${eo.localId}`).get()).get('connected') === true, 180_000);
+        record.eoReclaimedSeat = back;
+        // Boarding: every defence and every special choice but the AEGIS reroll, by the other actors,
+        // until the AEGIS reroll is the choice boarding waits for (or, with `untilResolved`, to the end).
+        const others = c.players.filter((p) => p.localId !== eo.localId);
+        const boardOthers = async (untilResolved) => {
+        for (const deadline = Date.now() + 240_000; Date.now() < deadline;) {
+          const state = (await cDriver.stateRef.get()).data();
+          if (state.status === 'resolved') return false;
+          const aegisDice = (state.boardingLockedDefence ?? []).find((e) => e.target === 'aegis')?.lockedRolls?.length ?? 0;
+          if (!untilResolved && aegisDice > 0 && !state.boardingRerollChoices?.aegis) {
+            record.aegisLockedDice = aegisDice; return true;
+          }
+          let answered = false;
+          for (const actor of [c.gm, ...others]) {
+            const reply = await c.call(actor, 'getWolfBoardingSpecialChoice', { sessionId: c.sessionId,
+              ...(actor === c.gm ? { instanceId: c.instanceId } : {}) });
+            if (reply.status !== 200 || reply.result.type !== 'wolf-boarding-special-choice-view') continue;
+            const choice = reply.result.choice;
+            if (choice.kind === 'reroll' && choice.source === 'aegis') continue;
+            await cDriver.command(actor, 'commitWolfBoardingSpecialChoice', { requestId: randomUUID(),
+              expectedTurn: reply.result.turn, expectedRevision: reply.result.revision, choice: boardingAnswer(choice),
+              ...(choice.kind === 'commander-ruling' ? { instanceId: c.instanceId } : {}) });
+            answered = true; break;
+          }
+          if (answered) continue;
+          const pending = state.decisionSummary?.boarding?.targets?.find((t) => t.status === 'pending' &&
+            !state.boardingDefenceChoices?.[t.targetShipId]);
+          const crew = pending && others.find((p) => pending.actors.some((a) => a.uid === p.localId));
+          if (crew) {
+            const view = await cDriver.command(crew, 'getWolfBoardingDefenceChoice', {});
+            if (view.choiceStatus === 'pending') {
+              await cDriver.command(crew, 'commitWolfBoardingDefenceChoice', { requestId: randomUUID(), expectedTurn: 2,
+                expectedRevision: view.revision, targetShipId: view.targetShipId,
+                securityTeams: Math.min(2, view.availableSecurityTeams) });
+              continue;
+            }
+          }
+          await delay(500);
+        }
+        return false;
+        };
+        const atReroll = await boardOthers(false);
+        record.reachedAegisReroll = atReroll;
+        if (atReroll && back) {
+          rerollSeen = true;
+          const views = [
+            ['gm-reroll-choosing', 'choosing at the Battle Sheet', async () => {}],
+            ['gm-reroll-away', 'away from the Battle Sheet', async () => {
+              await eoC.page.getByRole('button', { name: /settings/i }).first().click();
+              await eoC.page.getByRole('button', { name: 'Release role', exact: true }).click();
+            }],
+            ['gm-reroll-offline', 'offline', async () => { await loseLink(c, eoC, eo); }],
+          ];
+          for (const [view, presence, act] of views) {
+            await act();
+            for (const engine of ['chromium', 'webkit']) {
+              const gmPage = cGm[engine].page;
+              const shown = await soonOnPage(gmPage, async () => (await gmPage.locator(REROLL)
+                .filter({ hasText: `and is ${presence}.` }).count()) > 0, 90_000);
+              if (check(`${view}-${engine}`, shown, await gmPage.locator(REROLL).first().innerText().catch(() => null))) {
+                await sweep(gmPage, { engine, view, selector: REROLL });
+              } else {
+                await gmPage.screenshot({ path: join(directory, `missed-${view}-${engine}.png`) });
+              }
+            }
+          }
+          const offlineText = evidence.views.filter((v) => v.view === 'gm-reroll-offline').at(-1)?.text ?? '';
+          check('rerollOfflineSaysSweepResolves', offlineText.includes(REROLL_SWEEP), offlineText);
+          const rerollSeatRef = c.db.doc(`sessions/${c.sessionId}/seats/executive-officer`);
+          const rerollEoRef = c.db.doc(`sessions/${c.sessionId}/players/${eo.localId}`);
+          const rerollDiagnosis = async () => {
+            const [seat, player, attack] = await Promise.all([rerollSeatRef.get(), rerollEoRef.get(), cDriver.stateRef.get()]);
+            const pick = (data, keys) => Object.fromEntries(keys.map((key) => [key, data?.[key] ?? null]));
+            return { seat: pick(seat.data(), ['status', 'holderUid']),
+              eo: { ...pick(player.data(), ['connected', 'role', 'seatId', 'assignedRoleId', 'activeConsoleRoleId',
+                'replacementRoleId']), lastSeenAt: player.get('lastSeenAt')?.toMillis?.() ?? null, at: Date.now() },
+              attack: { ...pick(attack.data(), ['status', 'currentStep', 'revision']),
+                rerollChoices: Object.keys(attack.get('boardingRerollChoices') ?? {}) } };
+          };
+          evidence.checks.rerollBeforeSweep = await rerollDiagnosis();
+          evidence.checks.rerollSweep = presenceSweep(c);
+          await delay(5_000);
+          evidence.checks.rerollAfterSweep = await rerollDiagnosis();
+          for (const engine of ['chromium', 'webkit']) {
+            check(`rerollWaitClears-${engine}`, await soonOnPage(cGm[engine].page,
+              async () => (await cGm[engine].page.locator(REROLL).count()) === 0, 60_000));
+          }
+          // Any later boarding choice (a Pallas reroll, a facilitator ruling) is answered as at the table.
+          await boardOthers(true);
+          const resolved = await soonOnPage(cGm.chromium.page, async () =>
+            (await cDriver.stateRef.get()).get('status') === 'resolved', 60_000);
+          const audit = (await c.db.doc(`sessions/${c.sessionId}/wolfAttackState/current/audit/wolf-finalized-2`).get()).data();
+          check('rerollRecordedUnavailableAfterSweep', resolved &&
+            audit?.boardingRerollAvailability?.aegis?.status === 'unavailable',
+            { availability: audit?.boardingRerollAvailability ?? null, status: (await cDriver.stateRef.get()).get('status') });
+          // #596 review S3: the table reads the reroll lost to the lapse, in the GM console and the member view.
+          for (const engine of ['chromium', 'webkit']) {
+            const gmPage = cGm[engine].page;
+            if (check(`lapseLineOnGmConsole-${engine}`, await soonOnPage(gmPage, async () => (await gmPage.locator(LAPSED)
+              .filter({ hasText: LAPSE_LINE }).count()) > 0, 60_000),
+            await gmPage.locator(LAPSED).first().innerText().catch(() => null))) {
+              await sweep(gmPage, { engine, view: 'gm-boarding-lapse-line', selector: LAPSED });
+            } else {
+              await gmPage.screenshot({ path: join(directory, `missed-gm-boarding-lapse-line-${engine}.png`) });
+            }
+          }
+          await eoC.heal();
+          await eoC.page.goto(`${app.url}/#/ships/aegis/roles/executive-officer`);
+          if (check('lapseLineOnMemberAttackStatus-chromium', await soonOnPage(eoC.page, async () =>
+            (await eoC.page.locator(STATUS).filter({ hasText: LAPSE_LINE }).count()) > 0, 120_000),
+          await eoC.page.locator(STATUS).first().innerText().catch(() => null))) {
+            await sweep(eoC.page, { engine: 'chromium', view: 'member-boarding-lapse-line', selector: STATUS });
+            // The member route keeps its visible link back to the ship's role list.
+            const back = eoC.page.getByRole('link', { name: /View ship consoles|Change role/ }).first();
+            check('memberRouteBackToRoles', await back.isVisible().catch(() => false));
+          } else {
+            await eoC.page.screenshot({ path: join(directory, 'missed-member-boarding-lapse-line-chromium.png') });
+          }
+        }
+        evidence.browserErrors = { ...(evidence.browserErrors ?? {}), [`c${attempt}-eo`]: eoC.errors,
+          [`c${attempt}-gm-chromium`]: cGm.chromium.errors, [`c${attempt}-gm-webkit`]: cGm.webkit.errors };
+        for (const member of [eoC, cGm.chromium, cGm.webkit]) await member.close();
+        await c.cleanup();
+        sessions.splice(sessions.indexOf(c), 1);
+      }
+      check('lockedDiceHoldRendered', heldSeen);
+      check('aegisRerollWaitRendered', rerollSeen);
+    }
     evidence.result = evidence.missedChecks.length ? 'missed-checks'
       : evidence.problems.length ? 'rendered-problems' : 'pass';
   } catch (error) {

@@ -48,3 +48,13 @@ it('explains when the current ship defence stage has not opened yet', () => {
   expect(screen.getByRole('status')).toHaveTextContent(/this ship.s defence choice is not open yet/i);
   expect(screen.queryByRole('button', { name: /commit defence/i })).not.toBeInTheDocument();
 });
+
+// #617: the attack deadline reads as a clock time, not a raw ISO timestamp that splits on a
+// narrow phone; the ISO instant stays in dateTime for machines.
+it('shows the attack deadline as a clock time', () => {
+  const { container } = render(<WolfBoardingDefencePanelView view={pending} onChoose={vi.fn()} />);
+  const deadline = container.querySelector('time');
+  expect(deadline?.dateTime).toBe('2026-10-03T12:10:00.000Z');
+  expect(deadline?.textContent).toMatch(/^\d{1,2}[:.]\d{2}[:.]00(\s?[AaPp]\.?\s?[Mm]\.?)?$/u);
+  expect(container.textContent).not.toMatch(/2026-10-03T12:10/);
+});

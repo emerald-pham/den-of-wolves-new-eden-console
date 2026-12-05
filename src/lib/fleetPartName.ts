@@ -1,4 +1,4 @@
-import { findVessel } from '@/data/ships';
+import { SHIPS, findVessel } from '@/data/ships';
 
 /** "AEGIS and Dione": a part's ships in the order given, by their printed names. */
 export function fleetPartShipNames(shipIds: readonly string[]): string {
@@ -15,4 +15,24 @@ export function fleetPartHeading(partShipIds: readonly string[] | undefined): st
   if (!partShipIds) return 'The whole fleet';
   return partShipIds.length === 0 ? 'Waiting for the facilitator to place you in the fleet'
     : `Your part of the fleet: ${fleetPartShipNames(partShipIds)}`;
+}
+
+/**
+ * The facilitator's name for a fleet group (#617 P6): "Part with AEGIS and Dione" by its ships
+ * now, "Whole fleet" when it holds every ship in play, and "Part of the fleet" when no ship in
+ * play is in it. Never the internal group id.
+ */
+export function fleetGroupPartName(
+  groupId: string,
+  shipFleetGroupIds: Readonly<Record<string, string>> | undefined,
+  activeVesselIds: readonly string[] | undefined,
+): string {
+  const inPlay = Object.keys(shipFleetGroupIds ?? {})
+    .filter((shipId) => !activeVesselIds || activeVesselIds.includes(shipId));
+  const part = inPlay.filter((shipId) => shipFleetGroupIds?.[shipId] === groupId);
+  if (part.length === 0) return 'Part of the fleet';
+  if (part.length === inPlay.length) return 'Whole fleet';
+  const ordered = [...SHIPS.map((ship) => ship.id).filter((id) => part.includes(id)),
+    ...part.filter((id) => !SHIPS.some((ship) => ship.id === id))];
+  return `Part with ${fleetPartShipNames(ordered)}`;
 }

@@ -11,7 +11,7 @@ The versioned budgets live in
 | Surface | Budget |
 | --- | ---: |
 | Complete application JavaScript, raw | 1,850,458 bytes |
-| Complete application JavaScript, gzip | 500,060 bytes |
+| Complete application JavaScript, gzip | 503,484 bytes |
 | Largest JavaScript chunk | 512,000 bytes |
 | Landing startup, p95 of five cold contexts | 2,500 ms |
 | Role Select startup from a cached session, p95 of five cold contexts | 2,500 ms |
@@ -457,3 +457,22 @@ chunk, startup, render-update and mobile-frame budgets are unchanged (local
 p95 on the passing version 27 run: landing startup 121.5 ms, route startup
 134.44 ms, DRADIS update 35 ms, attack update 35.1 ms, mission hand update
 34.8 ms, mobile frame 16.7 ms with no long frames).
+
+Baseline version 28 raises only the landing gzip JavaScript ceiling, from
+500,060 to 503,484 bytes, for the 0.5.97 release. The release head
+`94c13e665`, built locally with `VITE_CASTING_ENABLED=1` as CI builds (Node
+22.12 on macOS), measures 501,511 gzip bytes and 1,844,724 raw bytes across 35
+landing chunks (largest chunk 345,924 bytes). That is 1,451 bytes over version
+27 locally, and the CI host gzips the same bundle about 473 bytes larger
+(version 25). The growth, about 3,424 bytes since 0.5.96's 498,087, is the
+0.5.97 lanes' own client code in the landing graph (#645's passenger console
+truth and aboard-ship views, with the new `passengerBerth` module and a wider
+use of `fleetPartName` in the ship plot, navigation and role console templates;
+#617's local clock times, with the new `clockTime` module and the Wolf attack
+DRADIS and step labels; #596's lapse lines and boarding wait copy) and the nine new
+changelog lines, not an import mistake. The new ceiling is the local figure
+plus 473 bytes for the CI host plus the usual 1,500-byte margin. If CI still
+fails on gzip, the next calibration takes the CI-host figure from the failing
+assertion, plus 1,500. The raw ceiling stays at 1,850,458 bytes, now 5,734
+bytes clear, and the largest chunk, startup, render-update and mobile-frame
+budgets are unchanged.

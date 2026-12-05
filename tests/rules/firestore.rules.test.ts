@@ -1854,6 +1854,52 @@ describe('session header', () => {
     }
   });
 
+  // #596 review M1: choices lost to a lapse that name no target, or sit at Targeting, travel in
+  // `lapseResults`. Members read a declared or resolved view carrying them; the rules bound the list
+  // as the Functions validator does (non-empty, one line per source), and no client writes it.
+  it('lets members read the choices lost to a lapse in a declared and a resolved attack view (#596 review M1)', async () => {
+    const audiencePath = `${SESSION}/wolfAttackAudience/current`;
+    const line = (sourceId: string, range: string, contactReference: string) => ({ range, sourceId, targetId: null,
+      bearing: null, contactReference, effect: 'Lost; the holder lost their fleet link before choosing',
+      outcome: {}, serverTime: '2026-10-03T12:00:00.000Z' });
+    const lapseResults = [
+      line('targeting-lapse-enriched-warheads', 'targeting', 'AEGIS Battle Sheet'),
+      line('targeting-lapse-command-and-control', 'targeting', 'AEGIS Battle Sheet'),
+      line('targeting-lapse-commander-rerolls', 'targeting', 'Wolf Commander'),
+      line('boarding-lapse-commander', 'boarding', 'Wolf Commander'),
+    ];
+    const declared = {
+      type: 'wolf-attack-member-view', schemaVersion: 1, sessionId: 's1', attackId: 'attack-1',
+      turn: 1, revision: 9, status: 'declared', phase: 'active', currentStep: 'boarding', range: null,
+      deadlineAt: '2026-10-03T12:10:00.000Z', serverTime: '2026-10-03T12:00:00.000Z',
+      visibility: 'members', redaction: ['composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state'],
+      results: [], lapseResults,
+    };
+    const resolved = { ...declared, status: 'resolved', currentStep: 'resolved', remainingThreatCount: 0,
+      returningThreatCount: 0, lapseResults: [lapseResults[3]] };
+    for (const view of [declared, resolved]) {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), audiencePath), view);
+      });
+      await assertSucceeds(getDocFromServer(doc(as('alice'), audiencePath)));
+      await assertFails(getDocFromServer(doc(as('stranger'), audiencePath)));
+    }
+    for (const uid of ['alice', 'gm1']) {
+      await assertFails(updateDoc(doc(as(uid), audiencePath), { lapseResults: [] }));
+    }
+    for (const malformed of [
+      'lost',
+      { 'boarding-lapse-commander': lapseResults[3] },
+      [],
+      [...lapseResults, lapseResults[0]],
+    ]) {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), audiencePath), { ...declared, lapseResults: malformed });
+      });
+      await assertFails(getDocFromServer(doc(as('alice'), audiencePath)));
+    }
+  });
+
   it('shares drawn damage cards with members but denies strangers and every client write', async () => {
     const playerDraw = doc(as('alice'), `${SESSION}/damageDraws/draw1`);
     const gmDraw = doc(as('gm1'), `${SESSION}/damageDraws/draw1`);

@@ -3,7 +3,7 @@ import ShipNavigationMap from './ShipNavigationMap';
 import { lazy, Suspense } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
-import { findShip } from '@/data/ships';
+import { visitedShipAboard } from '@/lib/aboardShip';
 import type { ShipNavigationLogEntry } from '@/types/game';
 
 const FleetGroupContext = lazy(() => import('./FleetGroupContext'));
@@ -34,11 +34,7 @@ export default function ShipNavigationWorkspace({
   const partShipIds = readerFleetPartShipIds(session);
   // #645 SP-O2: a taxi passenger's own ship is in another part of the fleet. The server names the
   // ship they are aboard instead, so the chart and log are that ship's, and the console says why.
-  const aboardShip = me?.role === 'player' && fleetGroupId && discovery?.groupId === fleetGroupId &&
-    discovery.shipId && discovery.shipId !== consoleShipId &&
-    discovery.fleetGroupVesselIds?.includes(discovery.shipId) === true &&
-    discovery.fleetGroupVesselIds.includes(consoleShipId) === false
-    ? findShip(discovery.shipId) : undefined;
+  const aboardShip = visitedShipAboard(me, discovery, consoleShipId)?.ship;
   const shipId = aboardShip?.id ?? consoleShipId;
   const shipName = aboardShip?.name ?? consoleShipName;
   const currentCoordinate = aboardShip ? discovery?.currentCoordinate ?? '' : consoleCoordinate;

@@ -19,6 +19,7 @@ import { capybaraRationSchedule, isSupportedShipPopulation } from '@/data/shipPo
 import PresidentWorkspace from './PresidentWorkspace';
 import { AegisMaintenanceSystems } from './AegisConsoleWorkspace';
 import { emergencyJumpConsoleDestinations } from '@/lib/emergencyJumpConsoleDestinations';
+import { systemCondition, useVisitedShipAboard } from '@/lib/aboardShip';
 
 // Split only explicit rule headings; phrases such as “damaged jumps” stay intact.
 function systemEffectRows(effect: string) {
@@ -83,14 +84,16 @@ export default function FleetSystemsWorkspace({
   const currentTurn = shipState ? shipState.currentTurn : session?.currentTurn;
   const snapshotCurrent = useSessionStore((state) =>
     state.connection === 'live' && state.sessionSnapshotFreshness === 'server');
+  // #645 review N1: a taxi passenger's console ship is in another part; its cards do not read as current.
+  const visited = useVisitedShipAboard(ship.id);
   const renderSystem = (system: (typeof systems)[number]) => {
     const { baseline, rules } = systemEffectRows(system.effect);
     const damaged = damage?.damagedSystemIds.includes(system.id) ?? false;
     return <article
       className="aegis-system cic-frame"
       key={system.id}
-      aria-label={`${system.name} system // ${damaged ? 'damaged' : 'operational'}`}
-      data-damaged={String(damaged)}
+      aria-label={`${system.name} system // ${visited ? 'unavailable' : damaged ? 'damaged' : 'operational'}`}
+      data-damaged={visited ? undefined : String(damaged)}
     >
       <h3>{system.name}</h3>{baseline && <p>{baseline}</p>}
       {system.id === 'jump-drive' && <JumpFailureReadout upgraded={upgrades.includes('jump-drive')} />}
@@ -121,7 +124,7 @@ export default function FleetSystemsWorkspace({
         demoMode={session?.singlePlayerDemo !== undefined}
       />}
       <dl><div className="aegis-system__condition">
-        <dt>Condition</dt><dd>{damaged ? 'Damaged' : 'Operational'}</dd>
+        <dt>Condition</dt><dd>{systemCondition(visited, ship.name, damaged)}</dd>
       </div>{rules.map(rule => <div className={rule.label === 'If Damaged' ? 'aegis-system__damaged-rule' : undefined}
         key={rule.label}><dt>{rule.label}</dt><dd>{rule.effect}</dd></div>)}
       </dl>
@@ -132,7 +135,7 @@ export default function FleetSystemsWorkspace({
     me.activeConsoleRoleId === PDF_ROLE_CONSOLE.roleId &&
     (me.assignedRoleId === PDF_ROLE_CONSOLE.roleId || me.seatId === PDF_ROLE_CONSOLE.roleId) &&
     (!me.assignedRoleId || !me.seatId || me.assignedRoleId === me.seatId);
-  return <FleetRoleConsoleTemplate shipName={ship.name} roleName={role.name}
+  return <FleetRoleConsoleTemplate shipId={ship.id} shipName={ship.name} roleName={role.name}
     title={page === 'maintenance' ? 'Maintenance' : page === 'systems' ? 'Ship systems' : 'Navigation'}
     galacticCoordinate={galacticCoordinate} fuel={fuel}
     reactorCapacity={commandMetrics.reactorCapacity}

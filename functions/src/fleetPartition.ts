@@ -2,7 +2,11 @@ import { fleetGroupRecord, INHERITED_START_ID, type FleetGroupRecord } from './f
 import { isStarSystemCoordinate } from './navigation';
 import { rebaseSplitPursuit, splitPursuitGroup, isValidPursuitAuthority, type NavigationState, type ShipLeftPlay } from './navigationProjection';
 import { planFleetGroupRejoins } from './fleetGroupOperations';
-export interface PartitionMember { readonly uid: string; readonly groupId: string; readonly shipId: string | null }
+export interface PartitionMember {
+  readonly uid: string; readonly groupId: string; readonly shipId: string | null;
+  /** #645 F3: the ship the member's role serves, when it differs from where they are berthed (a taxi passenger). */
+  readonly roleShipId?: string | null;
+}
 
 /** A facilitator confirms physical partitions after movement; no client chooses its audience. */
 export function planFleetPartition(navigation: NavigationState, groups: readonly FleetGroupRecord[],
@@ -73,7 +77,8 @@ export function planFleetPartition(navigation: NavigationState, groups: readonly
     if (partitions.length > 1) nextNavigation = rebaseSplitPursuit(nextNavigation, group, partitions, leftPlay);
     nextGroups.push(...partitions);
   }
-  const reconciled = planFleetGroupRejoins(nextNavigation, nextGroups, leftPlay);
+  const roleShipIds = Object.fromEntries(members.flatMap(member => member.roleShipId ? [[member.uid, member.roleShipId]] : []));
+  const reconciled = planFleetGroupRejoins(nextNavigation, nextGroups, leftPlay, roleShipIds);
   const finalMemberGroups = Object.create(null) as Record<string, string>;
   for (const group of reconciled.groups) for (const uid of group.memberUids) finalMemberGroups[uid] = group.id;
   return { navigation: reconciled.navigation, groups: reconciled.groups,

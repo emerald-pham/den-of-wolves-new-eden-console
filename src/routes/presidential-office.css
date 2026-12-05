@@ -187,6 +187,14 @@
   .president-office {
     padding-inline: max(0.75rem, env(safe-area-inset-left));
   }
+  /* Enlarged text on phones (ticket 617): the office header's gutter stops at its default-text
+     size and its title stops at 9.5vw (30.4px at 320px), so it grows with enlarged text to at
+     least its eyebrow's size while PRESIDENT'S and PRESIDENTIAL stay whole; at default text it
+     keeps its 1.3rem. */
+  .election-office__header,
+  .president-office__header { padding: clamp(min(1rem, 16px), 3vw, min(2rem, 32px)); }
+  .election-office__header h1,
+  .president-office__header h1 { font-size: clamp(min(1.3rem, 9.5vw), 3.5vw, 2.25rem); }
 }
 
 @media (max-height: 42rem) {

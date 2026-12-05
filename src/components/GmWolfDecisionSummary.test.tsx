@@ -176,3 +176,15 @@ it('names the absent seated operator who still holds a range\'s locked dice', ()
   expect(row).toHaveTextContent('A replacement role frees their seat for Release range');
   expect(row).toHaveTextContent('Mira // Reconnect pending');
 });
+
+// #596: a range with no AEGIS dice waits only for the operator to aim the support weapons;
+// the GM reads that wait as its own reason rather than as automatic progress.
+it('names a support-only range that waits for the operator to aim the support weapons', () => {
+  render(<GmWolfDecisionSummary summary={{ ...pending,
+    range: { range: 'short-range', status: 'pending', actors: [{ uid: 'private-eo-uid', connected: true }],
+      actionCount: 0, reason: 'support-targets-pending' },
+  }} currentStep="short-range" players={players} available />);
+  const row = screen.getByRole('group', { name: 'Short Range decisions' });
+  expect(row).toHaveTextContent('Support weapons need targets from the Battle Sheet operator');
+  expect(row).not.toHaveTextContent('The server is committing legal progress');
+});

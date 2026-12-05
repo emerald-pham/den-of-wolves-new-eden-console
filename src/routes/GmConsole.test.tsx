@@ -1437,7 +1437,7 @@ it('shows the facilitator the P.D.F. news relay record and still returns to role
   renderConsole();
 
   const record = await screen.findByRole('region', { name: 'P.D.F. news relay record' });
-  expect(await within(record).findByText(/cycle 2 \/\/ P\.D\.F\. Colonel \/\/ fleet-1 \/\/ Raiders sighted/i)).toBeVisible();
+  expect(await within(record).findByText(/cycle 2 \/\/ P\.D\.F\. Colonel \/\/ Part of the fleet \/\/ Raiders sighted/i)).toBeVisible();
   expect(record).toHaveTextContent(/not handed to the press/i);
   await user.click(screen.getByRole('link', { name: /back to role selection/i }));
   expect(screen.getByText('Role selection route')).toBeInTheDocument();
@@ -4482,6 +4482,14 @@ it('lets the live GM close targeting and enter Long Range on the existing attack
   renderConsole();
 
   const preparation = await screen.findByRole('region', { name: 'Private Wolf attack preparation' });
+  // #617: the facilitator reads the attack deadline as a clock time, never the raw ISO instant.
+  const clock = String.raw`\d{1,2}[:.]\d{2}[:.]00(\s?[AaPp]\.?\s?[Mm]\.?)?`;
+  await waitFor(() => expect(preparation).toHaveTextContent(
+    new RegExp(`Declaration // committed // Cycle 1 // Targeting // deadline ${clock}`, 'u')));
+  expect(preparation).toHaveTextContent(new RegExp(`Current revision 4 // Targeting // deadline ${clock}`, 'u'));
+  // #617 round 3: the step reads by its label, never its id.
+  expect(preparation).not.toHaveTextContent('// targeting //');
+  expect(within(preparation).queryByText(new RegExp(`deadline ${deadlineAt}`))).not.toBeInTheDocument();
   const recovery = within(preparation).getByRole('button', { name: 'Recover targeting progress' });
   expect(recovery.closest('details')).not.toHaveAttribute('open');
   expect(recovery).not.toBeVisible();
@@ -4502,7 +4510,8 @@ it('lets the live GM close targeting and enter Long Range on the existing attack
   await waitFor(() => expect(advanceWolfAttackToLongRange).toHaveBeenCalledWith(
     1, 4, 'Retry the committed targeting transition.', true,
   ));
-  expect(preparation).toHaveTextContent(`Targeting closed // Long Range // deadline ${deadlineAt}`);
+  expect(preparation).toHaveTextContent(new RegExp(`Targeting closed // Long Range // deadline ${clock}`, 'u'));
+  expect(preparation).not.toHaveTextContent(`deadline ${deadlineAt}`);
 });
 
 it.each([
@@ -4818,6 +4827,74 @@ it('#596 shows the facilitator why the AEGIS weapons did not fire at a range', a
   expect(weapons).toHaveTextContent(`Long range // ${effect}`);
 });
 
+// #596 (range-wait re-check R-N3): the list covers every committed range, the
+// ranges where the AEGIS weapons fired as well as those where they passed or
+// were unavailable, in range order.
+it('#596 lists the ranges where the AEGIS weapons fired beside those where they did not', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const state = {
+    status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+    deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+    memberResults: [{ status: 'committed', range: 'short-range', sourceId: 'aegis-weapons', targetId: 'aegis',
+      bearing: null, contactReference: 'AEGIS weapons', effect: 'AEGIS passed Short Range weapons',
+      outcome: { damage: 0, destroyed: false }, serverTime: '2026-09-24T19:59:00.000Z' }],
+    aegisWeaponsFired: [{ range: 'long-range', hits: 1 }, { range: 'medium-range', hits: 0 }],
+  };
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState(state as never);
+    return vi.fn();
+  });
+  renderConsole();
+
+  const weapons = await screen.findByRole('region', { name: 'AEGIS weapons at each range' });
+  expect(within(weapons).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+    'Long range // AEGIS Long Range weapons fired; 1 hit',
+    'Medium range // AEGIS Medium Range weapons fired; no hits',
+    'Short range // AEGIS passed Short Range weapons',
+  ]);
+});
+
+// #596 (596-A3, review S3): the facilitator reads each boarding choice lost to a lapse, as soon as the
+// server records it, in the attack module and not only in the private receipt.
+it('#596 shows the facilitator which boarding choices were lost to a lapse', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const reroll = 'AEGIS boarding reroll unavailable; the Executive Officer lost their fleet link before choosing it';
+  const militia = 'Rosal Militia Leader dice unused; the Militia Leader lost their fleet link before choosing them';
+  const line = (sourceId: string, effect: string) => ({ status: 'committed', range: 'boarding', sourceId,
+    targetId: 'aegis', bearing: null, contactReference: 'AEGIS Battle Sheet', effect, outcome: {},
+    serverTime: '2026-09-24T19:58:00.000Z' });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      memberResults: [
+        { status: 'committed', range: 'long-range', sourceId: 'aegis-weapons', targetId: 'aegis', bearing: null,
+          contactReference: 'AEGIS weapons', effect: 'AEGIS Long Range weapons fired', outcome: { damage: 0 },
+          serverTime: '2026-09-24T19:50:00.000Z' },
+        line('boarding-lapse-militia', militia), line('boarding-lapse-aegis-reroll', reroll),
+      ],
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const lost = await screen.findByRole('region', { name: 'Boarding choices lost to a lapse' });
+  expect(within(lost).getAllByRole('listitem').map((item) => item.textContent)).toEqual([militia, reroll]);
+  expect(lost).not.toHaveTextContent('Long Range');
+});
+
 // #596: a connected operator choosing at the console, or a range with no AEGIS
 // weapons to choose, is not waiting on the facilitator.
 it.each([
@@ -4855,6 +4932,405 @@ it.each([
   await screen.findByRole('group', { name: 'Long Range decisions' });
   expect(screen.queryByRole('region', { name: 'Range waiting for an offline operator' })).toBeNull();
 });
+
+// #596 (range-wait review N3): a range with no AEGIS weapon to fire still waits
+// for the Battle Sheet operator to assign the hits of support sources with no
+// fixed target (Highwall Cannon, Gorgoneion Missile Array, fighter wings at
+// Short Range), so the facilitator is told who it waits for and on what.
+it.each([
+  ['executive-officer', 'Executive Officer', 'If they do not reconnect, the server releases their seat within about ' +
+    'a minute. An Admiral at the AEGIS console then assigns those hits; with none, the server assigns them and the ' +
+    'range goes on.'],
+  ['admiral', 'Admiral', 'If they do not reconnect, the server releases their seat within about a minute, assigns ' +
+    'those hits itself, and the range goes on.'],
+] as const)('#596 says a support-only range waits for the offline %s to assign the support hits',
+  async (operatorRole, operatorName, afterLapse) => {
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([{
+        uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: operatorRole,
+        assignedRoleId: operatorRole, activeConsoleRoleId: operatorRole, connected: false,
+        joinedAt: '2026-01-01T00:01:00.000Z',
+      }] as never);
+      return vi.fn();
+    });
+    const state = {
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'short-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: operatorRole, commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'short-range', status: 'pending', actors: [{ uid: 'operator-1', connected: false }],
+          actionCount: 0, reason: 'automatic-progress-pending' } },
+      rangeSupportAssignments: ['highwall', 'aegis-alpha-wing'],
+    };
+    vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+      onState(state as never);
+      return vi.fn();
+    });
+    renderConsole();
+
+    const wait = await screen.findByRole('region', { name: 'Range waiting for an offline operator' });
+    expect(wait).toHaveTextContent('Range waiting // short range');
+    expect(wait).toHaveTextContent(`Mira, the ${operatorName}, holds the AEGIS Battle Sheet and is offline.`);
+    expect(wait).toHaveTextContent('No AEGIS weapon fires at this range. The range waits for them to assign the hits ' +
+      'of the Highwall Cannon and the Alpha Fighter Wing.');
+    expect(wait).toHaveTextContent('The range waits while the server still holds their seat, so a short drop never ' +
+      'takes the choice of targets from them.');
+    expect(wait).toHaveTextContent(afterLapse);
+    expect(wait).not.toHaveTextContent('without the AEGIS weapons');
+    expect(wait).not.toHaveTextContent('replacement');
+  });
+
+// #596 (range-wait review N3): the support-only wait names an operator only while
+// they are offline; a connected operator is choosing at the console.
+it('#596 shows no support-only wait for a connected operator', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const state = {
+    status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+    deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+    decisionSummary: { battleSheetOperator: 'admiral', commander: { status: 'no-commander', actors: [] },
+      commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+      range: { range: 'long-range', status: 'pending', actors: [{ uid: 'operator-1', connected: true }],
+        actionCount: 0, reason: 'automatic-progress-pending' } },
+    rangeSupportAssignments: ['gorgoneion-missile-array'],
+  };
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState(state as never);
+    return vi.fn();
+  });
+  renderConsole();
+
+  await screen.findByRole('group', { name: 'Long Range decisions' });
+  expect(screen.queryByRole('region', { name: 'Range waiting for an offline operator' })).toBeNull();
+});
+
+// #596 (boarding-lapse review S3): a 0.5.97 server names a support-only wait with its own reason, which the
+// GM tab's parser hands the console in place of the general one (the state below is that merged parser
+// output). The facilitator still reads who the range waits for and whose hits they assign.
+it('#596 says a support-only range waits for the offline operator when the server names the support wait',
+  async () => {
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([{
+        uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+        assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer', connected: false,
+        joinedAt: '2026-01-01T00:01:00.000Z',
+      }] as never);
+      return vi.fn();
+    });
+    const state = {
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'short-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'short-range', status: 'pending', actors: [{ uid: 'operator-1', connected: false }],
+          actionCount: 0, reason: 'support-targets-pending' } },
+      rangeSupportAssignments: ['highwall', 'aegis-alpha-wing'],
+    };
+    vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+      onState(state as never);
+      return vi.fn();
+    });
+    renderConsole();
+
+    const wait = await screen.findByRole('region', { name: 'Range waiting for an offline operator' });
+    expect(wait).toHaveTextContent('Mira, the Executive Officer, holds the AEGIS Battle Sheet and is offline.');
+    expect(wait).toHaveTextContent('No AEGIS weapon fires at this range. The range waits for them to assign the hits ' +
+      'of the Highwall Cannon and the Alpha Fighter Wing.');
+    expect(wait).not.toHaveTextContent('without the AEGIS weapons');
+  });
+
+// #596 (boarding-lapse review N5): after a Functions-only rollback a stale support-wait note can relabel a
+// range that really is automatic. With no support whose hits the operator assigns, the facilitator reads
+// no wait. A characterization guard, not test-first.
+it('#596 shows no support-only wait for a stale support note with no support to assign', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const state = {
+    status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+    deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+    decisionSummary: { battleSheetOperator: 'admiral', commander: { status: 'no-commander', actors: [] },
+      commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+      range: { range: 'long-range', status: 'pending', actors: [{ uid: 'operator-1', connected: false }],
+        actionCount: 0, reason: 'support-targets-pending' } },
+  };
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState(state as never);
+    return vi.fn();
+  });
+  renderConsole();
+
+  await screen.findByRole('group', { name: 'Long Range decisions' });
+  expect(screen.queryByRole('region', { name: 'Range waiting for an offline operator' })).toBeNull();
+});
+
+// #596 (596-A3, review R-S1): locked dice wait on an offline holder only while
+// the server holds their seat; after the presence sweep the release opens, so
+// the hold says so. A holder who is connected but away keeps the seat.
+it.each([
+  ['offline', false, true],
+  ['away from the Battle Sheet', true, false],
+] as const)('#596 says when Release range opens for dice held by an operator who is %s', async (_label, connected, opens) => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'xo-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+      assignedRoleId: 'executive-officer', activeConsoleRoleId: connected ? null : 'executive-officer', connected,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+    }] as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'long-range', status: 'targets-required', actors: [{ uid: 'xo-1', connected }],
+          actionCount: 1, selectedActionCount: 1, reason: 'lock-holder-away' } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Range held for an absent operator' });
+  const sweep = 'If they stay offline, the server releases their seat within about a minute, and Release range ' +
+    'then opens here.';
+  if (opens) expect(hold).toHaveTextContent(sweep);
+  else expect(hold).not.toHaveTextContent(sweep);
+});
+
+// #596 (596-A3, review S2): after boarding locks AEGIS defence dice, the attack
+// waits for the Battle Sheet operator's AEGIS reroll (R2), which stays theirs
+// while the server holds their seat. The facilitator reads who it waits for,
+// why, and the way forward, instead of only "Resolution committed".
+it.each([
+  ['Executive Officer', 'offline', 'executive-officer', false, 'executive-officer'],
+  ['Executive Officer', 'away from the Battle Sheet', 'executive-officer', true, null],
+  ['Admiral', 'offline', 'admiral', false, 'admiral'],
+  ['Executive Officer', 'choosing at the Battle Sheet', 'executive-officer', true, 'executive-officer'],
+] as const)('#596 names the %s the boarding AEGIS reroll waits for while they are %s',
+  async (operatorName, presence, operatorRole, connected, activeConsoleRoleId) => {
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([{
+        uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: operatorRole,
+        assignedRoleId: operatorRole, activeConsoleRoleId, connected, joinedAt: '2026-01-01T00:01:00.000Z',
+      }] as never);
+      return vi.fn();
+    });
+    vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+      onState({
+        status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+        deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+        pendingAegisBoardingReroll: { lockedDice: 2 },
+        decisionSummary: { battleSheetOperator: operatorRole, commander: { status: 'no-commander', actors: [] },
+          commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+          boarding: { status: 'resolved', targets: [{ targetShipId: 'aegis', status: 'committed',
+            actors: [{ uid: 'operator-1', connected }], boardingParties: 2, securityTeams: 2 }] } },
+      });
+      return vi.fn();
+    });
+    renderConsole();
+
+    const wait = await screen.findByRole('region', { name: 'Boarding waiting for the AEGIS reroll' });
+    expect(wait).toHaveTextContent('Boarding waiting // AEGIS reroll');
+    expect(wait).toHaveTextContent(`Mira, the ${operatorName}, chooses which of the 2 locked AEGIS defence dice to reroll and is ${presence}.`);
+    const holds = 'Boarding waits while they hold the seat, because the reroll is still theirs. When they return to ' +
+      'the Battle Sheet, they choose.';
+    const sweep = 'If they stay offline, the server releases their seat within about a minute, records the AEGIS ' +
+      'reroll unavailable, and boarding goes on.';
+    const remedy = 'If they have left the game, record them removed in Facilitator replacement roles, then assign ' +
+      'them a replacement role.';
+    if (presence === 'choosing at the Battle Sheet') {
+      expect(wait).not.toHaveTextContent(holds);
+      expect(wait).not.toHaveTextContent(remedy);
+      return;
+    }
+    expect(wait).toHaveTextContent(holds);
+    if (presence === 'offline') expect(wait).toHaveTextContent(sweep);
+    else expect(wait).not.toHaveTextContent(sweep);
+    expect(wait).toHaveTextContent(remedy);
+    expect(wait).toHaveTextContent(operatorRole === 'admiral'
+      ? 'That frees the seat, the AEGIS reroll is recorded unavailable, and boarding goes on.'
+      : 'That frees the seat: an Admiral seated aboard AEGIS then takes the reroll; with none, the AEGIS reroll is ' +
+        'recorded unavailable and boarding goes on.');
+  });
+
+// #596 review N2: the Battle Sheet rerolls up to three dice, chosen by the operator.
+it.each([
+  [1, 'Mira, the Executive Officer, chooses whether to reroll the 1 locked AEGIS defence die and is offline.'],
+  [5, 'Mira, the Executive Officer, chooses up to three of the 5 locked AEGIS defence dice to reroll and is offline.'],
+] as const)('#596 says how many of %i locked AEGIS dice the reroll can take', async (lockedDice, line) => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+      assignedRoleId: 'executive-officer', activeConsoleRoleId: null, connected: false,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+    }] as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      pendingAegisBoardingReroll: { lockedDice },
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        boarding: { status: 'resolved', targets: [] } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  expect(await screen.findByRole('region', { name: 'Boarding waiting for the AEGIS reroll' })).toHaveTextContent(line);
+});
+
+// #596 review N1: the section names only a holder the server could still wait for.
+it.each([
+  ['awaits a new role', { replacementStatus: 'awaiting-re-role' }],
+  ['is fleeing a destroyed ship', { escapeState: { status: 'pending', shipId: 'aegis', destructionEventId: 'loss-1', revision: 1 } }],
+] as const)('#596 shows no AEGIS reroll wait for an operator who %s', async (_label, delta) => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+      assignedRoleId: 'executive-officer', activeConsoleRoleId: null, connected: true,
+      joinedAt: '2026-01-01T00:01:00.000Z', ...delta,
+    }] as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      pendingAegisBoardingReroll: { lockedDice: 2 },
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        boarding: { status: 'resolved', targets: [] } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  await screen.findByRole('group', { name: 'Boarding decisions' });
+  expect(screen.queryByRole('region', { name: 'Boarding waiting for the AEGIS reroll' })).toBeNull();
+});
+
+it('#596 shows no AEGIS reroll wait once the AEGIS reroll is chosen', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 13, preparationRevision: 2, currentStep: 'boarding',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        boarding: { status: 'resolved', targets: [] } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  await screen.findByRole('group', { name: 'Boarding decisions' });
+  expect(screen.queryByRole('region', { name: 'Boarding waiting for the AEGIS reroll' })).toBeNull();
+});
+
+// #596 (596-A3): once the server opens an offline operator's seat, boarding no longer waits for
+// their reroll, so the facilitator is not told it does; a seat they still hold keeps the wait.
+it.each([
+  ['the server opened', 'open', null, false],
+  ['they still hold', 'claimed', 'operator-1', true],
+] as const)('#596 shows the AEGIS reroll wait for an offline Executive Officer whose seat %s: %s',
+  async (_label, status, holderUid, shown) => {
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setGmInstance(local);
+    useSessionStore.getState().setSeats([{ id: 'executive-officer', sessionId: 's1', roleId: 'executive-officer',
+      label: 'Executive Officer', factionId: 'aegis', status, holderUid, claimedAt: null }] as never);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([{
+        uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+        assignedRoleId: 'executive-officer', activeConsoleRoleId: null, connected: false,
+        joinedAt: '2026-01-01T00:01:00.000Z',
+      }] as never);
+      return vi.fn();
+    });
+    vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+      onState({
+        status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+        deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+        pendingAegisBoardingReroll: { lockedDice: 2 },
+        decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+          commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+          boarding: { status: 'resolved', targets: [] } },
+      });
+      return vi.fn();
+    });
+    renderConsole();
+
+    await screen.findByRole('group', { name: 'Boarding decisions' });
+    const wait = screen.queryByRole('region', { name: 'Boarding waiting for the AEGIS reroll' });
+    if (shown) expect(wait).toHaveTextContent('Mira, the Executive Officer, chooses which of the 2 locked AEGIS defence dice to reroll and is offline.');
+    else expect(wait).toBeNull();
+  });
 
 // #630: craft lost with a destroyed ship are recorded only on the GM-only
 // session document; the facilitator sees which craft and which ship.
@@ -5104,7 +5580,8 @@ it('ignores a late Long Range receipt after the active GM instance changes', asy
     currentStep: 'long-range', deadlineAt,
   }));
 
-  expect(preparation).not.toHaveTextContent(`Targeting closed // Long Range // deadline ${deadlineAt}`);
+  // #617: the deadline in this message is a clock time, so the stale reply is refused by its whole message.
+  expect(preparation).not.toHaveTextContent('Targeting closed // Long Range');
 });
 
 it('blocks ordinary cycle and window overrides while the attack is declared', async () => {
@@ -6025,4 +6502,30 @@ it('shows the GM console guard copy when a prisoner ruling is recorded before th
   await user.click(within(prisoner).getByRole('button', { name: 'Release prisoner' }));
 
   expect(await screen.findByText('Reconnect to load the current setup revision before ruling on this case.')).toBeVisible();
+});
+
+it('#596 shows the facilitator the Wolf Commander targeting rerolls lost to a lapse', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const rerolls = 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them';
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 3, preparationRevision: 2, currentStep: 'targeting',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      memberResults: [{ status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls',
+        targetId: null, bearing: null, contactReference: 'Wolf Commander', effect: rerolls, outcome: {},
+        serverTime: '2026-09-24T19:58:00.000Z' }],
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const lost = await screen.findByRole('region', { name: 'Targeting choices lost to a lapse' });
+  expect(within(lost).getAllByRole('listitem').map((item) => item.textContent)).toEqual([rerolls]);
+  expect(screen.queryByRole('region', { name: 'Boarding choices lost to a lapse' })).not.toBeInTheDocument();
 });

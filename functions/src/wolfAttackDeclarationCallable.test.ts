@@ -1826,6 +1826,11 @@ async function declareThenSeatDioneEngineer(fields: Fields = {}): Promise<void> 
     assignedRoleId: 'dione-engineer', seatId: 'dione-engineer',
     activeConsoleRoleId: 'dione-engineer',
   });
+  // #645: as at the start of a game, the Engineer's berth follows their role, aboard the Dione.
+  const group = mock.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...new Set([...(group.memberUids as string[]), 'u1'])],
+    memberShipIds: { ...(group.memberShipIds as Fields), u1: 'dione' } });
 }
 
 async function declareThenSeatPdfColonel(options: Readonly<{

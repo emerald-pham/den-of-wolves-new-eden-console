@@ -41,6 +41,45 @@ export const FLEET_PART_TARGET_REFUSAL =
 export const FLEET_PART_CONSOLE_REFUSAL =
   'Your console’s ship is with another part of the fleet. Take a scout taxi back aboard to use it.';
 
+/**
+ * The player-facing refusal for a shuttle repair whose shuttle is docked with a
+ * ship in another part (#645). The holder cannot reach the shuttle, and its
+ * console's ship stays in the holder's part, so the repair waits for a rejoin.
+ */
+export const FLEET_PART_SHUTTLE_REPAIR_REFUSAL =
+  'Your shuttle is docked with another part of the fleet. Its repairs wait until the fleet rejoins.';
+
+/**
+ * The player-facing refusal for a shuttle command (cargo, host recharge, Blacksmith repair) whose
+ * shuttle is docked with a ship in another part (#645). These need no console aboard a particular
+ * ship, so a holder a scout taxi carries to the shuttle's part may use it there.
+ */
+export const FLEET_PART_SHUTTLE_AWAY_REFUSAL =
+  'Your shuttle is docked with another part of the fleet. Use it there once a scout taxi carries you across, or once the fleet rejoins.';
+
+/**
+ * The player-facing refusal for an Endeavour upgrade whose shuttle is docked with a ship in another
+ * part (#645). The Shepherd Scientist console stays in the holder's part, so the upgrades wait.
+ */
+export const FLEET_PART_SHUTTLE_UPGRADE_REFUSAL =
+  'Your shuttle is docked with another part of the fleet. Its upgrades wait until the fleet rejoins.';
+
+/**
+ * The player-facing refusal for a Fighter Ace permission while Refinery 124, where the Ace flies from,
+ * is in another part of a split fleet (#645). It speaks only of the officer's own part (risk review
+ * M1): it never says where a Fighter Ace is.
+ */
+export const FLEET_PART_ACE_HOST_REFUSAL =
+  'Refinery 124 is with another part of the fleet. Fighter Ace permission needs Refinery 124 in your part of the fleet.';
+
+/**
+ * The player-facing refusal for a Fighter Ace permission while no current Fighter Ace is aboard
+ * Refinery 124 in the officer's own part of a split fleet (#645). Like the host refusal it is decided
+ * from the officer's part alone, so it is the same whatever the other part's players are doing.
+ */
+export const FLEET_PART_FIGHTER_ACE_REFUSAL =
+  'No Fighter Ace is aboard Refinery 124 in your part of the fleet. Fighter Ace permission needs a Fighter Ace aboard Refinery 124.';
+
 export function admitFleetPart(
   groups: readonly FleetGroupRecord[] | undefined,
   anchor: FleetPartAnchor,

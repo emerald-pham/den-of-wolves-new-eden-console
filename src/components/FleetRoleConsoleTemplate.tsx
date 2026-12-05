@@ -1,8 +1,11 @@
 import type { ReactNode } from 'react';
 import RoleConsoleTemplate from './RoleConsoleTemplate';
 import type { ShipDamageState } from '@/types/game';
+import { useVisitedShipAboard } from '@/lib/aboardShip';
 
 interface Props<Page extends string> {
+  /** The console's own ship; with it, a taxi passenger's telemetry names the ship they are aboard (#645). */
+  readonly shipId?: string;
   readonly shipName: string;
   readonly roleName: string;
   readonly title: string;
@@ -21,6 +24,7 @@ interface Props<Page extends string> {
 
 /** Fleet-wide command chrome derived from the AEGIS Admiral console. */
 export default function FleetRoleConsoleTemplate<Page extends string>({
+  shipId,
   shipName,
   roleName,
   title,
@@ -44,18 +48,22 @@ export default function FleetRoleConsoleTemplate<Page extends string>({
   const navigation = pages && activePage !== undefined && onPageChange
     ? { pages, activePage, onPageChange }
     : {};
+  // #645: a taxi passenger stands aboard a ship of another part. Their part does not hold this console's
+  // ship, so where they are is that ship, and this ship's fuel and damage are not theirs to read.
+  const visited = useVisitedShipAboard(shipId);
   return (
     <RoleConsoleTemplate
       label={`${shipName} ${roleName} console`}
       eyebrow={`${shipName} command console // ${roleName}`}
       title={title}
       telemetry={<>
-        <div><dt>Galactic coordinates</dt><dd>{galacticCoordinate}</dd></div>
-        <div><dt>Fuel in stores</dt><dd>{fuel}</dd></div>
+        {visited && <div><dt>Aboard</dt><dd>{visited.ship.name}</dd></div>}
+        <div><dt>Galactic coordinates</dt><dd>{visited ? visited.coordinate ?? 'Unavailable' : galacticCoordinate}</dd></div>
+        <div><dt>Fuel in stores</dt><dd>{visited ? 'Unavailable' : fuel}</dd></div>
         <div><dt>Reactor capacity</dt><dd>{reactorCapacity} consoles</dd></div>
         <div>
           <dt>Damage state</dt>
-          <dd>{damage?.destroyed
+          <dd>{visited ? 'Unavailable' : damage?.destroyed
             ? 'Destroyed'
             : `${damage?.damagedSystemIds.length ?? 0} systems`}</dd>
         </div>
@@ -64,6 +72,10 @@ export default function FleetRoleConsoleTemplate<Page extends string>({
       {...navigation}
     >
       <div className="console-workspace__status">
+        {visited && <p className="console-workspace__aboard" role="status">
+          You are aboard the {visited.ship.name}. The {shipName} is in another part of the fleet, so its fuel and
+          {' '}damage are unavailable here.
+        </p>}
         <p>Jump requirement // Short {short} // Medium {medium} // Long {long}</p>
         <p>{jumpDriveUpgraded
           ? 'Jump costs reflect the installed drive upgrade // −1 fuel per jump'

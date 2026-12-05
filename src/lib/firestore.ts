@@ -92,6 +92,8 @@ import type {
   WolfAttackPreparationTargetAssignment,
   WolfAttackDeclarationState,
   WolfAttackResolutionBlocker,
+  WolfAttackRange,
+  WolfRangeAssignedSupportSourceId,
   WolfAttackAftermathLedger,
   WolfAttackDecisionActor,
   WolfAttackDecisionSummary,
@@ -1693,7 +1695,7 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
     const rangeStatuses = ['pending', 'targets-required', 'committed', 'passed', 'unavailable', 'auto-passed'];
     const rangeReasons = ['automatic-progress-pending', 'no-configured-executive-officer', 'no-configured-admiral',
       'no-current-executive-officer', 'no-current-admiral', 'malformed-current-range', 'aegis-in-other-part',
-      'lock-holder-not-operator', 'lock-holder-away'];
+      'lock-holder-not-operator', 'lock-holder-away', 'support-targets-pending'];
     if (!range || !rangeActors || !ranges.includes(String(range.range)) || !rangeStatuses.includes(String(range.status)) ||
         (range.actionCount !== undefined && (!Number.isSafeInteger(range.actionCount) || (range.actionCount as number) < 0)) ||
         (range.selectedActionCount !== undefined && (!Number.isSafeInteger(range.selectedActionCount) ||
@@ -1913,10 +1915,22 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
   const forceFieldChoice = state.forceFieldChoice === undefined
     ? undefined
     : parseWolfForceFieldPrivateStatus(state.forceFieldChoice, state.turn, state.revision);
-  const decisionSummary = state.decisionSummary === undefined
+  const parsedDecisionSummary = state.decisionSummary === undefined
     ? undefined
     : wolfAttackDecisionSummary(state.decisionSummary);
+  // #596: a newer range reason travels beside the summary, where GM tabs built before it ignore it. It
+  // replaces only the general reason, for the same range; anything else leaves the summary as stored.
+  const rangeNote = state.decisionSummaryRangeReason;
+  const decisionSummary = parsedDecisionSummary?.range && parsedDecisionSummary.range.reason === 'automatic-progress-pending' &&
+    typeof rangeNote === 'object' && rangeNote !== null && !Array.isArray(rangeNote) &&
+    (rangeNote as Record<string, unknown>).range === parsedDecisionSummary.range.range &&
+    (rangeNote as Record<string, unknown>).reason === 'support-targets-pending'
+    ? { ...parsedDecisionSummary, range: { ...parsedDecisionSummary.range, reason: 'support-targets-pending' as const } }
+    : parsedDecisionSummary;
   const resolutionBlocker = wolfAttackResolutionBlocker(state.resolutionBlocker);
+  const supportAssignments = rangeSupportAssignments(state);
+  const weaponsFired = aegisWeaponsFired(state.rangeDecisions);
+  const pendingAegisReroll = pendingAegisBoardingReroll(state);
   const attackNumber = state.attackNumber === undefined ? 1 : state.attackNumber;
   const previousAttackId = typeof state.previousAttackId === 'string' &&
     /^wolf-attack-[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(state.previousAttackId)
@@ -1992,8 +2006,97 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
     ...(forceFieldChoice ? { forceFieldChoice } : {}),
     ...(decisionSummary ? { decisionSummary } : {}),
     ...(resolutionBlocker ? { resolutionBlocker } : {}),
+    ...(supportAssignments ? { rangeSupportAssignments: supportAssignments } : {}),
+    ...(weaponsFired ? { aegisWeaponsFired: weaponsFired } : {}),
     memberResults: memberResults as readonly unknown[],
+    ...(pendingAegisReroll ? { pendingAegisBoardingReroll: pendingAegisReroll } : {}),
   };
+}
+
+/**
+ * #596 (596-A3): the AEGIS boarding reroll the attack waits for, read from the
+ * server's locked defence and reroll records. Anything malformed reads as no
+ * wait, so it never hides the attack.
+ */
+function pendingAegisBoardingReroll(state: Record<string, unknown>): { lockedDice: number } | undefined {
+  if (state.status !== 'declared' || state.currentStep !== 'boarding' || !Array.isArray(state.boardingLockedDefence)) {
+    return undefined;
+  }
+  const aegis = state.boardingLockedDefence.find((entry: unknown) =>
+    typeof entry === 'object' && entry !== null && (entry as Record<string, unknown>).target === 'aegis') as
+    Record<string, unknown> | undefined;
+  const lockedDice = Array.isArray(aegis?.lockedRolls) ? aegis.lockedRolls.length : 0;
+  const rerolls = state.boardingRerollChoices;
+  const rerolled = typeof rerolls === 'object' && rerolls !== null && (rerolls as Record<string, unknown>).aegis !== undefined;
+  return lockedDice > 0 && !rerolled ? { lockedDice } : undefined;
+}
+
+/**
+ * #596 (range-wait review N3): committed support at the current range whose
+ * hits the Battle Sheet operator assigns, read from the server's choice records
+ * as its range bundles read them (functions/src/index.ts, wolfEscortRange.ts):
+ * a used Highwall Cannon or Gorgoneion Missile Array at any range, and the
+ * fighters each AEGIS wing or the PDF Escort Wing sends in at Short Range.
+ * Fixed-target support (Boa, Medium Range fighter attacks, Maliades) needs no
+ * assignment. Anything malformed reads as none, so it never hides the attack.
+ */
+function rangeSupportAssignments(state: Record<string, unknown>): WolfRangeAssignedSupportSourceId[] | undefined {
+  const step = state.currentStep;
+  if (state.status !== 'declared' || (step !== 'long-range' && step !== 'medium-range' && step !== 'short-range')) {
+    return undefined;
+  }
+  const byRange = (field: unknown): Record<string, unknown> => {
+    const all = typeof field === 'object' && field !== null && !Array.isArray(field)
+      ? (field as Record<string, unknown>)[step] : undefined;
+    return typeof all === 'object' && all !== null && !Array.isArray(all) ? all as Record<string, unknown> : {};
+  };
+  const entry = (records: Record<string, unknown>, key: string): Record<string, unknown> | undefined => {
+    const value = records[key];
+    return typeof value === 'object' && value !== null && !Array.isArray(value) &&
+      (value as Record<string, unknown>).status === 'committed' ? value as Record<string, unknown> : undefined;
+  };
+  const sentFighters = (value: Record<string, unknown> | undefined) =>
+    Array.isArray(value?.fighterIndexes) && value.fighterIndexes.length > 0;
+  const support = byRange(state.rangeSupportChoices);
+  const fighters = step === 'short-range' ? byRange(state.fighterRangeChoices) : {};
+  const escorts = step === 'short-range' ? byRange(state.escortRangeChoices) : {};
+  const sources: WolfRangeAssignedSupportSourceId[] = [
+    ...(['highwall', 'gorgoneion-missile-array'] as const).filter((sourceId) => entry(support, sourceId)?.choice === 'used'),
+    ...(sentFighters(entry(fighters, 'fighter-wing-alpha')) ? ['aegis-alpha-wing' as const] : []),
+    ...(sentFighters(entry(fighters, 'fighter-wing-bravo')) ? ['aegis-bravo-wing' as const] : []),
+    ...(sentFighters(entry(escorts, 'pdf-escort-fighter-wing')) ? ['pdf-escort-wing' as const] : []),
+  ];
+  return sources.length > 0 ? sources : undefined;
+}
+
+/**
+ * #596 (range-wait re-check R-N3): each committed range where the AEGIS weapons
+ * fired, read from the server's range decision: its AEGIS weapon actions and the
+ * hits their locked dice scored (a fixed-damage weapon locks as one hit). Other
+ * sources' dice count for nothing here. A malformed decision reads as no entry,
+ * so it never hides the attack.
+ */
+function aegisWeaponsFired(value: unknown): { range: WolfAttackRange; hits: number }[] | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const decisions = value as Record<string, unknown>;
+  const fired = (['long-range', 'medium-range', 'short-range'] as const).flatMap((range) => {
+    const decision = decisions[range];
+    if (typeof decision !== 'object' || decision === null || Array.isArray(decision)) return [];
+    const { status, weaponActionIds, lock } = decision as Record<string, unknown>;
+    const dice = typeof lock === 'object' && lock !== null ? (lock as Record<string, unknown>).dice : undefined;
+    if (status !== 'committed' || !Array.isArray(weaponActionIds) || weaponActionIds.length === 0 ||
+        !weaponActionIds.every((id) => typeof id === 'string') || !Array.isArray(dice)) return [];
+    let hits = 0;
+    for (const roll of dice) {
+      if (typeof roll !== 'object' || roll === null) return [];
+      const { actionId, successes } = roll as Record<string, unknown>;
+      if (typeof actionId !== 'string' || !weaponActionIds.includes(actionId)) continue;
+      if (!Number.isSafeInteger(successes) || (successes as number) < 0) return [];
+      hits += successes as number;
+    }
+    return [{ range, hits }];
+  });
+  return fired.length > 0 ? fired : undefined;
 }
 
 /** #611: the server's private record of why an automatic attack step is held. */

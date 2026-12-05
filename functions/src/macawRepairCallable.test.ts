@@ -52,6 +52,8 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: 
 
 import { repairConsolesFromMacaw } from './index';
 import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
+import { planFleetTaxiTransfer } from './fleetGroupOperations';
+import type { FleetGroupRecord } from './fleetGroups';
 
 const command = {
   sessionId: 's1', requestId: 'macaw-repair-1', expectedControlRevision: 2,
@@ -99,6 +101,16 @@ it('atomically spends Scrap, repairs selected consoles, records an event, and re
   mock.documents.get('sessions/s1')!.phase = 'debrief';
   await expect(repairConsolesFromMacaw.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+});
+
+// Craft-part-check review N8: the Macaw repair binds its actor as the Philia repair does, to the
+// active Capybara Captain console and the bound role and seat, not to the active console alone.
+it('refuses a Macaw repair from a player on the Capybara Captain console whose seat is another role', async () => {
+  put('sessions/s1/players/holder', { ...mock.documents.get('sessions/s1/players/holder')!, seatId: 'capybara-recycler' });
+  await expect(repairConsolesFromMacaw.run(request({ ...command, requestId: 'unbound-seat' }))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Only a connected Macaw holder may repair consoles.',
+  });
+  expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
 });
 
 it('canonicalizes selection order and rejects a request with an unknown field', async () => {
@@ -350,6 +362,74 @@ it('refuses a Macaw repair from a Capybara Captain console a scout taxi carried 
     expectedHostShipId: 'aegis', systemIds: ['reactor'] })))
     .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});
+
+// #645 (from #647): the repair checks the holder's own part of a split fleet directly, for the
+// Capybara Captain console (and Capybara's Scrap) and for the Macaw's docked host ship.
+describe('a Macaw repair checks the holder\'s own part of a split fleet (#645)', () => {
+  const SHUTTLE_AWAY = 'Your shuttle is docked with another part of the fleet. Its repairs wait until the fleet rejoins.';
+  function splitFleet(dockShipId: string, holderGroupId: string, parts: readonly (Fields | FleetGroupRecord)[]): void {
+    const session = mock.documents.get('sessions/s1')!;
+    put('sessions/s1', { ...session, fleetPartitionRevision: 1, activeVesselIds: ['capybara', 'aegis', 'shepherd'],
+      shuttleDockings: [{ shuttleId: 'macaw', shipId: dockShipId, dockedAt: 'now' }],
+      shipDamage: { ...session.shipDamage as Fields, aegis: { damagedSystemIds: ['reactor'], destroyed: false } },
+      shipResources: { ...session.shipResources as Fields,
+        aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 } } });
+    put('sessions/s1/players/holder', { ...mock.documents.get('sessions/s1/players/holder')!, fleetGroupId: holderGroupId });
+    for (const part of parts) put(`sessions/s1/fleetGroups/${part.id as string}`, { ...part } as Fields);
+  }
+  const aegisRepair = { ...command, requestId: 'split-repair', expectedHostShipId: 'aegis', systemIds: ['reactor'] };
+
+  it('commits for a holder in the same part as Capybara and the Macaw\'s host', async () => {
+    splitFleet('aegis', 'fleet-1', [
+      { id: 'fleet-1', vesselIds: ['capybara', 'aegis'], memberUids: ['holder'], memberShipIds: { holder: 'capybara' } },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['crew-2'], memberShipIds: { 'crew-2': 'shepherd' } },
+    ]);
+    await expect(repairConsolesFromMacaw.run(request(aegisRepair))).resolves.toMatchObject({
+      status: 'committed', hostShipId: 'aegis', systemIds: ['reactor'], scrapRemaining: 2,
+    });
+  });
+
+  it('refuses, in the crew\'s words, a Macaw docked with the other part while the holder stands with Capybara', async () => {
+    splitFleet('aegis', 'fleet-1', [
+      { id: 'fleet-1', vesselIds: ['capybara', 'shepherd'], memberUids: ['holder'], memberShipIds: { holder: 'capybara' } },
+      { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['crew-2'], memberShipIds: { 'crew-2': 'aegis' } },
+    ]);
+    await expect(repairConsolesFromMacaw.run(request(aegisRepair)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: SHUTTLE_AWAY });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  // Craft-part-check review N2: the part check reads the authoritative dock, never the client's
+  // expectedHostShipId. A request naming a ship in the holder's part is refused for the real dock.
+  it('refuses a Macaw docked with the other part even when the request names a host in the holder\'s part', async () => {
+    splitFleet('aegis', 'fleet-1', [
+      { id: 'fleet-1', vesselIds: ['capybara', 'shepherd'], memberUids: ['holder'], memberShipIds: { holder: 'capybara' } },
+      { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['crew-2'], memberShipIds: { 'crew-2': 'aegis' } },
+    ]);
+    await expect(repairConsolesFromMacaw.run(request({ ...aegisRepair, requestId: 'spoofed-host', expectedHostShipId: 'shepherd' })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: SHUTTLE_AWAY });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('commits once a scout taxi carries the holder back aboard Capybara, and not before', async () => {
+    const before: FleetGroupRecord[] = [
+      { id: 'fleet-1', vesselIds: ['capybara', 'aegis'], memberUids: ['crew-1'], memberShipIds: { 'crew-1': 'capybara' } },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['pilot', 'holder'],
+        memberShipIds: { pilot: 'shepherd', holder: 'shepherd' } },
+    ];
+    splitFleet('aegis', 'fleet-2', before);
+    await expect(repairConsolesFromMacaw.run(request({ ...aegisRepair, requestId: 'before-taxi' })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+    const taxi = planFleetTaxiTransfer({ actorUid: 'pilot', groups: before, sourceGroupId: 'fleet-2',
+      targetGroupId: 'fleet-1', anchorShipId: 'shepherd', targetShipId: 'capybara',
+      payload: { kind: 'players', playerUids: ['holder'] },
+      passengers: [{ uid: 'holder', groupId: 'fleet-2', hostShipId: 'shepherd', connected: true }] });
+    splitFleet('aegis', taxi.targetGroupId, taxi.groups);
+    await expect(repairConsolesFromMacaw.run(request(aegisRepair))).resolves.toMatchObject({
+      status: 'committed', hostShipId: 'aegis',
+    });
+  });
 });
 
 it('backfills a Macaw repair receipt committed without its facilitator detail once from the bound receipt on replay (#115)', async () => {

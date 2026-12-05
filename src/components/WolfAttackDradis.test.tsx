@@ -144,6 +144,43 @@ describe('Wolf attack DRADIS presenter', () => {
   });
 });
 
+// #596 (596-A3): a choice lost to a lapse reads in the DRADIS as it does in the attack status: the
+// holder's role as its source and the lexicon line as its effect, never a raw source id or a dice outcome.
+describe('Wolf attack DRADIS lines of choices lost to a lapse', () => {
+  it.each([
+    ['targeting', 'targeting-lapse-commander-rerolls', null, 'Wolf Commander', 'Targeting', 'None',
+      'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them'],
+    ['boarding', 'boarding-lapse-commander', null, 'Wolf Commander', 'Boarding', 'None',
+      'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing'],
+    ['boarding', 'boarding-lapse-pallas-relocation', 'dione', 'Pallas', 'Boarding', 'Dione',
+      'Pallas stayed docked; its holder lost their fleet link before choosing a relocation'],
+  ] as const)('names %s %s by its holder', (range, sourceId, targetId, holder, label, target, effect) => {
+    render(<WolfAttackDradisView view={view({ currentStep: 'boarding', range: null,
+      results: [result({ range, sourceId, targetId, contactReference: holder, effect, outcome: {} })] })}
+    visibleTargetIds={['dione']} />);
+    const row = within(screen.getByRole('list', { name: 'Committed attack results' })).getByRole('listitem');
+    expect(row).toHaveTextContent(label);
+    expect(row).toHaveTextContent(`Source${holder}`);
+    expect(row).toHaveTextContent(`Target${target}`);
+    expect(row).toHaveTextContent(`Effect${effect}`);
+    expect(row).not.toHaveTextContent(/lapse (commander|pallas)|targeting range/i);
+    expect(row).not.toHaveTextContent('Committed effect recorded');
+  });
+});
+
+it('reads the lost Commander choices sent beside the results, in attack order (#596)', () => {
+  const rerolls = 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them';
+  render(<WolfAttackDradisView view={view({ currentStep: 'boarding', range: null,
+    results: [result({ range: 'long' })],
+    lapseResults: [result({ range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls', targetId: null,
+      contactReference: 'Wolf Commander', effect: rerolls, outcome: {} })] })}
+  visibleTargetIds={['dione']} />);
+  const items = within(screen.getByRole('list', { name: 'Committed attack results' })).getAllByRole('listitem');
+  expect(items).toHaveLength(2);
+  expect(items[0]).toHaveTextContent(`Effect${rerolls}`);
+  expect(items[1]).toHaveTextContent('Missile hit');
+});
+
 describe('Wolf attack DRADIS live adapter', () => {
   it('subscribes to the supplied current session and rejects foreign or late session views', () => {
     const listeners: Array<{
@@ -279,4 +316,63 @@ describe('Wolf attack DRADIS live adapter', () => {
     );
     expect(screen.queryByRole('region', { name: /wolf attack dradis/i })).not.toHaveTextContent(/dione/i);
   });
+});
+
+// #617 (coordinator's choice): every Wolf attack screen reads one clock. The DRADIS shows the
+// deadline and each committed time as the reader's local clock time, like the attack status and
+// choice panels, not "HH:MM:SS UTC"; the ISO instant stays in dateTime.
+describe('Wolf attack DRADIS times (#617)', () => {
+  const clock = /^\d{1,2}[:.]\d{2}[:.]00(\s?[AaPp]\.?\s?[Mm]\.?)?$/u;
+
+  it('shows the deadline and each committed time as a local clock time', () => {
+    const { container } = render(<WolfAttackDradisView view={view({ results: [result()] })} visibleTargetIds={['dione']} />);
+    const times = [...container.querySelectorAll('time')];
+    expect(times.map((time) => time.dateTime)).toEqual(['2026-10-04T12:10:00.000Z', STAMP]);
+    for (const time of times) expect(time.textContent).toMatch(clock);
+    expect(container.textContent).not.toMatch(/UTC/);
+  });
+});
+
+// #617: the DRADIS and the attack status share one source-name list, so an aftermath line reads
+// by name ("Doctor // Medical Aid"), not as its id with the dashes removed.
+it('names an aftermath source by its readable name (#617)', () => {
+  render(<WolfAttackDradisView view={view({ status: 'resolved', currentStep: 'resolved', results: [
+    result({ range: 'boarding', sourceId: 'doctor-medical-aid', targetId: 'dione', contactReference: 'dione medical-aid result' }),
+  ] })} visibleTargetIds={['dione']} />);
+  expect(screen.getByRole('listitem')).toHaveTextContent(/Source\s*Doctor \/\/ Medical Aid/);
+});
+
+// #617 round 3: a finished attack's headline reads when its resolution committed (the records the
+// server writes with the resolution), not the view's last projection time; with no such record it
+// reads "Committed" with no time.
+describe('Wolf attack DRADIS resolution time (#617)', () => {
+  const finished = (results: WolfAttackMemberView['results']) => view({ status: 'resolved', currentStep: 'resolved',
+    serverTime: '2026-10-04T12:30:00.000Z', results });
+
+  it('heads a finished attack with its resolution commit time', () => {
+    const { container } = render(<WolfAttackDradisView view={finished([
+      result({ range: 'boarding', sourceId: 'wolf-attack-damage', contactReference: 'dione damage record',
+        serverTime: '2026-10-04T12:20:00.000Z' }),
+      result({ range: 'boarding', sourceId: 'doctor-medical-aid', contactReference: 'dione medical-aid result',
+        serverTime: '2026-10-04T12:25:00.000Z' }),
+    ])} visibleTargetIds={['dione']} />);
+    const headline = container.querySelector('.wolf-attack-dradis__stamp');
+    expect(headline).toHaveTextContent(/^Committed \/\/ /);
+    expect(headline?.querySelector('time')?.dateTime).toBe('2026-10-04T12:20:00.000Z');
+  });
+
+  it('heads a finished attack with no time when no resolution record carries one', () => {
+    const { container } = render(<WolfAttackDradisView view={finished([result()])} visibleTargetIds={['dione']} />);
+    const headline = container.querySelector('.wolf-attack-dradis__stamp');
+    expect(headline).toHaveTextContent(/^Committed$/);
+    expect(headline?.querySelector('time')).toBeNull();
+  });
+});
+
+// #617 round 3: no DRADIS time shows the raw ISO instant on hover; <time dateTime> carries it.
+it('shows no raw ISO instant in a time tooltip (#617)', () => {
+  const { container } = render(<WolfAttackDradisView view={view({ results: [result()] })} visibleTargetIds={['dione']} />);
+  const times = [...container.querySelectorAll('time')];
+  expect(times).toHaveLength(2);
+  for (const time of times) expect(time.getAttribute('title') ?? '').not.toMatch(/\d{4}-\d{2}-\d{2}T/);
 });

@@ -21,6 +21,7 @@ import { ORIGIN_GALACTIC_COORDINATE } from '@/data/ships';
 import { JUMP_FLASH_MS } from '@/lib/jumpDrive';
 import type { GameSession } from '@/types/game';
 import { localDradisCenterDockedCraftTags, localDradisContacts, type LocalDradisNavigation } from './localDradisContacts';
+import type { DradisNoShipReason } from '@/lib/consoleDradisViewer';
 
 /** One continuous field-to-widget morph; deliberately isolated for easy tuning or removal. */
 export const SHIP_PLOT_RESIZE_MS = DRADIS_RESIZE_MS;
@@ -56,6 +57,7 @@ export default function ShipPlot({
   localNavigation,
   requireLocalAuthority = false,
   positionsWithheld = false,
+  noShipReason,
   showGmEffects = true,
   layout = 'ship',
   expanded: controlledExpanded,
@@ -64,7 +66,9 @@ export default function ShipPlot({
 }: {
   hostile: boolean;
   aboard: boolean;
-  viewerId: string;
+  /** The ship the console stands on; absent when it has none (#645 O4), and `noShipReason` says why. */
+  viewerId: string | undefined;
+  noShipReason?: DradisNoShipReason | undefined;
   capybaraEnabled?: boolean;
   dioneEnabled?: boolean;
   shipGalacticCoordinates?: Readonly<Record<string, string>> | undefined;
@@ -98,10 +102,11 @@ export default function ShipPlot({
   const [jumpTransitionId, setJumpTransitionId] = useState<string | null>(null);
   const drag = useRef<Drag | null>(null);
 
-  const viewer = findShip(viewerId) ?? findShip('aegis');
+  // #645 O4: a console with no ship under it marks none and says why, rather than centre a default ship.
+  const viewer = viewerId === undefined ? undefined : findShip(viewerId) ?? findShip('aegis');
   const effectiveViewerId = viewer?.id ?? 'aegis';
   const activeShipIds = activeFleetShipIds(activeRoleIds, activeVesselIds);
-  const jumpTransition = shipJumpTransitions?.[effectiveViewerId];
+  const jumpTransition = viewer ? shipJumpTransitions?.[effectiveViewerId] : undefined;
 
   useEffect(() => {
     if (!aboard) setExpanded(false);
@@ -177,16 +182,23 @@ export default function ShipPlot({
   // #645 review F2: a taxi passenger reads the plot of the part they stand with, but their console (and so
   // its DRADIS) stays their own role's ship, which that part does not hold. It has no local fix; say so and
   // why, rather than call an empty plot around the console ship a local plot (645-SP-O2).
-  const viewerOutsidePlot = requireLocalAuthority && !!localNavigation &&
+  const noShip = !viewer;
+  const viewerOutsidePlot = !noShip && requireLocalAuthority && !!localNavigation &&
     !localNavigation.ships.some(s => s.shipId === effectiveViewerId && s.fleetGroupId === localNavigation.groupId);
   // #645 review F5: the compact widget gives the reason in short form, clear of Zoom; expanded, in full.
   const viewerName = viewer?.name ?? 'AEGIS';
   const dradisReason = withheldReason
     ? (expanded ? 'No ship positions. Your role no longer serves a ship.' : 'No positions. Your role serves no ship.')
+    : noShip
+      ? (expanded ? noShipReason?.expanded ?? 'Local fix unavailable. This console has no ship of its own.'
+        : noShipReason?.compact ?? 'No local fix. This console has no ship.')
     : viewerOutsidePlot
       ? (expanded ? `Local fix unavailable. The ${viewerName} is not in your part of the fleet.`
         : `No local fix. The ${viewerName} is not in your part of the fleet.`)
       : undefined;
+  // #645 review R4 (645-AS-O4): a console DRADIS draws the unknown contact only while it shows its own ship's
+  // live position. An ended role's, one whose ship is in another part, and one still without its local fix do not.
+  const consoleWithoutOwnFix = aboard && requireLocalAuthority && (!localNavigation || viewerOutsidePlot);
   const viewerOrigin = fleetOriginFor(effectiveViewerId);
   const jumpInProgress = jumpTransitionId === jumpTransition?.id;
   const galacticCoordinate = localNavigation?.ships.find(s => s.shipId === effectiveViewerId && s.fleetGroupId === localNavigation.groupId)?.coordinate ?? (requireLocalAuthority ? 'UNAVAILABLE' : shipGalacticCoordinates[effectiveViewerId] ?? ORIGIN_GALACTIC_COORDINATE);
@@ -207,10 +219,10 @@ export default function ShipPlot({
     combatRange: ship.combatRange,
     showCombatRange: ship.showCombatRange,
   }));
-  const contacts = jumpInProgress ? [] : localNavigation
+  const contacts = jumpInProgress || noShip ? [] : localNavigation
     ? localDradisContacts(effectiveViewerId, localNavigation, shipDamage)
     : requireLocalAuthority ? [] : catalogContacts;
-  const attackEnabled = aboard && !jumpInProgress && Boolean(ambientSession?.id &&
+  const attackEnabled = aboard && !jumpInProgress && !noShip && Boolean(ambientSession?.id &&
     localNavigation?.ships.some((ship) => ship.shipId === effectiveViewerId && ship.fleetGroupId === localNavigation.groupId));
   const visibleAttackTargetIds = localNavigation ? contacts.flatMap((contact) =>
     'id' in contact && typeof contact.id === 'string' && contact.id.startsWith('ship:')
@@ -231,10 +243,11 @@ export default function ShipPlot({
         placement={gmLayout ? 'inset' : aboard ? 'widget' : 'inset'}
         size="min(92cqi, 92cqb)"
         contacts={contacts}
-        ambientSession={jumpInProgress ? undefined : ambientSession}
+        // #645 review M1: a DRADIS with no ship draws no contacts, the automatic unknown contact included.
+        ambientSession={jumpInProgress || noShip || consoleWithoutOwnFix ? undefined : ambientSession}
         // #645 review F4: an ended role has no ship to centre on, so nothing is marked under the reason.
-        centerLabel={withheldReason ? undefined : viewer?.name.toUpperCase() ?? 'AEGIS'}
-        centerDockedCraftTags={localNavigation ? localDradisCenterDockedCraftTags(effectiveViewerId, localNavigation) : undefined}
+        centerLabel={withheldReason || noShip ? undefined : viewer.name.toUpperCase()}
+        centerDockedCraftTags={localNavigation && !noShip ? localDradisCenterDockedCraftTags(effectiveViewerId, localNavigation) : undefined}
         orientation={orientation}
         origin={viewerOrigin}
       />
@@ -295,7 +308,7 @@ export default function ShipPlot({
               >
                 Close DRADIS
               </button>
-              {showGmEffects && <DradisEffectControls expanded={expanded} viewerShipId={effectiveViewerId} />}
+              {showGmEffects && !noShip && <DradisEffectControls expanded={expanded} viewerShipId={effectiveViewerId} />}
               <GalacticOrientationCompass />
             </>
           ) : (

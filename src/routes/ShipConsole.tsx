@@ -42,6 +42,7 @@ import SameTableTradeWorkspace from '@/components/SameTableTradeWorkspace';
 import PermissionedDismantlingPanel from '@/components/PermissionedDismantlingPanel';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
+import { useAwayFromConsoleShip } from '@/lib/aboardShip';
 
 type ConfettiStyle = CSSProperties & Record<`--${string}`, string | number>;
 const CONFETTI_PIECES = Array.from({ length: 48 }, (_, index) => ({
@@ -219,6 +220,9 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
       command.payload.sessionId === session.id && command.payload.shipId === ship.id,
   ));
   const shuttlebay = ship && session ? shuttlebayForShip(session, ship.id) : null;
+  // #645 round 2: a taxi passenger's session holds none of this ship's stores, census, dockings or confetti; the
+  // client would fill in printed defaults, so each card says where those readings are instead.
+  const away = useAwayFromConsoleShip(ship?.id, ship?.name ?? '');
   const resources = shipState?.resources;
   const population = shipState?.population;
   const unrest = shipState?.unrest ?? 0;
@@ -566,7 +570,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           </p>
         )}
         {!observer && <LostCraftNotice lostShuttles={session?.lostShuttles} />}
-        <ShipSpecifications shipId={ship.id} shipName={ship.name} population={hideCensus ? undefined : population} />
+        <ShipSpecifications shipId={ship.id} shipName={ship.name} population={hideCensus || away ? undefined : population} />
         {!observer && (consoleRole || replacementVipHost || replacementCommissar) && (
           <RoleAssignment value={replacementVipHost
               ? 'VIP Host'
@@ -662,7 +666,8 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
               aria-label={`${ship.name} resource stores`}
             >
               <p className="ship-resources__eyebrow">Resource stores</p>
-              {hideResources ? <p>Resource stores // hidden from ship view</p> : <ul>
+              {hideResources ? <p>Resource stores // hidden from ship view</p>
+                : away ? <p>Resource stores unavailable {away}</p> : <ul>
                 {RESOURCE_DEFINITIONS.map((resource) => {
                   const amount = resources[resource.id];
                   return amount === undefined ? null : (
@@ -676,7 +681,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
                   );
                 })}
               </ul>}
-              {!hideResources && RESOURCE_DEFINITIONS.map((resource) => {
+              {!hideResources && !away && RESOURCE_DEFINITIONS.map((resource) => {
                 const note = rulingNotes.find((entry) =>
                   entry.counter === 'resource' && entry.resourceId === resource.id);
                 return note && <CounterRulingNote key={resource.id} label={resource.label} note={note} />;
@@ -689,7 +694,8 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
             data-critical={!hideCensus && unrest > 7 ? 'true' : 'false'}
           >
             <p className="ship-resources__eyebrow">Census // tracked conditions</p>
-            {hideCensus ? <p>Unrest and population // hidden from ship view</p> : <>
+            {hideCensus ? <p>Unrest and population // hidden from ship view</p>
+              : away ? <p>Unrest and population unavailable {away}</p> : <>
               {population !== undefined && <PopulationTrack shipId={ship.id} population={population} />}
               {rulingNotes.filter((note) => note.counter === 'population').map((note) =>
                 <CounterRulingNote key="population" label="Survivor Population" note={note} />)}
@@ -795,7 +801,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
         <section id={`${ship.id}-shuttlebay`} className="ship-shuttlebay cic-frame" aria-label={`${ship.name} shuttlebay`}>
           <p className="ship-shuttlebay__eyebrow">Shuttlebay // docking manifest</p>
           <h2>Shuttle docking history</h2>
-          {shuttlebay?.visits.some((visit) => visit.action === 'docked') ? (
+          {away ? <p>Docking history unavailable {away}</p> : shuttlebay?.visits.some((visit) => visit.action === 'docked') ? (
             <ol
               className="ship-shuttlebay__log"
               aria-label="Shuttle docking history"
@@ -829,7 +835,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
                   : queued
                     ? 'Emergency Bridge Confetti Dispenser activation queued'
                     : 'Activate Emergency Bridge Confetti Dispenser'}
-                disabled={!effectiveWritable || !coverOpen || !consoleRole || spent || queued || activating}
+                disabled={Boolean(away) || !effectiveWritable || !coverOpen || !consoleRole || spent || queued || activating}
                 onClick={() => void activate()}
               >
                 {spent ? 'EMPTY' : queued ? 'QUEUED' : activating ? 'FIRING' : 'POP'}
@@ -839,12 +845,13 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
                 type="button"
                 aria-label={`${coverOpen ? 'Close' : 'Open'} confetti activation cover`}
                 aria-pressed={coverOpen}
-                disabled={!effectiveWritable || spent || queued}
+                disabled={Boolean(away) || !effectiveWritable || spent || queued}
                 onClick={() => setCoverOpen((current) => !current)}
               >
                 {coverOpen ? 'COVER OPEN' : 'COMMAND LOCK'}
               </button>
             </div>
+            {away ? <p className="confetti-dispenser__status">Dispenser unavailable {away}</p> : <>
             <p className="confetti-dispenser__status">
               ONE USE // {gameplayFrozen
                 ? 'ENDGAME EVALUATION // COMMAND FROZEN'
@@ -864,6 +871,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
                     : 'SELECT A COMMAND ROLE TO OPERATE THE CANNON'}
               </p>
             )}
+            </>}
           </section>
         ) : null}
       </aside>

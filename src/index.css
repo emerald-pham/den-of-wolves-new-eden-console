@@ -795,8 +795,13 @@ body {
 
 .session-readouts {
   display: flex;
+  /* The connected count wraps below the session code where enlarged text leaves no room beside
+     it, so the right-aligned header never pushes the code off the left edge (ticket 617). */
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: stretch;
   gap: 0.6rem;
+  max-width: 100%;
 }
 
 .settings-dialog > .session-readouts {
@@ -1625,6 +1630,27 @@ body {
 .role-card--held:disabled {
   opacity: 1;
   border-style: dashed;
+}
+
+/* A held card shrinks with its panel; a word longer than a 320px phone at 200% text wraps inside the card
+   rather than overhanging the panel (issue 645, review N8). */
+.role-card--held {
+  min-width: 0;
+}
+
+.role-card--held > span {
+  overflow-wrap: anywhere;
+}
+
+/* The held Press page gives its card the width at 200% text on a phone, as the escape screen does: its gutters
+   and panel padding stop at their default-text size (issue 645, review N8). */
+.session-mode.held-press {
+  padding-inline: clamp(min(1rem, 16px), 5vw, 3rem);
+}
+
+.session-mode.held-press .session-mode__panel {
+  min-width: 0;
+  padding: clamp(min(1.25rem, 20px), 4vw, 2.25rem);
 }
 
 .role-card--held .role-card__name {
@@ -2569,6 +2595,18 @@ body {
   padding-left: 1.1rem;
   overflow-wrap: anywhere;
 }
+/* Ticket 596: the choices lost to a lapse are full sentences in the console's narrowest column (about
+   110px at 320px wide), so the bullet sits inside the line, the frame's side padding narrows on a
+   phone, and whole words keep the width. The doubled class outranks the phone rules below (the
+   42rem media block and the gm-console container block), which would otherwise restore the
+   list indent and the frame's 16px sides. */
+.gm-event-alert.gm-event-alert--lapse:not(.gm-event-alert--critical) ul {
+  padding-left: 0;
+  list-style-position: inside;
+}
+@media (max-width: 400px) {
+  .gm-event-alert.gm-event-alert--lapse:not(.gm-event-alert--critical) { padding-inline: min(0.5rem, 8px); }
+}
 
 .gm-dradis {
   display: grid;
@@ -3091,6 +3129,9 @@ body {
   z-index: 1;
   min-height: 100dvh;
   display: grid;
+  /* One column no wider than the page: at 200% text a long control word wraps rather than widening the
+     column past a 320px phone (WebKit sized the implicit column to its min-content; issue 645). */
+  grid-template-columns: minmax(0, 1fr);
   align-content: center;
   width: min(68rem, 100%);
   margin: 0 auto;
@@ -3205,6 +3246,20 @@ body {
 
 .ship-role-select .role-card {
   min-height: 13rem;
+}
+
+/* The two-column role select: at 200% text a nine-letter role name (COMMANDER) stays inside its card. The card's
+   padding stops at its default-text size and the name is no wider than the card, as a ship name is no wider
+   than its banner; default text is unchanged (issue 645, round 2). */
+@media (min-width: 60.01rem) {
+  .ship-role-select .role-card {
+    container-type: inline-size;
+    padding: clamp(min(1rem, 16px), 3vw, min(1.5rem, 24px));
+  }
+
+  .ship-role-select .role-card__name {
+    font-size: min(clamp(1.35rem, 2.5vw, 1.75rem), 100cqi / 6);
+  }
 }
 
 /* Fleet roster ------------------------------------------------------ */
@@ -4024,6 +4079,9 @@ body {
 .jump-drive__notice,
 .jump-drive__lockout { margin: 0; color: var(--cic-amber); }
 .jump-drive__lockout { color: var(--cic-danger); }
+/* The passenger's away notice is the card's whole reading, so it takes the console's reading size, not the
+   eyebrow's (issue 645, review N1). */
+.jump-drive__notice.jump-drive__away { font-size: 0.78rem; letter-spacing: 0.04em; line-height: 1.5; }
 
 .pursuit-emergency-window {
   display: grid;
@@ -5699,7 +5757,9 @@ body {
 
 @media (max-width: 60rem) {
   .ship-role-select .session-mode__panel {
-    grid-template-columns: 1fr;
+    /* One column no wider than the panel: at 200% text on a 320px phone the role cards' minimum no longer
+       widens it, so the header stays inside the panel (issue 645, review N8). */
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .ship-role-select__intro {
@@ -5815,7 +5875,15 @@ body {
       var(--console-plot-top) + 1rem +
       var(--ship-plot-widget-size) + 1rem
     );
-    padding-right: max(clamp(1rem, 5vw, 3rem), env(safe-area-inset-right));
+    /* Enlarged text gets the width on a phone, as the escape screen does: the gutters and the panel padding
+       stop at their default-text size, so a role name such as WING COMMANDER stays inside its card at 200%
+       text on a 320px phone (issue 645, review N8). */
+    padding-left: max(clamp(min(1rem, 16px), 4vw, 3rem), env(safe-area-inset-left));
+    padding-right: max(clamp(min(1rem, 16px), 5vw, 3rem), env(safe-area-inset-right));
+  }
+
+  .ship-role-select .session-mode__panel {
+    padding: clamp(min(1.25rem, 20px), 4vw, 2.25rem);
   }
 
   .ship-role-select .role-card {
@@ -5972,6 +6040,19 @@ body {
     display: block;
     min-width: 0;
     min-height: 0;
+  }
+
+  /* Pinned, the banner owns the band above it and beside it: scrolled content never shows
+     around its edges (ticket 617). */
+  .fleet-broadcast::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    top: calc(-1 * max(0.75rem, env(safe-area-inset-top)));
+    right: calc(-1 * max(0.75rem, env(safe-area-inset-right)));
+    bottom: 0;
+    left: calc(-1 * max(0.75rem, env(safe-area-inset-left)));
+    background: var(--cic-void);
   }
 
   .fleet-broadcast__ticker {
@@ -6141,6 +6222,22 @@ body {
 
 .settings-changelog__entry li + li {
   margin-top: 0.45rem;
+}
+
+/* Enlarged text on phones (ticket 617): the list's insets and the bullet indent stop at their
+   default-text size, and entry text stops at 6vw, so the changelog's longest words
+   (RESPONSIBILITIES, FACILITATOR'S,) fit a 320px phone at 200% text and the bounded list
+   never scrolls sideways. Each min() equals its rem value at the default text size. */
+@media (max-width: 42rem) {
+  .settings-changelog__entries { padding-inline: min(0.75rem, 12px); }
+  .settings-changelog__progress {
+    margin-inline: max(-0.75rem, -12px);
+    padding-inline: min(0.75rem, 12px);
+  }
+  .settings-changelog__entry ul {
+    padding-left: min(1.15rem, 18.4px);
+    font-size: min(0.8rem, 6vw);
+  }
 }
 
 .landing__motion-status {
@@ -6377,6 +6474,12 @@ body {
 
 .console-workspace__status p { margin: 0; }
 
+/* Issue 645: where a taxi passenger stands is a sentence to read, at the size of the readouts it explains. */
+.console-workspace__status .console-workspace__aboard {
+  flex-basis: 100%;
+  font-size: 0.78rem;
+}
+
 .console-workspace__section {
   padding: 0.75rem;
   border-top: 1px solid var(--cic-rule);
@@ -6563,8 +6666,8 @@ body {
 .aegis-craft[data-damaged='true'] .aegis-system__condition dd { color: var(--cic-danger); }
 .aegis-system dt:first-child { color: var(--cic-amber); }
 .aegis-craft dt:first-child { color: var(--cic-amber); }
-.aegis-system .aegis-system__damaged-rule dt { color: var(--cic-danger); }
-.aegis-craft .aegis-system__damaged-rule dt { color: var(--cic-danger); }
+.aegis-system .aegis-system__damaged-rule dt { color: var(--cic-danger-text); }
+.aegis-craft .aegis-system__damaged-rule dt { color: var(--cic-danger-text); }
 .aegis-craft--starlight { grid-column: 1 / -1; }
 
 .aegis-maintenance { padding: 0.75rem; }
@@ -6595,7 +6698,20 @@ body {
   text-transform: uppercase;
 }
 
-.aegis-ration-table { margin-top: 0.75rem; overflow-x: auto; }
+/* Where enlarged text makes the table wider than its frame (ticket 617), a cyan glow marks
+   each edge with columns scrolled out of sight: phones hide their scrollbars until touched.
+   The void covers scroll with the table, so a glow fades as its edge column comes into view. */
+.aegis-ration-table {
+  margin-top: 0.75rem;
+  overflow-x: auto;
+  background:
+    linear-gradient(to right, var(--cic-void) 40%, transparent) left center / 1.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--cic-void) 40%, transparent) right center / 1.5rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--cic-cyan) 55%, transparent), transparent)
+      left center / 0.75rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--cic-cyan) 55%, transparent), transparent)
+      right center / 0.75rem 100% no-repeat scroll;
+}
 .aegis-ration-table table {
   width: 100%;
   min-width: 30rem;
@@ -6760,6 +6876,13 @@ body {
     scroll-padding-top: calc(max(0.75em, env(safe-area-inset-top)) + 3em + 0.5em);
   }
 
+  /* Here the header scrolls away, so the brief's Back control needs no margin to clear it:
+     with enlarged text that margin and the control no longer fit below the ticker, and
+     focus left the control cut off at the bottom of the view (ticket 617). */
+  html:has(.app-top-flow:not(:empty)) .role-brief-screen .session-mode__back {
+    scroll-margin-block-start: 0;
+  }
+
   /* Let the composed ship status and maintenance document scroll while the
      shared live-news instrument remains present throughout that scroll. */
   html:has(.app-top-flow:not(:empty)) .app-header,
@@ -6786,6 +6909,20 @@ body {
     display: block;
     min-width: 0;
     min-height: 0;
+  }
+
+  /* Pinned, the banner owns the band above it and beside it: scrolled content never shows
+     around its edges (ticket 617). */
+  html:has(.app-top-flow:not(:empty)) .fleet-broadcast::before,
+  html:has(.ship-console--gameplay) .fleet-broadcast::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    top: calc(-1 * max(0.75rem, env(safe-area-inset-top)));
+    right: calc(-1 * max(0.75rem, env(safe-area-inset-right)));
+    bottom: 0;
+    left: calc(-1 * max(0.75rem, env(safe-area-inset-left)));
+    background: var(--cic-void);
   }
 
   html:has(.app-top-flow:not(:empty)) .fleet-broadcast__ticker,
@@ -6878,6 +7015,7 @@ body {
   .aegis-craft,
   .aegis-doctrine,
   .jump-drive { padding: min(0.8rem, 12.8px); }
+  .aegis-craft-grid { padding: min(0.75rem, 12px); }
   .jump-drive__digit-bank { grid-template-columns: repeat(4, minmax(min(2.6rem, 44px), 1fr)); }
 }
 
@@ -6986,6 +7124,14 @@ body {
   .maintenance-systems__cycle .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(0.72rem, 6vw); }
   .maintenance-systems .maintenance-systems__cycle > ol > li > p,
   .aegis-system > p { font-size: min(0.875rem, 7.5vw); }
+  /* The fighter launch boxes nest one frame deeper in a ship-system card, about 200px wide
+     on a 320px phone at 200% text: their status lines (UNAVAILABLE, AUTHORITY) stop at the
+     same 7.5vw, above their 1rem default there (ticket 617). */
+  .pdf-escort-launch > p:not(.ship-resources__eyebrow),
+  .dione-maliades-launch > p:not(.ship-resources__eyebrow) { font-size: min(1rem, 7.5vw); }
+  /* A passenger's jump-drive notice (ticket 645) stops at 7vw, so UNAVAILABLE stays whole in its
+     174px box on a 320px phone at 200% text; it keeps its 0.78rem from 357px up (ticket 617). */
+  .jump-drive__notice.jump-drive__away { font-size: min(0.78rem, 7vw); }
   .maintenance-controls p { font-size: min(1rem, 7.5vw); }
   .pursuit-tracker__metric strong { overflow-wrap: break-word; }
   .aegis-ration-table th { overflow-wrap: normal; }
@@ -8120,7 +8266,9 @@ body {
   font: .7rem/1.4 var(--cic-mono);
 }
 
-.president-workspace { display: grid; gap: 0.8rem; }
+/* One column as wide as the workspace (ticket 617): an auto column grew to the closed visit
+   select's longest choice, which pushed the whole workspace past a phone screen. */
+.president-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.8rem; }
 .president-workspace > header { display: grid; gap: 0.35rem; }
 .president-workspace > header p,
 .president-workspace > header h3 { margin: 0; }
@@ -8139,11 +8287,41 @@ body {
 .president-workspace textarea { min-height: 6rem; resize: vertical; }
 .president-workspace select:focus-visible,
 .president-workspace textarea:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: 2px; }
-.president-workspace__form-footer { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.president-workspace__form-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+/* The character count is one word: the record action moves to its own line instead. */
+.president-workspace__form-footer > span { flex: none; }
+.president-workspace__visit select { max-width: 100%; }
 .president-workspace ol { display: grid; gap: 0.55rem; margin: 0; padding: 0; list-style: none; }
 .president-workspace li { padding: 0.65rem; border-left: 2px solid var(--cic-cyan); background: color-mix(in srgb, var(--cic-void) 90%, var(--cic-cyan)); }
 .president-workspace li p { margin: 0 0 0.3rem; color: var(--cic-muted); font-size: 0.65rem; letter-spacing: 0.08em; text-transform: uppercase; }
 .president-workspace li strong { display: block; overflow-wrap: anywhere; color: var(--cic-ink); font: 0.78rem/1.45 var(--cic-mono); }
+/* On phones (ticket 617), where the Dione President console leaves the workspace about
+   230px at 200% text, its paragraphs stop at 6vw (COORDINATION, AUTOMATICALLY), its
+   actions at 6vw with default-size padding (PRESIDENTIAL), and its select text at 5vw;
+   each equals or exceeds its default-text size on a 320px phone. A closed select shows one
+   line, so it draws its own arrow and wraps its chosen text at spaces, as the election
+   selects do (ticket 650). */
+@media (max-width: 42rem) {
+  .president-workspace p { font-size: min(1em, 6vw); }
+  .president-workspace .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(0.72rem, 6vw); }
+  .president-workspace select {
+    box-sizing: border-box;
+    font-size: min(0.78rem, 5vw);
+    height: auto;
+    padding: min(0.55rem, 8.8px);
+    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
+    white-space: normal;
+    appearance: none;
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
+      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
+    background-position:
+      right calc(min(0.55rem, 8.8px) + 0.35em) center,
+      right min(0.55rem, 8.8px) center;
+    background-size: 0.35em 0.35em;
+    background-repeat: no-repeat;
+  }
+}
 
 .pursuit-tracker__countdown strong[data-awaiting-cic='true'],
 .press-event-log__status[data-awaiting-cic='true'] {
@@ -8183,6 +8361,27 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   html:has(.app-top-flow:not(:empty)) .ship-console,
   html:has(.app-top-flow:not(:empty)) .ship-console:not(.shuttle-console) {
     padding-top: 1rem;
+  }
+}
+/* A replacement station shares the screen with the compact DRADIS (ticket 617). On a desktop
+   it keeps its place, and its right gutter grows only as far as the plot fixed at the top
+   right reaches into it; where enlarged text then leaves its workspace narrower than 35rem,
+   the workspace header takes one column, as it does on phones. On phones and short screens,
+   where the plot scrolls with the page, the station starts below the plot, as a ship's role
+   list does, unless a top-of-route notice has already cleared it. */
+@media (min-width: 42.01rem) and (min-height: 42.01rem) {
+  html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .replacement-role-workspace {
+    padding-right: max(clamp(1rem, 5vw, 3rem), calc(var(--ship-plot-widget-size) +
+      max(0.75rem, env(safe-area-inset-right)) + 0.75rem - (100% - min(68rem, 100%)) / 2));
+  }
+}
+@container console-workspace (width < 35rem) {
+  .replacement-role-workspace .console-workspace__header { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 42rem), (max-height: 42rem) {
+  html:has(.ship-plot[data-aboard='true'][data-expanded='false']):not(:has(.app-top-flow:not(:empty))) .replacement-role-workspace {
+    align-content: start;
+    padding-top: calc(var(--console-plot-top) + var(--ship-plot-widget-size) + 1rem);
   }
 }
 /* In short landscape the wrapped status header can fill most of the screen, so while a
@@ -8271,8 +8470,38 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     font-size: max(min(1rem, 4.4vw), min(1rem, 16px));
   }
   .gm-event-alert:not(.gm-event-alert--critical) ul { padding-left: min(1.1rem, 17.6px); }
+  /* Ticket 596: the AEGIS weapons list sits two panels deeper, about 125px wide on a 320px phone, so
+     its rows keep their bullet inline instead of a hanging indent and a 12-letter word
+     (UNAVAILABLE;) stays whole at default and 200% text. */
+  .gm-event-alert:not(.gm-event-alert--critical) ul.gm-event-alert__ranges {
+    padding-left: 0;
+    list-style-position: inside;
+  }
   .gm-event-alert--critical p + p { font-size: min(0.875rem, 5vw); }
   .gm-console .gm-wolf-decisions { padding: min(0.8rem, 12.8px); font-size: min(0.875rem, 4.5vw); }
+}
+
+/* GM instances on a phone at 200% text (ticket 617, 0.5.96 typography review S2): the card's inset
+   stops at its default-text size, and its labels (FACILITATOR // AVAILABLE) and lane buttons (Pick
+   up, Share, Hand off, Drop … FACILITATOR) stop at 4.4vw, where FACILITATOR still fits a 320px phone
+   in SF Mono. 4.4vw is above both rem sizes on a 320px phone, so default text is unchanged. */
+@media (max-width: 42rem) {
+  .gm-instance { padding: min(1rem, 16px); }
+  .gm-instance span { font-size: min(0.68rem, 4.4vw); }
+  .gm-instance button { font-size: min(0.72rem, 4.4vw); }
+}
+
+/* Another GM's card (ticket 617, 0.5.96 typography review P1): its Kick button moves below the card's
+   details when both no longer fit one row, so the details keep at least 15rem instead of about 60px
+   beside it, and the button is never cut off in short landscape at 200% text. On a phone the button
+   takes the full width, and a 17-letter name (FEATHERSTONEHAUGH) stays whole in the card title at
+   4.4vw (below its 1rem default on phones under about 364px, where it does not fit at 1rem) and in
+   the button at 3.6vw (0.72rem on a 320px phone) with tighter letter spacing. */
+.gm-instance { flex-wrap: wrap; }
+.gm-instance > div { flex: 1 1 15rem; min-width: 0; }
+@media (max-width: 42rem) {
+  .gm-instance strong { font-size: min(1em, 4.4vw); }
+  .gm-instance > button { flex: 1 1 100%; font-size: min(0.72rem, 3.6vw); letter-spacing: 0.06em; }
 }
 
 /* Ticket 617 (the gaps the first 617 lane recorded): at 200% text on phones. As above,

@@ -104,7 +104,11 @@
 
 @media (max-width: 32rem) {
   .onboarding-snapshot div { grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }
-  .onboarding-panel { padding: 0.75rem; }
+  /* Enlarged text gets the width on a phone (ticket 617): the panel's inset and the bullet
+     list's indent stop at their default-text size, so ACKNOWLEDGED and COORDINATION stay inside
+     their lines at 200% text on a 320px phone. The numbered list keeps room for its numbers. */
+  .onboarding-panel { padding: min(0.75rem, 12px); }
+  .onboarding-panel ul { padding-left: min(1.25rem, 20px); }
 }
 
 @media (prefers-reduced-motion: reduce) {

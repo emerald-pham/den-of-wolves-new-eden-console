@@ -40,9 +40,11 @@ function resultNotice(result: FighterWingExchangeResult | null): string {
 }
 
 /** Team Phase transfer of fighters between the two AEGIS wings. */
-export default function AegisFighterWingExchangePanel({ counts, capacity, blockerFor, onExchange }: {
+export default function AegisFighterWingExchangePanel({ counts, capacity, blockerFor, onExchange, away }: {
   readonly counts: Readonly<Record<FighterWingId, WingCount | undefined>>;
   readonly capacity: 4 | 6;
+  /** #645: where a taxi passenger stands; the AEGIS's wings and capacity are not in their session. */
+  readonly away?: string | undefined;
   readonly blockerFor: (sourceWingId: FighterWingId) => string | null;
   readonly onExchange: (sourceWingId: FighterWingId, amount: number) => Promise<FighterWingExchangeResult | null>;
 }) {
@@ -67,7 +69,7 @@ export default function AegisFighterWingExchangePanel({ counts, capacity, blocke
   const target = counts[targetWingId];
   const maximum = source && target ? Math.max(0, Math.min(source.count, capacity - target.count)) : 0;
   const chosen = Math.min(amount, Math.max(1, maximum));
-  const blocker = blockerFor(sourceWingId);
+  const blocker = away ? `Exchange unavailable ${away}` : blockerFor(sourceWingId);
   const sourceName = fighterWingCallsign(sourceWingId);
   const targetName = fighterWingCallsign(targetWingId);
 
@@ -90,13 +92,14 @@ export default function AegisFighterWingExchangePanel({ counts, capacity, blocke
         <p className="console-workspace__eyebrow">Team Phase // Wing Commander</p>
         <h3>Fighter Wing exchange</h3>
       </header>
-      <p className="aegis-wing-exchange__strength">
+      {away ? <p className="aegis-wing-exchange__strength">Alpha // unavailable · Bravo // unavailable</p>
+        : <p className="aegis-wing-exchange__strength">
         Alpha // {counts['fighter-wing-alpha'] ? fighters(counts['fighter-wing-alpha'].count) : 'count unavailable'}
         <span aria-hidden="true"> · </span>
         Bravo // {counts['fighter-wing-bravo'] ? fighters(counts['fighter-wing-bravo'].count) : 'count unavailable'}
         <span aria-hidden="true"> · </span>
         Capacity {capacity} per wing
-      </p>
+      </p>}
       <div className="aegis-wing-exchange__form">
         <label>
           Move fighters from

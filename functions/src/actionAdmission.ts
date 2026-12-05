@@ -762,7 +762,9 @@ export const ACTION_ADMISSION = {
       'also match; no GM path.',
     handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
       'replacement, then an escaping player (failed-precondition), is refused; the escort role must be ' +
-      'active, and the owner must be aboard the usable host ship, holding Maliades when it is the source.',
+      'active, and the owner must be aboard the usable host ship, holding Maliades when it is the source.' +
+      ' While the fleet is split, the host ship must be in the part the attack targets (#648 audience;' +
+      ' #645 risk review S1).',
   },
   commitWolfFighterRangeActionChoice: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -1219,11 +1221,10 @@ export const ACTION_ADMISSION = {
     revision: 'not-applicable',
     revisionFields: [],
     callSite: 'Active Dione Engineer console bound to the assigned role or seat; pending ' +
-      'replacement refused; Dione not in mutiny; no berth or Maliades custody check; read-only ' +
-      'projection.',
-    openQuestion: 'Unlike passWolfFighterLaunchChoice (Maliades source) and the escort range ' +
-      'choices, the get and launch Maliades callables check no berth aboard Dione and no Maliades ' +
-      'shuttle custody.',
+      'replacement refused; Dione not in mutiny; the Engineer must hold a current berth aboard the ' +
+      'Dione in the attacked part (#645, as the pass); no Maliades custody check; read-only projection.',
+    openQuestion: 'Like passWolfFighterLaunchChoice (Maliades source), but unlike the escort range ' +
+      'choices, the get and launch Maliades callables check no Maliades shuttle custody.',
   },
   getGorgoneionMissionSupportProjection: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -1251,9 +1252,8 @@ export const ACTION_ADMISSION = {
     revision: 'not-applicable',
     revisionFields: [],
     callSite: 'Active P.D.F. Colonel console bound to the assigned role or seat; pending ' +
-      'replacement refused; Refinery 124 not in mutiny; no berth check; read-only projection.',
-    openQuestion: 'No berth aboard Refinery 124 is checked here or in launchPdfEscortWing, while ' +
-      'passWolfFighterLaunchChoice for the PDF wing requires one.',
+      'replacement refused; Refinery 124 not in mutiny; the Colonel must hold a current berth aboard ' +
+      'Refinery 124 in the attacked part (#645, as the pass); read-only projection.',
   },
   getPdfFighterAceCombatView: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -1263,7 +1263,8 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Caller must be the current P.D.F. Fighter Ace replacement (no pending replacement, ' +
       'no active console) berthed aboard Refinery 124 in its fleet group; Refinery 124 must be ' +
-      'usable.',
+      'usable. While the fleet is split (#645, #648 audience), an Ace aboard a Refinery 124 the attack ' +
+      'spares gets the waiting view with no attack.',
     openQuestion: 'No escape-state check on this read (currentPdfFighterAce does not check ' +
       'escapeState), while commitPdfFighterAceCombat and grantPdfFighterAcePermission refuse an ' +
       'escaping Ace through currentPdfFighterAceOwners. Console-holder here ' +
@@ -1272,12 +1273,17 @@ export const ACTION_ADMISSION = {
   getPdfFighterAcePermissionView: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
     wolfAttack: { exception: 'Read-only view of the current Wolf attack range; reports ' +
-      'closed/waiting when no declared attack range is open and never refuses because of an attack.' },
+      'closed/waiting when no declared attack range is open; refuses only a source ship outside the ' +
+      'attacked part of a split fleet (#645, #648 audience), as the defenders\' own views do.' },
     revision: 'not-applicable',
     revisionFields: [],
     callSite: 'Console is the P.D.F. Colonel (pdf-escort-fighter-wing source) or AEGIS Wing ' +
       'Commander (fighter-wing-alpha/bravo); pending replacement refused; source host ship must be ' +
-      'usable; same-fleet check with the Ace only when an Ace is present.',
+      'usable; same-fleet check with the Ace only when an Ace is present.' +
+      ' While the fleet is split (#645), the source officer\'s console ship (AEGIS or Refinery 124) must be' +
+      ' in the officer\'s current part of the fleet. The waiting reason is decided from that part alone' +
+      ' (#645 risk review M1): Refinery 124 in another part, or no current Fighter Ace ready aboard' +
+      ' Refinery 124 here; it never depends on the other part\'s players or their presence.',
   },
   getSessionPresence: {
     actor: [['active-player']],
@@ -1396,7 +1402,9 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Active Dione Engineer (Maliades) or P.D.F. Colonel (escort wing) console, role ' +
       'active in the session, berth aboard Dione or Refinery 124, and for Maliades current shuttle ' +
-      'custody (holderUid); host ship not in mutiny; read-only projection.',
+      'custody (holderUid); host ship not in mutiny; read-only projection. While the fleet is split, ' +
+      'refuses a host ship outside the attacked part (#648 audience; #645 risk review S1), as the ' +
+      'defenders\' own views do.',
   },
   getWolfFighterRangeActionChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -1458,7 +1466,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Console is the P.D.F. Colonel or AEGIS Wing Commander for the chosen source, ' +
       'aboard the source host ship and in the same fleet group as the unique current Fighter Ace; ' +
       'pending replacement refused.' +
-      ' While the fleet is split (#647), the source officer\'s console ship (AEGIS or Refinery 124) must be in the officer\'s current part of the fleet.',
+      ' While the fleet is split (#647), the source officer\'s console ship (AEGIS or Refinery 124) must be in the officer\'s current part of the fleet,' +
+      ' and (#645, risk review M1) so must Refinery 124, with a current Fighter Ace aboard it; both are judged' +
+      ' from the officer\'s own part only.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   investigateAsIntelligenceAgent: {
@@ -1577,11 +1587,12 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Active Dione Engineer console; pending replacement refused; Dione not in mutiny; ' +
-      'expectedTurn must also match; no berth or Maliades custody check; no GM path.',
-    openQuestion: 'Berth and custody are not checked here, but passWolfFighterLaunchChoice for ' +
-      'Maliades requires a berth aboard Dione (requireWolfFighterLaunchCurrentBerth) and ' +
+      'expectedTurn must also match; no Maliades custody check; no GM path.',
+    openQuestion: 'Maliades custody is not checked here, as in passWolfFighterLaunchChoice, but ' +
       'commitWolfEscortRangeActionChoice requires berth plus Maliades custody.',
-    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused, and (#645, as the pass) ' +
+      'the Engineer must hold a current berth aboard the Dione in the attacked part.',
   },
   launchPdfEscortWing: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -1590,11 +1601,10 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedWingRevision'],
     callSite: 'Active P.D.F. Colonel console; pending replacement refused; Refinery 124 not in ' +
-      'mutiny; escort wing not committed to a mission; expectedTurn must also match; no berth ' +
-      'check; no GM path.',
-    openQuestion: 'launchPdfEscortWing checks no berth, but passWolfFighterLaunchChoice for the ' +
-      'same source requires a berth aboard Refinery 124.',
-    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
+      'mutiny; escort wing not committed to a mission; expectedTurn must also match; no GM path.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused, and (#645, as the pass) ' +
+      'the Colonel must hold a current berth aboard Refinery 124 in the attacked part.',
   },
   listGmInstances: {
     actor: [['active-player']],
@@ -1704,9 +1714,7 @@ export const ACTION_ADMISSION = {
       'aboard Refinery 124 (wing not mission-committed), or Dione Engineer console aboard Dione; ' +
       'pending replacement refused; host not in mutiny; expectedWingRevision required for AEGIS and ' +
       'PDF wings and forbidden for Maliades; expectedTurn must also match.',
-    openQuestion: 'This pass requires a berth for the PDF wing and Maliades, while ' +
-      'launchPdfEscortWing and launchDioneMaliades do not; it also checks no Maliades custody, ' +
-      'while the escort range choices do.',
+    openQuestion: 'This pass checks no Maliades custody, while the escort range choices do.',
     handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
       'replacement, then an escaping player (failed-precondition), is refused; the source owner must be ' +
       'aboard its host ship; the gameplay phase, host and launch view are checked before a replay too.',
@@ -1905,8 +1913,10 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedMaintenanceRevision'],
     callSite: 'Current service-shuttle holder in a fleet group containing the docked host; ' +
       'Coordination phase; expectedCycle also compared; a mismatch returns a stale reply.' +
+      ' While the fleet is split (#645), the shuttle\'s docked host must be in the holder\'s current part of the fleet.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the recharge runs where the shuttle\'s dock is outside that part.',
-    actorAfterReceipt: 'The current service-shuttle holder, refused with the failed-precondition conflict a new ' +
+    actorAfterReceipt: 'On a split fleet, first the shuttle\'s docked host in the holder\'s part (#645, permission-denied); ' +
+      'then the current service-shuttle holder, refused with the failed-precondition conflict a new ' +
       'recharge always gave; a non-holder\'s stale command is refused, not answered, by the recharge procedure ' +
       'its stale reply re-runs.',
   },
@@ -2101,8 +2111,10 @@ export const ACTION_ADMISSION = {
     callSite: 'Current Blacksmith control holder (no named role checked), fleet group containing ' +
       'the docked host, live Coordination window (airspace lifted, no timer pause, before ' +
       'deadline); expectedCycle and expectedHostShipId also compared.' +
+      ' While the fleet is split (#645), the Blacksmith\'s docked host must be in the holder\'s current part of the fleet.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Blacksmith\'s dock is outside that part.',
-    actorAfterReceipt: 'The current Blacksmith holder, refused with the failed-precondition conflict its repair ' +
+    actorAfterReceipt: 'On a split fleet, first the Blacksmith\'s docked host in the holder\'s part (#645, permission-denied); ' +
+      'then the current Blacksmith holder, refused with the failed-precondition conflict its repair ' +
       'procedure always gave; a former holder still reads back a repair they committed.',
   },
   repairConsolesFromChacau: {
@@ -2112,7 +2124,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Refinery 124 Engineer both assigned and on console, holding Chacau control, fleet ' +
       'group containing the docked host, live Coordination window; expectedCycle also compared.' +
-      ' While the fleet is split (#647), the Refinery 124 console works only for a player in Refinery 124\'s current part of the fleet.' +
+      ' While the fleet is split (#647), the Refinery 124 console works only for a player in Refinery 124\'s current part of the fleet,' +
+      ' and (#645) the Chacau\'s docked host must be in that player\'s part too.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Chacau\'s dock is outside that part.',
     actorAfterReceipt: 'The Refinery 124 Engineer, assigned and on console, then the Chacau holder, each refused ' +
       'with the failed-precondition conflict a new repair always gave, before any stale reply; a former holder ' +
@@ -2134,9 +2147,11 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
-    callSite: 'Capybara Captain console holding Macaw control, fleet group containing the docked ' +
+    callSite: 'Active Capybara Captain console (activeConsoleRoleId plus bound assignment and seat, #645) holding ' +
+      'Macaw control, fleet group containing the docked ' +
       'host, live Coordination window; expectedCycle and expectedHostShipId also compared.' +
-      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet.' +
+      ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet,' +
+      ' and (#645) the Macaw\'s docked host must be in that player\'s part too.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Macaw\'s dock is outside that part.',
     openQuestion: 'No explicit pursuit emergency window check, while Macaw permissioned ' +
       'dismantling calls requirePursuitEmergencyWindowAbsent.',
@@ -2150,7 +2165,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Active Dione Engineer console (activeConsoleRoleId plus bound assignment) holding ' +
       'Philia control, fleet group containing the docked host, live Coordination window; ' +
       'expectedCycle and expectedHostShipId also compared.' +
-      ' While the fleet is split (#647), the Dione console works only for a player in Dione\'s current part of the fleet.' +
+      ' While the fleet is split (#647), the Dione console works only for a player in Dione\'s current part of the fleet,' +
+      ' and (#645) the Philia\'s docked host must be in that player\'s part too.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where Philia\'s dock is outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
@@ -2968,9 +2984,11 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision'],
     callSite: 'Current shuttle control holder in a fleet group containing the docked host; ' +
       'Coordination phase; pending replacement refused.' +
+      ' While the fleet is split (#645), the shuttle\'s docked host must be in the holder\'s current part of the fleet.' +
       ' While a Wolf attack holds another part of a split fleet (#651), cargo moves where the shuttle\'s dock is outside that part.',
     actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict a new transfer ' +
-      'always gave, before any stale reply; a former holder still reads back a transfer they committed.',
+      'always gave, then on a split fleet the shuttle\'s docked host in the holder\'s part (#645, permission-denied), ' +
+      'before any stale reply; a former holder still reads back a transfer they committed.',
   },
   transferShuttleControlCommand: {
     // The printed owner, not the current control holder, may act; an unavailable or
@@ -3069,7 +3087,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Shepherd Scientist bound assignment with no replacement role, holding Endeavour ' +
       'control, Endeavour docked in the holder\'s fleet group and targets on ships in that group, ' +
       'live Coordination window.' +
-      ' While the fleet is split (#647), the Shepherd console works only for a player in Shepherd\'s current part of the fleet.' +
+      ' While the fleet is split (#647), the Shepherd console works only for a player in Shepherd\'s current part of the fleet,' +
+      ' and (#645) the Endeavour\'s docked host and every target ship must be in that player\'s part too.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the upgrade runs where the Endeavour\'s dock and every target ship are outside that part.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
     actorAfterReceipt: 'The bound Shepherd Scientist with no replacement role, refused with the failed-precondition ' +

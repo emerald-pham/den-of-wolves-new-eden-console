@@ -401,3 +401,35 @@ describe('a Chacau repair while a Wolf attack holds one part of a split fleet (#
     }
   });
 });
+
+// #645 (craft-part-check review N5): the Chacau repair checks its docked host against the Engineer's
+// own part of a split fleet through the shared part rule, and says so in the crew's words.
+describe('a Chacau repair checks the Engineer\'s own part of a split fleet (#645)', () => {
+  const SHUTTLE_AWAY = 'Your shuttle is docked with another part of the fleet. Its repairs wait until the fleet rejoins.';
+  function splitFleet(holderPart: readonly string[], otherPart: readonly string[]): void {
+    const session = mock.documents.get('sessions/s1')!;
+    put('sessions/s1', { ...session, fleetPartitionRevision: 1, activeVesselIds: ['refinery-124', 'aegis', 'shepherd'],
+      shuttleDockings: [{ shuttleId: 'chacau', shipId: 'aegis', dockedAt: 'now' }],
+      shipDamage: { ...session.shipDamage as Fields, aegis: { damagedSystemIds: ['reactor'], destroyed: false } },
+      shipResources: { ...session.shipResources as Fields,
+        aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 12, securityTeams: 9 } } });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: [...holderPart], memberUids: ['holder'],
+      memberShipIds: { holder: 'refinery-124' } });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: [...otherPart], memberUids: ['crew-2'],
+      memberShipIds: { 'crew-2': otherPart[0]! } });
+  }
+  const aegisRepair = { ...command, requestId: 'split-repair', expectedHostShipId: 'aegis', systemIds: ['reactor'] };
+
+  it('refuses, in the crew\'s words, a Chacau docked with the other part while the Engineer stands with Refinery 124', async () => {
+    splitFleet(['refinery-124', 'shepherd'], ['aegis']);
+    await expect(repairConsolesFromChacau.run(request(aegisRepair)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: SHUTTLE_AWAY });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('commits for an Engineer in the same part as Refinery 124 and the Chacau\'s host', async () => {
+    splitFleet(['refinery-124', 'aegis'], ['shepherd']);
+    await expect(repairConsolesFromChacau.run(request(aegisRepair)))
+      .resolves.toMatchObject({ status: 'committed', hostShipId: 'aegis', systemIds: ['reactor'] });
+  });
+});

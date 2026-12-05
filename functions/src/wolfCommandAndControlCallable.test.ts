@@ -49,7 +49,8 @@ vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({
   getFirestore: () => mock.db,
   FieldValue: { serverTimestamp: () => 'server-time' },
-  Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
+  // A class, so presence checks can tell a stored lease (`instanceof Timestamp`) from a stale value.
+  Timestamp: class MockTimestamp { static now() { return { toMillis: () => Date.now() }; } },
 }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
@@ -189,6 +190,16 @@ function makeMaliadesLaunchable(): void {
   });
 }
 
+/** #645: the Dione Engineer's berth aboard the Dione, as at the start of a game, so they may launch Maliades. */
+function berthDioneEngineerAboardDione(): void {
+  const group = mock.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  mock.documents.set('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberUids: [...(group.memberUids as string[]), 'dione-1'],
+    memberShipIds: { ...(group.memberShipIds as Fields), 'dione-1': 'dione' } });
+  mock.documents.set('sessions/s1/players/dione-1', { ...mock.documents.get('sessions/s1/players/dione-1')!,
+    fleetGroupId: 'fleet-1' });
+}
+
 beforeEach(() => {
   currentGame();
   mock.get.mockClear();
@@ -312,6 +323,7 @@ it('preserves a Commander finish across an unrelated Maliades revision before C&
   }, 'commander-1'));
   expect(finished.revision).toBe(2);
   makeMaliadesLaunchable();
+  berthDioneEngineerAboardDione();
 
   await expect(launchDioneMaliades.run(request({
     sessionId: 's1', requestId: 'maliades-after-finish', expectedTurn: 1, expectedRevision: 2,
@@ -335,6 +347,7 @@ it('retains a no-Commander redirect when the final Maliades launch automatically
     expectedRevision: 1, rosterIndex: 0,
   }))).resolves.toMatchObject({ revision: 2, commanderCompletion: 'no-commander' });
   makeMaliadesLaunchable();
+  berthDioneEngineerAboardDione();
 
   await expect(launchDioneMaliades.run(request({
     sessionId: 's1', requestId: 'maliades-after-no-commander', expectedTurn: 1, expectedRevision: 2,
@@ -816,4 +829,222 @@ it('waits for the Admiral\'s charged Command and Control choice before Long Rang
     decisionSummary: { battleSheetOperator: 'admiral',
       commandAndControl: { status: 'pending', actors: [{ uid: 'admiral-1', connected: true }] } },
   });
+});
+
+// #596 (596-A3, 0.5.97 boarding-lapse): Command and Control at targeting follows the same seat rule as
+// the other Battle Sheet choices. An operator whose seat the server opened after the lease lapsed is
+// not waited for; one the server still seats keeps the choice (R2).
+function targetingClock(): void {
+  session({
+    turnPhase: {
+      turn: 1, teamPhaseEndsAt: '2026-10-03T12:00:00.000Z', openAirspaceEndsAt: '2026-10-03T12:10:00.000Z',
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    },
+  });
+}
+it('goes on to Long Range without Command and Control once the server opened the seat of the EO whose lease lapsed (#596)', async () => {
+  currentGame({ commander: false });
+  targetingClock();
+  put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    currentStep: 'long-range',
+    targetingCompletion: { commandAndControl: 'unavailable', reason: 'no-current-executive-officer' },
+  });
+});
+// #596 review N8: table parity. Command and Control the lapsed operator could still have used is a choice
+// lost to a lapse, so every member reads a line for it, as for the other lost choices.
+it('tells the table that Command and Control was lost to a lapse, and only when it was still there to use (#596 review N8)', async () => {
+  const lapseOperator = () => {
+    put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+    put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  };
+  currentGame({ commander: false });
+  targetingClock();
+  lapseOperator();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'long-range' });
+  expect(state.memberResults).toEqual([expect.objectContaining({ status: 'committed', range: 'targeting',
+    sourceId: 'targeting-lapse-command-and-control', targetId: null, bearing: null,
+    contactReference: 'AEGIS Battle Sheet',
+    effect: 'Command and Control unused; the Executive Officer lost their fleet link before choosing it',
+    outcome: {} })]);
+
+  // Uncharged, there was nothing to lose: no line.
+  currentGame({ commander: false });
+  targetingClock();
+  const uncharged = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...uncharged, maintenanceCycles: { aegis: {
+    ...(uncharged.maintenanceCycles as Record<string, Fields>).aegis, charges: [] } } });
+  lapseOperator();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range' });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.memberResults).toBeUndefined();
+});
+// #596 re-check RC-N4: a line says an operator lost their fleet link only when there was one. With no
+// operator at all, Command and Control and Enriched Warheads were never anyone's to lose. A
+// characterization, not test-first.
+it('writes no lapse line for Command and Control or Enriched Warheads when no operator exists at all (#596 re-check RC-N4)', async () => {
+  const purchasable = () => {
+    const fields = mock.documents.get('sessions/s1')!;
+    put('sessions/s1', { ...fields, shipResources: { aegis: { ore: 9, fuel: 4 } }, maintenanceCycles: { aegis: {
+      ...(fields.maintenanceCycles as Record<string, Fields>).aegis, charges: ['command-and-control', 'missile-launchers'] } } });
+  };
+  // Control: with a lapsed operator, both choices were there to use, so both lines are written.
+  currentGame({ commander: false });
+  targetingClock();
+  purchasable();
+  put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range' });
+  expect((mock.documents.get('sessions/s1/wolfAttackState/current')!.memberResults as Fields[])
+    .map(({ sourceId }) => sourceId)).toEqual(['targeting-lapse-enriched-warheads', 'targeting-lapse-command-and-control']);
+
+  // No Executive Officer is seated, so the Admiral's role operates the Battle Sheet, and nobody holds it.
+  currentGame({ commander: false });
+  targetingClock();
+  purchasable();
+  mock.documents.delete('sessions/s1/players/xo-1');
+  const roles = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...roles, activeRoleIds: [...roles.activeRoleIds as string[], 'admiral'] });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+    targetingCompletion: { commandAndControl: 'unavailable' } });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.memberResults).toBeUndefined();
+});
+it('keeps targeting waiting for the Command and Control of an offline EO whose seat the server still holds (#596)', async () => {
+  currentGame({ commander: false });
+  targetingClock();
+  put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'targeting' });
+});
+
+// #596 (596-A3, 0.5.97 boarding-lapse): a Wolf Commander the presence sweep marked disconnected does not
+// hold targeting. Their rerolls are recorded unused, final, with a line every member reads. A
+// Commander the sweep has not reached keeps the window (R2).
+it('records the Wolf Commander targeting rerolls unused once the server marked the Commander disconnected, and their return cannot reopen them (#596)', async () => {
+  currentGame({ connected: false });
+  targetingClock();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.commanderRerollCompletion).toEqual({ status: 'finished', turn: 1, revision: 2, actorUid: 'server',
+    requestId: 'wolf-commander-rerolls-lapsed-1' });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current/audit/wolf-commander-rerolls-lapsed-1')).toMatchObject({
+    type: 'wolf-commander-targeting-unavailable', turn: 1, revision: 2, actorUid: 'server',
+    reason: 'commander-lapsed', lapsedUids: ['commander-1'],
+  });
+  expect(state.memberResults).toEqual([expect.objectContaining({ status: 'committed', range: 'targeting',
+    sourceId: 'targeting-lapse-commander-rerolls', targetId: null, bearing: null, contactReference: 'Wolf Commander',
+    effect: 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them',
+    outcome: {} })]);
+  // The member projection of this line is pinned in wolfAttackAudience.test.ts.
+  // The Executive Officer's Command and Control no longer waits for the Commander.
+  await expect(getAegisCommandAndControl.run(request({ sessionId: 's1' }))).resolves.toMatchObject({
+    rerollsFinalized: true });
+  // The Commander comes back: the window stays closed and nothing changes.
+  put('sessions/s1/players/commander-1', { ...mock.documents.get('sessions/s1/players/commander-1')!, connected: true });
+  await expect(finishWolfCommanderTargetingRerolls.run(request({ sessionId: 's1', requestId: 'finish-late',
+    expectedTurn: 1, expectedRevision: 2 }, 'commander-1'))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.commanderRerollCompletion)
+    .toMatchObject({ actorUid: 'server' });
+  // The facilitator summary reads the lost rerolls as unavailable, naming no Commander as still choosing.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.decisionSummary).toMatchObject({
+    commander: { status: 'unavailable', actors: [] } });
+});
+// #596 review S4: a Commander who rerolled some dice before lapsing did not leave the rerolls unused.
+it('tells the table the rest of the Wolf Commander targeting rerolls went unused after a partial reroll (#596 review S4)', async () => {
+  currentGame({ connected: true });
+  targetingClock();
+  await expect(applyWolfCommanderTargetRerolls.run(request({ sessionId: 's1', requestId: 'reroll-before-lapse',
+    expectedTurn: 1, expectedRevision: 1, rosterIndexes: [1] }, 'commander-1')))
+    .resolves.toMatchObject({ status: 'committed' });
+  put('sessions/s1/players/commander-1', { ...mock.documents.get('sessions/s1/players/commander-1')!, connected: false });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.commanderRerollIndexes).toEqual([1]);
+  expect(state.commanderRerollCompletion).toMatchObject({ status: 'finished', actorUid: 'server' });
+  expect(state.memberResults).toEqual([expect.objectContaining({ sourceId: 'targeting-lapse-commander-rerolls',
+    effect: 'The rest of the Wolf Commander targeting rerolls went unused; the Commander lost their fleet link before choosing them' })]);
+});
+it('keeps targeting waiting for a Wolf Commander the server has not marked disconnected (#596)', async () => {
+  currentGame({ connected: true });
+  targetingClock();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'targeting', revision: 1 });
+  expect(state.commanderRerollCompletion).toBeUndefined();
+});
+// #596 review N1 and N2: R2 for the Wolf Commander. Characterizations, not test-first.
+it('keeps targeting waiting for a Wolf Commander whose lease lapsed until the sweep marks them disconnected (#596 review N1)', async () => {
+  currentGame({ connected: true });
+  targetingClock();
+  put('sessions/s1/players/commander-1', { ...mock.documents.get('sessions/s1/players/commander-1')!,
+    lastSeenAt: new Date(Date.now() - 600_000) });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'targeting', revision: 1 });
+  expect(state.commanderRerollCompletion).toBeUndefined();
+});
+it('keeps targeting waiting while one of two Wolf Commanders is still current (#596 review N2)', async () => {
+  currentGame({ connected: false });
+  targetingClock();
+  player('commander-2', { replacementRoleId: 'wolf-commander' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'targeting', revision: 1 });
+  expect(state.commanderRerollCompletion).toBeUndefined();
+  expect(state.memberResults).toBeUndefined();
+});
+
+// #596 review N5: the facilitator summary reads only the server's own lapse marker as lost rerolls.
+// Characterizations, not test-first.
+it('reads a Commander finish as committed even under the request id the server uses for a lapse (#596 review N5)', async () => {
+  currentGame({ connected: true });
+  targetingClock();
+  await finishWolfCommanderTargetingRerolls.run(request({ sessionId: 's1', requestId: 'wolf-commander-rerolls-lapsed-1',
+    expectedTurn: 1, expectedRevision: 1 }, 'commander-1'));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.decisionSummary).toMatchObject({
+    commander: { status: 'committed', actors: [{ uid: 'commander-1' }] } });
+});
+it('reads the server marker for a table with no Commander as no Commander, not as lost rerolls (#596 review N5)', async () => {
+  currentGame({ commander: false });
+  targetingClock();
+  put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.commanderRerollCompletion).toMatchObject({ status: 'no-commander', actorUid: 'server' });
+  expect((state.decisionSummary as Fields).commander).toMatchObject({ status: 'no-commander', actors: [] });
+});
+it('names no lapsed operator under Command and Control in the facilitator summary once it is recorded unavailable (#596)', async () => {
+  currentGame({ commander: false });
+  targetingClock();
+  put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'long-range',
+    targetingCompletion: { commandAndControl: 'unavailable', reason: 'no-current-executive-officer' } });
+  expect((state.decisionSummary as Fields).commandAndControl).toEqual({ status: 'unavailable', actors: [],
+    reason: 'no-current-executive-officer' });
+});
+it('reads everything before it records the lapsed Commander rerolls unused (#596)', async () => {
+  currentGame({ connected: false });
+  targetingClock();
+  mock.get.mockClear(); mock.set.mockClear(); mock.update.mockClear(); mock.remove.mockClear();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.commanderRerollCompletion)
+    .toMatchObject({ actorUid: 'server' });
+  const lastRead = Math.max(...mock.get.mock.invocationCallOrder);
+  const firstWrite = Math.min(...[mock.set, mock.update, mock.remove].flatMap((write) => write.mock.invocationCallOrder));
+  expect(lastRead).toBeLessThan(firstWrite);
 });

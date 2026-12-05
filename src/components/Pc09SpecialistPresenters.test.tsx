@@ -134,6 +134,23 @@ it('lets a source commander authorize one specific current fighter slot', async 
   }));
 });
 
+// #645: while the fleet is split, the commander is told Refinery 124 is with another part and what
+// Fighter Ace permission needs. The copy speaks only of the commander's own part (risk review M1):
+// it never says where a Fighter Ace is. It states a requirement, not a wait (re-check R-S1), so it
+// stays true if Refinery 124 is lost and no rejoin or boarding can ever bring the Ace back.
+it('tells a source commander Refinery 124 is with another part of the fleet, and that permission needs it in their part', () => {
+  render(<PdfFighterAcePermissionPanel view={{
+    type: 'pdf-fighter-ace-permission-view', sessionId: 's1', attackId: 'attack-8',
+    turn: 4, revision: 9, range: 'long', sourceId: 'fighter-wing-alpha',
+    sourceLabel: 'AEGIS Fighter Wing Alpha', status: 'waiting', reason: 'refinery-124-in-other-part',
+    fighters: 4, availableFighterIndexes: [],
+  }} onGrant={vi.fn()} />);
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Refinery 124 is with another part of the fleet. Fighter Ace permission needs Refinery 124 in your part ' +
+    'of the fleet.');
+  expect(screen.getByRole('button', { name: 'Authorize Fighter Ace' })).toBeDisabled();
+});
+
 it('does not offer source permission when the attack range is closed or the Ace is unavailable', () => {
   const { rerender } = render(<PdfFighterAcePermissionPanel view={{
     type: 'pdf-fighter-ace-permission-view', sessionId: 's1', attackId: null,
@@ -150,6 +167,7 @@ it('does not offer source permission when the attack range is closed or the Ace 
     sourceLabel: 'PDF Escort Fighter Wing', status: 'waiting', reason: 'current-ace-unavailable',
     fighters: 4, availableFighterIndexes: [],
   }} onGrant={vi.fn()} />);
-  expect(screen.getByText(/current fighter ace is unavailable/i)).toBeVisible();
+  expect(screen.getByText('No Fighter Ace is ready aboard Refinery 124. Fighter Ace permission needs a connected ' +
+    'Fighter Ace aboard Refinery 124.')).toBeVisible();
   expect(screen.getByRole('button', { name: 'Authorize Fighter Ace' })).toBeDisabled();
 });

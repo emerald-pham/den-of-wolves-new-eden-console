@@ -8,6 +8,8 @@ import { useSessionStore } from '@/store/useSessionStore';
 import refinery124 from '@/data/vessels/refinery-124';
 import './PdfEscortWingReference.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { useAwayFromConsoleShip } from '@/lib/aboardShip';
+import { useLaunchAwayFromHost } from '@/lib/passengerBerth';
 
 /**
  * Outside targeting the server's launch view reports only 'waiting'; the member
@@ -83,6 +85,10 @@ export default function PdfEscortWingReference({ state, writable = false }: {
   const wing = PDF_ROLE_CONSOLE.craft[0]!;
   const fighterBay = refinery124.systems?.find((system) => system.id === wing.launch.systemId);
   const current = state ?? initialPdfEscortWingMemberView();
+  // #645 round 2: the wing's record is not in a taxi passenger's session; its printed start is not its state.
+  const away = useAwayFromConsoleShip('refinery-124', 'Refinery 124');
+  // #645 round 4: the launch is ordered only from aboard the Refinery 124, wherever the Colonel's part is.
+  const launchAway = useLaunchAwayFromHost('refinery-124', 'Refinery 124');
   const [launchView, setLaunchView] = useState<{
     readonly authorityKey: string;
     readonly view: PdfEscortWingLaunchView;
@@ -90,7 +96,7 @@ export default function PdfEscortWingReference({ state, writable = false }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<{ readonly authorityKey: string; readonly message: string } | null>(null);
   const launchReadGeneration = useRef(0);
-  const canReadLaunchAuthority = writable && connection === 'live' && freshness === 'server' &&
+  const canReadLaunchAuthority = !launchAway && writable && connection === 'live' && freshness === 'server' &&
     session?.phase === 'active' && typeof session.currentTurn === 'number' &&
     Number.isSafeInteger(session.currentTurn) && session.currentTurn >= 1 &&
     me?.role === 'player' && Boolean(me.uid) && me.sessionId === session.id &&
@@ -107,7 +113,7 @@ export default function PdfEscortWingReference({ state, writable = false }: {
     launchedOutsideTargeting(currentLaunchView, current.launched ? current.cycle : null);
   const awaitingStart = session?.phase === 'lobby' || session?.phase === 'casting' || session?.phase === 'briefing' ||
     (session?.phase === 'active' && session.currentTurn === 0);
-  const launchAuthorityBlocker = !session ? null : awaitingStart
+  const launchAuthorityBlocker = !session ? null : launchAway ? `Launch unavailable ${launchAway}` : awaitingStart
     ? 'Awaiting GM start // launch authority opens in Cycle 1.'
     : session.phase !== 'active'
       ? 'Game ended // Escort Wing launch unavailable.'
@@ -186,9 +192,17 @@ export default function PdfEscortWingReference({ state, writable = false }: {
         <article className="aegis-system cic-frame">
           <p>Fighter wing // P.D.F. Colonel</p>
           <h3>{wing.name}</h3>
+          {away && <p role="status">Escort wing unavailable {away}</p>}
           <dl>
             <div><dt>Owner</dt><dd>{wing.ownerRoleId}</dd></div>
             <div><dt>Fighter cap</dt><dd>Up to {wing.capacity} fighters // PDF wing cap</dd></div>
+            {away ? <>
+              <div><dt>Fighters remaining</dt><dd>Unavailable</dd></div>
+              <div><dt>Launch state</dt><dd>Unavailable</dd></div>
+              <div><dt>Medium Range</dt><dd>Unavailable</dd></div>
+              <div><dt>Short Range</dt><dd>Unavailable</dd></div>
+              <div><dt>Wing losses</dt><dd>Unavailable</dd></div>
+            </> : <>
             <div><dt>Fighters remaining</dt><dd>{current.fighters} of {current.capacity}</dd></div>
             <div><dt>Launch state</dt><dd>{current.launched ? 'Launched' : 'Not launched'}</dd></div>
             <div><dt>Medium Range</dt><dd>{current.mediumResolved
@@ -198,6 +212,7 @@ export default function PdfEscortWingReference({ state, writable = false }: {
               ? `Resolved // ${current.shortRollCount} fighter rolls`
               : 'Not resolved'}</dd></div>
             <div><dt>Wing losses</dt><dd>{current.losses}</dd></div>
+            </>}
             <div><dt>Away mission reference</dt><dd>Fuel-free participation // +{wing.mission.bonuses.searchAndRescue} search &amp; rescue // +{wing.mission.bonuses.salvage} salvage // server applies these bonuses only to opportunities this participant contributes to</dd></div>
             <div><dt>Combat launch</dt><dd>{PDF_FIGHTER_WING_SYSTEM.name} // charged and undamaged // {wing.launch.phase}</dd></div>
           </dl>
@@ -209,7 +224,7 @@ export default function PdfEscortWingReference({ state, writable = false }: {
           <p className="aegis-system__damaged-rule">{fighterBay?.effect.match(/Damaged:.*$/i)?.[0] ?? 'Damaged: launch unavailable.'}</p>
           <PdfEscortWingLaunchPanelView view={currentLaunchView} canRead={canReadLaunchAuthority}
             busy={pending} error={currentError} blocker={launchAuthorityBlocker}
-            launchedCycle={current.launched ? current.cycle : null}
+            launchedCycle={!away && current.launched ? current.cycle : null}
             onLaunch={() => void launch()} onPass={() => void pass()} />
           {currentLaunchView && wingLaunched && <PdfFighterAcePermissionControl sourceId="pdf-escort-fighter-wing"
             enabled={canReadLaunchAuthority} refreshKey={currentLaunchView.revision} />}

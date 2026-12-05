@@ -4150,6 +4150,194 @@ it.each(['pre-target-force-field', 'targeting'] as const)(
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ attackId: 'wolf-attack-live', revision: 4 }));
   });
 
+// #596 (596-A3, review S2): once boarding locked AEGIS defence dice, the attack
+// waits for the Battle Sheet operator's AEGIS reroll (R2). The facilitator's
+// private state says so, and a malformed lock record never hides the attack.
+it.each([
+  ['locked AEGIS dice and no AEGIS reroll yet', [{ target: 'aegis', securityTeams: 2, lockedRolls: [2, 5] }], {},
+    { lockedDice: 2 }],
+  ['an AEGIS reroll already chosen', [{ target: 'aegis', securityTeams: 2, lockedRolls: [2, 5] }],
+    { aegis: { source: 'aegis', dieIndexes: [0], rolls: [4] } }, undefined],
+  ['no AEGIS dice locked', [{ target: 'dione', securityTeams: 1, lockedRolls: [3] }], {}, undefined],
+  ['a malformed lock record', 'locked', {}, undefined],
+] as const)('reads the pending AEGIS boarding reroll from %s (#596 596-A3)', (_label, locked, rerolls, expected) => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    type: 'wolf-attack-state', status: 'declared', turn: 2, revision: 9, preparationRevision: 1,
+    currentStep: 'boarding', deadlineAt: '2026-12-04T19:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-live', memberResults: [],
+    preparation: { turn: 2, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 2, step: 'targeting',
+      generatedAt: '2026-12-04T18:39:14.516Z',
+      pursuitPressure: { navigationRevision: 2, targetGroupId: 'fleet-1', targetGroupValue: 4 },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts },
+        damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0) },
+    boardingLockedDefence: locked, boardingRerollChoices: rerolls,
+  }) });
+
+  const state = onState.mock.lastCall?.[0];
+  expect(state).toMatchObject({ attackId: 'wolf-attack-live', currentStep: 'boarding' });
+  expect(state.pendingAegisBoardingReroll).toEqual(expected);
+});
+
+// #596 (range-wait review N3): at the current range the Battle Sheet operator
+// assigns the hits of committed support with no fixed target: a used Highwall
+// Cannon or Gorgoneion Missile Array, and fighters the Wing Commander or PDF
+// Colonel sent in at Short Range. Fixed-target support (Boa, Medium Range
+// fighter attacks, Maliades) and passes need no assignment. Malformed records
+// read as none and never hide the attack.
+const supportChoice = (sourceId: string, range: string, choice: 'used' | 'passed') => ({
+  type: 'wolf-range-support-action-choice', status: 'committed', sourceId, range, choice, turn: 2,
+  attackId: 'wolf-attack-live', revision: 5, actorUid: 'captain-1', actorRoleId: 'captain', requestId: 'request-1',
+});
+it.each([
+  ['a used Highwall Cannon and Gorgoneion Missile Array', 'long-range', {
+    rangeSupportChoices: { 'long-range': { highwall: supportChoice('highwall', 'long-range', 'used'),
+      'gorgoneion-missile-array': supportChoice('gorgoneion-missile-array', 'long-range', 'used') } },
+  }, ['highwall', 'gorgoneion-missile-array']],
+  ['Short Range fighters from both AEGIS wings and the PDF Escort Wing', 'short-range', {
+    fighterRangeChoices: { 'short-range': {
+      'fighter-wing-alpha': { type: 'wolf-fighter-range-action-choice', status: 'committed', sourceId: 'fighter-wing-alpha',
+        range: 'short-range', turn: 2, attackId: 'wolf-attack-live', fighterIndexes: [0, 2] },
+      'fighter-wing-bravo': { type: 'wolf-fighter-range-action-choice', status: 'committed', sourceId: 'fighter-wing-bravo',
+        range: 'short-range', turn: 2, attackId: 'wolf-attack-live', fighterIndexes: [1] } } },
+    escortRangeChoices: { 'short-range': { 'pdf-escort-fighter-wing': { type: 'wolf-escort-range-action-choice',
+      status: 'committed', sourceId: 'pdf-escort-fighter-wing', range: 'short-range', fighterIndexes: [0] } } },
+  }, ['aegis-alpha-wing', 'aegis-bravo-wing', 'pdf-escort-wing']],
+  ['passes, a Boa strike and Short Range fighters held back', 'short-range', {
+    rangeSupportChoices: { 'short-range': { highwall: supportChoice('highwall', 'short-range', 'passed'),
+      boa: { ...supportChoice('boa', 'short-range', 'used'), targetInstanceId: 'wolf-1', scrapBefore: 2 } } },
+    fighterRangeChoices: { 'short-range': { 'fighter-wing-alpha': { type: 'wolf-fighter-range-action-choice',
+      status: 'committed', sourceId: 'fighter-wing-alpha', range: 'short-range', fighterIndexes: [] } } },
+  }, undefined],
+  ['support used at another range', 'medium-range', {
+    rangeSupportChoices: { 'long-range': { highwall: supportChoice('highwall', 'long-range', 'used') } },
+  }, undefined],
+  ['malformed support records', 'long-range', { rangeSupportChoices: 'used', fighterRangeChoices: ['short-range'] },
+    undefined],
+] as const)('reads the support hits the Battle Sheet operator assigns from %s (#596 range-wait N3)',
+  (_label, currentStep, records, expected) => {
+    const { callbacks } = captureSessionListener();
+    const onState = vi.fn();
+    subscribeGmWolfAttackState('s1', onState);
+    const composition = firstTurnWolfAttackComposition();
+    const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+    callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+      type: 'wolf-attack-state', status: 'declared', turn: 2, revision: 9, preparationRevision: 1,
+      currentStep, deadlineAt: '2026-12-04T19:00:00.000Z', airspaceLocked: true,
+      parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-live', memberResults: [],
+      preparation: { turn: 2, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+        targetAssignments: [], modifiers: [], notes: '' },
+      calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 2, step: 'targeting',
+        generatedAt: '2026-12-04T18:39:14.516Z',
+        pursuitPressure: { navigationRevision: 2, targetGroupId: 'fleet-1', targetGroupValue: 4 },
+        composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts },
+          damageCapacity: composition.damageCapacity },
+        targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0) },
+      ...records,
+    }) });
+
+    const state = onState.mock.lastCall?.[0];
+    expect(state).toMatchObject({ attackId: 'wolf-attack-live', currentStep });
+    expect(state.rangeSupportAssignments).toEqual(expected);
+  });
+
+// #596 (boarding-lapse review S3): a 0.5.97 server keeps the general reason in the summary and names the
+// support-only wait beside it. The GM tab reads both the support wait and the support whose hits the
+// operator assigns, which together drive the facilitator's range-wait section. A characterization of the
+// merged parser output the GmConsole S3 test consumes, not test-first.
+it('reads a 0.5.97 support-only wait with the support hits the operator assigns (#596 review S3)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  const range = { range: 'short-range', status: 'pending', actors: [{ uid: 'xo-1', connected: false }],
+    actionCount: 0, reason: 'automatic-progress-pending' };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    type: 'wolf-attack-state', status: 'declared', turn: 2, revision: 9, preparationRevision: 1,
+    currentStep: 'short-range', deadlineAt: '2026-12-04T19:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-live', memberResults: [],
+    preparation: { turn: 2, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 2, step: 'targeting',
+      generatedAt: '2026-12-04T18:39:14.516Z',
+      pursuitPressure: { navigationRevision: 2, targetGroupId: 'fleet-1', targetGroupValue: 4 },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts },
+        damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0) },
+    decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+      commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' }, range },
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-targets-pending' },
+    rangeSupportChoices: { 'short-range': { highwall: supportChoice('highwall', 'short-range', 'used') } },
+    fighterRangeChoices: { 'short-range': { 'fighter-wing-alpha': { type: 'wolf-fighter-range-action-choice',
+      status: 'committed', sourceId: 'fighter-wing-alpha', range: 'short-range', fighterIndexes: [0] } } },
+  }) });
+
+  const state = onState.mock.lastCall?.[0];
+  expect(state.decisionSummary.range).toEqual({ ...range, reason: 'support-targets-pending' });
+  expect(state.rangeSupportAssignments).toEqual(['highwall', 'aegis-alpha-wing']);
+});
+
+// #596 (range-wait re-check R-N3): the facilitator's AEGIS weapons list also
+// covers ranges where the weapons fired. The server records those only in the
+// committed range decision (its weapon actions and their locked dice), so the
+// private state reads each committed range's AEGIS hits from there; other
+// sources' dice, pass decisions, locked ranges and malformed records add none.
+const lockedRoll = (actionId: string, successes: number) => ({
+  actionId, sourceId: actionId.replace(/-(long|medium|short)$/, ''), range: 'medium-range', rolls: [], successes,
+  damage: successes, damagePerHit: 1,
+});
+it.each([
+  ['fired, passed and locked ranges', {
+    'long-range': { status: 'committed', range: 'long-range', weaponActionIds: ['aegis-missile-launchers-long'],
+      lock: { range: 'long-range', dice: [lockedRoll('aegis-missile-launchers-long', 1), lockedRoll('highwall-long', 1)] } },
+    'medium-range': { status: 'committed', range: 'medium-range',
+      weaponActionIds: ['aegis-missile-launchers-medium', 'aegis-point-defence-lasers-medium'],
+      lock: { range: 'medium-range', dice: [lockedRoll('aegis-missile-launchers-medium', 2),
+        lockedRoll('aegis-point-defence-lasers-medium', 0), lockedRoll('aegis-alpha-wing-medium', 1)] } },
+    'short-range': { status: 'locked', range: 'short-range', weaponActionIds: ['aegis-point-defence-lasers-short'],
+      lock: { range: 'short-range', dice: [lockedRoll('aegis-point-defence-lasers-short', 2)] } },
+  }, [{ range: 'long-range', hits: 1 }, { range: 'medium-range', hits: 2 }]],
+  ['a range where the AEGIS weapons passed', {
+    'long-range': { status: 'committed', range: 'long-range', weaponActionIds: [],
+      lock: { range: 'long-range', dice: [lockedRoll('highwall-long', 1)] } },
+  }, undefined],
+  ['a malformed decision record', { 'long-range': { status: 'committed', weaponActionIds: 'all' } }, undefined],
+  ['a malformed decisions map', 'decided', undefined],
+] as const)('reads the AEGIS weapon hits at each committed range from %s (#596 range-wait R-N3)',
+  (_label, rangeDecisions, expected) => {
+    const { callbacks } = captureSessionListener();
+    const onState = vi.fn();
+    subscribeGmWolfAttackState('s1', onState);
+    const composition = firstTurnWolfAttackComposition();
+    const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+    callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+      type: 'wolf-attack-state', status: 'declared', turn: 2, revision: 9, preparationRevision: 1,
+      currentStep: 'boarding', deadlineAt: '2026-12-04T19:00:00.000Z', airspaceLocked: true,
+      parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-live', memberResults: [],
+      preparation: { turn: 2, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+        targetAssignments: [], modifiers: [], notes: '' },
+      calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 2, step: 'targeting',
+        generatedAt: '2026-12-04T18:39:14.516Z',
+        pursuitPressure: { navigationRevision: 2, targetGroupId: 'fleet-1', targetGroupValue: 4 },
+        composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts },
+          damageCapacity: composition.damageCapacity },
+        targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0) },
+      rangeDecisions,
+    }) });
+
+    const state = onState.mock.lastCall?.[0];
+    expect(state).toMatchObject({ attackId: 'wolf-attack-live', currentStep: 'boarding' });
+    expect(state.aegisWeaponsFired).toEqual(expected);
+  });
+
 it('#611 delivers the server attack hold, its step and its remedy to the private GM state', () => {
   const { callbacks } = captureSessionListener();
   const onState = vi.fn();
@@ -6980,6 +7168,101 @@ it('delivers a summary naming a range held for a former Battle Sheet operator (#
     reason: 'lock-holder-away' } };
   callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state, decisionSummary: away }) });
   expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: away }));
+});
+
+// #596: a support-only range waiting on support-weapon targets reaches the GM with its own reason.
+it('delivers a summary naming a support-only range that waits for support-weapon targets (#596)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['dione', 'icebreaker', 'quellon'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'short-range', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-support', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const summary = { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+    commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+    range: { range: 'short-range', status: 'pending', actors: [{ uid: 'xo-1', connected: true }], actionCount: 0,
+      reason: 'support-targets-pending' } };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state, decisionSummary: summary }) });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+});
+
+// #596: the server keeps the summary's range reason one every GM tab parses and sends the support-only
+// wait beside it; a current tab reads the wait, and an unknown or stale note changes nothing.
+it('reads the support-only wait the server sends beside the summary (#596)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['dione', 'icebreaker', 'quellon'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'short-range', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-support', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const summary = { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+    commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+    range: { range: 'short-range', status: 'pending', actors: [{ uid: 'xo-1', connected: true }], actionCount: 0,
+      reason: 'automatic-progress-pending' } };
+  const deliver = (note: unknown) => callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true,
+    data: () => ({ ...state, decisionSummary: summary, decisionSummaryRangeReason: note }) });
+  deliver({ range: 'short-range', reason: 'support-targets-pending' });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: { ...summary,
+    range: { ...summary.range, reason: 'support-targets-pending' } } }));
+  for (const note of [{ range: 'medium-range', reason: 'support-targets-pending' },
+    { range: 'short-range', reason: 'something-newer' }, 'malformed']) {
+    deliver(note);
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+  }
+});
+
+// #596 review N5: the note beside the summary relabels only the general automatic-progress reason, so a
+// stale note never hides a wait the summary names. A characterization, not test-first.
+it('keeps every other stored range reason whatever note travels beside the summary (#596 review N5)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['dione', 'icebreaker', 'quellon'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'short-range', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-support', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const summary = { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+    commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+    range: { range: 'short-range', status: 'pending', actors: [{ uid: 'xo-1', connected: false }], actionCount: 0,
+      reason: 'lock-holder-away' } };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({ ...state,
+    decisionSummary: summary, decisionSummaryRangeReason: { range: 'short-range', reason: 'support-targets-pending' } }) });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
 });
 
 // While the fleet is split, the member projection names the reader's part (ticket 644).

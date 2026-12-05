@@ -38,6 +38,7 @@ const REASON = {
   'captain-berth-unavailable': 'The Captain is not at the current Gorgoneion command post',
   'not-recorded': 'No force-field choice is recorded',
   'automatic-progress-pending': 'The server is committing legal progress',
+  'support-targets-pending': 'Support weapons need targets from the Battle Sheet operator',
   'malformed-current-range': 'Current range details are awaiting a server refresh',
   'no-current-crew-actor': 'No current entitled crew member',
   'malformed-combat-roster': 'The Wolf combat roster is malformed // review the attack record',

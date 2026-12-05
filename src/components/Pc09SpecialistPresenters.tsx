@@ -98,6 +98,7 @@ export function VipHostMaintenanceRerollPanel({
   grantStatus,
   canUseGrant,
   onReroll,
+  away,
 }: {
   readonly cycle: number;
   readonly cycleStep: number;
@@ -106,11 +107,13 @@ export function VipHostMaintenanceRerollPanel({
   readonly grantStatus: 'available' | 'consumed' | null;
   readonly canUseGrant: boolean;
   readonly onReroll: (dieIndex: 0 | 1) => Promise<unknown>;
+  /** #645 round 3: where a taxi passenger stands; the server refuses the reroll from another part. */
+  readonly away?: string | undefined;
 }) {
   const [dieIndex, setDieIndex] = useState<0 | 1>(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const ready = canUseGrant && grantStatus === 'available' && cycleStep === 4 &&
+  const ready = !away && canUseGrant && grantStatus === 'available' && cycleStep === 4 &&
     unrestRolls !== undefined && unrestRolls.length === 2;
 
   async function reroll() {
@@ -143,7 +146,8 @@ export function VipHostMaintenanceRerollPanel({
       <button className="cic-action-button" type="button" onClick={() => void reroll()} disabled={!ready || busy}>
         {busy ? 'Rerolling…' : 'Reroll one maintenance die'}
       </button>
-      {!ready && <p role="status">The reroll is available during this ship’s open unrest step.</p>}
+      {!ready && <p role="status">{away ? `Reroll unavailable ${away}`
+        : 'The reroll is available during this ship’s open unrest step.'}</p>}
     </div>}
     {message && <p role="alert" className="pc09-specialist-panel__message">{message}</p>}
   </section>;
@@ -384,7 +388,10 @@ export function PdfFighterAcePermissionPanel({
   }
 
   const reason = view.reason === 'range-not-open' ? 'The Wolf attack range is not open.'
-    : view.reason === 'current-ace-unavailable' ? 'The current Fighter Ace is unavailable.'
+    : view.reason === 'refinery-124-in-other-part' ? 'Refinery 124 is with another part of the fleet. Fighter Ace ' +
+      'permission needs Refinery 124 in your part of the fleet.'
+    : view.reason === 'current-ace-unavailable' ? 'No Fighter Ace is ready aboard Refinery 124. Fighter Ace ' +
+      'permission needs a connected Fighter Ace aboard Refinery 124.'
       : view.reason === 'source-not-launched' ? 'Launch this fighter wing for the current attack first.'
         : view.reason === 'ace-already-acted' ? 'The Fighter Ace has already acted in this attack.'
           : view.reason ? 'This fighter slot cannot be authorized for the current attack.' : null;

@@ -119,6 +119,8 @@ import { FLEET_PARTITION_HOLD, isFleetPartitionHold, normalizeCommandError } fro
 import { unconfirmedFleetPartitionGroupIds } from '@/lib/fleetPartitionWarning';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage } from '@/lib/commandClient';
+// #596: support is named as the Battle Sheet names it when its operator assigns the hits.
+import { rangeWeaponLabel } from '@/lib/wolfContactCopy';
 import {
   resetSessionWaiver,
   SESSION_WAIVER_RESET_EVENT,
@@ -175,6 +177,8 @@ import {
   REPLACEMENT_ROLE_CATALOG,
   replacementRoleAvailableForSession,
 } from '@/data/replacementRoles';
+import { clockTime } from '@/lib/clockTime';
+import { WOLF_ATTACK_STEP_LABELS } from '@/lib/wolfAttackStepLabels';
 
 const ACTIVE_PLAYER_PRESENCE_LEASE_MS = 45_000;
 
@@ -497,6 +501,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const serverRoleIds = knownRoleIds(activeRoleIds);
   const normalizedServerRoleIds = normalizeRoleDraft(serverRoleIds);
   const me = useSessionStore((state) => state.me);
+  const seats = useSessionStore((state) => state.seats);
   const local = useSessionStore((state) => state.gmInstance);
   const isGm = useSessionStore(selectIsGm);
   const pendingCommands = useSessionStore((state) => state.pendingCommands);
@@ -859,7 +864,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     currentPhase.timerPause === undefined,
   );
   const wolfDeclarationAnnouncement = wolfStageAdvanceMessage ?? (wolfAttackState
-    ? `Declaration // committed // Cycle ${wolfAttackState.turn} // ${wolfAttackState.currentStep} // deadline ${wolfAttackState.deadlineAt}`
+    ? `Declaration // committed // Cycle ${wolfAttackState.turn} // ${WOLF_ATTACK_STEP_LABELS[wolfAttackState.currentStep]} // deadline ${clockTime(wolfAttackState.deadlineAt)}`
     : wolfDeclarationMessage ?? 'Declaration // waiting for a due timing marker and saved private draft');
   const wolfDeclarationAnnouncementKey = wolfStageAdvanceMessage
     ? `stage:${wolfStageAdvanceMessage}`
@@ -2361,7 +2366,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     try {
       const result = await advanceWolfAttackToLongRangeCommand(state.turn, state.revision, reason, true);
       if (!stillAuthorized()) return;
-      setWolfStageAdvanceMessage(`Targeting closed // Long Range // deadline ${result.deadlineAt}`);
+      setWolfStageAdvanceMessage(`Targeting closed // Long Range // deadline ${clockTime(result.deadlineAt)}`);
     } catch {
       if (!stillAuthorized()) return;
       setWolfStageAdvanceMessage('Targeting could not advance // refresh the live GM state and retry.');
@@ -3264,6 +3269,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     these locked dice and is {offline ? 'offline' : 'away from the Battle Sheet'}.</p>
                   <p>Release range stays closed while they hold the seat, because the choice of targets is still
                     theirs. When they return to the Battle Sheet, they assign the dice.</p>
+                  {/* #596 (596-A3): once the presence sweep opens an offline holder's seat, the release opens. */}
+                  {offline && <p>If they stay offline, the server releases their seat within about a minute, and
+                    Release range then opens here.</p>}
                   {/* Batch C risk review 4, R4-N1: an Admiral seated aboard AEGIS takes the Battle Sheet (#628). */}
                   <p>If they have left the game, record them removed in Facilitator replacement roles, then assign
                     them a replacement role. {summary.battleSheetOperator === 'admiral'
@@ -3273,12 +3281,20 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <p>Kick works only on a connected player.</p>
                 </section>;
               })()}
-              {/* #596 (596-A1, 596-A2): a range waits for an offline operator while the server holds their seat. */}
+              {/* #596 (596-A1, 596-A2): a range waits for an offline operator while the server holds their seat:
+                  to choose the AEGIS weapons, or (range-wait review N3) with none to fire, to assign the hits of
+                  support that has no fixed target. A 0.5.97 server names that wait 'support-targets-pending'
+                  (review S3); older Functions call it general automatic progress. Either way the section needs
+                  support whose hits the operator assigns, so a stale note on an automatic range shows none (N5). */}
               {wolfAttackState?.status === 'declared' &&
                 wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
                 wolfAttackState.decisionSummary.range.status === 'pending' &&
-                wolfAttackState.decisionSummary.range.reason === undefined &&
-                (wolfAttackState.decisionSummary.range.actionCount ?? 0) > 0 &&
+                (((wolfAttackState.decisionSummary.range.actionCount ?? 0) > 0 &&
+                  wolfAttackState.decisionSummary.range.reason === undefined) ||
+                  (wolfAttackState.decisionSummary.range.actionCount === 0 &&
+                    (wolfAttackState.decisionSummary.range.reason === 'support-targets-pending' ||
+                      wolfAttackState.decisionSummary.range.reason === 'automatic-progress-pending') &&
+                    (wolfAttackState.rangeSupportAssignments?.length ?? 0) > 0)) &&
                 wolfAttackState.decisionSummary.range.actors.length > 0 &&
                 wolfAttackState.decisionSummary.range.actors.every((actor) => !actor.connected) && (() => {
                 const summary = wolfAttackState.decisionSummary;
@@ -3287,16 +3303,85 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   const displayName = allPlayers.find((player) => player.uid === holder.uid)?.displayName;
                   return displayName ? normalizeDisplayName(displayName) : 'Assigned player';
                 });
+                const support = (summary.range?.actionCount ?? 0) > 0 ? [] : (wolfAttackState.rangeSupportAssignments ?? [])
+                  .map((sourceId) => `the ${rangeWeaponLabel(sourceId)}`);
                 return <section className="gm-event-alert" aria-label="Range waiting for an offline operator">
                   <p>Range waiting // {summary.range?.range.replace('-range', ' range')}</p>
                   <p>{names.join(' and ')}, the {operator}, holds the AEGIS Battle Sheet and is offline.</p>
-                  <p>The range waits while the server still holds their seat, so a short drop never costs the fleet
-                    its AEGIS weapons.</p>
-                  {/* 596-A2: no remedy here; the server refuses a replacement once it released the seat. */}
-                  <p>If they do not reconnect, the server releases their seat within about a minute and the range goes
-                    on without the AEGIS weapons. The fleet, and the operator when they return, read why.</p>
+                  {support.length === 0 ? <>
+                    <p>The range waits while the server still holds their seat, so a short drop never costs the fleet
+                      its AEGIS weapons.</p>
+                    {/* 596-A2: no remedy here; the server refuses a replacement once it released the seat. */}
+                    <p>If they do not reconnect, the server releases their seat within about a minute and the range goes
+                      on without the AEGIS weapons. The fleet, and the operator when they return, read why.</p>
+                  </> : <>
+                    <p>{`No AEGIS weapon fires at this range. The range waits for them to assign the hits of ${
+                      support.length === 1 ? support[0] : `${support.slice(0, -1).join(', ')} and ${support.at(-1)}`}.`}</p>
+                    <p>The range waits while the server still holds their seat, so a short drop never takes the choice
+                      of targets from them.</p>
+                    {/* Once the seat opens, an Admiral at the AEGIS console takes the Battle Sheet (#628); with
+                        nobody to operate it, the server assigns the support hits itself. */}
+                    <p>{summary.battleSheetOperator === 'admiral'
+                      ? 'If they do not reconnect, the server releases their seat within about a minute, assigns ' +
+                        'those hits itself, and the range goes on.'
+                      : 'If they do not reconnect, the server releases their seat within about a minute. An Admiral ' +
+                        'at the AEGIS console then assigns those hits; with none, the server assigns them and the ' +
+                        'range goes on.'}</p>
+                  </>}
                 </section>;
               })()}
+              {/* #596 (596-A3): boarding waits for the AEGIS reroll of the operator who holds the seat (R2). */}
+              {wolfAttackState?.status === 'declared' && wolfAttackState.currentStep === 'boarding' &&
+                wolfAttackState.pendingAegisBoardingReroll && (() => {
+                const operatorRole = wolfAttackState.decisionSummary?.battleSheetOperator ?? 'executive-officer';
+                const operator = operatorRole === 'admiral' ? 'Admiral' : 'Executive Officer';
+                // The server's reroll actor also has no pending re-role and is not fleeing (#596 review N1).
+                const holder = allPlayers.find((player) => player.role === 'player' && !player.replacementRoleId &&
+                  !player.replacementStatus && !player.escapeState && !player.escapeStateMalformed &&
+                  (player.assignedRoleId ?? player.seatId) === operatorRole);
+                if (!holder) return null;
+                // The server stops waiting once it opened the seat of an operator whose lease lapsed (596-A3).
+                const seat = seats.find((candidate) => candidate.id === operatorRole);
+                if (seat && !isCurrentActivePlayer(holder, clock) &&
+                    !(seat.status === 'claimed' && seat.holderUid === holder.uid)) return null;
+                const name = normalizeDisplayName(holder.displayName) || 'Assigned player';
+                const dice = wolfAttackState.pendingAegisBoardingReroll.lockedDice;
+                const presence = !isCurrentActivePlayer(holder, clock) ? 'offline'
+                  : holder.activeConsoleRoleId === operatorRole ? 'choosing at the Battle Sheet' : 'away from the Battle Sheet';
+                return <section className="gm-event-alert" aria-label="Boarding waiting for the AEGIS reroll">
+                  <p>Boarding waiting // AEGIS reroll</p>
+                  {/* The Battle Sheet rerolls up to three dice, chosen by the operator (#596 review N2). */}
+                  <p>{`${name}, the ${operator}, ${dice === 1 ? 'chooses whether to reroll the 1 locked AEGIS defence die'
+                    : dice <= 3 ? `chooses which of the ${dice} locked AEGIS defence dice to reroll`
+                    : `chooses up to three of the ${dice} locked AEGIS defence dice to reroll`} and is ${presence}.`}</p>
+                  {presence !== 'choosing at the Battle Sheet' && <>
+                    <p>Boarding waits while they hold the seat, because the reroll is still theirs. When they return to
+                      the Battle Sheet, they choose.</p>
+                    {presence === 'offline' && <p>If they stay offline, the server releases their seat within about a
+                      minute, records the AEGIS reroll unavailable, and boarding goes on.</p>}
+                    <p>If they have left the game, record them removed in Facilitator replacement roles, then assign
+                      them a replacement role. {operatorRole === 'admiral'
+                      ? 'That frees the seat, the AEGIS reroll is recorded unavailable, and boarding goes on.'
+                      : 'That frees the seat: an Admiral seated aboard AEGIS then takes the reroll; with none, the AEGIS ' +
+                        'reroll is recorded unavailable and boarding goes on.'}</p>
+                  </>}
+                </section>;
+              })()}
+              {/* #596 (596-A3, review S3): the facilitator reads each targeting and boarding choice lost to a lapse. */}
+              {wolfAttackState && ([['targeting', 'Targeting'], ['boarding', 'Boarding']] as const).map(([stage, label]) => {
+                const lost = (wolfAttackState.memberResults ?? []).flatMap((row) => {
+                  if (typeof row !== 'object' || row === null) return [];
+                  const { sourceId, range, effect } = row as Record<string, unknown>;
+                  return range === stage && typeof sourceId === 'string' && sourceId.startsWith(`${stage}-lapse-`) &&
+                    typeof effect === 'string' ? [effect] : [];
+                });
+                if (lost.length === 0) return null;
+                return <section key={stage} className="gm-event-alert gm-event-alert--lapse"
+                  aria-label={`${label} choices lost to a lapse`}>
+                  <p>{label} // choices lost to a lapse</p>
+                  <ul>{lost.map((effect, index) => <li key={index}>{effect}</li>)}</ul>
+                </section>;
+              })}
               {wolfAttackState?.currentStep === 'targeting' && (
                 <WolfAttackRecoveryControl available={wolfStageAdvanceAvailable} busy={wolfStageAdvanceMutation}
                   reason={wolfRecoveryReason} confirmed={wolfRecoveryConfirmed}
@@ -3309,21 +3394,31 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 changeKey={wolfDeclarationAnnouncementKey}
                 message={wolfDeclarationAnnouncement}
               />
-              {/* #596 (596-A1, 596-A2): the facilitator reads why the AEGIS weapons did or did not fire at each range. */}
+              {/* #596 (596-A1, 596-A2, re-check R-N3): the facilitator reads what the AEGIS weapons did at each
+                  committed range: fired (from the range decision), passed or unavailable (the server's result rows). */}
               {wolfAttackState && (() => {
-                const weapons = (wolfAttackState.memberResults ?? []).flatMap((row) => {
+                const notFired = (wolfAttackState.memberResults ?? []).flatMap((row) => {
                   if (typeof row !== 'object' || row === null) return [];
                   const { sourceId, range, effect } = row as Record<string, unknown>;
                   return sourceId === 'aegis-weapons' && typeof range === 'string' && typeof effect === 'string'
                     ? [{ range, effect }] : [];
                 });
+                const weapons = (['long-range', 'medium-range', 'short-range'] as const).flatMap((range) => {
+                  const fired = wolfAttackState.aegisWeaponsFired?.find((entry) => entry.range === range);
+                  const title = range === 'long-range' ? 'Long' : range === 'medium-range' ? 'Medium' : 'Short';
+                  return [
+                    ...(fired ? [{ range, effect: `AEGIS ${title} Range weapons fired; ${fired.hits === 0 ? 'no hits'
+                      : fired.hits === 1 ? '1 hit' : `${fired.hits} hits`}` }] : []),
+                    ...notFired.filter((entry) => entry.range === range),
+                  ];
+                });
                 if (weapons.length === 0) return null;
                 return <section className="gm-event-alert" aria-label="AEGIS weapons at each range">
                   <p>AEGIS weapons // committed</p>
-                  <ul>
-                    {weapons.map(({ range, effect }) => {
+                  <ul className="gm-event-alert__ranges">
+                    {weapons.map(({ range, effect }, index) => {
                       const label = range.replace('-range', ' range');
-                      return <li key={range}>{label.charAt(0).toUpperCase() + label.slice(1)} // {effect}</li>;
+                      return <li key={`${range}-${index}`}>{label.charAt(0).toUpperCase() + label.slice(1)} // {effect}</li>;
                     })}
                   </ul>
                 </section>;
@@ -3342,7 +3437,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <details className="gm-wolf-preparation__receipt">
                   <summary>Private attack receipt // facilitator only</summary>
                   <p className="gm-console__hint">
-                    Current revision {wolfAttackState.revision} // {wolfAttackState.currentStep} // deadline {wolfAttackState.deadlineAt}
+                    Current revision {wolfAttackState.revision} // {WOLF_ATTACK_STEP_LABELS[wolfAttackState.currentStep]} // deadline <time dateTime={wolfAttackState.deadlineAt}>{clockTime(wolfAttackState.deadlineAt)}</time>
                   </p>
                   <pre aria-label="Private Wolf attack calculation receipt">
                     {JSON.stringify({

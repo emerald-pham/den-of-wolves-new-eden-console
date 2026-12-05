@@ -34,6 +34,7 @@ import { wolfAttackHoldsFleet } from '@/lib/wolfAttackFleetHold';
 import AdmiralDirectiveWorkspace from './AdmiralDirectives';
 import AegisFighterWingExchangePanel from './AegisFighterWingExchangePanel';
 import { emergencyJumpConsoleDestinations } from '@/lib/emergencyJumpConsoleDestinations';
+import { systemCondition, useAwayFromConsoleShip, useVisitedShipAboard } from '@/lib/aboardShip';
 
 interface Props {
   readonly roleId: string | undefined;
@@ -68,6 +69,8 @@ function SystemCard({
   readonly integrityLockedUntil?: string | undefined;
 }) {
   const session = useSessionStore((state) => state.session);
+  // #645 review N1: a taxi passenger's AEGIS is in another part; its cards do not read as current.
+  const visited = useVisitedShipAboard('aegis');
   const jumpState = session?.shipJumpStates?.aegis;
   const pursuitValue = session?.playerDiscovery?.shipId === 'aegis'
     ? session.playerDiscovery.pursuitValue
@@ -75,8 +78,8 @@ function SystemCard({
   return (
     <article
       className="aegis-system cic-frame"
-      aria-label={`${system.name} system // ${damaged ? 'damaged' : 'operational'}`}
-      data-damaged={String(damaged)}
+      aria-label={`${system.name} system // ${visited ? 'unavailable' : damaged ? 'damaged' : 'operational'}`}
+      data-damaged={visited ? undefined : String(damaged)}
     >
       <header>
         <p>{system.station}</p>
@@ -110,7 +113,7 @@ function SystemCard({
       />}
       <dl>
         <div className="aegis-system__condition">
-          <dt>Condition</dt><dd>{damaged ? 'Damaged' : 'Operational'}</dd>
+          <dt>Condition</dt><dd>{systemCondition(visited, 'AEGIS', damaged)}</dd>
         </div>
         {system.upgraded && <div><dt>If Upgraded (By Shepherd)</dt><dd>{system.upgraded}</dd></div>}
         <div className="aegis-system__damaged-rule"><dt>If Damaged</dt><dd>{system.damaged}</dd></div>
@@ -126,12 +129,25 @@ function SystemStatus({
   damagedRule,
   charge,
   upgraded,
+  away,
 }: {
   readonly damaged: boolean | null;
   readonly damagedRule: string;
   readonly charge?: { readonly state: ChargeState; readonly unavailableReason?: string };
   readonly upgraded?: { readonly label: string; readonly value: string };
+  /** #645: a taxi passenger reads none of the AEGIS's state; the printed rule still applies. */
+  readonly away?: string | undefined;
 }) {
+  if (away) {
+    return (
+      <dl>
+        <div className="aegis-system__condition"><dt>Condition</dt><dd>Unavailable {away}</dd></div>
+        {charge && <div><dt>Charge</dt><dd>Unavailable</dd></div>}
+        {upgraded && <div><dt>{upgraded.label}</dt><dd>Unavailable</dd></div>}
+        <div className="aegis-system__damaged-rule"><dt>If Damaged</dt><dd>{damagedRule}</dd></div>
+      </dl>
+    );
+  }
   const condition = damaged === null
     ? 'Unavailable // awaiting live server state'
     : damaged ? 'Damaged' : 'Operational';
@@ -269,6 +285,7 @@ export function FighterWingCard({
   fighterCapacity,
   buildGuidance,
   buildNotice,
+  away,
 }: {
   readonly craft: AegisCraft;
   readonly authoritativeDamage: ShipDamageState | undefined;
@@ -284,6 +301,8 @@ export function FighterWingCard({
   readonly fighterCapacity: { readonly standard: number; readonly upgraded: number };
   readonly buildGuidance?: string;
   readonly buildNotice?: string | undefined;
+  /** #645: where a taxi passenger stands; the card then reads nothing of the AEGIS as current. */
+  readonly away?: string | undefined;
 }) {
   const baySystem = craft.launchSystemId
     ? AEGIS_FIGHTER_BAY_SYSTEMS[craft.launchSystemId]
@@ -322,13 +341,18 @@ export function FighterWingCard({
   return (
     <article
       className="aegis-craft cic-frame"
-      data-damaged={damaged === null ? undefined : String(damaged)}
+      data-damaged={away || damaged === null ? undefined : String(damaged)}
       key={craft.id}
     >
       <p>{craft.type} // {craft.assignment}</p>
       <h3>{craft.name}</h3>
-      <p className="aegis-craft__state" role="status" aria-live="polite">{snapshotLabel}</p>
-      <dl>
+      <p className="aegis-craft__state" role="status" aria-live="polite">{away ? `Unavailable ${away}` : snapshotLabel}</p>
+      {away ? <dl>
+        <div><dt>Effective capacity</dt><dd>Unavailable</dd></div>
+        <div><dt>Launch eligibility</dt><dd>Unavailable</dd></div>
+        <div><dt>Live strength</dt><dd>Unavailable</dd></div>
+        <div><dt>Construction materials</dt><dd>Unavailable</dd></div>
+      </dl> : <dl>
         <div><dt>Effective capacity</dt><dd>{capacity}</dd></div>
         <div><dt>Launch eligibility</dt><dd>{launchEligibility}</dd></div>
         <div><dt>Live strength</dt><dd>{hasServerSnapshot && fighterWingCount
@@ -339,10 +363,10 @@ export function FighterWingCard({
         <div><dt>Construction materials</dt><dd>{hasServerSnapshot && materials !== undefined
           ? `${materials} material${materials === 1 ? '' : 's'}`
           : 'Unavailable // awaiting live resource state'}</dd></div>
-      </dl>
+      </dl>}
       <div className="aegis-craft__construction-action">
-        <p>{buildGuidance ?? buildLabel}</p>
-        <button className="cic-action-button" type="button" disabled={!canBuild || buildPending}
+        <p>{away ? `Build unavailable ${away}` : buildGuidance ?? buildLabel}</p>
+        <button className="cic-action-button" type="button" disabled={Boolean(away) || !canBuild || buildPending}
           aria-busy={buildPending}
           onClick={onBuild}>
           {buildPending ? 'Building fighter…' : 'Build 1 fighter // 1 material'}
@@ -364,6 +388,7 @@ export function FighterWingCard({
               : `Construction Bay // ${constructionBayUpgraded ? 'upgraded' : 'standard'}`,
           }}
           damagedRule={baySystem.damaged}
+          away={away}
         />
       </>}
     </article>
@@ -424,6 +449,7 @@ function AdmiralConsole({ galacticCoordinate, fuel, damage, damageDraws, navigat
 
   return (
     <FleetRoleConsoleTemplate
+      shipId="aegis"
       shipName="AEGIS"
       roleName="Admiral"
       title={page === 'systems' ? 'Ship systems' : page === 'navigation' ? 'Navigation' : 'Fleet directives'}
@@ -468,6 +494,8 @@ function WingCommanderConsole({ galacticCoordinate, fuel, damage, navigationLogs
   const [buildNotices, setBuildNotices] = useState<Readonly<Record<string, string>>>({});
   const wolfAttackActive = useWolfAttackHoldsFleet(session?.id,
     Boolean(session && sessionSnapshotFreshness === 'server') && connection === 'live');
+  // #645 round 2: a taxi passenger's session holds none of the AEGIS's wings, bays, upgrades or stores.
+  const away = useAwayFromConsoleShip('aegis', 'AEGIS');
   const starlight = console.craft[0];
   if (!starlight) return null;
   const hasServerSnapshot = Boolean(session && sessionSnapshotFreshness === 'server');
@@ -497,7 +525,7 @@ function WingCommanderConsole({ galacticCoordinate, fuel, damage, navigationLogs
   const exchangeCapacity = constructionBayUpgraded ? wingCapacity.upgraded : wingCapacity.standard;
 
   return (
-    <FleetRoleConsoleTemplate shipName="AEGIS" roleName="Wing Commander"
+    <FleetRoleConsoleTemplate shipId="aegis" shipName="AEGIS" roleName="Wing Commander"
       title={page === 'flight' ? 'Flight group' : page === 'combat' ? 'Combat doctrine' : 'Navigation'}
       galacticCoordinate={galacticCoordinate} fuel={fuel}
       reactorCapacity={aegis.printedStatistics.reactorCapacity}
@@ -560,6 +588,7 @@ function WingCommanderConsole({ galacticCoordinate, fuel, damage, navigationLogs
                   .finally(() => setBuildingWing(null));
               }}
               buildNotice={craft.fighterWing ? buildNotices[craft.fighterWing.countId] : undefined}
+              away={away}
               hasServerSnapshot={hasServerSnapshot}
               maintenance={maintenance}
               snapshotLabel={snapshotLabel}
@@ -576,6 +605,7 @@ function WingCommanderConsole({ galacticCoordinate, fuel, damage, navigationLogs
           <AegisFighterWingExchangePanel
             counts={exchangeCounts}
             capacity={exchangeCapacity}
+            away={away}
             blockerFor={(sourceWingId) => fighterWingExchangeBlocker({
               hasServerSnapshot, connection, writable: access.writable, currentTurn: session?.currentTurn,
               phase: phaseForSession(session), wolfAttackActive, counts: exchangeCounts, capacity: exchangeCapacity, sourceWingId,
