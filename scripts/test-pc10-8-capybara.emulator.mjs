@@ -1092,6 +1092,18 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
       const ships = FLEET.filter((shipId) => blockers[shipId] === null);
       const stayed = FLEET.filter((shipId) => blockers[shipId] !== null)
         .map((shipId) => ({ shipId, reason: blockers[shipId], fuel: stock[shipId].fuel, cost: cost(shipId) }));
+      // #530: the attacks' dice can leave no ship able to jump: destroyed, a damaged Jump Drive, or a
+      // Jump Drive cycle-2 maintenance skipped because it was damaged. When that alone keeps every
+      // ship back (in STAYS the Capybara stays by choice), this attempt is a dice miss and the parent
+      // starts a fresh session; any other reason still fails the assertion below.
+      const skippedJumpDrive = new Set(cycleTwoMaintenance
+        .filter(({ skippedDamaged }) => skippedDamaged?.includes('jump-drive')).map(({ shipId }) => shipId));
+      const combatBlocked = ({ shipId, reason }) => reason === 'destroyed' || reason === 'jump-drive-damaged' ||
+        (reason === 'jump-drive-uncharged' && skippedJumpDrive.has(shipId));
+      if (ships.length === 0 && stayed.every((row) => combatBlocked(row) || (CAPYBARA_STAYS && row.shipId === 'capybara'))) {
+        throw new DicePreconditionMiss('the attacks leave at least one ship able to make the second jump', {
+          stayed, attacks: attacks.map(({ cycle, attackId, fleetDamage }) => ({ cycle, attackId, fleetDamage })) });
+      }
       // Prefer the Capybara in the jump; if combat left it unable, the ships that can still jump go.
       assert.ok(ships.length > 0, `No ship can make the second jump: ${JSON.stringify(stayed)}`);
       const secondJump = await jumpFleet(SECOND_JUMP, 'cycle 2', ships);
