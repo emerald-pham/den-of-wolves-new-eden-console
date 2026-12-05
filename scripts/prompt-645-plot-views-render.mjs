@@ -19,7 +19,9 @@
 //
 // Review F5: in the compact DRADIS no word of either reason may sit under the Zoom control. Each
 // word's glyph box is measured against Zoom's box. A passenger with a long ship name (the
-// Refinery 124) is checked as well as the AEGIS one.
+// Refinery 124) is checked as well as the AEGIS one. Re-check 3 N9 (#645, 0.5.97): each of the
+// seven ship names is also set in the compact reason in place, so a name that wraps further (the
+// Icebreaker's six lines in WebKit) is checked against Zoom too.
 //
 // Run: node scripts/prompt-645-plot-views-render.mjs
 // PROMPT_645_ENGINE=webkit runs WebKit instead of Chromium; PROMPT_645_WEBKIT_EXECUTABLE points at an
@@ -268,6 +270,38 @@ async function checkDradisReason(page, label, copy) {
       return words;
     });
     if (covered.length > 0) throw new Error(`${label}: Zoom covers "${covered.join(' ')}" of the compact DRADIS reason.`);
+    // Re-check 3 N9: the views render two of the seven ship names, but a longer name wraps further.
+    // Each name is set in a copy of the reason, in the reason's own place and style, and no word of
+    // it may sit under Zoom.
+    if (copy.namedShip) {
+      const shipNames = await page.evaluate(async () => Object.values((await import('/src/data/shipNames.ts')).SHIP_NAMES));
+      if (shipNames.length !== 7) throw new Error(`${label}: expected the seven ship names, found ${shipNames.length}.`);
+      const reasons = shipNames.map((name) => noFixCopy(name).compact);
+      const coveredNames = await status.first().evaluate((element, reasons) => {
+        const zoomBox = element.closest('.ship-plot').querySelector('.ship-plot__toggle').getBoundingClientRect();
+        const found = [];
+        element.style.visibility = 'hidden';
+        for (const reason of reasons) {
+          const named = element.cloneNode(false);
+          named.removeAttribute('role');
+          named.style.visibility = 'visible';
+          named.textContent = reason;
+          element.after(named);
+          const node = named.firstChild;
+          for (const match of reason.matchAll(/\S+/g)) {
+            const range = document.createRange();
+            range.setStart(node, match.index);
+            range.setEnd(node, match.index + match[0].length);
+            if ([...range.getClientRects()].some((box) => box.left < zoomBox.right && zoomBox.left < box.right &&
+              box.top < zoomBox.bottom && zoomBox.top < box.bottom)) found.push(`"${match[0]}" of "${reason}"`);
+          }
+          named.remove();
+        }
+        element.style.visibility = '';
+        return found;
+      }, reasons);
+      if (coveredNames.length > 0) throw new Error(`${label}: Zoom covers ${coveredNames.join(', ')}.`);
+    }
   }
   await plot.screenshot({ path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-compact.png`) });
   // Expanded, the reason still shows and keeps clear of Close DRADIS and the coordinate readout.
@@ -296,7 +330,7 @@ async function checkDradisReason(page, label, copy) {
 async function checkPassengerDradis(page, label, view) {
   const reads = await page.evaluate(() => window.__p645PlotReads);
   if (!(reads > 0)) throw new Error(`${label}: the console never read the part's plot, so the DRADIS was not checked with one.`);
-  return checkDradisReason(page, label, noFixCopy(view.shipName));
+  return checkDradisReason(page, label, { ...noFixCopy(view.shipName), namedShip: true });
 }
 
 async function checkWolfCommander(page, label) {
