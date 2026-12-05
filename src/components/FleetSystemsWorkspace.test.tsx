@@ -418,6 +418,37 @@ describe('a taxi passenger\'s console cards (#645 N1)', () => {
     expect(screen.queryAllByRole('article', { name: /system \/\/ operational$/i })).toHaveLength(0);
   });
 
+  // The jump drive took its destination digits and its "Jump to" button from the console ship's coordinate,
+  // which a passenger's session never holds, so every ship read 0000 (review N1, S2).
+  it.each([
+    ['aegis', 'admiral', 'AEGIS', 'shepherd', 'Shepherd'],
+    ['capybara', 'capybara-captain', 'Capybara', 'shepherd', 'Shepherd'],
+    ['dione', 'dione-captain', 'Dione', 'shepherd', 'Shepherd'],
+    ['icebreaker', 'icebreaker-captain', 'Icebreaker', 'shepherd', 'Shepherd'],
+    ['shepherd', 'shepherd-captain', 'Shepherd', 'quellon', 'Quellon'],
+    ['quellon', 'quellon-captain', 'Quellon', 'shepherd', 'Shepherd'],
+    ['refinery-124', 'refinery-124-captain', 'Refinery 124', 'shepherd', 'Shepherd'],
+  ] as const)('gives a passenger no %s jump controls and says why', (shipId, roleId, name, aboardId, aboardName) => {
+    seat(roleId, aboard(aboardId));
+    openConsole(shipId, roleId);
+
+    const card = screen.getByRole('article', { name: /^jump drive system/i });
+    expect(within(card).getByText(`Jump controls unavailable aboard the ${aboardName} // shown again when the ` +
+      `${name} is in your part of the fleet`)).toBeVisible();
+    expect(within(card).queryByRole('button', { name: /jump/i })).not.toBeInTheDocument();
+    expect(within(card).queryByRole('group', { name: /coordinate digit/i })).not.toBeInTheDocument();
+    expect(card).not.toHaveTextContent('0000');
+  });
+
+  it('keeps the jump controls for crew aboard the console ship', () => {
+    seat('dione-captain', aboard('dione', 'fleet-1'));
+    openConsole('dione', 'dione-captain');
+
+    const card = screen.getByRole('article', { name: /^jump drive system/i });
+    expect(within(card).getByRole('group', { name: /coordinate digit/i })).toBeVisible();
+    expect(within(card).queryByText(/Jump controls unavailable/)).not.toBeInTheDocument();
+  });
+
   it('keeps the condition readings for crew aboard the console ship', () => {
     seat('refinery-124-engineer', aboard('refinery-124', 'fleet-1'));
     openConsole('refinery-124', 'refinery-124-engineer');
