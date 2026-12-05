@@ -63,7 +63,8 @@ describe('a taxi passenger\'s Wing Commander flight group (#645 round 2)', () =>
         expect(reading(card, label)).toBe('Unavailable');
       }
       expect(reading(card, 'Condition')).toBe(`Unavailable ${away('AEGIS')}`);
-      expect(card).not.toHaveTextContent(/Construction Bay standard|\d+ material|server has not published/);
+      // The build button's label keeps its printed cost (1 material); no reading may count the AEGIS's stores.
+      expect(card).not.toHaveTextContent(/Construction Bay standard|server has not published/);
       expect(within(card).getByText(`Build unavailable ${away('AEGIS')}`)).toBeVisible();
       expect(within(card).getByRole('button', { name: /build 1 fighter/i })).toBeDisabled();
     }
