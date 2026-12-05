@@ -1939,5 +1939,7 @@ recorded with their approved heads; the release security and typography
 reviews are pending. Per-lane heads, the deploy and rollback notes (the #596
 rules floor, the #645 Functions-only refusals and old-tab behaviour, the #666
 rollback), the test history and the native rerun-or-waiver record are in the
-[0.5.97 execution record](RELEASE_0_5_97_EXECUTION_RECORD.md). Exact-commit
+[0.5.97 execution record](RELEASE_0_5_97_EXECUTION_RECORD.md). The local CI
+mirror passed; in the native record, four runners failed their one rerun on
+dice or timing and are stopped for the coordinator's decision. Exact-commit
 CI, deployment and gameplay on the live site are not yet verified.

@@ -4,7 +4,8 @@ Integration branch `integration/release-0597-20261205` at `577724969`, which
 includes `main` at the live 0.5.96 release (`45feeba39`, merged in
 `04c7a626c`). The release branch `release/0.5.97-fixes` is cut from
 `577724969` and adds the version, the changelog entry, one restored CI
-handoff line, the 0.5.96 record corrections and this record; see
+handoff line, the 0.5.96 record corrections, render baseline v28, a test-only
+fix to the PC10.3 attack reconnect runner and this record; see
 [Release metadata](#release-metadata). GitHub issues remain the authority for
 each ticket's definition and state; this record holds the evidence that does
 not fit an issue comment.
@@ -95,7 +96,9 @@ Exact-commit CI, deployment and live-site gameplay are not part of this record.
 | `d2584a61b` | `scripts/local-ci-handoff.mjs`: the local CI cohort's "Tooling script contracts" step runs `scripts/vite-cache-server.test.mjs` again. The harness lane added it in `ee9f9c5f2`; the main merge `04c7a626c` dropped it while resolving the fingerprint conflict, so the CI handoff contract failed 2 of 84 (`0c2f898ef`'s pins). It passes 84/84 after; `ci.yml` already ran the file, and the fingerprint `37f18f94…` is unchanged |
 | `9c0ed54b7` | docs only: the 0.5.96 record's corrections from the 0.5.96 release security review's final glance (N4 rollback duration, N1 and N2 wording, the reviews row) |
 | `94c13e665` | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.97 candidate — 2026-12-05" |
-| this commit | render baseline v28 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
+| `83b2fb907` | render baseline v28 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
+| `d70c4b5b6` | test only: the PC10.3 attack reconnect runner reads each committed result's stored server time from its `<time dateTime>`, now that `9389473df` (#617) shows clock times; see [Release validation](#release-validation). Its independent "not a weakening" review is pending |
+| this commit | docs only: this record's release validation, proof gaps and follow-ups |
 
 The version bump left the CI fingerprint unchanged (`npm run ci:fingerprint`:
 `37f18f94…`, recorded in the harness lane and kept by `04c7a626c`). No test
@@ -178,6 +181,7 @@ by recomputing it on the merged tree.
 | #645 passenger parity check (`parity-645-passenger-controls.md`) | `5b7441ea1` | PARITY for build, exchange, maintenance, confetti, red alert, directive, Highwall mining, the station President, the P.D.F. pass and the Fighter Ace permission; CLIENT-STRICTER: mismatch 1 (the elected President, a regression from `8efe5ded7`), mismatch 2 (the P.D.F. Escort Wing launch, a server gap); one aside (the VIP Host reroll, client less strict) | No server change needed before the passenger lane merged. Mismatch 1: passenger round 3, red `544bb4472`, fix `a7ea547bd`. The aside: round 3, red `f0a1eefd1`, fix `eb4ee5ca6`. Mismatch 2 became the escort launch lane (P.D.F. red `2ea182419`, fix `c6ced5532`; the same gap in Maliades, red `0cee78e14`, fix `2b7673eaf`), and passenger round 4 makes both launch panels follow the owner's berth (red `011850599`, fix `424a26475`). Its owner question (an away elected President's record entries reach the Dione's part) stays with the owner |
 | Release security review (`origin/main..` release head) | — | pending | — |
 | Release typography review (built candidate against live 0.5.96) | — | pending | — |
+| PC10.3 attack reconnect runner fix ("not a weakening") | `d70c4b5b6` | pending | — |
 
 The #617 lanes (large-text round, Wolf attack local times, President office,
 GM phone text, player phone text) change CSS, display and render checks only,
@@ -435,9 +439,19 @@ result. No unit, Functions, rules or browser test was skipped or deleted.
   (`wolfAttackSplitDefenders.test.ts`) resolved add/add conflicts by keeping
   both sides.
 
-**Changed in release validation:** none so far. The PC08 DRADIS shuttle
-airspace runner fix (`9418ac3bb`) came in from 0.5.96 through the main merge
-`04c7a626c`; it is already on main and recorded in the 0.5.96 record.
+**Changed in release validation:** one native runner, test only:
+`scripts/test-pc10-3-attack-reconnect.emulator.mjs` (`d70c4b5b6`). Since
+`9389473df` the Wolf attack status shows clock times, so the runner now reads
+each result's stored server time from its `<time dateTime>`, and it gains a
+check of the visible clock text. The red was observed on the release head (the
+unmodified runner's run in the S9 record), the fix passed, and its independent
+"not a weakening" review is pending. `d2584a61b` restores a CI cohort line, not
+a test. No test was weakened, skipped or deleted. The unit run's
+`BoardingSecurityTeamWorkspace.test.tsx` failure under load and the stale PC09
+Wolf Agent Detector and composed attack runners are left intact and flagged
+under Follow-ups. The PC08 DRADIS shuttle airspace runner fix (`9418ac3bb`)
+came in from 0.5.96 through the main merge `04c7a626c`; it is already on main
+and recorded in the 0.5.96 record.
 
 ## Native proofs carried from the lanes
 
@@ -548,6 +562,26 @@ Queued for 0.5.98, not built here:
   `d2584a61b` (see Release validation). The merge resolution procedure should
   re-run `node --test scripts/local-ci-handoff.test.mjs` after a fingerprint
   conflict.
+- From release validation:
+  - `BoardingSecurityTeamWorkspace.test.tsx` "shows server counters…" asserts
+    before the location snapshot loads (it failed once under load; unchanged
+    here).
+  - `test-pc09-wolf-agent-detector-http.mjs` never builds the detector, so it
+    has failed since `9b6ce5f02`, on `main` too.
+  - `test-pc09-composed-attack-http.mjs` reads `session.macawRepairs.revision`
+    before the ledger exists; its siblings read `?.revision ?? 0`.
+  - The Capybara and PC09 `fighter-build` proofs depend on attack dice: the
+    Capybara surviving attack 1, and two AEGIS fighters being lost. With the
+    #530 destroyed-ship gap, they failed 11 times across 0.5.96 and 0.5.97 (7
+    here). A seeded or forced outcome would make them repeatable.
+  - #617 live large text: decide whether WebKit's 3 px sideways scroll at
+    320 px is a real overflow or timing, with a static render.
+  - `proofs:affected` still misses the HTTP runners (#657).
+  - The lane records hold no written coordinator check for the boarding-lapse
+    delta `263ad37e3`…`2c505c11b` or the GM range section lane
+    `d69335db6`…`e3252fa59`. Several post-approval commits (`6d5b85214`,
+    `75b1f9e4a`, `7c86872ff`) were not re-checked. The release security review
+    covers these deltas.
 
 **Owner decisions** (recorded, not built):
 - #543: passphrase rotation, with the 0.5.96 security review N2's three test
@@ -581,10 +615,228 @@ gzip, recalibrate on the CI-host figure from the failing assertion, plus 1,500.
 
 ## Release validation
 
-Pending: the CI mirror, P637 and the S9 native record are running on the
-release head.
+Local only, on Node 22.12.0, with emulator row 1 from `emulators:configure -- auto`
+(PC11 on slot 9). Heavy suites and natives ran one at a time, each started below
+a 1-minute load of 8, with the release's heavy-slot locks. The machine was not
+idle: two 0.5.98 lanes ran light checks (type checks and focused tests) and
+Spotlight indexing ran, so the load reached 13 to 18 at times; the gate held
+runs until it fell, and every native run started below 7.6.
+
+**CI mirror (`verify` steps).** Steps 3–16 ran on `30cb11e0c`, steps 17–34 on
+`94c13e665` and steps 35–38 on `83b2fb907`. After `30cb11e0c` the application
+code did not change: only `d2584a61b` (one CI cohort line), docs, the render
+baseline and, in `d70c4b5b6`, one native runner. Every step passed except four:
+- **The CI handoff contract** failed 2 of 84 tests. The main merge `04c7a626c`
+  dropped the harness lane's `scripts/vite-cache-server.test.mjs` line from the
+  local CI cohort while resolving the fingerprint conflict. `d2584a61b`
+  restores it, and the contract then passed 84/84.
+- **Unit, run 1** failed 1 of 5041: `BoardingSecurityTeamWorkspace.test.tsx`,
+  "shows server counters…", asserted a counter while the region still read
+  "Loading current server location snapshot…", as the load rose from 5.4 to 8.5.
+  The file is unchanged in this release. It passed 5/5 alone, and the full rerun
+  on `83b2fb907` passed 5041/5041 at a load of 2.1. Not edited; flagged under
+  Follow-ups.
+- **P637 gzip** measured 501,511 bytes against v27's ceiling of 500,060. It is
+  calibrated in v28 (above), and P637 passes on v28.
+- **The PC11 live base contract** was first invoked at a wrong path, a local
+  wrapper error. At `scripts/qualification/pc11-live-base-contract.test.mjs`
+  it passed 20/20.
+
+The results:
+- the contract suites: typography release gate 14/14, proof preflight, PT2A
+  22/22, branch cleanup 39/39, deploy batching 32/32, CI handoff 84/84,
+  automerge 108/108 and tooling 65/65;
+- `roadmap:check`, prompt tracker 68/68, `coordination:docs`, the threat model
+  (9/9; 8 threats mapped to 12 controls), `ci:fingerprint` (`37f18f94…`,
+  unchanged) and copy consistency;
+- lint (0 errors, 24 existing warnings);
+- unit 5041/5041 (the rerun), Functions 7090/7090 and rules 245/245;
+- the casting build, the built site-access gate and font consistency 69/69;
+- Red Alert 1/1, PT2A browser 12/12, the typography browser gate (56 PC01
+  cases, 7 surfaces, 8 Voyage metadata renders, 4 viewports, normal and reduced
+  motion), cycle briefing (6 renders, 2 held 200% checks, 6 GM sign-in checks)
+  and site access 10/10;
+- console large text 178/178 ("WebKit: 58 ran, 0 skipped"; no
+  `large-text-panels-vite-*` folder leaked), console notices 1/1, and the
+  ticker browser gate (759 s, 24 smoke cases, both lifecycle proofs, Stand Down
+  two passes);
+- the bundle size check, the Functions build and artifact, PC10.1 emulator 1/1,
+  1/1 and 3/3, `git diff --check`, and the PC11 live base contract 20/20.
+
+The station reselect browser check (`npm run test:station-reselect:browser`),
+which `ci.yml` does not run and #617 changed, passed 1/1 on `83b2fb907`.
+
+**P637.** On `83b2fb907`, built with `VITE_CASTING_ENABLED=1`: landing gzip
+501,511 bytes, which passes the v28 ceiling of 503,484; raw 1,844,724 bytes
+(5,734 clear of 1,850,458); 35 chunks, the largest 345,924. Local p95 figures:
+- landing 155.91 ms;
+- route 128.62 ms;
+- DRADIS 34.3 ms;
+- attack 34.9 ms;
+- mission hand 33.9 ms;
+- mobile frame 16.8 ms, with 0 long frames.
+
+**S9 native record.** Runs are unseeded. Each runner recorded its head as its
+source, and every run started on a clean tree. The always-run set, the brief's
+"also rerun" list and the first part of the `proofs:affected` list ran on
+`83b2fb907`. From the PC10.3 projection reconnect runner onward, runs used
+`d70c4b5b6`, which changes only the PC10.3 attack reconnect runner. Raw logs
+are in the session notes (`validation-logs/s9/`).
+
+`proofs:affected` lists 53 runners. 47 ran here: 42 in its own list, plus 5
+that are also in the always-run set. The other 6 are waived below. The 16 HTTP
+and browser runners that it does not list (#657) were added by hand, as were
+the seven HTTP runners in the always-run set.
+
+| Runner | Result | Time | Notes |
+|---|---|---|---|
+| PC07 unavailable EO and Press (`test-pc07-unavailable-eo-press-http.mjs`) | pass | 128 s | — |
+| PC08 boarding carryover | pass | 73 s | — |
+| PC09 positive (ordinary return rebuild) | pass on the second run | 233 s | 24/24 checks; run 1 was dice, below |
+| #666 release on clear (`test-666-player-release-on-clear.emulator.mjs`) | pass | 100 s | Chromium: the player left the hold 50 ms after the server's clear; WebKit 2336: 68 ms (126 ms after the press) |
+| PC11 launch (slot 9) | pass on the third invocation | 91 s | `PC11_THREE_ACTOR_TRADE_PHILIA_PASS`; cleanup left no errors or open ports. The first two were local invocation errors, below |
+| PC07 clock (`test-pc07-clock-http.mjs`) | pass | 23 s | — |
+| Split Wolf attack | pass | 119 s | — |
+| PC08 composed attack | pass | 158 s | — |
+| PC08 DRADIS shuttle airspace (with 0.5.96's fixed runner `9418ac3bb`) | pass | 465 s | first run |
+| Command receipt (runs the three `functions/src/*.emulator.test.ts` files) | pass | 47 s | 3 files, 109 tests |
+| Base game (`test-pc10-7-base-game`) | pass | 2607 s | session `IFUxiPluJHG4UJgYX6ed`, debrief reached and closed; no fleet split at the cycle 2 election, so the split branch did not run |
+| Capybara, STAYS | pass on the second run | 2041 s | session `bcwGaFcDtuZUIQwmWYa6`, `capybaraStays: true`, debrief reached (success cycle 5, 6 attempts, 0 heartbeat failures); one Wolf attack |
+| **Capybara, default** | **failed twice (dice); stopped** | 718 s, 716 s | the Capybara was destroyed in attack 1 both times; below |
+| PC09 aftermath branches | seven branches pass; **`fighter-build` failed twice (dice); stopped** | 184 s; 180 s, 61 s | below |
+| 40 `proofs:affected` runners | pass | 11–707 s | 623 contention; GM facilitator responsibility; GM P.D.F. news relays; PC05 jump concurrency; PC06 fleet groups, Gorgoneion support, jump system, maintenance refuel, mission transaction, scout taxi, Starlight refuel, voyage host sync, voyage maintenance and demo; PC07 maintenance matrix; PC09 authenticated recovery; PC10.1 explorer discovery and scientist proof; PC10.2 attack scrap, Boa reclamation and wing mission; PC10.3 all-player disconnect, mission privacy, mission reconnect, projection reconnect, reconnect, role reassignment, stale actions and station loss; PC10.5 attack unheld craft and station; PC10.6 nebula and Ring v1; PC10.7 base sparse, Battle Sheet Admiral and craft; PC10.8 Capybara isolation and sparse; ticker live short landscape; the casting Firestore boundary (3/3) |
+| PC10.3 attack reconnect | pass with the fixed runner (`d70c4b5b6`) | 89 s | the unmodified runner fails on every run since `9389473df`; below |
+| **#617 live large text** | **failed twice (timing at 320 px); stopped** | 71 s, 64 s | below |
+| 14 HTTP runners | pass | 16–149 s | PC07 split, airspace, full attack, scene layout, briefing layout, briefing recovery layout and normal UI; PC08 union shuttle proof; PC09 crisis election, DRADIS recovery, threats, Voyage hooks (6 checks) and P station producer auth; PC10.3 private audiences |
+| **PC09 composed attack** | **failed twice; stopped** | 275 s, 248 s | run 1 a runner bug on a dice branch, run 2 dice; below |
+| **PC09 Wolf Agent Detector** (`test-pc09-wolf-agent-detector-http.mjs`) | **fails; stale since October, also on `main`** | 27 s | below |
+
+**Failed runs and their diagnoses.** No failure points to a product defect in
+this release. One runner changed, test only (`d70c4b5b6`). Its independent "not
+a weakening" review is pending. As the brief directs, each dice or timing
+failure got one rerun. Four that failed again are **stopped and reported, not
+run a third time**: Capybara default, PC09 aftermath `fighter-build`, #617 live
+large text and PC09 composed attack.
+- **PC09 positive, run 1 (199 s): dice.** Attack 1 destroyed the Refinery 124.
+  At cycle 3 the server refused the host maintenance: "Flee the destroyed ship
+  before taking another ship action." That refusal is correct. The runner does
+  not yet skip a destroyed host's crew (the #530 destroyed-ship runner gap).
+  13 checks passed before the stop. Run 2 passed 24/24.
+- **PC11 launch, runs 1 and 2: invocation.** The launcher requires a project
+  id matching `demo-pc11-…` and a new evidence directory whose path starts with
+  `/tmp/`. The local wrapper first gave another project id, then a
+  `/private/tmp` path. With both corrected, it passed.
+- **PC09 aftermath branches, run 1 (180 s): dice.** "fighter-build: needs 2
+  authentic open capacity slots before advancing; found 0". Open slots come
+  only from AEGIS fighters the attack destroys. As in 0.5.95 and 0.5.96, the
+  runner was split:
+  - the seven other branches passed in one run (184 s);
+  - `fighter-build` alone failed again (61 s): "found 1".
+  - No release commit changes fighter counts or capacity
+    (`functions/src/fighterWings.ts` and both runner files are unchanged since
+    `45feeba39`). **Stopped; `fighter-build` has no native pass in this
+    release.**
+- **Capybara default, runs 1 and 2 (718 s, 716 s): dice.** Each run reached
+  C4A.1, the cycle 1 maintenance and production, C4B.1 (Macaw dismantling),
+  C4B.2 (Boa recycling and reclamation choice) and the C4B.4 mission. Attack 1
+  then destroyed the Capybara (8 and 12 damage). The runner stops by design:
+  "The Capybara was destroyed in attack 1 (a genuine combat outcome)".
+  - STAYS run 1 (719 s) ended the same way (9 damage), and its rerun passed.
+  - Across the three destroyed runs, 13 of the 45 targeting dice read 7 (the
+    Capybara's face) against about 6.4 expected. Every die's final value equals
+    its first; no Commander reroll changed a target.
+  - Over all seven faces the spread is not significant (chi-square about 10.2
+    on 6 degrees of freedom, p about 0.12).
+  - No release commit changes targeting or damage resolution.
+  - **Stopped; the default variant has no native pass in this release.**
+- **#617 live large text, runs 1 and 2 (71 s, 64 s): timing at 320 px.**
+  - Run 1: WebKit reported "the page scrolls 3px sideways" for the grievance
+    form and the candidate panel; Chromium passed.
+  - Run 2: WebKit passed, and Chromium failed taking its screenshot with
+    "Element is not attached to the DOM": the panel re-rendered while
+    Playwright waited for it to settle.
+  - 0.5.96 recorded the same kind of failure for this runner: one result on
+    each engine, live-session timing at 320 px, and both passed on rerun.
+  - The CI mirror's console large text gate passed 178/178 with WebKit
+    included.
+  - This release changes `src/index.css` (240 lines, the #617 lanes). So a real
+    3 px overflow at 320 px in WebKit cannot be ruled out from these two runs
+    alone. **Stopped; #617 has no passing live run in this release.**
+- **PC10.3 attack reconnect: a stale runner, fixed in the runner.**
+  - `9389473df` (#617, Wolf attack local times) shows each committed result's
+    time as the reader's clock time inside `<time dateTime={serverTime}>`.
+  - The runner compared the visible text with the raw ISO `serverTime`. It
+    read `13:27:27` against `2026-12-05T18:27:27.054Z`, so it fails on every
+    run with that commit.
+  - `d70c4b5b6` compares each result's `dateTime` with the stored `serverTime`
+    exactly, in the same order. It also checks that the visible text is
+    "Committed " plus the page's own `toLocaleTimeString()` of that instant.
+  - The count check and every other assertion are unchanged. The fixed runner
+    passed (89 s).
+  - The independent "not a weakening" review is pending.
+- **PC09 composed attack, runs 1 and 2 (275 s, 248 s).**
+  - Run 1: the attack damaged the AEGIS construction bay, so the runner took
+    its Macaw repair branch. There it reads `session.macawRepairs.revision`,
+    but the ledger is written only on first use, so the run stopped on a
+    `TypeError`.
+  - The sibling runners read `?.revision ?? 0`. Neither the runner nor the
+    ledger changed in this release; the branch runs only on that damage.
+  - Run 2 did not take that branch. It stopped on `fighter-build` dice:
+    "found 1".
+  - Run 2 also logged two `resumeSession` calls that timed out on the
+    emulator's transaction lock after 20 s. The runner carried on past them,
+    and they are not its failure.
+  - **Stopped; composed attack has no native pass in this release.** The
+    runner's `macawRepairs` read is a follow-up.
+- **PC09 Wolf Agent Detector: stale on `main`.** The server refuses the first
+  test with "Build the Wolf Agent Detector before use." (400).
+  - That precondition came with `9b6ce5f02` (2026-10-16). The runner was last
+    changed on 2026-10-04 and never builds the detector.
+  - The unmodified runner fails the same way on the 0.5.96 base `45feeba39`
+    (124 s, run from a temporary worktree, since removed).
+  - Not a 0.5.97 regression; the runner needs a build step (a follow-up). The
+    #666 lane listed it for rerun only because the briefing clear touches
+    every HTTP runner.
+
+**Waivers.**
+- The three `functions/src/*.emulator.test.ts` files: run by the command
+  receipt runner above (3 files, 109 tests).
+- PC10.1 candidate discovery, fieldwork reload and scientist fieldwork:
+  covered by the CI mirror's `test:pc10-1:emulator` step (1/1, 1/1 and 3/3) on
+  `83b2fb907`.
+- The seven `prompt-596-*-render.mjs` and `prompt-645-*-render.mjs` scripts:
+  lane review harnesses, not native runners; the lanes' reviews ran them on
+  their approved heads.
+- `console-large-text.browser.test.mjs`, `console-notices.browser.test.mjs`,
+  `vite-cache-server.test.mjs` and `local-ci-handoff.mjs` and its test: covered
+  by the CI mirror (178/178, 1/1, the tooling contracts and 84/84);
+  `station-reselect-notice.browser.test.mjs`: run directly, 1/1.
+- `.github/workflows/ci.yml`, `package.json`, the lockfile and
+  `vitest.config.ts`: covered by the CI mirror.
+- HTTP runners whose callables this release does not change (the executive
+  workspace, deduction prelude, tour session recovery, navigation and member
+  history runners): not run.
+- The 36 writes and 51 client files `proofs:affected` could not trace: judged
+  by hand. Every native runner that can reach them ran above.
 
 ## Proof gaps
 
 - **Local only.** Exact-commit GitHub CI, the deployment and live-site gameplay
   are not verified here.
+- **Stopped native runs.** Four runners failed their one rerun and were stopped
+  as the brief directs. They have no native pass in this release:
+  - Capybara default (dice);
+  - PC09 aftermath `fighter-build` (dice);
+  - #617 live large text (timing at 320 px);
+  - PC09 composed attack (a dice branch, then dice).
+  The coordinator decides whether to rerun them or accept them as gaps.
+- **PC10.3 attack reconnect.** Passed only with the fixed runner `d70c4b5b6`;
+  its "not a weakening" review is pending.
+- **PC09 Wolf Agent Detector.** Its runner has been stale since `9b6ce5f02` and
+  fails on `main` too, so the detector has no native HTTP proof.
+- **Base game.** No fleet split at the cycle 2 election, so its split branch
+  did not run.
+- **Capybara STAYS.** The passing run had one Wolf attack.
+- **#666.** Checked with headless Chromium and WebKit 2336 on emulators; no
+  physical phone or iOS run.
+- **#596.** The PC07 destroyed-host branch has not run natively.
