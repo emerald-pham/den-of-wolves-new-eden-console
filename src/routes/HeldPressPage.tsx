@@ -30,7 +30,7 @@ export function HeldPressCard() {
  */
 export default function HeldPressPage({ sessionName }: { readonly sessionName: string }) {
   return (
-    <main className="session-mode">
+    <main className="session-mode held-press">
       <div className="session-mode__panel cic-frame">
         <Link className="session-mode__back cic-text-button" to="/console">
           Back to stations

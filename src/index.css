@@ -1632,6 +1632,27 @@ body {
   border-style: dashed;
 }
 
+/* A held card shrinks with its panel; a word longer than a 320px phone at 200% text wraps inside the card
+   rather than overhanging the panel (issue 645, review N8). */
+.role-card--held {
+  min-width: 0;
+}
+
+.role-card--held > span {
+  overflow-wrap: anywhere;
+}
+
+/* The held Press page gives its card the width at 200% text on a phone, as the escape screen does: its gutters
+   and panel padding stop at their default-text size (issue 645, review N8). */
+.session-mode.held-press {
+  padding-inline: clamp(min(1rem, 16px), 5vw, 3rem);
+}
+
+.session-mode.held-press .session-mode__panel {
+  min-width: 0;
+  padding: clamp(min(1.25rem, 20px), 4vw, 2.25rem);
+}
+
 .role-card--held .role-card__name {
   color: var(--muted);
 }
@@ -5719,7 +5740,9 @@ body {
 
 @media (max-width: 60rem) {
   .ship-role-select .session-mode__panel {
-    grid-template-columns: 1fr;
+    /* One column no wider than the panel: at 200% text on a 320px phone the role cards' minimum no longer
+       widens it, so the header stays inside the panel (issue 645, review N8). */
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .ship-role-select__intro {
