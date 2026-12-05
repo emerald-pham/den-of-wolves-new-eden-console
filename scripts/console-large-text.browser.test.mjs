@@ -5158,6 +5158,39 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// #672 (0.5.97, P.D.F. relay review N8): with 200% text on a phone the facilitator's P.D.F. news
+// relay record set each relay's time label (24px) larger than the relay it labels (19.2px), which
+// inverts the record's hierarchy. The time label is never larger than its relay text, and at the
+// default text size the record keeps its 12px label and 14px text.
+const RELAY_RECORD = [{requestId: 'relay-1', actorRoleId: 'refinery-124-pdf-colonel', groupId: 'fleet-2', cycle: 4,
+  text: 'Raiders sighted near the refinery.', handedToPress: true, createdAt: '2026-01-01T00:04:00.000Z'}];
+const RELAY_RECORD_READY = {match: ['The relay record is unavailable'], index: 0, value: RELAY_RECORD};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, each P.D.F. relay's time label is no larger than its text on phones and desktops at default and 200% text (#672)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[{width: 320, height: 740}, '16px'], [{width: 320, height: 740}, '32px'],
+        [PHONE, '32px'], [SHORT_LANDSCAPE, '32px'], [DESKTOP, '32px']]) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(GM_CONSOLE, viewport, async (page) => {
+          await applyLiveState(page, {states: [RELAY_RECORD_READY]});
+          const entry = page.locator('.pdf-news-relay-log__list li').first();
+          try { await entry.waitFor({state: 'visible', timeout: 10_000}); } catch { problems.push(`${at}: no relay is listed`); return; }
+          await entry.scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/pdf-relay-record-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const sizes = await entry.evaluate((item) => ({time: parseFloat(getComputedStyle(item.querySelector('time')).fontSize),
+            text: parseFloat(getComputedStyle(item.querySelector('span')).fontSize)}));
+          if (sizes.time > sizes.text + 0.05) problems.push(`${at}: the time label is ${sizes.time}px, larger than the ${sizes.text}px relay text`);
+          if (rootFontSize === '16px' && (sizes.time !== 12 || sizes.text !== 14)) {
+            problems.push(`${at}: at the default text size the time label is ${sizes.time}px and the text ${sizes.text}px, not 12px and 14px`);
+          }
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // The real app shell from the Vite dev server, for scenes whose server data reaches the console by
 // a listener the built app cannot be given offline (#617, 0.5.97). The session is put through the
 // client's own reconciliation, as the #645 plot-views harness does; the fleet plot is served
