@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import AwayMissionLifecyclePanel, { type AwayMissionLifecyclePanelProps } from './AwayMissionLifecyclePanel';
 import { createAwayMissionLifecycleActions } from '@/lib/awayMissionLifecycleService';
+import { useSessionStore } from '@/store/useSessionStore';
 
 const basePublicMission = {
   missionId: 'mission-1',
@@ -337,4 +338,33 @@ it('shows a resolved Boa reclamation task with its one-Scrap replacement reward 
   const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
   const boaTask = within(panel).getByRole('heading', { name: 'D-1' }).closest('article')!;
   expect(within(boaTask as HTMLElement).getByText('Reward // scrap 1')).toBeVisible();
+});
+
+// #645: the mission header names its part of the fleet for its reader, never by the
+// internal group id. A member reads only their own part by its ships; the facilitator
+// reads any part by its ships.
+describe('the away mission part of the fleet (#645)', () => {
+  const split = { id: 's1', activeVesselIds: ['aegis', 'dione', 'shepherd'], fleetPartitionRevision: 1 };
+  it('names a member\'s own part by its ships, without the group id or "fleet group"', () => {
+    useSessionStore.setState({
+      session: { ...split, memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis', 'dione'], craftIds: [] } } as never,
+      me: { uid: 'bob', sessionId: 's1', role: 'player', fleetGroupId: 'fleet-1' } as never });
+    try {
+      renderPanel();
+      const header = screen.getByRole('heading', { name: 'Away mission // mission-1' }).parentElement!;
+      expect(header).toHaveTextContent('Your part of the fleet: AEGIS and Dione // mission leader alice // system D');
+      expect(header).not.toHaveTextContent(/fleet-\d|fleet group/i);
+    } finally { useSessionStore.getState().reset(); }
+  });
+  it('names the part by its ships for the facilitator', () => {
+    useSessionStore.setState({
+      session: { ...split, shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' } } as never,
+      me: { uid: 'gm', sessionId: 's1', role: 'gm', fleetGroupId: 'fleet-2' } as never });
+    try {
+      renderPanel({ actorUid: 'gm', isGm: true, privateState: null });
+      const header = screen.getByRole('heading', { name: 'Away mission // mission-1' }).parentElement!;
+      expect(header).toHaveTextContent('Part with AEGIS and Dione // mission leader alice // system D');
+      expect(header).not.toHaveTextContent(/fleet-\d/i);
+    } finally { useSessionStore.getState().reset(); }
+  });
 });
