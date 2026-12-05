@@ -6877,10 +6877,12 @@ body {
     scroll-padding-top: calc(max(0.75em, env(safe-area-inset-top)) + 3em + 0.5em);
   }
 
-  /* Here the header scrolls away, so the brief's Back control needs no margin to clear it:
-     with enlarged text that margin and the control no longer fit below the ticker, and
-     focus left the control cut off at the bottom of the view (ticket 617). */
-  html:has(.app-top-flow:not(:empty)) .role-brief-screen .session-mode__back {
+  /* Here the header scrolls away, so a Back control needs no margin to clear it: with
+     enlarged text that margin and the control no longer fit below the ticker, and focus
+     left the control cut off at the bottom of the view (ticket 617: the brief, then every
+     Back control). scroll-padding-top above still keeps it below the ticker. */
+  html:has(.app-top-flow:not(:empty)) :is(.ship-console__back, .session-mode__back),
+  html:has(.ship-console--gameplay) .ship-console__back {
     scroll-margin-block-start: 0;
   }
 
