@@ -481,7 +481,7 @@ it('refuses a Philia repair from a Dione Engineer console a scout taxi carried i
 });
 
 // #645 (from #647): the repair checks the holder's own part of a split fleet directly, for the
-// Dione Engineer console and for the ship the Philia is docked with.
+// Dione Engineer console and for the Philia's docked host ship.
 describe('a Philia repair checks the holder\'s own part of a split fleet (#645)', () => {
   const SHUTTLE_AWAY = 'Your shuttle is docked with another part of the fleet. Its repairs wait until the fleet rejoins.';
   function splitFleet(dockShipId: string, holderGroupId: string, parts: readonly (Fields | FleetGroupRecord)[]): void {
