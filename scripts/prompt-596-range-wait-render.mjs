@@ -29,6 +29,10 @@
 //      both facilitators read "Boarding waiting for the AEGIS reroll" while the
 //      EO is at the Battle Sheet, after Settings > Release role, and offline;
 //      after the sweep the reroll is recorded unavailable and the attack resolves.
+//      Both facilitators then read "AEGIS boarding reroll unavailable; the
+//      Executive Officer lost their fleet link before choosing it" in "Boarding
+//      choices lost to a lapse", and the EO reads it in their own attack status
+//      once their browser finds the backend again (#596 review S3).
 //
 // Each view is checked at narrow phone (320x740), wide desktop (1440x900) and
 // short landscape (844x390), each at default and 200% root text, for overflow,
@@ -93,6 +97,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   const HELD = 'section[aria-label="Range held for an absent operator"]';
   const RELEASE = 'section[aria-label="Range release"]';
   const REROLL = 'section[aria-label="Boarding waiting for the AEGIS reroll"]';
+  const LAPSED = 'section[aria-label="Boarding choices lost to a lapse"]';
+  const LAPSE_LINE = 'AEGIS boarding reroll unavailable; the Executive Officer lost their fleet link before choosing it';
   const HELD_SWEEP = 'If they stay offline, the server releases their seat within about a minute, and Release range ' +
     'then opens here.';
   const REROLL_SWEEP = 'If they stay offline, the server releases their seat within about a minute, records the AEGIS ' +
@@ -648,6 +654,29 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
           check('rerollRecordedUnavailableAfterSweep', resolved &&
             audit?.boardingRerollAvailability?.aegis?.status === 'unavailable',
             { availability: audit?.boardingRerollAvailability ?? null, status: (await cDriver.stateRef.get()).get('status') });
+          // #596 review S3: the table reads the reroll lost to the lapse, in the GM console and the member view.
+          for (const engine of ['chromium', 'webkit']) {
+            const gmPage = cGm[engine].page;
+            if (check(`lapseLineOnGmConsole-${engine}`, await soonOnPage(gmPage, async () => (await gmPage.locator(LAPSED)
+              .filter({ hasText: LAPSE_LINE }).count()) > 0, 60_000),
+            await gmPage.locator(LAPSED).first().innerText().catch(() => null))) {
+              await sweep(gmPage, { engine, view: 'gm-boarding-lapse-line', selector: LAPSED });
+            } else {
+              await gmPage.screenshot({ path: join(directory, `missed-gm-boarding-lapse-line-${engine}.png`) });
+            }
+          }
+          await eoC.heal();
+          await eoC.page.goto(`${app.url}/#/ships/aegis/roles/executive-officer`);
+          if (check('lapseLineOnMemberAttackStatus-chromium', await soonOnPage(eoC.page, async () =>
+            (await eoC.page.locator(STATUS).filter({ hasText: LAPSE_LINE }).count()) > 0, 120_000),
+          await eoC.page.locator(STATUS).first().innerText().catch(() => null))) {
+            await sweep(eoC.page, { engine: 'chromium', view: 'member-boarding-lapse-line', selector: STATUS });
+            // The member route keeps its visible link back to the ship's role list.
+            const back = eoC.page.getByRole('link', { name: /View ship consoles|Change role/ }).first();
+            check('memberRouteBackToRoles', await back.isVisible().catch(() => false));
+          } else {
+            await eoC.page.screenshot({ path: join(directory, 'missed-member-boarding-lapse-line-chromium.png') });
+          }
         }
         evidence.browserErrors = { ...(evidence.browserErrors ?? {}), [`c${attempt}-eo`]: eoC.errors,
           [`c${attempt}-gm-chromium`]: cGm.chromium.errors, [`c${attempt}-gm-webkit`]: cGm.webkit.errors };

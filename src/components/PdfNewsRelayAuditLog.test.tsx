@@ -11,6 +11,7 @@ it('shows the facilitator each P.D.F. relay with its time, Colonel role, group, 
   const view = render(<PdfNewsRelayAuditLog sessionId="s1" subscribe={subscribe} />);
 
   const log = screen.getByRole('region', { name: 'P.D.F. news relay record' });
+  act(() => push([]));
   expect(within(log).getByText('No P.D.F. Colonel relay has been sent.')).toBeVisible();
   act(() => push([{ requestId: 'relay-1', actorRoleId: 'refinery-124-pdf-colonel', groupId: 'fleet-2', cycle: 4,
     text: 'Raiders sighted near the refinery.', handedToPress: true, createdAt: '2026-11-05T20:00:00.000Z' }]));
@@ -78,4 +79,18 @@ it('retries a record the facilitator is not entitled to at most once per accepte
   act(() => useSessionStore.setState((state) => ({ me: { ...state.me!, connectionGeneration: 3 } as never })));
   expect(attempts).toEqual(['s1', 's1']);
   expect(screen.getByRole('status')).toHaveTextContent(/unavailable/i);
+});
+
+it('says the relay record is still loading, not that no relay was sent, until the record arrives (#672 N3)', () => {
+  let push: (audits: readonly PdfNewsRelayAudit[] | null) => void = () => undefined;
+  const subscribe = (_sessionId: string, onAudits: typeof push) => { push = onAudits; return () => undefined; };
+  render(<PdfNewsRelayAuditLog sessionId="s1" subscribe={subscribe} />);
+
+  const log = screen.getByRole('region', { name: 'P.D.F. news relay record' });
+  expect(within(log).queryByText('No P.D.F. Colonel relay has been sent.')).not.toBeInTheDocument();
+  expect(within(log).getByRole('status')).toHaveTextContent('Checking the relay record…');
+
+  act(() => push([]));
+  expect(within(log).getByText('No P.D.F. Colonel relay has been sent.')).toBeVisible();
+  expect(within(log).queryByText('Checking the relay record…')).not.toBeInTheDocument();
 });

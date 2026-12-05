@@ -5020,3 +5020,354 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(failures, [], `Dialogs at the default text size on phones:\n${failures.join('\n')}`);
     });
 }
+
+// #617 (0.5.97, from the #645 plot-views review O1): at 320 px with 200% text the app header's
+// session readouts were wider than the phone and the header right-aligns them, so the session
+// code started off the left edge (x = -51 in Chromium, -56 in WebKit). Each header readout and
+// control stays on screen on phones and in short landscape, at default and 200% text.
+const HEADER_PLAYER = {name: 'header-player', route: '/console', ready: '.session-badge__code',
+  state: (() => { const state = preparedSession('admiral'); state.session.joinCode = '4821'; return state; })()};
+const SHORT_LANDSCAPE = {width: 844, height: 390};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones and in short landscape at default and 200% text, the app header's session code and readouts stay on screen (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [{width: 320, height: 740}, PHONE, SHORT_LANDSCAPE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withConsolePage(HEADER_PLAYER, viewport, async (page) => {
+            await page.evaluate(() => scrollTo(0, 0));
+            await page.screenshot({path: `${EVIDENCE}/header-readouts-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+            const off = await page.evaluate(() => [...document.querySelectorAll(
+              '.app-header > *, .app-header .session-readouts > *, .app-header .session-badge__code')]
+              .filter((element) => element.getBoundingClientRect().width > 2)
+              .map((element) => ({element, box: element.getBoundingClientRect()}))
+              .filter(({box}) => box.left < -0.5 || box.right > innerWidth + 0.5)
+              .map(({element, box}) => `${String(element.className).split(' ')[0] || element.tagName.toLowerCase()} "${
+                (element.getAttribute('aria-label') ?? element.textContent).trim().slice(0, 24)}" spans ${Math.round(box.left)}-${Math.round(box.right)}px`));
+            problems.push(...off.map((problem) => `${at}: ${problem}`));
+          }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.97, from the #596 range-wait lane): at 320 px with 200% text the Wing Commander's
+// Flight group page was 105 px wider than its console in Chromium: the Fighter Wing exchange's
+// labels kept a 10rem minimum, which set the craft column, so the Starlight craft card and the
+// fighter wing cards ran past the console's edge and were cut off there. Every craft card and
+// the exchange stay inside the console, keep whole words and show each exchange choice in full.
+const WING_COMMANDER_PAGE = {name: 'wing-commander-flight', route: '/ships/aegis/roles/wing-commander',
+  ready: '.aegis-craft--starlight', state: (() => {
+    const state = preparedSession('wing-commander');
+    state.session.activeRoleIds = ['admiral', 'wing-commander', 'shepherd-scientist'];
+    state.session.activeVesselIds = ['aegis', 'shepherd'];
+    state.lastRoute = '/ships/aegis/roles/wing-commander';
+    return state;
+  })()};
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the Wing Commander's craft cards and Fighter Wing exchange stay inside the console (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[{width: 320, height: 740}, '16px'], [{width: 320, height: 740}, '32px'], [PHONE, '32px']]) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(WING_COMMANDER_PAGE, viewport, async (page) => {
+          await page.locator('.aegis-craft--starlight').scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/wing-commander-flight-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const outside = await page.evaluate(() => {
+            const workspace = document.querySelector('.ship-console .console-workspace').getBoundingClientRect();
+            const grid = document.querySelector('.aegis-craft-grid');
+            return [...grid.children, ...grid.querySelectorAll('*')]
+              .map((element) => ({element, box: element.getBoundingClientRect()}))
+              .filter(({box}) => box.width > 2 && (box.left < workspace.left - 0.5 || box.right > workspace.right + 0.5))
+              .map(({element, box}) => `${element.tagName.toLowerCase()}.${String(element.className).split(' ')[0]} "${
+                element.textContent.trim().replace(/\s+/g, ' ').slice(0, 28)}" spans ${Math.round(box.left)}-${Math.round(box.right)}px, outside the console (${Math.round(workspace.left)}-${Math.round(workspace.right)}px)`)
+              .slice(0, 8);
+          });
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          problems.push(...[...outside,
+            ...truncatedChoices(await measureSelectChoices(page, {allOptions: true, selects: '.aegis-wing-exchange select'})),
+            ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.aegis-craft-grid')).map(shownSplit)]
+            .map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.97, from the #671 brief re-listen lane): on Roles at 844x390 and 390x844 the pinned
+// airspace banner floated over the page. Scrolled, the fleet panel at the top of Roles (and the
+// header behind it) showed in the strip above the banner and beside it, so its text ran past the
+// banner's edges. Scrolled to any depth, the band from the top of the screen to the banner's
+// lower edge shows only the banner, across the full width.
+const ROLES_FLEET_PANEL = {name: 'roles-fleet-panel', route: '/console', state: liveSession('admiral'), ready: '.app-header'};
+
+async function bannerBandProblems(page) {
+  return page.evaluate(async () => {
+    const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const panel = document.querySelector('.fleet-group-workspace');
+    if (!panel) return ['the fleet panel is not shown on Roles'];
+    const panelTop = panel.getBoundingClientRect().top + scrollY;
+    const problems = [];
+    for (const depth of [0, 0.25, 0.5]) {
+      scrollTo(0, panelTop + depth * panel.getBoundingClientRect().height);
+      await frame();
+      const banner = document.querySelector('.fleet-broadcast');
+      const band = banner.getBoundingClientRect();
+      if (getComputedStyle(banner).position !== 'fixed') return [`the airspace banner is ${getComputedStyle(banner).position}, not pinned`];
+      const shown = new Set();
+      for (let y = 1; y < band.bottom - 1; y += 3) {
+        for (let x = 1; x < innerWidth - 1; x += 6) {
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || banner.contains(hit) || !hit.closest('.app-top-flow, main, .app-header')) continue;
+          shown.add(`${hit.tagName.toLowerCase()}${hit.className ? `.${String(hit.className).trim().split(/\s+/)[0]}` : ''}`);
+        }
+      }
+      if (shown.size > 0) {
+        problems.push(`scrolled ${Math.round(scrollY)}px, the band above the banner's lower edge (${Math.round(band.bottom)}px) shows ${[...shown].slice(0, 6).join(', ')}`);
+      }
+    }
+    scrollTo(0, 0);
+    return problems;
+  });
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on Roles at 390x844, 320x740 and 844x390, at default and 200% text, scrolled content never shows around the pinned airspace banner (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[PHONE, '16px'], [PHONE, '32px'], [{width: 320, height: 740}, '32px'],
+        [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']]) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(ROLES_FLEET_PANEL, viewport, async (page) => {
+          await applyLiveState(page, {});
+          await page.locator('.fleet-group-workspace').waitFor({state: 'visible', timeout: 10_000});
+          problems.push(...(await bannerBandProblems(page)).map((problem) => `${at}: ${problem}`));
+          await page.evaluate(() => {
+            const panel = document.querySelector('.fleet-group-workspace');
+            scrollTo(0, panel.getBoundingClientRect().top + scrollY + panel.getBoundingClientRect().height / 4);
+          });
+          await page.screenshot({path: `${EVIDENCE}/roles-banner-band-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #672 (0.5.97, P.D.F. relay review N8): with 200% text on a phone the facilitator's P.D.F. news
+// relay record set each relay's time label (24px) larger than the relay it labels (19.2px), which
+// inverts the record's hierarchy. The time label is never larger than its relay text, and at the
+// default text size the record keeps its 12px label and 14px text.
+const RELAY_RECORD = [{requestId: 'relay-1', actorRoleId: 'refinery-124-pdf-colonel', groupId: 'fleet-2', cycle: 4,
+  text: 'Raiders sighted near the refinery.', handedToPress: true, createdAt: '2026-01-01T00:04:00.000Z'}];
+const RELAY_RECORD_READY = {match: ['The relay record is unavailable'], index: 0, value: RELAY_RECORD};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, each P.D.F. relay's time label is no larger than its text on phones and desktops at default and 200% text (#672)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[{width: 320, height: 740}, '16px'], [{width: 320, height: 740}, '32px'],
+        [PHONE, '32px'], [SHORT_LANDSCAPE, '32px'], [DESKTOP, '32px']]) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(GM_CONSOLE, viewport, async (page) => {
+          await applyLiveState(page, {states: [RELAY_RECORD_READY]});
+          const entry = page.locator('.pdf-news-relay-log__list li').first();
+          try { await entry.waitFor({state: 'visible', timeout: 10_000}); } catch { problems.push(`${at}: no relay is listed`); return; }
+          await entry.scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/pdf-relay-record-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const sizes = await entry.evaluate((item) => ({time: parseFloat(getComputedStyle(item.querySelector('time')).fontSize),
+            text: parseFloat(getComputedStyle(item.querySelector('span')).fontSize)}));
+          if (sizes.time > sizes.text + 0.05) problems.push(`${at}: the time label is ${sizes.time}px, larger than the ${sizes.text}px relay text`);
+          if (rootFontSize === '16px' && (sizes.time !== 12 || sizes.text !== 14)) {
+            problems.push(`${at}: at the default text size the time label is ${sizes.time}px and the text ${sizes.text}px, not 12px and 14px`);
+          }
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// The real app shell from the Vite dev server, for scenes whose server data reaches the console by
+// a listener the built app cannot be given offline (#617, 0.5.97). The session is put through the
+// client's own reconciliation, as the #645 plot-views harness does; the fleet plot is served
+// through the client's command transport; `attack` is the Wolf attack member view the DRADIS
+// listener would deliver. Everything off the dev server's origin is refused.
+async function withDevApp(run) {
+  return withViteCacheServer('large-text-app-vite-', {
+    configFile: resolve('vite.config.ts'), logLevel: 'error',
+    server: {host: '127.0.0.1', port: 0, strictPort: false, hmr: false},
+  }, async (devServer) => {
+    await devServer.listen();
+    return run(`http://127.0.0.1:${devServer.httpServer.address().port}`);
+  });
+}
+
+async function withDevAppPage(appUrl, scene, viewport, check, {rootFontSize, engine}) {
+  const context = await engine.newContext({viewport, deviceScaleFactor: 1, serviceWorkers: 'block', reducedMotion: 'reduce'});
+  try {
+    await context.addInitScript((size) => {
+      const now = Date.now();
+      localStorage.setItem('dow-new-eden-session', JSON.stringify({state: {}, version: 1}));
+      localStorage.setItem('dow-new-eden-session-waiver', JSON.stringify({acknowledgedAt: now, termsVersion: 'code-of-conduct-v1'}));
+      localStorage.setItem('dow-new-eden-motion-safety', JSON.stringify({choice: 'reduce', acknowledgedAt: now}));
+      const apply = () => { document.documentElement.style.fontSize = size; };
+      if (document.documentElement) apply();
+      else new MutationObserver((_, observer) => {
+        if (!document.documentElement) return;
+        apply();
+        observer.disconnect();
+      }).observe(document, {childList: true});
+    }, rootFontSize);
+    await context.route('**/*', (route) => new URL(route.request().url()).origin === appUrl
+      ? route.continue() : route.abort('internetdisconnected'));
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    await page.goto(`${appUrl}/`, {waitUntil: 'domcontentloaded'});
+    await page.locator('[data-motion]').first().waitFor({state: 'visible', timeout: 60_000});
+    await page.evaluate(async (fixture) => {
+      const {useSessionStore} = await import('/src/store/useSessionStore.ts');
+      const {callableCommandTransport} = await import('/src/lib/callableCommandTransport.ts');
+      const send = callableCommandTransport.call.bind(callableCommandTransport);
+      callableCommandTransport.call = async (callable, payload) => callable === 'readFleetGroupNavigation' && fixture.plot
+        ? structuredClone(fixture.plot) : send(callable, payload);
+      const {reconcileSession, initialClientSessionState} = await import('/src/lib/sessionReconciliation.ts');
+      let state = initialClientSessionState(fixture.header);
+      let context = {sessionId: fixture.header.id, playerUid: fixture.me.uid, gmInstanceId: undefined, me: fixture.me,
+        gmInstance: null, connection: 'connecting', sessionSnapshotFreshness: 'unknown'};
+      for (const event of [{type: 'header-snapshot', session: fixture.header}, {type: 'session-freshness', fresh: true},
+        {type: 'player', player: fixture.me}, {type: 'player-freshness', fresh: true},
+        {type: 'player-discovery', projection: fixture.discovery}]) {
+        const {next, signals} = reconcileSession(state, event, context);
+        state = next;
+        context = {...context, ...(signals.connection ? {connection: signals.connection} : {}),
+          ...(signals.sessionSnapshotFreshness ? {sessionSnapshotFreshness: signals.sessionSnapshotFreshness} : {})};
+      }
+      const reconciled = state.session;
+      // The DRADIS listener's reading, given to the mounted readout panel as its listener would.
+      const deliverAttack = () => {
+        const host = document.querySelector('.ship-plot__attack-readout');
+        const fiberKey = host && Object.keys(host).find((key) => key.startsWith('__reactFiber$'));
+        const panel = fiberKey && host[fiberKey].child;
+        if (!panel || typeof panel.type !== 'function') return;
+        let subscription; let reading;
+        for (let hook = panel.memoizedState; hook; hook = hook.next) {
+          const value = hook.memoizedState;
+          if (!subscription && Array.isArray(value) && value.length === 2 && value[0] && typeof value[0] === 'object' &&
+            'enabled' in value[0] && 'subscribe' in value[0]) subscription = value[0];
+          else if (subscription && !reading && hook.queue && 'lastRenderedState' in hook.queue) reading = hook;
+        }
+        if (subscription?.enabled && reading && reading.queue.lastRenderedState?.subscription !== subscription) {
+          reading.queue.dispatch({subscription, view: fixture.attack});
+        }
+      };
+      const apply = () => {
+        const store = useSessionStore.getState();
+        if (store.session !== reconciled) {
+          store.setIdentity(reconciled, fixture.me);
+          useSessionStore.setState({mode: 'console', gmInstance: null, gmAccessAuthenticatedAt: null});
+        }
+        if (store.connection !== 'live') store.setConnection('live');
+        if (store.sessionSnapshotFreshness !== 'server') store.setSessionSnapshotFreshness('server');
+        if (store.communicationError) store.setCommunicationError(null);
+        if (fixture.attack) deliverAttack();
+      };
+      apply();
+      window.__largeTextKeeper = setInterval(apply, 200);
+    }, scene.fixture);
+    await page.evaluate((route) => { window.location.hash = route; }, scene.route);
+    await page.locator(scene.ready).first().waitFor({state: 'visible', timeout: 30_000});
+    await page.evaluate(() => document.fonts.ready);
+    await check(page);
+    assert.deepEqual(pageErrors, [], `${scene.name} raised page errors`);
+  } finally {
+    await context.close();
+  }
+}
+
+// #617 (0.5.97, from the #596 range-wait lane): at 320 px with 200% text the zoomed DRADIS's Wolf
+// attack readout was cramped. Its height allowance was set in rem, so it shrank to 164px as the
+// text grew: the readout's header spilled out of its frame over the plot and its committed readings
+// had almost no room. Zoomed, the readout stays on screen, holds its header, leaves its readings
+// room for a few lines, and overlaps neither Close DRADIS, the DRADIS label, the galactic
+// coordinates nor the orientation compass.
+const ATTACK_STAMP = '2026-12-04T12:00:00.000Z';
+const DRADIS_ATTACK_SCENE = {name: 'dradis-attack-readout', route: '/ships/shepherd/roles/shepherd-scientist',
+  ready: '.ship-plot[data-aboard="true"] .wolf-attack-dradis', fixture: {
+    header: {id: 'console-text', name: 'Console text review', joinCode: '6171', phase: 'active', ownerUid: 'console-text-gm',
+      createdAt: ATTACK_STAMP, updatedAt: ATTACK_STAMP, currentTurn: 2, chartId: 'A', fleetPartitionRevision: 1,
+      activeRoleIds: ['admiral', 'wing-commander', 'shepherd-scientist'], activeVesselIds: ['aegis', 'shepherd']},
+    me: {uid: UID, sessionId: 'console-text', displayName: 'Text reviewer', role: 'player', joinedAt: ATTACK_STAMP,
+      connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'shepherd-scientist', seatId: 'shepherd-scientist',
+      activeConsoleRoleId: 'shepherd-scientist'},
+    discovery: {groupId: 'fleet-1', fleetGroupVesselIds: ['aegis', 'shepherd'], shipId: 'shepherd', currentCoordinate: '0000',
+      knownCoordinates: ['0000'], knownSystems: {'system-01': '0000'}, pursuitDistance: 1, pursuitValue: 3, navigationLogs: [], revision: 2},
+    plot: {groupId: 'fleet-1', sampledAt: ATTACK_STAMP, navigationRevision: 2, fleetPartitionRevision: 1,
+      ships: [{shipId: 'aegis', fleetGroupId: 'fleet-1', coordinate: '0000'}, {shipId: 'shepherd', fleetGroupId: 'fleet-1', coordinate: '0000'}],
+      transits: [], dockedShuttles: []},
+    attack: {type: 'wolf-attack-member-view', schemaVersion: 1, sessionId: 'console-text', attackId: 'console-text-attack',
+      turn: 2, revision: 4, status: 'declared', phase: 'active', currentStep: 'boarding', range: null,
+      deadlineAt: '2026-12-04T12:20:00.000Z', serverTime: ATTACK_STAMP, visibility: 'members',
+      redaction: ['composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state'],
+      results: [{range: 'long', sourceId: 'aegis-weapons', targetId: 'aegis', bearing: 40, contactReference: 'Wolf contact 1',
+        effect: 'AEGIS Long Range weapons unavailable; the Executive Officer left the AEGIS console before choosing them',
+        outcome: {damage: 0}, serverTime: ATTACK_STAMP}]},
+  }};
+
+async function attackReadoutProblems(page) {
+  return page.evaluate(() => {
+    const plot = document.querySelector('.ship-plot[data-aboard="true"]');
+    const readout = plot.querySelector('.wolf-attack-dradis');
+    const header = readout.querySelector('.wolf-attack-dradis__header');
+    const readings = readout.querySelector('.wolf-attack-dradis__readings');
+    const box = readout.getBoundingClientRect();
+    const problems = [];
+    if (box.left < -0.5 || box.top < -0.5 || box.right > innerWidth + 0.5 || box.bottom > innerHeight + 0.5) {
+      problems.push(`the readout spans ${Math.round(box.left)}-${Math.round(box.right)} x ${Math.round(box.top)}-${Math.round(box.bottom)}px, off the screen`);
+    }
+    const headerBox = header.getBoundingClientRect();
+    if (headerBox.bottom > box.bottom + 0.5) {
+      problems.push(`its header ends at ${Math.round(headerBox.bottom)}px, below the readout's frame (${Math.round(box.bottom)}px)`);
+    }
+    const line = parseFloat(getComputedStyle(readings).lineHeight);
+    const room = Math.min(readings.getBoundingClientRect().bottom, box.bottom) - Math.max(readings.getBoundingClientRect().top, headerBox.bottom);
+    if (room < 3 * line - 0.5) problems.push(`its readings get ${Math.round(room)}px, under three ${Math.round(line)}px lines`);
+    const overlaps = (one, two) => one.left < two.right - 0.5 && two.left < one.right - 0.5 && one.top < two.bottom - 0.5 && two.top < one.bottom - 0.5;
+    for (const [name, selector] of [['Close DRADIS', '.ship-plot__close'], ['the DRADIS label', '.ship-plot__label'],
+      ['the galactic coordinates', '.ship-plot__galactic-coordinate'], ['the orientation compass', '.ship-plot__compass']]) {
+      const other = plot.querySelector(selector);
+      if (!other) { problems.push(`${name} is not shown`); continue; }
+      const otherBox = other.getBoundingClientRect();
+      if (overlaps(box, otherBox)) {
+        problems.push(`the readout (${Math.round(box.top)}-${Math.round(box.bottom)}px) overlaps ${name} (${Math.round(otherBox.top)}-${Math.round(otherBox.bottom)}px)`);
+      }
+    }
+    return problems;
+  });
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the zoomed DRADIS's Wolf attack readout holds its header and readings and overlaps no DRADIS control on phones and in short landscape at default and 200% text (#617)`,
+    async () => {
+      const problems = [];
+      await withDevApp(async (appUrl) => {
+        for (const [viewport, rootFontSize] of [[{width: 320, height: 740}, '16px'], [{width: 320, height: 740}, '32px'],
+          [PHONE, '32px'], [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']]) {
+          const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withDevAppPage(appUrl, DRADIS_ATTACK_SCENE, viewport, async (page) => {
+            await page.getByRole('button', {name: 'Zoom into DRADIS panel'}).click();
+            await page.getByRole('button', {name: 'Close DRADIS'}).waitFor({state: 'visible', timeout: 10_000});
+            await page.locator('.ship-plot[data-expanded="true"] .wolf-attack-dradis').waitFor({state: 'visible', timeout: 10_000});
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+            await page.screenshot({path: `${EVIDENCE}/dradis-attack-readout-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...(await attackReadoutProblems(page)).map((problem) => `${at}: ${problem}`));
+          }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
+        }
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}

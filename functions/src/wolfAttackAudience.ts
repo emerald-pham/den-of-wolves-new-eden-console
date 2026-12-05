@@ -10,7 +10,8 @@ export type WolfAttackPublicStep = typeof WOLF_ATTACK_PUBLIC_STEPS[number];
 export type WolfAttackPublicRange = 'long' | 'medium' | 'short' | null;
 
 export interface WolfAttackMemberResult {
-  readonly range: 'long' | 'medium' | 'short' | 'boarding';
+  /** `targeting` carries only a targeting choice lost to a lapse (#596). */
+  readonly range: 'long' | 'medium' | 'short' | 'boarding' | 'targeting';
   readonly sourceId: string;
   readonly targetId: string | null;
   readonly bearing: number | null;
@@ -85,6 +86,11 @@ export interface WolfAttackMemberView {
     'composition', 'unresolved-dice', 'facilitator-notes', 'intervention-state',
   ];
   readonly results: readonly WolfAttackMemberResult[];
+  /**
+   * #596: lines of choices lost to a lapse that name no target, or sit at Targeting. A member tab built
+   * before 0.5.97 drops this field (F2) instead of rejecting the view over a line it cannot read.
+   */
+  readonly lapseResults?: readonly WolfAttackMemberResult[];
   /** #659: the Wolf ship cards, while declared; without targets before Targeting (N5). */
   readonly contacts?: readonly WolfAttackMemberContact[];
   /** #659: the faces of each range locked so far, while declared; never before a lock. */
@@ -157,12 +163,31 @@ function targetlessSupportResult(value: Record<string, unknown>): boolean {
     record(value.outcome) && Object.keys(value.outcome).length === 1 && value.outcome.damage === 0;
 }
 
+/** #596 (596-A3): a choice lost to a lapse before it named a target has no target to publish. */
+const TARGETLESS_LAPSE_SOURCES: Readonly<Record<string, readonly [range: string, contactReference: string]>> = {
+  'boarding-lapse-commander': ['boarding', 'Wolf Commander'],
+  'targeting-lapse-commander-rerolls': ['targeting', 'Wolf Commander'],
+  // #596 review N8: the Battle Sheet operator's targeting choices lost to a lapse.
+  'targeting-lapse-enriched-warheads': ['targeting', 'AEGIS Battle Sheet'],
+  'targeting-lapse-command-and-control': ['targeting', 'AEGIS Battle Sheet'],
+};
+/** #596 review M1: the sources a `lapseResults` line may come from. */
+export const TARGETLESS_LAPSE_SOURCE_IDS: readonly string[] = Object.keys(TARGETLESS_LAPSE_SOURCES);
+
+function targetlessLapseResult(value: Record<string, unknown>): boolean {
+  const source = typeof value.sourceId === 'string' && Object.hasOwn(TARGETLESS_LAPSE_SOURCES, value.sourceId)
+    ? TARGETLESS_LAPSE_SOURCES[value.sourceId] : undefined;
+  return source !== undefined && value.range === source[0] && value.targetId === null && value.bearing === null &&
+    value.contactReference === source[1] && record(value.outcome) && Object.keys(value.outcome).length === 0;
+}
+
 function resultProjection(value: unknown): WolfAttackMemberResult | undefined {
-  const range = record(value) ? canonicalRange(value.range) : undefined;
+  const range = record(value) ? canonicalRange(value.range) ??
+    (value.range === 'targeting' && targetlessLapseResult(value) ? 'targeting' : undefined) : undefined;
   if (!record(value) || value.status !== 'committed' || range === undefined ||
       typeof value.sourceId !== 'string' || value.sourceId.length < 1 || value.sourceId.length > 128 ||
       !((typeof value.targetId === 'string' && value.targetId.length >= 1 && value.targetId.length <= 128) ||
-        targetlessSupportResult(value)) ||
+        targetlessSupportResult(value) || targetlessLapseResult(value)) ||
       !(value.bearing === null || (typeof value.bearing === 'number' && Number.isFinite(value.bearing) &&
         value.bearing >= 0 && value.bearing < 360)) ||
       typeof value.contactReference !== 'string' || value.contactReference.length < 1 ||
@@ -430,10 +455,15 @@ export function projectWolfAttackMemberView(input: Readonly<{
   }
   const results = state.memberResults === undefined ? [] : state.memberResults;
   if (!Array.isArray(results)) throw new Error('The committed Wolf attack audience results are malformed.');
-  const projectedResults = results.map(resultProjection);
-  if (projectedResults.some(result => result === undefined)) {
+  const allResults = results.map(resultProjection);
+  if (allResults.some(result => result === undefined)) {
     throw new Error('A committed Wolf attack audience result is malformed.');
   }
+  // #596: a targetless or Targeting lapse line goes beside the results, where older tabs drop it.
+  const projectedResults = allResults.filter((_result, index) => !targetlessLapseResult(results[index] as Record<string, unknown>));
+  const lapseResults = allResults.filter((_result, index) => targetlessLapseResult(results[index] as Record<string, unknown>));
+  // #596 review M1: one line per source, as `firestore.rules` bounds the list members may read.
+  if (!distinctLapseSources(lapseResults)) throw new Error('A committed Wolf attack audience result is malformed.');
   const contacts = projectContacts(state, state.currentStep as WolfAttackPublicStep);
   const lockedDice = projectLockedDice(state);
   let remainingThreatCount: number | undefined;
@@ -474,16 +504,18 @@ export function projectWolfAttackMemberView(input: Readonly<{
     ...(remainingThreatCount === undefined ? {} : { remainingThreatCount, returningThreatCount }),
     redaction: REDACTED_FIELDS,
     results: Object.freeze(projectedResults as WolfAttackMemberResult[]),
+    ...(lapseResults.length ? { lapseResults: Object.freeze(lapseResults as WolfAttackMemberResult[]) } : {}),
     ...(contacts ? { contacts } : {}),
     ...(lockedDice ? { lockedDice } : {}),
   });
 }
 
-const MEMBER_VIEW_FIELDS: ReadonlySet<string> = new Set([
+/** Every top-level field a member attack view may carry; `firestore.rules` must allow each (#596 review M1). */
+export const MEMBER_VIEW_FIELDS: ReadonlySet<string> = new Set([
   'type', 'schemaVersion', 'sessionId', 'attackId', 'turn', 'revision', 'status', 'phase',
   'currentStep', 'range', 'deadlineAt', 'serverTime', 'visibility', 'remainingThreatCount',
   'returningThreatCount', 'battleSheetOperator', 'audienceGroupId', 'redaction', 'results',
-  'contacts', 'lockedDice',
+  'contacts', 'lockedDice', 'lapseResults',
 ]);
 
 /**
@@ -531,18 +563,29 @@ export function isWolfAttackMemberView(value: unknown): value is WolfAttackMembe
       Number.isSafeInteger(value.returningThreatCount) && (value.returningThreatCount as number) >= 0 &&
       (value.returningThreatCount as number) <= (value.remainingThreatCount as number))) &&
     Array.isArray(value.redaction) && JSON.stringify(value.redaction) === JSON.stringify(REDACTED_FIELDS) &&
-    Array.isArray(value.results) && value.results.every(result => {
-      const safe = resultProjection({ ...(record(result) ? result : {}), status: 'committed' });
-      if (safe === undefined || !record(result) ||
-          Object.keys(result).length !== Object.keys(safe).length || !record(result.outcome)) return false;
-      const outcome = result.outcome;
-      // Firestore map ordering is not the producer's JavaScript insertion order.
-      // Compare the exact public fields and values without admitting extra keys.
-      return Object.entries(safe).every(([key, field]) => Object.hasOwn(result, key) &&
-        (key === 'outcome'
-          ? Object.keys(outcome).length === Object.keys(safe.outcome).length &&
-            Object.entries(safe.outcome).every(([name, value]) =>
-              Object.hasOwn(outcome, name) && outcome[name] === value)
-          : result[key] === field));
-    });
+    Array.isArray(value.results) && value.results.every(result => exactPublicResult(result) &&
+      !targetlessLapseResult(result as Record<string, unknown>)) &&
+    (!Object.hasOwn(value, 'lapseResults') || (Array.isArray(value.lapseResults) && value.lapseResults.length > 0 &&
+      value.lapseResults.every(result => exactPublicResult(result) &&
+        targetlessLapseResult(result as Record<string, unknown>)) && distinctLapseSources(value.lapseResults)));
+}
+
+/** #596 review M1: at most one lapse line per source, so the list stays within the rules' bound. */
+function distinctLapseSources(lines: readonly unknown[]): boolean {
+  return new Set(lines.map((line) => record(line) ? line.sourceId : undefined)).size === lines.length;
+}
+
+function exactPublicResult(result: unknown): boolean {
+  const safe = resultProjection({ ...(record(result) ? result : {}), status: 'committed' });
+  if (safe === undefined || !record(result) ||
+      Object.keys(result).length !== Object.keys(safe).length || !record(result.outcome)) return false;
+  const outcome = result.outcome;
+  // Firestore map ordering is not the producer's JavaScript insertion order.
+  // Compare the exact public fields and values without admitting extra keys.
+  return Object.entries(safe).every(([key, field]) => Object.hasOwn(result, key) &&
+    (key === 'outcome'
+      ? Object.keys(outcome).length === Object.keys(safe.outcome).length &&
+        Object.entries(safe.outcome).every(([name, value]) =>
+          Object.hasOwn(outcome, name) && outcome[name] === value)
+      : result[key] === field));
 }

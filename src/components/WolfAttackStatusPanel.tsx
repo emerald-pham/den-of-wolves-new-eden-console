@@ -6,6 +6,7 @@ import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import type { WolfAttackMemberView } from '@/types/game';
 import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
+import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -73,6 +74,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
   /** The reader's part of a split fleet does not hold the AEGIS. */
   aegisWithOtherPart?: boolean;
 }>) {
+  const results = wolfAttackResultsInOrder(view);
   return (
     <section className="wolf-attack-status cic-frame" aria-label="Wolf attack status">
       <header className="wolf-attack-status__header">
@@ -103,12 +105,16 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
           {view.remainingThreatCount} remaining hostile ship{view.remainingThreatCount === 1 ? '' : 's'}
           {' // '}{view.returningThreatCount} returning next attack
         </p>}
-      {view.results.length > 0 ? (
+      {results.length > 0 ? (
         <ol className="wolf-attack-status__results" aria-label="Committed attack results">
-          {view.results.map((result, index) => (
+          {results.map((result, index) => (
             <li key={`${result.range}-${result.sourceId}-${result.targetId}-${index}`}>
-              <strong>{result.range === 'boarding' ? 'Boarding' : `${result.range} range`}</strong>
+              <strong>{result.range === 'boarding' ? 'Boarding' : result.range === 'targeting' ? 'Targeting'
+                : `${result.range} range`}</strong>
               {releasedHitsLine(result) ? <span>{releasedHitsLine(result)}</span>
+                // #596 (596-A3, review S3): a boarding choice lost because its holder's fleet link lapsed.
+                : result.sourceId.startsWith('boarding-lapse-') || result.sourceId.startsWith('targeting-lapse-')
+                  ? <span>{result.effect}</span>
                 // #596: AEGIS's own crew reads why its weapons did or did not fire at this range.
                 : result.sourceId === 'aegis-weapons' ? <>
                   <span>{result.effect}</span>

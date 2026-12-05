@@ -103,6 +103,7 @@ import { beginPdfEscortWingAttack, initialPdfEscortWingState, launchPdfEscortWin
 import { initialMaliadesState, launchMaliades } from './maliadesState';
 import { projectPdfEscortWingMemberView } from './pdfEscortWingProjection';
 import { recommendedRoleIds } from './roleConfiguration';
+import { planFleetTaxiTransfer } from './fleetGroupOperations';
 
 const targeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => 0);
 
@@ -3502,6 +3503,64 @@ it('refuses Fighter Ace permission from a console a scout taxi carried into anot
   expect([...testState.documents]).toEqual(saved);
 });
 
+// #645 (from #647): the Fighter Ace permission checks the Wing Commander's own part of a split
+// fleet directly, for the source ship and for the Fighter Ace who would fly the fighter.
+const ACE_AWAY = 'The Fighter Ace is with another part of the fleet. Only an Ace in your part can fly your fighters.';
+function splitAceFleet(otherPart: Fields): void {
+  put('sessions/s1', { ...testState.documents.get('sessions/s1')!, fleetPartitionRevision: 1 });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  const otherVessels = otherPart.vesselIds as string[];
+  const otherMembers = otherPart.memberUids as string[];
+  const vesselIds = (group.vesselIds as string[]).filter((shipId) => !otherVessels.includes(shipId));
+  put('sessions/s1/fleetGroups/fleet-1', { ...group, vesselIds,
+    memberUids: (group.memberUids as string[]).filter((uid) => !otherMembers.includes(uid)),
+    memberShipIds: Object.fromEntries(Object.entries(group.memberShipIds as Record<string, string>)
+      .filter(([uid]) => !otherMembers.includes(uid))) });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', ...otherPart });
+  for (const uid of otherMembers) {
+    const player = testState.documents.get(`sessions/s1/players/${uid}`);
+    if (player) put(`sessions/s1/players/${uid}`, { ...player, fleetGroupId: 'fleet-2' });
+  }
+}
+
+it('lets the Wing Commander grant Fighter Ace permission to an Ace in the same part of a split fleet (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  splitAceFleet({ vesselIds: ['icebreaker'], memberUids: [] });
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).resolves.toMatchObject({
+    status: 'committed', sourceId: 'fighter-wing-alpha', actorRoleId: 'wing-commander',
+  });
+});
+
+it('refuses, in the crew\'s words, Fighter Ace permission for an Ace aboard Refinery 124 in the other part of a split fleet (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  splitAceFleet({ vesselIds: ['refinery-124'], memberUids: ['ace-current', 'colonel-1'],
+    memberShipIds: { 'ace-current': 'refinery-124', 'colonel-1': 'refinery-124' } });
+  const saved = structuredClone([...testState.documents]);
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).rejects.toMatchObject({
+    code: 'permission-denied', message: ACE_AWAY,
+  });
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('grants Fighter Ace permission once a scout taxi carries the Ace aboard Refinery 124 in the Wing Commander\'s part, and not before (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  splitAceFleet({ vesselIds: ['shepherd'], memberUids: ['ace-current', 'pilot'],
+    memberShipIds: { 'ace-current': 'shepherd', pilot: 'shepherd' } });
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).rejects.toMatchObject({
+    code: 'permission-denied', message: ACE_AWAY,
+  });
+  const groups = ['fleet-1', 'fleet-2'].map((id) => testState.documents.get(`sessions/s1/fleetGroups/${id}`)!) as never[];
+  const taxi = planFleetTaxiTransfer({ actorUid: 'pilot', groups, sourceGroupId: 'fleet-2', targetGroupId: 'fleet-1',
+    anchorShipId: 'shepherd', targetShipId: 'refinery-124', payload: { kind: 'players', playerUids: ['ace-current'] },
+    passengers: [{ uid: 'ace-current', groupId: 'fleet-2', hostShipId: 'shepherd', connected: true }] });
+  for (const group of taxi.groups) put(`sessions/s1/fleetGroups/${group.id}`, { ...group });
+  put('sessions/s1/players/ace-current', { ...testState.documents.get('sessions/s1/players/ace-current')!,
+    fleetGroupId: taxi.targetGroupId });
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).resolves.toMatchObject({
+    status: 'committed', sourceId: 'fighter-wing-alpha',
+  });
+});
+
 it('refuses a further Wing Commander Ace permission once the Ace has acted in this attack', async () => {
   const f = admitCurrentAce('fighter-wing-alpha');
   await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
@@ -4329,6 +4388,23 @@ it.each([
       decisionSummary: { enrichedWarheads: expected } });
   });
 
+// #596 review N8: table parity. Enriched Warheads the lapsed operator could still have bought are a
+// choice lost to a lapse, so every member reads a line for them, as for the other lost choices.
+it('tells the table that Enriched Warheads were lost to a lapse (#596 review N8)', async () => {
+  enrichedWarheadFixture();
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'long-range' });
+  expect((state.memberResults as Record<string, unknown>[] | undefined ?? [])
+    .filter(({ sourceId }) => String(sourceId).startsWith('targeting-lapse-'))).toEqual([expect.objectContaining({
+    status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-enriched-warheads', targetId: null,
+    bearing: null, contactReference: 'AEGIS Battle Sheet',
+    effect: 'Enriched Warheads unused; the Executive Officer lost their fleet link before choosing them',
+    outcome: {} })]);
+});
+
 // #638: a Highwall or Boa range choice waits on the shuttle's custody holder
 // only while that holder has no replacement role. A re-roled holder can no
 // longer open the source console, so the support action has no current owner.
@@ -4531,4 +4607,44 @@ it('#659 tells the operator each weapon\'s profile and why a Battle Sheet weapon
     { sourceId: 'aegis-missile-launchers', reason: 'uncharged' },
     { sourceId: 'aegis-point-defence-lasers', reason: 'no-action-at-range' },
   ]);
+});
+
+// #596 (range-wait review N3; 0.5.97 boarding-lapse): a range with no AEGIS weapon actions still waits
+// for the Battle Sheet operator to aim the support weapons the holders used. The facilitator is told
+// that, not that the server is committing progress; an operator whose seat the server opened after
+// their lease lapsed is not waited for.
+async function useSupportWeaponsAtShortRange(): Promise<void> {
+  admitRangeSupportChoices();
+  // No charged AEGIS weapon: the range has no AEGIS weapon actions of its own.
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { ...session.maintenanceCycles as Fields,
+    aegis: { turn: 1, step: 7, revision: 2, results: { '5': 'Reactor powered up.' }, charges: [], refuelled: [] } } });
+  for (const [sourceId, uid] of [
+    ['highwall', 'miner-1'], ['gorgoneion-missile-array', 'gorg-captain-1'], ['boa', 'recycler-1'],
+  ] as const) {
+    const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId,
+      range: 'short-range' }, uid));
+    await commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId,
+      range: 'short-range', requestId: `n3-${sourceId}`, expectedTurn: 1,
+      expectedRevision: view.revision, use: sourceId !== 'boa' }, uid));
+  }
+}
+it('tells the facilitator a support-only range waits for the operator to aim the support weapons (#596 review N3)', async () => {
+  await useSupportWeaponsAtShortRange();
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range',
+    // A GM tab built before 0.5.97 rejects an unknown summary reason, so the stored summary keeps the reason
+    // it knows and the support wait travels beside it, where older tabs ignore it.
+    decisionSummary: { range: { range: 'short-range', status: 'pending', actionCount: 0,
+      reason: 'automatic-progress-pending', actors: [{ uid: 'xo-1', connected: false }] } },
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-targets-pending' } });
+});
+it('goes on past a support-only range once the server opened the seat of the operator whose lease lapsed (#596 review N3)', async () => {
+  await useSupportWeaponsAtShortRange();
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'boarding' });
 });
