@@ -4993,6 +4993,134 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
     });
 }
 
+// #617 (0.5.97, from the 0.5.96 typography review's pre-existing notes P2 to P5, P7 and P8): the
+// player screens a phone shows, at default and 200% text, in both engines.
+const engineFor = (engineName) => (engineName === 'chromium' ? browser : webkitBrowser);
+const WIDE_VIEWPORTS = [NARROW_PHONE, PHONE, DESKTOP, {width: 844, height: 390}];
+
+// Each word that runs past the content edge of the block that holds it.
+const wordsPastContent = (page, within) => page.evaluate((within) => {
+  const problems = [];
+  for (const root of document.querySelectorAll(within)) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.data.trim() || !node.parentElement.checkVisibility({visibilityProperty: true})) continue;
+      let block = node.parentElement;
+      while (block !== root && ['inline', 'contents'].includes(getComputedStyle(block).display)) block = block.parentElement;
+      const style = getComputedStyle(block);
+      const box = block.getBoundingClientRect();
+      const left = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+      const right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+      for (const match of node.data.matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        const past = [...range.getClientRects()].find((rect) => rect.width > 0 && (rect.right > right + 0.5 || rect.left < left - 0.5));
+        if (past) {
+          problems.push(`"${match[0]}" spans ${past.left.toFixed(1)}-${past.right.toFixed(1)}px, past the content edge ` +
+            `${left.toFixed(1)}-${right.toFixed(1)}px of ${block.tagName.toLowerCase()} "${block.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}"`);
+        }
+      }
+    }
+  }
+  return problems;
+}, within);
+
+// P2: at 200% text on 320 and 390 px phones the Icebreaker ration table is wider than its frame,
+// which scrolls, but phones hide scrollbars, so its SHORT and NORMAL columns looked cut off. Every
+// cell can be scrolled fully into view inside the table's own frame, which stays inside the
+// console, and while columns are hidden to one side the frame marks that edge.
+const rationTableProblems = (page) => page.evaluate(async () => {
+  const problems = [];
+  const frames = [...document.querySelectorAll('.aegis-ration-table')].filter((frame) => frame.getBoundingClientRect().width > 2);
+  if (frames.length === 0) return ['no ration table is shown'];
+  const frame = (element) => `${element.tagName.toLowerCase()}.${String(element.className).trim().split(/\s+/)[0]}`;
+  const shown = (element) => {
+    const box = element.getBoundingClientRect();
+    let [left, right] = [0, innerWidth];
+    for (let clip = element.parentElement; clip && clip !== document.body; clip = clip.parentElement) {
+      if (getComputedStyle(clip).overflowX === 'visible') continue;
+      const bounds = clip.getBoundingClientRect();
+      [left, right] = [Math.max(left, bounds.left), Math.min(right, bounds.right)];
+    }
+    return box.left >= left - 1 && box.right <= right + 1;
+  };
+  for (const scroller of frames) {
+    for (const cell of scroller.querySelectorAll('th, td')) {
+      scroller.scrollLeft = 0;
+      scroller.scrollLeft = cell.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
+      await new Promise((done) => requestAnimationFrame(done));
+      if (!shown(cell)) {
+        const box = cell.getBoundingClientRect();
+        problems.push(`${cell.tagName.toLowerCase()} "${cell.textContent.trim()}" stays cut at ${Math.round(box.left)}-${Math.round(box.right)}px ` +
+          `(${frame(scroller)} ${scroller.clientWidth}px wide scrolls ${scroller.scrollWidth - scroller.clientWidth}px)`);
+      }
+    }
+    scroller.scrollLeft = 0;
+  }
+  return problems;
+});
+
+// The pixels of a few columns at each inner edge of the ration table frame, with the table itself
+// hidden, at the start and at the end of its sideways scroll.
+async function rationTableEdges(page) {
+  const frame = page.locator('.aegis-ration-table').first();
+  await frame.scrollIntoViewIfNeeded();
+  const geometry = await frame.evaluate((element) => {
+    element.querySelector('table').style.visibility = 'hidden';
+    const box = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const left = box.left + parseFloat(style.borderLeftWidth);
+    return {left, width: element.clientWidth, top: box.top + parseFloat(style.borderTopWidth),
+      height: element.clientHeight, overflow: element.scrollWidth - element.clientWidth};
+  });
+  const strip = 8;
+  const edges = async () => ({
+    left: decodePng(await page.screenshot({clip: {x: geometry.left, y: geometry.top, width: strip, height: geometry.height}})),
+    right: decodePng(await page.screenshot({clip: {x: geometry.left + geometry.width - strip, y: geometry.top, width: strip, height: geometry.height}})),
+  });
+  const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await frame.evaluate((element) => { element.scrollLeft = 0; });
+  await settle();
+  const start = await edges();
+  await frame.evaluate((element) => { element.scrollLeft = element.scrollWidth; });
+  await settle();
+  const end = await edges();
+  await frame.evaluate((element) => { element.scrollLeft = 0; element.querySelector('table').style.visibility = ''; });
+  return {overflow: geometry.overflow, start, end};
+}
+const brightness = (pixels) => pixels.reduce((sum, [r, g, b]) => sum + r + g + b, 0) / pixels.length / 3;
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, every Icebreaker ration column scrolls into view inside the console and its hidden side is marked (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(ICEBREAKER_PAGE, viewport, async (page) => {
+            await page.locator('.aegis-ration-table').first().scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/icebreaker-rations-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...(await rationTableProblems(page)).map((problem) => `${at}: ${problem}`));
+            const {scroll} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+            const edges = await rationTableEdges(page);
+            if (edges.overflow > 1) {
+              // A marked edge paints brighter than the same edge with nothing hidden beyond it.
+              if (brightness(edges.start.right) < brightness(edges.end.right) + 4) {
+                problems.push(`${at}: the table hides ${edges.overflow}px to the right with no mark at its right edge`);
+              }
+              if (brightness(edges.end.left) < brightness(edges.start.left) + 4) {
+                problems.push(`${at}: scrolled to its end, the table hides ${edges.overflow}px to the left with no mark at its left edge`);
+              }
+            }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617: the dialogs' enlarged-text fixes leave default text alone: at the default text size on
 // 320 and 390 px phones every dialog also keeps whole words inside the phone, in both engines.
 for (const engineName of ['chromium', 'webkit']) {
