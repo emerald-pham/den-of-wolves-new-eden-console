@@ -1323,7 +1323,7 @@ service cloud.firestore {
             'type', 'schemaVersion', 'sessionId', 'attackId', 'turn', 'revision',
             'status', 'phase', 'currentStep', 'range', 'deadlineAt', 'serverTime',
             'visibility', 'redaction', 'results', 'remainingThreatCount', 'returningThreatCount',
-            'battleSheetOperator', 'audienceGroupId', 'contacts', 'lockedDice'
+            'battleSheetOperator', 'audienceGroupId', 'contacts', 'lockedDice', 'lapseResults'
           ]) &&
           // #659: the Wolf contact cards and the locked AEGIS faces exist only while
           // the attack is declared; the Functions projection allowlists their contents.
@@ -1332,6 +1332,11 @@ service cloud.firestore {
             (resource.data.contacts is list && resource.data.contacts.size() <= 40)) &&
           (!('lockedDice' in resource.data) ||
             (resource.data.lockedDice is list && resource.data.lockedDice.size() <= 3)) &&
+          // #596: choices lost to a lapse that name no target, or sit at Targeting; one line per
+          // source, so at most four. Any status. Never roll the rules back below this while a view holds it.
+          (!('lapseResults' in resource.data) ||
+            (resource.data.lapseResults is list && resource.data.lapseResults.size() >= 1 &&
+              resource.data.lapseResults.size() <= 4)) &&
           // #648: on a split fleet only the attacked part (and facilitators) read the view.
           (!('audienceGroupId' in resource.data) ||
             (resource.data.audienceGroupId is string &&

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { WolfAttackMemberView } from '@/types/game';
 import WolfAttackStatusPanel, { WolfAttackStatusView } from './WolfAttackStatusPanel';
@@ -95,6 +95,56 @@ describe('AEGIS weapons unavailable at a range', () => {
     expect(results).toHaveTextContent(effect);
     expect(results).not.toHaveTextContent('aegis-weapons');
   });
+});
+
+// #596 (596-A3, review S3): every player reads which boarding choice was lost because its holder's
+// fleet link lapsed, in their own attack status.
+describe('boarding choices lost to a lapse', () => {
+  it.each([
+    ['boarding-lapse-aegis-reroll',
+      'AEGIS boarding reroll unavailable; the Executive Officer lost their fleet link before choosing it'],
+    ['boarding-lapse-pallas-relocation',
+      'Pallas stayed docked; its holder lost their fleet link before choosing a relocation'],
+  ])('says %s in lexicon copy', (sourceId, effect) => {
+    render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'boarding', range: null,
+      results: [{ range: 'boarding', sourceId, targetId: 'aegis', bearing: null, contactReference: 'AEGIS Battle Sheet',
+        effect, outcome: {}, serverTime: '2026-10-04T09:58:00.000Z' }] }} />);
+    const results = screen.getByRole('list', { name: 'Committed attack results' });
+    expect(results).toHaveTextContent(effect);
+    expect(results).not.toHaveTextContent(sourceId);
+    expect(results).not.toHaveTextContent('Committed effect recorded');
+  });
+});
+
+// #596 (596-A3): every player reads that the Wolf Commander's targeting rerolls went unused because the
+// Commander's fleet link lapsed.
+it('says the Wolf Commander targeting rerolls were lost to a lapse, under Targeting', () => {
+  const effect = 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them';
+  render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'targeting', range: null,
+    results: [{ range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls', targetId: null, bearing: null,
+      contactReference: 'Wolf Commander', effect, outcome: {}, serverTime: '2026-10-04T09:58:00.000Z' }] }} />);
+  const results = screen.getByRole('list', { name: 'Committed attack results' });
+  expect(within(results).getByRole('listitem')).toHaveTextContent(`Targeting${effect}`);
+  expect(results).not.toHaveTextContent('targeting range');
+  expect(results).not.toHaveTextContent('Committed effect recorded');
+});
+
+// #596: the lines only newer tabs read arrive in `lapseResults`; the attack status reads them in attack order.
+it('reads the lost Commander choices sent beside the results, in attack order', () => {
+  const rerolls = 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them';
+  const lead = 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing';
+  const relocation = 'Pallas stayed docked; its holder lost their fleet link before choosing a relocation';
+  const line = (range: 'targeting' | 'boarding' | 'long', sourceId: string, targetId: string | null,
+    contactReference: string, effect: string) => ({ range, sourceId, targetId, bearing: null, contactReference, effect,
+    outcome: {}, serverTime: '2026-10-04T09:58:00.000Z' });
+  render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'boarding', range: null,
+    results: [line('boarding', 'boarding-lapse-pallas-relocation', 'aegis', 'Pallas', relocation)],
+    lapseResults: [line('targeting', 'targeting-lapse-commander-rerolls', null, 'Wolf Commander', rerolls),
+      line('boarding', 'boarding-lapse-commander', null, 'Wolf Commander', lead)] }} />);
+  const items = within(screen.getByRole('list', { name: 'Committed attack results' })).getAllByRole('listitem');
+  // Each line ends with its committed time.
+  expect(items.map((item) => item.textContent?.replace(/Committed \S+$/, ''))).toEqual([`Targeting${rerolls}`,
+    `Boarding${lead}`, `Boarding${relocation}`]);
 });
 
 // Table parity (A4): the AEGIS Battle Sheet goes to the battle table with the
