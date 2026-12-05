@@ -17,10 +17,12 @@ const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   resolved: 'Attack complete',
 };
 
-/** A server timestamp may wrap after its date on a narrow screen, never inside its time (ticket 617). */
-function wrappableTime(time: string): ReactNode {
-  const at = time.indexOf('T');
-  return at < 0 ? time : <>{time.slice(0, at + 1)}<wbr />{time.slice(at + 1)}</>;
+/**
+ * A server time reads as a clock time, as the app's other player clock times do; the ISO
+ * instant stays in `dateTime` for machines (ticket 617).
+ */
+function clockTime(time: string): ReactNode {
+  return <time dateTime={time}>{new Date(time).toLocaleTimeString()}</time>;
 }
 
 function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome']): string {
@@ -87,7 +89,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
       <p className="wolf-attack-status__deadline">
         {view.currentStep === 'resolved' ? 'Resolution committed' : 'Current deadline'}
         {' // '}
-        <time dateTime={view.deadlineAt}>{view.deadlineAt}</time>
+        {clockTime(view.deadlineAt)}
       </p>
       {aegisWithOtherPart && <p className="wolf-attack-status__threats">{AEGIS_WITH_OTHER_PART}</p>}
       {view.contacts && view.contacts.length > 0 && <>
@@ -123,7 +125,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
                 <span>{result.sourceId} → {result.contactReference}</span>
                 <span>{formatOutcome(result.outcome)}</span>
               </>}
-              <small>Committed {wrappableTime(result.serverTime)}</small>
+              <small>Committed {clockTime(result.serverTime)}</small>
             </li>
           ))}
         </ol>
