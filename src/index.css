@@ -7196,6 +7196,9 @@ body {
      stop growing where the whole word fits. 10vw is above the default 1.2rem
      on any phone 192px or wider, so default text is unchanged. */
   .console-workspace__header { padding: min(1rem, 16px); }
+  /* A section heading (ASSIGNED SHUTTLECRAFT) stops at 8vw, where its 12-letter word fits a
+     320px phone at SF Mono's width; 8vw is above its 1.1rem default on any phone (ticket 617). */
+  .console-workspace__section > h3 { font-size: min(1.1rem, 8vw); }
   .maintenance-systems__cycle > h3,
   .maintenance-systems__other > section > h3 { font-size: min(1.2rem, 10vw); }
   /* The Roles screen on a 320px phone at 200% text: its gutters and the fleet
