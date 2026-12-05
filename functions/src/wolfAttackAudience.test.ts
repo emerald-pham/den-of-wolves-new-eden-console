@@ -93,6 +93,35 @@ describe('Wolf attack audience projection', () => {
     expect(isWolfAttackMemberView({ ...valid, results: [publicResult] })).toBe(false);
   });
 
+  // #596 (596-A3): a choice lost to a lapse before it named a target publishes no target.
+  const lapseLines = [
+    { status: 'committed', range: 'boarding', sourceId: 'boarding-lapse-commander', targetId: null, bearing: null,
+      contactReference: 'Wolf Commander',
+      effect: 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing',
+      outcome: {}, serverTime: '2026-10-02T19:34:00.000Z' },
+    { status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls', targetId: null,
+      bearing: null, contactReference: 'Wolf Commander',
+      effect: 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them',
+      outcome: {}, serverTime: '2026-10-02T19:34:00.000Z' },
+  ];
+  it('publishes the targetless lines of Wolf Commander choices lost to a lapse (#596)', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: lapseLines }, serverTime: '2026-10-02T19:40:00.000Z' });
+    expect(view.results).toEqual(lapseLines.map(({ status: _status, ...line }) => line));
+    expect(isWolfAttackMemberView(view)).toBe(true);
+  });
+  it.each([
+    ['a targeting line from another source', { sourceId: 'targeting-lapse-other' }],
+    ['a targeting line with a target', { targetId: 'aegis' }],
+    ['a targeting line with an outcome', { outcome: { damage: 0 } }],
+    ['a targeting line under another contact', { contactReference: 'AEGIS Battle Sheet' }],
+    ['the Commander rerolls line at boarding', { range: 'boarding' }],
+  ])('rejects %s (#596)', (_label, patch) => {
+    expect(() => projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: [{ ...lapseLines[1], ...patch }] },
+      serverTime: '2026-10-02T19:40:00.000Z' })).toThrow(/malformed/i);
+  });
+
   it('publishes stable current progress and only committed audience-safe results', () => {
     const view = projectWolfAttackMemberView({
       sessionId: 'session-1',

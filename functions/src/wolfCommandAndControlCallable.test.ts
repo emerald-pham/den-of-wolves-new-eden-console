@@ -72,7 +72,6 @@ import {
   launchDioneMaliades,
   passAegisCommandAndControl,
   recheckWolfAttackHold,
-  syncWolfAttackAudienceProjection,
 } from './index';
 
 const firstTurnCards = [
@@ -868,9 +867,7 @@ it('records the Wolf Commander targeting rerolls unused once the server marked t
     sourceId: 'targeting-lapse-commander-rerolls', targetId: null, bearing: null, contactReference: 'Wolf Commander',
     effect: 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them',
     outcome: {} })]);
-  await syncWolfAttackAudienceProjection.run(firestoreEvent({ sessionId: 's1' }));
-  expect(mock.documents.get('sessions/s1/wolfAttackAudience/current')?.results).toEqual([expect.objectContaining({
-    range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls', targetId: null })]);
+  // The member projection of this line is pinned in wolfAttackAudience.test.ts.
   // The Executive Officer's Command and Control no longer waits for the Commander.
   await expect(getAegisCommandAndControl.run(request({ sessionId: 's1' }))).resolves.toMatchObject({
     rerollsFinalized: true });
