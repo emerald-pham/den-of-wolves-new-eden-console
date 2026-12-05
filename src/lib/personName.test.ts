@@ -11,7 +11,7 @@ const seat = (roleId: string, holderUid: string | null): Seat => ({
 
 it('names a role by its ship and printed title', () => {
   expect(roleTitle('dione-engineer')).toBe('Dione Engineer');
-  expect(roleTitle('aegis-captain')).toBe('AEGIS Captain');
+  expect(roleTitle('admiral')).toBe('AEGIS Admiral');
   expect(roleTitle('press-officer')).toBe('Press Officer');
   expect(roleTitle('wolf-commander')).toBe('Wolf Commander');
   expect(roleTitle('no-such-role')).toBeUndefined();
@@ -30,7 +30,7 @@ it('names a person by their display name and role where the reader has both', ()
 });
 
 it('names a person by the seat they hold when the reader has no roster', () => {
-  expect(personName('Xy7fUid', { seats: [seat('aegis-captain', 'other'), seat('dione-engineer', 'Xy7fUid')] }))
+  expect(personName('Xy7fUid', { seats: [seat('admiral', 'other'), seat('dione-engineer', 'Xy7fUid')] }))
     .toBe('Dione Engineer');
 });
 
