@@ -424,6 +424,7 @@ function AdmiralConsole({ galacticCoordinate, fuel, damage, damageDraws, navigat
 
   return (
     <FleetRoleConsoleTemplate
+      shipId="aegis"
       shipName="AEGIS"
       roleName="Admiral"
       title={page === 'systems' ? 'Ship systems' : page === 'navigation' ? 'Navigation' : 'Fleet directives'}
@@ -497,7 +498,7 @@ function WingCommanderConsole({ galacticCoordinate, fuel, damage, navigationLogs
   const exchangeCapacity = constructionBayUpgraded ? wingCapacity.upgraded : wingCapacity.standard;
 
   return (
-    <FleetRoleConsoleTemplate shipName="AEGIS" roleName="Wing Commander"
+    <FleetRoleConsoleTemplate shipId="aegis" shipName="AEGIS" roleName="Wing Commander"
       title={page === 'flight' ? 'Flight group' : page === 'combat' ? 'Combat doctrine' : 'Navigation'}
       galacticCoordinate={galacticCoordinate} fuel={fuel}
       reactorCapacity={aegis.printedStatistics.reactorCapacity}

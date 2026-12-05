@@ -20772,7 +20772,8 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
             const id = smallShipId(shipId);
             shipId = id ? storedSmallShipState(session, id)?.hostShipId ?? null : null;
           }
-          return { uid: player.id, groupId: player.get('fleetGroupId') as string, shipId };
+          return { uid: player.id, groupId: player.get('fleetGroupId') as string, shipId,
+            roleShipId: playerShipId(player) ?? null };
         });
         let plan: ReturnType<typeof planFleetPartition>;
         try {

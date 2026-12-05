@@ -132,7 +132,7 @@ export default function FleetSystemsWorkspace({
     me.activeConsoleRoleId === PDF_ROLE_CONSOLE.roleId &&
     (me.assignedRoleId === PDF_ROLE_CONSOLE.roleId || me.seatId === PDF_ROLE_CONSOLE.roleId) &&
     (!me.assignedRoleId || !me.seatId || me.assignedRoleId === me.seatId);
-  return <FleetRoleConsoleTemplate shipName={ship.name} roleName={role.name}
+  return <FleetRoleConsoleTemplate shipId={ship.id} shipName={ship.name} roleName={role.name}
     title={page === 'maintenance' ? 'Maintenance' : page === 'systems' ? 'Ship systems' : 'Navigation'}
     galacticCoordinate={galacticCoordinate} fuel={fuel}
     reactorCapacity={commandMetrics.reactorCapacity}

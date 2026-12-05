@@ -9,6 +9,7 @@ import {
 } from '@/store/useSessionStore';
 import type { ArbourVision, CommissarPurgeAuthority, FacilitatorRuleCall, GameSession, GmInstance, LoyaltyCensus, Player, RoleBrief, SetupReceipt, WolfAttackMemberView, WolfCultIntelligence } from '@/types/game';
 import { SHIP_PLOT_RESIZE_MS } from '@/components/ShipPlot';
+import { ambientDradisOccurrence, nextAmbientDradisChange } from '@/components/ambientDradisContact';
 import { acknowledgeSessionWaiver, SESSION_WAIVER_STORAGE_KEY } from '@/lib/sessionWaiver';
 import { MOTION_SAFETY_STORAGE_KEY } from '@/lib/motionSafety';
 import { recommendedRoleIds } from '@/data/rolePresets';
@@ -2934,6 +2935,147 @@ describe('App', () => {
     expect(await screen.findByRole('heading', { name: /snn.*system news network/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /zoom into dradis panel/i })).toBeInTheDocument();
     expect(container.querySelector('.contact-plot')).toHaveAttribute('data-placement', 'widget');
+  });
+
+  // #645 (from #654): a late joiner held for placement while the fleet is split cannot take the Press. Typed
+  // straight into the address bar, the Press route shows the same closed Press card as the role screen, with
+  // the reason and a way back, not the Press console the server would then refuse.
+  it('shows a held late joiner who types the Press route the closed Press card', async () => {
+    const heldReason = 'Press opens once the facilitator places you in your part of the fleet.';
+    window.location.hash = '#/press';
+    useSessionStore.getState().setIdentity({
+      ...session, phase: 'active', pressEnabled: true, fleetPartitionRevision: 2,
+      broadcastAudience: { vesselIds: [] },
+    }, { ...player, role: 'player', assignedRoleId: null, seatId: null, activeConsoleRoleId: null });
+    useSessionStore.getState().setMode('console');
+    useSessionStore.getState().setLastRoute('/press');
+
+    render(<App />);
+
+    const card = await screen.findByRole('button', { name: /press officer/i });
+    expect(card).toBeDisabled();
+    expect(card).toHaveAccessibleDescription(heldReason);
+    expect(screen.queryByRole('heading', { name: /snn.*system news network/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to stations' })).toHaveAttribute('href', '#/console');
+    expect(window.location.hash).toBe('#/press');
+  });
+
+  // #645 (plot-views re-check O4): a console with no ship of its own used to centre its DRADIS on a default
+  // ship (the AEGIS, or the Dione for the Press) and name it. It now marks no ship and says why.
+  describe('a console DRADIS with no ship under it (#645 O4)', () => {
+    const undocked = { ...session, shuttleDockings: [] };
+    // 30 seconds into the fixture session's next automatic ambient window, after the real-time waiver and
+    // motion acknowledgements. A contact count on these plots must not depend on the wall clock (review M1).
+    const insideWindow = () => {
+      for (let at = Date.now(), step = 0; step < 4; step += 1) {
+        at = nextAmbientDradisChange(session, at) ?? Number.NaN;
+        if (ambientDradisOccurrence(session, at + 30_000)?.source === 'automatic') return at + 30_000;
+      }
+      throw new Error('The fixture session has no automatic ambient window.');
+    };
+
+    it.each([
+      ['an undocked shuttle', '#/shuttles/starlight', 'Starlight'],
+      ['the undocked Press shuttle', '#/press', 'SNN Press Shuttle'],
+    ] as const)('says %s is not docked, and names no default ship', async (_label, route, shuttleName) => {
+      vi.useFakeTimers({ toFake: ['Date'], now: insideWindow() });
+      const user = userEvent.setup();
+      window.location.hash = route;
+      useSessionStore.getState().setIdentity(undocked, player);
+      useSessionStore.getState().setMode('console');
+      useSessionStore.getState().setLastRoute(route.slice(1));
+
+      const { container } = render(<App />);
+
+      expect(await screen.findByText('No local fix. This shuttle is not docked.')).toBeInTheDocument();
+      expect(container.querySelector('.contact-plot__origin')).toBeNull();
+      expect(container.querySelectorAll('.contact-plot__tag')).toHaveLength(0);
+      await user.click(screen.getByRole('button', { name: /zoom into dradis panel/i }));
+      expect(screen.getByText(`Local fix unavailable. The ${shuttleName} is not docked with a ship.`)).toBeInTheDocument();
+      expect(screen.queryByText(/GALACTIC COORDINATES/)).not.toBeInTheDocument();
+    });
+
+    it('says the union console has no ship of its own, and names no default ship', async () => {
+      const user = userEvent.setup();
+      const roleId = 'joint-engineering-shepherd-icebreaker';
+      window.location.hash = `#/union/roles/${roleId}`;
+      useSessionStore.getState().setIdentity(session, {
+        ...player, role: 'player', assignedRoleId: roleId, seatId: roleId, activeConsoleRoleId: roleId,
+      });
+      useSessionStore.getState().setMode('console');
+      useSessionStore.getState().setLastRoute(`/union/roles/${roleId}`);
+
+      const { container } = render(<App />);
+
+      expect(await screen.findByRole('heading', { name: 'Joint Engineering Union' })).toBeInTheDocument();
+      expect(screen.getByText('No local fix. This console has no ship.')).toBeInTheDocument();
+      expect(container.querySelector('.contact-plot__origin')).toBeNull();
+      await user.click(screen.getByRole('button', { name: /zoom into dradis panel/i }));
+      expect(screen.getByText('Local fix unavailable. The Joint Engineering Union console has no ship of its own.'))
+        .toBeInTheDocument();
+    });
+
+    // #645 review M1: 645-AS-O4 says a DRADIS with no ship draws no contacts, and that includes the
+    // automatic unknown contact. The clock is fixed inside the fixture's next ambient window, and the docked
+    // Press shows the window is open there.
+    describe('inside an automatic ambient contact window', () => {
+      const ambientTags = (container: HTMLElement) => container.querySelectorAll("[data-ambient='true']");
+      const openConsole = (identity: GameSession, me: Player, route: string) => {
+        vi.useFakeTimers({ toFake: ['Date'], now: insideWindow() });
+        window.location.hash = `#${route}`;
+        useSessionStore.getState().setIdentity(identity, me);
+        useSessionStore.getState().setMode('console');
+        useSessionStore.getState().setLastRoute(route);
+        return render(<App />);
+      };
+
+      it('shows the automatic contact on a docked console DRADIS (control)', async () => {
+        const { container } = openConsole({ ...session, shuttleDockings: [{
+          shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: '2026-01-01T01:00:00.000Z',
+        }] }, player, '/press');
+
+        expect(await screen.findByRole('heading', { name: /snn.*system news network/i })).toBeInTheDocument();
+        await waitFor(() => expect(ambientTags(container)).toHaveLength(1));
+        expect(ambientTags(container)[0]).toHaveTextContent('UNKNOWN CONTACT');
+      });
+
+      it.each([
+        ['an undocked shuttle', '/shuttles/starlight'],
+        ['the undocked Press shuttle', '/press'],
+      ] as const)('draws no automatic contact on %s', async (_label, route) => {
+        const { container } = openConsole(undocked, player, route);
+
+        expect(await screen.findByText('No local fix. This shuttle is not docked.')).toBeInTheDocument();
+        expect(ambientTags(container)).toHaveLength(0);
+        expect(container.querySelectorAll('.contact-plot__tag')).toHaveLength(0);
+      });
+
+      it('draws no automatic contact on the union console', async () => {
+        const roleId = 'joint-engineering-shepherd-icebreaker';
+        const { container } = openConsole(session, {
+          ...player, role: 'player', assignedRoleId: roleId, seatId: roleId, activeConsoleRoleId: roleId,
+        }, `/union/roles/${roleId}`);
+
+        expect(await screen.findByText('No local fix. This console has no ship.')).toBeInTheDocument();
+        expect(ambientTags(container)).toHaveLength(0);
+        expect(container.querySelectorAll('.contact-plot__tag')).toHaveLength(0);
+      });
+    });
+
+    it('mounts no console DRADIS for a held late joiner on the Press route', async () => {
+      window.location.hash = '#/press';
+      useSessionStore.getState().setIdentity({
+        ...undocked, phase: 'active', pressEnabled: true, fleetPartitionRevision: 2, broadcastAudience: { vesselIds: [] },
+      }, { ...player, role: 'player', assignedRoleId: null, seatId: null, activeConsoleRoleId: null });
+      useSessionStore.getState().setMode('console');
+      useSessionStore.getState().setLastRoute('/press');
+
+      const { container } = render(<App />);
+
+      expect(await screen.findByRole('button', { name: /press officer/i })).toBeDisabled();
+      expect(container.querySelector('.ship-plot')).toHaveAttribute('data-aboard', 'false');
+      expect(screen.queryByRole('button', { name: /zoom into dradis panel/i })).not.toBeInTheDocument();
+    });
   });
 
   it('keeps the Press console aboard SNN while centering DRADIS on its docked host', async () => {
