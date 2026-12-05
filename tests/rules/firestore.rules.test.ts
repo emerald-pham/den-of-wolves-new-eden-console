@@ -3987,6 +3987,35 @@ describe('P.D.F. news relay facilitator list (#672 review S4)', () => {
   });
 });
 
+describe('P.D.F. news relay record part ships (#672)', () => {
+  // The server now stores the sending part's ships on the facilitator-only relay record. No member may
+  // read them, by get or by the facilitator's filtered list, and no client may write or rewrite them.
+  it('keeps the stored part ships facilitator-only and server-written', async () => {
+    const audit = `${SESSION}/pdfNewsRelayAudits/relay-1`;
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), audit), {
+        type: 'pdf-news-relay-audit', sessionId: 's1', requestId: 'relay-1', actorUid: 'alice',
+        actorRoleId: 'refinery-124-pdf-colonel', groupId: 'fleet-1', cycle: 1, text: 'Outer marker clear.',
+        handedToPress: false, partShipIds: ['refinery-124', 'aegis'], wholeFleet: false, createdAt: Timestamp.now(),
+      });
+    });
+
+    expect((await assertSucceeds(getDoc(doc(as('gm1'), audit)))).get('partShipIds')).toEqual(['refinery-124', 'aegis']);
+    for (const uid of ['alice', 'captain', 'press', 'observer']) {
+      await assertFails(getDoc(doc(as(uid), audit)));
+      await assertFails(getDocs(query(collection(as(uid), `${SESSION}/pdfNewsRelayAudits`),
+        where('type', '==', 'pdf-news-relay-audit'), where('sessionId', '==', 's1'))));
+    }
+    for (const uid of ['alice', 'captain', 'press', 'gm1']) {
+      await assertFails(setDoc(doc(as(uid), `${SESSION}/pdfNewsRelayAudits/forged`), {
+        type: 'pdf-news-relay-audit', sessionId: 's1', requestId: 'forged', actorRoleId: 'refinery-124-pdf-colonel',
+        groupId: 'fleet-1', cycle: 1, text: 'Forged relay', handedToPress: false, partShipIds: ['aegis'], wholeFleet: true,
+      }));
+      await assertFails(updateDoc(doc(as(uid), audit), { partShipIds: ['shepherd'], wholeFleet: true }));
+    }
+  });
+});
+
 describe('Press log audience', () => {
   it('allows only the connected Press Officer to read incoming Press entries', async () => {
     const pressEntry = `${SESSION}/pressLog/press-entry-1`;

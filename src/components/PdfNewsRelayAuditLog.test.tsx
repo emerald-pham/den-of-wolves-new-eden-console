@@ -124,3 +124,27 @@ it('names each relay\'s part of the fleet by its ships, never by its internal gr
   expect(entries()[1]).toHaveTextContent('Cycle 3 // P.D.F. Colonel // Part of the fleet // Curfew lifted.');
   expect(log).not.toHaveTextContent(/fleet-\d/i);
 });
+
+it('names a relay by the ships its part held when it was sent, whatever the fleet looks like now (#672)', () => {
+  useSessionStore.getState().reset();
+  const relay = (requestId: string, text: string, part: Partial<PdfNewsRelayAudit>): PdfNewsRelayAudit => ({ requestId,
+    actorRoleId: 'refinery-124-pdf-colonel', groupId: 'fleet-1', cycle: 3, text, handedToPress: false,
+    createdAt: '2026-11-05T20:00:00.000Z', ...part });
+  let push: (audits: readonly PdfNewsRelayAudit[] | null) => void = () => undefined;
+  const subscribe = (_sessionId: string, onAudits: typeof push) => { push = onAudits; return () => undefined; };
+  // Now the parts have rejoined: fleet-1 holds every ship in play.
+  useSessionStore.setState({ session: { id: 's1', activeVesselIds: ['aegis', 'shepherd', 'refinery-124'],
+    shipFleetGroupIds: { aegis: 'fleet-1', shepherd: 'fleet-1', 'refinery-124': 'fleet-1' } } as never });
+  render(<PdfNewsRelayAuditLog sessionId="s1" subscribe={subscribe} />);
+  act(() => push([
+    relay('relay-1', 'Sent while split.', { partShipIds: ['refinery-124', 'aegis'], wholeFleet: false }),
+    relay('relay-2', 'Sent while whole.', { partShipIds: ['aegis', 'shepherd', 'refinery-124'], wholeFleet: true }),
+    relay('relay-3', 'Sent before ships were stored.', {}),
+  ]));
+
+  const entries = within(screen.getByRole('region', { name: 'P.D.F. news relay record' })).getAllByRole('listitem');
+  expect(entries[0]).toHaveTextContent('Cycle 3 // P.D.F. Colonel // Part with AEGIS and Refinery 124 // Sent while split.');
+  expect(entries[1]).toHaveTextContent('Cycle 3 // P.D.F. Colonel // Whole fleet // Sent while whole.');
+  // An older record keeps today's naming, from the group's ships now.
+  expect(entries[2]).toHaveTextContent('Cycle 3 // P.D.F. Colonel // Whole fleet // Sent before ships were stored.');
+});
