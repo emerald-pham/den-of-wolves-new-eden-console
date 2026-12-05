@@ -314,12 +314,16 @@ async function checkHeldPress(page, label) {
     throw new Error(`${label}: a console DRADIS is mounted over the closed Press card.`);
   }
   await focusable(page, page.getByRole('link', { name: 'Back to stations' }), label, 'Back to stations');
+  await page.locator('.session-mode__panel').first().screenshot({
+    path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-panel.png`) });
   return { reasonText, size };
 }
 
 async function checkRoleSelect(page, label) {
   await page.locator('.ship-role-select__intro').waitFor({ state: 'visible', timeout: 15_000 });
   await focusable(page, page.locator('.ship-role-select__intro .session-mode__back').first(), label, 'Back');
+  await page.locator('.session-mode__panel').first().screenshot({
+    path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-panel.png`) });
   return {};
 }
 
