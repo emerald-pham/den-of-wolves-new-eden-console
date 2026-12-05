@@ -30099,8 +30099,46 @@ function recordBoardingRecordHold(tx: Transaction, sessionId: string, state: Doc
   });
 }
 
+/**
+ * #596 (596-A3, review S3): the attack result that tells the table a boarding choice was lost because
+ * its holder's fleet link lapsed. Member attack views and the GM console read it from the results.
+ */
+function wolfBoardingLapseResult(
+  skip: WolfBoardingLapsedSkip | Readonly<{ kind: 'defence'; targetShipId: string }>,
+  battleSheetOperator: AegisBattleSheetOperatorRoleId,
+  firstTarget: string,
+  serverTime: string,
+): Record<string, unknown> {
+  const craft = (id: 'pallas' | 'chepu') => id === 'pallas' ? 'Pallas' : 'Chepu';
+  const [sourceId, targetId, contactReference, effect] =
+    skip.kind === 'reroll' && skip.source === 'aegis'
+      ? ['boarding-lapse-aegis-reroll', 'aegis', 'AEGIS Battle Sheet', 'AEGIS boarding reroll unavailable; the ' +
+        `${battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer'} lost their fleet link before choosing it`]
+      : skip.kind === 'reroll'
+        ? ['boarding-lapse-pallas-reroll', skip.targetShipId, 'Pallas',
+          'Pallas boarding reroll unavailable; its holder lost their fleet link before choosing it']
+        : skip.kind === 'relocation'
+          ? ['boarding-lapse-' + skip.craftId + '-relocation', skip.hostShipId, craft(skip.craftId),
+            `${craft(skip.craftId)} stayed docked; its holder lost their fleet link before choosing a relocation`]
+          : skip.kind === 'militia'
+            ? ['boarding-lapse-militia', skip.targetShipId, 'Rosal Militia Leader',
+              'Rosal Militia Leader dice unused; the Militia Leader lost their fleet link before choosing them']
+            : skip.kind === 'commander'
+              ? ['boarding-lapse-commander', firstTarget, 'Wolf Commander',
+                'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing']
+              : ['boarding-lapse-defence', skip.targetShipId, 'Security Teams',
+                'No Security Teams defended; the crew aboard lost their fleet link before choosing'];
+  return { status: 'committed', range: 'boarding', sourceId, targetId, bearing: null, contactReference, effect,
+    outcome: {}, serverTime };
+}
+
 /** Writes the boarding reconcile makes only after its last transaction read (#596, 596-A3). */
-type WolfBoardingDeferredWrites = { lapsedSkips?: (onState: boolean) => void; finalized: boolean };
+type WolfBoardingDeferredWrites = {
+  lapsedSkips?: (onState: boolean) => void;
+  /** Lapse results a step of this run adds after the skipped choices' own (#596 review S3). */
+  lapseResults: Record<string, unknown>[];
+  finalized: boolean;
+};
 
 async function reconcileWolfAttackBoarding(
   tx: Transaction,
@@ -30115,7 +30153,7 @@ async function reconcileWolfAttackBoarding(
   battleSheetOperator: AegisBattleSheetOperatorRoleId,
   lapsedUids: ReadonlySet<string>,
 ): Promise<void> {
-  const deferred: WolfBoardingDeferredWrites = { finalized: false };
+  const deferred: WolfBoardingDeferredWrites = { lapseResults: [], finalized: false };
   await reconcileWolfAttackBoardingSteps(tx, sessionId, session, state, players, fleetGroupSnapshots,
     finalizationCache, windowProjection, preparationProjection, battleSheetOperator, lapsedUids, deferred);
   // Firestore refuses a transaction read after a write, and finalization may still read the
@@ -30171,7 +30209,10 @@ async function reconcileWolfAttackBoardingSteps(
   // #596 (596-A3, review S1): a choice skipped because its holder's presence lapsed is recorded in
   // this run as not taken, so the holder's return never reopens it after a later step acted. It is
   // written after the last read; other writes in this run set the same revision.
-  if (boardingSnapshot.lapsedSkips.length > 0) deferred.lapsedSkips = (onState) => {
+  const lapseResults = (serverTime: string) => boardingSnapshot.lapsedSkips.map((skip) => wolfBoardingLapseResult(
+    skip, boardingSnapshot.battleSheetOperator, protocol.attackedTargets[0]?.target ?? 'aegis', serverTime));
+  deferred.lapsedSkips = (onState) => {
+    if (boardingSnapshot.lapsedSkips.length === 0 && deferred.lapseResults.length === 0) return;
     const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
     const ledger = (field: string): Record<string, unknown> =>
       isRecord(state.get(field)) ? { ...state.get(field) as Record<string, unknown> } : {};
@@ -30219,7 +30260,9 @@ async function reconcileWolfAttackBoardingSteps(
       }
     }
     const kinds = new Set(boardingSnapshot.lapsedSkips.map(({ kind }) => kind));
-    if (onState) tx.update(stateRef, { revision: nextRevision,
+    const memberResults = [...Array.isArray(state.get('memberResults')) ? state.get('memberResults') as unknown[] : [],
+      ...lapseResults(committedAt), ...deferred.lapseResults];
+    if (onState) tx.update(stateRef, { revision: nextRevision, memberResults,
       ...(kinds.has('reroll') ? { boardingRerollChoices: rerolls } : {}),
       ...(kinds.has('relocation') ? { boardingRelocationChoices: relocations } : {}),
       ...(kinds.has('militia') ? { boardingMilitiaChoices: militia } : {}),
@@ -30243,6 +30286,8 @@ async function reconcileWolfAttackBoardingSteps(
     // #596 (596-A3): the crew aboard whose presence lapsed, so the table can read why nobody defended.
     const lapsedCrew = boardingSnapshot.lapsedCrewByTarget[stage.target];
     const lapsed = lapsedCrew ? { lapsedUids: [...lapsedCrew] } : {};
+    if (lapsedCrew) deferred.lapseResults.push(wolfBoardingLapseResult({ kind: 'defence', targetShipId: stage.target },
+      boardingSnapshot.battleSheetOperator, stage.target, new Date().toISOString()));
     tx.update(stateRef, {
       revision: nextRevision,
       boardingDefenceChoices: {
@@ -30612,7 +30657,9 @@ async function reconcileWolfAttackBoardingSteps(
   const shuttleVisitLog = shuttleVisitLogWithUnheldParking(
     session.get('shuttleVisitLog'), attackId, unheldParkingDecisions, committedAt);
 
-  const memberResults = Array.isArray(state.get('memberResults')) ? [...state.get('memberResults')] : [];
+  // #596 (596-A3, review S3): a choice skipped in this same run is not on the state; its result is added here.
+  const memberResults = [...Array.isArray(state.get('memberResults')) ? state.get('memberResults') as unknown[] : [],
+    ...lapseResults(committedAt)];
   for (const boarding of receipt.boarding) {
     memberResults.push({
       status: 'committed', range: 'boarding', sourceId: 'wolf-boarding', targetId: boarding.target,
