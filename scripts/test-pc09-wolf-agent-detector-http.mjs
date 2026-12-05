@@ -93,6 +93,33 @@ try {
     sessionId: f.sessionId,
   }), 'read completed detector research');
   assert.equal(workspace.tracks.find((track) => track.trackId === 'wolf-agent-detector')?.complete, true);
+
+  // Since source-priced device builds, a completed detector track only unlocks
+  // the purchase: the Scientist builds the detector before its first test. The
+  // printed price after four crossed boxes is 10 materials.
+  assert.equal(workspace.scienceDevices?.detectorBuilt, false, 'Research alone must not build the detector.');
+  assert.equal(workspace.scienceDevices?.buildCosts?.['wolf-agent-detector'], 10,
+    'The completed detector track must quote the printed four-box price.');
+  const beforeBuild = await f.session.get();
+  const materialsBeforeBuild = beforeBuild.get('shipResources')?.shepherd?.materials;
+  const built = ok(f, await f.call(scientist, 'buildEndeavourScienceDevice', {
+    sessionId: f.sessionId,
+    requestId: randomUUID(),
+    expectedCycle: workspace.cycle,
+    expectedControlRevision: beforeBuild.get('shuttleControl')?.endeavour?.revision,
+    expectedResearchRevision: workspace.researchRevision,
+    expectedDeviceRevision: workspace.scienceDevices.revision,
+    deviceId: 'wolf-agent-detector',
+  }), 'build the Wolf Agent Detector');
+  assert.equal(built.status, 'committed');
+  assert.equal(built.built, true);
+  assert.equal(built.materialCost, 10);
+  assert.equal(built.shepherdMaterials, materialsBeforeBuild - 10, 'The build must debit Shepherd by its price.');
+  const builtWorkspace = ok(f, await f.call(scientist, 'readEndeavourResearchWorkspace', {
+    sessionId: f.sessionId,
+  }), 'read the built detector');
+  assert.equal(builtWorkspace.scienceDevices?.detectorBuilt, true, 'The workspace must show the detector as built.');
+
   const targetActors = [
     f.loyaltyActors.wolfAgent,
     f.loyaltyActors.wolfCult,
@@ -149,6 +176,8 @@ try {
     fixture: 'normal authenticated twenty-post setup; detector research advanced through its callable once in each of four cycles',
     researcherRoleId,
     researchCycles,
+    detectorBuiltBeforeUse: built.built === true && builtWorkspace.scienceDevices.detectorBuilt === true,
+    buildMaterialCost: built.materialCost,
     testsCommitted: actions.length,
     cycleAllowanceExhausted: exhausted.status !== 200,
     reportPrivateAndTruthFree: currentReport.status === 200 && unauthorizedReport.status !== 200,
