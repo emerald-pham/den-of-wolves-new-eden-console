@@ -90,6 +90,7 @@ import {
   applyWolfCommanderRangeTargetAdjustment,
   getWolfCommanderRangeTargetDial,
   getPdfFighterAceCombatView,
+  getPdfFighterAcePermissionView,
   grantPdfFighterAcePermission,
   commitPdfFighterAceCombat,
   applyAegisCommandAndControl,
@@ -3559,6 +3560,23 @@ it('grants Fighter Ace permission once a scout taxi carries the Ace aboard Refin
   await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).resolves.toMatchObject({
     status: 'committed', sourceId: 'fighter-wing-alpha',
   });
+});
+
+// #645 (craft-part-check review S2): the permission view keeps the attack to the officer's own part.
+it('refuses the Fighter Ace permission view to a Wing Commander a scout taxi carried into another part of a split fleet (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  splitAceFleet({ vesselIds: ['shepherd'], memberUids: ['wc-1'], memberShipIds: { 'wc-1': 'shepherd' } });
+  await expect(getPdfFighterAcePermissionView.run(request({ sessionId: 's1', sourceId: 'fighter-wing-alpha' }, f.officer)))
+    .rejects.toMatchObject({ code: 'permission-denied',
+      message: 'Your console’s ship is with another part of the fleet. Take a scout taxi back aboard to use it.' });
+});
+
+it('tells the Wing Commander the Fighter Ace is in another part of a split fleet, not only that the Ace is unavailable (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  splitAceFleet({ vesselIds: ['refinery-124'], memberUids: ['ace-current', 'colonel-1'],
+    memberShipIds: { 'ace-current': 'refinery-124', 'colonel-1': 'refinery-124' } });
+  await expect(getPdfFighterAcePermissionView.run(request({ sessionId: 's1', sourceId: 'fighter-wing-alpha' }, f.officer)))
+    .resolves.toMatchObject({ status: 'waiting', reason: 'ace-in-other-part', availableFighterIndexes: [] });
 });
 
 it('refuses a further Wing Commander Ace permission once the Ace has acted in this attack', async () => {

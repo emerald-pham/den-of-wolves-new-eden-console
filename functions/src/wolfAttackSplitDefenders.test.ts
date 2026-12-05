@@ -78,6 +78,8 @@ import {
   getAegisFighterWingLaunch,
   getDioneMaliadesLaunch,
   getPdfEscortWingLaunch,
+  getPdfFighterAceCombatView,
+  getPdfFighterAcePermissionView,
   getWolfBoardingDefenceChoice,
   getWolfRangeActionChoice,
   getWolfRangeSupportActionChoice,
@@ -365,4 +367,35 @@ it('does not name AEGIS as in another part when the attack\'s part list is malfo
 
   const summary = read(ATTACK).decisionSummary as Record<string, Fields>;
   expect(summary.commandAndControl).toMatchObject({ status: 'unavailable', reason: 'no-current-executive-officer' });
+});
+
+// #645 (craft-part-check review S2): the Fighter Ace views follow the #648 audience rule. An
+// AEGIS Wing Commander and a Fighter Ace aboard Refinery 124 in the part the attack spares read
+// nothing of the other part's attack: not its id, cycle revision, range or contacts.
+function sparedAceAndWingCommander(ace = true): void {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
+    fighterWingCounts: initialFighterWingCounts(),
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false } } });
+  berth('wc-1', 'wing-commander', 'aegis');
+  if (ace) {
+    berth('ace-1', 'admiral', 'refinery-124', { seatId: null, activeConsoleRoleId: null,
+      replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  }
+  splitFleet();
+}
+
+it('shows a Fighter Ace aboard Refinery 124 in the spared part none of the other part\'s attack (#645)', async () => {
+  sparedAceAndWingCommander();
+  await expect(getPdfFighterAceCombatView.run(request({ sessionId: 's1' }, 'ace-1'))).resolves.toEqual({
+    type: 'pdf-fighter-ace-combat-view', sessionId: 's1', status: 'waiting',
+    attackId: null, turn: 1, revision: 0, range: null, actionUsed: false, targets: [], fighterSources: [] });
+});
+
+it('refuses the Fighter Ace permission view to a Wing Commander whose AEGIS the attack spares (#645)', async () => {
+  // With no current Ace beside them, the view never reached a check that knows the attack's part.
+  sparedAceAndWingCommander(false);
+  await expect(getPdfFighterAcePermissionView.run(request({ sessionId: 's1', sourceId: 'fighter-wing-alpha' }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'permission-denied',
+      message: 'Only ships in the attacked part of the fleet can defend this attack.' });
 });

@@ -134,6 +134,21 @@ it('lets a source commander authorize one specific current fighter slot', async 
   }));
 });
 
+// #645: while the fleet is split, an Ace in the other part is not merely "unavailable"; the
+// commander is told where the Ace is and what would bring the Ace within reach.
+it('tells a source commander the Fighter Ace is with another part of the fleet, and what brings the Ace back', () => {
+  render(<PdfFighterAcePermissionPanel view={{
+    type: 'pdf-fighter-ace-permission-view', sessionId: 's1', attackId: 'attack-8',
+    turn: 4, revision: 9, range: 'long', sourceId: 'fighter-wing-alpha',
+    sourceLabel: 'AEGIS Fighter Wing Alpha', status: 'waiting', reason: 'ace-in-other-part',
+    fighters: 4, availableFighterIndexes: [],
+  }} onGrant={vi.fn()} />);
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'The Fighter Ace is with another part of the fleet. Your fighters wait until a scout taxi brings the Ace ' +
+    'aboard Refinery 124 in your part, or the fleet rejoins.');
+  expect(screen.getByRole('button', { name: 'Authorize Fighter Ace' })).toBeDisabled();
+});
+
 it('does not offer source permission when the attack range is closed or the Ace is unavailable', () => {
   const { rerender } = render(<PdfFighterAcePermissionPanel view={{
     type: 'pdf-fighter-ace-permission-view', sessionId: 's1', attackId: null,
