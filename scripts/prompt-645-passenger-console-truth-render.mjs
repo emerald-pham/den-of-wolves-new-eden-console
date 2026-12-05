@@ -124,8 +124,8 @@ async function layoutProblems(page) {
     if (document.documentElement.scrollWidth > innerWidth + 1) {
       problems.push(`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`);
     }
-    // N8: nothing inside a session-mode panel reaches past the panel's edges.
-    for (const panel of document.querySelectorAll('.session-mode__panel')) {
+    // N8: nothing inside a session-mode panel, or inside one of its role cards, reaches past that box's edges.
+    for (const panel of document.querySelectorAll('.session-mode__panel, .session-mode__panel .role-card')) {
       const box = panel.getBoundingClientRect();
       const past = [...panel.querySelectorAll('*')].filter((element) => {
         const own = element.getBoundingClientRect();
@@ -133,7 +133,8 @@ async function layoutProblems(page) {
       }).filter((element, _, all) => !all.some((other) => other !== element && element.contains(other)))
         .slice(0, 5).map((element) => `${element.tagName.toLowerCase()}.${[...element.classList].join('.')} ` +
           `${Math.round(element.getBoundingClientRect().right - box.right)}px past`);
-      if (past.length > 0) problems.push(`content past its panel: ${past.join('; ')}`);
+      const box_ = panel.classList.contains('role-card') ? 'role card' : 'panel';
+      if (past.length > 0) problems.push(`content past its ${box_}: ${past.join('; ')}`);
     }
     return problems;
   });
