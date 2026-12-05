@@ -6632,3 +6632,28 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, follow-up from the large-text lane): on the AEGIS console at 200% text on a 320px
+// phone, the stores card's sentence kept its 0.875rem paragraph size, so "shuttlecraft." no longer
+// fit its 187px card and its full stop broke onto a line of its own. Every AEGIS system card keeps
+// whole words, its punctuation included, on 320 and 390 px phones at default and 200% text.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the AEGIS system cards keep whole words and their punctuation (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(AEGIS_CONSOLE, viewport, async (page) => {
+            const stores = page.locator('.aegis-system', {hasText: 'docked shuttlecraft.'}).first();
+            if (await stores.count() === 0) { problems.push(`${at}: the stores card is not shown`); return; }
+            await stores.scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/aegis-system-words-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.aegis-system'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
