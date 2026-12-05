@@ -871,6 +871,38 @@ it('tells the table that Command and Control was lost to a lapse, and only when 
   expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range' });
   expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.memberResults).toBeUndefined();
 });
+// #596 re-check RC-N4: a line says an operator lost their fleet link only when there was one. With no
+// operator at all, Command and Control and Enriched Warheads were never anyone's to lose. A
+// characterization, not test-first.
+it('writes no lapse line for Command and Control or Enriched Warheads when no operator exists at all (#596 re-check RC-N4)', async () => {
+  const purchasable = () => {
+    const fields = mock.documents.get('sessions/s1')!;
+    put('sessions/s1', { ...fields, shipResources: { aegis: { ore: 9, fuel: 4 } }, maintenanceCycles: { aegis: {
+      ...(fields.maintenanceCycles as Record<string, Fields>).aegis, charges: ['command-and-control', 'missile-launchers'] } } });
+  };
+  // Control: with a lapsed operator, both choices were there to use, so both lines are written.
+  currentGame({ commander: false });
+  targetingClock();
+  purchasable();
+  put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range' });
+  expect((mock.documents.get('sessions/s1/wolfAttackState/current')!.memberResults as Fields[])
+    .map(({ sourceId }) => sourceId)).toEqual(['targeting-lapse-enriched-warheads', 'targeting-lapse-command-and-control']);
+
+  // No Executive Officer is seated, so the Admiral's role operates the Battle Sheet, and nobody holds it.
+  currentGame({ commander: false });
+  targetingClock();
+  purchasable();
+  mock.documents.delete('sessions/s1/players/xo-1');
+  const roles = mock.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...roles, activeRoleIds: [...roles.activeRoleIds as string[], 'admiral'] });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+    targetingCompletion: { commandAndControl: 'unavailable' } });
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.memberResults).toBeUndefined();
+});
 it('keeps targeting waiting for the Command and Control of an offline EO whose seat the server still holds (#596)', async () => {
   currentGame({ commander: false });
   targetingClock();
