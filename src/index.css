@@ -1913,6 +1913,16 @@ body {
 
 .gm-responsibility-actions button { min-height: 44px; }
 
+/* GM instances on a phone at 200% text (ticket 617, 0.5.96 typography review S2): the card's inset
+   stops at its default-text size, and its labels (FACILITATOR // AVAILABLE) and lane buttons (Pick
+   up, Share, Hand off, Drop … FACILITATOR) stop at 4.4vw, where FACILITATOR still fits a 320px phone
+   in SF Mono. 4.4vw is above both rem sizes on a 320px phone, so default text is unchanged. */
+@media (max-width: 42rem) {
+  .gm-instance { padding: min(1rem, 16px); }
+  .gm-instance span { font-size: min(0.68rem, 4.4vw); }
+  .gm-instance button { font-size: min(0.72rem, 4.4vw); }
+}
+
 .gm-player-roster__count {
   margin: 0.75rem 0 0;
   color: var(--cic-muted);
