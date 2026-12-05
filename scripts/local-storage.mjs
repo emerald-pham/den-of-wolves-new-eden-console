@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, realpathSync, statfsSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export function parseWorktrees(output) {
@@ -57,6 +57,30 @@ export function listOpenSocketPaths() {
 }
 
 /**
+ * The canonical form of each open socket path: the realpath of its folder plus its name. lsof reports the path a
+ * process bound, which on macOS is usually /var/folders/… while the temp folder's realpath is /private/var/….
+ * A path whose folder no longer exists cannot be in the scanned folder and is dropped; any other failure throws.
+ */
+function canonicalSocketPaths(paths) {
+  const folders = new Map();
+  const canonical = new Set();
+  for (const path of paths) {
+    const folder = dirname(path);
+    if (!folders.has(folder)) {
+      try {
+        folders.set(folder, realpathSync(folder));
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        folders.set(folder, null);
+      }
+    }
+    const real = folders.get(folder);
+    if (real !== null) canonical.add(join(real, basename(path)));
+  }
+  return canonical;
+}
+
+/**
  * Removes emulator sockets in `dir` that are past the safe age and that no live process holds. When it cannot
  * tell which sockets are live it removes nothing. `dryRun` reports what it would remove.
  */
@@ -66,7 +90,7 @@ export function removeStaleEmulatorSockets(dir = tmpdir(), {
   const sockets = emulatorSockets(dir);
   let open;
   try {
-    open = openSocketPaths();
+    open = canonicalSocketPaths(openSocketPaths());
   } catch (error) {
     throw new Error(`Cannot tell which emulator sockets are live (${error.message}); removed nothing.`);
   }
