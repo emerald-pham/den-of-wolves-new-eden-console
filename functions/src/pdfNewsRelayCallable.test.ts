@@ -235,3 +235,45 @@ it.each([
   await expect(calls.relayPdfColonelNews.run(request(value as Fields))).rejects.toMatchObject({ code: 'invalid-argument' });
   expect(mock.writes).not.toHaveBeenCalled();
 });
+
+describe('the relay record keeps the sending part as it stood (#672)', () => {
+  const audit = (requestId: string) => mock.documents.get(`sessions/s1/pdfNewsRelayAudits/${requestId}`);
+
+  it('stores the ships of the Colonel\'s part at send time, unchanged by a later regroup', async () => {
+    await calls.relayPdfColonelNews.run(request());
+    expect(audit('relay-1')).toMatchObject({ groupId: 'fleet-1', partShipIds: ['refinery-124'], wholeFleet: false });
+
+    // The parts rejoin: fleet-1 now holds every ship in play.
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['refinery-124', 'aegis'],
+      memberUids: ['colonel', 'engineer', 'admiral'] });
+    mock.documents.delete('sessions/s1/fleetGroups/fleet-2');
+    Object.assign(mock.documents.get('sessions/s1/players/admiral')!, { fleetGroupId: 'fleet-1' });
+    await calls.relayPdfColonelNews.run(request({ ...relay, requestId: 'relay-2' }));
+
+    expect(audit('relay-1')).toMatchObject({ partShipIds: ['refinery-124'], wholeFleet: false });
+    expect(audit('relay-2')).toMatchObject({ groupId: 'fleet-1', partShipIds: ['refinery-124', 'aegis'], wholeFleet: true });
+  });
+
+  it('keeps the stored ships out of everything a member can read: the reply, the group note and the Press entry', async () => {
+    const result = await calls.relayPdfColonelNews.run(request({ ...relay, handToPress: true }));
+
+    expect(audit('relay-1')).toMatchObject({ partShipIds: ['refinery-124'], wholeFleet: false });
+    const [pressEntry] = paths('sessions/s1/pressLog/');
+    for (const memberVisible of [result, mock.documents.get('sessions/s1/fleetGroupMessages/fleet-1'),
+      mock.documents.get(pressEntry!)]) {
+      expect(JSON.stringify(memberVisible)).not.toMatch(/aegis|partShipIds|wholeFleet/);
+    }
+  });
+
+  it('still refuses a member who is not the P.D.F. Colonel after the parts rejoin, and writes no record', async () => {
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['refinery-124', 'aegis'],
+      memberUids: ['colonel', 'engineer', 'admiral'] });
+    mock.documents.delete('sessions/s1/fleetGroups/fleet-2');
+    Object.assign(mock.documents.get('sessions/s1/players/admiral')!, { fleetGroupId: 'fleet-1' });
+    const before = snapshotAll();
+
+    await expect(calls.relayPdfColonelNews.run(request(relay, 'admiral'))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.writes).not.toHaveBeenCalled();
+    expect(snapshotAll()).toEqual(before);
+  });
+});
