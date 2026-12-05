@@ -97,7 +97,7 @@ Exact-commit CI, deployment and live-site gameplay are not part of this record.
 | `9c0ed54b7` | docs only: the 0.5.96 record's corrections from the 0.5.96 release security review's final glance (N4 rollback duration, N1 and N2 wording, the reviews row) |
 | `94c13e665` | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.97 candidate — 2026-12-05" |
 | `83b2fb907` | render baseline v28 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
-| `d70c4b5b6` | test only: the PC10.3 attack reconnect runner reads each committed result's stored server time from its `<time dateTime>`, now that `9389473df` (#617) shows clock times; see [Release validation](#release-validation). Its independent "not a weakening" review is pending |
+| `d70c4b5b6` | test only: the PC10.3 attack reconnect runner reads each committed result's stored server time from its `<time dateTime>`, now that `9389473df` (#617) shows clock times; see [Release validation](#release-validation). Its runner change is reviewed: not a weakening (coordinator check, and security review N6) |
 | `eeacb8666` | docs only: this record's release validation, proof gaps and follow-ups |
 | `a1a7a591f` | comments and docs only: the release security review's M1, the 645-AS-O4 shuttle paraphrase and five docked-ship comments reworded so no seven-word source run remains |
 | this commit | docs only: the release security review's S1 (how a rollback keeps the 0.5.97 rules), its review row and the history-purge owner decision |
@@ -181,9 +181,9 @@ by recomputing it on the merged tree.
 | #645 P.D.F. Escort Wing and Maliades launch | `2b7673eaf` | APPROVED; S1–S3, N1–N5 | Round 3 **APPROVED `7613e2b55`**: S1 and N3 pinned in `7613e2b55` (M3a, M3b, M1f, M1e, M4-pdf killed); S2 red `d7c129f1e`, fix `b8dd6ef34` (the views check the berth before the host's mutiny or closure); S3 the native-proof list in the handback. N1 is an owner question (the berth rule against the part rule within a part); N2 is the old-tab note below. New R3-N1 (deploy wording, below), R3-N2 (an equivalent order mutant) |
 | #666 briefing clear admission | `d8b987223` | APPROVED; S1, S2, N1–N5 | S1 pinned in `7c86872ff` (M4a, M4b, M4c killed), test only, no re-check; S2 the native-proof list, with the reviewer's reruns of the #666 runner (Chromium and WebKit) and `test-pc07-clock-http`. N2 (a stale `expectedPausedAt` still reads the members) and N4 (a table test over admitted clearers) are follow-ups |
 | #645 passenger parity check (`parity-645-passenger-controls.md`) | `5b7441ea1` | PARITY for build, exchange, maintenance, confetti, red alert, directive, Highwall mining, the station President, the P.D.F. pass and the Fighter Ace permission; CLIENT-STRICTER: mismatch 1 (the elected President, a regression from `8efe5ded7`), mismatch 2 (the P.D.F. Escort Wing launch, a server gap); one aside (the VIP Host reroll, client less strict) | No server change needed before the passenger lane merged. Mismatch 1: passenger round 3, red `544bb4472`, fix `a7ea547bd`. The aside: round 3, red `f0a1eefd1`, fix `eb4ee5ca6`. Mismatch 2 became the escort launch lane (P.D.F. red `2ea182419`, fix `c6ced5532`; the same gap in Maliades, red `0cee78e14`, fix `2b7673eaf`), and passenger round 4 makes both launch panels follow the owner's berth (red `011850599`, fix `424a26475`). Its owner question (an away elected President's record entries reach the Dione's part) stays with the owner |
-| Release security review (`origin/main..` release head; `release-security-review-0597.md`) | `eeacb8666` | CHANGES REQUIRED; M1, S1, N1–N8 | M1 (six runs of 7 or more words from the private library, in 645-AS-O4 and five docked-ship comments) reworded in `a1a7a591f`, with 0 runs over `origin/main..` afterwards; S1 (how a rollback keeps the 0.5.97 rules) recorded under [Deploy window and rollback](#deploy-window-and-rollback), item 3. The final verdict follows the reviewer's delta check of the new head. N6 found the PC10.3 attack reconnect runner fix `d70c4b5b6` not a weakening |
+| Release security review (`origin/main..` release head; `release-security-review-0597.md`) | `f12710aaf` | APPROVED WITH NOTES on `f12710aaf` (delta check after M1 and S1) | M1 (six runs of 7 or more words from the private library, in 645-AS-O4 and five docked-ship comments) reworded in `a1a7a591f`, with 0 runs over `origin/main..` afterwards; S1 (how a rollback keeps the 0.5.97 rules) recorded under [Deploy window and rollback](#deploy-window-and-rollback), item 3. Its first verdict was CHANGES REQUIRED on `eeacb8666`. N6 found the PC10.3 attack reconnect runner fix `d70c4b5b6` not a weakening |
 | Release typography review (built candidate against live 0.5.96) | — | pending | — |
-| PC10.3 attack reconnect runner fix ("not a weakening") | `d70c4b5b6` | pending | — |
+| PC10.3 attack reconnect runner fix ("not a weakening") | `d70c4b5b6` | reviewed: not a weakening (coordinator check, and security review N6) | — |
 
 The #617 lanes (large-text round, Wolf attack local times, President office,
 GM phone text, player phone text) change CSS, display and render checks only,
@@ -466,8 +466,8 @@ result. No unit, Functions, rules or browser test was skipped or deleted.
 `9389473df` the Wolf attack status shows clock times, so the runner now reads
 each result's stored server time from its `<time dateTime>`, and it gains a
 check of the visible clock text. The red was observed on the release head (the
-unmodified runner's run in the S9 record), the fix passed, and its independent
-"not a weakening" review is pending. `d2584a61b` restores a CI cohort line, not
+unmodified runner's run in the S9 record), the fix passed, and it is
+reviewed: not a weakening (coordinator check, and security review N6). `d2584a61b` restores a CI cohort line, not
 a test. No test was weakened, skipped or deleted. The unit run's
 `BoardingSecurityTeamWorkspace.test.tsx` failure under load and the stale PC09
 Wolf Agent Detector and composed attack runners are left intact and flagged
@@ -739,8 +739,8 @@ the seven HTTP runners in the always-run set.
 | **PC09 Wolf Agent Detector** (`test-pc09-wolf-agent-detector-http.mjs`) | **fails; stale since October, also on `main`** | 27 s | below |
 
 **Failed runs and their diagnoses.** No failure points to a product defect in
-this release. One runner changed, test only (`d70c4b5b6`). Its independent "not
-a weakening" review is pending. As the brief directs, each dice or timing
+this release. One runner changed, test only (`d70c4b5b6`), and it is
+reviewed: not a weakening (coordinator check, and security review N6). As the brief directs, each dice or timing
 failure got one rerun. Four that failed again are **stopped and reported, not
 run a third time**: Capybara default, PC09 aftermath `fighter-build`, #617 live
 large text and PC09 composed attack.
@@ -800,7 +800,7 @@ large text and PC09 composed attack.
     "Committed " plus the page's own `toLocaleTimeString()` of that instant.
   - The count check and every other assertion are unchanged. The fixed runner
     passed (89 s).
-  - The independent "not a weakening" review is pending.
+  - It is reviewed: not a weakening (coordinator check, and security review N6).
 - **PC09 composed attack, runs 1 and 2 (275 s, 248 s).**
   - Run 1: the attack damaged the AEGIS construction bay, so the runner took
     its Macaw repair branch. There it reads `session.macawRepairs.revision`,
@@ -857,8 +857,8 @@ large text and PC09 composed attack.
   - #617 live large text (timing at 320 px);
   - PC09 composed attack (a dice branch, then dice).
   The coordinator decides whether to rerun them or accept them as gaps.
-- **PC10.3 attack reconnect.** Passed only with the fixed runner `d70c4b5b6`;
-  its "not a weakening" review is pending.
+- **PC10.3 attack reconnect.** Passed only with the fixed runner `d70c4b5b6`,
+  reviewed: not a weakening (coordinator check, and security review N6).
 - **PC09 Wolf Agent Detector.** Its runner has been stale since `9b6ce5f02` and
   fails on `main` too, so the detector has no native HTTP proof.
 - **Base game.** No fleet split at the cycle 2 election, so its split branch
