@@ -6009,6 +6009,13 @@ body {
     min-height: 44px;
   }
 
+  /* A long rank (EXECUTIVE OFFICER) wraps inside the right-aligned header instead of running off
+     its left edge at enlarged text (ticket 617), as the session readouts do. */
+  .player-rank {
+    max-width: 100%;
+    white-space: normal;
+  }
+
   .personnel-count {
     order: 4;
     margin-left: auto;
