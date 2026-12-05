@@ -87,6 +87,8 @@ import {
   getWolfRangeActionChoice,
   getWolfRangeSupportActionChoice,
   launchAegisFighterWing,
+  launchDioneMaliades,
+  launchPdfEscortWing,
 } from './index';
 
 const ATTACK = 'sessions/s1/wolfAttackState/current';
@@ -588,6 +590,65 @@ it('tells the Wing Commander no Fighter Ace is ready while the Ace in their own 
     availableFighterIndexes: [] });
 });
 
+// #645 (parity mismatch 2): the Fighter Bay is worked at Refinery 124's table. Like the PDF pass,
+// the launch and its view admit the P.D.F. Colonel only while aboard Refinery 124 in its part of the fleet.
+const PDF_COLONEL = 'refinery-124-pdf-colonel';
+const AWAY_FROM_HOST = { code: 'permission-denied', message: 'The fighter launch owner must be aboard the current host ship.' };
+
+function pdfColonelAtTargeting(colonelShipId: string): void {
+  const session = read('sessions/s1');
+  const attackId = read(ATTACK).attackId as string;
+  put('sessions/s1/serverState/pdfEscortWing', { ...beginPdfEscortWingAttack(initialPdfEscortWingState(), {
+    expectedRevision: 0, attackId, attackCycle: 1 }) });
+  put('sessions/s1', { ...session, activeRoleIds: [...recommendedRoleIds(13)],
+    maintenanceCycles: { ...(session.maintenanceCycles as Fields), 'refinery-124': { turn: 1, step: 0, revision: 9,
+      results: { '5': 'Reactor powered up.', '7': 'Maintenance cycle complete.' }, charges: ['fighter-bay'], refuelled: [],
+      completedAt: '2026-09-22T12:00:00.000Z' } },
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false } } });
+  berth('colonel-1', PDF_COLONEL, colonelShipId);
+  put(ATTACK, { ...read(ATTACK), currentStep: 'targeting',
+    battleTableCraftActions: [{ craftId: 'pdf-escort-fighter-wing', kind: 'fighter-wing', ownerRoleId: PDF_COLONEL }] });
+}
+
+const pdfLaunchView = (uid = 'colonel-1') => getPdfEscortWingLaunch.run(request({ sessionId: 's1' }, uid));
+const pdfLaunch = (requestId: string, uid = 'colonel-1') => launchPdfEscortWing.run(request({ sessionId: 's1',
+  requestId, expectedTurn: 1, expectedRevision: 4, expectedWingRevision: 0 }, uid));
+
+it.each([
+  ['taxied off to the Dione in one fleet', () => pdfColonelAtTargeting('dione')],
+  ['in a part holding the Dione while the attacked part holds Refinery 124', () => {
+    pdfColonelAtTargeting('dione');
+    splitFleet(['refinery-124', ...ATTACKED_SHIPS]);
+  }],
+] as const)('refuses the P.D.F. Escort Wing launch and its view to a Colonel %s (#645)', async (_label, arrange) => {
+  arrange();
+  const saved = structuredClone([...testState.documents]);
+  await expect(pdfLaunchView()).rejects.toMatchObject(AWAY_FROM_HOST);
+  await expect(pdfLaunch('away-pdf-launch')).rejects.toMatchObject(AWAY_FROM_HOST);
+  // A retry of the same request id is refused the same way, and nothing is written either time.
+  await expect(pdfLaunch('away-pdf-launch')).rejects.toMatchObject(AWAY_FROM_HOST);
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('still launches the P.D.F. Escort Wing for a Colonel aboard Refinery 124 in the attacked part (#645)', async () => {
+  pdfColonelAtTargeting('refinery-124');
+  splitFleet(['refinery-124', ...ATTACKED_SHIPS]);
+  await expect(pdfLaunchView()).resolves.toMatchObject({ revision: 4, wingRevision: 0, eligible: true });
+  await expect(pdfLaunch('aboard-pdf-launch')).resolves.toMatchObject({ status: 'committed', launched: true, revision: 5 });
+  expect(read(ATTACK)).toMatchObject({ launchedCraftIds: ['pdf-escort-fighter-wing'] });
+});
+
+it('still answers a Fighter Ace aboard Refinery 124 with the P.D.F. Colonel console refusal (#645)', async () => {
+  pdfColonelAtTargeting('refinery-124');
+  berth('ace-1', 'admiral', 'refinery-124', { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  const saved = structuredClone([...testState.documents]);
+  const consoleRefusal = { code: 'permission-denied', message: 'The active P.D.F. Colonel console is required.' };
+  await expect(pdfLaunchView('ace-1')).rejects.toMatchObject(consoleRefusal);
+  await expect(pdfLaunch('ace-pdf-launch', 'ace-1')).rejects.toMatchObject(consoleRefusal);
+  expect([...testState.documents]).toEqual(saved);
+});
+
 // #645 (re-check R-S2, probe R1-P1b): Refinery 124 and Dione may fall in different parts. Each escort
 // owner follows their own host ship, so a check keyed on the wrong ship would leak to one owner and
 // hide the attack from the other.
@@ -608,5 +669,157 @@ it('shows the escort range view to the Engineer of an attacked Dione, not the Co
   await expect(escortView('maliades', 'engineer-1')).resolves.toMatchObject({ sessionId: 's1',
     attackId: read(ATTACK).attackId, revision: 4 });
   await expect(escortView('pdf-escort-fighter-wing', 'colonel-1')).rejects.toMatchObject(SPARED_DEFENDER);
+  expect([...testState.documents]).toEqual(saved);
+});
+
+// #645 (round 2, the same gap): Maliades launches from the Dione's 10♦ bay, at the Dione's table. Like the
+// Maliades pass, the launch and its view admit the Dione Engineer only while aboard the Dione in its part.
+function dioneEngineerAtTargeting(engineerShipId: string): void {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, maliadesState: initialMaliadesState(), activeRoleIds: [...recommendedRoleIds(13)],
+    maintenanceCycles: { ...(session.maintenanceCycles as Fields), dione: { turn: 1, step: 7, revision: 4,
+      results: { '5': 'Reactor powered up.' }, charges: ['fighter-bay'], refuelled: [] } },
+    shuttleControl: { maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'engineer-1',
+      holderUid: 'engineer-1', revision: 0 } },
+    shipDamage: { ...(session.shipDamage as Fields), dione: { damagedSystemIds: [], destroyed: false } } });
+  berth('engineer-1', 'dione-engineer', engineerShipId);
+  put(ATTACK, { ...read(ATTACK), currentStep: 'targeting',
+    battleTableCraftActions: [{ craftId: 'maliades', kind: 'shuttle', ownerRoleId: 'dione-engineer' }] });
+}
+
+const maliadesLaunchView = (uid = 'engineer-1') => getDioneMaliadesLaunch.run(request({ sessionId: 's1' }, uid));
+const maliadesLaunch = (requestId: string, uid = 'engineer-1') => launchDioneMaliades.run(request({ sessionId: 's1',
+  requestId, expectedTurn: 1, expectedRevision: 4 }, uid));
+
+it.each([
+  ['taxied off to Refinery 124 in one fleet', () => dioneEngineerAtTargeting('refinery-124')],
+  ['in a part holding Refinery 124 while the attacked part holds the Dione', () => {
+    dioneEngineerAtTargeting('refinery-124');
+    splitFleet(['dione', ...ATTACKED_SHIPS]);
+  }],
+] as const)('refuses the Maliades launch and its view to a Dione Engineer %s (#645)', async (_label, arrange) => {
+  arrange();
+  const saved = structuredClone([...testState.documents]);
+  await expect(maliadesLaunchView()).rejects.toMatchObject(AWAY_FROM_HOST);
+  await expect(maliadesLaunch('away-maliades-launch')).rejects.toMatchObject(AWAY_FROM_HOST);
+  // A retry of the same request id is refused the same way, and nothing is written either time.
+  await expect(maliadesLaunch('away-maliades-launch')).rejects.toMatchObject(AWAY_FROM_HOST);
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('still launches Maliades for a Dione Engineer aboard the Dione in the attacked part (#645)', async () => {
+  dioneEngineerAtTargeting('dione');
+  splitFleet(['dione', ...ATTACKED_SHIPS]);
+  await expect(maliadesLaunchView()).resolves.toMatchObject({ revision: 4, eligible: true });
+  await expect(maliadesLaunch('aboard-maliades-launch')).resolves.toMatchObject({ status: 'committed', launched: true,
+    revision: 5 });
+  expect(read(ATTACK)).toMatchObject({ launchedCraftIds: ['maliades'] });
+});
+
+it('still answers a caller off the Dione Engineer console with the console refusal, even away from the Dione (#645)', async () => {
+  dioneEngineerAtTargeting('dione');
+  berth('other-1', 'refinery-124-engineer', 'refinery-124');
+  const saved = structuredClone([...testState.documents]);
+  const consoleRefusal = { code: 'permission-denied', message: 'The active Dione Engineer console is required.' };
+  await expect(maliadesLaunchView('other-1')).rejects.toMatchObject(consoleRefusal);
+  await expect(maliadesLaunch('off-console-maliades-launch', 'other-1')).rejects.toMatchObject(consoleRefusal);
+  expect([...testState.documents]).toEqual(saved);
+});
+
+// #645 (risk review S2): the member session shows a reader only their own part's mutiny and closures.
+// An owner in the other part hears the berth refusal from both views, never whether the host is in mutiny.
+it.each([
+  ['P.D.F. Colonel', 'refinery-124', () => {
+    pdfColonelAtTargeting('dione');
+    splitFleet(['refinery-124', ...ATTACKED_SHIPS]);
+  }, () => pdfLaunchView(), () => pdfLaunch('mutiny-away-pdf')],
+  ['Dione Engineer', 'dione', () => {
+    dioneEngineerAtTargeting('refinery-124');
+    splitFleet(['dione', ...ATTACKED_SHIPS]);
+  }, () => maliadesLaunchView(), () => maliadesLaunch('mutiny-away-maliades')],
+] as const)('tells a %s in the other part only that they are away, not that their host is in mutiny (#645)',
+  async (_owner, hostId, arrange, view, launch) => {
+    arrange();
+    put('sessions/s1', { ...read('sessions/s1'), shipUnrest: { [hostId]: 8 } });
+    await expect(launch()).rejects.toMatchObject(AWAY_FROM_HOST);
+    await expect(view()).rejects.toMatchObject(AWAY_FROM_HOST);
+  });
+
+// #645 (risk review S1, N3): coverage the launches lacked. Each test pins one check the head already makes.
+const PENDING_RE_ROLE = { code: 'failed-precondition', message: 'A GM must assign your new role before you can take another ship action.' };
+
+/** Move one member into another part, berthed on the given ship, as a scout taxi stores it. */
+function taxiMember(uid: string, groupId: string, shipId: string): void {
+  for (const path of [...testState.documents.keys()].filter((key) => key.startsWith('sessions/s1/fleetGroups/'))) {
+    const group = read(path);
+    const memberShipIds = Object.fromEntries(Object.entries((group.memberShipIds ?? {}) as Fields)
+      .filter(([member]) => member !== uid));
+    const memberUids = (group.memberUids as string[]).filter((member) => member !== uid);
+    put(path, path.endsWith(`/${groupId}`)
+      ? { ...group, memberUids: [...memberUids, uid], memberShipIds: { ...memberShipIds, [uid]: shipId } }
+      : { ...group, memberUids, memberShipIds });
+  }
+  put(`sessions/s1/players/${uid}`, { ...read(`sessions/s1/players/${uid}`), fleetGroupId: groupId });
+}
+
+it.each([
+  ['P.D.F. Escort Wing', 'colonel-1', 'dione', () => {
+    pdfColonelAtTargeting('refinery-124');
+    splitFleet(['refinery-124', ...ATTACKED_SHIPS]);
+  }, () => pdfLaunch('replay-after-taxi-pdf')],
+  ['Maliades', 'engineer-1', 'refinery-124', () => {
+    dioneEngineerAtTargeting('dione');
+    splitFleet(['dione', ...ATTACKED_SHIPS]);
+  }, () => maliadesLaunch('replay-after-taxi-maliades')],
+] as const)('does not replay a committed %s launch to its owner once taxied to the other part (#645)',
+  async (_craft, uid, awayShipId, arrange, launch) => {
+    arrange();
+    await expect(launch()).resolves.toMatchObject({ status: 'committed', launched: true });
+    taxiMember(uid, 'fleet-2', awayShipId);
+    const saved = structuredClone([...testState.documents]);
+    await expect(launch()).rejects.toMatchObject(AWAY_FROM_HOST);
+    expect([...testState.documents]).toEqual(saved);
+  });
+
+it.each([
+  ['P.D.F. Escort Wing', () => pdfColonelAtTargeting('refinery-124'), () => pdfLaunchView(),
+    () => pdfLaunch('spared-host-pdf')],
+  ['Maliades', () => dioneEngineerAtTargeting('dione'), () => maliadesLaunchView(),
+    () => maliadesLaunch('spared-host-maliades')],
+] as const)('refuses the %s launch and its view to an owner aboard a host the attack spares (#648, #645)',
+  async (_craft, arrange, view, launch) => {
+    arrange();
+    splitFleet();
+    const saved = structuredClone([...testState.documents]);
+    await expect(view()).rejects.toMatchObject(SPARED_DEFENDER);
+    await expect(launch()).rejects.toMatchObject(SPARED_DEFENDER);
+    expect([...testState.documents]).toEqual(saved);
+  });
+
+it.each([
+  ['aboard their host', 'refinery-124', 'dione'],
+  ['away from their host', 'dione', 'refinery-124'],
+] as const)('refuses both launches to an owner awaiting a re-role, %s, with the re-role refusal (#645)',
+  async (_label, colonelShipId, engineerShipId) => {
+    pdfColonelAtTargeting(colonelShipId);
+    put('sessions/s1/players/colonel-1', { ...read('sessions/s1/players/colonel-1'), replacementStatus: 'awaiting-re-role' });
+    const savedPdf = structuredClone([...testState.documents]);
+    await expect(pdfLaunch('re-role-pdf')).rejects.toMatchObject(PENDING_RE_ROLE);
+    expect([...testState.documents]).toEqual(savedPdf);
+    dioneEngineerAtTargeting(engineerShipId);
+    put('sessions/s1/players/engineer-1', { ...read('sessions/s1/players/engineer-1'), replacementStatus: 'awaiting-re-role' });
+    const savedMaliades = structuredClone([...testState.documents]);
+    await expect(maliadesLaunch('re-role-maliades')).rejects.toMatchObject(PENDING_RE_ROLE);
+    expect([...testState.documents]).toEqual(savedMaliades);
+  });
+
+it('still answers a Fighter Ace away from Refinery 124 with the P.D.F. Colonel console refusal (#645)', async () => {
+  pdfColonelAtTargeting('refinery-124');
+  berth('ace-1', 'admiral', 'dione', { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  const saved = structuredClone([...testState.documents]);
+  const consoleRefusal = { code: 'permission-denied', message: 'The active P.D.F. Colonel console is required.' };
+  await expect(pdfLaunchView('ace-1')).rejects.toMatchObject(consoleRefusal);
+  await expect(pdfLaunch('ace-away-pdf-launch', 'ace-1')).rejects.toMatchObject(consoleRefusal);
   expect([...testState.documents]).toEqual(saved);
 });
