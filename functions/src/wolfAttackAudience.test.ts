@@ -1,7 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   isWolfAttackMemberView,
+  MEMBER_VIEW_FIELDS,
   projectWolfAttackMemberView,
+  TARGETLESS_LAPSE_SOURCE_IDS,
 } from './wolfAttackAudience';
 
 const hiddenAttack = {
@@ -140,6 +144,31 @@ describe('Wolf attack audience projection', () => {
         state: { ...hiddenAttack, memberResults: [{ ...operatorLapseLines[1], ...patch }] },
         serverTime: '2026-10-02T19:40:00.000Z' })).toThrow(/malformed/i);
     }
+  });
+  // #596 review M1: a member attack view field the rules do not allow makes the whole view unreadable
+  // for every member, so the rules allowlist and the projection's fields must stay the same set.
+  it('lets members read every field the projection writes, and lapse lines only in the shape the validator admits (#596 review M1)', () => {
+    const rules = readFileSync(join(__dirname, '..', '..', 'firestore.rules'), 'utf8');
+    const clause = rules.slice(rules.indexOf('match /wolfAttackAudience/{projectionId} {'));
+    const audience = clause.slice(0, clause.indexOf('allow list, write: if false;'));
+    const hasOnly = audience.match(/keys\(\)\.hasOnly\(\[([^\]]*)\]\)/);
+    expect(hasOnly).not.toBeNull();
+    const allowed = [...hasOnly![1]!.matchAll(/'([^']+)'/g)].map(([, key]) => key);
+    expect(new Set(allowed)).toEqual(new Set(MEMBER_VIEW_FIELDS));
+    // The rules bound `lapseResults` as the validator does: a non-empty list, at most one line per source.
+    expect(audience).toMatch(/resource\.data\.lapseResults is list/);
+    expect(audience).toMatch(/resource\.data\.lapseResults\.size\(\) >= 1/);
+    expect(audience.match(/resource\.data\.lapseResults\.size\(\) <= (\d+)/)?.[1])
+      .toBe(String(TARGETLESS_LAPSE_SOURCE_IDS.length));
+  });
+  it('rejects a member view that repeats a lapse line source (#596 review M1)', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: lapseLines }, serverTime: '2026-10-02T19:40:00.000Z' });
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    expect(isWolfAttackMemberView({ ...view, lapseResults: [...view.lapseResults!, view.lapseResults![0]] })).toBe(false);
+    expect(() => projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: [...lapseLines, lapseLines[0]] },
+      serverTime: '2026-10-02T19:40:00.000Z' })).toThrow(/malformed/i);
   });
   it('keeps the lines older member tabs read in results, beside the lines only newer tabs read (#596)', () => {
     const relocation = { status: 'committed', range: 'boarding', sourceId: 'boarding-lapse-pallas-relocation',
