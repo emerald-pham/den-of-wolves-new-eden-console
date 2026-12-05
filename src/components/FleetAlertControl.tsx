@@ -4,7 +4,7 @@ import { useConsoleAccess } from '@/lib/consoleAccess';
 import { useSessionStore } from '@/store/useSessionStore';
 import { fleetRedAlertAction } from '@/lib/fleetAlertService';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { useAwayFromConsoleShip } from '@/lib/aboardShip';
+import { useAwayFromConsoleShip } from '@/lib/passengerBerth';
 
 const FLEET_ALERT_COOLDOWN_MINUTES = 10;
 const FLEET_ALERT_COOLDOWN_MS = FLEET_ALERT_COOLDOWN_MINUTES * 60 * 1000;
