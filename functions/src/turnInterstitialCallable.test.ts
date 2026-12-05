@@ -206,3 +206,48 @@ it('reads the connected members only for a clear that will commit, so an admitte
     {path:'sessions/s1/players/u2',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
   ]);
 });
+it('lets every kind of admitted member clear the held briefing, marking each connected member once, and an exact retry reads no member (#666)', async () => {
+  // The clear's actor row is the active-member path: any connected, unkicked member with fresh (or no) presence, whatever its role.
+  vi.useFakeTimers({toFake:['Date']});
+  try {
+    const at = Date.parse('2026-10-03T01:10:00.000Z');
+    const fresh = () => Timestamp.fromMillis(at - 5_000);
+    const clearers: Array<readonly [string, Record<string,unknown>]> = [
+      ['a seated player', {role:'player',connected:true,lastSeenAt:fresh()}],
+      ['a legacy record with no presence', {role:'player',connected:true}],
+      ['a player whose kickedAt is null', {role:'player',connected:true,lastSeenAt:fresh(),kickedAt:null}],
+      ['a GM', {role:'gm',connected:true,lastSeenAt:fresh()}],
+      ['an observer', {role:'observer',connected:true,lastSeenAt:fresh()}],
+      ['a member awaiting a re-role', {role:'player',connected:true,lastSeenAt:fresh(),replacementRoleId:null,replacementStatus:'awaiting-re-role'}],
+      ['a member mid re-role', {role:'player',connected:true,lastSeenAt:fresh(),replacementRoleId:'dione-president',replacementStatus:'pending'}],
+      ['the Wolf Commander', {role:'player',connected:true,lastSeenAt:fresh(),replacementRoleId:'wolf-commander',replacementStatus:'active'}],
+      ['a split-fleet member in the other part', {role:'player',connected:true,lastSeenAt:fresh(),fleetGroupId:'fleet-2'}],
+      ['an escaping member', {role:'player',connected:true,lastSeenAt:fresh(),escapeState:{status:'pending'}}],
+      ['a console holder', {role:'player',connected:true,lastSeenAt:fresh(),activeConsoleRoleId:'dione-president'}],
+    ];
+    const memberQueries: unknown[] = [];
+    const members = createTurnInterstitialHandler({db,
+      requireActiveGameplayPhase:(s:DocumentSnapshot)=>{if(s.get('phase')!=='active')throw new HttpsError('failed-precondition','Inactive');},
+      serverTimestamp:()=> 'server-time',now:()=>at,
+      connectedMemberRecords:async(tx:unknown)=>{memberQueries.push(tx);
+        return Object.keys(docs).filter(p=>p.startsWith('sessions/s1/players/')&&docs[p]!.connected===true);}} as unknown as Parameters<typeof createTurnInterstitialHandler>[0]);
+    const cleared = {status:'cleared',cycle:2,pausedAt,turnPhase:{turn:2,teamPhaseEndsAt:'2026-10-03T01:15:00.000Z',
+      openAirspaceEndsAt:'2026-10-03T01:30:00.000Z',airspace:{state:'restricted',tickerActive:true,pressAccess:false}}};
+    const start = structuredClone(docs);
+    for (const [who, record] of clearers) {
+      vi.setSystemTime(at);
+      docs = {...structuredClone(start),'sessions/s1/players/u9':record}; writes = []; memberQueries.length = 0;
+      expect.soft(await members(request({requestId:'probe'},'u9')), who).toEqual(cleared);
+      expect.soft(memberQueries, who).toHaveLength(1);
+      expect.soft(writes.filter(w=>w.path.startsWith('sessions/s1/players/')), who).toEqual(
+        ['u1','u2','u9'].map(uid=>({path:`sessions/s1/players/${uid}`,data:{cycleBriefingCleared:{cycle:2,pausedAt}}})));
+      // The same request again replays the clear: no write and no member read.
+      writes = [];
+      expect.soft(await members(request({requestId:'probe'},'u9')), who).toEqual(cleared);
+      expect.soft(writes, who).toEqual([]);
+      expect.soft(memberQueries, who).toHaveLength(1);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
