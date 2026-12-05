@@ -142,8 +142,9 @@ it('reads the lost Commander choices sent beside the results, in attack order', 
     lapseResults: [line('targeting', 'targeting-lapse-commander-rerolls', null, 'Wolf Commander', rerolls),
       line('boarding', 'boarding-lapse-commander', null, 'Wolf Commander', lead)] }} />);
   const items = within(screen.getByRole('list', { name: 'Committed attack results' })).getAllByRole('listitem');
-  expect(items.map((item) => item.textContent)).toEqual([`Targeting${rerolls}`, `Boarding${lead}`,
-    `Boarding${relocation}`]);
+  // Each line ends with its committed time.
+  expect(items.map((item) => item.textContent?.replace(/Committed \S+$/, ''))).toEqual([`Targeting${rerolls}`,
+    `Boarding${lead}`, `Boarding${relocation}`]);
 });
 
 // Table parity (A4): the AEGIS Battle Sheet goes to the battle table with the
