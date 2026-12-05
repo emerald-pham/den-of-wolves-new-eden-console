@@ -4818,6 +4818,41 @@ it('#596 shows the facilitator why the AEGIS weapons did not fire at a range', a
   expect(weapons).toHaveTextContent(`Long range // ${effect}`);
 });
 
+// #596 (596-A3, review S3): the facilitator reads each boarding choice lost to a lapse, as soon as the
+// server records it, in the attack module and not only in the private receipt.
+it('#596 shows the facilitator which boarding choices were lost to a lapse', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const reroll = 'AEGIS boarding reroll unavailable; the Executive Officer lost their fleet link before choosing it';
+  const militia = 'Rosal Militia Leader dice unused; the Militia Leader lost their fleet link before choosing them';
+  const line = (sourceId: string, effect: string) => ({ status: 'committed', range: 'boarding', sourceId,
+    targetId: 'aegis', bearing: null, contactReference: 'AEGIS Battle Sheet', effect, outcome: {},
+    serverTime: '2026-09-24T19:58:00.000Z' });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'boarding',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      memberResults: [
+        { status: 'committed', range: 'long-range', sourceId: 'aegis-weapons', targetId: 'aegis', bearing: null,
+          contactReference: 'AEGIS weapons', effect: 'AEGIS Long Range weapons fired', outcome: { damage: 0 },
+          serverTime: '2026-09-24T19:50:00.000Z' },
+        line('boarding-lapse-militia', militia), line('boarding-lapse-aegis-reroll', reroll),
+      ],
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const lost = await screen.findByRole('region', { name: 'Boarding choices lost to a lapse' });
+  expect(within(lost).getAllByRole('listitem').map((item) => item.textContent)).toEqual([militia, reroll]);
+  expect(lost).not.toHaveTextContent('Long Range');
+});
+
 // #596: a connected operator choosing at the console, or a range with no AEGIS
 // weapons to choose, is not waiting on the facilitator.
 it.each([

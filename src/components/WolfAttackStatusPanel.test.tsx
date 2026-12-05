@@ -97,6 +97,25 @@ describe('AEGIS weapons unavailable at a range', () => {
   });
 });
 
+// #596 (596-A3, review S3): every player reads which boarding choice was lost because its holder's
+// fleet link lapsed, in their own attack status.
+describe('boarding choices lost to a lapse', () => {
+  it.each([
+    ['boarding-lapse-aegis-reroll',
+      'AEGIS boarding reroll unavailable; the Executive Officer lost their fleet link before choosing it'],
+    ['boarding-lapse-pallas-relocation',
+      'Pallas stayed docked; its holder lost their fleet link before choosing a relocation'],
+  ])('says %s in lexicon copy', (sourceId, effect) => {
+    render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'boarding', range: 'boarding',
+      results: [{ range: 'boarding', sourceId, targetId: 'aegis', bearing: null, contactReference: 'AEGIS Battle Sheet',
+        effect, outcome: {}, serverTime: '2026-10-04T09:58:00.000Z' }] }} />);
+    const results = screen.getByRole('list', { name: 'Committed attack results' });
+    expect(results).toHaveTextContent(effect);
+    expect(results).not.toHaveTextContent(sourceId);
+    expect(results).not.toHaveTextContent('Committed effect recorded');
+  });
+});
+
 // Table parity (A4): the AEGIS Battle Sheet goes to the battle table with the
 // AEGIS (Player's Guide, "Wolf Attacks"; AEGIS Battle Sheet). A part without the
 // AEGIS fights without it, and its attack view says why. The reader's own part
