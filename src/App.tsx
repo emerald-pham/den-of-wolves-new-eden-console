@@ -172,9 +172,11 @@ function AppRoutes() {
   const setLastRoute = useSessionStore((state) => state.setLastRoute);
   // #645 O4: the ship the console DRADIS stands on, or none and why (never a default ship).
   const dradisViewer = consoleDradisViewer(location.pathname, session);
-  // #645 (from #654): a member held for placement sees the closed Press card on the Press route, not a console.
+  // #645 (from #654): a member held for placement sees the closed Press card on the Press route and its shuttle
+  // alias (review N4), not a console.
   const dradisAboard = hasConsoleDradis(location.pathname) &&
-    !(location.pathname === '/press' && awaitsFleetPlacement(session, me));
+    !((location.pathname === '/press' || location.pathname === '/shuttles/snn-press-shuttle') &&
+      awaitsFleetPlacement(session, me));
 
   useEffect(() => {
     appRoutesMounted.current = true;
