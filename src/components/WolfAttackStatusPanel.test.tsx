@@ -355,18 +355,32 @@ describe('Wolf attack times (#617)', () => {
   const isoInstant = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
   const clockTime = /^\d{1,2}[:.]\d{2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?$/u;
 
+  // The headline time: the deadline while the attack runs; once it resolves, when the resolution
+  // committed (its own damage records, 09:58), never the stale deadline (10:00).
   it.each([
-    ['declared', 'boarding', 'Current deadline'],
-    ['resolved', 'resolved', 'Resolution committed'],
-  ] as const)('shows the %s deadline and each committed time as a clock time', (status, currentStep, label) => {
-    const { container } = render(<WolfAttackStatusView view={{ ...view, status, currentStep }} />);
-    const region = screen.getByRole('region', { name: 'Wolf attack status' });
-    expect(region).toHaveTextContent(label);
-    expect(region.textContent).not.toMatch(isoInstant);
-    const times = [...container.querySelectorAll('time')];
-    expect(times.map((time) => time.dateTime).sort()).toEqual([
-      '2026-10-04T09:58:00.000Z', '2026-10-04T09:59:00.000Z', '2026-10-04T09:59:00.000Z',
-      '2026-10-04T09:59:00.000Z', '2026-10-04T10:00:00.000Z']);
-    for (const time of times) expect(time.textContent).toMatch(clockTime);
+    ['declared', 'boarding', 'Current deadline', '2026-10-04T10:00:00.000Z'],
+    ['resolved', 'resolved', 'Resolution committed', '2026-10-04T09:58:00.000Z'],
+  ] as const)('shows the %s headline time and each committed time as a clock time',
+    (status, currentStep, label, headline) => {
+      const { container } = render(<WolfAttackStatusView view={{ ...view, status, currentStep }} />);
+      const region = screen.getByRole('region', { name: 'Wolf attack status' });
+      expect(region).toHaveTextContent(label);
+      expect(region.textContent).not.toMatch(isoInstant);
+      const times = [...container.querySelectorAll('time')];
+      expect(times.map((time) => time.dateTime).sort()).toEqual([
+        '2026-10-04T09:58:00.000Z', '2026-10-04T09:59:00.000Z', '2026-10-04T09:59:00.000Z',
+        '2026-10-04T09:59:00.000Z', headline].sort());
+      expect(screen.getByText(new RegExp(`^${label}`)).querySelector('time')?.dateTime).toBe(headline);
+      for (const time of times) expect(time.textContent).toMatch(clockTime);
+    });
+
+  // A resolved view whose results hold no resolution record (only later aftermath lines) shows the
+  // label with no time, rather than the deadline under a "committed" label.
+  it('shows "Resolution committed" with no time when no resolution record carries one', () => {
+    render(<WolfAttackStatusView view={{ ...view, status: 'resolved', currentStep: 'resolved',
+      results: view.results.filter((result) => result.sourceId !== 'wolf-attack-damage') }} />);
+    const headline = screen.getByText(/Resolution committed/);
+    expect(headline).toHaveTextContent(/^Resolution committed$/);
+    expect(headline.querySelector('time')).toBeNull();
   });
 });
