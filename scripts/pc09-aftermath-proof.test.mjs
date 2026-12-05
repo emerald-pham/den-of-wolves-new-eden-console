@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { finalizationAudienceThreatCounts, fighterCapacitySlotsAvailable,
-  normalizeFinalizationReceipt } from './pc09-aftermath-proof.mjs';
+import { finalizationAudienceThreatCounts, fighterCapacitySlotsAvailable, fighterBuildCapacityBlocker,
+  normalizeFinalizationReceipt, onlyDicePreconditionsMissing } from './pc09-aftermath-proof.mjs';
 
 test('authenticated finalization comparison equates omitted and empty optional result collections', () => {
   const legacy = {
@@ -40,4 +40,25 @@ test('audience count comparison treats an omitted optional return list as zero',
 test('fighter-build preflight counts legal open wing slots before advancing the Team', () => {
   assert.equal(fighterCapacitySlotsAvailable({ alpha: { count: 3 }, bravo: { count: 2 } }, 3), 1);
   assert.equal(fighterCapacitySlotsAvailable({ alpha: { count: 3 }, bravo: { count: 3 } }, 3), 0);
+});
+
+test('too few open fighter slots is an attack-dice precondition miss that names what it found', () => {
+  assert.deepEqual(fighterBuildCapacityBlocker({ availableSlots: 1, requiredSlots: 2 }), {
+    branch: 'fighter-build', reason: 'needs 2 authentic open capacity slots before advancing; found 1',
+    precondition: 'attack-dice',
+  });
+  assert.equal(fighterBuildCapacityBlocker({ availableSlots: 2, requiredSlots: 2 }), null);
+  assert.equal(fighterBuildCapacityBlocker({ availableSlots: 0, requiredSlots: 1 }).reason,
+    'needs 1 authentic open capacity slot before advancing; found 0');
+});
+
+test('a blocked aftermath is a dice miss only when every blocker is an attack-dice precondition', () => {
+  const blocked = (blockers) => Object.assign(new Error('blocked'), { code: 'PC09_ORDINARY_BRANCH_MISSING', blockers });
+  const dice = fighterBuildCapacityBlocker({ availableSlots: 0, requiredSlots: 2 });
+  assert.equal(onlyDicePreconditionsMissing(blocked([dice])), true);
+  assert.equal(onlyDicePreconditionsMissing(blocked([dice,
+    { branch: 'fighter-build', reason: 'a connected current Wing Commander is required' }])), false);
+  assert.equal(onlyDicePreconditionsMissing(blocked([])), false);
+  assert.equal(onlyDicePreconditionsMissing(Object.assign(new Error('other'), { blockers: [dice] })), false);
+  assert.equal(onlyDicePreconditionsMissing(undefined), false);
 });
